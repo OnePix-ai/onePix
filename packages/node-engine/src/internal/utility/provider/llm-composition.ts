@@ -6,10 +6,10 @@ import {
   assertProfileMatchesTemplate,
   canonicalProviderJson,
   createDormantLlmRegistration,
+  createLlmModelCatalogRefresher,
   createLlmRegistration,
   listLlmProtocolBindings,
   llmProtocolBindingForProfile,
-  LlmTextAdapter,
   providerTemplateById,
   verifyProviderConfigSnapshot,
   type ProviderAdapterRegistration,
@@ -83,28 +83,25 @@ export function createUtilityLlmModelRefresher(
     throw invalidComposition();
   }
   const profile = assertProfileMatchesTemplate(selected[0]!);
-  const binding = llmProtocolBindingForProfile(profile);
   const template = providerTemplateById(profile.template_id);
-  if (template.model_catalog === undefined) {
-    if (binding.models_path !== null) throw invalidComposition();
-    return undefined;
-  }
+  if (template.model_catalog === undefined) return undefined;
   if (
     template.model_catalog.mode !== "refreshable" ||
-    template.model_catalog.max_models !== 10_000 ||
-    binding.models_path === null
+    template.model_catalog.max_models !== 10_000
   ) {
     throw invalidComposition();
   }
-  if (!profile.enabled) return undefined;
-  const model = profile.models[0];
-  if (model === undefined) throw invalidComposition();
-  return (signal: AbortSignal) => new LlmTextAdapter(profile, model, binding, {
+  if (
+    profile.credential_kind !== "none" &&
+    profile.credential_required !== false &&
+    profile.credential_ref === undefined
+  ) return undefined;
+  return createLlmModelCatalogRefresher(profile, {
     clock: input.clock,
     concurrency: input.concurrency,
     http: input.http,
     snapshot_id: snapshot.snapshot_id,
-  }).refreshModels(signal);
+  });
 }
 
 function invalidComposition(): TypeError {

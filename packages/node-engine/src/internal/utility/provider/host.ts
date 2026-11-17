@@ -364,7 +364,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       candidate = buildRegistry(
         snapshot,
         this.#dependencies,
-        this.#currentMappings,
+        compatibleRunningHubMappings(snapshot, this.#currentMappings),
       );
       const preparedId = preparedProviderRegistryIdSchema.parse(
         this.#dependencies.ids.preparedProviderRegistryId(),
@@ -453,7 +453,8 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         ),
         refreshedMappings,
       );
-      candidate = buildRegistry(verified, this.#dependencies, mappings);
+      // Keep archived mappings available to original tasks without installing them in the current registry.
+      candidate = buildRegistry(verified, this.#dependencies, compatibleRunningHubMappings(verified, mappings));
       const preparedId = preparedProviderRegistryIdSchema.parse(
         this.#dependencies.ids.preparedProviderRegistryId(),
       );
@@ -555,8 +556,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       const profile = lease.snapshot.profiles.find(
         ({ profile_id }) => profile_id === profileId,
       );
-      const model = profile?.models[0];
-      if (registration === undefined || profile === undefined || model === undefined) {
+      if (registration === undefined || profile === undefined) {
         throw new UtilityProviderHostError("CONFIG_INVALID");
       }
       if (signal.aborted) throw new UtilityProviderHostError("CANCELLED");
@@ -569,9 +569,10 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         }
         directMedia.validate(profile, lease.snapshot);
       }
+      const model = profile.models[0];
       return Object.freeze({
         mode: registration.mode,
-        model_id: model.model_id,
+        ...(model === undefined ? {} : { model_id: model.model_id }),
         provider_id: profile.provider_id,
       });
     } catch (error) {
@@ -921,22 +922,19 @@ function buildRegistry(
         profile,
         snapshot,
       });
-      const voiceCatalog = createUtilityTtsVoiceCatalogSource({
-        clock: dependencies.clock,
-        concurrency,
-        ...(directSpeech === undefined ? {} : { http: directSpeech.http }),
-        profile,
-        snapshot,
-      }, profile.models[0]!);
-      if (voiceCatalog !== undefined) {
-        const model = profile.models[0];
-        if (model === undefined) throw new TypeError("Direct Speech model is unavailable");
-        voiceCatalogs.set(voiceCatalogKey(profile.profile_id, model.model_id), voiceCatalog);
+      for (const model of profile.models) {
+        const voiceCatalog = createUtilityTtsVoiceCatalogSource({
+          clock: dependencies.clock,
+          concurrency,
+          ...(directSpeech === undefined ? {} : { http: directSpeech.http }),
+          profile,
+          snapshot,
+        }, model);
+        if (voiceCatalog !== undefined) {
+          voiceCatalogs.set(voiceCatalogKey(profile.profile_id, model.model_id), voiceCatalog);
+        }
       }
       if (profile.enabled) {
-        if (directSpeech === undefined) {
-          throw new TypeError("Direct Speech dependencies are unavailable");
-        }
         connectionTests.set(profile.profile_id, registration.connection);
       }
     } else if (identity === "openai-compatible@1.0.0") {
@@ -947,6 +945,16 @@ function buildRegistry(
         snapshot_id: snapshot.snapshot_id,
       });
       connectionTests.set(profile.profile_id, openAi.connection);
+      if (profile.provider_id === "openai-compatible") {
+        const refresh = createUtilityLlmModelRefresher({
+          clock: dependencies.clock,
+          concurrency,
+          http,
+          profile,
+          snapshot,
+        });
+        if (refresh !== undefined) modelRefreshers.set(profile.profile_id, refresh);
+      }
       registration = openAi;
     } else if (identity === "edge-speech@1.0.0") {
       const speech = requiredSpeech(dependencies);

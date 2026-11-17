@@ -23,6 +23,7 @@ export function TaskSessionRoute({
   taskSessionId,
   utilityReady,onOpenEpisodeOutput,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
+  workflowCatalogRevision = 0,
 }: {
   readonly api: OnePixApi;
   readonly onChanged?: (revision: number) => void;
@@ -38,6 +39,7 @@ export function TaskSessionRoute({
   readonly onLocateOutput?: ((taskId: TaskId, scope: WorkspaceFileScopeV1) => void) | undefined;
   readonly taskSessionId: TaskSessionId;
   readonly utilityReady: boolean;
+  readonly workflowCatalogRevision?: number;
   readonly onOpenEpisodeOutput?: (taskId: TaskId, projectId: ProjectId) => void;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
@@ -177,6 +179,7 @@ export function TaskSessionRoute({
             streamingReply: state.streamingReply,
           })}
           utilityReady={utilityReady}
+          workflowCatalogRevision={workflowCatalogRevision}
           onFileReferenceTargetChange={onFileReferenceTargetChange}
         />
       ) : (

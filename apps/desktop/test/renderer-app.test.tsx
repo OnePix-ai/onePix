@@ -3483,13 +3483,14 @@ describe("Standard Quick Create", () => {
     expect([...document.querySelectorAll("[data-provider-editor] details")]).toEqual([advanced]);
     expect(advanced).toHaveProperty("open",false);
 
+    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
     await userEvent.clear(screen.getByLabelText("Model ID"));
     await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-nano");
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "readOnly",
-      true,
+      false,
     );
     await userEvent.type(screen.getByLabelText("API key"), "provider-secret");
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
@@ -3684,7 +3685,7 @@ describe("Standard Quick Create", () => {
     );
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "readOnly",
-      true,
+      false,
     );
     expect(screen.getByLabelText("API key")).toBeDefined();
     expect(screen.queryByLabelText("Model ID")).toBeNull();
@@ -3696,7 +3697,7 @@ describe("Standard Quick Create", () => {
       name: "OpenAI-compatible Text",
     }));
     expect(screen.getByLabelText("Base URL")).toBeDefined();
-    expect(screen.getByLabelText("Model ID")).toBeDefined();
+    expect(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" })).toBeDefined();
     expect(screen.queryByRole("checkbox", { name: "JSON response support" }))
       .toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
@@ -3903,6 +3904,7 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://provider.example");
+    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
     await userEvent.clear(screen.getByLabelText("Model ID"));
     expect(save).toHaveProperty("disabled", true);
 
@@ -3911,7 +3913,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "readOnly",
-      true,
+      false,
     );
     expect(save).toHaveProperty("disabled", false);
 
@@ -3996,13 +3998,14 @@ describe("Standard Quick Create", () => {
     const orderedControls = [
       screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
-      screen.getByLabelText("Model ID"),
+      screen.getByRole("button", { name: "Add model" }),
+      screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }),
+      screen.getByRole("button", { name: "Remove model gpt-4.1-mini" }),
       screen.getByLabelText("Context window (tokens)"),
       screen.getByLabelText("Thinking interface"),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
-      screen.getByLabelText("Result origins"),
       screen.getByLabelText("API key"),
       screen.getByRole("button", { name: "Validate OpenAI-compatible Text" }),
       screen.getByRole("button", { name: "Save Provider" }),
@@ -4056,6 +4059,7 @@ describe("Standard Quick Create", () => {
       name: "OpenAI-compatible Text",
     }));
 
+    await userEvent.click(screen.getByRole("button", { name: `Edit model ${LONG_MODEL_ID}` }));
     const modelControl = screen.getByLabelText("Model ID");
     expect(modelControl.tagName).toBe("TEXTAREA");
     expect(modelControl).toHaveProperty("value", LONG_MODEL_ID);
@@ -4268,15 +4272,13 @@ describe("Standard Quick Create", () => {
     }));
     await userEvent.type(screen.getByLabelText("API key"), "first-secret");
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
     await userEvent.clear(screen.getByLabelText("Model ID"));
     await userEvent.type(screen.getByLabelText("Model ID"), "newer-model");
     await userEvent.type(screen.getByLabelText("API key"), "-newer");
     saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
     await screen.findByText("Provider saved");
-    expect(screen.getByLabelText("Model ID")).toHaveProperty(
-      "value",
-      "newer-model",
-    );
+    expect(within(screen.getByRole("group", { name: "Models" })).getByText("newer-model")).toBeDefined();
     expect(screen.getByLabelText("API key")).toHaveProperty(
       "value",
       "-newer",

@@ -101,6 +101,17 @@ function run(taskId: TaskId, status: TaskRunV1["status"]): TaskRunV1 {
     pipeline_id: "standard",
     pipeline_version: "1.0.0",
     provider_invocation_scope: "direct",
+    ...(status === "awaiting_review" ? {
+      review: {
+        artifacts: [],
+        checkpoint_digest: "a".repeat(64),
+        phase_id: "phase_waiting_for_review",
+        request_digest: "b".repeat(64),
+        schema_version: 1,
+        stage: "rough_cut",
+        work: { id: "work_waiting_for_review", revision: 1 },
+      },
+    } : {}),
     schema_version: 1,
     status,
     task_id: taskId,
@@ -135,6 +146,16 @@ function indexHarness(options: {
 }
 
 describe("ProviderRetainedReferenceIndex", () => {
+  it("retains a credential while its original task is waiting for review", async () => {
+    const harness = indexHarness({ runs: [run(TASK_ID, "awaiting_review")] });
+    await expect(harness.references.hasCredentialReferences(CREDENTIAL_REF, []))
+      .resolves.toBe(true);
+    await expect(harness.references.hasCredentialReferences(
+      "credential_01j00000000000000000000009" as CredentialRef,
+      [],
+    )).resolves.toBe(false);
+  });
+
   it("protects the separate catalog credential in both active and retained snapshots", async () => {
     const catalogRef = "credential_01j00000000000000000000009" as CredentialRef;
     const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [{ ...createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" }), model_catalog_credential_ref: catalogRef }] });

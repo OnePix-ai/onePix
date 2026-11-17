@@ -20,6 +20,16 @@ import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvid
 
 const ID = `task_session_${"a".repeat(26)}` as const;
 const NEXT_ID = `task_session_${"n".repeat(26)}` as const;
+const planningModel = {
+  model_id: "planning-model",
+  profile_id: `provider_profile_${"a".repeat(26)}`,
+  provider_id: "studio",
+};
+const removedModel = {
+  ...planningModel,
+  model_id: "removed-model",
+  profile_id: `provider_profile_${"b".repeat(26)}`,
+};
 
 function detail(revision = 1): TaskSessionDetailViewV1 {
   return {
@@ -783,6 +793,74 @@ describe("TaskSessionRoute", () => {
     await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
     expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({expected_revision:7,document_revision:1,expected_metadata_revision:2,message:"用选中的模型继续",agent_composition:vi.mocked(h.api.taskSession.update).mock.calls[0]![0].agent_composition});
     expect(h.send).not.toHaveBeenCalled();expect(screen.queryByText("继续修改",{exact:true})).toBeNull();expect(screen.getAllByRole("button",{name:"模型设置"})).toHaveLength(1);
+  });
+
+  it.each(["conversation", "new intent"] as const)(
+    "falls back to Automatic and keeps an exact surviving execution model for an inactive %s",
+    async (path) => {
+      const current = detail();
+      current.agent_composition = {
+        schema_version: 3,
+        source_selections: { knowledge: [], skills: [] },
+        model_overrides: { schema_version: 2, planning: removedModel, execution: { text: planningModel } },
+      };
+      if (path === "new intent") {
+        current.creation = {
+          schema_version: 2, task_session_id: ID, creation_id: "work_current",
+          aggregate_revision: 7, document_revision: 1, current_stage: "brief",
+          current_mode: "interactive", phase: "working",
+          recoverable_status: { code: "ready_to_continue", label: "Ready to continue" },
+          artifact_previews: { items: [], offset: 0, total_count: 0 },
+          confirmations: { items: [], offset: 0, total_count: 0 },
+        };
+      }
+      const { api, send, creationNewIntent } = renderRoute(vi.fn(), current);
+
+      await userEvent.click(await screen.findByRole("button", { name: "模型设置" }));
+      const planning = screen.getByRole<HTMLSelectElement>("combobox", { name: /^规划/u });
+      expect(planning.selectedOptions[0]?.textContent).toBe("自动");
+      expect(within(planning).getByRole<HTMLOptionElement>("option", { name: "Planning model" }).selected).toBe(false);
+      expect(within(planning).queryByRole("option", { name: "不可用的模型选择" })).toBeNull();
+      expect(api.taskSession.update).not.toHaveBeenCalled();
+
+      await userEvent.type(screen.getByRole("textbox", { name: "对话消息" }), "继续制作新的短片");
+      await userEvent.click(screen.getByRole("button", { name: "开始" }));
+      const reconciled = {
+        schema_version: 3,
+        source_selections: { knowledge: [], skills: [] },
+        model_overrides: { schema_version: 2, planning: null, execution: { text: planningModel } },
+      };
+      if (path === "conversation") {
+        await waitFor(() => expect(send).toHaveBeenCalledOnce());
+        expect(api.taskSession.update).toHaveBeenCalledWith(expect.objectContaining({
+          agent_composition: reconciled, expected_revision: 1,
+        }));
+        expect(send).toHaveBeenCalledWith(expect.objectContaining({ expected_revision: 2 }));
+      } else {
+        await waitFor(() => expect(creationNewIntent).toHaveBeenCalledOnce());
+        expect(creationNewIntent).toHaveBeenCalledWith(expect.objectContaining({ agent_composition: reconciled }));
+        expect(api.taskSession.update).not.toHaveBeenCalled();
+        expect(send).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("shows the pinned model of a running task even when it is absent from current settings", async () => {
+    const current = detail();
+    current.phase = "running";
+    current.agent_composition = {
+      schema_version: 3,
+      source_selections: { knowledge: [], skills: [] },
+      model_overrides: { schema_version: 2, planning: removedModel },
+    };
+    const { api, send } = renderRoute(vi.fn(), current);
+
+    await userEvent.click(await screen.findByRole("button", { name: "模型设置" }));
+    const planning = screen.getByRole<HTMLSelectElement>("combobox", { name: /^规划/u });
+    expect(planning.selectedOptions[0]?.textContent).toBe(removedModel.model_id);
+    expect(planning.disabled).toBe(true);
+    expect(api.taskSession.update).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("recovers preserved old selection with exact refs and waits for persistence before sending; failed saves restore prior selection",async()=>{

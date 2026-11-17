@@ -4,7 +4,7 @@ import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
 import { createProviderFailure } from "../core/failure.js";
 import { snapshotLlmAdapterDependencies, type LlmAdapterDependencies } from "../llm/adapter.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
-import { arkAgentPlanModels, ARK_AGENT_PLAN_CATALOG_VERSION } from "./catalog.js";
+import { arkAgentPlanModels, arkAgentPlanPendingModelDescriptor } from "./catalog.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 
 const entries = z.array(z.object({ ModelID: modelIdSchema.refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value)) }).passthrough()).min(1).max(10000);
@@ -15,15 +15,12 @@ export function parseArkAgentPlanModelCatalog(body: Uint8Array, profile: SafePro
     const parsed = z.object({ Datas: z.unknown().optional(), Result: z.object({ Datas: z.unknown().optional(), Error: z.unknown().optional() }).passthrough().optional(), ResponseMetadata: z.object({ Error: z.unknown().optional() }).passthrough().optional(), Error: z.unknown().optional() }).passthrough().parse(parseBoundedProviderJson(body));
     if (parsed.Error !== undefined || parsed.ResponseMetadata?.Error !== undefined || parsed.Result?.Error !== undefined || parsed.Datas !== undefined && parsed.Result?.Datas !== undefined) throw new TypeError();
     const listed = entries.parse(parsed.Datas ?? parsed.Result?.Datas);
-    const manifest = arkAgentPlanModels(), known = new Map(manifest.map(model => [model.model_id, model]));
-    const models = new Map(profile.models
-      .filter(model => !isUnsupportedModelCatalogId(model.model_id))
-      .map(model => [model.model_id, model]));
+    const previous = new Map(profile.models.map(model => [model.model_id, model]));
+    const models = new Map(arkAgentPlanModels().map(model => [model.model_id, previous.get(model.model_id) ?? model]));
     for (const { ModelID } of listed) {
-      if (isUnsupportedModelCatalogId(ModelID)) continue;
-      const model = known.get(ModelID);
-      if (model) models.set(ModelID, models.get(ModelID) ?? model);
-      else if (!models.has(ModelID)) models.set(ModelID, modelDescriptorSchema.parse({ adapter: profile.adapter, provider_id: profile.provider_id, version: ARK_AGENT_PLAN_CATALOG_VERSION, model_id: ModelID, catalog_status: "pending", capabilities: [], input_modalities: [], output_modalities: [], parameter_schema: { type: "object", properties: {}, additionalProperties: false }, verified: false }));
+      if (!isUnsupportedModelCatalogId(ModelID) && !models.has(ModelID)) {
+        models.set(ModelID, arkAgentPlanPendingModelDescriptor(ModelID));
+      }
     }
     if (models.size > 10000) throw new TypeError();
     return Object.freeze([...models.values()].sort((left, right) => left.model_id < right.model_id ? -1 : left.model_id > right.model_id ? 1 : 0).map(model => Object.freeze(modelDescriptorSchema.parse(model))));

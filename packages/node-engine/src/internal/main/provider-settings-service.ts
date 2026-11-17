@@ -7,6 +7,8 @@ import {
   providerAliasSchema,
   providerProfileDraftSchema,
   providerProfileIdSchema,
+  providerTemplateHasEditableModelList,
+  providerTemplateSupportsProxy,
   safeProviderProfileV4Schema,
   normalizeProviderAlias,
   type CredentialRef,
@@ -21,6 +23,7 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  arkAgentPlanPendingModelDescriptor,
   assertProfileMatchesProviderTemplate,
   canonicalProviderTemplateLimits,
 
@@ -28,6 +31,7 @@ import {
   normalizeModelCapabilityEvidence,
   createProfileFromProviderTemplate,
   providerTemplateById,
+  tokenPlanManualModelDescriptor,
 } from "@onepix/provider-adapters";
 
 import type { AtomicFileAdapter } from "./credential-service.js";
@@ -447,9 +451,10 @@ implements PersistentProviderSettingsServiceContract {
         ...(command.config === undefined ? {} : { config: command.config }),
         ...(command.endpoint === undefined ? {} : { endpoint: command.endpoint }),
         ...(command.limits === undefined ? {} : { limits: command.limits }),
-        ...(command.model_ids === undefined
-          ? {}
-          : { model_ids: command.model_ids }),
+        ...((command.model_ids !== undefined || (providerTemplateHasEditableModelList(template) &&
+          template.model_catalog?.descriptor_source !== "pinned"))
+          ? { model_ids: command.model_ids ?? [] }
+          : {}),
         ...(command.model_settings === undefined ? {} : { model_settings: command.model_settings }),
         alias,
         profile_id: profileId,
@@ -565,7 +570,7 @@ implements PersistentProviderSettingsServiceContract {
   ): Promise<PreparedProviderSettingsUpdate> {
     try {
       const profileId = providerProfileIdSchema.parse(profileIdValue);
-      const models = modelDescriptorSchema.array().min(1).max(10_000).parse(modelsValue);
+      const models = modelDescriptorSchema.array().max(10_000).parse(modelsValue);
       const existingIndex = this.#current.profiles.findIndex(
         ({ profile_id }) => profile_id === profileId,
       );
@@ -770,20 +775,14 @@ implements PersistentProviderSettingsServiceContract {
         ({ profile_id }) => profile_id === command.profile_id,
       );
       if (profile === undefined) throw profileNotFound();
-      if (Object.values(this.#current.defaults).some(
-        (selection) => selection?.profile_id === profile.profile_id,
-      )) {
-        throw new ProviderSettingsServiceError(
-          "PROVIDER_PROFILE_DEFAULT",
-          "Provider profile is a current default",
-        );
-      }
       return this.#prepareCandidate(profile, {
         agent_defaults: clearAgentDefaultsForProfile(
           this.#current.agent_defaults,
           profile.profile_id,
         ),
-        defaults: this.#current.defaults,
+        defaults: Object.fromEntries(Object.entries(this.#current.defaults).filter(
+          ([, selection]) => selection?.profile_id !== profile.profile_id,
+        )),
         profiles: this.#current.profiles.filter(
           ({ profile_id }) => profile_id !== profile.profile_id,
         ),
@@ -950,41 +949,21 @@ export function reconstructEditableProfile(
     }
     endpoint = { ...endpoint, progress: command.endpoint.progress };
   }
-
-  const editableModelId = hasEditableField(template, "model-id", "model_id");
-  let models: SafeProviderProfileV4["models"];
-  if (template.model_catalog?.mode === "refreshable") {
-    const isUnconfiguredCanonical = canonicalProviderJson(current.models) ===
-      canonicalProviderJson(base.models);
-    if (
-      command.model_ids !== undefined &&
-      (!isUnconfiguredCanonical || command.model_ids.length !== base.models.length)
-    ) {
-      throw new TypeError("Refreshed provider model catalogs are not directly editable");
-    }
-    models = command.model_ids === undefined
-      ? current.models.map((model) => ({ ...model }))
-      : base.models.map((model, index) => ({
-          ...model,
-          model_id: command.model_ids?.[index] ?? model.model_id,
-        }));
-  } else {
-    let modelIds = editableModelId
-      ? current.models.map(({ model_id }) => model_id)
-      : base.models.map(({ model_id }) => model_id);
-    if (command.model_ids !== undefined) {
-      if (!editableModelId || command.model_ids.length !== base.models.length) {
-        throw new TypeError("Provider model identity is not editable");
-      }
-      modelIds = [...command.model_ids];
-    }
-    models = base.models.map((model, index) => ({
-      ...model,
-      model_id: modelIds[index]!,
-    }));
+  const proxyUpdate = command.endpoint?.proxy;
+  if (proxyUpdate !== undefined && !providerTemplateSupportsProxy(template)) {
+    throw new TypeError("Provider endpoint proxy is not editable");
+  }
+  const proxy = proxyUpdate === undefined ? current.endpoint.proxy : proxyUpdate;
+  if (endpoint.kind === "https") {
+    endpoint = { ...endpoint, proxy };
+  } else if (proxy !== null) {
+    throw new TypeError("Provider endpoint proxy requires HTTPS");
   }
 
-  models = mergeModelCapabilityEvidence(current, models).models;
+  const membership = command.model_ids === undefined
+    ? current.models
+    : replaceModelMembership(current.models, base.models, template, command.model_ids);
+  let models = mergeModelCapabilityEvidence(current, membership).models;
   if (command.model_settings !== undefined) {
     if (new Set(command.model_settings.map(value => value.model_id)).size !== command.model_settings.length) throw new TypeError("Model settings must be unique");
     for (const settings of command.model_settings) {
@@ -1016,6 +995,31 @@ export function reconstructEditableProfile(
     models,
     result_origins: editableResultOrigins(endpoint, template),
   }, template);
+}
+
+function replaceModelMembership(
+  current: readonly ModelDescriptor[],
+  canonical: readonly ModelDescriptor[],
+  template: ProviderTemplate,
+  modelIds: readonly string[],
+): readonly ModelDescriptor[] {
+  if (!providerTemplateHasEditableModelList(template) || new Set(modelIds).size !== modelIds.length ||
+      modelIds.some((id) => id.trim() !== id || /[\p{Cc}\p{Cf}]/u.test(id))) {
+    throw new TypeError("Provider model list is invalid or fixed by the adapter");
+  }
+  const known = new Map(canonical.map((model) => [model.model_id, model]));
+  for (const model of current) known.set(model.model_id, model);
+  return [...modelIds].sort().map((modelId) => {
+    const existing = known.get(modelId);
+    if (existing !== undefined) return existing;
+    if (template.provider_id === "aliyun-token-plan") return tokenPlanManualModelDescriptor(modelId);
+    if (template.provider_id === "volcengine-agent-plan") return arkAgentPlanPendingModelDescriptor(modelId);
+    const [prototype] = canonical;
+    if (prototype === undefined || canonical.length !== 1 || template.model_catalog?.descriptor_source !== undefined) {
+      throw new TypeError("Provider adapter has no model descriptor for this ID");
+    }
+    return { ...prototype, model_id: modelId };
+  });
 }
 
 function mergeEditableLimits(
@@ -1356,7 +1360,7 @@ function assertGlobalModelSettingScopes(
   }
 }
 
-function updateAgentDefaults(
+export function updateAgentDefaults(
   current: ProviderAgentDefaults,
   profile: SafeProviderProfileV4,
 ): ProviderAgentDefaults {

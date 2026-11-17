@@ -213,6 +213,7 @@ export function NewTaskWorkspace({
             onFileReferenceTargetChange={setDurableFileTarget}
             onOpened={onTaskSessionCreated}
             utilityReady={creationReady}
+            workflowCatalogRevision={workflowCatalogRevision}
           /> : <NewAgentTaskComposer
             api={api}
             contextControls={contextControls}
@@ -245,12 +246,13 @@ export function NewTaskWorkspace({
   );
 }
 
-function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpened, utilityReady,onFileReferenceTargetChange}: {
+function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpened, utilityReady,onFileReferenceTargetChange,workflowCatalogRevision}: {
   readonly api: OnePixApi;
   readonly taskSessionId: TaskSessionId;
   readonly onActiveChange: (active: boolean) => void;
   readonly onOpened: (taskSessionId: TaskSessionId) => void;
   readonly utilityReady: boolean;
+  readonly workflowCatalogRevision: number;
   readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }) {
   const {t} = useI18n();
@@ -268,7 +270,7 @@ function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpene
   if (!state.detail) return error ?? <p role="status">{t("taskSession.loading")}</p>;
   return <>
     {error}
-    <AgentTaskConversation onFileReferenceTargetChange={onFileReferenceTargetChange} onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} run={run}
+    <AgentTaskConversation onFileReferenceTargetChange={onFileReferenceTargetChange} onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} workflowCatalogRevision={workflowCatalogRevision} run={run}
       {...(state.operation === undefined ? {} : {operation: state.operation})}
       {...(state.streamingReply === undefined ? {} : {streamingReply: state.streamingReply})}/>
   </>;

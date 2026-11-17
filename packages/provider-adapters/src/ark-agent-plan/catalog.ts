@@ -8,6 +8,21 @@ export const ARK_AGENT_PLAN_CATALOG_VERSION = "2026-11-05";
 export const ARK_AGENT_PLAN_ORIGIN = "https://ark.cn-beijing.volces.com";
 export const ARK_AGENT_PLAN_BASE_PATH = "/api/plan/v3";
 
+export function arkAgentPlanPendingModelDescriptor(modelId: string): ModelDescriptor {
+  return modelDescriptorSchema.parse({
+    adapter: ARK_AGENT_PLAN_ADAPTER,
+    provider_id: ARK_AGENT_PLAN_ID,
+    version: ARK_AGENT_PLAN_CATALOG_VERSION,
+    model_id: modelId,
+    catalog_status: "pending",
+    capabilities: [],
+    input_modalities: [],
+    output_modalities: [],
+    parameter_schema: { type: "object", properties: {}, additionalProperties: false },
+    verified: false,
+  });
+}
+
 // Official Agent Plan supported models, checked 2026-11-05:
 // https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview
 const textModels = [

@@ -15,10 +15,11 @@ export function mergeModelCapabilityEvidence(
   current: SafeProviderProfileV4,
   models: readonly ModelDescriptor[],
 ): SafeProviderProfileV4 {
+  const previousModels = new Map(current.models.map((model) => [model.model_id, model]));
   const merged = normalizeModelCapabilityEvidence({
     ...current,
     models: models.map(({ capability_observations: _untrusted, ...model }) => {
-      const previous = current.models.find((entry) => entry.model_id === model.model_id);
+      const previous = previousModels.get(model.model_id);
       return { ...model, ...(previous?.reasoning_capability === undefined ? {} : { reasoning_capability: previous.reasoning_capability }), ...(previous?.context_window_tokens === undefined ? {} : { context_window_tokens: previous.context_window_tokens }), ...(previous?.capability_observations === undefined ? {} : { capability_observations: previous.capability_observations }) };
     }),
   });

@@ -21,6 +21,7 @@ export {
   TOKEN_PLAN_TASK_PATH,
   TOKEN_PLAN_TTS_PATH,
   TOKEN_PLAN_VIDEO_PATH,
+  tokenPlanManualModelDescriptor,
   tokenPlanModelBindingFor,
   tokenPlanModelBindingForDescriptor,
   tokenPlanPersonalTemplate,

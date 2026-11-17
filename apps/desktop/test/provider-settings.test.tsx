@@ -11,6 +11,8 @@ import {
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
+import { providerTemplateHasEditableModelList } from "@onepix/model-ports";
+
 import type { OnePixApi } from "../src/preload/api.js";
 import { ProviderSettings } from
   "../src/renderer/src/features/settings/ProviderSettings.js";
@@ -189,6 +191,7 @@ const PROFILES: RendererProviderProfile[] = [
     profile_id: `${PROFILE_ID.slice(0, -1)}6`,
     provider_id: "kling",
     result_origins: ["https://cdn.klingai.com"],
+    result_sources: { origins: ["https://cdn.klingai.com"], provider_managed: true },
   }),
   EDGE_PROFILE,
 ];
@@ -344,7 +347,7 @@ function harness(
         mode: selected.connection_mode === "remote-safe"
           ? "remote-safe"
           : "local-validation",
-        model_id: selected.models[0]!.model_id,
+        model_id: selected.models[0]?.model_id ?? "discovery",
         provider_id: selected.provider_id,
       };
     });
@@ -357,12 +360,32 @@ function harness(
       if (current === undefined) throw new Error("Missing profile ID");
       const limits = { ...current.limits };
       Object.assign(limits, draft.limits);
+      const template = templates.find(({ template_id }) => template_id === current.template_id);
+      const models = draft.model_ids?.map(modelId => {
+        const descriptor = current.models.find(model => model.model_id === modelId) ??
+          (template === undefined ? undefined : rendererTemplateDefaults(template).models[0]);
+        if (descriptor === undefined) throw new Error("No model descriptor in fixture");
+        return { ...descriptor, model_id: modelId };
+      }) ?? current.models;
       const committed = {
         ...current,
         alias: draft.alias ?? current.alias,
         enabled: draft.enabled ?? current.enabled,
         credential_configured: true,
         limits,
+        models: models.map(model => {
+          const settings = draft.model_settings?.find(value => value.model_id === model.model_id);
+          return settings === undefined ? model : {
+            ...model,
+            context_window_tokens: settings.context_window_tokens === null
+              ? undefined : settings.context_window_tokens ?? model.context_window_tokens,
+            reasoning_capability: settings.reasoning_capability === null
+              ? undefined : settings.reasoning_capability ?? model.reasoning_capability,
+          };
+        }),
+        endpoint: current.endpoint.kind === "https" && draft.endpoint?.proxy !== undefined
+          ? { ...current.endpoint, proxy: draft.endpoint.proxy }
+          : current.endpoint,
       };
       const currentProjection = current as RendererProviderProfile & {
         readonly editable_config?: Readonly<Record<string, unknown>>;
@@ -408,11 +431,13 @@ function harness(
           : template.profile_defaults.endpoint.kind === "edge-speech"
           ? template.profile_defaults.endpoint
           : { ...template.profile_defaults.endpoint, origin: command.endpoint.origin },
-        models: template.profile_defaults.models.map((model, index) => ({
+        models: (providerTemplateHasEditableModelList(template) &&
+          template.model_catalog?.descriptor_source !== "pinned"
+          ? []
+          : template.profile_defaults.models).map((model) => ({
           ...model,
           capabilities: [...model.capabilities],
           input_modalities: [...model.input_modalities],
-          model_id: command.model_ids?.[index] ?? model.model_id,
           output_modalities: [...model.output_modalities],
         })),
         limits: { ...template.profile_defaults.limits },
@@ -835,11 +860,11 @@ describe("ProviderSettings localization", () => {
     expect(screen.getByRole("button", {
       name: "启用 OpenAI-compatible Text",
     })).toBeDefined();
-    expect(screen.getByLabelText("模型 ID")).toBeDefined();
+    expect(screen.getByRole("button", { name: "添加模型" })).toBeDefined();
     expect(screen.getByLabelText("超时（毫秒）")).toBeDefined();
     expect(screen.getByLabelText("并发数")).toBeDefined();
     expect(screen.getByLabelText("代理地址（可选）")).toBeDefined();
-    expect(screen.getByLabelText("结果来源地址")).toBeDefined();
+    expect(screen.queryByLabelText("结果来源地址")).toBeNull();
     expect(screen.getByLabelText("API Key")).toBeDefined();
     expect(screen.getByRole("button", {
       name: "验证 OpenAI-compatible Text",
@@ -857,14 +882,20 @@ describe("ProviderSettings localization", () => {
 });
 
 describe("ProviderSettings text model capabilities", () => {
-  it("previews the effective Agent input budget when a model context window is declared", async () => {
+  async function openNewModel() {
     const template = providerTemplateById("oneapi") as RendererProviderTemplate;
     const fixture = harness([], [template]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
-
     await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Add model" }));
     fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "custom-text-model" } });
     await userEvent.click(screen.getByText("Advanced model capabilities"));
+    return fixture;
+  }
+
+  it("previews the effective Agent input budget when a model context window is declared", async () => {
+    await openNewModel();
 
     expect(screen.getByText(/131,072 tokens \(onePix fallback\)/u)).toBeDefined();
     expect(screen.getByText(/Effective Agent input budget is 90,112 tokens/u)).toBeDefined();
@@ -878,20 +909,15 @@ describe("ProviderSettings text model capabilities", () => {
     expect(screen.getByText(/Effective Agent input budget is 90,112 tokens/u)).toBeDefined();
   });
 
-  it("saves optional capabilities for the exact model ID entered during creation", async () => {
-    const template = providerTemplateById("oneapi") as RendererProviderTemplate;
-    const fixture = harness([], [template]);
-    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+  it("saves optional capabilities for a newly added model", async () => {
+    const fixture = await openNewModel();
 
-    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
-    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "custom-text-model" } });
-    await userEvent.click(screen.getByText("Advanced model capabilities"));
     fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
     await userEvent.selectOptions(screen.getByLabelText("Thinking interface"), "reasoning-effort");
     await userEvent.click(screen.getByRole("checkbox", { name: "xhigh" }));
-    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
-    expect(fixture.create).toHaveBeenCalledWith(expect.objectContaining({
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
       model_ids: ["custom-text-model"],
       model_settings: [{
         model_id: "custom-text-model", context_window_tokens: 65_536,
@@ -900,23 +926,17 @@ describe("ProviderSettings text model capabilities", () => {
     }));
   });
 
-  it("leaves capabilities unspecified when the model ID changes", async () => {
-    const template = providerTemplateById("oneapi") as RendererProviderTemplate;
-    const fixture = harness([], [template]);
-    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+  it("leaves unsaved capabilities unspecified when the model ID changes", async () => {
+    const fixture = await openNewModel();
 
-    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
-    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "original-text-model" } });
-    await userEvent.click(screen.getByText("Advanced model capabilities"));
-    const contextWindow = screen.getByLabelText("Context window (tokens)");
-    fireEvent.change(contextWindow, { target: { value: "2097153" } });
-    expect(screen.getByRole("button", { name: "Create provider" })).toHaveProperty("disabled", true);
+    fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "2097153" } });
+    await userEvent.click(screen.getByRole("button", { name: "Edit model custom-text-model" }));
     fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "different-text-model" } });
     expect(screen.getByLabelText("Context window (tokens)")).toHaveProperty("value", "");
-    await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
-    expect(fixture.create.mock.calls[0]?.[0]).toMatchObject({ model_ids: ["different-text-model"] });
-    expect(fixture.create.mock.calls[0]?.[0]).not.toHaveProperty("model_settings");
+    expect(fixture.update.mock.calls[0]?.[0]).toMatchObject({ model_ids: ["different-text-model"] });
+    expect(fixture.update.mock.calls[0]?.[0]).not.toHaveProperty("model_settings");
   });
 });
 
@@ -1322,66 +1342,218 @@ describe("ProviderSettings Token Plan Personal", () => {
     });
   });
 
-  it("uses Test to authenticate and replace the pending catalog without generation", async () => {
-    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+  it("uses Test to authenticate without changing the disabled profile's model list", async () => {
+    const fixture = harness([{ ...TOKEN_PLAN_PROFILE, enabled: false, models: [] }], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
     await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
     await userEvent.click(screen.getByRole("button", { name: "Test My Token Plan" }));
 
-    expect(fixture.refreshModels).toHaveBeenCalledWith(TOKEN_PLAN_PROFILE.profile_id);
-    expect(fixture.test).not.toHaveBeenCalled();
+    expect(fixture.refreshModels).not.toHaveBeenCalled();
+    expect(fixture.test).toHaveBeenCalledExactlyOnceWith(TOKEN_PLAN_PROFILE.profile_id);
     expect(await screen.findByText("Connection successful")).toBeDefined();
+    expect(within(screen.getByRole("group", { name: "Models" })).getByText("No models configured.")).toBeDefined();
   });
 });
 
+const OLLAMA_TEMPLATE = providerTemplateById("ollama") as RendererProviderTemplate;
+const ollamaDefaults = rendererTemplateDefaults(OLLAMA_TEMPLATE);
+const OLLAMA_PROFILE = profile({
+  ...ollamaDefaults,
+  display_name: OLLAMA_TEMPLATE.display_name,
+  enabled: true,
+  models: [{ ...ollamaDefaults.models[0]!, model_id: "current-model" }],
+  profile_id: PROFILE_ID,
+  provider_id: OLLAMA_TEMPLATE.provider_id,
+  template_id: OLLAMA_TEMPLATE.template_id,
+});
+
 describe("ProviderSettings model refresh", () => {
-  it("refreshes one template-declared catalog by profile ID and renders the safe models", async () => {
-    const refreshableProfile: RendererProviderProfile = {
-      ...PROFILES[0]!,
-      alias: "OpenAI Primary",
+  it.each([
+    ["openai", ["gpt-4.1-mini"]],
+    ["deepseek", ["deepseek-chat", "deepseek-reasoner"]],
+  ] as const)("offers refresh alongside manually configured %s models", async (templateId, modelIds) => {
+    const template = providerTemplateById(templateId) as RendererProviderTemplate;
+    const defaults = rendererTemplateDefaults(template);
+    const configuredProfile = profile({
+      ...defaults,
       connection_mode: "remote-safe",
       credential_configured: true,
-      display_name: "OpenAI",
+      display_name: template.display_name,
       enabled: true,
-      models: [{
-        ...PROFILES[0]!.models[0]!,
-        model_id: "current-model",
-        provider_id: "openai",
-      }],
-      provider_id: "openai",
-      template_id: "openai",
-    };
-    const refreshableTemplate = {
-      ...providerTemplate(refreshableProfile, [
-        { kind: "model-id" as const, name: "model_id" },
-      ]),
-      model_catalog: {
-        max_models: 10_000 as const,
-        mode: "refreshable" as const,
-      },
-    };
-    const fixture = harness([refreshableProfile], [refreshableTemplate]);
+      models: modelIds.map(model_id => ({ ...defaults.models[0]!, model_id })),
+      profile_id: PROFILE_ID,
+      provider_id: template.provider_id,
+      template_id: template.template_id,
+    });
+    const fixture = harness([configuredProfile], [template]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: template.display_name }));
 
-    await userEvent.click(await screen.findByRole("button", {
-      name: "OpenAI Primary OpenAI",
-    }));
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", false);
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
+    for (const modelId of modelIds) {
+      expect(screen.getAllByRole("listitem").some(item => item.textContent === modelId)).toBe(true);
+    }
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update.mock.calls[0]?.[0]).not.toHaveProperty("model_ids");
+  });
+
+  it("saves added, renamed, and removed IDs as one edited model list", async () => {
+    const secondary = { ...OLLAMA_PROFILE.models[0]!, model_id: "second-model" };
+    const fixture = harness([{ ...OLLAMA_PROFILE, models: [...OLLAMA_PROFILE.models, secondary] }], [OLLAMA_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Ollama" }));
+
+    await userEvent.click(screen.getByRole("button", { name: "Edit model current-model" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "renamed-model" } });
+    await userEvent.click(screen.getByRole("button", { name: "Remove model second-model" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "manual-model" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    expect(await screen.findByText("Provider saved")).toBeDefined();
+    expect(fixture.update.mock.calls[0]?.[0].model_ids).toEqual(["renamed-model", "manual-model"]);
+    expect(within(screen.getByRole("group", { name: "Models" })).getByText("manual-model")).toBeDefined();
+  });
+
+  it("can remove the last manually configured model", async () => {
+    const fixture = harness([OLLAMA_PROFILE], [OLLAMA_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Ollama" }));
+    await userEvent.click(screen.getByRole("button", { name: "Remove model current-model" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    expect(await screen.findByText("Provider saved")).toBeDefined();
+    expect(fixture.update.mock.calls[0]?.[0].model_ids).toEqual([]);
+  });
+
+  it("keeps model edits after a failed refresh and replaces them after a successful refresh", async () => {
+    const fixture = harness([OLLAMA_PROFILE], [OLLAMA_TEMPLATE]);
+    fixture.refreshModels.mockRejectedValueOnce(new Error("provider unavailable"));
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Ollama" }));
+    await userEvent.click(screen.getByRole("button", { name: "Add model" }));
+    fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "manual-model" } });
+    const models = within(screen.getByRole("group", { name: "Models" }));
+    const refresh = screen.getByRole("button", { name: "Refresh models" });
+
+    await userEvent.click(refresh);
+    expect(await screen.findByText("Model refresh failed.")).toBeDefined();
+    expect(models.getByText("manual-model")).toBeDefined();
+    await userEvent.click(refresh);
+    expect(await screen.findByText("Models refreshed")).toBeDefined();
+    expect(models.queryByText("manual-model")).toBeNull();
+    expect(models.getByText("alpha-model")).toBeDefined();
+
+    await userEvent.click(models.getByRole("button", { name: "Remove model alpha-model" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(fixture.update.mock.calls[0]?.[0].model_ids).toEqual(["current-model"]);
+  });
+
+  it("refreshes the Ollama catalog by profile ID and preserves the refreshed models on save", async () => {
+    const fixture = harness([OLLAMA_PROFILE], [OLLAMA_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Ollama" }));
     await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
 
-    expect(fixture.refreshModels).toHaveBeenCalledWith(refreshableProfile.profile_id);
+    expect(fixture.refreshModels).toHaveBeenCalledWith(OLLAMA_PROFILE.profile_id);
     expect(await screen.findByText("Models refreshed")).toBeDefined();
     expect(screen.getAllByText("alpha-model").length).toBeGreaterThan(0);
     expect(screen.getAllByText("current-model").length).toBeGreaterThan(0);
     expect(screen.queryByLabelText("Model ID")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
     const command = fixture.update.mock.calls.at(-1)?.[0];
-    expect(command).toEqual({
-      alias: "OpenAI Primary",
-      profile_id: refreshableProfile.profile_id,
+    expect(command).toMatchObject({
+      alias: "Ollama",
+      profile_id: OLLAMA_PROFILE.profile_id,
     });
     expect(command).not.toHaveProperty("model_ids");
+    expect(screen.getAllByText("alpha-model").length).toBeGreaterThan(0);
+  });
+
+  it("keeps refresh available for a provider-discovered catalog", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+
+    expect(await screen.findByText("Models refreshed")).toBeDefined();
+    expect(fixture.refreshModels).toHaveBeenCalledExactlyOnceWith(TOKEN_PLAN_PROFILE.profile_id);
+  });
+
+  it("shows Token Plan models pending until a successful refresh validates them", async () => {
+    const reviewed = TOKEN_PLAN_PROFILE.models.find(model => model.capabilities.includes("text"))!;
+    const pending = {
+      ...reviewed,
+      catalog_status: "pending" as const,
+      capabilities: [],
+      input_modalities: [],
+      output_modalities: [],
+      verified: false,
+    };
+    const fixture = harness([{ ...TOKEN_PLAN_PROFILE, enabled: false, models: [pending] }], [TOKEN_PLAN_TEMPLATE]);
+    fixture.refreshModels.mockResolvedValueOnce({
+      models: [reviewed],
+      profile_id: TOKEN_PLAN_PROFILE.profile_id,
+      stale: false,
+    });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    const models = within(screen.getByRole("group", { name: "Models" }));
+    expect(models.getByText(reviewed.model_id)).toBeDefined();
+    expect(models.getByText("Pending validation")).toBeDefined();
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+    expect(await screen.findByText("Models refreshed")).toBeDefined();
+    expect(models.getByText(reviewed.model_id)).toBeDefined();
+    expect(models.queryByText("Pending validation")).toBeNull();
+    expect(models.getByRole("button", { name: `Edit model ${reviewed.model_id}` })).toBeDefined();
+  });
+
+  it("restores download sources and planning verification from the saved catalog", async () => {
+    const planningModel = TOKEN_PLAN_PROFILE.models.find(model => model.capabilities.includes("text"))!;
+    const projected = {
+      ...TOKEN_PLAN_PROFILE,
+      models: TOKEN_PLAN_PROFILE.models.map(model => model.model_id === planningModel.model_id
+        ? { ...model, planning_capability: "supported" as const, planning_verification_key: "a".repeat(64) }
+        : model),
+    };
+    const fixture = harness([projected], [TOKEN_PLAN_TEMPLATE], {
+      agent_defaults: { planning: {
+        model_id: planningModel.model_id,
+        profile_id: projected.profile_id,
+        provider_id: projected.provider_id,
+      } },
+      defaults: {},
+    });
+    const verify = vi.spyOn(fixture.api.providers, "probeModelCapabilities");
+    const readSettings = fixture.api.providers.settings;
+    let catalogRefreshed = false;
+    fixture.api.providers.settings = async () => {
+      const settings = await readSettings();
+      return catalogRefreshed ? {
+        ...settings,
+        profiles: settings.profiles.map((entry) => ({
+          ...entry,
+          result_sources: { origins: ["https://dashscope.aliyuncs.com"], provider_managed: true },
+        })),
+      } : settings;
+    };
+    fixture.refreshModels.mockImplementationOnce(async (profile_id) => {
+      catalogRefreshed = true;
+      return { models: TOKEN_PLAN_PROFILE.models, profile_id, stale: false };
+    });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    expect(screen.queryByRole("group", { name: "Result origins" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+    const sources = await screen.findByRole("group", { name: "Result origins" });
+    expect(within(sources).getByText("https://dashscope.aliyuncs.com")).toBeDefined();
+    expect(verify).not.toHaveBeenCalled();
   });
 
   it("does not expose model refresh for templates without closed refresh metadata", async () => {
@@ -1393,32 +1565,14 @@ describe("ProviderSettings model refresh", () => {
     expect(screen.queryByRole("button", { name: "Refresh models" })).toBeNull();
   });
 
-  it("keeps refresh unavailable for a disabled refreshable profile", async () => {
-    const refreshableProfile: RendererProviderProfile = {
-      ...PROFILES[0]!,
-      credential_configured: true,
-      enabled: false,
-      provider_id: "openai",
-      template_id: "openai",
-    };
-    const refreshableTemplate = {
-      ...providerTemplate(refreshableProfile, [
-        { kind: "model-id" as const, name: "model_id" },
-      ]),
-      model_catalog: {
-        max_models: 10_000 as const,
-        mode: "refreshable" as const,
-      },
-    };
-    const fixture = harness([refreshableProfile], [refreshableTemplate]);
+  it("can refresh a disabled profile with no required credential", async () => {
+    const fixture = harness([{ ...OLLAMA_PROFILE, enabled: false }], [OLLAMA_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
-    await userEvent.click(await screen.findByRole("button", {
-      name: refreshableProfile.alias,
-    }));
+    await userEvent.click(await screen.findByRole("button", { name: "Ollama" }));
 
-    expect(screen.getByRole("button", { name: "Refresh models" }))
-      .toHaveProperty("disabled", true);
-    expect(fixture.refreshModels).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+    expect(await screen.findByText("Models refreshed")).toBeDefined();
+    expect(fixture.refreshModels).toHaveBeenCalledExactlyOnceWith(OLLAMA_PROFILE.profile_id);
   });
 });
 
@@ -1589,14 +1743,16 @@ describe("ProviderSettings direct media profiles", () => {
     expect(await screen.findByText("Configuration valid")).toBeDefined();
   });
 
-  it("hands off typed Kling credentials and editable result origins without persisting mode", async () => {
+  it("hands off typed Kling credentials and displays the approved download sources as a list", async () => {
     const fixture = harness();
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
     await userEvent.click(await screen.findByRole("button", { name: "Kling Video" }));
 
     await userEvent.type(screen.getByLabelText("Access Key"), "access-key");
     await userEvent.type(screen.getByLabelText("Secret Key"), "secret-key");
-    expect(screen.getByLabelText("Result origins")).toHaveProperty("readOnly", true);
+    const sources = screen.getByRole("group", { name: "Result origins" });
+    expect(within(sources).getByText("https://cdn.klingai.com")).toBeDefined();
+    expect(within(sources).queryByRole("textbox")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
@@ -1886,7 +2042,7 @@ describe("ProviderSettings aliased profiles", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
     const form = screen.getByRole("form", { name: "Add provider" });
     const providerType = within(form).getByLabelText("Provider type");
-    expect(within(form).getByText("Advanced model capabilities").closest("details")).toHaveProperty("open", false);
+    expect(within(form).queryByLabelText("Model ID")).toBeNull();
     expect(within(providerType).getAllByRole("option").map((option) =>
       (option as HTMLOptionElement).value
     )).toEqual(["openai-compatible", "dashscope", "edge-speech"]);
@@ -1927,20 +2083,19 @@ describe("ProviderSettings aliased profiles", () => {
       "http://127.0.0.1:11434",
     );
     expect(createButton).toHaveProperty("disabled", false);
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
     await userEvent.click(createButton);
 
     expect(fixture.create).toHaveBeenCalledWith({
       alias: "Local Text Runtime",
       endpoint: { origin: "http://127.0.0.1:11434" },
-      model_ids: ["local-text-model"],
       template_id: "local-text",
     });
     const createdTrigger = await screen.findByRole("button", {
       name: "Local Text Runtime",
     });
-    if (createdTrigger.getAttribute("aria-expanded") !== "true") {
-      await userEvent.click(createdTrigger);
-    }
+    await waitFor(() => expect(createdTrigger.getAttribute("aria-expanded")).toBe("true"));
+    expect(screen.getByRole("button", { name: "Add model" })).toBeDefined();
     expect(screen.getByLabelText("Base URL")).toHaveProperty(
       "value",
       "http://127.0.0.1:11434",
@@ -2084,6 +2239,65 @@ describe("ProviderSettings aliased profiles", () => {
       "textContent", "Enter an exact HTTPS origin.",
     );
     expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it("saves and clears an optional HTTPS proxy while leaving the official endpoint fixed", async () => {
+    const template = providerTemplateById("openai") as RendererProviderTemplate;
+    const fixed = profile({
+      ...rendererTemplateDefaults(template),
+      display_name: template.display_name,
+      profile_id: PROFILE_ID,
+      provider_id: template.provider_id,
+      template_id: template.template_id,
+      models: [{ ...rendererTemplateDefaults(template).models[0]!, model_id: "explicit-model" }],
+    });
+    const fixture = harness([fixed], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI" }));
+    const proxy = screen.getByLabelText("Proxy URL (optional)");
+    expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", true);
+    expect(proxy).toHaveProperty("readOnly", false);
+    fireEvent.change(proxy, { target: { value: "https://proxy.example/path" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect((await screen.findByRole("alert")).textContent).toBe("Enter an exact HTTPS proxy origin.");
+    expect(fixture.update).not.toHaveBeenCalled();
+
+    fireEvent.change(proxy, { target: { value: "https://proxy.example:8443" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      alias: fixed.alias,
+      endpoint: { proxy: { origin: "https://proxy.example:8443" } },
+      profile_id: fixed.profile_id,
+    }));
+    await userEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+    await userEvent.click(screen.getByRole("button", { name: "OpenAI" }));
+    expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty("value", "https://proxy.example:8443");
+    fireEvent.change(screen.getByLabelText("Proxy URL (optional)"), { target: { value: "" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: { proxy: null } }));
+  });
+
+  it("keeps advanced capabilities collapsed beneath the saved model list", async () => {
+    const template = providerTemplateById("openai") as RendererProviderTemplate;
+    const fixed = profile({
+      ...rendererTemplateDefaults(template),
+      display_name: template.display_name,
+      profile_id: PROFILE_ID,
+      provider_id: template.provider_id,
+      template_id: template.template_id,
+      models: [{ ...rendererTemplateDefaults(template).models[0]!, model_id: "explicit-model" }],
+      result_origins: ["https://api.openai.com"],
+    });
+    const fixture = harness([fixed], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI" }));
+    const list = document.querySelector("[data-provider-models]")!;
+    const advanced = screen.getByText("Advanced model capabilities").closest("details")!;
+    expect(within(list as HTMLElement).getByText("explicit-model")).toBeDefined();
+    expect(advanced).toHaveProperty("open", false);
+    expect(list.compareDocumentPosition(advanced) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText("Result origins")).toBeNull();
   });
 
   it("explains fixed official origins while keeping saved compatible URLs editable", async () => {
@@ -2249,6 +2463,7 @@ describe("ProviderSettings aliased profiles", () => {
       name: "OpenAI-compatible Text",
     }));
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
     await userEvent.clear(screen.getByLabelText("Model ID"));
     await userEvent.type(screen.getByLabelText("Model ID"), "newer-model");
 
@@ -2276,14 +2491,12 @@ describe("ProviderSettings aliased profiles", () => {
     );
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://production.example");
-    await userEvent.clear(screen.getByLabelText("Model ID"));
-    await userEvent.type(screen.getByLabelText("Model ID"), "production-model");
+    expect(screen.queryByLabelText("Model ID")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Create provider" }));
 
     expect(fixture.create).toHaveBeenNthCalledWith(1, {
       alias: "OpenAI-compatible Text",
       endpoint: { origin: "https://production.example" },
-      model_ids: ["production-model"],
       template_id: "openai-compatible",
     });
     expect(await screen.findByRole("button", { name: /^OpenAI-compatible Text/u }))
@@ -2428,6 +2641,7 @@ describe("Advanced provider model edits", () => {
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
     await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
     await userEvent.click(screen.getByText("Advanced model capabilities"));
+    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
     fireEvent.change(screen.getByLabelText("Model ID"), { target: { value: "renamed-model" } });
     fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
@@ -2466,43 +2680,40 @@ describe("Advanced provider model edits", () => {
 });
 
 it("excludes retired capability drafts after refreshing model identities", async () => {
-  const configured = { ...PROFILES[0]!, credential_configured: true, enabled: true };
-  const template = { ...PROVIDER_TEMPLATES[0]!, model_catalog: { mode: "refreshable" as const, max_models: 10_000 as const } };
-  const fixture = harness([configured], [template]);
-  const replacement = { ...configured.models[0]!, model_id: "replacement-model" };
-  fixture.refreshModels.mockResolvedValueOnce({ models: [replacement], profile_id: configured.profile_id, stale: false });
+  const fixture = harness([OLLAMA_PROFILE], [OLLAMA_TEMPLATE]);
+  const replacement = { ...OLLAMA_PROFILE.models[0]!, model_id: "replacement-model" };
+  fixture.refreshModels.mockResolvedValueOnce({ models: [replacement], profile_id: OLLAMA_PROFILE.profile_id, stale: false });
   render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
-  await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Ollama" }));
   await userEvent.click(screen.getByText("Advanced model capabilities"));
   fireEvent.change(screen.getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
   await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
   await screen.findByText("Models refreshed");
   await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
   await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
-  expect(fixture.update.mock.calls[0]![0].model_settings?.some(value => value.model_id === configured.models[0]!.model_id)).not.toBe(true);
+  expect(fixture.update.mock.calls[0]![0].model_settings?.some(value => value.model_id === OLLAMA_PROFILE.models[0]!.model_id)).not.toBe(true);
 });
 
 it("merges retained capability drafts with newly refreshed model fields", async () => {
- const base = { ...PROFILES[0]!, credential_configured: true, enabled: true };
- const retained = { ...base.models[0]!, model_id: "retained-model" };
- const removed = { ...base.models[0]!, model_id: "removed-model" };
- const replacement = { ...base.models[0]!, model_id: "replacement-model" };
- const fixture = harness([{ ...base, models: [retained, removed] }], [{ ...PROVIDER_TEMPLATES[0]!, model_catalog: { mode: "refreshable", max_models: 10_000 } }]);
- fixture.refreshModels.mockResolvedValueOnce({ models: [retained, replacement], profile_id: base.profile_id, stale: false });
- render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
- await userEvent.click(await screen.findByRole("button", { name: "OpenAI-compatible Text" }));
- await userEvent.click(screen.getByText("Advanced model capabilities"));
- fireEvent.change(within(screen.getByRole("group", { name: "retained-model" })).getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
- fireEvent.change(within(screen.getByRole("group", { name: "removed-model" })).getByLabelText("Context window (tokens)"), { target: { value: "32768" } });
- await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
- await screen.findByText("Models refreshed");
- expect(screen.queryByRole("group", { name: "removed-model" })).toBeNull();
- expect(within(screen.getByRole("group", { name: "retained-model" })).getByLabelText("Context window (tokens)")).toHaveProperty("value", "65536");
- fireEvent.change(within(screen.getByRole("group", { name: "replacement-model" })).getByLabelText("Context window (tokens)"), { target: { value: "131072" } });
- await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
- await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
- expect(fixture.update.mock.calls[0]![0].model_settings).toEqual([
-  { model_id: "retained-model", context_window_tokens: 65536, reasoning_capability: null },
-  { model_id: "replacement-model", context_window_tokens: 131072, reasoning_capability: null },
- ]);
+  const retained = { ...OLLAMA_PROFILE.models[0]!, model_id: "retained-model" };
+  const removed = { ...OLLAMA_PROFILE.models[0]!, model_id: "removed-model" };
+  const replacement = { ...OLLAMA_PROFILE.models[0]!, model_id: "replacement-model" };
+  const fixture = harness([{ ...OLLAMA_PROFILE, models: [removed, retained] }], [OLLAMA_TEMPLATE]);
+  fixture.refreshModels.mockResolvedValueOnce({ models: [replacement, retained], profile_id: OLLAMA_PROFILE.profile_id, stale: false });
+  render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Ollama" }));
+  await userEvent.click(screen.getByText("Advanced model capabilities"));
+  fireEvent.change(within(screen.getByRole("group", { name: "retained-model" })).getByLabelText("Context window (tokens)"), { target: { value: "65536" } });
+  fireEvent.change(within(screen.getByRole("group", { name: "removed-model" })).getByLabelText("Context window (tokens)"), { target: { value: "32768" } });
+  await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+  await screen.findByText("Models refreshed");
+  expect(screen.queryByRole("group", { name: "removed-model" })).toBeNull();
+  expect(within(screen.getByRole("group", { name: "retained-model" })).getByLabelText("Context window (tokens)")).toHaveProperty("value", "65536");
+  fireEvent.change(within(screen.getByRole("group", { name: "replacement-model" })).getByLabelText("Context window (tokens)"), { target: { value: "131072" } });
+  await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+  await waitFor(() => expect(fixture.update).toHaveBeenCalledOnce());
+  expect(fixture.update.mock.calls[0]![0].model_settings).toEqual([
+    { model_id: "replacement-model", context_window_tokens: 131072, reasoning_capability: null },
+    { model_id: "retained-model", context_window_tokens: 65536, reasoning_capability: null },
+  ]);
 });

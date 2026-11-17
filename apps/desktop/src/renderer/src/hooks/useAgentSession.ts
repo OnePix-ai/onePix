@@ -51,6 +51,7 @@ export interface AgentSessionRecoveryScope {
 }
 
 interface UseAgentSessionOptions {
+  readonly availabilityRevision?: number;
   readonly planning?: NonNullable<AgentCurrentSessionRequestV1["planning"]>;
   readonly recoverExistingSession?: boolean;
   readonly recoveryScope?: AgentSessionRecoveryScope;
@@ -77,6 +78,7 @@ export function useAgentSession(
   options: UseAgentSessionOptions = {},
 ): AgentSessionController {
   const recoverExistingSession = options.recoverExistingSession ?? true;
+  const availabilityRevision = options.availabilityRevision ?? 0;
   const planningKey = canonicalCreationValue(options.planning ?? null);
   const planning = useMemo(() => options.planning, [planningKey]);
   const planningKeyRef = useRef(planningKey);
@@ -320,6 +322,7 @@ export function useAgentSession(
     acceptActivity,
     acceptActivitySnapshot,
     api,
+    availabilityRevision,
     readCurrent,
     commitSession,
     recoverExistingSession,

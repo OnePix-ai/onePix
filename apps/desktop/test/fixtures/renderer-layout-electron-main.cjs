@@ -498,6 +498,9 @@ const providerTemplates = Object.freeze([...providerProfiles.map((profile) => ({
       ]
     : [],
   invocation_scopes: ["agent-interactive", "direct"],
+  ...(profile.template_id === "openai-compatible"
+    ? { model_catalog: { max_models: 10_000, mode: "refreshable" } }
+    : {}),
   profile_defaults: {
     adapter: profile.adapter,
     credential_kind: profile.credential_kind,
@@ -546,7 +549,7 @@ Object.defineProperty(app, providerDiagnosticsKey, {
     snapshot: () => ({
       credentialWrites,
       profileIdentities: providerProfiles.map((profile) => Object.freeze({
-        model_id: profile.models[0].model_id,
+        model_id: profile.models[0]?.model_id ?? null,
         profile_id: profile.profile_id,
         provider_id: profile.provider_id,
       })),
@@ -1310,6 +1313,11 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
               ? {}
               : { progress: request.command.endpoint.progress }),
           };
+      const defaultModels = template.profile_defaults.models;
+      const editableModels = template.editable_fields.some(({ kind, name }) =>
+        kind === "model-id" && name === "model_id"
+      );
+      const modelIds = request.command.model_ids ?? (editableModels ? [] : undefined);
       const created = {
         ...template.profile_defaults,
         alias: normalizedAlias,
@@ -1329,10 +1337,9 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
           ...template.profile_defaults.limits,
           ...request.command.limits,
         },
-        models: template.profile_defaults.models.map((model, index) => ({
-          ...model,
-          model_id: request.command.model_ids?.[index] ?? model.model_id,
-        })),
+        models: modelIds === undefined
+          ? defaultModels
+          : modelIds.map((model_id) => ({ ...defaultModels[0], model_id })),
         profile_id: profileId,
         provider_id: template.provider_id,
         template_id: template.template_id,
@@ -1354,6 +1361,7 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
         throw new Error("Invalid provider profile request");
       }
       const current = providerProfiles[index];
+      const template = providerTemplates.find(({ template_id }) => template_id === current.template_id);
       const updated = {
         ...current,
         alias: request.command.alias ?? current.alias,
@@ -1373,12 +1381,10 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
           ...current.limits,
           ...request.command.limits,
         },
-        models: request.command.model_ids === undefined
-          ? current.models
-          : current.models.map((model, modelIndex) => ({
-              ...model,
-              model_id: request.command.model_ids[modelIndex] ?? model.model_id,
-            })),
+        models: request.command.model_ids?.map((model_id) =>
+          current.models.find((model) => model.model_id === model_id) ??
+          { ...template.profile_defaults.models[0], model_id }
+        ) ?? current.models,
       };
       providerUpdates += 1;
       providerProfiles = providerProfiles.map((profile, profileIndex) =>

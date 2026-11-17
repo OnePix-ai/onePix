@@ -14,6 +14,7 @@ export {
   LlmTextAdapter,
   type LlmAdapterDependencies,
 } from "./adapter.js";
+export { createLlmModelCatalogRefresher } from "./model-catalog.js";
 export {
   buildLlmChatRequest,
   buildLlmChatStreamRequest,

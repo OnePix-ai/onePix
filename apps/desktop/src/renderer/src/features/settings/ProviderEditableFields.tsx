@@ -27,8 +27,6 @@ export function ProviderEditableFields({
         return t(template.profile_defaults.endpoint.kind === "comfyui-local"
           ? "providers.comfyUrl"
           : "providers.baseUrl");
-      case "model_id":
-        return t("providers.modelId");
       case "progress":
         return t("providers.progressMode");
       case "concurrency":
@@ -49,6 +47,7 @@ export function ProviderEditableFields({
   return (
     <>
       {template.editable_fields.map((field) => {
+        if (field.kind === "model-id") return null;
         const value = values[field.name];
         if (field.kind === "boolean") {
           return (
@@ -77,23 +76,6 @@ export function ProviderEditableFields({
                   <option key={option} value={option}>{optionLabel(field.name, option)}</option>
                 ))}
               </select>
-            </label>
-          );
-        }
-        if (field.kind === "model-id") {
-          return (
-            <label className="field-label" key={field.name}>
-              <span>{fieldLabel(field.name)}</span>
-              <textarea
-                autoComplete="off"
-                className="provider-model-control"
-                name={field.name}
-                onChange={(event) => onChange(field.name, event.currentTarget.value)}
-                placeholder={field.placeholder}
-                rows={1}
-                value={typeof value === "string" ? value : ""}
-                wrap="soft"
-              />
             </label>
           );
         }

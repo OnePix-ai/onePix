@@ -11,14 +11,19 @@ import {
   type TextGenerationRequest,
 } from "@onepix/model-ports";
 import {
+  createProviderConfigSnapshot,
   createProfileFromTemplate,
   createTokenPlanRegistration,
+  ImmutableProviderRegistrySnapshot,
   listTokenPlanModelBindings,
   listTokenPlanReviewedModelDescriptors,
   parseTokenPlanOpenAiModelCatalog,
   ProviderConcurrencyRegistry,
   TOKEN_PLAN_ORIGIN,
+  TokenPlanModelCatalogClient,
   TokenPlanTextAdapter,
+  tokenPlanManualModelDescriptor,
+  verifyModelJsonObjectCapability,
   type DirectMediaResourceResolver,
   type ProviderSemaphoreClock,
 } from "../src/index.js";
@@ -190,6 +195,65 @@ describe("Token Plan Text adapter", () => {
     });
     expect(http.requests[0]).not.toHaveProperty("body");
     expect(http.requests[0]).not.toHaveProperty("query");
+  });
+
+  it("resolves an unknown Token Plan model only after finding it in the authenticated catalog", async () => {
+    const clock = new Clock();
+    const http = new Http(openAiCatalog(["future-text-model"]));
+    const pending = tokenPlanManualModelDescriptor("future-text-model");
+    const profile = { ...PROFILE, models: [pending] };
+    const dependencies = {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: http as unknown as ProviderHttpTransport,
+    };
+    const buildRegistry = (configured: SafeProviderProfileV4, revision: number) => {
+      const snapshot = createProviderConfigSnapshot({
+        schema_version: 6, revision, defaults: {}, agent_defaults: {}, profiles: [configured],
+      });
+      const registration = createTokenPlanRegistration({
+        ...dependencies, profile: configured, snapshot_id: snapshot.snapshot_id, vision: UNUSED_VISION,
+      });
+      return new ImmutableProviderRegistrySnapshot({
+        ...dependencies,
+        invocation_scopes_by_profile: { [PROFILE_ID]: ["agent-interactive", "direct"] },
+        registrations: [registration],
+        snapshot,
+      });
+    };
+    const selection = { ...REQUEST.selection, model_id: pending.model_id };
+    const pendingRegistry = buildRegistry(profile, 1);
+
+    expect(() => pendingRegistry.resolveText(selection)).toThrow(ProviderOperationError);
+    expect(http.requests).toEqual([]);
+
+    const catalog = new TokenPlanModelCatalogClient(profile, {
+      ...dependencies, snapshot_id: pendingRegistry.snapshot_id,
+    });
+    const refreshed = await catalog.refreshModels(new AbortController().signal);
+    const discovered = refreshed.find(({ model_id }) => model_id === pending.model_id)!;
+    expect(discovered).toMatchObject({ capabilities: ["text"], verified: true });
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({ method: "GET", path: "/compatible-mode/v1/models" });
+
+    const discoveredRegistry = buildRegistry({ ...profile, models: [discovered] }, 2);
+    expect(discoveredRegistry.resolveText(selection)).toBeInstanceOf(TokenPlanTextAdapter);
+  });
+
+  it("does not submit a capability probe for a pending Token Plan profile", async () => {
+    const clock = new Clock();
+    const http = new Http(fixture.standard);
+    const profile = { ...baseProfile, credential_ref: CREDENTIAL_REF };
+
+    const result = await verifyModelJsonObjectCapability(profile, profile.models[0]!, {
+      clock,
+      concurrency: new ProviderConcurrencyRegistry(clock),
+      http: http as unknown as ProviderHttpTransport,
+      snapshot_id: SNAPSHOT_ID,
+    }, new AbortController().signal);
+
+    expect(result).toMatchObject({ state: "unknown", reason: "protocol-unavailable" });
+    expect(http.requests).toEqual([]);
   });
 
   it("rejects duplicate OpenAI catalog IDs instead of persisting an ambiguous list", async () => {

@@ -8,14 +8,18 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
-  utilityCommandSchema,
   type PreparedProviderWorkflowRefresh,
 } from "@onepix/contracts";
 import {
   assertProfileMatchesTemplate,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
+  createTokenPlanRegistration,
 } from "@onepix/provider-adapters";
+import type {
+  ProviderHttpRequestInput,
+  ProviderHttpTransport,
+} from "@onepix/provider-adapters/node";
 import { describe, expect, it } from "vitest";
 
 import { ProviderConfigurationCoordinator } from
@@ -29,16 +33,12 @@ import {
   type PreparedProviderSettingsUpdate,
 } from
   "../src/main/provider-settings-service.js";
-import { UtilitySupervisor } from "../src/main/utility-supervisor.js";
-import { ProviderRemovalReservationBarrier } from
-  "../src/utility/provider/profile-references.js";
+import { UtilityProviderHost } from "../src/utility/provider/host.js";
 
 const OLD_SNAPSHOT_ID = `provider_snapshot_${"a".repeat(64)}` as ProviderSnapshotId;
 const NEW_SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapshotId;
 const PROFILE_ID = "provider_profile_01j00000000000000000000000" as const;
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
-const REMOVAL_RESERVATION_ID =
-  "provider_removal_01j00000000000000000000000" as const;
 
 class MemoryFile implements AtomicFileAdapter {
   value: Uint8Array | undefined;
@@ -114,29 +114,6 @@ interface Deferred<Value> {
   resolve(value: Value): void;
 }
 
-class ManualTimer {
-  readonly callbacks = new Map<number, () => void>();
-  #next = 0;
-
-  clearTimeout(handle: unknown): void {
-    this.callbacks.delete(Number(handle));
-  }
-
-  fireNext(): void {
-    const entry = this.callbacks.entries().next().value;
-    if (entry === undefined) throw new Error("No timer scheduled");
-    const [handle, callback] = entry;
-    this.callbacks.delete(handle);
-    callback();
-  }
-
-  setTimeout(callback: () => void): number {
-    const handle = ++this.#next;
-    this.callbacks.set(handle, callback);
-    return handle;
-  }
-}
-
 function deferred<Value>(): Deferred<Value> {
   let reject!: (reason: unknown) => void;
   let resolve!: (value: Value) => void;
@@ -147,10 +124,7 @@ function deferred<Value>(): Deferred<Value> {
   return { promise, reject, resolve };
 }
 
-function createHarness(removalLeaseOptions?: {
-  readonly renewalIntervalMs: number;
-  readonly timer: ManualTimer;
-}) {
+function createHarness() {
   const events: string[] = [];
   const oldSnapshot = snapshot(OLD_SNAPSHOT_ID);
   const newSnapshot = snapshot(NEW_SNAPSHOT_ID);
@@ -158,10 +132,8 @@ function createHarness(removalLeaseOptions?: {
   let activeSnapshotId: ProviderSnapshotId | null = OLD_SNAPSHOT_ID;
   const settings = {
     commitGate: undefined as Promise<void> | undefined,
-    prepareRemoveGate: undefined as Promise<void> | undefined,
     commitFailure: undefined as Error | undefined,
     prepareRemoveFailure: undefined as Error | undefined,
-    restoreFailure: undefined as Error | undefined,
     async commitPrepared() {
       events.push("settings.commit");
       if (this.commitFailure !== undefined) throw this.commitFailure;
@@ -195,7 +167,6 @@ function createHarness(removalLeaseOptions?: {
     },
     async prepareRemove() {
       events.push("settings.prepare-remove");
-      await this.prepareRemoveGate;
       if (this.prepareRemoveFailure !== undefined) {
         throw this.prepareRemoveFailure;
       }
@@ -207,7 +178,6 @@ function createHarness(removalLeaseOptions?: {
     },
     async restoreSnapshot(value: ProviderConfigSnapshot) {
       events.push("settings.restore");
-      if (this.restoreFailure !== undefined) throw this.restoreFailure;
       current = value;
     },
     async prepareSetDefault() {
@@ -245,11 +215,8 @@ function createHarness(removalLeaseOptions?: {
   };
   const utility = {
     activateFailure: undefined as Error | undefined,
-    removalActivateFailure: undefined as Error | undefined,
     prepareFailure: undefined as Error | undefined,
     recoveryFailure: undefined as Error | undefined,
-    restoreActivationSnapshotId: undefined as ProviderSnapshotId | undefined,
-    restorePrepareFailure: undefined as Error | undefined,
     activeSnapshotId: () => activeSnapshotId,
     preparedSnapshotId: NEW_SNAPSHOT_ID as ProviderSnapshotId,
     setActiveSnapshotId(value: ProviderSnapshotId) {
@@ -258,18 +225,9 @@ function createHarness(removalLeaseOptions?: {
     async activatePrepared() {
       events.push("utility.activate");
       if (this.activateFailure !== undefined) throw this.activateFailure;
-      const activatedSnapshotId = this.restoreActivationSnapshotId ??
-        this.preparedSnapshotId;
+      const activatedSnapshotId = this.preparedSnapshotId;
       activeSnapshotId = activatedSnapshotId;
       return { snapshot_id: activatedSnapshotId };
-    },
-    async activateRemovalPrepared(_preparedId: string, reservationId: string) {
-      events.push(`utility.activate-removal:${reservationId}`);
-      if (this.removalActivateFailure !== undefined) {
-        throw this.removalActivateFailure;
-      }
-      activeSnapshotId = this.preparedSnapshotId;
-      return { snapshot_id: this.preparedSnapshotId };
     },
     async discardPrepared() {
       events.push("utility.discard");
@@ -282,12 +240,6 @@ function createHarness(removalLeaseOptions?: {
     },
     async prepareSnapshot(value: ProviderConfigSnapshot) {
       events.push("utility.prepare");
-      if (
-        value.snapshot_id === OLD_SNAPSHOT_ID &&
-        this.restorePrepareFailure !== undefined
-      ) {
-        throw this.restorePrepareFailure;
-      }
       if (this.prepareFailure !== undefined) throw this.prepareFailure;
       this.preparedSnapshotId = value.snapshot_id;
       return {
@@ -295,24 +247,8 @@ function createHarness(removalLeaseOptions?: {
         snapshot_id: value.snapshot_id,
       };
     },
-    async releaseRemovalReservation(value: string) {
-      events.push(`utility.release-removal:${value}`);
-    },
-    async protectRemovalReservation(value: string) {
-      events.push(`utility.protect-removal:${value}`);
-    },
-    async renewRemovalReservation(value: string) {
-      events.push(`utility.renew-removal:${value}`);
-      this.renewals += 1;
-      if (this.renewalFailureAt === this.renewals) {
-        throw new Error("removal lease lost");
-      }
-    },
-    renewalFailureAt: undefined as number | undefined,
-    renewals: 0,
-    async reserveProfileRemoval(value: string) {
-      events.push(`utility.reserve-profile:${value}`);
-      return REMOVAL_RESERVATION_ID;
+    async reserveProfileRemoval() {
+      throw new Error("Profile reservation should not participate in Settings mutations");
     },
     async prepareWorkflowRefresh() {
       return {
@@ -336,76 +272,10 @@ function createHarness(removalLeaseOptions?: {
   };
   const coordinator = new ProviderConfigurationCoordinator({
     initialSnapshotId: OLD_SNAPSHOT_ID,
-    ...(removalLeaseOptions === undefined ? {} : { removalLeaseOptions }),
     settings,
     utility,
   });
   return { coordinator, events, newSnapshot, settings, utility };
-}
-
-function installRealRemovalFences(harness: ReturnType<typeof createHarness>) {
-  const timer = new ManualTimer();
-  const barrier = new ProviderRemovalReservationBarrier({
-    nextReservationId: () => REMOVAL_RESERVATION_ID,
-    references: {
-      hasCredentialReferences: async () => false,
-      hasProfileReferences: async () => false,
-    },
-    reservationTimeoutMs: 5_000,
-    timer,
-  });
-  const supervisor = new UtilitySupervisor({
-    clock: { now: () => new Date("2026-08-15T00:00:00.000Z") },
-    createChild() {
-      throw new Error("The admission fence is checked before child access");
-    },
-    timer,
-  });
-  harness.utility.reserveProfileRemoval = async (profileId) => {
-    harness.events.push(`utility.reserve-profile:${profileId}`);
-    const reserved = await barrier.reserveProfile(profileId, []);
-    if (reserved.reservation_id === undefined) throw new Error("retained");
-    return REMOVAL_RESERVATION_ID;
-  };
-  harness.utility.protectRemovalReservation = async (reservationId) => {
-    harness.events.push(`utility.protect-removal:${reservationId}`);
-    supervisor.protectProviderRemoval(reservationId);
-    barrier.protect(reservationId);
-  };
-  harness.utility.renewRemovalReservation = async (reservationId) => {
-    harness.events.push(`utility.renew-removal:${reservationId}`);
-    barrier.renew(reservationId);
-  };
-  harness.utility.releaseRemovalReservation = async (reservationId) => {
-    harness.events.push(`utility.release-removal:${reservationId}`);
-    barrier.release(reservationId);
-    supervisor.releaseProviderRemoval(reservationId);
-  };
-  return { barrier, supervisor };
-}
-
-function blockedTaskAdmission(type: "task.resume" | "task.start") {
-  return utilityCommandSchema.parse(type === "task.start"
-    ? {
-        input: {
-          input: { source: "blocked.mov" },
-          pipeline_id: "asset-based",
-          pipeline_version: "1.0.0",
-          schema_version: 1,
-        },
-        request_id: "request_blocked_start",
-        schema_version: 1,
-        task_id: "task_blocked_start",
-        timestamp: "2026-08-15T00:00:00.000Z",
-        type,
-      }
-    : {
-        request_id: "request_blocked_resume",
-        schema_version: 1,
-        task_id: "task_blocked_resume",
-        timestamp: "2026-08-15T00:00:00.000Z",
-        type,
-      });
 }
 
 function refreshSnapshot(
@@ -480,11 +350,6 @@ function createRefreshHarness() {
     },
     async prepareSnapshot() {
       throw new Error("Refresh does not use generic snapshot preparation");
-    },
-    async releaseRemovalReservation() {},
-    async renewRemovalReservation() {},
-    async reserveProfileRemoval() {
-      return REMOVAL_RESERVATION_ID;
     },
     async prepareWorkflowRefresh() {
       events.push("utility.prepare-refresh");
@@ -564,6 +429,10 @@ function createModelRefreshHarness() {
     async discardPrepared() {
       events.push("settings.discard");
     },
+    async restoreSnapshot(value: ProviderConfigSnapshot) {
+      events.push("settings.restore");
+      current = value;
+    },
     candidate: {
       prepared_settings_id: "model-refresh-settings-candidate",
       profile: refreshedProfile,
@@ -579,29 +448,35 @@ function createModelRefreshHarness() {
       throw new Error("Model refresh does not use legacy upsert");
     },
   };
+  let preparedSnapshotId = oldSnapshot.snapshot_id;
   const utility = {
     activeSnapshotId: () => activeSnapshotId,
+    failNextActivation: false,
     async activatePrepared() {
       events.push("utility.activate");
-      activeSnapshotId = settings.candidate.snapshot.snapshot_id;
-      return { snapshot_id: settings.candidate.snapshot.snapshot_id };
+      if (this.failNextActivation) {
+        this.failNextActivation = false;
+        throw new Error("activation failed");
+      }
+      activeSnapshotId = preparedSnapshotId;
+      return { snapshot_id: preparedSnapshotId };
     },
     async discardPrepared() {
       events.push("utility.discard");
     },
     async prepareSnapshot(value: ProviderConfigSnapshot) {
       events.push("utility.prepare");
-      expect(value).toEqual(settings.candidate.snapshot);
+      preparedSnapshotId = value.snapshot_id;
       return {
         prepared_id: "model-refresh-utility-candidate",
-        snapshot_id: settings.candidate.snapshot.snapshot_id,
+        snapshot_id: preparedSnapshotId,
       };
     },
     async refreshModels(profileId: ProviderProfileId) {
       events.push("utility.refresh-models");
       expect(profileId).toBe(profile.profile_id);
       return {
-        models: refreshedModels,
+        models: expectedRefreshedModels,
         profile_id: profile.profile_id,
         stale: false as const,
       };
@@ -803,17 +678,20 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(true);
   });
 
-  it("fails closed before removing a profile or credential retained by Utility", async () => {
+  it("removes a provider even when a task still retains its credential", async () => {
     const harness = createHarness();
-    const removedCredentials: CredentialRef[] = [];
+    const oldSnapshot = harness.settings.current();
+    Object.assign(harness.newSnapshot, { profiles: [], defaults: {} });
     harness.utility.reserveProfileRemoval = async () => {
-      throw new Error("profile retained");
+      throw new Error("Settings must not reserve a profile against task references");
     };
+    const cleanupCalls: CredentialRef[] = [];
+    const cleanup = deferred<boolean>();
     const coordinator = new ProviderConfigurationCoordinator({
       credentials: {
         async removeUnreferenced(reference) {
-          removedCredentials.push(reference);
-          return true;
+          cleanupCalls.push(reference);
+          return cleanup.promise;
         },
       },
       initialSnapshotId: OLD_SNAPSHOT_ID,
@@ -821,11 +699,25 @@ describe("ProviderConfigurationCoordinator", () => {
       utility: harness.utility,
     });
 
-    await expect(coordinator.remove({ profile_id: PROFILE_ID }))
-      .rejects.toMatchObject({ code: "PROVIDER_PROFILE_REFERENCED" });
-    expect(harness.events).toEqual([]);
-    expect(harness.settings.current().profiles).toEqual([PROFILE]);
-    expect(removedCredentials).toEqual([]);
+    let completed = false;
+    const removal = coordinator.remove({ profile_id: PROFILE_ID }).then((result) => {
+      completed = true;
+      return result;
+    });
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(completed).toBe(true);
+      await expect(removal).resolves.toEqual({ profile_id: PROFILE_ID });
+    } finally {
+      cleanup.resolve(false); // The task still owns the credential.
+    }
+    expect(harness.events).toEqual([
+      "settings.prepare-remove", "utility.prepare", "settings.commit", "utility.activate",
+    ]);
+    expect(harness.settings.current().profiles).toEqual([]);
+    expect(harness.utility.activeSnapshotId()).toBe(NEW_SNAPSHOT_ID);
+    expect(oldSnapshot.profiles).toEqual([PROFILE]);
+    expect(cleanupCalls).toEqual([CREDENTIAL_REF]);
   });
 
   it("collects both Ark credential slots after profile removal while preserving all live slot references", async () => {
@@ -843,245 +735,47 @@ describe("ProviderConfigurationCoordinator", () => {
     const removed: Array<{ ref: CredentialRef; live: readonly CredentialRef[] }> = [];
     const coordinator = new ProviderConfigurationCoordinator({ initialSnapshotId: old.snapshot_id, settings, utility: harness.utility, credentials: { removeUnreferenced: async (ref, live) => { removed.push({ ref, live });return true; } } });
     await coordinator.remove({ profile_id: profiles[0]! });
+    await new Promise<void>((resolve) => setImmediate(resolve));
     expect(removed).toEqual([{ ref: refs[0], live: [refs[2], refs[3]] }, { ref: refs[1], live: [refs[2], refs[3]] }]);
     expect(settings.current().profiles.map(profile => profile.profile_id)).toEqual([profiles[1]]);
   });
 
-  it("preserves exact prior readiness when generic prepareRemove rejects before a candidate exists", async () => {
+  it("keeps the prior registry when provider deletion cannot be prepared", async () => {
     const harness = createHarness();
-    harness.settings.prepareRemoveFailure = new Error(
-      "generic prepare rejection with /private/provider-secret",
-    );
+    harness.settings.prepareRemoveFailure = new Error("private provider detail");
 
     await expect(harness.coordinator.remove({ profile_id: PROFILE_ID }))
-      .rejects.toMatchObject({
-        code: "PROVIDER_CONFIGURATION_FAILED",
-        message: "Provider profile mutation failed",
-      });
-
+      .rejects.toMatchObject({ code: "PROVIDER_CONFIGURATION_FAILED", message: "Provider profile mutation failed" });
     expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
     expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
     expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
-    expect(harness.events).toEqual([
-      `utility.reserve-profile:${PROFILE_ID}`,
-      `utility.renew-removal:${REMOVAL_RESERVATION_ID}`,
-      `utility.protect-removal:${REMOVAL_RESERVATION_ID}`,
-      "settings.prepare-remove",
-      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
-    ]);
+    expect(harness.events).toEqual(["settings.prepare-remove"]);
   });
 
-  it("preserves readiness when the real settings service rejects removal of a current default", async () => {
-    let preparedSequence = 0;
-    const settings = await PersistentProviderSettingsService.create({
-      createSnapshot: createProviderConfigSnapshot,
-      credentials: { async configured() { return true; } },
-      file: new MemoryFile(),
-      nextPreparedSettingsId: () =>
-        `prepared_provider_settings_default_${++preparedSequence}`,
-      nextProfileId: () => PROFILE_ID,
-    });
-    const created = await settings.prepareCreate({
-      alias: "Production",
-      template_id: "dashscope-media",
-    });
-    await settings.commitPrepared(created.prepared_settings_id);
-    const credentialed = await settings.prepareUpsert(
-      providerProfileDraftSchema.parse({
-        ...created.profile,
-        credential_ref: CREDENTIAL_REF,
-        enabled: true,
-      }) as ProviderProfileDraft,
-    );
-    await settings.commitPrepared(credentialed.prepared_settings_id);
-    const selected = await settings.prepareSetDefault({
-      capability: "image",
-      model_id: "wan2.6-t2i",
-      profile_id: PROFILE_ID,
-    });
-    await settings.commitPrepared(selected.prepared_settings_id);
-    const oldSnapshot = settings.current();
+  it("restores the prior catalog in the same Utility when removal activation fails", async () => {
     const harness = createHarness();
-    harness.utility.setActiveSnapshotId(oldSnapshot.snapshot_id);
-    const coordinator = new ProviderConfigurationCoordinator({
-      initialSnapshotId: oldSnapshot.snapshot_id,
-      settings,
-      utility: harness.utility,
-    });
-
-    await expect(coordinator.remove({ profile_id: PROFILE_ID }))
-      .rejects.toMatchObject({
-        code: "PROVIDER_CONFIGURATION_FAILED",
-        message: "Provider profile mutation failed",
-      });
-
-    expect(settings.current()).toBe(oldSnapshot);
-    expect(harness.utility.activeSnapshotId()).toBe(oldSnapshot.snapshot_id);
-    expect(coordinator.isReady(oldSnapshot.snapshot_id)).toBe(true);
-    expect(harness.events).toEqual([
-      `utility.reserve-profile:${PROFILE_ID}`,
-      `utility.renew-removal:${REMOVAL_RESERVATION_ID}`,
-      `utility.protect-removal:${REMOVAL_RESERVATION_ID}`,
-      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
-    ]);
-  });
-
-  it("holds the Utility profile-removal reservation through persistence and activation", async () => {
-    const harness = createHarness();
-
-    await expect(harness.coordinator.remove({ profile_id: PROFILE_ID }))
-      .resolves.toEqual({ profile_id: PROFILE_ID });
-    expect(harness.events).toEqual([
-      `utility.reserve-profile:${PROFILE_ID}`,
-      `utility.renew-removal:${REMOVAL_RESERVATION_ID}`,
-      `utility.protect-removal:${REMOVAL_RESERVATION_ID}`,
-      "settings.prepare-remove",
-      "utility.prepare",
-      `utility.renew-removal:${REMOVAL_RESERVATION_ID}`,
-      "settings.commit",
-      `utility.activate-removal:${REMOVAL_RESERVATION_ID}`,
-      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
-    ]);
-  });
-
-  it("aborts before settings commit when the protected removal lease is lost", async () => {
-    const timer = new ManualTimer();
-    const harness = createHarness({ renewalIntervalMs: 1, timer });
-    const preparing = deferred<void>();
-    harness.settings.prepareRemoveGate = preparing.promise;
-    harness.utility.renewalFailureAt = 2;
-
-    const removing = harness.coordinator.remove({ profile_id: PROFILE_ID });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(harness.events).toContain("settings.prepare-remove");
-    timer.fireNext();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    preparing.resolve();
-
-    await expect(removing).rejects.toMatchObject({
-      code: "PROVIDER_CONFIGURATION_FAILED",
-    });
-    expect(harness.events).not.toContain("settings.commit");
-    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
-    expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
-    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
-    expect(harness.events.at(-1)).toBe(
-      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
-    );
-  });
-
-  it("compensates a settings commit before releasing a lost removal lease", async () => {
-    const timer = new ManualTimer();
-    const harness = createHarness({ renewalIntervalMs: 1, timer });
-    const committing = deferred<void>();
-    harness.settings.commitGate = committing.promise;
-    harness.utility.renewalFailureAt = 3;
-
-    const removing = harness.coordinator.remove({ profile_id: PROFILE_ID });
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(harness.events.at(-1)).toBe("settings.commit");
-    timer.fireNext();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(harness.events).not.toContain("settings.restore");
-    committing.resolve();
-
-    await expect(removing).rejects.toMatchObject({
-      code: "PROVIDER_CONFIGURATION_FAILED",
-    });
-    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
-    expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
-    expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
-    expect(harness.events.slice(-4)).toEqual([
-      "settings.restore",
-      "utility.prepare",
-      "utility.activate",
-      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
-    ]);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
-  });
-
-  it("rolls back settings when an expired activation fence rejects before heartbeat", async () => {
-    const harness = createHarness();
-    harness.utility.removalActivateFailure = new Error(
-      "PROVIDER_REMOVAL_RESERVATION_INVALID",
-    );
+    Object.assign(harness.newSnapshot, { profiles: [], defaults: {} });
+    const activate = harness.utility.activatePrepared.bind(harness.utility);
+    let firstActivation = true;
+    harness.utility.activatePrepared = async () => {
+      if (firstActivation) {
+        firstActivation = false;
+        harness.events.push("utility.activation-failure");
+        throw new Error("activation failed");
+      }
+      return activate();
+    };
 
     await expect(harness.coordinator.remove({ profile_id: PROFILE_ID }))
       .rejects.toMatchObject({ code: "PROVIDER_CONFIGURATION_FAILED" });
     expect(harness.settings.current().snapshot_id).toBe(OLD_SNAPSHOT_ID);
     expect(harness.utility.activeSnapshotId()).toBe(OLD_SNAPSHOT_ID);
     expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(true);
-    expect(harness.events.slice(-4)).toEqual([
-      "settings.restore",
-      "utility.prepare",
-      "utility.activate",
-      `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
+    expect(harness.events).toEqual([
+      "settings.prepare-remove", "utility.prepare", "settings.commit", "utility.activation-failure",
+      "settings.restore", "utility.prepare", "utility.activate",
     ]);
   });
-
-  it.each([
-    "settings-restore",
-    "utility-restore-prepare",
-    "utility-restore-activate",
-    "utility-restore-coherence",
-  ] as const)(
-    "keeps Utility and Main admission fenced when %s fails after stale removal activation rejection",
-    async (failureStage) => {
-      const harness = createHarness();
-      const { barrier, supervisor } = installRealRemovalFences(harness);
-      harness.utility.removalActivateFailure = new Error(
-        "stale fenced activation /private/provider-secret",
-      );
-      switch (failureStage) {
-        case "settings-restore":
-          harness.settings.restoreFailure = new Error(
-            "settings restore failed /private/provider-secret",
-          );
-          break;
-        case "utility-restore-prepare":
-          harness.utility.restorePrepareFailure = new Error(
-            "Utility restore prepare failed /private/provider-secret",
-          );
-          break;
-        case "utility-restore-activate":
-          harness.utility.activateFailure = new Error(
-            "Utility restore activation failed /private/provider-secret",
-          );
-          break;
-        case "utility-restore-coherence":
-          harness.utility.restoreActivationSnapshotId = NEW_SNAPSHOT_ID;
-          break;
-      }
-
-      await expect(harness.coordinator.remove({ profile_id: PROFILE_ID }))
-        .rejects.toMatchObject({
-          code: "PROVIDER_CONFIGURATION_FAILED",
-          message: "Provider profile mutation failed",
-        });
-
-      expect(harness.coordinator.isReady(OLD_SNAPSHOT_ID)).toBe(false);
-      expect(harness.coordinator.isReady(NEW_SNAPSHOT_ID)).toBe(false);
-      expect(harness.events).not.toContain(
-        `utility.release-removal:${REMOVAL_RESERVATION_ID}`,
-      );
-      expect(() => barrier.trackSnapshot(snapshot(OLD_SNAPSHOT_ID))).toThrowError(
-        expect.objectContaining({ code: "PROVIDER_REMOVAL_RESERVED" }),
-      );
-      expect(() => supervisor.request(blockedTaskAdmission("task.start")))
-        .toThrow("Provider removal is protected");
-      expect(() => supervisor.request(blockedTaskAdmission("task.resume")))
-        .toThrow("Provider removal is protected");
-
-      const settingsAfterFailure = harness.settings.current();
-      barrier.dispose();
-      supervisor.shutdown();
-      const release = barrier.trackSnapshot(snapshot(OLD_SNAPSHOT_ID));
-      release();
-      await new Promise<void>((resolve) => setImmediate(resolve));
-      expect(harness.settings.current()).toBe(settingsAfterFailure);
-    },
-  );
 
   it("prepares settings and Utility before persistence and responds after activation", async () => {
     const harness = createHarness();
@@ -1398,6 +1092,125 @@ describe("ProviderConfigurationCoordinator", () => {
     });
   });
 
+  it("restores the old model list and defaults if catalog activation fails after persistence", async () => {
+    const harness = createModelRefreshHarness();
+    harness.setRefreshCandidate([{ ...harness.refreshedModels[0]!, model_id: "replacement" }], {});
+    harness.utility.failNextActivation = true;
+
+    await expect(harness.coordinator.refreshModels(harness.profile.profile_id)).rejects.toThrow();
+
+    expect(harness.settings.current()).toBe(harness.oldSnapshot);
+    expect(harness.utility.activeSnapshotId()).toBe(harness.oldSnapshot.snapshot_id);
+    expect(harness.coordinator.isReady(harness.oldSnapshot.snapshot_id)).toBe(true);
+    expect(harness.events).toContain("settings.restore");
+    expect(harness.events).not.toContain("utility.restart");
+  });
+
+  it.each([
+    { template: "openai", path: "/v1/models", isTokenPlan: false },
+    { template: "aliyun-token-plan-personal", path: "/compatible-mode/v1/models", isTokenPlan: true },
+  ])("saves, refreshes and edits a $template model list through the live provider registry", async ({ template, path, isTokenPlan }) => {
+    const file = new MemoryFile();
+    let sequence = 0;
+    const settings = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials: { configured: async (ref) => ref === CREDENTIAL_REF },
+      file,
+      nextPreparedSettingsId: () => `model-list-settings-${++sequence}`,
+      nextProfileId: () => PROFILE_ID,
+    });
+    const candidateId = "future-test-model";
+    const requests: ProviderHttpRequestInput[] = [];
+    let failing = true;
+    const signal = new AbortController().signal;
+    const clock = { now: Date.now, setTimeout, clearTimeout: (handle: unknown) => clearTimeout(handle as NodeJS.Timeout) };
+    const host = new UtilityProviderHost({
+      clock,
+      directMedia: {
+        createRegistration({ concurrency, http, profile, snapshot }) {
+          return createTokenPlanRegistration({
+            clock,
+            concurrency,
+            http,
+            profile,
+            snapshot_id: snapshot.snapshot_id,
+            vision: {
+              http: { async request() { throw new Error("Unexpected vision request"); } },
+              resources: { async resolve() { throw new Error("Unexpected vision input"); } },
+            },
+          });
+        },
+        async recover() { return undefined; },
+        validate() {},
+      },
+      credentialResolver: { async resolve() { throw new Error("Catalog request must carry an exact credential reference"); } },
+      createHttpTransport: () => ({
+        async request(request: ProviderHttpRequestInput) {
+          requests.push(request);
+          return {
+            body: new TextEncoder().encode(JSON.stringify({
+              object: "list", data: [{ object: "model", id: candidateId }],
+            })),
+            headers: {},
+            status: failing ? 401 : 200,
+          };
+        },
+      }) as unknown as ProviderHttpTransport,
+      ids: { preparedProviderRegistryId: () => `provider_prepared_01j${String(++sequence).padStart(23, "0")}` },
+    });
+    const initial = settings.current();
+    await host.applyStartupSnapshot(initial);
+    const coordinator = new ProviderConfigurationCoordinator({
+      initialSnapshotId: initial.snapshot_id,
+      settings,
+      utility: {
+        activeSnapshotId: () => host.currentSnapshotId(),
+        activatePrepared: (id) => host.activatePrepared(id),
+        discardPrepared: (id) => host.discardPrepared(id),
+        prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
+        prepareWorkflowRefresh: (id, snapshot) => host.prepareWorkflowRefresh(id, snapshot, signal),
+        refreshModels: (id) => host.refreshModels(id, signal),
+        restartAndApply: (snapshot) => host.applyStartupSnapshot(snapshot),
+      },
+    });
+    try {
+      await coordinator.create({ template_id: template });
+      expect(settings.current().profiles[0]?.models).toEqual([]);
+      await coordinator.attachCredential(PROFILE_ID, CREDENTIAL_REF);
+      await coordinator.update({ profile_id: PROFILE_ID, model_ids: ["manual-model", candidateId] });
+      const before = settings.current();
+      const savedBefore = new Uint8Array(file.value!);
+      expect(before.profiles[0]?.enabled).toBe(false);
+      expect(before.profiles[0]?.models.find(({ model_id }) => model_id === candidateId)?.catalog_status)
+        .toBe(isTokenPlan ? "pending" : undefined);
+      await expect(coordinator.refreshModels(PROFILE_ID)).rejects.toThrow();
+      expect(settings.current()).toBe(before);
+      expect(file.value).toEqual(savedBefore);
+
+      failing = false;
+      if (isTokenPlan) {
+        await expect(host.testConnection(PROFILE_ID, signal)).resolves.toMatchObject({ mode: "remote-safe" });
+        expect(settings.current()).toBe(before);
+      }
+      const refreshed = await coordinator.refreshModels(PROFILE_ID);
+      expect(refreshed.models.map(({ model_id }) => model_id)).not.toContain("manual-model");
+      expect(refreshed.models.find(({ model_id }) => model_id === candidateId)?.catalog_status).not.toBe("pending");
+      expect(requests.every((request) => request.method === "GET" &&
+        ("target" in request ? request.target.pathname : request.path) === path &&
+        request.credential?.credential_ref === CREDENTIAL_REF)).toBe(true);
+
+      await coordinator.update({ profile_id: PROFILE_ID, enabled: true });
+      const live = host.retainCurrent();
+      try {
+        expect(live.resolveText({ profile_id: PROFILE_ID, model_id: candidateId, provider_id: isTokenPlan ? "aliyun-token-plan" : template })).toBeDefined();
+      } finally { live.release(); }
+      await coordinator.update({ profile_id: PROFILE_ID, model_ids: ["renamed-after-refresh"] });
+      expect(settings.current().profiles[0]?.models.map(({ model_id }) => model_id)).toEqual(["renamed-after-refresh"]);
+      await coordinator.update({ profile_id: PROFILE_ID, model_ids: [] });
+      expect(settings.current().profiles[0]?.models).toEqual([]);
+    } finally { host.dispose(); }
+  });
+
   it("persists exact voices outside the provider snapshot and marks the last catalog stale", async () => {
     const created = createProfileFromTemplate({
       alias: "Narration",
@@ -1533,15 +1346,6 @@ describe("ProviderConfigurationCoordinator", () => {
       model_id: "different-model",
     }];
     harness.setRefreshCandidate(removedModels, {});
-    harness.utility.refreshModels = async (profileId: ProviderProfileId) => {
-      harness.events.push("utility.refresh-models");
-      return {
-        models: removedModels,
-        profile_id: profileId,
-        stale: false as const,
-      };
-    };
-
     await expect(harness.coordinator.refreshModels(harness.profile.profile_id))
       .resolves.toMatchObject({ models: removedModels, stale: false });
 
@@ -1556,6 +1360,123 @@ describe("ProviderConfigurationCoordinator", () => {
     expect(harness.coordinator.isReady(
       harness.settings.current().snapshot_id,
     )).toBe(true);
+  });
+
+  it("refreshes away a model held by an active lease and preserves the global reasoning mode", async () => {
+    const base = createProfileFromTemplate({
+      alias: "OpenAI",
+      profile_id: PROFILE_ID,
+      template_id: "openai",
+    });
+    const profile = assertProfileMatchesTemplate({
+      ...base,
+      credential_ref: CREDENTIAL_REF,
+      enabled: true,
+      models: [{ ...base.models[0]!, model_id: "current-model" }],
+    });
+    const selection = {
+      model_id: profile.models[0]!.model_id,
+      profile_id: profile.profile_id,
+      provider_id: profile.provider_id,
+    };
+    const body = {
+      agent_defaults: { planning: selection, reasoning_mode: "deep" as const },
+      defaults: { text: selection },
+      profiles: [profile],
+      revision: 1,
+      schema_version: 6 as const,
+    };
+    const file = new MemoryFile();
+    await file.writeAtomic(new TextEncoder().encode(JSON.stringify(body)));
+    const settings = await PersistentProviderSettingsService.create({
+      createSnapshot: createProviderConfigSnapshot,
+      credentials: { configured: async () => true },
+      file,
+      nextPreparedSettingsId: () => "model-refresh-settings-candidate",
+      nextProfileId: () => PROFILE_ID,
+    });
+    const oldSnapshot = settings.current();
+    const nextModelId = "refreshed-model";
+    const authorizedSnapshots: ProviderSnapshotId[] = [];
+    const textRequests: ProviderHttpRequestInput[] = [];
+    const http = {
+      async request(request: ProviderHttpRequestInput) {
+        if (request.method === "POST") textRequests.push(request);
+        const body = request.method === "GET"
+          ? { object: "list", data: [{ id: nextModelId, object: "model" }] }
+          : {
+            model: selection.model_id,
+            choices: [{
+              index: 0,
+              finish_reason: "stop",
+              message: { role: "assistant", content: "Ready" },
+            }],
+          };
+        return { body: new TextEncoder().encode(JSON.stringify(body)), headers: {}, status: 200 };
+      },
+    };
+    const signal = new AbortController().signal;
+    let preparedSequence = 0;
+    const host = new UtilityProviderHost({
+      clock: {
+        now: Date.now,
+        setTimeout,
+        clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
+      },
+      credentialResolver: {
+        async resolve() { throw new Error("The test transport receives credential authority"); },
+      },
+      createHttpTransport: () => http as unknown as ProviderHttpTransport,
+      ids: {
+        preparedProviderRegistryId: () =>
+          `provider_prepared_01j${String(++preparedSequence).padStart(23, "0")}`,
+      },
+      verifyCredentialSnapshot: (snapshot) => authorizedSnapshots.push(snapshot.snapshot_id),
+    });
+    await host.applyStartupSnapshot(oldSnapshot);
+    const active = host.retainCurrent();
+    const coordinator = new ProviderConfigurationCoordinator({
+      initialSnapshotId: oldSnapshot.snapshot_id,
+      settings,
+      utility: {
+        activeSnapshotId: () => host.currentSnapshotId(),
+        activatePrepared: (id) => host.activatePrepared(id),
+        discardPrepared: (id) => host.discardPrepared(id),
+        prepareSnapshot: (snapshot) => host.prepareSnapshot(snapshot),
+        prepareWorkflowRefresh: (id, snapshot) => host.prepareWorkflowRefresh(id, snapshot, signal),
+        refreshModels: (id) => host.refreshModels(id, signal),
+        restartAndApply: (snapshot) => host.applyStartupSnapshot(snapshot),
+      },
+    });
+
+    try {
+      const refreshed = await coordinator.refreshModels(PROFILE_ID);
+      expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([nextModelId]);
+      expect(settings.current().agent_defaults).toEqual({ reasoning_mode: "deep" });
+      expect(settings.current().defaults).toEqual({});
+
+      const current = host.retainCurrent();
+      try {
+        expect(current.snapshot_id).toBe(settings.current().snapshot_id);
+        expect(() => current.resolveText(selection)).toThrow();
+      } finally {
+        current.release();
+      }
+      await expect(active.resolveText(selection).generate({
+        correlation_id: "correlation_00000000000000000000000000",
+        max_output_tokens: 64,
+        prompt: "Status",
+        response_format: "text",
+        selection,
+        task_id: "task_00000000000000000000000000",
+        temperature: 0,
+      }, signal)).resolves.toMatchObject({ response: "Ready" });
+      expect(authorizedSnapshots).toEqual([settings.current().snapshot_id, oldSnapshot.snapshot_id]);
+      expect(textRequests.map(({ credential }) => credential?.credential_ref)).toEqual([CREDENTIAL_REF]);
+    } finally {
+      active.release();
+      host.dispose();
+    }
   });
 
   it("discards a forged model refresh candidate before Utility prepare or persistence", async () => {

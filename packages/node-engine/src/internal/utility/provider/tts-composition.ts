@@ -62,24 +62,10 @@ export function createUtilityTtsRegistration(
   }
   const profile = assertProfileMatchesTemplate(selected[0]!);
   const binding = directTtsProtocolBindingForProfile(profile);
-  const model = profile.models.find(({ capabilities }) =>
-    capabilities.includes("speech")
-  );
-  if (
-    profile.adapter.id !== "direct-tts" ||
-    profile.adapter.version !== "1.0.0" ||
-    model === undefined ||
-    profile.models.length !== 1 ||
-    model.provider_id !== profile.provider_id ||
-    model.adapter.id !== profile.adapter.id ||
-    model.adapter.version !== profile.adapter.version ||
-    !model.capabilities.includes("speech") ||
-    !model.input_modalities.includes("text") ||
-    !model.output_modalities.includes("audio")
-  ) {
+  if (profile.adapter.id !== "direct-tts" || profile.adapter.version !== "1.0.0") {
     throw invalidComposition();
   }
-  if (!profile.enabled) return createDormantRegistration(profile);
+  if (!profile.enabled || profile.models.length === 0) return createDormantRegistration(profile);
   if (
     input.clock === undefined ||
     input.concurrency === undefined ||
@@ -140,14 +126,15 @@ export function createUtilityTtsVoiceCatalogSource(
 function createDormantRegistration(
   profile: SafeProviderProfileV4,
 ): ProviderAdapterRegistration {
+  function createSpeech(): never {
+    throw new TypeError("Dormant direct TTS profile is unavailable");
+  }
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
-    createSpeech(): never {
-      throw new TypeError("Dormant direct TTS profile is unavailable");
-    },
+    ...(profile.models.length > 0 ? { createSpeech } : {}),
     descriptor: Object.freeze({
       adapter: profile.adapter,
-      capabilities: Object.freeze(["speech" as const]),
+      capabilities: Object.freeze(profile.models.length > 0 ? ["speech"] as const : []),
       config_schema_version: 1 as const,
       display_name: profile.display_name,
       provider_id: profile.provider_id,

@@ -209,12 +209,20 @@ function invalidRequest(): TypeError {
 export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: TokenPlanRequestDeadline, executionConfig?: TextExecutionConfigV1): ProviderHttpRequestInput {
   const profile = assertTokenPlanProfile(profileValue);
   const models = profile.models.filter((model) => model.model_id === modelId);
-  if (profile.credential_ref === undefined || models.length !== 1 || models[0]!.provider_id !== profile.provider_id || models[0]!.adapter.id !== profile.adapter.id || models[0]!.adapter.version !== profile.adapter.version) throw invalidRequest();
+  const model = models[0];
+  if (
+    profile.credential_ref === undefined ||
+    models.length !== 1 || model === undefined ||
+    !model.verified || model.catalog_status === "pending" ||
+    model.provider_id !== profile.provider_id ||
+    model.adapter.id !== profile.adapter.id ||
+    model.adapter.version !== profile.adapter.version
+  ) throw invalidRequest();
   const deadline = snapshotDeadline(deadlineValue);
   const remaining = deadline.deadline_at_ms - deadline.now_ms;
   if (remaining <= 0) throw invalidRequest();
   return Object.freeze({
-    body: jsonObjectProbeBody(modelId, nonce, true, executionConfig, resolveTextReasoning(models[0]!, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768).parameters),
+    body: jsonObjectProbeBody(modelId, nonce, true, executionConfig, resolveTextReasoning(model, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768).parameters),
     credential: { credential_ref: profile.credential_ref, placements: [{ kind: "bearer" as const }], purpose: { authorization: "bearer" as const, kind: "provider-http" as const, profile_id: profile.profile_id, provider_id: profile.provider_id } },
     headers: { accept: "application/json", "content-type": "application/json" },
     limits: { connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remaining), first_byte_timeout_ms: Math.min(profile.limits.first_byte_timeout_ms, remaining), idle_timeout_ms: Math.min(profile.limits.idle_timeout_ms, remaining), total_timeout_ms: remaining },

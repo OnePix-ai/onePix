@@ -687,5 +687,36 @@ export interface ProviderTemplate {
   readonly template_version: number;
 }
 
+export function providerTemplateHasEditableModelList(
+  template: Pick<ProviderTemplate, "editable_fields" | "model_catalog">,
+): boolean {
+  return template.editable_fields.some((field) => field.kind === "model-id" && field.name === "model_id") ||
+    template.model_catalog?.descriptor_source !== undefined;
+}
+
+const proxyCapableAdapters: ReadonlySet<string> = new Set([
+  "dashscope-media",
+  "direct-tts",
+  "kling-video",
+  "llm-text",
+  "openai-compatible",
+  "openai-image",
+  "runninghub",
+  "volcengine-ark-media",
+  "wavespeed-avatar",
+]);
+
+/** The adapter can proxy provider requests when this template uses an HTTPS endpoint. */
+export function providerTemplateSupportsProxy(
+  template: Pick<ProviderTemplate, "profile_defaults" | "editable_fields">,
+): boolean {
+  const { adapter, endpoint } = template.profile_defaults;
+  if (!proxyCapableAdapters.has(adapter.id)) return false;
+  if (endpoint.kind === "https") return true;
+  return adapter.id === "llm-text" && endpoint.kind === "local-http" &&
+    template.editable_fields.some((field) => field.kind === "origin" &&
+      field.name === "origin" && field.endpoint_policy === "https-or-loopback");
+}
+
 export const providerTemplateSchema: z.ZodType<ProviderTemplate> = providerTemplateObjectSchema
   .transform((value) => deepFreeze(value) as ProviderTemplate) as z.ZodType<ProviderTemplate>;

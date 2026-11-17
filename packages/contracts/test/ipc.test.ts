@@ -1134,6 +1134,30 @@ describe("ipcContract", () => {
     }
   });
 
+  it("accepts only a canonical HTTPS proxy origin or an explicit clear in provider mutations", () => {
+    const proxy = { origin: "https://proxy.example:8443" };
+    const mutations = [
+      { request: ipcContract[ipcChannels.providerCreate].request, identity: { template_id: "openai-compatible" } },
+      { request: ipcContract[ipcChannels.providerUpdate].request, identity: { profile_id: providerProfile.profile_id } },
+    ];
+    for (const { request, identity } of mutations) {
+      expect(request.parse({ ...identity, endpoint: { proxy } })).toEqual({ ...identity, endpoint: { proxy } });
+      expect(request.parse({ ...identity, endpoint: { proxy: null } })).toEqual({ ...identity, endpoint: { proxy: null } });
+      expect(request.safeParse({ ...identity, endpoint: {} }).success).toBe(false);
+      for (const invalid of [
+        proxy.origin,
+        { origin: "http://proxy.example:8443" },
+        { origin: "https://name:secret@proxy.example" },
+        { origin: "https://proxy.example/path" },
+        { origin: "https://proxy.example?option=1" },
+        { origin: "https://proxy.example#banner" },
+        { ...proxy, credential_ref: "credential_01j00000000000000000000000" },
+      ]) {
+        expect(request.safeParse({ ...identity, endpoint: { proxy: invalid } }).success).toBe(false);
+      }
+    }
+  });
+
   it("projects only complete Renderer-safe provider template values", () => {
     const template = {
       capabilities: ["text"],

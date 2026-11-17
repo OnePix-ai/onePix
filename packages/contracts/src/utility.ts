@@ -742,7 +742,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
     .object({
       ...providerUtilityEnvelope,
       mode: providerConnectionCapabilitySummarySchema.shape.mode,
-      model_id: z.string().min(1).max(128),
+      model_id: modelIdSchema.optional(),
       provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
       type: z.literal("provider.tested"),
     })
@@ -759,7 +759,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   }).strict(),
   z.object({
     ...providerUtilityEnvelope,
-    models: z.array(modelDescriptorSchema).min(1).max(10_000),
+    models: z.array(modelDescriptorSchema).max(10_000),
     profile_id: providerProfileIdSchema,
     stale: z.literal(false),
     type: z.literal("provider.models-refreshed"),
@@ -851,7 +851,7 @@ export interface ProviderActivationResult {
 
 export interface ProviderConnectionTestResult {
   readonly mode: ProviderConnectionCapabilitySummary["mode"];
-  readonly model_id: string;
+  readonly model_id?: string | undefined;
   readonly provider_id: string;
 }
 

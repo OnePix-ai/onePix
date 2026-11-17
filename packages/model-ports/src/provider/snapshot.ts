@@ -446,6 +446,7 @@ const safeProviderProfileV4ObjectSchema = safeProviderProfileObjectSchema.omit({
   credential_required: z.literal(false).optional(),
   model_catalog_credential_ref: credentialRefSchema.optional(),
   endpoint: providerEndpointSchema,
+  models: z.array(modelDescriptorSchema).max(10_000),
   template_id: providerTemplateIdSchema,
   template_version: z.number().int().safe().positive(),
 }).strict();

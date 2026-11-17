@@ -1,4 +1,11 @@
-import { modelTextSettingsSchema, type ModelTextSettings } from "@onepix/model-ports";
+import {
+  modelIdSchema,
+  modelTextSettingsSchema,
+  providerTemplateHasEditableModelList,
+  providerTemplateSupportsProxy,
+  safeProviderProxySchema,
+  type ModelTextSettings,
+} from "@onepix/model-ports";
 import { ModelCapabilityFields } from "./ModelCapabilityFields.js";
 import {
   ChevronDown,
@@ -15,10 +22,12 @@ import { localizedProviderAlias, localizedProviderName } from "../../localizatio
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
+import { ProviderModelList, type ProviderModelRow } from "./ProviderModelList.js";
 import {
   canonicalProviderAlias,
   providerFieldsValid,
   providerProfileFieldValues,
+  providerSettingsFieldTemplate,
   providerAliasConflict,
   providerUpdateCommand,
   safeProviderErrorCode,
@@ -44,6 +53,7 @@ interface ProviderProfileCardProps {
   finishOperation(token: number): void;
   isOperationCurrent(token: number): boolean;
   onChanged(profile: RendererProviderProfile, token: number): void;
+  onModelsRefreshed(models: ModelCatalogRefresh["models"], token: number): Promise<void>;
   onRemoved(profileId: string, token: number): void;
   onToggle(): void;
   onWorkflowCatalogChanged(): void;
@@ -132,6 +142,14 @@ function errorMessage(error: unknown, fallback: MessageKey): MessageKey {
   }
 }
 
+function savedModelKey(modelId: string): string {
+  return `saved:${modelId}`;
+}
+
+function modelRowId(row: ProviderModelRow): string {
+  return row.key === savedModelKey(row.modelId) ? row.modelId : row.modelId.trim();
+}
+
 export function ProviderProfileCard({
   api,
   beginOperation,
@@ -139,6 +157,7 @@ export function ProviderProfileCard({
   finishOperation,
   isOperationCurrent,
   onChanged,
+  onModelsRefreshed,
   onRemoved,
   onToggle,
   onWorkflowCatalogChanged,
@@ -149,9 +168,9 @@ export function ProviderProfileCard({
 }: ProviderProfileCardProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const [alias, setAlias] = useState(profile.alias);
-  const [modelSettings, setModelSettings] = useState<readonly ModelTextSettings[]>(() => profile.models.filter(model => model.catalog_status !== "pending" && model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null })));
-  const [modelSettingsDirty, setModelSettingsDirty] = useState(false);
-  const modelSettingsRevisions = useRef(new Map<string, number>());
+  const [modelDraft, setModelDraft] = useState<readonly ProviderModelRow[]>();
+  const modelDraftRevision = useRef(0);
+  const [capabilityDrafts, setCapabilityDrafts] = useState<ReadonlyMap<string, ModelTextSettings>>(() => new Map());
   const [values, setValues] = useState<ProviderFieldValues>(() =>
     template === undefined ? {} : providerProfileFieldValues(template, profile)
   );
@@ -203,47 +222,67 @@ export function ProviderProfileCard({
     ));
     setCredentialConfigured(profile.credential_configured);
     setCatalogCredentialConfigured(profile.model_catalog_credential_configured === true);
-    const incomingModels = profile.models.filter(model => model.catalog_status !== "pending" && model.capabilities.includes("text")).map(model => ({ model_id: model.model_id, context_window_tokens: model.context_window_tokens ?? null, reasoning_capability: model.reasoning_capability ?? null }));
-    const incomingIds = new Set(incomingModels.map(model => model.model_id));
-    // A refreshed identity is a different model. Retain drafts only for exact
-    // surviving IDs, and expose newly discovered models with their own defaults.
-    for (const modelId of modelSettingsRevisions.current.keys()) {
-      if (!incomingIds.has(modelId)) modelSettingsRevisions.current.delete(modelId);
-    }
-    setModelSettings(current => {
-      const drafts = new Map(current.map(model => [model.model_id, model]));
-      return incomingModels.map(model => modelSettingsRevisions.current.has(model.model_id) ? drafts.get(model.model_id) ?? model : model);
-    });
-    setModelSettingsDirty(modelSettingsRevisions.current.size > 0);
-  }, [profile, template, modelSettingsDirty]);
+  }, [profile, template]);
 
   const busy = operation !== undefined;
-  const providerDiscoveredCatalog = template?.model_catalog?.descriptor_source === "provider";
-  const catalogPending = providerDiscoveredCatalog &&
-    profile.models.length === 1 &&
-    template?.profile_defaults.models.length === 1 &&
-    profile.models[0]?.model_id === template.profile_defaults.models[0]?.model_id &&
-    profile.models[0]?.verified === false;
-  const availableModels = catalogPending ? [] : profile.models;
+  const templatePlaceholder = template?.model_catalog?.descriptor_source === "provider"
+    ? template.profile_defaults.models.find(model => model.catalog_status === "pending" && !model.verified)
+    : undefined;
+  const availableModels = templatePlaceholder === undefined ? profile.models : profile.models.filter(model =>
+    model.model_id !== templatePlaceholder.model_id || model.verified ||
+      model.capabilities.length !== templatePlaceholder.capabilities.length
+  );
   const eligibleModels = availableModels.filter(model => model.catalog_status !== "pending");
+  const pendingModelIds = new Set(availableModels
+    .filter(model => model.catalog_status === "pending")
+    .map(model => model.model_id));
   const voiceModel = profile.adapter.id === "direct-tts"
-    ? eligibleModels.find((model) =>
-        model.verified && model.capabilities.includes("speech")
-      )
+    ? eligibleModels.find((model) => model.verified && model.capabilities.includes("speech"))
     : undefined;
   const voiceCatalogSupported = voiceModel !== undefined;
-  const modelRefreshSupported = template?.model_catalog?.mode === "refreshable";
+  const showModelRefresh = template?.model_catalog?.mode === "refreshable";
   const modelRefreshUnavailable = hasModelCatalogCredential(profile)
     ? !catalogCredentialConfigured
-    : !profile.enabled && !providerDiscoveredCatalog || lacksRequiredCredential(profile, credentialConfigured);
-  const profileEditorTemplate = modelRefreshSupported && template !== undefined
-    ? {
-        ...template,
-        editable_fields: template.editable_fields.filter(
-          (field) => field.kind !== "model-id",
-        ),
-      }
-    : template;
+    : lacksRequiredCredential(profile, credentialConfigured);
+  const editableModels = template !== undefined && providerTemplateHasEditableModelList(template);
+  const maxModels = template?.model_catalog?.max_models ?? 10_000;
+  const modelRows = modelDraft ?? availableModels.map(model => ({
+    key: savedModelKey(model.model_id),
+    modelId: model.model_id,
+  }));
+  const modelIds = modelRows.map(modelRowId);
+  const uniqueIds = new Set(modelIds);
+  const modelIdsValid = modelDraft === undefined || (
+    modelIds.length <= maxModels && uniqueIds.size === modelIds.length &&
+    modelIds.every(id =>
+      id.trim() === id && modelIdSchema.safeParse(id).success && !/[\p{Cc}\p{Cf}]/u.test(id)
+    )
+  );
+  const modelsChanged = modelDraft !== undefined && (
+    modelIds.length !== availableModels.length ||
+    modelIds.some((id, index) => id !== availableModels[index]?.model_id)
+  );
+
+  const descriptors = new Map(availableModels.map(model => [model.model_id, model]));
+  const supportsUnlistedTextModel = editableModels && template.model_catalog?.descriptor_source === undefined &&
+    template.capabilities.includes("text");
+  const capabilityRows = modelRows.flatMap((row, index) => {
+    const modelId = modelIds[index]!;
+    const descriptor = descriptors.get(modelId);
+    const supportsText = descriptor === undefined
+      ? supportsUnlistedTextModel
+      : descriptor.catalog_status !== "pending" && descriptor.capabilities.includes("text");
+    if (!supportsText || !modelId || uniqueIds.size !== modelIds.length) return [];
+    const draft = capabilityDrafts.get(row.key);
+    const settings = draft?.model_id === modelId ? draft : {
+      model_id: modelId,
+      context_window_tokens: descriptor?.context_window_tokens ?? null,
+      reasoning_capability: descriptor?.reasoning_capability ?? null,
+    };
+    return [{ key: row.key, settings }];
+  });
+  const modelSettings = capabilityRows.map(({ settings }) => settings);
+  const profileEditorTemplate = template === undefined ? undefined : providerSettingsFieldTemplate(template);
   const canonicalAlias = canonicalProviderAlias(alias);
   const aliasConflict = canonicalAlias !== undefined && providerAliasConflict(
     alias,
@@ -254,6 +293,14 @@ export function ProviderProfileCard({
   const aliasValid = canonicalAlias !== undefined && !aliasConflict;
   const fieldsValid = profileEditorTemplate === undefined ||
     providerFieldsValid(profileEditorTemplate, values);
+  const proxySupported = template !== undefined && providerTemplateSupportsProxy(template);
+  const draftOrigin = typeof values.origin === "string" ? values.origin : undefined;
+  const loopbackDraft = draftOrigin?.startsWith("http://127.0.0.1:") === true;
+  const showProxy = proxySupported && !loopbackDraft && (
+    profile.endpoint.kind === "https" || draftOrigin?.startsWith("https://") === true
+  );
+  const proxyValue = typeof values.proxy === "string" ? values.proxy : "";
+  const proxyError = status?.message === "providers.error.proxyOrigin";
   const fixedOriginLabelId = `${profile.profile_id}-origin-label`;
   const fixedOriginHintId = `${profile.profile_id}-origin-hint`;
   const klingCredentialError = status?.kind === "error" &&
@@ -272,6 +319,15 @@ export function ProviderProfileCard({
     setAlias(value);
   };
 
+  const updateModelDraft = (rows: readonly ProviderModelRow[]): void => {
+    modelDraftRevision.current += 1;
+    setModelDraft(rows);
+    const idsByKey = new Map(rows.map(row => [row.key, modelRowId(row)]));
+    setCapabilityDrafts(current => new Map(
+      [...current].filter(([key, settings]) => idsByKey.get(key) === settings.model_id),
+    ));
+  };
+
   const run = async (
     action: ProviderOperationState["action"],
     pending: MessageKey,
@@ -288,7 +344,11 @@ export function ProviderProfileCard({
   };
 
   const save = async (): Promise<void> => {
-    if (modelSettings.some(value => !modelTextSettingsSchema.safeParse(value).success)) { setStatus({ kind: "error", message: "providers.error.editableField" }); return; }
+    if (!modelIdsValid) return;
+    if (modelSettings.some(value => !modelTextSettingsSchema.safeParse(value).success)) {
+      setStatus({ kind: "error", message: "providers.error.editableField" });
+      return;
+    }
     if (!aliasValid || !fieldsValid || busy || canonicalAlias === undefined) {
       const invalidField = profileEditorTemplate?.editable_fields.find((field) => {
         const selected = values[field.name];
@@ -309,11 +369,20 @@ export function ProviderProfileCard({
             : profile.endpoint.kind === "local-http"
             ? "providers.error.localOrigin"
             : "providers.error.httpsOrigin"
-          : invalidField?.kind === "model-id"
-          ? "providers.error.modelId"
           : "providers.error.editableField",
       });
       return;
+    }
+    const clearProxyForLoopback = proxySupported && loopbackDraft && profile.endpoint.proxy !== null;
+    let proxyUpdate: typeof profile.endpoint.proxy | undefined = clearProxyForLoopback ? null : undefined;
+    if (showProxy && dirtyFields.current.has("proxy")) {
+      const origin = proxyValue.trim();
+      const candidate = safeProviderProxySchema.nullable().safeParse(origin === "" ? null : { origin });
+      if (!candidate.success) {
+        setStatus({ kind: "error", message: "providers.error.proxyOrigin" });
+        return;
+      }
+      proxyUpdate = candidate.data;
     }
     if (isKling(profile) && ((accessKey.length > 0) !== (secret.length > 0))) {
       setStatus({ kind: "error", message: "providers.error.klingKeys" });
@@ -334,7 +403,9 @@ export function ProviderProfileCard({
     const capturedAliasRevision = aliasRevision.current;
     const capturedDirtyFields = new Set(dirtyFields.current);
     const capturedFieldRevisions = new Map(fieldRevisions.current);
-    const capturedModelSettingsRevisions = new Map(modelSettingsRevisions.current);
+    const capturedModelRevision = modelDraftRevision.current;
+    const savedCapabilities = capabilityRows.filter(({ key, settings }) => capabilityDrafts.get(key) === settings);
+    const settings = savedCapabilities.map(({ settings }) => settings);
     await run("save", "providers.saving", async (token) => {
       try {
         const credential = credentialForSave(profile, capturedAccessKey, capturedSecret);
@@ -366,14 +437,12 @@ export function ProviderProfileCard({
               values,
               profile.profile_id,
             );
-        const modelSlots = new Map(profile.models.map((model, index) => [model.model_id, index]));
-        const settings = modelSettings.filter(value => capturedModelSettingsRevisions.has(value.model_id) && modelSlots.has(value.model_id)).map(value => {
-          // Editable model IDs name the replacement model at the same template slot.
-          // Refreshed catalogs omit model_ids and retain exact descriptor identities.
-          const slot = modelSlots.get(value.model_id)!;
-          return { ...value, model_id: updateCommand.model_ids?.[slot] ?? value.model_id };
+        const committed = await api.providers.update({
+          ...updateCommand,
+          ...(modelsChanged ? { model_ids: modelIds } : {}),
+          ...(proxyUpdate === undefined ? {} : { endpoint: { ...updateCommand.endpoint, proxy: proxyUpdate } }),
+          ...(settings.length ? { model_settings: settings } : {}),
         });
-        const committed = await api.providers.update({ ...updateCommand, ...(settings.length ? { model_settings: settings } : {}) });
         if (mounted.current && isOperationCurrent(token)) {
           if (aliasRevision.current === capturedAliasRevision) {
             aliasDirty.current = false;
@@ -398,10 +467,16 @@ export function ProviderProfileCard({
               dirtyFields.current.delete(name);
             }
           }
-          for (const [modelId, revision] of capturedModelSettingsRevisions) {
-            if (modelSettingsRevisions.current.get(modelId) === revision) modelSettingsRevisions.current.delete(modelId);
+          if (modelDraftRevision.current === capturedModelRevision) setModelDraft(undefined);
+          if (savedCapabilities.length > 0) {
+            setCapabilityDrafts(current => {
+              const remaining = new Map(current);
+              for (const { key, settings } of savedCapabilities) {
+                if (remaining.get(key) === settings) remaining.delete(key);
+              }
+              return remaining;
+            });
           }
-          setModelSettingsDirty(modelSettingsRevisions.current.size > 0);
           onChanged(committed, token);
           setCredentialConfigured(committed.credential_configured);
           setCatalogCredentialConfigured(committed.model_catalog_credential_configured === true);
@@ -422,19 +497,6 @@ export function ProviderProfileCard({
       isRemoteSafe(profile) ? "providers.testing" : "providers.validating",
       async (token) => {
         try {
-          if (providerDiscoveredCatalog) {
-            const result = await api.providers.refreshModels(profile.profile_id);
-            if (
-              result.profile_id === profile.profile_id &&
-              result.stale === false &&
-              mounted.current &&
-              isOperationCurrent(token)
-            ) {
-              onChanged(profileWithModels(profile, result.models), token);
-              setStatus({ kind: "success", message: "providers.connectionSuccessful" });
-            }
-            return;
-          }
           const result = await api.providers.test(profile.profile_id);
           if (mounted.current && isOperationCurrent(token)) {
             setStatus({
@@ -509,18 +571,24 @@ export function ProviderProfileCard({
   };
 
   const refreshModels = async (): Promise<void> => {
-    if (busy || !modelRefreshSupported || modelRefreshUnavailable) return;
+    if (busy || !showModelRefresh || modelRefreshUnavailable) return;
     await run("refresh", "providers.refreshingModels", async (token) => {
       try {
         const result: ModelCatalogRefresh = await api.providers.refreshModels(
           profile.profile_id,
         );
-        if (result.profile_id !== profile.profile_id || result.stale !== false) throw new Error("Model catalog response is unavailable");
-        if (
-          mounted.current &&
-          isOperationCurrent(token)
-        ) {
-          onChanged(profileWithModels(profile, result.models), token);
+        if (result.profile_id !== profile.profile_id || result.stale !== false) {
+          throw new Error("Model catalog response is unavailable");
+        }
+        if (!mounted.current || !isOperationCurrent(token)) return;
+        await onModelsRefreshed(result.models, token);
+        if (mounted.current && isOperationCurrent(token)) {
+          setModelDraft(undefined);
+          const retainedKeys = new Set(result.models.filter(model => model.catalog_status !== "pending")
+            .map(model => savedModelKey(model.model_id)));
+          setCapabilityDrafts(current => new Map(
+            [...current].filter(([key]) => retainedKeys.has(key)),
+          ));
           setStatus({ kind: "success", message: "providers.modelsRefreshed" });
         }
       } catch {
@@ -652,7 +720,7 @@ export function ProviderProfileCard({
         </span>
         <span className="provider-row__summary" aria-hidden="true">
           {profile.enabled ? t("providers.enabledStatus") : t("providers.disabledStatus")}
-          {" · "}{capabilities.join(", ")}
+          {capabilities.length > 0 ? ` · ${capabilities.join(", ")}` : null}
         </span>
         <ChevronDown aria-hidden="true" size={18} />
       </button>
@@ -709,34 +777,34 @@ export function ProviderProfileCard({
               </label>
             )}
             {profileEditorTemplate === undefined ? null : (
-              <><ProviderEditableFields
+              <ProviderEditableFields
                 onChange={updateValue}
                 template={{ ...profileEditorTemplate, editable_fields: profileEditorTemplate.editable_fields.filter(field => !hasModelCatalogCredential(profile) || field.name !== "model_catalog_edition") }}
                 values={values}
               />
-              <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={values => {
-                for (const value of values) {
-                  const previous = modelSettings.find(entry => entry.model_id === value.model_id);
-                  if (JSON.stringify(value) !== JSON.stringify(previous)) modelSettingsRevisions.current.set(value.model_id, (modelSettingsRevisions.current.get(value.model_id) ?? 0) + 1);
-                }
-                setModelSettings(values);
-                setModelSettingsDirty(modelSettingsRevisions.current.size > 0);
-              }} /></>
             )}
-            {hasEditable(template, "model-id", "model_id") && !modelRefreshSupported ? (
-              null
-            ) : (
-              <div className="provider-models" data-provider-models>
-                <span className="provider-models__label">{t("providers.models")}</span>
-                {availableModels.length === 0 ? (
-                  <small>{t("providers.modelsPending")}</small>
-                ) : <ul>{availableModels.map((model) => (
-                  <li key={model.model_id}>
-                    <span>{model.model_id}</span>
-                    {model.catalog_status === "pending" ? <small>{t("providers.modelsPendingAdaptation")}</small> : null}
-                  </li>
-                ))}</ul>}
-              </div>
+            <ProviderModelList
+              disabled={operation?.action === "refresh"}
+              editable={editableModels}
+              invalid={!modelIdsValid}
+              maxModels={maxModels}
+              onChange={updateModelDraft}
+              pendingIds={pendingModelIds}
+              pendingLabel={profile.provider_id === "aliyun-token-plan" ? "providers.modelsPendingValidation" : "providers.modelsPendingAdaptation"}
+              refreshable={showModelRefresh}
+              rows={modelRows}
+            />
+            {profileEditorTemplate === undefined ? null : (
+              <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={drafts => {
+                setCapabilityDrafts(current => {
+                  const next = new Map(current);
+                  drafts.forEach((draft, index) => {
+                    const previous = capabilityRows[index];
+                    if (previous !== undefined && draft !== previous.settings) next.set(previous.key, draft);
+                  });
+                  return next;
+                });
+              }} />
             )}
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (
               <label className="field-label">
@@ -774,20 +842,30 @@ export function ProviderProfileCard({
                 ) : null}
               </div>
             )}
-            {!isLocalEndpoint(profile) && !isEdgeSpeech(profile) ? (
-              <>
-                <label className="field-label">
-                  <span>{t("providers.proxyUrl")}</span>
-                  <input readOnly type="url" value={profile.endpoint.kind === "https"
-                    ? profile.endpoint.proxy?.origin ?? ""
-                    : ""} />
-                </label>
-                <label className="field-label provider-result-origins-label">
-                  <span>{t("providers.resultOrigins")}</span>
-                  <textarea readOnly rows={2} value={profile.result_origins.join("\n")} />
-                </label>
-              </>
+            {showProxy ? (
+              <label className="field-label">
+                <span>{t("providers.proxyUrl")}</span>
+                <input
+                  aria-invalid={proxyError || undefined}
+                  autoComplete="off"
+                  onChange={(event) => {
+                    updateValue("proxy", event.currentTarget.value);
+                    if (proxyError) setStatus(undefined);
+                  }}
+                  type="url"
+                  value={proxyValue}
+                />
+              </label>
             ) : null}
+            {profile.result_sources === undefined ? null : (
+              <div className="provider-models" role="group" aria-label={t("providers.resultOrigins")}>
+                <span className="provider-models__label">{t("providers.resultOrigins")}</span>
+                <ul>
+                  {profile.result_sources.origins.map((origin) => <li key={origin}>{origin}</li>)}
+                  {profile.result_sources.provider_managed ? <li>{t("providers.managedResultOrigins")}</li> : null}
+                </ul>
+              </div>
+            )}
             {profile.credential_kind === "none" ? null : isKling(profile) ? (
               <>
                 <label className="field-label provider-secret-label">
@@ -915,7 +993,7 @@ export function ProviderProfileCard({
                 <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshWorkflows")}
               </button>
             ) : null}
-            {modelRefreshSupported ? (
+            {showModelRefresh ? (
               <button
                 className="secondary-button provider-refresh-button"
                 disabled={
@@ -952,7 +1030,7 @@ export function ProviderProfileCard({
               <PlugZap aria-hidden="true" size={17} />
               {t(isRemoteSafe(profile) ? "providers.test" : "providers.validate")}
             </button>
-            <button className="action-button provider-save-button" disabled={busy || !aliasValid || !fieldsValid} type="submit">
+            <button className="action-button provider-save-button" disabled={busy || !aliasValid || !fieldsValid || !modelIdsValid} type="submit">
               <Save aria-hidden="true" size={17} /> {t("providers.save")}
             </button>
             <button
@@ -1001,22 +1079,6 @@ export function ProviderProfileCard({
       ) : null}
     </li>
   );
-}
-
-function profileWithModels(
-  profile: RendererProviderProfile,
-  models: ModelCatalogRefresh["models"],
-): RendererProviderProfile {
-  return {
-    ...profile,
-    models: models.map((model) => ({
-      ...model,
-      adapter: { ...model.adapter },
-      capabilities: [...model.capabilities],
-      input_modalities: [...model.input_modalities],
-      output_modalities: [...model.output_modalities],
-    })),
-  };
 }
 
 function matchesVoiceCatalog(

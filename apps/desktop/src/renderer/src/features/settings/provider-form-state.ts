@@ -1,5 +1,6 @@
 import {
   isExactSingleLabelHttpsOrigin,
+  providerTemplateSupportsProxy,
   type ProviderEditableField,
   type ProviderProfileId,
   type SafeProviderProfileV4,
@@ -215,7 +216,19 @@ export function providerProfileFieldValues(
       }
     }
   }
+  if (providerTemplateSupportsProxy(template)) {
+    values.proxy = profile.endpoint.kind === "https" ? profile.endpoint.proxy?.origin ?? "" : "";
+  }
   return Object.freeze(values);
+}
+
+export function providerSettingsFieldTemplate(
+  template: RendererProviderTemplate,
+): RendererProviderTemplate {
+  return {
+    ...template,
+    editable_fields: template.editable_fields.filter((field) => field.kind !== "model-id"),
+  };
 }
 
 export function providerFieldsValid(
@@ -276,11 +289,7 @@ export function providerCreateCommand(
 ): ProviderCreateCommand {
   return {
     alias,
-    ...providerEditableCommandFields(
-      template,
-      values,
-      template.model_catalog?.descriptor_source !== "provider",
-    ),
+    ...providerEditableCommandFields(template, values),
     template_id: template.template_id,
   };
 }
@@ -293,11 +302,7 @@ export function providerUpdateCommand(
 ): ProviderUpdateCommand {
   return {
     alias,
-    ...providerEditableCommandFields(
-      template,
-      values,
-      template.model_catalog?.mode !== "refreshable",
-    ),
+    ...providerEditableCommandFields(template, values),
     profile_id: profileId,
   };
 }
@@ -305,11 +310,9 @@ export function providerUpdateCommand(
 function providerEditableCommandFields(
   template: RendererProviderTemplate,
   values: ProviderFieldValues,
-  includeModelIds: boolean,
 ): Omit<ProviderCreateCommand, "alias" | "template_id"> {
   const endpoint: { origin?: string; progress?: "http" | "websocket" } = {};
   const config: Record<string, StrictJsonRecord[string]> = {};
-  let modelIds: string[] | undefined;
   const limits: NonNullable<ProviderCreateCommand["limits"]> = {};
   for (const field of template.editable_fields) {
     const value = values[field.name];
@@ -321,12 +324,6 @@ function providerEditableCommandFields(
       (value === "http" || value === "websocket")
     ) {
       endpoint.progress = value;
-    } else if (
-      includeModelIds &&
-      field.kind === "model-id" &&
-      typeof value === "string"
-    ) {
-      modelIds = [value];
     } else if (
       field.kind === "integer" &&
       limitNames.has(field.name as keyof SafeProviderProfileV4["limits"]) &&
@@ -349,7 +346,6 @@ function providerEditableCommandFields(
     ...(Object.keys(config).length === 0 ? {} : { config }),
     ...(Object.keys(endpoint).length === 0 ? {} : { endpoint }),
     ...(Object.keys(limits).length === 0 ? {} : { limits }),
-    ...(modelIds === undefined ? {} : { model_ids: modelIds }),
   };
 }
 

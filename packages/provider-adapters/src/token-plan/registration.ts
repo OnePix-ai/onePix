@@ -229,12 +229,14 @@ export function createTokenPlanRegistration(
         model.adapter.id !== profile.adapter.id ||
         model.adapter.version !== profile.adapter.version ||
         model.provider_id !== profile.provider_id ||
-        !model.capabilities.some((capability) =>
-          capability === "text" ||
-          capability === "image" ||
-          capability === "speech" ||
-          capability === "transcription" ||
-          capability === "video"
+        (model.catalog_status !== "pending" &&
+          !model.capabilities.some((capability) =>
+            capability === "text" ||
+            capability === "image" ||
+            capability === "speech" ||
+            capability === "transcription" ||
+            capability === "video"
+          )
         )
       )
     ) {
@@ -248,38 +250,6 @@ export function createTokenPlanRegistration(
         dependencies,
       ).testConnection(signal),
     });
-    const pendingModel = profile.models.length === 1 &&
-        profile.models[0]?.verified === false
-      ? profile.models[0]
-      : undefined;
-    if (pendingModel !== undefined) {
-      if (!pendingModel.capabilities.includes("text")) throw invalidRegistration();
-      return Object.freeze({
-        connection,
-        createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
-          const model = assertOperationalContext(
-            context,
-            modelValue,
-            profile,
-            profileJson,
-            dependencies,
-          );
-          return new TokenPlanTextAdapter(profile, model, dependencies);
-        },
-        descriptor: Object.freeze({
-          adapter: profile.adapter,
-          capabilities: Object.freeze(["text"] as const),
-          config_schema_version: 1 as const,
-          display_name: profile.display_name,
-          provider_id: profile.provider_id,
-          transport_kinds: Object.freeze(["https"] as const),
-        }),
-        directMediaBindings: Object.freeze([]),
-        dispose() {},
-        models: profile.models,
-        profile_id: profile.profile_id,
-      });
-    }
     const profileCapabilities = new Set(profile.models.flatMap(
       ({ capabilities }) => capabilities,
     ));
@@ -549,6 +519,8 @@ function assertOperationalContext(
       model_id === model.model_id
     );
     if (
+      model.catalog_status === "pending" ||
+      !model.verified ||
       canonicalProviderJson(profile) !== profileJson ||
       canonicalProviderJson(profile) !== canonicalProviderJson(pinnedProfile) ||
       models.length !== 1 ||

@@ -33,18 +33,16 @@ describe("provider form endpoint policies", () => {
     expect(providerFieldsValid(template, { ...values, concurrency: "65" })).toBe(false);
   });
 
-  it("submits the initial model on create but omits remote catalog models on update", () => {
+  it("keeps model IDs out of the provider field commands", () => {
     const template = providerTemplateById("openai");
     const values = {
       ...initialProviderFieldValues(template),
       model_id: "gpt-4.1-mini",
     };
 
-    expect(providerCreateCommand(template, "OpenAI", values)).toMatchObject({
-      alias: "OpenAI",
-      model_ids: ["gpt-4.1-mini"],
-      template_id: "openai",
-    });
+    const create = providerCreateCommand(template, "OpenAI", values);
+    expect(create).toMatchObject({ alias: "OpenAI", template_id: "openai" });
+    expect(create).not.toHaveProperty("model_ids");
     const update = providerUpdateCommand(
       template,
       "OpenAI",

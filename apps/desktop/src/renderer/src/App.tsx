@@ -504,6 +504,7 @@ function Workbench(): React.JSX.Element {
         onLocateOutput={locateOutputFolder}
         taskSessionId={workspace.destination.task_session_id}
         utilityReady={health === "ready"}
+        workflowCatalogRevision={workflowCatalogRevision}
       />
     )
     : workspace.destination.kind === "configuration" &&

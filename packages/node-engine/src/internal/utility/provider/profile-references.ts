@@ -375,6 +375,7 @@ implements ProviderRetainedReferenceQueries {
         if (
           run.status === "pending" ||
           run.status === "running" ||
+          run.status === "awaiting_review" ||
           run.status === "failed" ||
           run.status === "interrupted"
         ) {

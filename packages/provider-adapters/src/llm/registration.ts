@@ -14,6 +14,7 @@ import {
   type LlmAdapterDependencies,
 } from "./adapter.js";
 import type { LlmProtocolBinding } from "./binding.js";
+import { LlmModelCatalogClient } from "./model-catalog.js";
 import {
   assertBindingMatchesAdapterProfile,
   assertBindingMatchesProfile,
@@ -82,13 +83,12 @@ function createRegistration(
     assertCompatibleProfile(profile, binding, mode);
     const pinnedProfileJson = canonicalProviderJson(profile);
     const models = profile.models;
-    const firstModel = models[0]!;
+    const hasTextModels = models.length > 0;
     const connection = mode === "remote-safe"
       ? Object.freeze({
         mode,
-        probe: (signal: AbortSignal) => new LlmTextAdapter(
+        probe: (signal: AbortSignal) => new LlmModelCatalogClient(
           profile,
-          firstModel,
           binding,
           pinnedDependencies,
         ).testConnection(signal),
@@ -97,25 +97,27 @@ function createRegistration(
 
     return Object.freeze({
       connection,
-      createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
-        const { model, profile: operationalProfile } = assertOperationalProfile(
-          context.profile,
-          modelValue,
-          profile,
-          binding,
-          pinnedProfileJson,
-          mode,
-        );
-        return new LlmTextAdapter(operationalProfile, model, binding, {
-          clock: pinnedDependencies.clock,
-          concurrency: context.concurrency,
-          http: context.http,
-          snapshot_id: context.snapshot_id,
-        });
-      },
+      ...(hasTextModels ? {
+        createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
+          const { model, profile: operationalProfile } = assertOperationalProfile(
+            context.profile,
+            modelValue,
+            profile,
+            binding,
+            pinnedProfileJson,
+            mode,
+          );
+          return new LlmTextAdapter(operationalProfile, model, binding, {
+            clock: pinnedDependencies.clock,
+            concurrency: context.concurrency,
+            http: context.http,
+            snapshot_id: context.snapshot_id,
+          });
+        },
+      } : {}),
       descriptor: Object.freeze({
         adapter: profile.adapter,
-        capabilities: Object.freeze(["text"] as const),
+        capabilities: Object.freeze(hasTextModels ? ["text"] as const : []),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
         provider_id: profile.provider_id,
@@ -170,7 +172,6 @@ function assertCompatibleProfile(
     assertBindingMatchesProfile(binding, profile);
   }
   if (
-    profile.models.length === 0 ||
     profile.models.some((model) =>
       model.adapter.id !== profile.adapter.id ||
       model.adapter.version !== profile.adapter.version ||

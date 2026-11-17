@@ -30,7 +30,7 @@ import type {
   TaskSessionStreamingReply,
 } from "../../hooks/useTaskSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
-import { AgentModelSettings, areAgentModelSelectionsValid } from "./AgentModelSettings.js";
+import { AgentModelSettings, areAgentModelSelectionsValid, reconcileAgentModelOverrides } from "./AgentModelSettings.js";
 import { AssistantMarkdown } from "./AssistantMarkdown.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
@@ -59,6 +59,7 @@ const emptyComposition: TaskAgentCompositionV1 = {
   context_documents: [],
   selected_skills: [],
 };
+const emptyModelAvailability = { available: true as const, capability_catalog: [], capability_defaults: {} };
 
 export function AgentTaskConversation({
   api,
@@ -68,6 +69,7 @@ export function AgentTaskConversation({
   streamingReply,
   utilityReady,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
+  workflowCatalogRevision = 0,
 }: {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
@@ -78,6 +80,7 @@ export function AgentTaskConversation({
   ) => Promise<TaskSessionDetailViewV1 | undefined>;
   readonly streamingReply?: TaskSessionStreamingReply;
   readonly utilityReady: boolean;
+  readonly workflowCatalogRevision?: number;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
   readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
@@ -115,13 +118,16 @@ export function AgentTaskConversation({
   const timelineRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
   const timelineTaskSessionId = useRef(detail.task_session_id);
-  const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
+  const agent = useAgentSession(api.agent, utilityReady, {
+    availabilityRevision: workflowCatalogRevision,
+    recoverExistingSession: false,
+  });
   const turns = useMemo(() => projectTaskConversation(detail.conversation, detail.recovery_messages), [detail.conversation, detail.recovery_messages]);
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
   const cancelledCreation = latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "cancelled" ||
     detail.last_outcome === "cancelled" || ["cancelled"].includes(detail.creation?.recoverable_status.code ?? "");
-  const availability = agent.availability?.available === true ? agent.availability : undefined;
-  const modelOverrides = composition.model_overrides as AgentModelOverrides | undefined;
+  const currentAvailability = agent.availability?.available === true ? agent.availability : undefined;
+  const storedModelOverrides = composition.model_overrides as AgentModelOverrides | undefined;
   const review = detail.creation?.pending_review;
   const matchingReview = detail.creation?.task_session_id === detail.task_session_id &&
     detail.creation.phase === "awaiting_review" && review !== undefined &&
@@ -143,8 +149,30 @@ export function AgentTaskConversation({
     !stoppedUnknownModel && turns.at(-1)?.activities.some(({ status }) => status === "running") === true;
   const composerBusy = savingComposition || operation !== undefined || active || detail.phase === "awaiting_approval";
   const settingsBusy = composerBusy || detail.phase === "running";
+  const pinnedModels = active || detail.phase === "running" || detail.phase === "awaiting_approval";
+  const lastInactiveCatalog = useRef<{
+    taskSessionId: TaskSessionDetailViewV1["task_session_id"];
+    availability: NonNullable<typeof currentAvailability>;
+  } | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!pinnedModels && currentAvailability !== undefined) {
+      lastInactiveCatalog.current = { taskSessionId: detail.task_session_id, availability: currentAvailability };
+    }
+  }, [currentAvailability, detail.task_session_id, pinnedModels]);
+  const pinnedCatalog = lastInactiveCatalog.current?.taskSessionId === detail.task_session_id
+    ? lastInactiveCatalog.current.availability : undefined;
+  const availability = pinnedModels
+    ? pinnedCatalog ?? (storedModelOverrides === undefined ? undefined : emptyModelAvailability)
+    : currentAvailability ?? (agent.availability === undefined || storedModelOverrides === undefined ? undefined : emptyModelAvailability);
+  const modelOverrides = !pinnedModels && currentAvailability !== undefined
+    ? reconcileAgentModelOverrides(currentAvailability, storedModelOverrides)
+    : storedModelOverrides;
+  const modelsReconciled = modelOverrides !== storedModelOverrides;
+  const effectiveComposition = modelsReconciled && resolvedComposition !== undefined
+    ? { ...resolvedComposition, model_overrides: modelOverrides }
+    : resolvedComposition;
   const canSubmit = detail.creation_intent_blocked === undefined && (pendingIntent.current!==undefined || taskConfiguration.ready) && resolvedComposition !== undefined && (!detail.creation || validCreationIntentOptions(intent.value)) && !composerBusy && selectedSkillsValid &&
-    availability !== undefined && areAgentModelSelectionsValid(availability, modelOverrides);
+    currentAvailability !== undefined && areAgentModelSelectionsValid(currentAvailability, modelOverrides);
   const conversationRecovery = retryAction ?? (planningRecovery ? {
     operation: "generating" as const,
     invoke: () => api.taskSession.generate(planningRecovery),
@@ -239,10 +267,14 @@ export function AgentTaskConversation({
     if (fromComposer) setMessage("");
     const management = isCreationResourceMaintenance(text);
     const needsIntent = detail.creation !== undefined && (detail.creation_intent_required === true || pendingIntent.current !== undefined || cancelledCreation || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
-      !canRetryUnknownModel && (detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
+      !canRetryUnknownModel && (modelsReconciled && !canResumeConfirmed || detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
         detail.creation.recoverable_status.code === "model_result_unknown")));
+    if (detail.creation === undefined && modelsReconciled && effectiveComposition && !await persistComposition(effectiveComposition)) {
+      if (fromComposer) setMessage(text);
+      return;
+    }
     const result = await run("sending", async current => {
-      if (needsIntent && current.creation && resolvedComposition) {
+      if (needsIntent && current.creation && effectiveComposition) {
         intent.submitted();
         try {
         if (pendingIntent.current === undefined) {
@@ -257,7 +289,7 @@ export function AgentTaskConversation({
           schema_version: 1, task_session_id: current.task_session_id,
           expected_revision: current.creation!.aggregate_revision, document_revision: current.creation!.document_revision,
           expected_metadata_revision: current.revision, operation_id: newTaskSessionOperationId(), message: text,
-          agent_composition: resolvedComposition, creation_authorization: creationAuthorization,
+          agent_composition: effectiveComposition, creation_authorization: creationAuthorization,
           ...(research ? {research_authorization: research} : {}),
         };
         }
@@ -515,7 +547,8 @@ export function AgentTaskConversation({
               providers={api.providers}
               onPlanningVerified={agent.refreshAvailability}
               availability={availability}
-              disabled={settingsBusy}
+              disabled={settingsBusy || currentAvailability === undefined}
+              pinned={pinnedModels}
               onChange={(next) => void persistComposition({
                 ...composition,
                 ...(next === undefined ? { model_overrides: undefined } : { model_overrides: next }),
@@ -527,7 +560,7 @@ export function AgentTaskConversation({
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
             {detail.creation?<CreationIntentSettings projectApi={api.project} currentProject={detail.project_id} value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
-            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,modelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid} fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");},onRemove:id=>{if(resolvedComposition)void persistComposition({...resolvedComposition,file_references:(resolvedComposition.file_references??[]).filter(reference=>reference.id!==id)});}}:undefined}/>
+            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,storedModelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid} fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");},onRemove:id=>{if(resolvedComposition)void persistComposition({...resolvedComposition,file_references:(resolvedComposition.file_references??[]).filter(reference=>reference.id!==id)});}}:undefined}/>
 
           </div>
           <ComposerSendControls shortcut={sendShortcut}><button

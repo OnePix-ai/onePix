@@ -17,10 +17,42 @@ import type {
 } from "./provider-form-state.js";
 
 type Api = Window["onePix"];
+type RefreshedModels = Awaited<ReturnType<Api["providers"]["refreshModels"]>>["models"];
 
 interface ProviderSettingsProps {
   api: Api;
   onWorkflowCatalogChanged(): void;
+}
+
+function projectRefreshedModels(
+  profile: RendererProviderProfile,
+  refreshedModels: RefreshedModels,
+  saved: RendererProviderProfile | undefined,
+): RendererProviderProfile {
+  const savedModels = new Map(saved?.models.map(model => [model.model_id, model]));
+  return {
+    ...profile,
+    models: refreshedModels.map(model => {
+      const projected = savedModels.get(model.model_id);
+      // The refresh response gives membership. Match the saved descriptor
+      // before using the planning projection for that model.
+      if (projected?.version === model.version && projected.verified === model.verified &&
+          projected.catalog_status === model.catalog_status) {
+        return projected;
+      }
+      return {
+        ...model,
+        capabilities: [...model.capabilities],
+        input_modalities: [...model.input_modalities],
+        output_modalities: [...model.output_modalities],
+      };
+    }),
+    ...(saved === undefined ? {} : {
+      agent_default: saved.agent_default,
+      connection_mode: saved.connection_mode,
+      result_sources: saved.result_sources,
+    }),
+  };
 }
 
 export function ProviderSettings({
@@ -72,14 +104,22 @@ export function ProviderSettings({
     };
   }, [api]);
 
-  const refreshGlobalModelSettings = async (): Promise<void> => {
+  const refreshGlobalModelSettings = async (
+    reportFailure = true,
+  ): Promise<Awaited<ReturnType<Api["providers"]["settings"]>> | undefined> => {
     const generation = ++globalSettingsRefreshGeneration.current;
+    const currentLoad = loadGeneration.current;
     try {
       const loadedSettings = await api.providers.settings();
-      if (generation !== globalSettingsRefreshGeneration.current) return;
-      setGlobalModelSettings(loadedSettings.global_model_settings);
+      if (currentLoad !== loadGeneration.current) return undefined;
+      if (generation === globalSettingsRefreshGeneration.current) {
+        setGlobalModelSettings(loadedSettings.global_model_settings);
+      }
+      return loadedSettings;
     } catch {
-      if (generation === globalSettingsRefreshGeneration.current) setError(true);
+      if (reportFailure && currentLoad === loadGeneration.current &&
+          generation === globalSettingsRefreshGeneration.current) setError(true);
+      return undefined;
     }
   };
 
@@ -119,7 +159,10 @@ export function ProviderSettings({
       {!loading && !error && globalModelSettings !== undefined ? (
         <GlobalModelSettings
           api={api}
-          onSaved={setGlobalModelSettings}
+          onSaved={(saved) => {
+            globalSettingsRefreshGeneration.current += 1;
+            setGlobalModelSettings(saved);
+          }}
           onProfilesChanged={(updated) => { setProfiles(updated); onWorkflowCatalogChanged(); }}
           profiles={profiles}
           settings={globalModelSettings}
@@ -175,6 +218,16 @@ export function ProviderSettings({
                   candidate.profile_id === committed.profile_id ? committed : candidate
                 ));
                 void refreshGlobalModelSettings();
+                onWorkflowCatalogChanged();
+              }}
+              onModelsRefreshed={async (models, token) => {
+                const currentLoad = loadGeneration.current;
+                const settings = await refreshGlobalModelSettings(false);
+                if (currentLoad !== loadGeneration.current || !isOperationCurrent(profile.profile_id, token)) return;
+                const saved = settings?.profiles.find(candidate => candidate.profile_id === profile.profile_id);
+                setProfiles(current => current.map(candidate => candidate.profile_id === profile.profile_id
+                  ? projectRefreshedModels(candidate, models, saved)
+                  : candidate));
                 onWorkflowCatalogChanged();
               }}
               onRemoved={(profileId, token) => {

@@ -44,6 +44,7 @@ import {
   providerTemplateSchema,
   cloneRendererSafeMetadataValue,
   resultOriginsSchema,
+  safeProviderProxySchema,
   workflowIdSchema,
   workflowCatalogEntrySchema,
 } from "@onepix/model-ports";
@@ -387,7 +388,6 @@ const providerProfileFields = {
   display_name: displayNameSchema,
   enabled: z.boolean(),
   limits: providerExecutionLimitsSchema,
-  models: z.array(modelDescriptorSchema).min(1),
   endpoint: providerEndpointSchema,
   provider_id: providerIdSchema,
   result_origins: resultOriginsSchema,
@@ -478,7 +478,7 @@ export const rendererProviderProfileSchema = z.object({
     planning_capability: modelCapabilityStateSchema.optional(),
     planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     planning_configurations: planningVerificationConfigurationsSchema.optional(),
-  })).min(1),
+  })).max(10_000),
   agent_default: z.object({
     managed_tools: providerManagedToolsSchema.optional(),
     model_id: modelIdSchema,
@@ -491,6 +491,10 @@ export const rendererProviderProfileSchema = z.object({
   editable_config: rendererEditableConfigSchema,
   editable_limits: rendererEditableLimitsSchema,
   profile_id: providerProfileIdSchema,
+  result_sources: z.object({
+    origins: z.array(resultOriginsSchema.element).max(9),
+    provider_managed: z.boolean(),
+  }).strict().optional(),
 }).strict().superRefine((profile, context) => {
   refineRendererProviderProfile(profile, context);
   if (
@@ -545,8 +549,9 @@ const providerMutationResultSchema = z.object({
 const providerEditableEndpointSchema = z.object({
   origin: z.string().min(1).max(2_048).optional(),
   progress: z.enum(["http", "websocket"]).optional(),
+  proxy: safeProviderProxySchema.nullable().optional(),
 }).strict().superRefine((value, context) => {
-  if (value.origin === undefined && value.progress === undefined) {
+  if (value.origin === undefined && value.progress === undefined && value.proxy === undefined) {
     context.addIssue({
       code: "custom",
       message: "At least one editable endpoint field is required",
@@ -574,7 +579,7 @@ const providerUpdateRequestSchema = z.object({
   enabled: z.boolean().optional(),
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
-  model_ids: z.array(z.string().min(1).max(128)).min(1).max(64).optional(),
+  model_ids: z.array(modelIdSchema).max(10_000).optional(),
   model_settings: z.array(modelTextSettingsSchema).min(1).max(10_000).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();
@@ -655,7 +660,7 @@ const providerCredentialSetRequestSchema = providerProfileIdRequestSchema.extend
 });
 const providerConnectionTestValueSchema = z.object({
   mode: z.enum(["local-validation", "remote-safe"]),
-  model_id: z.string().min(1).max(128),
+  model_id: modelIdSchema.optional(),
   provider_id: providerIdSchema,
 }).strict();
 const rendererCapabilitySelectionSchema = z.object({
@@ -746,7 +751,7 @@ const providerWorkflowRefreshValueSchema = z.object({
   workflow_availability: workflowAvailabilitySummarySchema,
 }).strict();
 const providerModelRefreshValueSchema = z.object({
-  models: z.array(modelDescriptorSchema).min(1).max(10_000),
+  models: z.array(modelDescriptorSchema).max(10_000),
   profile_id: providerProfileIdSchema,
   stale: z.literal(false),
 }).strict();

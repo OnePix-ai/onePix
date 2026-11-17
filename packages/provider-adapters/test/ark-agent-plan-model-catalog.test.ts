@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { createProfileFromTemplate, ProviderConcurrencyRegistry } from "../src/index.js";
+import { arkAgentPlanPendingModelDescriptor, createProfileFromTemplate, ProviderConcurrencyRegistry } from "../src/index.js";
 import { ArkAgentPlanModelCatalogClient, parseArkAgentPlanModelCatalog } from "../src/ark-agent-plan/model-catalog.js";
 import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
 
@@ -17,6 +17,16 @@ it("preserves configured models and parses the direct official response without 
   const current = profile(), result = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: "new-model" }, { ModelID: "new-model" }] }), current);
   expect(result.filter(model => model.model_id === "new-model")).toHaveLength(1);
   for (const configured of current.models) expect(result).toContainEqual(configured);
+});
+it("replaces stale manual rows with the supported catalog and its current discoveries", () => {
+  const current = profile();
+  const result = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: "new-model" }] }), {
+    ...current,
+    models: [arkAgentPlanPendingModelDescriptor("unlisted-manual-model")],
+  });
+  expect(result).toContainEqual(current.models[0]);
+  expect(result).toContainEqual(arkAgentPlanPendingModelDescriptor("new-model"));
+  expect(result.map(({ model_id }) => model_id)).not.toContain("unlisted-manual-model");
 });
 it("omits unsupported vector models when the remote Plan list includes them", () => {
   const current = profile();

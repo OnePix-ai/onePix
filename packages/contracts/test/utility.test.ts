@@ -347,7 +347,7 @@ describe("provider Utility contracts", () => {
     }>();
     expectTypeOf<ProviderConnectionTestResult>().toEqualTypeOf<{
       readonly mode: "local-validation" | "remote-safe";
-      readonly model_id: string;
+      readonly model_id?: string | undefined;
       readonly provider_id: string;
     }>();
     expectTypeOf<ProviderConnectionCapabilitySummary>().toEqualTypeOf<{

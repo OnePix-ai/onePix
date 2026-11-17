@@ -19,6 +19,7 @@ const electronMain = join(
   "renderer-layout-electron-main.cjs",
 );
 const longProviderModelId = `model_${"x".repeat(120)}`;
+const updatedProviderModelId = `${longProviderModelId.slice(0, -1)}y`;
 const secret = "provider-e2e-secret";
 const klingAccessKey = "kling-e2e-access";
 const klingSecretKey = "kling-e2e-secret";
@@ -95,9 +96,9 @@ async function assertProviderLayout(
             Math.max(first.top, second.top) > 0.5
       )
     );
-    const modelControl = [...document.querySelectorAll(".provider-editor .field-label")]
-      .find((label) => label.querySelector("span")?.textContent === "Model ID")
-      ?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+    const modelControl = editor?.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Model ID"]',
+    );
     const measuredControls = [
       ...document.querySelectorAll<HTMLElement>(
         ".provider-row__trigger, .provider-actions button, " +
@@ -105,6 +106,7 @@ async function assertProviderLayout(
           ".provider-editor .field-label > input, " +
           ".provider-editor .field-label > select, " +
           ".provider-editor .field-label > textarea, " +
+          ".provider-editor textarea.provider-model-control, " +
           ".provider-editor .secret-field",
       ),
     ];
@@ -181,6 +183,15 @@ async function expectScreenshot(
   expect(colors.size).toBeGreaterThan(32);
 }
 
+async function addProviderModel(page: Page, modelId: string): Promise<void> {
+  const models = page.getByRole("group", { name: "Models" });
+  await expect(models.getByText("No models configured.")).toBeVisible();
+  await models.getByRole("button", { name: "Add model" }).click();
+  await models.getByRole("textbox", { name: "Model ID", exact: true }).fill(modelId);
+  await page.getByRole("button", { name: "Save Provider" }).click();
+  await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
+}
+
 async function rendererSecrecySnapshot(page: Page): Promise<string> {
   return page.evaluate(() => {
     const form = document.querySelector<HTMLFormElement>(
@@ -203,7 +214,7 @@ async function providerDiagnostics(
 ): Promise<{
   credentialWrites: number;
   profileIdentities: readonly {
-    readonly model_id: string;
+    readonly model_id: string | null;
     readonly profile_id: string;
     readonly provider_id: string;
   }[];
@@ -262,9 +273,11 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       ]);
     }
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: true });
+    await expect(page.getByLabel("Model ID")).toHaveCount(0);
+    await page.getByRole("button", { name: `Edit model ${longProviderModelId}` }).click();
+    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: true });
 
-    await page.getByLabel("Model ID").fill(longProviderModelId);
+    await page.getByLabel("Model ID").fill(updatedProviderModelId);
     await page.getByLabel("API key").fill(secret);
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
@@ -457,7 +470,8 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     }).click();
     await expect(page.locator("[data-provider-settings]")).toBeVisible();
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
-    await expect(page.getByLabel("Model ID")).toHaveValue(longProviderModelId);
+    await page.getByRole("button", { name: `Edit model ${updatedProviderModelId}` }).click();
+    await expect(page.getByLabel("Model ID")).toHaveValue(updatedProviderModelId);
     await expect(page.getByLabel("API key")).toHaveValue("");
     await expect(page.getByRole("button", {
       name: "Validate OpenAI-compatible Text",
@@ -527,12 +541,13 @@ test("persists same-template LLM and TTS aliases with stable safe identities acr
       await first.page.getByRole("button", { name: "Add provider" }).click();
       await first.page.getByLabel("Provider type").selectOption("openai");
       await first.page.getByLabel("Alias").fill(alias);
-      await first.page.getByLabel("Model ID").fill("openai-fixture-model");
+      await expect(first.page.getByLabel("Model ID")).toHaveCount(0);
       await first.page.getByRole("button", { name: "Create provider" }).click();
       await expect(first.page.getByRole("button", { name: new RegExp(`^${alias}`, "u") }))
         .toBeVisible();
       await expect(first.page.getByRole("form", { name: "Add provider" }))
         .toHaveCount(0);
+      await addProviderModel(first.page, "openai-fixture-model");
     }
 
     for (const alias of ["Narration Production", "Narration Staging"]) {
@@ -547,6 +562,7 @@ test("persists same-template LLM and TTS aliases with stable safe identities acr
       await expect(row).toBeVisible();
       await expect(first.page.getByRole("form", { name: "Add provider" }))
         .toHaveCount(0);
+      await addProviderModel(first.page, "chatterbox");
       const enable = first.page.getByRole("button", { name: `Enable ${alias}` });
       if (await enable.count() === 0) await row.click();
       await enable.click();

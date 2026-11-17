@@ -7,13 +7,11 @@ import type {
   ProviderModelCatalogRefresh,
   ProviderModelCapabilityProbeResultV1,
   ProviderVoiceCatalogResult,
-  ProviderRemovalReservationId,
   WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
 
   voiceCatalogSchema,
-  isModelCapabilityCandidate,
   type CredentialRef,
   type ProviderConfigSnapshot,
   type ProviderProfileDraft,
@@ -30,7 +28,11 @@ import type {
 } from "./provider-settings-service.js";
 import { ProviderSettingsServiceError } from
   "./provider-settings-service.js";
-import { applyModelCapabilityObservation, mergeModelCapabilityEvidence } from "./provider-settings-service.js";
+import {
+  applyModelCapabilityObservation,
+  mergeModelCapabilityEvidence,
+  updateAgentDefaults,
+} from "./provider-settings-service.js";
 import {
   ProviderProfileMutationError,
   type ProviderAgentDefaultSetCommand,
@@ -44,33 +46,13 @@ import {
   type ProviderProfileRemovedResult,
   type ProviderProfileUpdateCommand,
 } from "./provider-profile-mutations.js";
-import {
-  withProviderRemovalLease,
-  type ProviderRemovalLeaseOptions,
-} from "./provider-removal-lease.js";
 import type { ProviderVoiceCatalogRecord } from
   "./provider-voice-catalog-store.js";
 
 interface ProviderConfigurationUtility {
   activeSnapshotId(): ProviderSnapshotId | null;
   activatePrepared(preparedId: string): Promise<ProviderActivationResult>;
-  activateRemovalPrepared?(
-    preparedId: string,
-    reservationId: ProviderRemovalReservationId,
-  ): Promise<ProviderActivationResult>;
   discardPrepared(preparedId: string): Promise<void>;
-  protectRemovalReservation?(
-    reservationId: ProviderRemovalReservationId,
-  ): Promise<void>;
-  releaseRemovalReservation?(
-    reservationId: ProviderRemovalReservationId,
-  ): Promise<void>;
-  renewRemovalReservation?(
-    reservationId: ProviderRemovalReservationId,
-  ): Promise<void>;
-  reserveProfileRemoval?(
-    profileId: ProviderProfileId,
-  ): Promise<ProviderRemovalReservationId>;
   prepareSnapshot(
     snapshot: ProviderConfigSnapshot,
   ): Promise<PreparedProviderRegistry>;
@@ -110,7 +92,6 @@ interface ProviderCredentialGarbageCollector {
 export interface ProviderConfigurationCoordinatorDependencies {
   readonly credentials?: ProviderCredentialGarbageCollector;
   readonly initialSnapshotId: ProviderSnapshotId;
-  readonly removalLeaseOptions?: Omit<ProviderRemovalLeaseOptions, "settleFailure">;
   readonly settings: PersistentProviderSettingsServiceContract;
   readonly utility: ProviderConfigurationUtility;
   readonly voiceCatalogs?: {
@@ -125,9 +106,6 @@ export class ProviderConfigurationCoordinator {
   readonly #settings: PersistentProviderSettingsServiceContract;
   readonly #utility: ProviderConfigurationUtility;
   readonly #voiceCatalogs: ProviderConfigurationCoordinatorDependencies["voiceCatalogs"];
-  readonly #removalLeaseOptions:
-    | Omit<ProviderRemovalLeaseOptions, "settleFailure">
-    | undefined;
   #lane: Promise<void> = Promise.resolve();
   #readySnapshotId: ProviderSnapshotId | null;
 
@@ -136,7 +114,6 @@ export class ProviderConfigurationCoordinator {
     this.#settings = dependencies.settings;
     this.#utility = dependencies.utility;
     this.#voiceCatalogs = dependencies.voiceCatalogs;
-    this.#removalLeaseOptions = dependencies.removalLeaseOptions;
     this.#readySnapshotId = dependencies.initialSnapshotId;
   }
 
@@ -193,6 +170,7 @@ export class ProviderConfigurationCoordinator {
             "PROVIDER_CONFIGURATION_FAILED",
           )),
         "PROVIDER_CONFIGURATION_FAILED",
+        command.model_ids === undefined ? undefined : this.#settings.current(),
       );
       return profileMutationResult(prepared.profile);
     });
@@ -267,121 +245,27 @@ export class ProviderConfigurationCoordinator {
       if (profile === undefined) {
         throw new ProviderProfileMutationError("PROVIDER_PROFILE_NOT_FOUND");
       }
-      let reservationId: ProviderRemovalReservationId;
-      const reserveRemoval = this.#utility.reserveProfileRemoval;
-      const releaseRemoval = this.#utility.releaseRemovalReservation;
-      const protectRemoval = this.#utility.protectRemovalReservation;
-      const renewRemoval = this.#utility.renewRemovalReservation;
-      try {
-        if (
-          reserveRemoval === undefined ||
-          releaseRemoval === undefined ||
-          protectRemoval === undefined ||
-          renewRemoval === undefined
-        ) {
-          throw new TypeError("Provider removal reservation is unavailable");
-        }
-        reservationId = await reserveRemoval.call(
-          this.#utility,
-          profile.profile_id,
-        );
-      } catch {
-        throw new ProviderProfileMutationError("PROVIDER_PROFILE_REFERENCED");
-      }
-      const previousReadySnapshotId = this.#readySnapshotId;
-      let settingsPrepared = false;
-      let recoveryState:
-        | "coherent"
-        | "incoherent"
-        | "not-needed"
-        | "restoring" = "not-needed";
-      const restore = async (): Promise<void> => {
-        if (recoveryState === "coherent") return;
-        if (
-          recoveryState === "incoherent" ||
-          recoveryState === "restoring"
-        ) {
-          throw new ProviderProfileMutationError(
-            "PROVIDER_CONFIGURATION_FAILED",
+      await this.#performMutation(
+        () => this.#settings.prepareRemove?.(command) ??
+          Promise.reject(new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED")),
+        "PROVIDER_CONFIGURATION_FAILED",
+        oldSnapshot,
+      );
+      // Keep cleanup serialized with provider writes, without delaying the removal result.
+      const credentials = this.#credentials;
+      const removedReferences = [profile.credential_ref, profile.model_catalog_credential_ref];
+      if (credentials !== undefined && removedReferences.some((reference) => reference !== undefined)) {
+        void this.#enqueue(async () => {
+          const liveReferences = this.#settings.current().profiles.flatMap(
+            ({ credential_ref, model_catalog_credential_ref }) => [credential_ref, model_catalog_credential_ref]
+              .filter((reference): reference is CredentialRef => reference !== undefined),
           );
-        }
-        recoveryState = "restoring";
-        try {
-          await this.#restoreRemovalSnapshot(oldSnapshot);
-          recoveryState = "coherent";
-        } catch (error) {
-          recoveryState = "incoherent";
-          throw error;
-        }
-      };
-      const settleFailure = async (): Promise<
-        "safe-to-release" | "unsafe-to-release"
-      > => {
-        if (recoveryState === "incoherent" || recoveryState === "restoring") {
-          return "unsafe-to-release";
-        }
-        if (recoveryState === "coherent") return "safe-to-release";
-        if (!settingsPrepared) {
-          try {
-            return this.#settings.current().snapshot_id ===
-                oldSnapshot.snapshot_id &&
-                this.#utility.activeSnapshotId() === oldSnapshot.snapshot_id &&
-                this.#readySnapshotId === previousReadySnapshotId
-              ? "safe-to-release"
-              : "unsafe-to-release";
-          } catch {
-            return "unsafe-to-release";
+          for (const reference of removedReferences) {
+            if (reference !== undefined) {
+              await credentials.removeUnreferenced(reference, liveReferences).catch(() => false);
+            }
           }
-        }
-        try {
-          await restore();
-          return "safe-to-release";
-        } catch {
-          return "unsafe-to-release";
-        }
-      };
-      try {
-        await withProviderRemovalLease(
-          {
-            protectRemovalReservation: (value) =>
-              protectRemoval.call(this.#utility, value),
-            releaseRemovalReservation: (value) =>
-              releaseRemoval.call(this.#utility, value),
-            renewRemovalReservation: (value) =>
-              renewRemoval.call(this.#utility, value),
-          },
-          reservationId,
-          (signal) =>
-            this.#performMutation(
-              () => this.#settings.prepareRemove?.(command) ??
-                Promise.reject(new ProviderProfileMutationError(
-                  "PROVIDER_CONFIGURATION_FAILED",
-                )),
-              "PROVIDER_CONFIGURATION_FAILED",
-              {
-                markSettingsPrepared: () => {
-                  settingsPrepared = true;
-                },
-                reservationId,
-                restore,
-                signal,
-              },
-            ),
-          {
-            ...this.#removalLeaseOptions,
-            settleFailure,
-          },
-        );
-      } catch {
-        throw new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED");
-      }
-      if (this.#credentials !== undefined) {
-        const liveReferences = this.#settings.current().profiles.flatMap(
-          ({ credential_ref, model_catalog_credential_ref }) => [credential_ref, model_catalog_credential_ref].filter((ref): ref is CredentialRef => ref !== undefined),
-        );
-        for (const reference of [profile.credential_ref, profile.model_catalog_credential_ref]) {
-          if (reference !== undefined) await this.#credentials.removeUnreferenced(reference, liveReferences).catch(() => false);
-        }
+        }).catch(() => undefined);
       }
       return Object.freeze({ profile_id: profile.profile_id });
     });
@@ -495,7 +379,7 @@ export class ProviderConfigurationCoordinator {
             refreshed.models,
           ) ?? Promise.reject(providerConfigurationFailure()),
         "PROVIDER_CONFIGURATION_FAILED",
-        undefined,
+        current,
         (candidate) => {
           if (!isExactModelRefreshCandidate(current, profile, refreshed, candidate)) {
             throw providerConfigurationFailure();
@@ -660,12 +544,7 @@ export class ProviderConfigurationCoordinator {
   async #performMutation(
     prepare: () => Promise<PreparedProviderSettingsUpdate>,
     failureCode: string,
-    removal?: {
-      readonly markSettingsPrepared: () => void;
-      readonly reservationId: ProviderRemovalReservationId;
-      readonly restore: () => Promise<void>;
-      readonly signal: AbortSignal;
-    },
+    liveRollbackSnapshot?: ProviderConfigSnapshot,
     validate?: (candidate: PreparedProviderSettingsUpdate) => void,
     recovery?: {
       readonly rollbackSnapshot: ProviderConfigSnapshot;
@@ -677,65 +556,34 @@ export class ProviderConfigurationCoordinator {
     let persisted = false;
     try {
       signal?.throwIfAborted();
-      removal?.signal.throwIfAborted();
       settingsCandidate = await prepare();
       signal?.throwIfAborted();
       validate?.(settingsCandidate);
-      removal?.markSettingsPrepared();
-      removal?.signal.throwIfAborted();
       utilityCandidate = await this.#utility.prepareSnapshot(
         settingsCandidate.snapshot,
       );
       signal?.throwIfAborted();
-      removal?.signal.throwIfAborted();
       if (
         utilityCandidate.snapshot_id !== settingsCandidate.snapshot.snapshot_id
       ) {
         throw new ProviderProfileMutationError(failureCode);
-      }
-      if (removal !== undefined) {
-        const renewRemoval = this.#utility.renewRemovalReservation;
-        if (renewRemoval === undefined) {
-          throw new ProviderProfileMutationError(failureCode);
-        }
-        await renewRemoval.call(this.#utility, removal.reservationId);
-        removal.signal.throwIfAborted();
-        this.#readySnapshotId = null;
       }
       await this.#settings.commitPrepared(
         settingsCandidate.prepared_settings_id,
       );
       persisted = true;
       signal?.throwIfAborted();
-      removal?.signal.throwIfAborted();
-      const active = removal === undefined
-        ? await this.#utility.activatePrepared(utilityCandidate.prepared_id)
-        : await (this.#utility.activateRemovalPrepared?.(
-          utilityCandidate.prepared_id,
-          removal.reservationId,
-        ) ?? Promise.reject(new TypeError(
-          "Provider removal activation is unavailable",
-        )));
-      removal?.signal.throwIfAborted();
+      const active = await this.#utility.activatePrepared(utilityCandidate.prepared_id);
       signal?.throwIfAborted();
       this.#assertMatching(settingsCandidate.snapshot.snapshot_id, active);
       this.#readySnapshotId = active.snapshot_id;
       return settingsCandidate;
     } catch (error) {
       if (settingsCandidate !== undefined) {
-        if (removal !== undefined) {
-          if (!persisted) {
-            await this.#discardBeforePersistence(
-              settingsCandidate,
-              utilityCandidate,
-            );
-          }
-          await removal.restore();
-        } else if (!persisted) {
-          await this.#discardBeforePersistence(
-            settingsCandidate,
-            utilityCandidate,
-          );
+        if (!persisted) {
+          await this.#discardBeforePersistence(settingsCandidate, utilityCandidate);
+        } else if (liveRollbackSnapshot !== undefined) {
+          await this.#restoreSnapshotWithoutRestart(liveRollbackSnapshot);
         } else if (recovery !== undefined) {
           await this.#rollbackPersistedSnapshot(recovery.rollbackSnapshot);
         } else {
@@ -911,23 +759,23 @@ export class ProviderConfigurationCoordinator {
     }
   }
 
-  async #restoreRemovalSnapshot(snapshot: ProviderConfigSnapshot): Promise<void> {
+  async #restoreSnapshotWithoutRestart(snapshot: ProviderConfigSnapshot): Promise<void> {
     this.#readySnapshotId = null;
-    const restoreSettings = this.#settings.restoreSnapshot;
-    if (restoreSettings === undefined) {
-      throw new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED");
+    try {
+      const restoreSettings = this.#settings.restoreSnapshot;
+      if (restoreSettings === undefined) throw providerConfigurationFailure();
+      await restoreSettings.call(this.#settings, snapshot);
+      const prepared = await this.#utility.prepareSnapshot(snapshot);
+      if (prepared.snapshot_id !== snapshot.snapshot_id) {
+        await this.#utility.discardPrepared(prepared.prepared_id).catch(() => undefined);
+        throw providerConfigurationFailure();
+      }
+      const active = await this.#utility.activatePrepared(prepared.prepared_id);
+      this.#assertMatching(snapshot.snapshot_id, active);
+      this.#readySnapshotId = active.snapshot_id;
+    } catch {
+      this.#readySnapshotId = null;
     }
-    await restoreSettings.call(this.#settings, snapshot);
-    const prepared = await this.#utility.prepareSnapshot(snapshot);
-    if (prepared.snapshot_id !== snapshot.snapshot_id) {
-      await this.#utility.discardPrepared(prepared.prepared_id).catch(
-        () => undefined,
-      );
-      throw new ProviderProfileMutationError("PROVIDER_CONFIGURATION_FAILED");
-    }
-    const active = await this.#utility.activatePrepared(prepared.prepared_id);
-    this.#assertMatching(snapshot.snapshot_id, active);
-    this.#readySnapshotId = active.snapshot_id;
   }
 }
 
@@ -978,11 +826,10 @@ function isExactModelRefreshCandidate(
     profile.profile_id,
     expectedModels,
   );
-  const expectedAgentDefaults = reconciledAgentDefaults(
-    current,
-    profile.profile_id,
-    expectedModels,
-  );
+  const expectedAgentDefaults = updateAgentDefaults(current.agent_defaults, {
+    ...profile,
+    models: expectedModels,
+  });
   if (
     candidate.snapshot.revision !== current.revision + 1 ||
     candidate.snapshot.snapshot_id === current.snapshot_id ||
@@ -1025,19 +872,4 @@ function reconciledDefaults(
         model.capabilities.some((candidate) => candidate === capability)
       ),
   ));
-}
-
-function reconciledAgentDefaults(
-  current: ProviderConfigSnapshot,
-  profileId: ProviderProfileId,
-  models: ProviderModelCatalogRefresh["models"],
-): ProviderConfigSnapshot["agent_defaults"] {
-  const planning = current.agent_defaults.planning;
-  return planning?.profile_id === profileId &&
-      !models.some((model) =>
-        model.model_id === planning.model_id &&
-        isModelCapabilityCandidate(model, "text")
-      )
-    ? {}
-    : current.agent_defaults;
 }

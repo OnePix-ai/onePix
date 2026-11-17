@@ -393,7 +393,7 @@ describe("local/proxy LLM fixture authority", () => {
     }).success).toBe(false);
   });
 
-  it("accepts HTTPS only for OneAPI/LiteLLM and rejects every explicit proxy", async () => {
+  it("routes OneAPI and LiteLLM through a configured proxy only for HTTPS endpoints", async () => {
     const ollama = await loadFixture("ollama");
     expect(() => assertProfileMatchesTemplate({
       ...profileFor(ollama),
@@ -403,14 +403,20 @@ describe("local/proxy LLM fixture authority", () => {
       const fixture = await loadFixture(providerId);
       const httpsProfile = profileFor(fixture, { origin: fixture.https_origin! });
       expect(assertProfileMatchesTemplate(httpsProfile)).toEqual(httpsProfile);
-      expect(() => assertProfileMatchesTemplate({
+      const proxied = assertProfileMatchesTemplate({
         ...httpsProfile,
         endpoint: {
           kind: "https",
           origin: httpsProfile.endpoint.origin,
           proxy: { origin: "https://proxy.example" },
         },
-      })).toThrow(TypeError);
+      });
+      expect(buildLlmChatRequest(
+        bindingFor(providerId),
+        proxied,
+        requestFor(proxied),
+        { deadline_at_ms: 10_000, now_ms: 0 },
+      ).proxy).toEqual({ origin: "https://proxy.example" });
     }
   });
 
@@ -629,7 +635,6 @@ describe("unforgeable local LLM transport authority", () => {
     const modelsRequest = buildLlmModelsRequest(
       bindingFor("ollama"),
       profile,
-      requestFor(profile),
       { deadline_at_ms: 10_000, now_ms: 0 },
     );
     expect(modelsRequest.redirectPolicy).toBe("reject");
@@ -667,7 +672,7 @@ describe("unforgeable local LLM transport authority", () => {
     const fixture = await loadFixture("ollama");
     const profile = profileFor(fixture);
     const original = buildLlmModelsRequest(
-      bindingFor("ollama"), profile, requestFor(profile),
+      bindingFor("ollama"), profile,
       { deadline_at_ms: 10_000, now_ms: 0 },
     );
     if (!("target" in original)) throw new TypeError("Expected canonical request");
@@ -706,7 +711,7 @@ describe("unforgeable local LLM transport authority", () => {
     )).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
 
     const mutable = buildLlmModelsRequest(
-      bindingFor("ollama"), profile, requestFor(profile),
+      bindingFor("ollama"), profile,
       { deadline_at_ms: 10_000, now_ms: 0 },
     );
     if (!("target" in mutable)) throw new TypeError("Expected canonical request");
@@ -771,7 +776,7 @@ describe("unforgeable local LLM transport authority", () => {
     const fixture = await loadFixture("ollama");
     const profile = profileFor(fixture);
     const original = buildLlmModelsRequest(
-      bindingFor("ollama"), profile, requestFor(profile),
+      bindingFor("ollama"), profile,
       { deadline_at_ms: 10_000, now_ms: 0 },
     );
     let executorCalls = 0;
@@ -831,7 +836,7 @@ describe("unforgeable local LLM transport authority", () => {
       profileId: PROFILE_ID,
     });
     const ollamaRequest = buildLlmModelsRequest(
-      bindingFor("ollama"), ollamaProfile, requestFor(ollamaProfile),
+      bindingFor("ollama"), ollamaProfile,
       { deadline_at_ms: 10_000, now_ms: 0 },
     );
     const firstRequest = buildLlmChatRequest(
@@ -903,7 +908,7 @@ describe("unforgeable local LLM transport authority", () => {
     const fixture = await loadFixture("ollama");
     const profile = profileFor(fixture);
     const original = buildLlmModelsRequest(
-      bindingFor("ollama"), profile, requestFor(profile),
+      bindingFor("ollama"), profile,
       { deadline_at_ms: 10_000, now_ms: 0 },
     );
     let getterReads = 0;

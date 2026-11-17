@@ -449,6 +449,7 @@ function openAiCompatibleTemplate(): ProviderTemplate {
       { kind: "model-id", name: "model_id" },
     ],
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
+    model_catalog: { max_models: 10_000, mode: "refreshable" },
     profile_defaults: {
       adapter,
       credential_kind: "bearer",

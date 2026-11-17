@@ -23,8 +23,8 @@ import {
   listTtsProviderBindings,
   listLlmProtocolBindings,
   listTokenPlanReviewedModelDescriptors,
+  parseTokenPlanOpenAiModelCatalog,
   ProviderConcurrencyRegistry,
-  tokenPlanImageParameterValidator,
   type DirectSpeechAudioFinalizerPort,
   type DirectMediaTaskRecovery,
   type DirectTtsHttpTransport,
@@ -501,6 +501,65 @@ function directHostHarness() {
 }
 
 describe("UtilityProviderHost", () => {
+  it("keeps a pinned task's provider and credential usable when the current provider is removed", async () => {
+    const barrier = new ProviderRemovalReservationBarrier({
+      nextReservationId: () => "provider_removal_01j00000000000000000000000",
+      references: { hasProfileReferences: async () => false, hasCredentialReferences: async () => false },
+      reservationTimeoutMs: 1_000,
+      timer: { clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>), setTimeout },
+    });
+    const http = new ScriptedHttp();
+    const { host } = hostHarness({ http, removalReservations: barrier });
+    const selection = SNAPSHOT_A.defaults.text!;
+    const credential = SNAPSHOT_A.profiles[0]!.credential_ref!;
+    const removed = createProviderConfigSnapshot({
+      agent_defaults: {}, defaults: {}, profiles: [], revision: 2, schema_version: 6,
+    });
+    const dispatch = Promise.withResolvers<ProviderHttpRequestInput>();
+    const response = Promise.withResolvers<ProviderHttpResponse>();
+    http.operation = (request) => {
+      dispatch.resolve(request);
+      return response.promise;
+    };
+    const reply: ProviderHttpResponse = {
+      body: new TextEncoder().encode(JSON.stringify({
+        choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "Original provider stayed usable" } }],
+        model: selection.model_id,
+      })),
+      headers: {}, status: 200,
+    };
+    await host.applyStartupSnapshot(SNAPSHOT_A);
+    const original = host.retainCurrent();
+    const generate = (correlation_id: string) => original.resolveText(selection).generate({
+      correlation_id, task_id: "task_01j00000000000000000000000", selection,
+      prompt: "Continue", max_output_tokens: 64, temperature: 0, response_format: "text",
+    }, new AbortController().signal);
+    const pending = generate("correlation_01j00000000000000000000000");
+    try {
+      await Promise.race([dispatch.promise, pending.then(() => { throw new Error("Expected an in-flight request"); })]);
+      const candidate = await host.prepareSnapshot(removed);
+      await host.activatePrepared(candidate.prepared_id);
+      const current = host.retainCurrent();
+      try { expect(current.catalog).toEqual([]); } finally { current.release(); }
+      await expect(barrier.reserveCredential(credential, [])).resolves.toEqual({ referenced: true });
+
+      response.resolve(reply);
+      await expect(pending).resolves.toMatchObject({ response: "Original provider stayed usable" });
+      await expect(generate("correlation_01j00000000000000000000001"))
+        .resolves.toMatchObject({ response: "Original provider stayed usable" });
+      expect(http.requests.map((request) => request.credential?.credential_ref)).toEqual([credential, credential]);
+      await expect(barrier.reserveCredential(credential, [])).resolves.toEqual({ referenced: true });
+    } finally {
+      response.resolve(reply);
+      await pending.catch(() => undefined);
+      original.release();
+      host.dispose();
+    }
+    const reservation = await barrier.reserveCredential(credential, []);
+    expect(reservation).toMatchObject({ referenced: false, reservation_id: expect.any(String) });
+    barrier.release(reservation.reservation_id!);
+  });
+
   it("scopes recoverable fresh video to the original Ark Agent Plan Seedance reference request", async () => {
     const created = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
     const profile = { ...created, enabled: true, credential_ref: "credential_01j00000000000000000000000",
@@ -735,6 +794,35 @@ describe("UtilityProviderHost", () => {
     expect(http.requests).toEqual([]);
   });
 
+  it("prepares an enabled direct TTS profile without Speech resources when its model list is empty", async () => {
+    const created = createProfileFromTemplate({
+      alias: "Chatterbox",
+      profile_id: PROFILE_ID,
+      template_id: "chatterbox-local",
+    });
+    const profile = assertProfileMatchesTemplate({ ...created, enabled: true, models: [] });
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {}, profiles: [profile], revision: 702, agent_defaults: {}, schema_version: 6,
+    });
+    const { host, http } = hostHarness();
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      const lease = host.retainCurrent();
+      try {
+        expect(lease.catalog).toEqual([]);
+      } finally {
+        lease.release();
+      }
+      await expect(host.testConnection(PROFILE_ID, new AbortController().signal)).resolves.toEqual({
+        mode: "local-validation",
+        provider_id: "chatterbox-local",
+      });
+      expect(http.requests).toEqual([]);
+    } finally {
+      host.dispose();
+    }
+  });
+
   it("prepares the dormant Alibaba Qwen profile created by the add form", async () => {
     const { clock, host, http } = hostHarness();
     const created = createProfileFromTemplate({
@@ -886,22 +974,16 @@ describe("UtilityProviderHost", () => {
       profile_id: PROFILE_ID,
       template_id: "aliyun-token-plan-personal",
     });
+    const body = new TextEncoder().encode(JSON.stringify({
+      data: [{ id: "future-image-only", object: "model", owned_by: "system" }],
+      object: "list",
+    }));
+    const model = parseTokenPlanOpenAiModelCatalog(body)
+      .find(({ model_id }) => model_id === "future-image-only")!;
     const profile = assertProfileMatchesTemplate({
       ...created,
       credential_ref: "credential_01j00000000000000000000000",
-      models: [{
-        ...created.models[0]!,
-        capabilities: ["image"],
-        input_modalities: ["text"],
-        model_id: "future-image-only",
-        output_modalities: ["image"],
-        parameter_schema: tokenPlanImageParameterValidator({
-          capabilities: ["image"],
-          input_modalities: ["text"],
-          model_id: "future-image-only",
-        }).parameter_schema,
-        verified: true,
-      }],
+      models: [model],
     });
     const active = createProviderConfigSnapshot({
       agent_defaults: {},
@@ -912,10 +994,7 @@ describe("UtilityProviderHost", () => {
     });
     const http = new ScriptedHttp();
     http.operation = async () => ({
-      body: new TextEncoder().encode(JSON.stringify({
-        data: [{ id: "future-image-only", object: "model", owned_by: "system" }],
-        object: "list",
-      })),
+      body,
       headers: {},
       status: 200,
     });
@@ -931,6 +1010,45 @@ describe("UtilityProviderHost", () => {
         model_id: "future-image-only",
       })]),
     });
+  });
+
+  it("tests a disabled Token Plan key without applying the discovered models", async () => {
+    const created = createProfileFromTemplate({
+      alias: "Token Plan",
+      profile_id: PROFILE_ID,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      credential_ref: "credential_01j00000000000000000000000",
+      models: [],
+    });
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {}, profiles: [profile], revision: 83, agent_defaults: {}, schema_version: 6,
+    });
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode('{"object":"list","data":[{"id":"qwen-new","object":"model"}]}'),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http, withTokenPlanDirectMedia: true });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      await expect(host.testConnection(PROFILE_ID, new AbortController().signal)).resolves.toEqual({
+        mode: "remote-safe",
+        provider_id: "aliyun-token-plan",
+      });
+      expect(http.requests).toHaveLength(1);
+      expect(http.requests[0]).toMatchObject({
+        method: "GET",
+        path: "/compatible-mode/v1/models",
+        credential: { credential_ref: profile.credential_ref },
+      });
+      expect(host.currentSnapshotId()).toBe(snapshot.snapshot_id);
+    } finally {
+      host.dispose();
+    }
   });
 
   it("composes Token Plan Text, Speech, and ASR into Direct and Agent leases", async () => {
@@ -1664,7 +1782,7 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   });
 
-  it("does not resolve adapter dependencies for a disabled model catalog", async () => {
+  it("does not resolve adapter dependencies before the catalog credential is configured", async () => {
     const index = NAMED_LLM_BINDINGS.findIndex(
       ({ provider_id }) => provider_id === "openai",
     );
@@ -1698,41 +1816,9 @@ describe("UtilityProviderHost", () => {
     expect(dependencyReads).toBe(0);
   });
 
-  it.each([false, true])(
-    "rejects a dormant required-credential refresh before HTTP (credential=%s)",
-    async (credentialConfigured) => {
-      const index = NAMED_LLM_BINDINGS.findIndex(
-        ({ provider_id }) => provider_id === "openai",
-      );
-      const dormant = namedLlmProfile(index, false);
-      const profile = credentialConfigured
-        ? assertProfileMatchesTemplate({
-            ...dormant,
-            credential_ref: indexedId("credential", index + 100),
-          })
-        : dormant;
-      const active = createProviderConfigSnapshot({
-        defaults: {},
-        profiles: [profile],
-        revision: 79,
-        agent_defaults: {},
-        schema_version: 6,
-      });
-      const { host, http } = hostHarness();
-      await host.applyStartupSnapshot(active);
-      expect(http.requests).toEqual([]);
-
-      await expect(host.refreshModels(
-        profile.profile_id,
-        new AbortController().signal,
-      )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
-      expect(http.requests).toEqual([]);
-    },
-  );
-
-  it("rejects a disabled no-auth profile before HTTP", async () => {
+  it("rejects a model refresh without the required credential before HTTP", async () => {
     const index = NAMED_LLM_BINDINGS.findIndex(
-      ({ provider_id }) => provider_id === "ollama",
+      ({ provider_id }) => provider_id === "openai",
     );
     const profile = namedLlmProfile(index, false);
     const active = createProviderConfigSnapshot({
@@ -1753,6 +1839,107 @@ describe("UtilityProviderHost", () => {
     )).rejects.toMatchObject({ code: "CONFIG_INVALID" });
 
     expect(http.requests).toEqual([]);
+  });
+
+  it.each([
+    { template: "openai", enabled: false, target: "https://api.openai.com/v1/models", requiredCredential: true },
+    { template: "openai", enabled: true, target: "https://api.openai.com/v1/models", requiredCredential: true },
+    { template: "ollama", enabled: false, target: "http://127.0.0.1:11434/v1/models", requiredCredential: false },
+    { template: "openai-compatible", enabled: false, target: "https://compatible.example/v1/models", requiredCredential: true },
+  ])("discovers $template models with an empty catalog (enabled=$enabled)", async ({
+    template, enabled, target, requiredCredential,
+  }) => {
+    const created = createProfileFromTemplate({
+      alias: template,
+      profile_id: PROFILE_ID,
+      template_id: template,
+    });
+    const credential = "credential_01j00000000000000000000000";
+    const profile = assertProfileMatchesTemplate({
+      ...created,
+      ...(requiredCredential ? { credential_ref: credential } : {}),
+      ...(template === "openai-compatible" ? {
+        endpoint: { kind: "https", origin: "https://compatible.example", proxy: { origin: "https://proxy.example" } },
+        result_origins: ["https://compatible.example"],
+      } : {}),
+      enabled,
+      models: [],
+    });
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 81,
+      agent_defaults: {},
+      schema_version: 6,
+    });
+    const { host, http } = hostHarness();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [{ id: "new-text-model", object: "model" }],
+        object: "list",
+      })),
+      headers: {},
+      status: 200,
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      const lease = host.retainCurrent();
+      try {
+        expect(lease.catalog).toEqual([]);
+      } finally {
+        lease.release();
+      }
+      expect(http.requests).toEqual([]);
+
+      await expect(host.refreshModels(PROFILE_ID, new AbortController().signal)).resolves.toMatchObject({
+        models: [{ capabilities: ["text"], model_id: "new-text-model", provider_id: template }],
+        profile_id: PROFILE_ID,
+        stale: false,
+      });
+      expect(http.requests).toHaveLength(1);
+      const request = http.requests[0]!;
+      expect(request).toMatchObject({ method: "GET", operation: "read" });
+      expect("target" in request && request.target.href).toBe(target);
+      if (template === "openai-compatible") {
+        expect(request.proxy).toEqual({ origin: "https://proxy.example" });
+      }
+      if (requiredCredential) {
+        expect(request.credential).toMatchObject({
+          credential_ref: credential,
+          placements: [{ kind: "bearer" }],
+          purpose: { kind: "provider-http", profile_id: PROFILE_ID, provider_id: template },
+        });
+      } else {
+        expect(request.credential).toBeUndefined();
+        expect(request.redirectPolicy).toBe("reject");
+      }
+    } finally {
+      host.dispose();
+    }
+  });
+
+  it("returns a successful empty model list from a valid provider response", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(({ provider_id }) => provider_id === "openai");
+    const profile = namedLlmProfile(index, true);
+    const snapshot = createProviderConfigSnapshot({
+      defaults: {}, profiles: [profile], revision: 82, agent_defaults: {}, schema_version: 6,
+    });
+    const { host, http } = hostHarness();
+    http.operation = async () => ({
+      body: new TextEncoder().encode('{"object":"list","data":[]}'),
+      headers: {},
+      status: 200,
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      await expect(host.refreshModels(profile.profile_id, new AbortController().signal)).resolves.toEqual({
+        models: [],
+        profile_id: profile.profile_id,
+        stale: false,
+      });
+    } finally {
+      host.dispose();
+    }
   });
 
   it("keeps two OneAPI profiles isolated by exact endpoint, credential purpose, and concurrency lane", async () => {

@@ -11,6 +11,7 @@ import {
   providerProfileConfigSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
+  safeProviderProxySchema,
   workflowIdSchema,
   type ProviderAlias,
   type ProviderCapability,
@@ -27,8 +28,9 @@ const modelIdSchema = z.string().min(1).max(128);
 export const providerEditableEndpointSchema = z.object({
   origin: z.string().min(1).max(2_048).optional(),
   progress: z.enum(["http", "websocket"]).optional(),
+  proxy: safeProviderProxySchema.nullable().optional(),
 }).strict().superRefine((value, context) => {
-  if (value.origin === undefined && value.progress === undefined) {
+  if (value.origin === undefined && value.progress === undefined && value.proxy === undefined) {
     context.addIssue({
       code: "custom",
       message: "At least one editable endpoint field is required",
@@ -89,7 +91,7 @@ export const providerProfileUpdateCommandSchema: z.ZodType<
   enabled: z.boolean().optional(),
   endpoint: providerEditableEndpointSchema.optional(),
   limits: providerEditableLimitsSchema.optional(),
-  model_ids: z.array(modelIdSchema).min(1).max(64).optional(),
+  model_ids: z.array(modelIdSchema).max(10_000).optional(),
   model_settings: z.array(modelTextSettingsSchema).min(1).max(10_000).optional(),
   profile_id: providerProfileIdSchema,
 }).strict();

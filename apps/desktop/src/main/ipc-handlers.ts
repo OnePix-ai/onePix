@@ -2342,7 +2342,7 @@ class HandlerRegistration implements Registration {
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const profile = this.#findProviderProfile(request.profile_id);
     if (
-      !profile.enabled ||
+      (!profile.enabled && profile.provider_id !== "aliyun-token-plan") ||
       (profile.endpoint.kind === "https" && profile.credential_ref === undefined)
     ) {
       throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");

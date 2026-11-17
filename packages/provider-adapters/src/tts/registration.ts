@@ -1,4 +1,4 @@
-import {retainedSpeechConfiguration} from "./speech-configuration.js";
+import { retainedSpeechConfiguration } from "./speech-configuration.js";
 import type {
   ModelDescriptor,
   SafeProviderProfileV4,
@@ -43,62 +43,51 @@ export function createDirectTtsRegistration(
       snapshot_id: options.snapshot_id,
     });
     const catalogBinding = directTtsProtocolBindingForProfile(profile);
-    const model = profile.models[0];
     if (
       canonicalProviderJson(binding) !== canonicalProviderJson(catalogBinding) ||
       !profile.enabled ||
-      profile.models.length !== 1 ||
-      model === undefined ||
-      !model.verified ||
-      model.provider_id !== profile.provider_id ||
-      model.adapter.id !== profile.adapter.id ||
-      model.adapter.version !== profile.adapter.version ||
-      !model.capabilities.includes("speech") ||
-      !model.input_modalities.includes("text") ||
-      !model.output_modalities.includes("audio")
+      profile.models.some((model) =>
+        !model.verified ||
+        model.provider_id !== profile.provider_id ||
+        model.adapter.id !== profile.adapter.id ||
+        model.adapter.version !== profile.adapter.version ||
+        !model.capabilities.includes("speech") ||
+        !model.input_modalities.includes("text") ||
+        !model.output_modalities.includes("audio")
+      )
     ) {
       throw invalidRegistration();
     }
-    new DirectTtsAdapter(profile, model, binding, dependencies);
     const profileJson = canonicalProviderJson(profile);
-    const pinnedModelJson = canonicalProviderJson(model);
+    const modelsById = new Map(profile.models.map(model => [model.model_id, canonicalProviderJson(model)]));
 
-    const configuration=retainedSpeechConfiguration(profile,model,binding);
+    function createSpeech(modelValue: ModelDescriptor, context: ProviderAdapterContext): ProviderSpeechAdapter {
+      const operationalProfile = assertProfileMatchesTemplate(pinTtsProfile(context.profile));
+      const operationalModel = pinTtsModel(modelValue);
+      if (
+        canonicalProviderJson(operationalProfile) !== profileJson ||
+        modelsById.get(operationalModel.model_id) !== canonicalProviderJson(operationalModel) ||
+        context.snapshot_id !== dependencies.snapshot_id
+      ) {
+        throw invalidRegistration();
+      }
+      return new ProviderSpeechAdapter({
+        adapter: operationalProfile.adapter,
+        inner: new DirectTtsAdapter(operationalProfile, operationalModel, binding, dependencies),
+        model_id: operationalModel.model_id,
+        provider_id: operationalProfile.provider_id,
+      });
+    }
+
     return Object.freeze({
-      speech_configurations:{[model.model_id]:configuration},
+      speech_configurations: Object.fromEntries(profile.models.map(model => [
+        model.model_id, retainedSpeechConfiguration(profile, model, binding),
+      ])),
       connection: Object.freeze({ mode: "local-validation" as const }),
-      createSpeech(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
-        const operationalProfile = assertProfileMatchesTemplate(pinTtsProfile(context.profile));
-        const operationalModel = pinTtsModel(modelValue);
-        if (
-          canonicalProviderJson(operationalProfile) !== profileJson ||
-          canonicalProviderJson(operationalModel) !== pinnedModelJson ||
-          context.snapshot_id !== dependencies.snapshot_id
-        ) {
-          throw invalidRegistration();
-        }
-        const direct = new DirectTtsAdapter(
-          operationalProfile,
-          operationalModel,
-          binding,
-          {
-            clock: dependencies.clock,
-            concurrency: dependencies.concurrency,
-            finalizer: dependencies.finalizer,
-            http: dependencies.http,
-            snapshot_id: dependencies.snapshot_id,
-          },
-        );
-        return new ProviderSpeechAdapter({
-          adapter: operationalProfile.adapter,
-          inner: direct,
-          model_id: operationalModel.model_id,
-          provider_id: operationalProfile.provider_id,
-        });
-      },
+      ...(profile.models.length > 0 ? { createSpeech } : {}),
       descriptor: Object.freeze({
         adapter: profile.adapter,
-        capabilities: Object.freeze(["speech"] as const),
+        capabilities: Object.freeze(profile.models.length > 0 ? ["speech"] as const : []),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
         provider_id: profile.provider_id,

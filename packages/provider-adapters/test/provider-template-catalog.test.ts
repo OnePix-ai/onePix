@@ -222,6 +222,7 @@ describe("provider template catalog", () => {
     const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
+        { kind: "model-id", name: "model_id" },
         { kind: "single-line", minimum: 1, name: "region" },
         { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
         { kind: "integer", maximum: 8, minimum: 1, name: "concurrency" },
@@ -321,14 +322,6 @@ describe("provider template catalog", () => {
           proxy: null,
         },
       })],
-      ["endpoint.proxy", (profile) => ({
-        ...profile,
-        endpoint: {
-          kind: "https",
-          origin: "https://dashscope.aliyuncs.com",
-          proxy: { origin: "https://proxy.example" },
-        },
-      })],
       ["undeclared limits", (profile) => ({
         ...profile,
         limits: { ...profile.limits, max_attempts: profile.limits.max_attempts + 1 },
@@ -398,6 +391,27 @@ describe("provider template catalog", () => {
         field,
       ).toThrowError(new TypeError("Provider profile does not match its template"));
     }
+  });
+
+  it("allows an HTTPS proxy without widening fixed or restricted provider and result origins", () => {
+    const proxy = { origin: "https://proxy.example" };
+    const dashScope = createProfileFromTemplate({ alias: "Media", profile_id: PROFILE_A, template_id: "dashscope-media" });
+    const proxied = { ...dashScope, endpoint: { kind: "https" as const, origin: dashScope.endpoint.origin, proxy } };
+    expect(assertProfileMatchesTemplate(proxied)).toEqual(proxied);
+    expect(() => assertProfileMatchesTemplate({ ...proxied, endpoint: { ...proxied.endpoint, origin: proxy.origin } })).toThrow();
+    expect(() => assertProfileMatchesTemplate({ ...proxied, result_origins: [...dashScope.result_origins, proxy.origin] })).toThrow();
+
+    const azure = createProfileFromTemplate({ alias: "Azure", profile_id: PROFILE_B, template_id: "azure-openai" });
+    const endpoint = { kind: "https" as const, origin: "https://studio.openai.azure.com", proxy };
+    expect(assertProfileMatchesTemplate({ ...azure, endpoint }).endpoint).toEqual(endpoint);
+    expect(() => assertProfileMatchesTemplate({ ...azure, endpoint: { ...endpoint, origin: "https://studio.openai.azure.com.evil.example" } })).toThrow();
+  });
+
+  it.each(["volcengine-agent-plan", "aliyun-token-plan-personal"])("keeps proxies closed for managed template %s even in a stored profile", template_id => {
+    const profile = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE_A, template_id });
+    const candidate = { ...profile, endpoint: { kind: "https" as const, origin: profile.endpoint.origin, proxy: { origin: "https://proxy.example" } } };
+    expect(safeProviderProfileV4Schema.safeParse(candidate).success).toBe(true);
+    expect(() => assertProfileMatchesTemplate(candidate)).toThrow();
   });
 
   it("preserves user state and only the template-declared endpoint and model edits", () => {

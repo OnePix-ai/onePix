@@ -57,7 +57,7 @@ export interface ProviderDescriptor {
 
 export const providerDescriptorSchema = z.object({
   adapter: adapterIdentitySchema,
-  capabilities: z.array(providerCapabilitySchema).min(1),
+  capabilities: z.array(providerCapabilitySchema),
   config_schema_version: z.literal(1),
   display_name: displayNameSchema,
   provider_id: providerIdSchema,
@@ -107,8 +107,11 @@ export const modelDescriptorSchema = z.object({
   verified: z.boolean(),
   version: versionSchema,
 }).strict().superRefine((model, context) => {
-  const unclassified = model.provider_id === "volcengine-agent-plan" && model.adapter.id === "volcengine-agent-plan" && model.catalog_status === "pending" && !model.verified && model.capabilities.length === 0 && model.input_modalities.length === 0 && model.output_modalities.length === 0;
-  if (!unclassified && (!model.capabilities.length || !model.input_modalities.length || !model.output_modalities.length)) context.addIssue({ code: "custom", message: "Only an unclassified Agent Plan catalog entry may omit capabilities and modalities" });
+  const managedCatalog = model.adapter.id === model.provider_id &&
+    (model.provider_id === "volcengine-agent-plan" || model.provider_id === "aliyun-token-plan");
+  const unclassified = managedCatalog && model.catalog_status === "pending" && !model.verified &&
+    model.capabilities.length === 0 && model.input_modalities.length === 0 && model.output_modalities.length === 0;
+  if (!unclassified && (!model.capabilities.length || !model.input_modalities.length || !model.output_modalities.length)) context.addIssue({ code: "custom", message: "Only an unclassified managed catalog entry may omit capabilities and modalities" });
   if (model.capability_observations !== undefined && new Set(model.capability_observations.map(({ feature, execution_fingerprint }) => `${feature}:${execution_fingerprint}`)).size !== model.capability_observations.length) {
     context.addIssue({ code: z.ZodIssueCode.custom, message: "Capability observations require unique execution combinations", path: ["capability_observations"] });
   }

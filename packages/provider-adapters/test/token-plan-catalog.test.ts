@@ -14,6 +14,7 @@ import {
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
   parseTokenPlanOpenAiModelCatalog,
+  tokenPlanManualModelDescriptor,
   tokenPlanModelBindingFor,
   tokenPlanModelBindingForDescriptor,
   tokenPlanPersonalCatalogSchema,
@@ -107,6 +108,37 @@ describe("Token Plan Personal catalog", () => {
     expect(template.profile_defaults.models[0]).toMatchObject({ catalog_status: "pending", verified: false });
     const discovered = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["token-plan-catalog-pending"]));
     expect(discovered.find(({ model_id }) => model_id === "token-plan-catalog-pending")).not.toHaveProperty("catalog_status", "pending");
+  });
+
+  it("gives a manually entered reviewed ID its documented protocol and capabilities", () => {
+    const model = tokenPlanManualModelDescriptor("qwen-image-3.0-pro");
+
+    expect(model).toMatchObject({ model_id: "qwen-image-3.0-pro", capabilities: ["image"], verified: true });
+    expect(tokenPlanModelBindingForDescriptor(model).protocols).toEqual(["dashscope-multimodal-generation"]);
+  });
+
+  it("leaves an unknown manual ID unclassified until that exact ID is discovered", () => {
+    const pending = tokenPlanManualModelDescriptor("future-image-edit");
+
+    expect(pending).toMatchObject({
+      model_id: "future-image-edit",
+      catalog_status: "pending",
+      verified: false,
+      capabilities: [],
+      input_modalities: [],
+      output_modalities: [],
+    });
+    expect(() => tokenPlanModelBindingForDescriptor(pending)).toThrow("Unknown Token Plan model");
+
+    const refreshed = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
+      "future-image-edit",
+      "future-image-realtime",
+    ]));
+    const discovered = refreshed.find(({ model_id }) => model_id === pending.model_id)!;
+    expect(discovered).toMatchObject({ capabilities: ["image"], verified: true });
+    expect(discovered.catalog_status).not.toBe("pending");
+    expect(tokenPlanModelBindingForDescriptor(discovered).protocols).toEqual(["dashscope-multimodal-generation"]);
+    expect(refreshed.some(({ model_id }) => model_id === "future-image-realtime")).toBe(false);
   });
 
   it("ships a provider-discovered template for Agent and Direct invocation", () => {
@@ -279,6 +311,20 @@ describe("Token Plan Personal catalog", () => {
         { capabilities: ["text"], model_id: "future-text" },
         { capabilities: ["speech"], model_id: "future-tts" },
       ]);
+  });
+
+  it("accepts refreshed profiles containing model IDs with mixed case and separators", () => {
+    const profile = createProfileFromTemplate({
+      alias: "Token Plan",
+      profile_id: `provider_profile_${"a".repeat(26)}`,
+      template_id: "aliyun-token-plan-personal",
+    });
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["future-a", "Future-a", "future_a"]));
+
+    expect(assertProfileMatchesTemplate({ ...profile, models }).models
+      .map(({ model_id }) => model_id)
+      .filter(modelId => modelId.toLowerCase().startsWith("future")))
+      .toEqual(["Future-a", "future-a", "future_a"]);
   });
 
   it("infers callable categories for previously unseen model IDs", () => {

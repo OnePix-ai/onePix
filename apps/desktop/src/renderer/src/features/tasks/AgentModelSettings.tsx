@@ -41,6 +41,7 @@ interface AgentModelSettingsProps {
   readonly providers?: PlanningVerificationApi | undefined;
   readonly onPlanningVerified?: (() => void | Promise<void>) | undefined;
   readonly disabled?: boolean;
+  readonly pinned?: boolean;
   readonly modelOverrides?: AgentModelOverrides;
   readonly onChange: (modelOverrides: AgentModelOverrides | undefined) => void;
 }
@@ -95,6 +96,26 @@ export function areAgentModelSelectionsValid(
   });
 }
 
+export function reconcileAgentModelOverrides(
+  availability: AvailableAgent,
+  stored: AgentModelOverrides | undefined,
+): AgentModelOverrides | undefined {
+  let reconciled = stored;
+  const catalog = availability.capability_catalog;
+  if (stored?.planning && !isAgentModelSelectionCandidate(catalog, stored.planning, "text", true)) {
+    const automatic = updateModelOverrides(reconciled, "text", null, true);
+    if (isEffectivePlanningSelectionValid(availability, automatic)) reconciled = automatic;
+  }
+  for (const capability of executionCapabilities) {
+    const selection = stored?.execution?.[capability];
+    if (!selection || isAgentModelSelectionCandidate(catalog, selection, capability)) continue;
+    if (catalog.some((entry) => entry.capabilities.includes(capability))) {
+      reconciled = updateModelOverrides(reconciled, capability, null, false);
+    }
+  }
+  return reconciled;
+}
+
 export function AgentModelSettings({
   availability,
   providers,
@@ -102,13 +123,14 @@ export function AgentModelSettings({
   disabled = false,
   modelOverrides,
   onChange,
+  pinned = false,
 }: AgentModelSettingsProps): React.JSX.Element {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const panelId = useId();
   const mode = modelOverrides?.reasoning_mode ?? availability.reasoning_default ?? "auto";
   availability = { ...availability, capability_catalog: availability.capability_catalog.map(entry => ({ ...entry, ...(entry.planning_configurations?.[mode] ? { planning_capability: entry.planning_configurations[mode].state, planning_verification_key: entry.planning_configurations[mode].execution_fingerprint } : {}) })) };
-  const chips = modelSelectionChips(availability, modelOverrides, t);
+  const chips = modelSelectionChips(availability, modelOverrides, t, pinned);
   const planningSelection = effectivePlanningSelection(availability, modelOverrides);
   const candidateIdentity = JSON.stringify(availability.capability_catalog
     .filter(entry => entry.workflow === undefined && entry.capabilities.includes("text"))
@@ -165,6 +187,7 @@ export function AgentModelSettings({
             label={t("agent.modelSettings.planning")}
             modelOverrides={modelOverrides}
             onChange={onChange}
+            pinned={pinned}
             planning
           />
           {verification.status ? <div>
@@ -181,6 +204,7 @@ export function AgentModelSettings({
             label={t(`agent.modelSettings.${capability}`)}
             modelOverrides={modelOverrides}
             onChange={onChange}
+            pinned={pinned}
           />
         ))}
         <ReasoningModeSelect capability={entry?.reasoning_capability} value={mode} disabled={disabled} onChange={reasoning_mode => onChange(agentModelOverridesV2Schema.parse({ ...modelOverrides, schema_version: 2, reasoning_mode }))} />
@@ -193,6 +217,7 @@ function modelSelectionChips(
   availability: AvailableAgent,
   modelOverrides: AgentModelOverrides | undefined,
   t: ReturnType<typeof useI18n>["t"],
+  pinned: boolean,
 ): readonly string[] {
   const selections: ReadonlyArray<readonly [string, AgentExactModelSelectionV1 | null, AgentCapability, boolean]> = [
     [
@@ -214,7 +239,9 @@ function modelSelectionChips(
   return selections.flatMap(([label, selection, capability, planning]) => {
     if (selection === null) return [`${label} · ${t("agent.modelSettings.automatic")}`];
     const entry = findAgentModelCatalogEntry(availability.capability_catalog, selection);
-    if (entry === undefined || !entry.capabilities.includes(capability)) return [`${label} · ${t("agent.modelSettings.unavailable")}`];
+    if (entry === undefined || !entry.capabilities.includes(capability)) {
+      return [`${label} · ${pinned ? selection.model_id : t("agent.modelSettings.unavailable")}`];
+    }
     return [`${label} · ${optionLabel(entry)}${planning ? planningStatusSuffix(entry, t) : ""}`];
   });
 }
@@ -235,6 +262,7 @@ interface AgentModelSelectProps {
   readonly modelOverrides: AgentModelOverrides | undefined;
   readonly onChange: (modelOverrides: AgentModelOverrides | undefined) => void;
   readonly planning?: boolean;
+  readonly pinned: boolean;
 }
 
 function AgentModelSelect({
@@ -245,6 +273,7 @@ function AgentModelSelect({
   modelOverrides,
   onChange,
   planning = false,
+  pinned,
 }: AgentModelSelectProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const explicit = planning
@@ -279,17 +308,18 @@ function AgentModelSelect({
   const groups = buildAgentModelOptionGroups(availability.capability_catalog, capability, planning, locale);
   const errorId = `agent-model-${planning ? "planning" : capability}-error`;
   const effectiveEntry = findAgentModelCatalogEntry(availability.capability_catalog, effective ?? undefined);
-  const planningPending = planning && effectiveEntry !== undefined && effectiveEntry.workflow === undefined &&
+  const planningPending = !pinned && planning && effectiveEntry !== undefined && effectiveEntry.workflow === undefined &&
     effectiveEntry.capabilities.includes("text") && effectiveEntry.planning_capability !== "supported" &&
     effectiveEntry.planning_capability !== "unsupported";
   const hintId = `${errorId}-hint`;
+  const invalid = !pinned && !selectionValid && !planningPending;
 
   return (
     <label className="field-label">
       <span>{label}</span>
       <select
-        aria-describedby={planningPending ? hintId : selectionValid ? undefined : errorId}
-        aria-invalid={!selectionValid && !planningPending || undefined}
+        aria-describedby={planningPending ? hintId : invalid ? errorId : undefined}
+        aria-invalid={invalid || undefined}
         disabled={disabled}
         onChange={(event) => {
           const automatic = event.currentTarget.value === AUTOMATIC_MODEL_VALUE;
@@ -308,7 +338,7 @@ function AgentModelSelect({
       >
         <option value={AUTOMATIC_MODEL_VALUE}>{t("agent.modelSettings.automatic")}</option>
         {effective !== null && !isAgentModelSelectionCandidate(availability.capability_catalog, effective, capability, planning) ? (
-          <option disabled value={value}>{t("agent.modelSettings.unavailable")}</option>
+          <option disabled value={value}>{pinned ? effective.model_id : t("agent.modelSettings.unavailable")}</option>
         ) : null}
         {groups.map((group) => (
           <optgroup key={group.label} label={group.label}>
@@ -321,7 +351,7 @@ function AgentModelSelect({
       {planningPending ? (
         <span className="quiet-text" id={hintId}>{t("providers.planningAutoVerifyNotice")}</span>
       ) : null}
-      {!selectionValid && !planningPending ? (
+      {invalid ? (
         <span className="error-text" id={errorId} role="alert">
           {planning && effective === null
             ? t("agent.modelSettings.planningRequired")

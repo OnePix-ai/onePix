@@ -72,6 +72,8 @@ export {
   providerTemplateIdSchema,
   providerTemplateProfileDefaultsSchema,
   providerTemplateSchema,
+  providerTemplateHasEditableModelList,
+  providerTemplateSupportsProxy,
   normalizeProviderAlias,
   type ProviderAlias,
   type ProviderEditableField,

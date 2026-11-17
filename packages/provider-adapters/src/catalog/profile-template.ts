@@ -2,7 +2,9 @@ import {
   isExactSingleLabelHttpsOrigin,
   providerAliasSchema,
   providerProfileIdSchema,
+  providerTemplateHasEditableModelList,
   providerTemplateSchema,
+  providerTemplateSupportsProxy,
   safeProviderProfileV4Schema,
   type ProviderEndpoint,
 
@@ -16,7 +18,8 @@ import {
 
   providerTemplateById,
 } from "./provider-templates.js";
-import { ARK_AGENT_PLAN_CATALOG_VERSION } from "../ark-agent-plan/catalog.js";
+import { arkAgentPlanPendingModelDescriptor } from "../ark-agent-plan/catalog.js";
+import { tokenPlanManualModelDescriptor } from "../token-plan/catalog.js";
 
 export interface CreateProfileFromTemplateInput {
   readonly alias: string;
@@ -266,26 +269,21 @@ function matchesTemplateEndpoint(
   template: ProviderTemplate,
 ): boolean {
   const canonical = template.profile_defaults.endpoint;
+  if (endpoint.proxy !== null && !providerTemplateSupportsProxy(template)) return false;
   const suffixPolicy = singleLabelHttpsSuffixPolicy(template);
   if (suffixPolicy !== undefined) {
     return endpoint.kind === "https" &&
       isExactSingleLabelHttpsOrigin(
         endpoint.origin,
         suffixPolicy.hostname_suffixes,
-      ) &&
-      endpoint.proxy === null;
+      );
   }
   if (hasHttpsOrLoopbackOrigin(template)) {
-    return (
-      endpoint.kind === "https" || endpoint.kind === "local-http"
-    ) && endpoint.proxy === null;
+    return endpoint.kind === "https" || endpoint.kind === "local-http";
   }
   if (endpoint.kind !== canonical.kind) return false;
   if (endpoint.kind === "https" && canonical.kind === "https") {
-    return (
-      endpoint.origin === canonical.origin ||
-      matchesEditableOrigin(template, endpoint.origin)
-    ) && sameJson(endpoint.proxy, canonical.proxy);
+    return endpoint.origin === canonical.origin || matchesEditableOrigin(template, endpoint.origin);
   }
   if (
     endpoint.kind === "comfyui-local" &&
@@ -297,13 +295,10 @@ function matchesTemplateEndpoint(
     ) && (
       endpoint.progress === canonical.progress ||
       editableEnumIncludes(template, "progress", endpoint.progress)
-    ) && endpoint.proxy === canonical.proxy;
+    );
   }
   if (endpoint.kind === "local-http" && canonical.kind === "local-http") {
-    return (
-      endpoint.origin === canonical.origin ||
-      matchesEditableOrigin(template, endpoint.origin)
-    ) && endpoint.proxy === canonical.proxy;
+    return endpoint.origin === canonical.origin || matchesEditableOrigin(template, endpoint.origin);
   }
   return sameJson(endpoint, canonical);
 }
@@ -350,65 +345,40 @@ function matchesTemplateModels(
   template: ProviderTemplate,
 ): boolean {
   const canonical = template.profile_defaults.models;
-  if (template.model_catalog?.mode === "refreshable") {
-    if (template.model_catalog.descriptor_source === "pinned") {
-      const known = new Map(canonical.map(model => [model.model_id, model]));
-      return models.length >= 1 && models.length <= template.model_catalog.max_models && new Set(models.map(model => model.model_id)).size === models.length && models.every(model => {
-        const expected = known.get(model.model_id);
-        if (expected) return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
-        return template.provider_id === "volcengine-agent-plan" && model.provider_id === template.provider_id && model.adapter.id === template.profile_defaults.adapter.id && model.adapter.version === template.profile_defaults.adapter.version && model.version === ARK_AGENT_PLAN_CATALOG_VERSION && model.catalog_status === "pending" && !model.verified && !model.capabilities.length && !model.input_modalities.length && !model.output_modalities.length;
-      });
-    }
-    const expected = canonical[0];
-    if (
-      expected === undefined ||
-      canonical.length !== 1 ||
-      models.length < 1 ||
-      models.length > template.model_catalog.max_models
-    ) {
-      return false;
-    }
-    if (template.model_catalog.descriptor_source === "provider") {
-      let previous: string | undefined;
-      for (const model of models) {
-        if (previous !== undefined && previous >= model.model_id) return false;
-        const pending = sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
-        if (
-          !pending &&
-          (model.adapter.id !== expected.adapter.id ||
-            model.adapter.version !== expected.adapter.version ||
-            model.provider_id !== expected.provider_id ||
-            model.version !== expected.version ||
-            !model.verified ||
-            !model.capabilities.every((capability) =>
-              template.capabilities.includes(capability)
-            ))
-        ) {
-          return false;
-        }
-        previous = model.model_id;
-      }
-      return true;
-    }
-    let previous: string | undefined;
-    for (const model of models) {
-      if (previous !== undefined && previous >= model.model_id) return false;
-      if (!sameJson(withoutModelEvidence({ ...model, model_id: expected.model_id }), withoutModelEvidence(expected))) return false;
-      previous = model.model_id;
-    }
-    return true;
-  }
-  if (models.length !== canonical.length) return false;
-  const editableModelId = hasEditableField(template, "model-id", "model_id");
-  if (editableModelId && canonical.length !== 1) return false;
-  return models.every((model, index) => {
-    const expected = canonical[index];
-    if (expected === undefined) return false;
-    return sameJson(
-      withoutModelEvidence(editableModelId ? { ...model, model_id: expected.model_id } : model),
-      withoutModelEvidence(expected),
+  if (!providerTemplateHasEditableModelList(template)) {
+    return models.length === canonical.length && models.every((model, index) =>
+      sameJson(withoutModelEvidence(model), withoutModelEvidence(canonical[index]!))
     );
-  });
+  }
+  if (models.length > (template.model_catalog?.max_models ?? 10_000) ||
+      new Set(models.map(({ model_id }) => model_id)).size !== models.length) return false;
+
+  if (template.model_catalog?.descriptor_source === "pinned") {
+    const known = new Map(canonical.map((model) => [model.model_id, model]));
+    return models.every((model) => {
+      const expected = known.get(model.model_id);
+      if (expected !== undefined) return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
+      return template.provider_id === "volcengine-agent-plan" &&
+        sameJson(model, arkAgentPlanPendingModelDescriptor(model.model_id));
+    });
+  }
+
+  const expected = canonical[0];
+  if (expected === undefined || canonical.length !== 1) return false;
+  if (template.model_catalog?.descriptor_source === "provider") {
+    return models.every((model) => {
+      if (!sameAdapter(model.adapter, expected.adapter) || model.provider_id !== expected.provider_id ||
+          model.version !== expected.version) return false;
+      if (model.catalog_status === "pending") {
+        return sameJson(model, expected) || (template.provider_id === "aliyun-token-plan" &&
+          sameJson(model, tokenPlanManualModelDescriptor(model.model_id)));
+      }
+      return model.verified && model.capabilities.every((capability) => template.capabilities.includes(capability));
+    });
+  }
+  return models.every((model) => sameJson(
+    withoutModelEvidence({ ...model, model_id: expected.model_id }), withoutModelEvidence(expected),
+  ));
 }
 
 function matchesTemplateResultOrigins(

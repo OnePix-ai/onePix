@@ -4692,12 +4692,8 @@ h4 {
   overflow-wrap: anywhere;
 }
 
-.provider-models,
-.provider-result-origins-label {
-  grid-column: 1 / -1;
-}
-
 .provider-models {
+  grid-column: 1 / -1;
   display: grid;
   gap: 7px;
   min-width: 0;
@@ -4725,6 +4721,54 @@ h4 {
   line-height: 1.45;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+[data-provider-models] > ul {
+  max-height: 16rem;
+  overflow: auto;
+  scrollbar-gutter: stable;
+}
+
+.provider-models__heading,
+.provider-models__editable-row,
+.provider-models__row-actions {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.provider-models__heading {
+  justify-content: space-between;
+}
+
+.provider-models__editable-row {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.provider-models__editable-row > span,
+.provider-models__editable-row > textarea {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.provider-models__editable-row textarea {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text);
+  font: inherit;
+  padding: 5px 8px;
+}
+
+.provider-models__row-actions {
+  gap: 2px;
+  margin-left: auto;
+}
+
+.provider-models__row-actions .icon-button {
+  height: 26px;
+  width: 26px;
 }
 
 .provider-checkbox {

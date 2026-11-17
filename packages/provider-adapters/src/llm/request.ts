@@ -120,28 +120,23 @@ function buildLlmChatRequestWithMode(
 export function buildLlmModelsRequest(
   bindingValue: LlmProtocolBinding,
   profileValue: SafeProviderProfileV4,
-  requestValue: TextGenerationRequest,
   deadlineValue: LlmRequestDeadline,
 ): ProviderHttpRequestInput {
   try {
-    const authority = validateLlmRequestAuthority(
-      bindingValue,
-      profileValue,
-      requestValue,
-    );
-    if (authority.binding.models_path === null) throw invalidChatRequest();
+    const binding = pinLlmBinding(bindingValue);
+    const profile = pinLlmProfile(profileValue);
+    assertBindingMatchesProfile(binding, profile);
+    if (binding.models_path === null) throw invalidChatRequest();
     const deadline = snapshotDeadline(deadlineValue);
     return Object.freeze({
-      ...buildRequestCommon(authority.binding, authority.profile, deadline),
+      ...buildRequestCommon(binding, profile, deadline),
       headers: Object.freeze({ accept: "application/json" }),
       method: "GET" as const,
       operation: "read" as const,
-      ...(authority.binding.redirect_policy === "reject"
+      ...(binding.redirect_policy === "reject"
         ? { redirectPolicy: "reject" as const }
         : {}),
-      target: codecFor(authority.binding).modelsTarget(
-        authority.profile,
-      ),
+      target: codecFor(binding).modelsTarget(profile),
     });
   } catch {
     throw invalidChatRequest();

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import {
+  isModelCapabilityCandidate,
   providerProfileDraftSchema,
   type CredentialRef,
   type ProviderConfigSnapshot,
@@ -948,6 +949,85 @@ describe("PersistentProviderSettingsService", () => {
     })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_CREATE_INVALID" });
   });
 
+  it("saves, reopens, preserves and clears an HTTPS proxy without widening result origins", async () => {
+    const service = await createService();
+    const proxy = { origin: "https://proxy.example:8443" };
+    const created = await service.prepareCreate({
+      endpoint: { origin: "https://production.example", proxy },
+      model_ids: ["production-model"],
+      template_id: "openai-compatible",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+
+    const reopened = await createService();
+    expect(reopened.current().profiles[0]).toMatchObject({
+      endpoint: { kind: "https", origin: "https://production.example", proxy },
+      result_origins: ["https://production.example"],
+    });
+    const changedOrigin = await reopened.prepareUpdate({
+      endpoint: { origin: "https://replacement.example" },
+      profile_id: PROFILE_ID,
+    });
+    expect(changedOrigin.profile).toMatchObject({
+      endpoint: { kind: "https", origin: "https://replacement.example", proxy },
+      result_origins: ["https://replacement.example"],
+    });
+    await reopened.commitPrepared(changedOrigin.prepared_settings_id);
+
+    const replacement = { origin: "https://replacement-proxy.example" };
+    const changedProxy = await reopened.prepareUpdate({ endpoint: { proxy: replacement }, profile_id: PROFILE_ID });
+    expect(changedProxy.profile).toMatchObject({
+      endpoint: { kind: "https", origin: "https://replacement.example", proxy: replacement },
+      result_origins: ["https://replacement.example"],
+    });
+    await reopened.commitPrepared(changedProxy.prepared_settings_id);
+
+    const cleared = await reopened.prepareUpdate({ endpoint: { proxy: null }, profile_id: PROFILE_ID });
+    await reopened.commitPrepared(cleared.prepared_settings_id);
+    expect((await createService()).current().profiles[0]).toMatchObject({
+      endpoint: { kind: "https", origin: "https://replacement.example", proxy: null },
+      result_origins: ["https://replacement.example"],
+    });
+  });
+
+  it.each(["comfyui-local", "edge-speech", "ollama", "volcengine-agent-plan", "aliyun-token-plan-personal"])(
+    "rejects HTTPS proxy mutations for %s when its requests do not support proxies",
+    async template_id => {
+      const service = await createService();
+      const endpoint = { proxy: { origin: "https://proxy.example" } };
+      await expect(service.prepareCreate({ endpoint, template_id })).rejects.toMatchObject({
+        code: "PROVIDER_PROFILE_CREATE_INVALID",
+      });
+      const created = await service.prepareCreate({ template_id });
+      await service.commitPrepared(created.prepared_settings_id);
+      await expect(service.prepareUpdate({ endpoint, profile_id: created.profile.profile_id })).rejects.toMatchObject({
+        code: "PROVIDER_PROFILE_UPDATE_INVALID",
+      });
+      expect(service.current().profiles[0]?.endpoint.proxy).toBeNull();
+    },
+  );
+
+  it("requires clearing a saved proxy when changing a self-hosted HTTPS endpoint to loopback", async () => {
+    const service = await createService();
+    const proxy = { origin: "https://proxy.example" };
+    const created = await service.prepareCreate({
+      endpoint: { origin: "https://gateway.example", proxy },
+      model_ids: ["gateway-model"],
+      template_id: "litellm-proxy",
+    });
+    await service.commitPrepared(created.prepared_settings_id);
+    const origin = "http://127.0.0.1:4000";
+    await expect(service.prepareUpdate({ endpoint: { origin }, profile_id: PROFILE_ID })).rejects.toMatchObject({
+      code: "PROVIDER_PROFILE_UPDATE_INVALID",
+    });
+    const changed = await service.prepareUpdate({ endpoint: { origin, proxy: null }, profile_id: PROFILE_ID });
+    expect(changed.profile.endpoint).toEqual({ kind: "local-http", origin, proxy: null });
+    await service.commitPrepared(changed.prepared_settings_id);
+    await expect(service.prepareUpdate({ endpoint: { proxy }, profile_id: PROFILE_ID })).rejects.toMatchObject({
+      code: "PROVIDER_PROFILE_UPDATE_INVALID",
+    });
+  });
+
   it("keeps a new profile disabled even when a template default is enabled", async () => {
     const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
@@ -1034,7 +1114,7 @@ describe("PersistentProviderSettingsService", () => {
     ).editable_config).toEqual({ account_id: "replace-with-account-id" });
   });
 
-  it("preserves a refreshed variable model catalog across ordinary updates and rejects explicit reinterpretation", () => {
+  it("preserves a refreshed model catalog across ordinary updates and accepts explicit membership edits", () => {
     const template = providerTemplateById("openai");
     expect(template.model_catalog).toEqual({
       max_models: 10_000,
@@ -1061,10 +1141,56 @@ describe("PersistentProviderSettingsService", () => {
     expect(updated.models).not.toBe(models);
     expect(updated.alias).toBe("OpenAI Renamed");
     expect(updated.limits.concurrency).toBe(3);
-    expect(() => reconstructEditableProfile(current, template, {
-      model_ids: ["single-model"],
+    expect(reconstructEditableProfile(current, template, {
+      model_ids: ["another-model", "alpha-model"],
       profile_id: PROFILE_ID,
-    })).toThrow(TypeError);
+    }).models.map(({ model_id }) => model_id)).toEqual(["alpha-model", "another-model"]);
+  });
+
+  it.each(["openai", "alibaba-qwen", "openai-compatible"])("saves %s without a model ID and persists first and last model edits", async (templateId) => {
+    const file = new GateFile();
+    const service = await createService(undefined, file);
+    const created = await service.prepareCreate({ template_id: templateId });
+    await service.commitPrepared(created.prepared_settings_id);
+    const profileId = created.profile.profile_id;
+    expect(sanitizeProviderProfileForRenderer(created.profile, providerTemplateById(templateId)).models).toEqual([]);
+
+    const edited = await service.prepareUpdate({ profile_id: profileId, model_ids: ["custom-b", "custom-a"] });
+    await service.commitPrepared(edited.prepared_settings_id);
+    expect(edited.profile.models.map(({ model_id }) => model_id)).toEqual(["custom-a", "custom-b"]);
+    await expect(service.prepareUpdate({ profile_id: profileId, model_ids: ["duplicate", "duplicate"] }))
+      .rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+
+    const cleared = await service.prepareUpdate({ profile_id: profileId, model_ids: [] });
+    await service.commitPrepared(cleared.prepared_settings_id);
+    const reopened = await createService(undefined, file);
+    expect(reopened.current().profiles[0]?.models).toEqual([]);
+  });
+
+  it("keeps manually added Token Plan IDs out of selections until catalog discovery validates them", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({ template_id: "aliyun-token-plan-personal" });
+    await service.commitPrepared(created.prepared_settings_id);
+    expect(created.profile.models).toEqual([]);
+    const profileId = created.profile.profile_id;
+    const pendingId = "future-qwen-preview";
+    const manual = await service.prepareUpdate({ profile_id: profileId, model_ids: [pendingId, "qwen3.6-flash"] });
+    await service.commitPrepared(manual.prepared_settings_id);
+    const pending = manual.profile.models.find(({ model_id }) => model_id === pendingId)!;
+    expect(pending).toMatchObject({ catalog_status: "pending", verified: false, capabilities: [] });
+    expect(isModelCapabilityCandidate(pending, "text")).toBe(false);
+
+    const discovered = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
+      object: "list",
+      data: [{ object: "model", id: pendingId }],
+    })));
+    const refreshed = await service.prepareModelRefresh(profileId, discovered);
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    expect(isModelCapabilityCandidate(refreshed.profile.models.find(({ model_id }) => model_id === pendingId)!, "text")).toBe(true);
+    expect(refreshed.profile.models.some(({ model_id }) => model_id === "qwen3.6-flash")).toBe(false);
+
+    const renamed = await service.prepareUpdate({ profile_id: profileId, model_ids: ["another-unknown-id"] });
+    expect(renamed.profile.models).toMatchObject([{ model_id: "another-unknown-id", catalog_status: "pending", verified: false }]);
   });
 
   it("prepares a model-only snapshot candidate without changing defaults or sibling authority", async () => {
@@ -1136,9 +1262,10 @@ describe("PersistentProviderSettingsService", () => {
   });
 
   it("reconstructs only declared integer config and limit fields", () => {
-    const template = {
+    const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
+        { kind: "model-id", name: "model_id" },
         { kind: "integer" as const, maximum: 8, minimum: 1, name: "concurrency" },
         {
           kind: "integer" as const,
@@ -1241,7 +1368,8 @@ describe("PersistentProviderSettingsService", () => {
     template_id: templateId,
   }) => {
     const service = await createService();
-    const created = await service.prepareCreate({ template_id: templateId });
+    const placeholder = providerTemplateById(templateId).profile_defaults.models[0]!.model_id;
+    const created = await service.prepareCreate({ template_id: templateId, model_ids: [placeholder] });
     await service.commitPrepared(created.prepared_settings_id);
     const attached = await service.prepareAttachCredential(
       created.profile.profile_id,
@@ -1271,6 +1399,7 @@ describe("PersistentProviderSettingsService", () => {
     const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
+        { kind: "model-id", name: "model_id" },
         { kind: "single-line", minimum: 1, name: "region" },
       ],
     };
@@ -1289,6 +1418,7 @@ describe("PersistentProviderSettingsService", () => {
     const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
+        { kind: "model-id", name: "model_id" },
         { kind: "single-line", minimum: 1, name: "region" },
         { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
       ],
@@ -1311,6 +1441,7 @@ describe("PersistentProviderSettingsService", () => {
     const template: ProviderTemplate = {
       ...providerTemplateById("openai-compatible"),
       editable_fields: [
+        { kind: "model-id", name: "model_id" },
         { kind: "single-line", minimum: 1, name: "region" },
         { default: 7, kind: "integer", maximum: 10, minimum: 0, name: "seed" },
       ],
@@ -1376,7 +1507,7 @@ describe("PersistentProviderSettingsService", () => {
     } as never)).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
   });
 
-  it("sets only an enabled verified exact default and refuses removal while default", async () => {
+  it("clears the exact default when its provider is removed", async () => {
     const service = await createService();
     const created = await service.prepareCreate({
       alias: "Production",
@@ -1405,9 +1536,13 @@ describe("PersistentProviderSettingsService", () => {
       model_id: "wrong-model",
       profile_id: created.profile.profile_id,
     })).rejects.toMatchObject({ code: "PROVIDER_DEFAULT_INVALID" });
-    await expect(service.prepareRemove({
+    const removed = await service.prepareRemove({
       profile_id: created.profile.profile_id,
-    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_DEFAULT" });
+    });
+    expect(removed.snapshot.defaults).toEqual({});
+    expect(removed.snapshot.profiles).toEqual([]);
+    await service.commitPrepared(removed.prepared_settings_id);
+    expect(service.current()).toEqual(removed.snapshot);
   });
 
   it("keeps a stored DeepSeek model pending without inventing JSON authority and retains its default on refresh", async () => {

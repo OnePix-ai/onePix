@@ -34,7 +34,7 @@ export function createOpenAiCompatibleRegistration(
       pinnedDependencies,
     );
     const createSharedText = shared.createText;
-    if (createSharedText === undefined) throw invalidRegistration();
+    if (createSharedText === undefined) return shared;
     return Object.freeze({
       ...shared,
       createText(model: ModelDescriptor, context: ProviderAdapterContext) {

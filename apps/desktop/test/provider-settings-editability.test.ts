@@ -207,14 +207,11 @@ describe("saved built-in provider editability", () => {
     })).toThrow();
   });
 
-  it("keeps fixed base paths, result origins, proxy, and undeclared retry policies closed", () => {
+  it("keeps fixed base paths, result origins, and undeclared retry policies closed", () => {
     const template = providerTemplateById("openai-compatible");
     const base = createProfileFromTemplate({ alias: "Saved", profile_id: PROFILE_ID, template_id: template.template_id });
     expect(() => reconstructEditableProfile(base, template, {
       config: { base_path: "/untrusted" }, profile_id: PROFILE_ID,
-    })).toThrow();
-    expect(() => assertProfileMatchesTemplate({
-      ...base, endpoint: { kind: "https", origin: base.endpoint.origin, proxy: { origin: "https://proxy.example" } },
     })).toThrow();
     expect(() => assertProfileMatchesTemplate({
       ...base, result_origins: ["https://untrusted.example"],

@@ -847,7 +847,7 @@ describe("Utility workflow provider composition", () => {
     hostB.dispose();
   });
 
-  it("rejects activation when any present mapping has a stale provider digest", async () => {
+  it("activates only workflow mappings with a matching provider digest", async () => {
     const profile = runningHubProfile();
     const first = await runningHubFixture("image-flux", profile);
     const second = await runningHubFixture("image-sdxl", profile);
@@ -894,8 +894,55 @@ describe("Utility workflow provider composition", () => {
       },
     });
 
-    await expect(host.applyStartupSnapshot(snapshot(profile))).rejects.toThrow();
-    host.dispose();
+    try {
+      await host.applyStartupSnapshot(snapshot(profile));
+      const current = host.retainCurrent();
+      try {
+        expect(current.workflow_catalog.map(({ workflow }) => workflow)).toEqual([first.mapping.descriptor]);
+      } finally { current.release(); }
+    } finally { host.dispose(); }
+  });
+
+  it("removes a RunningHub provider from the current registry while preserving its original workflow mapping", async () => {
+    const profile = runningHubProfile();
+    const fixture = await runningHubFixture("image-flux", profile);
+    const configured = snapshot(profile);
+    const removed = emptySnapshot();
+    const selection = configured.defaults.workflow!;
+    const options = {
+      catalog: {
+        comfyUiBundles: [],
+        entries: [{ availability: "mapping-required" as const, descriptor: fixture.descriptor }],
+        runningHubMappings: [fixture.mapping],
+        runningHubSources: [fixture.source],
+      },
+      profile,
+      publish: async () => { throw new Error("Removing a provider must not rewrite its workflow mappings"); },
+      refresh: refreshRunningHubWorkflow,
+    };
+    const host = createRunningHubRefreshHost(options);
+    const restarted = createRunningHubRefreshHost(options);
+    await host.applyStartupSnapshot(configured);
+    const pinned = host.retainCurrent();
+    try {
+      const candidate = await host.prepareSnapshot(removed);
+      await host.activatePrepared(candidate.prepared_id);
+      const current = host.retainCurrent();
+      try { expect(current.workflow_catalog).toEqual([]); } finally { current.release(); }
+      expect(pinned.resolveWorkflow(selection, "image-flux")).toBeDefined();
+      expect(pinned.workflow_catalog.map(({ workflow }) => workflow)).toEqual([fixture.mapping.descriptor]);
+
+      await restarted.applyStartupSnapshot(removed);
+      const restored = await restarted.restore(configured);
+      try {
+        expect(restored.workflow_catalog.map(({ workflow }) => workflow)).toEqual([fixture.mapping.descriptor]);
+        expect(restarted.currentSnapshotId()).toBe(removed.snapshot_id);
+      } finally { restored.release(); }
+    } finally {
+      pinned.release();
+      host.dispose();
+      restarted.dispose();
+    }
   });
 
   it("refreshes the complete source set with four workers, defers one publication, and retains the old lease", async () => {
@@ -998,6 +1045,12 @@ describe("Utility workflow provider composition", () => {
     };
     const currentA = await runningHubFixture("image-flux", profileA);
     const currentB = await runningHubFixture("image-flux", profileB);
+    const removed = await runningHubFixture("image-flux", {
+      ...profileA,
+      alias: "Removed RunningHub",
+      credential_ref: "credential_01j00000000000000000000003",
+      profile_id: "provider_profile_01j00000000000000000000003",
+    });
     const refreshed = await completeRunningHubFixtures(refreshedA);
     const refreshedByWorkflow = new Map(refreshed.mappings.map((mapping) => [
       mapping.descriptor.workflow_id,
@@ -1007,7 +1060,7 @@ describe("Utility workflow provider composition", () => {
     const host = createRunningHubRefreshHost({
       catalog: {
         ...refreshed.catalog,
-        runningHubMappings: [currentA.mapping, currentB.mapping],
+        runningHubMappings: [currentA.mapping, currentB.mapping, removed.mapping],
       },
       profile: profileA,
       publish: async (mappings) => { published.push(mappings); },
@@ -1041,6 +1094,9 @@ describe("Utility workflow provider composition", () => {
     expect(published[0]?.some(({ provider_digest }) =>
       provider_digest === currentA.mapping.provider_digest
     )).toBe(false);
+    expect(published[0]?.some(({ provider_digest }) =>
+      provider_digest === removed.mapping.provider_digest
+    )).toBe(true);
     const active = host.retainCurrent();
     expect(active.workflow_catalog.filter(({ profile_id, workflow }) =>
       (profile_id === refreshedA.profile_id || profile_id === profileB.profile_id) &&
@@ -1134,7 +1190,7 @@ describe("Utility workflow provider composition", () => {
     host.dispose();
   });
 
-  it("rejects an unconfigured RunningHub mapping when all profiles are disabled", async () => {
+  it("keeps unconfigured RunningHub mappings out of a disabled registry", async () => {
     const profileA = { ...runningHubProfile(), enabled: false };
     const profileB: SafeProviderProfileV4 = {
       ...profileA,
@@ -1161,9 +1217,11 @@ describe("Utility workflow provider composition", () => {
       refresh: refreshRunningHubWorkflow,
     });
 
-    await expect(host.applyStartupSnapshot(workflowSnapshot([profileA, profileB])))
-      .rejects.toMatchObject({ code: "CONFIG_INVALID" });
-    host.dispose();
+    try {
+      await host.applyStartupSnapshot(workflowSnapshot([profileA, profileB]));
+      const current = host.retainCurrent();
+      try { expect(current.workflow_catalog).toEqual([]); } finally { current.release(); }
+    } finally { host.dispose(); }
   });
 
   it("reuses mappings refreshed while disabled when coordinator apply enables the profile", async () => {

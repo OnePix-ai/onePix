@@ -227,6 +227,24 @@ export function listTokenPlanReviewedModelDescriptors(): readonly ModelDescripto
   return Object.freeze(tokenPlanModelBindings.map(descriptor));
 }
 
+export function tokenPlanManualModelDescriptor(modelId: string): ModelDescriptor {
+  const reviewed = bindingsByModelId.get(modelId);
+  if (reviewed !== undefined) return descriptor(reviewed);
+
+  return modelDescriptorSchema.parse({
+    adapter: TOKEN_PLAN_ADAPTER,
+    capabilities: [],
+    catalog_status: "pending",
+    input_modalities: [],
+    model_id: modelId,
+    output_modalities: [],
+    parameter_schema: TOKEN_PLAN_PARAMETER_SCHEMA,
+    provider_id: TOKEN_PLAN_PROVIDER_ID,
+    verified: false,
+    version: TOKEN_PLAN_CATALOG_VERSION,
+  });
+}
+
 /** Refresh application-owned protocol schemas when loading editable settings.
  * Retained task snapshots are immutable and must not pass through this boundary.
  */
@@ -264,7 +282,8 @@ export function tokenPlanModelBindingForDescriptor(
     model.adapter.id !== TOKEN_PLAN_ADAPTER.id ||
     model.adapter.version !== TOKEN_PLAN_ADAPTER.version ||
     model.provider_id !== TOKEN_PLAN_PROVIDER_ID ||
-    !model.verified
+    !model.verified ||
+    model.catalog_status === "pending"
   ) {
     throw new TypeError("Unknown Token Plan model");
   }
@@ -420,9 +439,7 @@ export function parseTokenPlanOpenAiModelCatalog(
     if (modelBinding === undefined) throw new TypeError("Unknown Token Plan model");
     byId.set(modelId, descriptor(modelBinding));
   }
-  return Object.freeze([...byId.values()].sort((left, right) =>
-    left.model_id.localeCompare(right.model_id, "en")
-  ));
+  return Object.freeze([...byId.keys()].sort().map(modelId => byId.get(modelId)!));
 }
 
 function descriptorForDiscoveredModel(modelId: string): ModelDescriptor {

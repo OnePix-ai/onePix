@@ -454,7 +454,7 @@ describe("named LLM provider templates", () => {
     const template = providerTemplateById("cloudflare-workers-ai");
     expect(template.editable_fields).toEqual([
       { kind: "integer", maximum: 64, minimum: 1, name: "concurrency" },
-      { kind: "integer", maximum: 600_000, minimum: 30_000, name: "total_timeout_ms" },
+      { kind: "integer", maximum: 1_800_000, minimum: 30_000, name: "total_timeout_ms" },
       { default: "/client/v4/accounts", kind: "enum", name: "base_path", options: ["/client/v4/accounts"] },
       { default: "replace-with-account-id", kind: "single-line", maximum: 64, minimum: 1, name: "account_id", placeholder: "replace-with-account-id" },
       { kind: "model-id", name: "model_id", placeholder: "replace-with-provider-model-id" },
@@ -507,18 +507,19 @@ describe("named LLM provider templates", () => {
     expect(safeProviderProfileV4Schema.safeParse(required).success).toBe(false);
   });
 
-  it("retains the separate custom OpenAI-compatible template with only the base-path seam", () => {
+  it("exposes catalog refresh on the separate custom OpenAI-compatible template", () => {
     const custom = providerTemplateById("openai-compatible");
     expect(custom).toMatchObject({
       capabilities: ["text"],
       display_name: "OpenAI-compatible Text",
       editable_fields: [
         { kind: "integer", maximum: 64, minimum: 1, name: "concurrency" },
-        { kind: "integer", maximum: 600_000, minimum: 30_000, name: "total_timeout_ms" },
+        { kind: "integer", maximum: 1_800_000, minimum: 30_000, name: "total_timeout_ms" },
         { kind: "origin", name: "origin" },
         { default: "/v1", kind: "enum", name: "base_path", options: ["/v1"] },
         { kind: "model-id", name: "model_id" },
       ],
+      model_catalog: { max_models: 10_000, mode: "refreshable" },
       profile_defaults: {
         adapter: { id: "openai-compatible", version: "1.0.0" },
         credential_kind: "bearer",

@@ -25,12 +25,12 @@ it("shows saved models without a separate manual planning verification flow", ()
   const api = { providers: { probeModelCapabilities: probe } } as unknown as Window["onePix"];
   render(<ProviderProfileCard
     api={api} beginOperation={() => 1} expanded finishOperation={vi.fn()}
-    isOperationCurrent={() => true} onChanged={vi.fn()} onRemoved={vi.fn()}
+    isOperationCurrent={() => true} onChanged={vi.fn()} onModelsRefreshed={async () => {}} onRemoved={vi.fn()}
     onToggle={vi.fn()} onWorkflowCatalogChanged={vi.fn()} operation={undefined}
     profile={profile} profiles={[profile]} template={rendererProviderTemplateSchema.parse(template)}
   />);
 
-  expect(screen.getByLabelText("Model ID")).toHaveProperty("value", "vendor/future-model");
+  expect(screen.getByRole("button", { name: "Edit model vendor/future-model" })).toBeDefined();
   expect(screen.queryByText("Planning verification diagnostics (optional)")).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Model to verify" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Verify planning capability" })).toBeNull();

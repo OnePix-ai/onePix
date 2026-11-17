@@ -1,6 +1,23 @@
 import { rendererProviderProfileSchema, type RendererProviderProfile } from "@onepix/contracts";
-import type { ProviderTemplate, SafeProviderProfileV4 } from "@onepix/model-ports";
+import type { ProviderCapability, ProviderTemplate, SafeProviderProfileV4 } from "@onepix/model-ports";
 import { resolveModelCapability, modelCapabilityFingerprint, modelPlanningConfigurations } from "@onepix/provider-adapters";
+import {
+  directMediaOutputPolicyRuleManifest,
+  runningHubReviewedOutputOrigins,
+  type DirectMediaOutputPolicyId,
+} from "@onepix/resources";
+
+const resultDownloadBindings = new Map<string, {
+  readonly capabilities: readonly ProviderCapability[];
+  readonly policyId: DirectMediaOutputPolicyId;
+}>([
+  ["aliyun-token-plan", { capabilities: ["image", "video", "speech"], policyId: "dashscope-managed" }],
+  ["dashscope", { capabilities: ["image", "video"], policyId: "dashscope-managed" }],
+  ["kling", { capabilities: ["video"], policyId: "kling-managed" }],
+  ["volcengine-agent-plan", { capabilities: ["video"], policyId: "ark-managed" }],
+  ["volcengine-ark", { capabilities: ["video"], policyId: "ark-managed" }],
+  ["wavespeed", { capabilities: ["video"], policyId: "wavespeed-managed" }],
+]);
 
 export function sanitizeProviderProfileForRenderer(
   profile: SafeProviderProfileV4,
@@ -35,6 +52,7 @@ export function sanitizeProviderProfileForRenderer(
       ? [[field.name, profile.limits[field.name]]]
       : []
   ));
+  const resultSources = resultSourcesForProfile(profile, template);
   return rendererProviderProfileSchema.parse({
     ...safeFields,
     models: profile.models.map(model => ({
@@ -48,7 +66,36 @@ export function sanitizeProviderProfileForRenderer(
     ...(profile.provider_id === "volcengine-agent-plan" ? { model_catalog_credential_configured: catalogCredentialRef !== undefined } : {}),
     editable_config: editableConfig,
     editable_limits: editableLimits,
+    ...(resultSources === undefined ? {} : { result_sources: resultSources }),
   });
+}
+
+function resultSourcesForProfile(
+  profile: SafeProviderProfileV4,
+  template: ProviderTemplate,
+): RendererProviderProfile["result_sources"] {
+  if (profile.endpoint.kind !== "https") return undefined;
+  if (profile.provider_id === "runninghub") {
+    return { origins: [...runningHubReviewedOutputOrigins], provider_managed: false };
+  }
+
+  const binding = resultDownloadBindings.get(profile.provider_id);
+  if (!binding || !profile.models.some((model) =>
+    model.verified && model.capabilities.some((capability) => binding.capabilities.includes(capability))
+  )) return undefined;
+
+  const rule = directMediaOutputPolicyRuleManifest[binding.policyId];
+  const waveSpeed = binding.policyId === "wavespeed-managed";
+  const origins = new Set([
+    ...(rule.allow_endpoint_origin ? [profile.endpoint.origin] : []),
+    ...(rule.allow_configured_origins ? profile.result_origins : []),
+    // The WaveSpeed template declares its exact reviewed CDN origin.
+    ...(waveSpeed ? template.profile_defaults.result_origins : []),
+  ]);
+  return {
+    origins: [...origins].sort(),
+    provider_managed: !waveSpeed && rule.host_rules.length > 0,
+  };
 }
 
 function isLimitName(
