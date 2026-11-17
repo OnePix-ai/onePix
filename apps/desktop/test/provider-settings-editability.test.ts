@@ -64,18 +64,30 @@ describe("saved built-in provider editability", () => {
   });
 
   it("canonicalizes saved single-timeout profiles without losing their credentials or model catalog", async () => {
-    const template = providerTemplateById("volcengine-agent-plan"), original = createProfileFromTemplate({ alias: "Current account", profile_id: PROFILE_ID, template_id: template.template_id });
-    const saved = { ...original, credential_ref: `credential_${"a".repeat(26)}` as const,
-      limits: { ...template.profile_defaults.limits, total_timeout_ms: 300_000 } };
-    await createAtomicFileAdapter(root, "providers.json").writeAtomic(new TextEncoder().encode(JSON.stringify({ schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [saved] })));
-    const service = await open(true), loaded = service.current().profiles[0]!;
+    const template = providerTemplateById("volcengine-agent-plan");
+    const original = createProfileFromTemplate({ alias: "Current account", profile_id: PROFILE_ID, template_id: template.template_id });
+    const saved = {
+      ...original,
+      credential_ref: `credential_${"a".repeat(26)}` as const,
+      limits: { ...original.limits, first_byte_timeout_ms: 120_000, idle_timeout_ms: 120_000, total_timeout_ms: 300_000 },
+      models: original.models.slice(0, 2),
+    };
+    const file = createAtomicFileAdapter(root, "providers.json");
+    const savedSettings = { schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [saved] };
+    await file.writeAtomic(new TextEncoder().encode(JSON.stringify(savedSettings)));
+
+    const service = await open(true);
+    const loaded = service.current().profiles[0]!;
     expect(loaded.limits).toEqual({ ...saved.limits, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000 });
-    expect(loaded.credential_ref).toBe(saved.credential_ref);expect(loaded.models).toEqual(saved.models);expect(loaded.config).toEqual(saved.config);
+    expect(loaded.credential_ref).toBe(saved.credential_ref);
+    expect(loaded.models).toEqual(saved.models);
+    expect(loaded.config).toEqual(saved.config);
     expect(sanitizeProviderProfileForRenderer(loaded, template).limits).toEqual(loaded.limits);
+
     const update = await service.prepareUpdate({ profile_id: PROFILE_ID, limits: { total_timeout_ms: 300_000 } });
     await service.commitPrepared(update.prepared_settings_id);
+    expect(JSON.parse(new TextDecoder().decode(await file.readAtomic()))).toEqual({ ...savedSettings, revision: 2, profiles: [loaded] });
     expect((await open(true)).current().profiles[0]).toEqual(loaded);
-    expect(saved.limits.first_byte_timeout_ms).toBe(120_000);
   });
 
   it("preserves independently editable response timeouts when only their total changes", async () => {

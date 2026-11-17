@@ -962,9 +962,9 @@ describe("ProviderSettings Token Plan Personal", () => {
       alias: "Alibaba Cloud Model Studio Token Plan Personal",
       limits: {
         concurrency: 2,
-        first_byte_timeout_ms: 120_000,
-        idle_timeout_ms: 120_000,
-        total_timeout_ms: 180_000,
+        first_byte_timeout_ms: 600_000,
+        idle_timeout_ms: 600_000,
+        total_timeout_ms: 600_000,
       },
       template_id: "aliyun-token-plan-personal",
     });
@@ -983,9 +983,9 @@ describe("ProviderSettings Token Plan Personal", () => {
 
   it.each([
     ["Concurrency", "5", "concurrency", 5],
-    ["First byte timeout ms", "300000", "first_byte_timeout_ms", 300_000],
-    ["Idle timeout ms", "300000", "idle_timeout_ms", 300_000],
-    ["Timeout (ms)", "600000", "total_timeout_ms", 600_000],
+    ["First byte timeout ms", "1800000", "first_byte_timeout_ms", 1_800_000],
+    ["Idle timeout ms", "1800000", "idle_timeout_ms", 1_800_000],
+    ["Timeout (ms)", "1800000", "total_timeout_ms", 1_800_000],
   ] as const)("saves a legal change to only %s without replacing the credential", async (label, value, limit, expected) => {
     const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
@@ -1009,9 +1009,9 @@ describe("ProviderSettings Token Plan Personal", () => {
     await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
     for (const [label, value] of [
       ["Concurrency", "5"],
-      ["First byte timeout ms", "300000"],
-      ["Idle timeout ms", "3000000"],
-      ["Timeout (ms)", "3000000"],
+      ["First byte timeout ms", "900000"],
+      ["Idle timeout ms", "1800001"],
+      ["Timeout (ms)", "1800001"],
     ]) {
       fireEvent.change(screen.getByLabelText(label!), { target: { value } });
     }
@@ -1020,8 +1020,8 @@ describe("ProviderSettings Token Plan Personal", () => {
     const idle = screen.getByLabelText("Idle timeout ms");
     const total = screen.getByLabelText("Timeout (ms)");
     for (const [input, message] of [
-      [idle, "Enter a whole number from 30000 to 300000."],
-      [total, "Enter a whole number from 60000 to 600000."],
+      [idle, "Enter a whole number from 30000 to 1800000."],
+      [total, "Enter a whole number from 60000 to 1800000."],
     ] as const) {
       expect(input.getAttribute("aria-invalid")).toBe("true");
       const errorId = input.getAttribute("aria-describedby");
@@ -1029,8 +1029,8 @@ describe("ProviderSettings Token Plan Personal", () => {
       expect(document.getElementById(errorId!)?.textContent).toBe(message);
     }
     expect(fixture.update).not.toHaveBeenCalled();
-    fireEvent.change(idle, { target: { value: "300000" } });
-    fireEvent.change(total, { target: { value: "600000" } });
+    fireEvent.change(idle, { target: { value: "1800000" } });
+    fireEvent.change(total, { target: { value: "1800000" } });
     expect(screen.queryAllByRole("alert")).toHaveLength(0);
     expect(idle.getAttribute("aria-invalid")).toBeNull();
     expect(total.getAttribute("aria-invalid")).toBeNull();
@@ -1038,7 +1038,7 @@ describe("ProviderSettings Token Plan Personal", () => {
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
     expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
-      limits: { concurrency: 5, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000, total_timeout_ms: 600_000 },
+      limits: { concurrency: 5, first_byte_timeout_ms: 900_000, idle_timeout_ms: 1_800_000, total_timeout_ms: 1_800_000 },
       profile_id: TOKEN_PLAN_PROFILE.profile_id,
     }));
     expect(fixture.setCredential).not.toHaveBeenCalled();
@@ -1051,8 +1051,8 @@ describe("ProviderSettings Token Plan Personal", () => {
       update: async (settings) => settings,
     }}><ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} /></LocaleProvider>);
     await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
-    fireEvent.change(screen.getByLabelText("超时（毫秒）"), { target: { value: "3000000" } });
-    expect(screen.getByRole("alert").textContent).toBe("请输入 60000 到 600000 之间的整数。");
+    fireEvent.change(screen.getByLabelText("超时（毫秒）"), { target: { value: "1800001" } });
+    expect(screen.getByRole("alert").textContent).toBe("请输入 60000 到 1800000 之间的整数。");
     expect(screen.getByRole("button", { name: "保存服务商" })).toHaveProperty("disabled", true);
     expect(fixture.update).not.toHaveBeenCalled();
   });
@@ -2139,11 +2139,11 @@ describe("ProviderSettings aliased profiles", () => {
     await userEvent.clear(screen.getByLabelText("Concurrency"));
     await userEvent.type(screen.getByLabelText("Concurrency"), "4");
     await userEvent.clear(screen.getByLabelText("Timeout (ms)"));
-    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "90000");
+    await userEvent.type(screen.getByLabelText("Timeout (ms)"), "1800000");
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
     await screen.findByText("Provider saved");
     expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
-      limits: { concurrency: 4, total_timeout_ms: 90_000 },
+      limits: { concurrency: 4, total_timeout_ms: 1_800_000 },
       profile_id: PROFILE_ID,
     }));
 
@@ -2151,7 +2151,7 @@ describe("ProviderSettings aliased profiles", () => {
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
     await userEvent.click(await screen.findByRole("button", { name: template.display_name }));
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("value", "4");
-    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("value", "90000");
+    expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("value", "1800000");
   });
 
   it("shows both WaveSpeed models and allows settings saves before a Key is configured", async () => {
@@ -2342,7 +2342,7 @@ describe("ProviderSettings aliased profiles", () => {
     expect(fixture.update).not.toHaveBeenCalled();
   });
 
-  it.each(["29999", "600001", "30000.5"])("rejects typed saved total timeout %s outside the built-in bounds", async (value) => {
+  it.each(["29999", "1800001", "30000.5"])("rejects typed saved total timeout %s outside the built-in bounds", async (value) => {
     const template = providerTemplateById("openai-compatible") as RendererProviderTemplate;
     const fixture = harness([PROFILES[0]!], [template]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
