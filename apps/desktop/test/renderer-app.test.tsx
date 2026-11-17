@@ -1114,7 +1114,7 @@ it("retains an unread background failure while the compact project drawer is clo
   const latest_run = { task_id: "task_failed_in_background", status: "failed" as const,
     selected: true, ordinal: 1, artifact_available: false, updated_at };
   const activity = taskSessionActivityEventSchema.parse({ schema_version: 1, task_session_id, timestamp: updated_at,
-    updated_at, phase: "idle", revision: 3, last_outcome: "failed", abnormal: true,
+    updated_at, kind: "manual", phase: "idle", revision: 3, last_outcome: "failed", abnormal: true,
     latest_run: { task_id: latest_run.task_id, status: latest_run.status } });
   vi.mocked(harness.api.taskSession.list).mockResolvedValue({ schema_version: 1, items: [taskSessionSummaryViewSchema.parse({
     schema_version: 1, task_session_id, updated_at, created_at: updated_at, kind: "manual", display_title: "Background result",
@@ -1139,6 +1139,57 @@ it("retains an unread background failure while the compact project drawer is clo
   }
 });
 
+it("updates a converted task's icon in paged search and its project branch from background activity", async () => {
+  const harness = createApiHarness();
+  const id = `task_session_${"w".repeat(26)}`;
+  const parentId = `task_session_${"v".repeat(26)}`;
+  const updatedAt = new Date().toISOString();
+  const base = { schema_version: 1, kind: "manual", phase: "idle", output_policy: "project", project_id: PROJECT_WORKSPACE_ID,
+    revision: 2, created_at: updatedAt, updated_at: updatedAt, run_count: 0 };
+  const task = taskSessionSummaryViewSchema.parse({ ...base, task_session_id: id, parent_task_session_id: parentId, display_title: "Project scene" });
+  const parent = taskSessionSummaryViewSchema.parse({ ...base, task_session_id: parentId, display_title: "Project scenes" });
+  const list = vi.mocked(harness.api.taskSession.list);
+  list.mockImplementation(async query => {
+    if (query.search) return query.cursor
+      ? { schema_version: 1, items: [task] }
+      : { schema_version: 1, items: [parent], next_cursor: "next" };
+    return { schema_version: 1, items: query.project_id === PROJECT_WORKSPACE_ID ? [parent, task] : [] };
+  });
+  const onActivity = vi.fn<NonNullable<OnePixApi["taskSession"]["onActivity"]>>(() => () => {});
+  Object.assign(harness.api.taskSession, { onActivity });
+  const workbench = renderWorkbench(harness);
+  try {
+    await userEvent.click(await screen.findByRole("button", { name: "Expand Spring launch" }));
+    const row = () => within(screen.getByRole("button", { name: parent.display_title }).closest("li")!)
+      .getByRole("button", { name: task.display_title });
+    await screen.findByRole("button", { name: task.display_title });
+    expect(within(row()).getByTitle("Manual task").querySelector("svg.lucide-file-text")).not.toBeNull();
+
+    const search = screen.getByRole("searchbox", { name: "Search tasks" });
+    await userEvent.type(search, "Project scene");
+    const results = within(screen.getByRole("region", { name: "Task search results" }));
+    await userEvent.click(await results.findByRole("button", { name: "Load more" }));
+    const result = () => results.getByRole("button", { name: task.display_title });
+    await results.findByRole("button", { name: task.display_title });
+    expect(within(result()).getByTitle("Manual task")).toBeDefined();
+
+    const event = { schema_version: 1 as const, task_session_id: id, project_id: PROJECT_WORKSPACE_ID,
+      kind: "agent" as const, phase: "conversing" as const, updated_at: updatedAt, timestamp: updatedAt, revision: 3 };
+    const older = { ...event, kind: "manual" as const, revision: 2 };
+    act(() => onActivity.mock.lastCall?.[0](event));
+    act(() => onActivity.mock.lastCall?.[0](older));
+    expect(within(result()).getByTitle("Smart task").querySelector("svg.lucide-message-square")).not.toBeNull();
+    expect(search).toHaveProperty("value", "Project scene");
+    expect(list.mock.calls.filter(([query]) => query.search)).toHaveLength(2);
+
+    await userEvent.clear(search);
+    expect(within(row()).getByTitle("Smart task").querySelector("svg.lucide-message-square")).not.toBeNull();
+    expect(row().closest("[data-task-session-id]")?.getAttribute("data-task-session-id")).toBe(id);
+  } finally {
+    workbench.unmount();
+  }
+});
+
 it("edits a manual work through the shared editor and conversation surface without creating another task", async () => {
   const harness = createApiHarness(), id = `task_session_${"m".repeat(26)}`;
   let current = taskSessionDetailViewSchema.parse({
@@ -1158,8 +1209,14 @@ it("edits a manual work through the shared editor and conversation surface witho
   };
   harness.api.agent.current = async () => ({availability: {available: true, capability_defaults: {}, planning_default: {model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "planning-provider"}, capability_catalog: [{alias: "Planning", capabilities: ["text"], planning_capability: "supported", supports_structured_json: true, model_display_name: "Planning model", model_id: "planning-model", profile_id: "provider_profile_01j00000000000000000000000", provider_display_name: "Planning provider", provider_id: "planning-provider"}]}, session: null});
   const workbench = renderWorkbench(harness);
-  await userEvent.click(await screen.findByRole("button", {name: "Original manual work"}));
-  await userEvent.click(await screen.findByRole("button", {name: "Edit and generate again"}));
+  const sidebar = within(screen.getByTestId("project-sidebar"));
+  const sidebarRow = await sidebar.findByRole("button", {name: "Original manual work"});
+  expect(within(sidebarRow).getByTitle("Manual task")).toBeDefined();
+  await userEvent.click(sidebarRow);
+  const rerun = await screen.findByRole("button", {name: "Edit and generate again"});
+  expect(screen.getByRole("button", {name: "Save changes"})).toBeDefined();
+  expect(screen.queryByRole("button", {name: /^(Continue editing|Edit in conversation)$/u})).toBeNull();
+  await userEvent.click(rerun);
   const manual = await screen.findByRole("switch", {name: "Manual parameters"});
   expect(manual.getAttribute("aria-checked")).toBe("true");
   expect((await screen.findByRole("textbox", {name: "Motion prompt"}) as HTMLTextAreaElement).value).toBe("Original camera movement");
@@ -1183,6 +1240,7 @@ it("edits a manual work through the shared editor and conversation surface witho
   expect(harness.api.taskSession.createManual).not.toHaveBeenCalled();
   expect(harness.api.taskSession.send).not.toHaveBeenCalled();
   await screen.findByRole("heading", {name: "Original manual work"});
+  await waitFor(() => expect(within(sidebar.getByRole("button", {name: "Original manual work"})).getByTitle("Smart task")).toBeDefined());
   expect(screen.queryByRole("switch", {name: "Manual parameters"})).toBeNull();
   workbench.unmount();
 });

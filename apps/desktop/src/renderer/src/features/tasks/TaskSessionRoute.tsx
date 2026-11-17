@@ -78,7 +78,10 @@ export function TaskSessionRoute({
   const episodeVersions = detail.series_episode_versions ?? [];
   const editableEpisode = episodeVersions.length > 0 && detail.creation_document?.work_kind === "video" &&
     detail.creation !== undefined && detail.creation_history === undefined;
-  const showConversation = detail.kind === "agent" || editableEpisode || manualConversationOwner === detail.task_session_id;
+  const canOpenManualConversation = detail.kind === "manual" && detail.manual_draft === undefined &&
+    detail.creation !== undefined && detail.creation_history === undefined;
+  const showConversation = detail.kind === "agent" || editableEpisode ||
+    (canOpenManualConversation && manualConversationOwner === detail.task_session_id);
   const editManual = async (current: TaskSessionDetailViewV1, surface: "agent" | "direct") => {
     let preset: TaskCreationPresetV1 | undefined;
     for (const linked of [...current.runs].reverse()) {
@@ -162,7 +165,6 @@ export function TaskSessionRoute({
         />
       ) : (
         <>
-        {detail.creation?<button className="secondary-button" disabled={!utilityReady||state.operation!==undefined||detail.phase==="running"||detail.phase==="planning"} onClick={()=>setManualConversationOwner(detail.task_session_id)} type="button">{t("taskSession.manual.continueEditing")}</button>:null}
         {detail.creation_production?<ProductionWorkDetails api={api.taskSession} detail={detail} onOpenTaskSession={onOpenTaskSession}/>:null}
         <ProductionAssessmentDetails api={api.taskSession} detail={detail} busy={state.operation!==undefined} apply={action=>{void state.run("updating",action);}}/>
         <ManualTaskEditor
@@ -182,6 +184,18 @@ export function TaskSessionRoute({
           {...(state.operation === undefined ? {} : { operation: state.operation })}
           run={state.run}
         />
+        {canOpenManualConversation ? (
+          <div className="task-session-composer-actions">
+            <button
+              className="secondary-button"
+              disabled={!publishedDetail || !utilityReady || state.operation !== undefined || detail.phase === "running" || detail.phase === "planning"}
+              onClick={() => setManualConversationOwner(detail.task_session_id)}
+              type="button"
+            >
+              {t("taskSession.manual.conversationEdit")}
+            </button>
+          </div>
+        ) : null}
         </>
       )}
     </section>

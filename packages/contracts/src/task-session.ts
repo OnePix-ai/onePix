@@ -513,6 +513,7 @@ export const taskSessionActivityEventSchema = z.object({
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
   project_id: projectIdSchema.optional(),
+  kind: taskSessionSummaryFields.shape.kind,
   phase: taskSessionPhaseSchema,
   latest_run: taskSessionRunSummarySchema.pick({ task_id: true, status: true }).optional(),
   last_outcome: taskSessionOutcomeSchema.optional(),
@@ -522,9 +523,9 @@ export const taskSessionActivityEventSchema = z.object({
   abnormal: z.literal(true).optional(),
 }).strict();
 
-/** Project only the status evidence shared by the task view and workspace sidebar. */
+/** Project the task type and status shared by the task view and workspace sidebar. */
 export function projectTaskSessionActivity(detail: TaskSessionDetailViewV1, timestamp: string): TaskSessionActivityEventV1 {
-  const { task_session_id, project_id, updated_at, revision, last_outcome } = detail;
+  const { task_session_id, project_id, kind, updated_at, revision, last_outcome } = detail;
   const latest = detail.runs.at(-1);
   const recoverable = detail.creation?.recoverable_status.code;
   const phase = detail.phase !== "planning" && recoverable === "working" ? "running" : detail.phase;
@@ -539,7 +540,7 @@ export function projectTaskSessionActivity(detail: TaskSessionDetailViewV1, time
     ));
 
   return {
-    schema_version: 1, task_session_id, timestamp, revision, updated_at, phase,
+    schema_version: 1, task_session_id, kind, timestamp, revision, updated_at, phase,
     ...(project_id ? { project_id } : {}),
     ...(latest ? { latest_run: { task_id: latest.task_id, status: latest.status } } : {}),
     ...(last_outcome ? { last_outcome } : {}),

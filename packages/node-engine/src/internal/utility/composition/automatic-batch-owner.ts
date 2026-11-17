@@ -15,8 +15,12 @@ export async function verifyAutomaticBatchOwner(options: Pick<DesktopPipelineRun
   const { schema_version: _schema, identity_digest, created_at: _created, ...input } = creationInitializationSchema.parse(raw);
   if (identity_digest !== proof.identity_digest || identity_digest !== compositionDigest(input) ||
     input.kind !== "manual" || input.manual_draft?.kind !== "batch" || input.scope !== child.scope || input.project_id !== child.project_id ||
-    metadata.kind !== "manual" || metadata.manual_draft?.kind !== "batch" || metadata.project_id !== child.project_id || taskOwnershipScope(metadata).kind !== child.scope || metadata.output_policy !== input.output_policy || !metadata.run_task_ids.includes(proof.batch_id)) fail();
+    metadata.task_session_id !== proof.task_session_id || metadata.project_id !== child.project_id || taskOwnershipScope(metadata).kind !== child.scope ||
+    metadata.output_policy !== input.output_policy || !metadata.run_task_ids.includes(proof.batch_id)) fail();
   if (!historical) {
+    // Current manual settings gate new work. Completed children keep the
+    // original batch identity from initialization even after a conversation edit.
+    if (metadata.kind !== "manual" || metadata.manual_draft?.kind !== "batch") fail();
     const journal = new FileCreationJournalStore(options.root), head = await journal.readHead(proof.task_session_id);
     await journal.visit(proof.task_session_id, event => {
       if (event.payload.type === "control.notice" && event.payload.text === "The user cancelled future progression.") fail();

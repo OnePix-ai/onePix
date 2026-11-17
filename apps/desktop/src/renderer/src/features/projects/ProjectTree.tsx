@@ -17,6 +17,7 @@ import {
   LoaderCircle,
   MessageCircleMore,
   MessageCircleWarning,
+  MessageSquare,
   Pencil,
   Plus,
   RotateCcw,
@@ -40,11 +41,12 @@ const taskActivities = {
   "unread-error": { icon: MessageCircleWarning, label: "workspace.task.activity.unreadError" },
 } as const;
 
-export function SidebarTaskIcon(): React.JSX.Element {
+export function SidebarTaskIcon({ kind }: { readonly kind: TaskSessionSummaryViewV1["kind"] }): React.JSX.Element {
   const { t } = useI18n();
+  const Icon = kind === "agent" ? MessageSquare : FileText;
   return (
-    <span aria-hidden="true" className="project-row-icon" title={t("workspace.task.icon")}>
-      <FileText size={15} />
+    <span aria-hidden="true" className="project-row-icon" title={t(`taskSession.kind.${kind}`)}>
+      <Icon size={15} />
     </span>
   );
 }
@@ -78,12 +80,14 @@ interface ProjectTreeProps {
   ) => void;
   readonly projects: readonly RendererProjectSummaryV1[];
   readonly activityForTask?: ((task: TaskSessionSummaryViewV1) => SidebarTaskActivity | undefined) | undefined;
+  readonly kindForTask?: ((task: TaskSessionSummaryViewV1) => TaskSessionSummaryViewV1["kind"]) | undefined;
   readonly onTaskSummaries?: ((tasks: readonly TaskSessionSummaryViewV1[], startedAt: number) => void) | undefined;
   readonly selectedEpisodeVersionIds?: readonly TaskSessionId[] | undefined;
 }
 
 export function ProjectTree({
   activityForTask,
+  kindForTask,
   api,
   destination,
   historyRefreshKey,
@@ -102,6 +106,7 @@ export function ProjectTree({
       {projects.map((project) => (
         <ProjectGroup
           activityForTask={activityForTask}
+          kindForTask={kindForTask}
           api={api}
           destination={destination}
           historyRefreshKey={historyRefreshKey}
@@ -119,6 +124,7 @@ export function ProjectTree({
       ))}
       <OtherGroup
         activityForTask={activityForTask}
+        kindForTask={kindForTask}
         api={api}
         destination={destination}
         historyRefreshKey={historyRefreshKey}
@@ -134,6 +140,7 @@ export function ProjectTree({
 
 function ProjectGroup({
   activityForTask,
+  kindForTask,
   api,
   destination,
   historyRefreshKey,
@@ -302,6 +309,7 @@ function ProjectGroup({
       {expanded ? (
         <GroupTasks
           activityForTask={activityForTask}
+          kindForTask={kindForTask}
           api={api}
           destination={destination}
           group={{ kind: "project", project_id: project.project_id }}
@@ -332,6 +340,7 @@ function ProjectGroup({
 
 function OtherGroup({
   activityForTask,
+  kindForTask,
   api,
   destination,
   historyRefreshKey,
@@ -342,7 +351,7 @@ function OtherGroup({
   selectedEpisodeVersionIds,
 }: Pick<
   ProjectTreeProps,
-  "activityForTask" | "api" | "destination" | "historyRefreshKey" | "newTaskDisabled" |
+  "activityForTask" | "kindForTask" | "api" | "destination" | "historyRefreshKey" | "newTaskDisabled" |
     "onCreateSimilar" | "onNavigate" | "onTaskSummaries" | "selectedEpisodeVersionIds"
 >): React.JSX.Element {
   const { t } = useI18n();
@@ -376,6 +385,7 @@ function OtherGroup({
       {expanded ? (
         <GroupTasks
           activityForTask={activityForTask}
+          kindForTask={kindForTask}
           api={api}
           destination={destination}
           group={{ kind: "other" }}
@@ -393,6 +403,7 @@ function OtherGroup({
 
 function GroupTasks({
   activityForTask,
+  kindForTask,
   api: { taskSession: api },
   destination,
   group,
@@ -402,7 +413,7 @@ function GroupTasks({
   selectedEpisodeVersionIds,
 }: Pick<
   ProjectTreeProps,
-  "activityForTask" | "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
+  "activityForTask" | "kindForTask" | "api" | "destination" | "historyRefreshKey" | "onCreateSimilar" |
     "onNavigate" | "onTaskSummaries" | "selectedEpisodeVersionIds"
 > & {
   readonly group: NonNullable<HistoryListQueryV1["group"]>;
@@ -546,6 +557,7 @@ function GroupTasks({
         {rootTasks.map((row) => (
           <TaskSessionRow
             activityForTask={activityForTask}
+            kindForTask={kindForTask}
             api={api}
             childTasks={childrenByParent.get(row.task.task_session_id)}
             key={row.task.task_session_id}
@@ -564,6 +576,7 @@ function GroupTasks({
 
 function TaskSessionRow({
   activityForTask,
+  kindForTask,
   api,
   childTasks,
   onDeleted,
@@ -573,6 +586,7 @@ function TaskSessionRow({
   row: { task, selected },
 }: {
   readonly activityForTask: ProjectTreeProps["activityForTask"];
+  readonly kindForTask: ProjectTreeProps["kindForTask"];
   readonly api: OnePixApi["taskSession"];
   readonly childTasks?: readonly SidebarTaskRow[] | undefined;
   readonly onDeleted: (taskSessionId: TaskSessionId) => void;
@@ -591,6 +605,8 @@ function TaskSessionRow({
   const menuTrigger = useRef<HTMLButtonElement>(null);
   const active = ["planning", "running"].includes(task.phase);
   const episode = task.series_child?.kind === "episode";
+  const kind = kindForTask?.(task) ?? task.kind;
+  const kindLabel = t(`taskSession.kind.${kind}`);
   const activity = activityForTask?.(task);
   const activityLabel = activity ? t(taskActivities[activity].label) : undefined;
   const deleteLabel = t(episode ? "workspace.task.deleteEpisodeVersion" : "workspace.task.delete");
@@ -653,7 +669,7 @@ function TaskSessionRow({
           />
         ) : (
           <button
-            aria-description={activityLabel}
+            aria-description={activityLabel ? `${kindLabel} · ${activityLabel}` : kindLabel}
             className="project-task-label"
             onClick={() => onNavigate({
               kind: "task-session",
@@ -661,7 +677,7 @@ function TaskSessionRow({
             })}
             type="button"
           >
-            <SidebarTaskIcon />
+            <SidebarTaskIcon kind={kind} />
             <span className="project-row-label-text">{task.display_title}</span>
           </button>
         )}
@@ -726,6 +742,7 @@ function TaskSessionRow({
           {childTasks.map(child => (
             <TaskSessionRow
               activityForTask={activityForTask}
+              kindForTask={kindForTask}
               api={api}
               key={child.task.task_session_id}
               onDeleted={onDeleted}

@@ -20,7 +20,7 @@ it("emits only the owning task's public activity fields and latest run", () => {
   const run = { ordinal: 1, selected: false, updated_at, status: "completed", artifact_available: true, task_id: "task_first" };
   expect(projectTaskSessionActivity(detail({ last_outcome: "failed", runs: [run,
     { ...run, ordinal: 2, selected: true, status: "failed", task_id: "task_latest" }] }), timestamp)).toEqual({
-    schema_version: 1, task_session_id, project_id, phase: "idle", revision: 5, updated_at, timestamp,
+    schema_version: 1, task_session_id, project_id, kind: "agent", phase: "idle", revision: 5, updated_at, timestamp,
     last_outcome: "failed", latest_run: { task_id: "task_latest", status: "failed" }, abnormal: true,
   });
 });

@@ -1,4 +1,4 @@
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { requireVideoCreationDocument, taskSessionSchema } from "@onepix/domain";
 import {z} from "zod";
 import {standardContextSchema} from "@onepix/pipelines";
 import {verifyFinalProductionTiming} from "../../../../packages/node-engine/src/internal/utility/composition/final-production-timing.js";
@@ -52,9 +52,9 @@ it.each(["image-bytes","request-digest","configuration","unknown-call","frame-in
  }finally{await f.close();}
 });
 
-it("extends automatic still images from exact speech samples using the retained image configuration",async()=>{
+it("verifies completed batch image timing without restoring the original provider catalog",async()=>{
  const imageConfiguration={schema_version:1 as const,id:"original-image",version:"1",dimensions:{kind:"sizes" as const,sizes:[{width:1024,height:1920}]}};
- const f=await finalTimingFixture({visualKind:"image",imageConfiguration});try{
+ const f=await finalTimingFixture({visualKind:"image",imageConfiguration,batch:true});try{
   const before=structuredClone(f.checkpoint),signal=new AbortController().signal,port=new DesktopPipelineRunCompositionPort(f.options);
   const timing=await port.resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},signal);
   expect(timing).toBeDefined();expect(timing!.sources[0]!.visual.artifact.kind).toBe("image");expect(timing!.sources[0]!.visual.timing).toBeUndefined();
@@ -64,8 +64,45 @@ it("extends automatic still images from exact speech samples using the retained 
   expect(verified.document.audio_tracks[0]!.clips[0]!.duration_frames).toBe(257);expect(f.checkpoint).toEqual(before);
   const finalOwner={...f.owner,phase:{kind:"final"},checkpoint:verified.checkpoint,checkpoint_digest:digest(verified.checkpoint),document:verified.document,document_digest:digest(verified.document)};f.ownerRead.mockImplementation(async id=>(id.endsWith("_storyboard")?f.owner:finalOwner) as never);
   f.run.status="completed";f.state.operations[0]!.status="succeeded";f.state.document=verified.document;f.state.session.phase="completed";
+  Object.assign(f.options,{retainedImageConfiguration:async()=>{throw Error("original provider catalog cannot be restored");}});
   await expect(verifyFinalProductionTiming(f.options,timing!,verified.checkpoint.context,signal,true)).resolves.toMatchObject({document:verified.document});
+
+  const resource=f.resources.get(timing!.receipt_ref.id) as { bytes: Uint8Array };
+  const receipt=JSON.parse(new TextDecoder().decode(resource.bytes)) as {sources: {provider_proof:{request:{dimension_constraints?:typeof imageConfiguration}}}[]};
+  receipt.sources[1]!.provider_proof.request.dimension_constraints={...imageConfiguration,dimensions:{kind:"sizes",sizes:[{width:512,height:512}]}};
+  const changedTiming={...timing!,receipt_ref:f.resource(receipt,"u")};
+  const changedCheckpoint={...verified.checkpoint,context:z.record(z.string(),z.json()).parse({...verified.checkpoint.context,final_timing:changedTiming})};
+  f.ownerRead.mockImplementation(async id=>(id.endsWith("_storyboard")?f.owner:{...finalOwner,checkpoint:changedCheckpoint,checkpoint_digest:digest(changedCheckpoint)}) as never);
+  await expect(verifyFinalProductionTiming(f.options,changedTiming,changedCheckpoint.context,signal,true)).rejects.toThrow("creation_produced_provider_result_unavailable");
  }finally{await f.close();}
+});
+
+it("verifies a completed batch child's original timing after its parent becomes a conversation task", async () => {
+ const f = await finalTimingFixture({ visualKind: "image", batch: true, project: true });
+ try {
+  const signal = new AbortController().signal;
+  const port = new DesktopPipelineRunCompositionPort(f.options);
+  const timing = (await port.resolveFinalTiming({ task_id: f.taskId, pipeline_id: "standard", context: f.checkpoint.context }, signal))!;
+  const context = z.record(z.string(), z.json()).parse({ ...f.checkpoint.context, final_timing: timing });
+  const verified = await verifyFinalProductionTiming(f.options, timing, context, signal);
+  const { manual_draft: _draft, ...originalMetadata } = f.batchMetadata!;
+  const converted = taskSessionSchema.parse({ ...originalMetadata, kind: "agent", phase: "conversing", revision: 1 });
+  let metadata = converted;
+  Object.assign(f.options, { manualMetadata: { get: async () => metadata } });
+
+  await expect(verifyFinalProductionTiming(f.options, timing, context, signal)).rejects.toThrow("final_timing_batch_owner_denied");
+
+  const finalOwner = { ...f.owner, phase: { kind: "final" }, checkpoint: verified.checkpoint, checkpoint_digest: digest(verified.checkpoint), document: verified.document, document_digest: digest(verified.document) };
+  f.ownerRead.mockImplementation(async id => (id.endsWith("_storyboard") ? f.owner : finalOwner) as never);
+  f.run.status = "completed";
+  f.state.operations[0]!.status = "succeeded";
+  f.state.document = verified.document;
+  f.state.session.phase = "completed";
+  await expect(verifyFinalProductionTiming(f.options, timing, context, signal, true)).resolves.toMatchObject({ document: verified.document });
+
+  metadata = { ...converted, run_task_ids: [] };
+  await expect(verifyFinalProductionTiming(f.options, timing, context, signal, true)).rejects.toThrow("final_timing_batch_owner_denied");
+ } finally { await f.close(); }
 });
 
 it("issues measured final timing only from original result proofs and verified native sources",async()=>{

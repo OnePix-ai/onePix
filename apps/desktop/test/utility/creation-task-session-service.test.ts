@@ -578,7 +578,11 @@ it.each(["interactive", "plan_review"] as const)("accepts durable new intent at 
 });
 it("persists manual conversation ownership before accepting a still-pending new intent",async()=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"m".repeat(26)}`;
- await service.createManual({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"m".repeat(26)}`,display_title:"Manual continuation",output_policy:"global",draft:{...defaultTaskCreationDraft("script"),text:"Original source"}});
+ const project_id=`project_${"p".repeat(26)}`,previousRun="task_previous_manual";
+ await service.createManual({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"m".repeat(26)}`,display_title:"Manual continuation",project_id,output_policy:"global",draft:{...defaultTaskCreationDraft("script"),text:"Original source"}});
+ const original=await f.metadata.get(id);
+ expect(await f.metadata.save({...original!,revision:1,run_task_ids:[previousRun]},0)).toBe(true);
+ f.runs.set(previousRun,{schema_version:1,task_id:previousRun,status:"completed",pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",created_at:f.now,updated_at:f.now});
  const before=(await f.entry.sessions.get(id))!,metadata=(await f.metadata.get(id))!,initial=await f.entry.initializations.get(id);
  const lifetimes=retainFixtureOwnership(service),entered=Promise.withResolvers<void>(),finish=Promise.withResolvers<void>();
  vi.spyOn(service.dependencies.entry.controller,"continue").mockImplementation(async()=>{entered.resolve();await finish.promise;return {status:"yielded",reason:"reply"};});
@@ -589,6 +593,11 @@ it("persists manual conversation ownership before accepting a still-pending new 
   expect(accepted.kind).toBe("agent");expect((await f.metadata.get(id))?.kind).toBe("agent");
   expect((await new FileTaskSessionStore(f.root).get(id))?.kind).toBe("agent");
   expect((await f.metadata.get(id))?.manual_draft).toBeUndefined();expect((await new FileCreationIntentStore(f.root).get(`task_session_operation_${"t".repeat(26)}`))?.original_metadata.manual_draft).toEqual(metadata.manual_draft);
+  const search={schema_version:1 as const,project_id,search:"current original work"};
+  const reopened=new adapter.CreationTaskSessionService({...f.service().dependencies,metadata:new FileTaskSessionStore(f.root)});
+  const found=await reopened.list({...search,kind:"agent"});
+  expect(found.items).toMatchObject([{task_session_id:id,kind:"agent",project_id,output_policy:"global",run_count:1,latest_run:{task_id:previousRun,status:"completed"}}]);
+  await expect(reopened.list({...search,kind:"manual"})).resolves.toMatchObject({items:[]});
   expect(await f.entry.initializations.get(id)).toEqual(initial);expect(f.starts).toEqual([]);
  }finally{finish.resolve();await pending;await Promise.all(lifetimes);}
  expect((await f.service().get({schema_version:1,task_session_id:id})).kind).toBe("agent");
@@ -873,6 +882,28 @@ it("projects the original live Batch activity into a cancellable session and rea
  expect(await create().get({schema_version:1,task_session_id:id})).toMatchObject({phase:"idle",runs:[{task_id:batch,status:"cancelled",artifact_available:false}]});
  expect((await create().list({schema_version:1,phase:"idle"})).items).toMatchObject([{task_session_id:id,phase:"idle",latest_run:{status:"cancelled"}}]);
  expect((await create().list({schema_version:1,phase:"running"})).items).toEqual([]);
+ expect(f.starts).toEqual([]);
+});
+it("retains the original batch summary after its manual session becomes an Agent task", async () => {
+ const f=await desktopFixture(),id=`task_session_${"b".repeat(26)}`,batchId="task_original_batch";
+ const batchSummary: import("@onepix/application").BatchCreateOutputV1={schema_version:1,batch_id:batchId,counts:{total:1,succeeded:0,failed:0,cancelled:1,not_started:0},items:[{index:0,topic:"Original child",status:"cancelled",task_id:"task_original_child",error:{code:"TASK_CANCELLED",message:"Cancelled",retryable:false}}]};
+ const create=()=>new adapter.CreationTaskSessionService({...f.service().dependencies,batches:{load:async taskId=>taskId===batchId?batchSummary:undefined}});
+ const service=create(),project_id=`project_${"p".repeat(26)}`;
+ await service.createManual({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"b".repeat(26)}`,display_title:"Original Batch",project_id,output_policy:"global",draft:defaultTaskCreationDraft("batch")});
+ const original=(await f.metadata.get(id))!;
+ expect(await f.metadata.save({...original,revision:1,run_task_ids:[batchId]},0)).toBe(true);
+ const state=(await f.entry.sessions.get(id))!;
+ const request={schema_version:1 as const,task_session_id:id};
+ const previousRun={task_id:batchId,status:"cancelled",selected:true,artifact_available:false};
+ expect(await service.get(request)).toMatchObject({kind:"manual",runs:[previousRun]});
+ await service.creationNewIntent({...request,operation_id:`task_session_operation_${"g".repeat(26)}`,expected_metadata_revision:1,expected_revision:state.revision,document_revision:state.document.revision,message:"Discuss the batch results",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["creation.compose"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const reopened=create();
+ expect(await reopened.get(request)).toMatchObject({kind:"agent",project_id,output_policy:"global",runs:[previousRun]});
+ expect((await reopened.list({schema_version:1,project_id,kind:"agent"})).items).toMatchObject([{task_session_id:id,run_count:1,latest_run:previousRun}]);
+ const published: string[]=[];
+ reopened.subscribe(event=>{if("detail" in event)published.push(event.detail.runs[0]!.status);});
+ await reopened.observeBatchActivity({schema_version:1,batch_id:batchId,phase:"cancelled",total:1,completed:1,active_index:null,items:[{index:0,status:"cancelled",task_id:"task_original_child",error:{code:"TASK_CANCELLED",message:"Cancelled",retryable:false}}]});
+ expect(published).toEqual(["cancelled"]);
  expect(f.starts).toEqual([]);
 });
 it.each(["manual", "agent"] as const)("begins a fresh manual video version while preserving %s work history and original Agent locks", async kind => {
@@ -3493,7 +3524,7 @@ it.each(["report","question","restart","internal"] as const)("hands a known exha
  expect(turns).toHaveLength(2);expect(plan).toHaveBeenCalledOnce();
 });
 
-it.each([...(["continue","send","newIntent"] as const).flatMap(trigger=>(["cancelled","unknown","nested"] as const).map(status=>({trigger,status}))),...(["nested_observation_interrupted","nested_cancel_interrupted"] as const).map(status=>({trigger:"send" as const,status}))])("reconciles a $status original browser action only on explicit $trigger and preserves unknown accounting",async({trigger,status})=>{
+it.each([...(["continue","send","newIntent"] as const).flatMap(trigger=>(["cancelled","unknown","nested","search_unknown"] as const).map(status=>({trigger,status}))),...(["nested_observation_interrupted","nested_cancel_interrupted","nested_search"] as const).map(status=>({trigger:"send" as const,status}))])("reconciles a $status original research action only on explicit $trigger and preserves unknown accounting",async({trigger,status})=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"r".repeat(26)}`;
  const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Cancelled research",output_policy:"global",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
  const state=(await f.entry.sessions.get(id))!,run={continuation_id:"original_browser"};
@@ -3508,14 +3539,15 @@ it.each([...(["continue","send","newIntent"] as const).flatMap(trigger=>(["cance
   await append({type:"conversation.start",...run,...lane,binding:{message_event_id:message.event_id,message_sequence:message.sequence,message_digest:hash(message),state_revision:state.revision,work_digest:hash(state.document),scope_digest:hash({scope:"global",project_id:null}),review_digest:hash(null),policy_digest:hash(state.session.execution_policy),model_digest:hash("pinned model"),phase:"working"}});
  }
  const request=await append({type:"model.request",...run,...lane,resource_catalog:catalogFixture(0),applied_resources:[]});
- const command=status==="cancelled"?{id:"browser.open" as const,version:"1.0.0" as const}:{id:"browser.download" as const,version:"1.0.0" as const};
- const input=status==="cancelled"?{url:"https://example.org/reference"}:{schema_version:1,observed:{page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1},element_id:"element_1"};
+ const search=status==="search_unknown"||status==="nested_search";
+ const command={id:search?"web.search" as const:status==="cancelled"?"browser.open" as const:"browser.download" as const,version:"1.0.0" as const};
+ const input=search?{schema_version:1,query:"Public source"}:status==="cancelled"?{url:"https://example.org/reference"}:{schema_version:1,observed:{page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1},element_id:"element_1"};
  const decision=await append({type:"model.decision",...run,...lane,request_event_id:request.event_id,decision:{schema_version:2,type:"command",assistant_message:"Open",tool:command,input}});
  const action=await append({type:"action.intent",...run,...lane,decision_event_id:decision.event_id,operation_id:"original_browser_operation"});
  await append({type:"execution.time.reserve",...run,...lane,call_event_id:action.event_id,kind:"tool",reserved_ms:10000});
  if(status==="cancelled")await service.cancel({schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
  else await append({type:"action.observation",...run,...lane,action_event_id:action.event_id,operation_id:"original_browser_operation",status:"unknown",output:{reason:"original_research_reply_unavailable"}});
- let known=false;const lookup=vi.fn(async(_request:import("@onepix/contracts").CreatorResearchRequestV1,_signal:AbortSignal)=>known?{status:"failed" as const,output:{reason:"research_browser_session_unavailable"}}:{status:"unknown" as const,output:{reason:"original_research_reply_unavailable"}});
+ let known=false;const lookup=vi.fn(async(_request:import("@onepix/contracts").CreatorResearchRequestV1,_signal:AbortSignal)=>known?{status:"failed" as const,output:{reason:search?"research_search_result_unavailable":"research_browser_session_unavailable"}}:{status:"unknown" as const,output:{reason:"original_research_reply_unavailable"}});
  f.dependencies.cancelledResearchLookup=lookup;
  const cancelled=(await f.entry.journal.readHead(id))!;
  await service.get({schema_version:1,task_session_id:id});expect(lookup).not.toHaveBeenCalled();expect(await f.entry.journal.readHead(id)).toEqual(cancelled);

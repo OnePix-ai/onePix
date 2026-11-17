@@ -183,7 +183,7 @@ describe("TaskSessionRoute", () => {
 
     const composer = await screen.findByRole("textbox", { name: "对话消息" });
     expect(within(screen.getByRole("log")).getByText("做一条兔子视频")).toBeDefined();
-    expect(screen.queryByRole("button", { name: "继续编辑" })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^(继续编辑|对话编辑)$/u })).toBeNull();
     expect(screen.queryByText("此任务可在右侧预览或保存生成结果。")).toBeNull();
     expect(route.creationNewIntent).not.toHaveBeenCalled();
 
@@ -356,10 +356,10 @@ describe("TaskSessionRoute", () => {
     await waitFor(() => expect(screen.getByRole("textbox", {name:"对话消息"}).hasAttribute("disabled")).toBe(phase === "running"));
     expect(publish).toHaveBeenLastCalledWith(ID, expect.objectContaining({conversation: initial.conversation}));
   });
-  it.each(["stage review","manual editing"] as const)("keeps first-page %s controls disabled until hydration completes", async mode => {
+  it.each(["stage review","run-only conversation editing"] as const)("keeps first-page %s controls disabled until hydration completes", async mode => {
     const {currentRoughCutDetailFixture}=await import("../../../../tests/support/current-roughcut-detail-fixture.js");
     const initial=mode==="stage review"?await currentRoughCutDetailFixture():roughCutWaiting(),tail=Promise.withResolvers<TaskSessionDetailViewV1>();
-    if(mode==="manual editing"){
+    if(mode==="run-only conversation editing"){
       initial.kind="manual";initial.phase="idle";
       initial.creation={...initial.creation!,phase:"completed",pending_review:undefined,current_stage:"final"};
       initial.runs=initial.runs.map(run=>({...run,status:"completed"}));
@@ -370,7 +370,7 @@ describe("TaskSessionRoute", () => {
     render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><TaskSessionRoute api={api} taskSessionId={initial.task_session_id} utilityReady/></LocaleProvider>);
     try {
       expect(await screen.findByRole("heading",{name:initial.display_title})).toBeDefined();
-      for(const name of mode==="manual editing"?["继续编辑"]:["确认此版本并继续","撤销","重做","继续制作"]){
+      for(const name of mode==="run-only conversation editing"?["对话编辑"]:["确认此版本并继续","撤销","重做","继续制作"]){
         const button=screen.getByRole("button",{name});
         expect(button).toHaveProperty("disabled",true);
         fireEvent.click(button);
@@ -399,7 +399,7 @@ describe("TaskSessionRoute", () => {
     expect(await screen.findByRole("heading",{name:"新的任务"})).toBeDefined();
     expect(get).toHaveBeenCalledTimes(3);
   });
-  it("opens completed manual work for voluntary editing without changing its original source authority",async()=>{
+  it("opens completed run-only manual work in conversation without changing its original source authority",async()=>{
     const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
     const original=roughCutWaiting();original.kind="manual";original.phase="idle";original.conversation=[];
     original.creation_document=creationFixture();original.creation_capabilities=["standard"];
@@ -408,7 +408,7 @@ describe("TaskSessionRoute", () => {
     const preserved=structuredClone({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities});
     const h=renderRoute(vi.fn(),original);
     expect(await screen.findByText("此任务可在右侧预览或保存生成结果。")).toBeDefined();expect(screen.queryByRole("textbox",{name:"对话消息"})).toBeNull();
-    await userEvent.click(await screen.findByRole("button",{name:"继续编辑"}));
+    await userEvent.click(await screen.findByRole("button",{name:"对话编辑"}));
     const composer=await screen.findByRole("textbox",{name:"对话消息"});
     expect(composer.closest(".task-session-route")?.classList.contains("task-session-route--agent")).toBe(true);
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
@@ -422,7 +422,7 @@ describe("TaskSessionRoute", () => {
     const accepted=await h.creationNewIntent.mock.results[0]!.value;expect(accepted.kind).toBe("agent");
     cleanup();
     const reloaded={...accepted,phase:"running" as const,creation:{...accepted.creation!,phase:"working" as const}},pending=renderRoute(vi.fn(),reloaded);
-    expect(await screen.findByRole("textbox",{name:"对话消息"})).toBeDefined();expect(screen.queryByRole("button",{name:"继续编辑"})).toBeNull();
+    expect(await screen.findByRole("textbox",{name:"对话消息"})).toBeDefined();expect(screen.queryByRole("button",{name:/^(继续编辑|对话编辑)$/u})).toBeNull();
     await userEvent.click(screen.getByRole("button",{name:"取消任务"}));await waitFor(()=>expect(pending.cancel).toHaveBeenCalledOnce());expect(pending.creationNewIntent).not.toHaveBeenCalled();
     expect(reloaded.creation_document).toEqual(preserved.document);expect(reloaded.runs).toEqual(preserved.runs);
   });
@@ -435,7 +435,7 @@ describe("TaskSessionRoute", () => {
     const preserved=structuredClone({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities});
     const preservedMetadata=structuredClone(original);
     const h=renderRoute(vi.fn(),original),composer=await screen.findByRole("textbox",{name:"对话消息"});
-    expect(screen.queryByRole("button",{name:"继续编辑"})).toBeNull();
+    expect(screen.queryByRole("button",{name:/^(继续编辑|对话编辑)$/u})).toBeNull();
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
     expect(original).toEqual(preservedMetadata);
     await waitFor(()=>expect(composer.hasAttribute("disabled")).toBe(false));
@@ -457,15 +457,15 @@ describe("TaskSessionRoute", () => {
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
     expect(original).toEqual(preserved);
   });
-  it.each(["running","planning"] as const)("keeps voluntary manual editing disabled during %s",async phase=>{
+  it.each(["running","planning"] as const)("keeps run-only conversation editing disabled during %s",async phase=>{
     const original=roughCutWaiting();original.kind="manual";original.phase=phase;original.conversation=[];
-    const h=renderRoute(vi.fn(),original),button=await screen.findByRole("button",{name:"继续编辑"});
+    const h=renderRoute(vi.fn(),original),button=await screen.findByRole("button",{name:"对话编辑"});
     expect(button.hasAttribute("disabled")).toBe(true);await userEvent.click(button);
     expect(screen.queryByRole("textbox",{name:"对话消息"})).toBeNull();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
   });
   it("leaves an unowned manual task without a continuation entry",async()=>{
     const original={...detail(),kind:"manual" as const,phase:"idle" as const,conversation:[]};
-    renderRoute(vi.fn(),original);await screen.findByText("手动任务");expect(screen.queryByRole("button",{name:"继续编辑"})).toBeNull();
+    renderRoute(vi.fn(),original);await screen.findByText("手动任务");expect(screen.queryByRole("button",{name:/^(继续编辑|对话编辑)$/u})).toBeNull();
   });
   it("persists an existing Agent file reference and preserves it while changing resource selections", async () => {
     const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};

@@ -143,7 +143,7 @@ describe("closed task session Preload API", () => {
     const received: unknown[] = [];
     api.subscribe(taskSessionId, () => undefined);
     const backgroundId = `task_session_${"c".repeat(26)}`;
-    const activity = {schema_version: 1, task_session_id: backgroundId, phase: "idle", revision: 3,
+    const activity = {schema_version: 1, task_session_id: backgroundId, kind: "agent", phase: "idle", revision: 3,
       timestamp: "2026-09-02T00:00:02.000Z", updated_at: "2026-09-02T00:00:01.000Z",
       latest_run: {task_id: "task_background_run", status: "failed"}, abnormal: true};
     const dispose = api.onActivity!(event => received.push(event));

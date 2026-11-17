@@ -22,6 +22,8 @@ const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationV
 function fail():never{throw Error("final_timing_original_evidence_denied");}
 const {receipt_ref:_receiptField,...timingFields}=finalProductionTimingSchema.shape;
 const receiptSchema=z.object({schema_version:z.literal(1),kind:z.literal("standard-final-timing"),timing:z.object(timingFields).strict(),produced_checkpoint:pipelineCheckpointSchema,admission_digest:z.string(),run_digest:z.string(),workspace_digest:z.string(),calls_digest:z.string(),sources:z.array(z.object({artifact:z.json(),record:artifactRecordSchema,evidence:compositionSourceEvidenceSchema,provider_proof:z.json()}).strict())}).strict();
+type HistoricalTiming = { readonly timing: FinalProductionTimingV1; readonly sources: z.infer<typeof receiptSchema>["sources"] };
+const retainedImageProofSchema = z.object({kind:z.literal("provider-result"),request:imageGenerationRequestSchema});
 type SourceFacts=z.infer<typeof compositionSourceEvidenceSchema>[];
 interface NativeFactsCache {runtime:DesktopPipelineRunCompositionPortOptions["runtime"];bytes:number;entries:Map<string,{facts:SourceFacts;bytes:number}>;}
 // Private native measurements only. No authorization, caller receipt or pending/failed measurement enters this cache.
@@ -52,16 +54,16 @@ async function readHistoricalSeal(options:DesktopPipelineRunCompositionPortOptio
  return {run,owner,plan,checkpoint,creation:{state}};
 }
 /** Independent read of the retained, complete original producer stage. Never dispatches a provider. */
-export async function readCompletedProduction(options:DesktopPipelineRunCompositionPortOptions,taskId:string,signal:AbortSignal,retained?:PipelineCheckpointV1,historical=false,historicalTiming?:FinalProductionTimingV1){return verifiedFactsScope(options,()=>readCompletedProductionBody(options,taskId,signal,retained,historical,historicalTiming));}
-async function readCompletedProductionBody(options:DesktopPipelineRunCompositionPortOptions,taskId:string,signal:AbortSignal,retained?:PipelineCheckpointV1,historical=false,historicalTiming?:FinalProductionTimingV1){
+async function readCompletedProduction(options:DesktopPipelineRunCompositionPortOptions,taskId:string,signal:AbortSignal,retained?:PipelineCheckpointV1,historical?:HistoricalTiming){return verifiedFactsScope(options,()=>readCompletedProductionBody(options,taskId,signal,retained,historical));}
+async function readCompletedProductionBody(options:DesktopPipelineRunCompositionPortOptions,taskId:string,signal:AbortSignal,retained?:PipelineCheckpointV1,historical?:HistoricalTiming){
  await native(options,signal);
- const sealed=historical&&retained&&historicalTiming?await readHistoricalSeal(options,taskId,retained,historicalTiming,signal):await readSealedProductionPlan(options,taskId,signal),{run,plan}=sealed;
- const original=run.origin?.kind==="creation"?await options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal,historical):undefined;
+ const sealed=historical?await readHistoricalSeal(options,taskId,retained??fail(),historical.timing,signal):await readSealedProductionPlan(options,taskId,signal),{run,plan}=sealed;
+ const original=run.origin?.kind==="creation"?await options.creationAuthority?.resolveProducerOwner(run.origin.operation_id,signal,Boolean(historical)):undefined;
  const state=sealed.creation?.state,admission=original&&original.parent,operation=state?.operations.find(value=>value.id===admission?.operation_id);
  if(!admission||!state||!operation||!options.creationAuthority?.verifyProducerPhaseIntent||"kind" in admission.request||admission.source.kind==="approved_plan"||admission.batch_parent||
   admission.task_id!==taskId||admission.request.pipeline_id!=="standard"||admission.identity_digest!==hash(creationAdmissionIdentity(admission))||admission.input_digest!==hash(admission.request)||requireVideoCreationDocument(admission.document).shots.length||requireVideoCreationDocument(admission.document).timeline.clips.length||admission.document.artifacts.length||requireVideoCreationDocument(admission.document).audio_tracks.length||
   operation.cancel_requested_at||operation.provider_receipt!==taskId||!operation.dispatched_at||(!historical&&(!same(state.document,plan.document)||state.session.phase!=="working"||state.session.pending_review))||!same(plan.work,{id:plan.document.id,revision:plan.document.revision,digest:hash(plan.document)}))fail();
- if(admission.batch_budget_owner)await verifyAutomaticBatchOwner(options,admission,signal,historical);
+ if(admission.batch_budget_owner)await verifyAutomaticBatchOwner(options,admission,signal,Boolean(historical));
  if(!historical)await options.creationAuthority.verifyProducerPhaseIntent(admission,state,signal);
  const checkpoint=retained??await options.checkpoints.load(taskId);
  if(!checkpoint||checkpoint.task_id!==taskId||checkpoint.pipeline_id!=="standard"||checkpoint.completed_stage!=="produce_assets"||checkpoint.next_stage!=="post_production"||checkpoint.request_sha256!==admission.input_digest||!same(checkpoint.original_request,admission.request)||!same(checkpoint.context.production_plan,plan))fail();
@@ -83,14 +85,19 @@ async function readCompletedProductionBody(options:DesktopPipelineRunComposition
  const records=await options.artifacts.list(taskId),sources=[] as {artifact:typeof inventory[number]["artifact"];record:typeof records[number];provider_proof:Awaited<ReturnType<typeof readCreationProducedProviderResult>>;verified_bytes:{sha256:string;size:number}}[];
  const visualCapability=context.input.authoring.visual_kind;
  if(visualCapability!=="image"&&visualCapability!=="video")fail();
- const imageConfiguration=visualCapability==="image"?await (options.retainedImageConfiguration??fail())(taskId,context.input.visual,admission.provider_snapshot!,signal):undefined;
+ const imageConfiguration=visualCapability==="image"&&!historical?await (options.retainedImageConfiguration??fail())(taskId,context.input.visual,admission.provider_snapshot!,signal):undefined;
  for(const [index,shot]of plan.effective.shots.entries())for(const capability of ["speech",visualCapability] as const){
   const rows=inventory.filter(row=>row.frame_index===index&&row.operation===(capability==="speech"?"speech":"visual")),item=rows[0];
   if(rows.length!==1||!item||item.artifact.kind!==(capability==="speech"?"audio":visualCapability))fail();
   const matches=records.filter(record=>record.task_id===taskId&&record.kind===item.artifact.kind&&record.path===item.path&&record.sha256===item.artifact.digest&&record.size===item.size_bytes);
   if(matches.length!==1)fail();const record=matches[0]!,bytes=await verifiedCompositionBytes(options.artifacts,item.artifact,record,signal);
   const speech=context.input.speech!,selection=context.input.visual;if("mode" in selection||speech.mode!=="direct")fail();const correlation_id=`correlation_${index.toString(36).padStart(24,"0")}${capability==="speech"?"sp":capability==="image"?"im":"vi"}`;
-  const request=capability==="speech"?{...speechRequestSchema.parse({task_id:taskId,correlation_id,budget:{max_duration_seconds:3600,max_text_characters:20000},format:"wav",speed:speech.speed,text:context.storyboard.frames[index]!.narration,voice:speech.voice_id,...(speech.reference_audio?{reference_audio:speech.reference_audio}:{})}),selection:speech.selection}:(capability==="image"?imageGenerationRequestSchema:videoGenerationRequestSchema).parse({task_id:taskId,correlation_id,...(capability==="image"?selectImageGenerationSize({width:plan.effective.output.width,height:plan.effective.output.height},imageConfiguration,context.input.authoring?.shots?.[index]?.image_size):{height:plan.effective.output.height,width:plan.effective.output.width}),inputs:[],parameters:{},prompt:compileStylePrompt(shot.visual_prompt!,context.resolved_style_plan,shot.id),selection:{profile_id:selection.profile_id,provider_id:selection.provider_id,model_id:selection.model_id}});
+  // The sealed image request retains its original size policy. Rebuild the request
+  // and verify its digest against the original call and result before trusting it.
+  const imageConstraints = historical && capability === "image"
+    ? retainedImageProofSchema.parse(historical.sources[index * 2 + 1]?.provider_proof).request.dimension_constraints
+    : imageConfiguration;
+  const request=capability==="speech"?{...speechRequestSchema.parse({task_id:taskId,correlation_id,budget:{max_duration_seconds:3600,max_text_characters:20000},format:"wav",speed:speech.speed,text:context.storyboard.frames[index]!.narration,voice:speech.voice_id,...(speech.reference_audio?{reference_audio:speech.reference_audio}:{})}),selection:speech.selection}:(capability==="image"?imageGenerationRequestSchema:videoGenerationRequestSchema).parse({task_id:taskId,correlation_id,...(capability==="image"?selectImageGenerationSize({width:plan.effective.output.width,height:plan.effective.output.height},imageConstraints,context.input.authoring?.shots?.[index]?.image_size):{height:plan.effective.output.height,width:plan.effective.output.width}),inputs:[],parameters:{},prompt:compileStylePrompt(shot.visual_prompt!,context.resolved_style_plan,shot.id),selection:{profile_id:selection.profile_id,provider_id:selection.provider_id,model_id:selection.model_id}});
   const relevant=all.filter(call=>call.capability===capability&&call.id===`provider_${hash({task_id:taskId,capability,correlation_id}).slice(0,48)}`);if(relevant.length!==1)fail();
   const provider_proof=await readCreationProducedProviderResult({parent:admission,state,request,capability,artifact:item.artifact,resources:options.resources},signal);await json(options,provider_proof.result_ref,signal);
   sources.push({artifact:item.artifact,record,provider_proof,verified_bytes:{sha256:createHash("sha256").update(bytes).digest("hex"),size:bytes.byteLength}});
@@ -159,7 +166,7 @@ export async function verifyFinalProductionTiming(options:DesktopPipelineRunComp
 async function verifyFinalProductionTimingBody(options:DesktopPipelineRunCompositionPortOptions,timing:FinalProductionTimingV1,context:JsonObject,signal:AbortSignal,historical=false){
  const body=receiptSchema.parse(await json(options,timing.receipt_ref,signal)),{receipt_ref:_ref,...publicBody}=timing;
  if(!same(body.timing,publicBody)||timing.task_id!==context.task_id||!same(finalProductionTimingContext(context),body.produced_checkpoint.context)||timing.produced_checkpoint_digest!==hash(body.produced_checkpoint)||timing.context_digest!==hash(body.produced_checkpoint.context))fail();
- const read=await readCompletedProduction(options,timing.task_id,signal,body.produced_checkpoint,historical,timing),measurement=await measured(options,read,signal),identity=pipelineRunCompositionIdentitySchema.parse({task_id:read.run.task_id,created_at:read.run.created_at,pipeline_id:read.run.pipeline_id,pipeline_version:read.run.pipeline_version,provider_invocation_scope:read.run.provider_invocation_scope,origin:read.run.origin});
+ const read=await readCompletedProduction(options,timing.task_id,signal,body.produced_checkpoint,historical?{timing,sources:body.sources}:undefined),measurement=await measured(options,read,signal),identity=pipelineRunCompositionIdentitySchema.parse({task_id:read.run.task_id,created_at:read.run.created_at,pipeline_id:read.run.pipeline_id,pipeline_version:read.run.pipeline_version,provider_invocation_scope:read.run.provider_invocation_scope,origin:read.run.origin});
  if(!same(measurement.sources,timing.sources)||!same(measurement.facts,body.sources)||body.admission_digest!==hash(read.admission)||body.run_digest!==hash(identity)||body.workspace_digest!==read.workspace_digest||body.calls_digest!==hash(read.operation.provider_calls)||timing.from_plan_digest!==hash(read.sealed.plan)||!same(timing.from_work,read.sealed.plan.work))fail();
  const overlay=standardContextSchema.parse({...read.context,final_timing:timing}),document=standardAuthoredWork(overlay);if(timing.document_digest!==hash(document))fail();
  return {checkpoint:pipelineCheckpointSchema.parse({...read.checkpoint,context:overlay}),produced_checkpoint:read.checkpoint,document};

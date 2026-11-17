@@ -110,7 +110,7 @@ test("existing product App explicit takeover and three editing rounds with real 
    const journalRoot=join(profile,"home/.onepix/data/agent");
    let intentProof:{userEventId:string;dispatchMs:number}|undefined;
    if (!resumeReorder && !resumeQuick) {
-   if(entryDetail.kind==="manual")await page.getByRole("button",{name:/^(?:继续编辑|Continue editing)$/}).click();
+   if(entryDetail.kind==="manual")await page.getByRole("button",{name:/^(?:对话编辑|Edit in conversation)$/}).click();
    else {expect(entryDetail.kind).toBe("agent");await expect(page.locator(".task-session-conversation")).toBeVisible({timeout:30000});}
    await page.getByRole("combobox",{name:"创作方式",exact:true}).selectOption("interactive");
    await page.getByRole("checkbox",{name:"研究探索",exact:true}).uncheck();

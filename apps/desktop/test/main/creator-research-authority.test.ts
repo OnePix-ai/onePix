@@ -3,7 +3,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { videoCreationDocumentSchema, taskSessionSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema, taskSessionSchema, type CreationResearchAuthorizationV1 } from "@onepix/domain";
 import { creationJournalEventSchema } from "@onepix/agent-contracts";
 import { FileTaskSessionStore, FileCreationModelPinStore } from "@onepix/persistence";
 import { recordFileName } from "../../../../packages/persistence/src/agent-record-file.js";
@@ -13,12 +13,18 @@ import { creationModelIdentitySchema } from "../../src/creation-model-identity.j
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 const roots:string[]=[];afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
 const authorization={schema_version:1 as const,allowed_actions:["browser.open" as const,"browser.download" as const,"browser.screenshot" as const],connectors:[],network_policy:"public_only" as const,budget:{max_operations:32,max_network_requests:128,max_bytes:16777216,max_time_ms:300000,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}}};
+const searchAuthorization: CreationResearchAuthorizationV1 = {
+ ...authorization, allowed_actions: ["web.search"], connectors: ["tavily"],
+ budget: { ...authorization.budget, cost_policy: { kind: "unknown_allowed" } },
+};
+const searchInput = { schema_version: 1, query: "Public source", max_results: 2, safe_search: "strict" };
+const searchPin = { connector_id: "tavily" as const, credential_version: "00000000-0000-4000-8000-000000000001", adapter_version: "1.0.0" as const };
 async function fixture(authorized=true,tool="browser.open",requestedInput:unknown={url:"https://example.com/"},scope:{root?:string;id?:string}={}){
  const root=scope.root??await realpath(await mkdtemp(join(tmpdir(),"main-research-authority-")));if(!scope.root)roots.push(root);const clock={now:()=>new Date("2026-09-27T00:00:00Z")},id=scope.id??`task_session_${"d".repeat(26)}`;
  const metadata=new FileTaskSessionStore(root);
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
  const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"research-work",revision:0,brief:{title:"Research",objective:"Research",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
- await entry.controller.create({operation_id:"original-research",task_session_id:id,kind:"agent",display_title:"Research",output_policy:"global",scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},...(authorized?{research_authorization:authorization}:{})});
+ await entry.controller.create({operation_id:"original-research",task_session_id:id,kind:"agent",display_title:"Research",output_policy:"global",scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},...(authorized?{research_authorization:tool==="web.search"?searchAuthorization:authorization}:{})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Research",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
  await entry.controller.send({task_session_id:id,event_id:"user",text:"Research the public web"});
  const owner=(await entry.initializations.get(id))!;
@@ -45,6 +51,78 @@ it("Main derives research authority from original files and rejects substituted 
 it("Main never grants research to historical tasks with only browser availability",async()=>{
  const f=await fixture(false);const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
  await expect(new CreatorResearchAuthority(f.root).resolve(f.request,"dispatch")).rejects.toThrow("research_authorization_required");
+});
+
+it.each([
+ { status: 401, body: { message: "private provider response" }, code: "invalid_credential" },
+ { status: 200, body: { results: [{ url: "http://example.org", title: "Source", content: "Evidence" }] }, code: "unsafe_url" },
+])("settles the original web search after a known $code response", async ({ status, body, code }) => {
+ const f = await fixture(true, "web.search", searchInput);
+ const { CreatorResearchAuthority } = await import("../../src/main/creator-research-authority.js");
+ const { CreatorResearchHost } = await import("../../src/main/creator-research-host.js");
+ const { ExternalSearchService } = await import("../../src/main/external-search-service.js");
+ const { ExternalSearchFetchTransport } = await import("../../src/main/external-search-fetch-transport.js");
+ const { FileCreationResearchStore } = await import("@onepix/persistence");
+ let now = Date.parse("2026-09-27T00:00:00Z");
+ const clock = { now: () => new Date(now) }, store = new FileCreationResearchStore(f.root, clock);
+ const authority = new CreatorResearchAuthority(f.root);
+ const fetchResponse = vi.fn(async () => {
+  now += 5000;
+  return Response.json(body, { status });
+ });
+ const search = new ExternalSearchService({
+  clock, transport: new ExternalSearchFetchTransport(fetchResponse),
+  settings: {
+   get: async () => { throw Error("must use pinned settings"); },
+   resolveCredential: async () => { throw Error("must use pinned credentials"); },
+   pinConnector: async () => searchPin,
+   resolvePinnedCredential: async () => "test-credential",
+  },
+ });
+ const options = { authority, store, clock, search, browser: { perform: async () => { throw Error("not browser"); } } };
+ const host = new CreatorResearchHost(options), signal = new AbortController().signal;
+ const failure = { status: "failed", output: { reason: `research_search_${code}` } };
+ expect(await host.execute(f.request, signal)).toEqual(failure);
+ const reopened = new CreatorResearchHost(options);
+ expect(await reopened.lookup(f.request)).toEqual(failure);
+ expect(await reopened.execute(f.request, signal)).toEqual(failure);
+ expect(fetchResponse).toHaveBeenCalledOnce();
+ const owner = await authority.resolve(f.request, "lookup");
+ expect(await store.get(owner.grant_id)).toMatchObject({
+  usage: { operations: 1, network_requests: 1, unknown_cost_operations: 1, time_ms: 5000 },
+  operations: [{ status: "failed" }],
+ });
+});
+
+it("recovers expired web search evidence without replay or changing its accounting", async () => {
+ const f = await fixture(true, "web.search", searchInput);
+ const { CreatorResearchAuthority } = await import("../../src/main/creator-research-authority.js");
+ const { CreatorResearchHost } = await import("../../src/main/creator-research-host.js");
+ const { FileCreationResearchStore } = await import("@onepix/persistence");
+ let now = Date.parse("2026-09-27T00:00:00Z");
+ const clock = { now: () => new Date(now) }, store = new FileCreationResearchStore(f.root, clock);
+ const authority = new CreatorResearchAuthority(f.root);
+ const searched = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+ const searchPinned = vi.fn<import("../../src/main/external-search-service.js").ExternalSearchService["searchPinned"]>(async (_pins, _request, _signal, consume) => {
+  await consume!({ network_requests: 1, bytes: 24 });
+  searched.resolve();
+  await finish.promise;
+  throw Error("original search response was lost");
+ });
+ const options = { authority, store, clock, search: { pinConnectors: async () => [searchPin], searchPinned }, browser: { perform: async () => { throw Error("not browser"); } } };
+ const host = new CreatorResearchHost(options), signal = new AbortController().signal;
+ const running = host.execute(f.request, signal);
+ await searched.promise;
+ const owner = await authority.resolve(f.request, "lookup"), before = await store.get(owner.grant_id);
+ expect(await host.lookup(f.request)).toMatchObject({ status: "unknown" });
+ now += 60_001;
+ const reopened = new CreatorResearchHost({ ...options, store: new FileCreationResearchStore(f.root, clock) });
+ try { expect(await reopened.lookup(f.request)).toMatchObject({ status: "unknown" }); }
+ finally { finish.resolve(); }
+ expect(await running).toMatchObject({ status: "unknown" });
+ expect(await reopened.lookup(f.request)).toEqual({ status: "failed", output: { reason: "research_search_result_unavailable" } });
+ expect(await store.get(owner.grant_id)).toEqual(before);
+ expect(searchPinned).toHaveBeenCalledOnce();
 });
 
 it.each([false,true])("preserves safe page errors only before dispatch (dispatched=%s)",async dispatched=>{

@@ -3,6 +3,7 @@ import { CreatorPageActionError } from "./creator-browser-scripts.js";
 import { creationResearchGrantSchema, type CreationResearchOutcomeV1 } from "@onepix/agent-contracts";
 import { webSearchRequestSchema } from "@onepix/research";
 import type { FileCreationResearchStore } from "@onepix/persistence";
+import { ExternalSearchError } from "@onepix/provider-adapters";
 import { CreatorResearchAuthority, researchDigest } from "./creator-research-authority.js";
 import type { ExternalSearchService } from "./external-search-service.js";
 export interface CreatorResearchBrowserContext {
@@ -40,6 +41,11 @@ export interface CreatorResearchHostOptions {
  readonly search:Pick<ExternalSearchService,"pinConnectors"|"searchPinned">;
  readonly browser:CreatorResearchBrowserPort;
 }
+// A replacement Utility bridge can look up an action while its original Main
+// host is still publishing the receipt. Share this fence across bridge hosts.
+const pendingSearchPublications=new Set<string>();
+const searchPublicationKey=(store:FileCreationResearchStore,operationId:string)=>JSON.stringify([store.root,operationId]);
+
 /** One durable research action owner, independent of the media generation route. */
 export class CreatorResearchHost {
  #physicalEffects=0;
@@ -49,18 +55,21 @@ export class CreatorResearchHost {
   const owner=await this.options.authority.resolve(raw,"lookup");
   const {store,browser,clock}=this.options;
   const result=await store.lookup(owner.grant_id,owner.operation_id);
-  const download=owner.request.command.id==="browser.download";
-  if(result?.status!=="unknown"||!download&&owner.request.command.id!=="browser.open")return result;
+  const tool=owner.request.command.id,download=tool==="browser.download",search=tool==="web.search";
+  if(result?.status!=="unknown"||!search&&!download&&tool!=="browser.open")return result;
   const reservation=(await store.get(owner.grant_id))?.operations.find(item=>item.operation_id===owner.operation_id);
-  // A lost temporary page is a failed read, not an uncertain user mutation.
-  // Report only the exact expired read after its page/transfer is gone. This
-  // lookup stays read-only: original unknown receipts/accounting remain intact;
-  // the runner may record that this read can no longer supply evidence. No
-  // click, search, download or import is retried or settled by this recovery.
+  // An exact expired read can be reported unavailable after its local execution
+  // ends. Lookup preserves its original reservation, usage and any receipts.
   if(!reservation||reservation.status!=="reserved"||clock.now().getTime()<Date.parse(reservation.deadline))return result;
-  const closed=download?browser.originalDownloadIsClosed?.(owner.grant_id,owner.operation_id):browser.originalOpenIsClosed?.(owner.grant_id,owner.operation_id);
+  const closed=search?!pendingSearchPublications.has(searchPublicationKey(store,owner.operation_id)):download?browser.originalDownloadIsClosed?.(owner.grant_id,owner.operation_id):browser.originalOpenIsClosed?.(owner.grant_id,owner.operation_id);
   if(closed!==true)return result;
-  if(reservation.tool_id!==owner.request.command.id||reservation.action_id!==owner.action_event_id||reservation.input_digest!==owner.input_digest)throw Error("research_receipt_conflict");
+  if(reservation.tool_id!==tool||reservation.action_id!==owner.action_event_id||reservation.input_digest!==owner.input_digest)throw Error("research_receipt_conflict");
+  if(search){
+   // A receipt may have been published while lookup was reading the reservation.
+   const latest=await store.lookup(owner.grant_id,owner.operation_id);
+   if(latest?.status!=="unknown")return latest??result;
+   return {status:"failed" as const,output:{reason:"research_search_result_unavailable"}};
+  }
   if(download){
    const destination=await store.getImportDestination(owner.grant_id,owner.operation_id);
    // An admitted native import is still uncertain without its publication. Never
@@ -98,44 +107,62 @@ export class CreatorResearchHost {
   // Navigation can include the same-page human login handoff. These are action
   // limits, clipped by the original task's cumulative remaining time in reserve.
   const timeout=creatorResearchActionTimeoutMs(action.tool_id);
-  const reserved=await store.reserve(grant,action,revalidate,timeout);
-  if(!reserved.created)return await store.lookup(grant.id,action.operation_id)??{status:"unknown",output:{reason:"original_research_reply_unavailable"}};
-  const remaining=Date.parse(reserved.reservation.deadline)-clock.now().getTime();
-  const controller=new AbortController(),abort=()=>controller.abort(signal.reason);signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
-  const timer=setTimeout(()=>controller.abort(new Error("research_deadline_exhausted")),Math.max(0,remaining));
-  let dispatched=false;
-  const consume=async(usage:{network_requests:number;bytes:number})=>{controller.signal.throwIfAborted();await revalidate();await store.consume(grant.id,action.operation_id,usage);controller.signal.throwIfAborted();if(usage.network_requests>0)dispatched=true;};
-  let outcome:CreationResearchOutcomeV1;
+  const search=action.tool_id==="web.search";
+  let pendingSearchKey:string|undefined;
   try{
-   await revalidate();controller.signal.throwIfAborted();
-   if(this.#physicalEffects>=32)throw Error("research_running_limit");
-   this.#physicalEffects++;
-   const effect=Promise.resolve().then(()=>action.tool_id==="web.search"
-    ?this.options.search.searchPinned(grant.connectors,webSearchRequestSchema.parse(owner.request.input),controller.signal,consume)
-    :this.options.browser.perform({owner,grant_id:grant.id,signal:controller.signal,deadline:reserved.reservation.deadline,consume,markDispatched:()=>{controller.signal.throwIfAborted();dispatched=true;},revalidate:async()=>{controller.signal.throwIfAborted();await revalidate();}}));
-   // A timed-out caller does not make its underlying effect cease to exist.
-   // Keep the bounded slot until that promise actually settles.
-   void effect.then(()=>{this.#physicalEffects--;},()=>{this.#physicalEffects--;});
-   const output=await untilAborted(effect,controller.signal);
-   if(!(output instanceof CommittedResearchResult))controller.signal.throwIfAborted();
-   outcome=output instanceof RejectedResearchDownload&&["browser.download","browser.screenshot"].includes(action.tool_id)
-    ?{status:"failed",output:{reason:output.reason}}
-    :{status:"succeeded",output:JSON.parse(JSON.stringify(output instanceof CommittedResearchResult?output.output:output))};
-  }catch(error){
-   // The failed original action is durable; even a lost post-effect snapshot is
-   // never permission to guess/replay the click or repeat the download.
-   const closedRead=action.tool_id==="browser.open"&&error instanceof ClosedResearchOpenError;
-   if(error instanceof RejectedResearchDownload&&["browser.download","browser.screenshot"].includes(action.tool_id))outcome={status:"failed",output:{reason:error.reason}};
-   else {
-    if(dispatched&&!closedRead)return {status:"unknown",output:{reason:"original_research_reply_unavailable"}};
-    const reason=closedRead?"research_browser_open_failed":controller.signal.aborted?"research_cancelled_or_deadline_exhausted":error instanceof CreatorPageActionError?error.reason:error instanceof Error&&error.message==="Original search connector is unavailable"?"research_original_search_connector_unavailable":"research_operation_failed";
-    outcome={status:"failed",output:{reason}};
-   }
-  }finally{clearTimeout(timer);signal.removeEventListener("abort",abort);}
-  // Persistence failure is not an external operation failure: keep the original
-  // completed receipt, including the receipt-before-ledger recovery window.
-  try{return await store.finish(grant.id,action.operation_id,outcome);}
-  catch(error){const receipt=await store.lookup(grant.id,action.operation_id);if(receipt&&receipt.status!=="unknown")return receipt;throw error;}
+   const reserved=await store.reserve(grant,action,async()=>{
+    await revalidate();
+    // Only the original reservation calls this hook, under the grant lease.
+    if(search){
+     pendingSearchKey=searchPublicationKey(store,action.operation_id);
+     pendingSearchPublications.add(pendingSearchKey);
+    }
+   },timeout);
+   if(!reserved.created)return await store.lookup(grant.id,action.operation_id)??{status:"unknown",output:{reason:"original_research_reply_unavailable"}};
+   const remaining=Date.parse(reserved.reservation.deadline)-clock.now().getTime();
+   const controller=new AbortController(),abort=()=>controller.abort(signal.reason);signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
+   const timer=setTimeout(()=>controller.abort(new Error("research_deadline_exhausted")),Math.max(0,remaining));
+   let dispatched=false;
+   const consume=async(usage:{network_requests:number;bytes:number})=>{controller.signal.throwIfAborted();await revalidate();await store.consume(grant.id,action.operation_id,usage);controller.signal.throwIfAborted();if(usage.network_requests>0)dispatched=true;};
+   let outcome:CreationResearchOutcomeV1;
+   try{
+    await revalidate();controller.signal.throwIfAborted();
+    if(this.#physicalEffects>=32)throw Error("research_running_limit");
+    this.#physicalEffects++;
+    const effect=Promise.resolve().then(()=>search
+     ?this.options.search.searchPinned(grant.connectors,webSearchRequestSchema.parse(owner.request.input),controller.signal,consume)
+     :this.options.browser.perform({owner,grant_id:grant.id,signal:controller.signal,deadline:reserved.reservation.deadline,consume,markDispatched:()=>{controller.signal.throwIfAborted();dispatched=true;},revalidate:async()=>{controller.signal.throwIfAborted();await revalidate();}}));
+    // A timed-out caller does not make its underlying effect cease to exist.
+    // Keep the bounded slot until that promise actually settles.
+    void effect.then(()=>{this.#physicalEffects--;},()=>{this.#physicalEffects--;});
+    const output=await untilAborted(effect,controller.signal);
+    if(!(output instanceof CommittedResearchResult))controller.signal.throwIfAborted();
+    outcome=output instanceof RejectedResearchDownload&&["browser.download","browser.screenshot"].includes(action.tool_id)
+     ?{status:"failed",output:{reason:output.reason}}
+     :{status:"succeeded",output:JSON.parse(JSON.stringify(output instanceof CommittedResearchResult?output.output:output))};
+   }catch(error){
+    // A settled search error produces no usable evidence. The original network
+    // and unknown provider cost remain charged by the reservation.
+    if(search&&!controller.signal.aborted&&error instanceof ExternalSearchError){
+     outcome={status:"failed",output:{reason:`research_search_${error.code}`}};
+    }else{
+     const closedRead=action.tool_id==="browser.open"&&error instanceof ClosedResearchOpenError;
+     if(error instanceof RejectedResearchDownload&&["browser.download","browser.screenshot"].includes(action.tool_id))outcome={status:"failed",output:{reason:error.reason}};
+     else {
+      // Lost observations can still hide a completed browser effect or charge.
+      if(dispatched&&!closedRead)return {status:"unknown",output:{reason:"original_research_reply_unavailable"}};
+      const reason=closedRead?"research_browser_open_failed":controller.signal.aborted?"research_cancelled_or_deadline_exhausted":error instanceof CreatorPageActionError?error.reason:error instanceof Error&&error.message==="Original search connector is unavailable"?"research_original_search_connector_unavailable":"research_operation_failed";
+      outcome={status:"failed",output:{reason}};
+     }
+    }
+   }finally{clearTimeout(timer);signal.removeEventListener("abort",abort);}
+   // Persistence failure is not an external operation failure: keep the original
+   // completed receipt, including the receipt-before-ledger recovery window.
+   try{return await store.finish(grant.id,action.operation_id,outcome);}
+   catch(error){const receipt=await store.lookup(grant.id,action.operation_id);if(receipt&&receipt.status!=="unknown")return receipt;throw error;}
+  }finally{
+   if(pendingSearchKey)pendingSearchPublications.delete(pendingSearchKey);
+  }
  }
 }
 

@@ -1282,6 +1282,7 @@ export class CreationTaskSessionService {
       metadata=await this.required(request.task_session_id);
       if(!originalMetadataCurrent(metadata)&&!activatedMetadataCurrent(metadata))throw conflict();
       if(needsMetadataSave&&originalMetadataCurrent(metadata))metadata=await this.save(grant.original_metadata,metadataChanges);
+      await this.dependencies.metadata.updateLatestUserMessage(request.task_session_id, request.message);
       await entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:`intent_${request.operation_id}`,text:intentNotice(grant)});
       await this.invalidatePlanning(await this.required(request.task_session_id));
       const accepted=await this.publish(request.task_session_id);
@@ -1470,6 +1471,7 @@ export class CreationTaskSessionService {
     const state=await entry.sessions.get(id);
     if(!state||requiresOperationReconciliation(state))return;
     const events=await this.events(id),terminal=originalTerminalActions(events);
+    const explicitlyRecoverableTools=["browser.download","web.search"];
     const closeConversation=async(initial:CreationJournalHeadV2,action:CreationJournalEventV2)=>{
       if(!conversation)return;
       let recovered=initial;
@@ -1485,7 +1487,7 @@ export class CreationTaskSessionService {
       const proof=observation.payload,action=events.find(event=>event.event_id===proof.action_event_id);
       if(action?.payload.type!=="action.intent"||action.payload.continuation_id!==cursor.continuation_id||action.payload.conversation_id!==conversation.conversation_id||action.payload.operation_id!==proof.operation_id||action.sequence>=observation.sequence)return;
       const decision=events.find(event=>event.event_id===(action.payload.type==="action.intent"?action.payload.decision_event_id:undefined));
-      if(decision?.payload.type!=="model.decision"||decision.payload.conversation_id!==conversation.conversation_id||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="browser.download")return;
+      if(decision?.payload.type!=="model.decision"||decision.payload.conversation_id!==conversation.conversation_id||decision.payload.decision.type!=="command"||!explicitlyRecoverableTools.includes(decision.payload.decision.tool.id))return;
       if(conversation.active_decision?(conversation.active_decision.event_id!==decision.event_id||conversation.active_decision.action_status!=="completed"):!settledCancelledCreationConversation(cursor))return;
       await closeConversation(head!,action);return;
     }
@@ -1495,7 +1497,7 @@ export class CreationTaskSessionService {
     if(action.payload.type!=="action.intent")return;
     const decision=events.find(event=>event.event_id===(action.payload.type==="action.intent"?action.payload.decision_event_id:undefined));
     if(!decision)return;
-    if((conversation||cursor.status!=="cancelled")&&(decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="browser.download"||!events.some(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===action.event_id&&event.payload.status==="unknown")))return;
+    if((conversation||cursor.status!=="cancelled")&&(decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||!explicitlyRecoverableTools.includes(decision.payload.decision.tool.id)||!events.some(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===action.event_id&&event.payload.status==="unknown")))return;
     const result=await lookupCancelledResearchAction(entry.dependencies.cancelledResearchLookup,action,decision,signal);
     if(!result)return;
     const latest=await entry.journal.readHead(id),current=await entry.sessions.get(id);
@@ -1661,12 +1663,23 @@ export class CreationTaskSessionService {
     if (owner && (owner.task_session_id !== metadata.task_session_id || owner.scope !== scope || owner.project_id !== metadata.project_id)) throw Error("task_session_original_scope_mismatch");
     return { historical, state };
   }
+  private async hasOriginalBatchDraft(metadata: TaskSessionV1): Promise<boolean> {
+    if (metadata.manual_draft?.kind === "batch") return true;
+    if (metadata.kind !== "agent" || !metadata.creation_intent_activation) return false;
+    // The active Agent metadata no longer carries the manual editor draft.
+    const initialization = await this.dependencies.entry.initializations.get(metadata.task_session_id);
+    if (initialization?.kind !== "manual" || initialization.manual_draft?.kind !== "batch" ||
+        initialization.project_id !== metadata.project_id || initialization.output_policy !== metadata.output_policy) return false;
+    const { schema_version: _schema, created_at: _created, identity_digest, ...input } = initialization;
+    return identity_digest === intentDigest(input);
+  }
   private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<ipc.TaskSessionRunSummaryV1> {
     const task_id = metadata.run_task_ids[index]!;
     const run = await this.dependencies.entry.dependencies.tasks.loadRun(task_id);
     if (run && (run.task_id !== task_id || run.origin?.kind === "creation" && run.origin.task_session_id !== metadata.task_session_id)) throw Error("task_session_original_run_mismatch");
-    const activity = metadata.manual_draft?.kind === "batch" ? this.#batchActivities.get(task_id) : undefined;
-    const rawSummary = !run && !activity && metadata.manual_draft?.kind === "batch" ? await this.dependencies.batches?.load(task_id) : undefined;
+    const batchOwner = !run && await this.hasOriginalBatchDraft(metadata);
+    const activity = batchOwner ? this.#batchActivities.get(task_id) : undefined;
+    const rawSummary = batchOwner && !activity ? await this.dependencies.batches?.load(task_id) : undefined;
     const summary = rawSummary ? batchCreateOutputSchema.parse(rawSummary) : undefined;
     if (summary && summary.batch_id !== task_id) throw Error("task_session_original_batch_mismatch");
     const batchStatus = activity ? activity.phase === "cancelling" ? "running" as const : activity.phase : summary ? summary.counts.cancelled + summary.counts.not_started > 0 ? "cancelled" as const : "completed" as const : undefined;
@@ -2090,7 +2103,7 @@ export class CreationTaskSessionService {
     do {
       const page = await this.dependencies.metadata.list({limit: 100, ...(cursor ? {cursor} : {})});
       for (const current of page.items) {
-        if (current.manual_draft?.kind === "batch" && current.run_task_ids.includes(activity.batch_id)) await this.publish(current.task_session_id, () => this.#batchActivities.get(activity.batch_id) === activity);
+        if (current.run_task_ids.includes(activity.batch_id) && await this.hasOriginalBatchDraft(current)) await this.publish(current.task_session_id, () => this.#batchActivities.get(activity.batch_id) === activity);
       }
       cursor = page.next_cursor;
     } while (cursor);

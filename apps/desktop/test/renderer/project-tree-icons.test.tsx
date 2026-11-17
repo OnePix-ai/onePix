@@ -28,6 +28,7 @@ const tasks = [
   taskSessionSummaryViewSchema.parse({ ...base, task_session_id: parentId, display_title: "分集交付", project_id: projectId }),
   taskSessionSummaryViewSchema.parse({
     ...base,
+    kind: "agent",
     task_session_id: episodeId,
     display_title: "光影谜题",
     project_id: projectId,
@@ -79,16 +80,20 @@ function tree(rowActivity: ReadonlyMap<string, SidebarTaskActivity> = new Map())
   );
 }
 
-it("uses the same document icon for parent, episode and ordinary tasks while distinguishing groups", async () => {
+it("distinguishes manual and Agent task icons independently of groups and episodes", async () => {
   render(tree());
 
   expect(screen.getByTitle("项目").querySelector("svg.lucide-folder")).not.toBeNull();
   expect(screen.getByTitle("其他任务分组").querySelector("svg.lucide-folder-archive")).not.toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "展开木木" }));
 
-  for (const name of ["分集交付", "光影谜题", "人物素材"]) {
+  for (const { name, label, icon } of [
+    { name: "分集交付", label: "手动任务", icon: "file-text" },
+    { name: "光影谜题", label: "智能任务", icon: "message-square" },
+    { name: "人物素材", label: "手动任务", icon: "file-text" },
+  ]) {
     const button = await screen.findByRole("button", { name });
-    expect(within(button).getByTitle("任务").querySelector("svg.lucide-file-text")).not.toBeNull();
+    expect(within(button).getByTitle(label).querySelector(`svg.lucide-${icon}`)).not.toBeNull();
   }
 });
 

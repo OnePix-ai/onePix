@@ -16,6 +16,7 @@ const storageKey = "onepix.sidebar-task-activity.v1";
 const entryLimit = 1024;
 const entrySchema = z.object({
   kind: z.enum(["idle", "running", "completed", "failed"]),
+  taskKind: z.enum(["manual", "agent"]).optional(),
   result: z.string().max(320).optional(),
   runId: z.string().max(128).optional(),
   unread: z.boolean(),
@@ -53,17 +54,18 @@ function observe(entries: Entries, tasks: readonly Observation[], observedAt: nu
   for (const task of tasks) {
     const id = task.task_session_id;
     const previous = (next ?? entries).get(id);
-    if (previous && (previous.revision > task.revision || previous.observedAt > observedAt)) continue;
+    if (previous && (previous.revision > task.revision ||
+        previous.revision === task.revision && previous.observedAt > observedAt)) continue;
     const status = statusOf(task);
     // List summaries omit certain recovery faults carried by the live task detail.
     if (!live && previous?.abnormal && previous.revision === task.revision && previous.runId === status.runId &&
         (status.kind === "running" || (status.kind === "completed" && previous.result !== `${status.runId}:failed`))) continue;
     const unread = status.result === previous?.result ? previous?.unread === true :
       Boolean(status.result && status.kind !== "running" && (previous || live));
-    if (previous && previous.kind === status.kind && previous.result === status.result && previous.runId === status.runId &&
+    if (previous && previous.taskKind === task.kind && previous.kind === status.kind && previous.result === status.result && previous.runId === status.runId &&
         previous.abnormal === status.abnormal && previous.revision === task.revision && previous.unread === unread) continue;
     next ??= new Map(entries);
-    next.set(id, { ...status, unread, revision: task.revision, observedAt });
+    next.set(id, { ...status, taskKind: task.kind, unread, revision: task.revision, observedAt });
   }
   return next ?? entries;
 }
@@ -78,7 +80,7 @@ function acknowledge(entries: Entries, detail: TaskSessionDetailViewV1 | undefin
         previous.unread && previous.result === status.result && previous.kind === status.kind)) {
       next = new Map(entries);
       next.set(task.task_session_id, previous ? { ...previous, unread: false } : {
-        ...status, unread: false, revision: task.revision, observedAt: Date.parse(task.updated_at),
+        ...status, taskKind: task.kind, unread: false, revision: task.revision, observedAt: Date.parse(task.updated_at),
       });
     }
   }
@@ -145,5 +147,9 @@ export function useSidebarTaskActivity(
     if (saved.unread) return saved.kind === "failed" ? "unread-error" : "unread";
     return undefined;
   };
-  return { activityForTask, observeSummaries, refreshRevision: state.refreshRevision };
+  const kindForTask = (task: TaskSessionSummaryViewV1): TaskSessionSummaryViewV1["kind"] => {
+    const saved = state.entries.get(task.task_session_id);
+    return saved?.taskKind && saved.revision >= task.revision ? saved.taskKind : task.kind;
+  };
+  return { activityForTask, kindForTask, observeSummaries, refreshRevision: state.refreshRevision };
 }

@@ -56,7 +56,7 @@ export function ProjectSidebar({
   onProjectsChanged,
 }: ProjectSidebarProps): React.JSX.Element {
   const { t } = useI18n();
-  const { activityForTask, observeSummaries, refreshRevision = 0 } = taskActivity ?? {};
+  const { activityForTask, kindForTask, observeSummaries, refreshRevision = 0 } = taskActivity ?? {};
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [selection, setSelection] = useState<ProjectFolderSelectionV1>();
@@ -288,24 +288,28 @@ export function ProjectSidebar({
                 <section className="task-search-group" key={group.key}>
                   <h3>{group.label}</h3>
                   <ul>
-                    {group.tasks.map(({ key, selected, task }) => (
-                      <li key={key}>
-                        <button
-                          aria-current={selected ? "page" : undefined}
-                          aria-label={task.display_title}
-                          className="task-search-task"
-                          onClick={() => onNavigate({
-                            kind: "task-session",
-                            task_session_id: task.task_session_id,
-                          })}
-                          type="button"
-                        >
-                          <SidebarTaskIcon />
-                          <span className="task-search-task__title">{task.display_title}</span>
-                          <SidebarTaskActivityIcon activity={activityForTask?.(task)} />
-                        </button>
-                      </li>
-                    ))}
+                    {group.tasks.map(({ key, selected, task }) => {
+                      const kind = kindForTask?.(task) ?? task.kind;
+                      return (
+                        <li key={key}>
+                          <button
+                            aria-current={selected ? "page" : undefined}
+                            aria-description={t(`taskSession.kind.${kind}`)}
+                            aria-label={task.display_title}
+                            className="task-search-task"
+                            onClick={() => onNavigate({
+                              kind: "task-session",
+                              task_session_id: task.task_session_id,
+                            })}
+                            type="button"
+                          >
+                            <SidebarTaskIcon kind={kind} />
+                            <span className="task-search-task__title">{task.display_title}</span>
+                            <SidebarTaskActivityIcon activity={activityForTask?.(task)} />
+                          </button>
+                        </li>
+                      );
+                    })}
                   </ul>
                 </section>
               ))
@@ -336,6 +340,7 @@ export function ProjectSidebar({
         ) : null}
         <ProjectTree
           activityForTask={activityForTask}
+          kindForTask={kindForTask}
           api={api}
           destination={destination}
           historyRefreshKey={`${historyRefreshRevision}:${projectHistoryRevision}:${refreshRevision}`}

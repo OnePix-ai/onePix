@@ -285,7 +285,7 @@ describe("ProjectSidebar", () => {
     const publish = (next: TaskSessionSummaryViewV1) => {
       summary = next;
       const listener = subscribe.mock.lastCall?.[0];
-      act(() => listener?.({ schema_version: 1, task_session_id: taskSessionId, phase: next.phase,
+      act(() => listener?.({ schema_version: 1, task_session_id: taskSessionId, kind: next.kind, phase: next.phase,
         latest_run: next.latest_run, last_outcome: next.last_outcome, revision: next.revision,
         updated_at: next.updated_at, timestamp: new Date().toISOString() }));
     };
@@ -477,8 +477,10 @@ describe("ProjectSidebar", () => {
     expect(within(results).queryByRole("button", { name: "春季新品" })).toBeNull();
     expect(within(results).getByText("其他")).toBeDefined();
     expect(within(results).queryByRole("button", { name: "其他" })).toBeNull();
-    expect(within(results).getByRole("button", { name: "兔子短片" })).toBeDefined();
-    expect(within(results).getByRole("button", { name: "兔子短片续集" })).toBeDefined();
+    const agent = within(results).getByRole("button", { name: "兔子短片" });
+    const manual = within(results).getByRole("button", { name: "兔子短片续集" });
+    expect(within(agent).getByTitle("智能任务").querySelector("svg.lucide-message-square")).not.toBeNull();
+    expect(within(manual).getByTitle("手动任务").querySelector("svg.lucide-file-text")).not.toBeNull();
     expect(list).toHaveBeenCalledWith(expect.objectContaining({
       cursor: firstId,
       search: "兔子",
@@ -673,7 +675,7 @@ describe("ProjectSidebar", () => {
       ...projectTask(`task_session_${"a".repeat(26)}`, "光影谜题", parent.task_session_id),
       series_child: { kind: "episode", series_id: "show", node_id: "episode_one", parent_run_ordinal: 2 } as const,
     };
-    const latest = { ...old, task_session_id: `task_session_${"b".repeat(26)}` as const,
+    const latest = { ...old, task_session_id: `task_session_${"b".repeat(26)}` as const, kind: "agent" as const,
       series_child: { ...old.series_child, parent_run_ordinal: 3 } };
     const distinctEpisode = { ...old, task_session_id: `task_session_${"c".repeat(26)}` as const,
       series_child: { ...old.series_child, node_id: "episode_two" } };
@@ -702,6 +704,7 @@ describe("ProjectSidebar", () => {
     expect(screen.queryByRole("button", { name: shared.display_title })).toBeNull();
     const activeEpisode = visible.find(button => button.closest("[aria-current=page]"))!;
     expect(activeEpisode).toBeDefined();
+    expect(within(activeEpisode).getByTitle("智能任务").querySelector("svg.lucide-message-square")).not.toBeNull();
     await user.click(activeEpisode);
     expect(mounted.onNavigate).toHaveBeenLastCalledWith({ kind: "task-session", task_session_id: latest.task_session_id });
 
@@ -709,8 +712,10 @@ describe("ProjectSidebar", () => {
     const results = within(screen.getByRole("region", { name: "任务搜索结果" }));
     const result = await results.findByRole("button", { name: "光影谜题" });
     expect(result.getAttribute("aria-current")).toBe("page");
-    expect(within(result).getByTitle("任务").querySelector("svg.lucide-file-text")).not.toBeNull();
+    expect(within(result).getByTitle("智能任务").querySelector("svg.lucide-message-square")).not.toBeNull();
     expect(results.queryByRole("button", { name: shared.display_title })).toBeNull();
+    await user.click(result);
+    expect(mounted.onNavigate).toHaveBeenNthCalledWith(2, { kind: "task-session", task_session_id: latest.task_session_id });
   });
 
   it("opens the current episode when only an older version matches the query", async () => {
@@ -718,6 +723,7 @@ describe("ProjectSidebar", () => {
     const parentId = `task_session_${"p".repeat(26)}` as const;
     const latest = {
       ...projectTask(`task_session_${"a".repeat(26)}`, "光影谜题终版", parentId),
+      kind: "agent" as const,
       series_child: { kind: "episode", series_id: "show", node_id: "episode_one", parent_run_ordinal: 3 } as const,
     };
     const match = {
@@ -732,6 +738,7 @@ describe("ProjectSidebar", () => {
     await user.type(screen.getByRole("searchbox"), match.display_title);
     const result = await screen.findByRole("button", { name: latest.display_title });
     expect(result.getAttribute("aria-current")).toBe("page");
+    expect(within(result).getByTitle("智能任务").querySelector("svg.lucide-message-square")).not.toBeNull();
     await user.click(result);
     expect(mounted.onNavigate).toHaveBeenLastCalledWith({ kind: "task-session", task_session_id: latest.task_session_id });
   });
