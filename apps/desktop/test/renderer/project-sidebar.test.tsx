@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   historyPageSchema,
@@ -262,6 +262,109 @@ function projectTask(
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
+  it("keeps creation-ordered projects and sorts root tasks and child siblings by their own latest changes", async () => {
+    const { api } = harness({ projects: [project(PROJECT_B, "Zulu"), project(PROJECT_A, "Alpha")] });
+    const id = (character: string) => `task_session_${character.repeat(26)}` as const;
+    const parent = projectTask(id("p"), "父任务");
+    const olderChild = projectTask(id("a"), "早期子任务", parent.task_session_id);
+    const newerChild = { ...projectTask(id("b"), "最近修改的子任务", parent.task_session_id), updated_at: "2026-10-14T00:00:00Z" };
+    const newerRoot = { ...projectTask(id("r"), "刚创建的任务"), created_at: "2026-10-15T00:00:00Z", updated_at: "2026-10-15T00:00:00Z" };
+    const otherOld = { ...projectTask(id("o"), "早期其他任务"), project_id: undefined, output_policy: "global" as const };
+    const otherNew = { ...projectTask(id("n"), "最近其他任务"), project_id: undefined, output_policy: "global" as const, updated_at: "2026-10-14T00:00:00Z" };
+    let projectRows = [olderChild, parent, newerChild, newerRoot];
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1, items: query.project_id === PROJECT_A ? projectRows : query.project_id === null ? [otherOld, otherNew] : [],
+    }));
+    const mounted = renderSidebar(api);
+    await userEvent.click(await screen.findByRole("button", { name: "展开Alpha" }));
+    await screen.findByRole("button", { name: newerRoot.display_title });
+    const labels = (selector: string) => [...document.querySelectorAll(selector)].map(node => node.textContent);
+    expect(labels(".project-tree > .project-group > .project-row .project-row-label-text")).toEqual(["Zulu", "Alpha", "其他"]);
+    const roots = `[data-project-id='${PROJECT_A}'] .project-task-list > li > .project-task-row .project-task-label`;
+    expect(labels(roots)).toEqual([newerRoot.display_title, parent.display_title]);
+    expect(labels(".project-child-task-list .project-task-label")).toEqual([newerChild.display_title, olderChild.display_title]);
+    expect(labels(".project-group--other .project-task-label")).toEqual([otherNew.display_title, otherOld.display_title]);
+
+    projectRows = [olderChild, { ...parent, revision: 2, updated_at: "2026-10-16T00:00:00Z" }, newerChild, newerRoot];
+    mounted.rerenderSidebar({ historyRefreshRevision: 1 });
+    await waitFor(() => expect(labels(roots)).toEqual([parent.display_title, newerRoot.display_title]));
+  });
+
+  it("remembers scoped sibling drags and leaves Other fixed below the projects", async () => {
+    const { api } = harness({ projects: [project(PROJECT_A, "项目甲"), project(PROJECT_B, "项目乙")] });
+    const id = (character: string) => `task_session_${character.repeat(26)}` as const;
+    const parent = projectTask(id("p"), "父任务甲");
+    const root = projectTask(id("r"), "普通任务甲");
+    const first = projectTask(id("a"), "子任务甲一", parent.task_session_id);
+    const second = projectTask(id("b"), "子任务甲二", parent.task_session_id);
+    const otherTask = (character: string, label: string) => ({ ...projectTask(id(character), label), project_id: undefined, output_policy: "global" as const });
+    const otherFirst = otherTask("c", "其他任务一"), otherSecond = otherTask("d", "其他任务二");
+    let projectRows = [parent, root, first, second];
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1, items: query.project_id === PROJECT_A ? projectRows : query.project_id === null ? [otherFirst, otherSecond] : [],
+    }));
+    const storage = new Map<string, string>();
+    vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
+    const reorder = (source: Element, target: Element, position: "before" | "after" = "before") => {
+      const dataTransfer = { setData: vi.fn(), effectAllowed: "none", dropEffect: "none" };
+      const clientY = position === "before" ? -10 : 10;
+      fireEvent.dragStart(source, { dataTransfer });
+      // happy-dom does not forward pointer coordinates from DragEventInit.
+      for (const event of [createEvent.dragOver(target, { dataTransfer }), createEvent.drop(target, { dataTransfer })]) {
+        Object.defineProperty(event, "clientY", { value: clientY });
+        fireEvent(target, event);
+      }
+      fireEvent.dragEnd(source, { dataTransfer });
+    };
+    const taskButton = (name: string) => screen.getByRole("button", { name });
+    const taskRow = (name: string) => taskButton(name).closest(".project-task-row")!;
+    const projectLabel = (name: string) => screen.getByText(name, { exact: true }).closest(".project-row-label")!;
+    const projectRow = (name: string) => projectLabel(name).closest(".project-row")!;
+    const labels = (selector: string) => [...document.querySelectorAll(selector)].map(node => node.textContent);
+    const projects = ".project-tree > .project-group > .project-row .project-row-label-text";
+    const roots = `[data-project-id='${PROJECT_A}'] .project-task-list > li > .project-task-row .project-task-label`;
+    const children = ".project-child-task-list .project-task-label";
+    const otherRoots = ".project-group--other .project-task-label";
+    try {
+      const initial = renderSidebar(api);
+      await userEvent.click(await screen.findByRole("button", { name: "展开项目甲" }));
+      await screen.findByRole("button", { name: first.display_title });
+      await screen.findByRole("button", { name: otherFirst.display_title });
+      expect(projectLabel("其他").getAttribute("draggable")).not.toBe("true");
+      reorder(projectLabel("项目甲"), projectRow("其他"), "after");
+      reorder(taskButton(root.display_title), taskRow(first.display_title));
+      reorder(taskButton(otherFirst.display_title), taskRow(parent.display_title));
+      expect(labels(projects)).toEqual(["项目甲", "项目乙", "其他"]);
+      expect(labels(roots)).toEqual([parent.display_title, root.display_title]);
+      expect(labels(children)).toEqual([first.display_title, second.display_title]);
+
+      reorder(projectLabel("项目乙"), projectRow("项目甲"));
+      reorder(taskButton(parent.display_title), taskRow(root.display_title), "after");
+      reorder(taskButton(second.display_title), taskRow(first.display_title));
+      fireEvent.keyDown(taskButton(otherSecond.display_title), { altKey: true, key: "ArrowUp" });
+      expect(labels(projects)).toEqual(["项目乙", "项目甲", "其他"]);
+      expect(labels(roots)).toEqual([root.display_title, parent.display_title]);
+      expect(labels(children)).toEqual([second.display_title, first.display_title]);
+      expect(labels(otherRoots)).toEqual([otherSecond.display_title, otherFirst.display_title]);
+      expect(initial.onNavigate).not.toHaveBeenCalled();
+
+      const newcomer = { ...projectTask(id("x"), "新来的任务"), updated_at: "2026-10-16T00:00:00Z" };
+      projectRows = [...projectRows, newcomer];
+      cleanup();
+      renderSidebar(api);
+      await userEvent.click(await screen.findByRole("button", { name: "展开项目甲" }));
+      await screen.findByRole("button", { name: newcomer.display_title });
+      expect(labels(projects)).toEqual(["项目乙", "项目甲", "其他"]);
+      expect(labels(roots)).toEqual([newcomer.display_title, root.display_title, parent.display_title]);
+      expect(labels(children)).toEqual([second.display_title, first.display_title]);
+      expect(labels(otherRoots)).toEqual([otherSecond.display_title, otherFirst.display_title]);
+      expect(api.taskSession.list).not.toHaveBeenCalledWith(expect.objectContaining({ search: expect.anything() }));
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("shows background run activity and keeps an unread result until that exact run is viewed", async () => {
     const stored = new Map<string, string>();
     vi.stubGlobal("localStorage", {

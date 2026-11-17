@@ -1457,6 +1457,42 @@ button:disabled {
   cursor: pointer;
 }
 
+.project-row-label[draggable="true"],
+.project-task-label[draggable="true"] {
+  cursor: grab;
+}
+
+.project-row-label[draggable="true"]:active,
+.project-task-label[draggable="true"]:active {
+  cursor: grabbing;
+}
+
+.sidebar-reorder-grip {
+  color: var(--color-text-muted);
+  flex: none;
+  margin-inline-start: auto;
+  opacity: 0;
+}
+
+.project-row:hover .sidebar-reorder-grip,
+.project-task-row:hover .sidebar-reorder-grip,
+[draggable="true"]:focus-visible .sidebar-reorder-grip {
+  opacity: 1;
+}
+
+[data-sidebar-drop]::after {
+  background: var(--color-accent);
+  border-radius: 2px;
+  content: "";
+  height: 2px;
+  inset-inline: 0;
+  pointer-events: none;
+  position: absolute;
+}
+
+[data-sidebar-drop="before"]::after { top: 0; }
+[data-sidebar-drop="after"]::after { bottom: 0; }
+
 .project-row-label-text {
   min-width: 0;
   overflow: hidden;

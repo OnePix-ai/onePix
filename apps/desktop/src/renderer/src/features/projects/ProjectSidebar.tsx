@@ -132,9 +132,7 @@ export function ProjectSidebar({
   };
 
   const commitProjects = useCallback((next: readonly RendererProjectSummaryV1[]) => {
-    const ordered = Object.freeze([...next].sort((left, right) =>
-      left.display_name.localeCompare(right.display_name)
-    ));
+    const ordered = Object.freeze([...next]);
     projectsRef.current = ordered;
     setProjects(ordered);
     onProjectsChanged(ordered);
@@ -364,7 +362,7 @@ export function ProjectSidebar({
           onCancel={closeCreate}
           onCreated={(created) => {
             listGeneration.current += 1;
-            commitProjects([...(projectsRef.current ?? []), created]);
+            commitProjects([created, ...(projectsRef.current ?? []).filter(project => project.project_id !== created.project_id)]);
             closeCreate();
             onNewTaskForProject(created.project_id);
             loadProjects();

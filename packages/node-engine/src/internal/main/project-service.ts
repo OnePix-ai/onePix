@@ -223,9 +223,11 @@ export class ProjectService {
 
   async list(): Promise<readonly RendererProjectSummaryV1[]> {
     try {
-      const summaries = await Promise.all(
-        (await this.#projects.list()).map((project) => this.#summary(project)),
+      const projects = [...await this.#projects.list()].sort((left, right) =>
+        Date.parse(right.created_at) - Date.parse(left.created_at) ||
+        left.project_id.localeCompare(right.project_id)
       );
+      const summaries = await Promise.all(projects.map((project) => this.#summary(project)));
       return Object.freeze(summaries);
     } catch (error) {
       throw closed(error);

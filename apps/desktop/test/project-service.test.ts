@@ -273,6 +273,23 @@ describe("ProjectService", () => {
     ).rejects.toMatchObject({ code: "PROJECT_INVALID_SELECTION" });
   });
 
+  it("lists newer projects first after reopening, even when the older project was renamed last", async () => {
+    pickerResults.push(
+      { canceled: false, filePaths: [selectedRoot] },
+      { canceled: false, filePaths: [relocatedRoot] },
+    );
+    const target = service();
+    const firstSelection = await target.pickFolder();
+    const first = await target.create(firstSelection!.selection_id, "A project");
+    now += 1_000;
+    const secondSelection = await target.pickFolder();
+    const second = await target.create(secondSelection!.selection_id, "Z project");
+    now += 1_000;
+    const renamed = await target.rename(first.project_id, "Renamed project", first.revision);
+
+    await expect(service().list()).resolves.toEqual([second, renamed]);
+  });
+
   it("rejects an expired folder selection without persisting it", async () => {
     pickerResults.push({ canceled: false, filePaths: [selectedRoot] });
     const target = service();

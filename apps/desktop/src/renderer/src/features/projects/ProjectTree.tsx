@@ -14,6 +14,7 @@ import {
   Folder,
   FolderArchive,
   FolderOpen,
+  GripVertical,
   LoaderCircle,
   MessageCircleMore,
   MessageCircleWarning,
@@ -25,13 +26,14 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { WorkspaceDestination } from "../workspace/workspace-state.js";
 import { RowActionMenu } from "./RowActionMenu.js";
 import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
+import { SidebarReorderingContext, useSidebarReordering, type SidebarReorderBinding } from "./sidebar-reorder.js";
 
 export type SidebarTaskActivity = "running" | "unread" | "unread-error";
 
@@ -101,9 +103,12 @@ export function ProjectTree({
   projects,
   selectedEpisodeVersionIds,
 }: ProjectTreeProps): React.JSX.Element {
+  const reordering = useSidebarReordering();
+  const orderedProjects = reordering.arrange(projects, project => project.project_id, { kind: "projects" });
   return (
+    <SidebarReorderingContext.Provider value={reordering}>
     <div className="project-tree">
-      {projects.map((project) => (
+      {orderedProjects.items.map((project) => (
         <ProjectGroup
           activityForTask={activityForTask}
           kindForTask={kindForTask}
@@ -119,6 +124,7 @@ export function ProjectTree({
           onProjectUpdated={onProjectUpdated}
           onTaskSummaries={onTaskSummaries}
           project={project}
+          reorder={orderedProjects.binding(project.project_id)}
           selectedEpisodeVersionIds={selectedEpisodeVersionIds}
         />
       ))}
@@ -135,6 +141,7 @@ export function ProjectTree({
         selectedEpisodeVersionIds={selectedEpisodeVersionIds}
       />
     </div>
+    </SidebarReorderingContext.Provider>
   );
 }
 
@@ -152,9 +159,11 @@ function ProjectGroup({
   onProjectUpdated,
   onTaskSummaries,
   project,
+  reorder,
   selectedEpisodeVersionIds,
 }: Omit<ProjectTreeProps, "projects"> & {
   readonly project: RendererProjectSummaryV1;
+  readonly reorder: SidebarReorderBinding | undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -201,7 +210,7 @@ function ProjectGroup({
 
   return (
     <section className="project-group" data-project-id={project.project_id}>
-      <div className="project-row">
+      <div className="project-row" {...reorder?.target}>
         <button
           aria-label={t(expanded ? "workspace.project.collapse" : "workspace.project.expand", {
             name: project.display_name,
@@ -248,11 +257,13 @@ function ProjectGroup({
             saveLabel={t("workspace.project.saveName")}
           />
         ) : (
-          <span className="project-row-label">
+          <span className="project-row-label" {...reorder?.handle}
+            {...(reorder ? { tabIndex: 0, title: t("workspace.project.reorder") } : {})}>
             <span aria-hidden="true" className="project-row-icon" title={t("workspace.project.type.project")}>
               <ProjectIcon size={15} />
             </span>
             <span className="project-row-label-text">{project.display_name}</span>
+            {reorder ? <GripVertical aria-hidden="true" className="sidebar-reorder-grip" size={13} /> : null}
           </span>
         )}
         {renaming ? null : (
@@ -420,6 +431,7 @@ function GroupTasks({
   readonly similarDisabled: boolean;
 }): React.JSX.Element {
   const { t } = useI18n();
+  const reordering = useContext(SidebarReorderingContext)!;
   const [tasks, setTasks] = useState<readonly TaskSessionSummaryViewV1[]>();
   const tasksRef = useRef<readonly TaskSessionSummaryViewV1[] | undefined>(undefined);
   const [failed, setFailed] = useState(false);
@@ -519,7 +531,9 @@ function GroupTasks({
     return <div className="project-task-state" role="status">{t("workspace.project.tasksLoading")}</div>;
   }
   const selectedId = destination.kind === "task-session" ? destination.task_session_id : undefined;
-  const rows = sidebarTaskRows(tasks, selectedId, selectedEpisodeVersionIds);
+  const rows = sidebarTaskRows(tasks, selectedId, selectedEpisodeVersionIds).sort((left, right) =>
+    Math.max(Date.parse(right.task.created_at), Date.parse(right.task.updated_at)) -
+      Math.max(Date.parse(left.task.created_at), Date.parse(left.task.updated_at)) || left.key.localeCompare(right.key));
   if (rows.length === 0 && !nextCursor) {
     return <>{failed ? failure() : null}<div className="project-task-state">{t("workspace.project.tasksEmpty")}</div></>;
   }
@@ -539,6 +553,12 @@ function GroupTasks({
     if (siblings) siblings.push(row);
     else childrenByParent.set(parent.task_session_id, [row]);
   }
+  const orderedRoots = reordering.arrange(rootTasks.filter(({ task }) => !task.parent_task_session_id), row => row.key,
+    group.kind === "project" ? { kind: "project-tasks", projectId: group.project_id } : { kind: "other-tasks" });
+  // An orphan may be temporarily visible while its parent is on a later page.
+  // Leave its slot intact and exclude it from the root siblings' manual order.
+  let rootIndex = 0;
+  const displayedRoots = rootTasks.map(row => row.task.parent_task_session_id ? row : orderedRoots.items[rootIndex++]!);
 
   const onDeleted = (id: TaskSessionId): void => {
     tasksRef.current = tasksRef.current?.flatMap(({ latest_episode, ...item }) => {
@@ -554,7 +574,7 @@ function GroupTasks({
     <>
       {failed ? failure() : null}
       <ul className="project-task-list">
-        {rootTasks.map((row) => (
+        {displayedRoots.map((row) => (
           <TaskSessionRow
             activityForTask={activityForTask}
             kindForTask={kindForTask}
@@ -566,6 +586,7 @@ function GroupTasks({
             onRenamed={() => load(undefined, true)}
             selectedId={selectedId}
             row={row}
+            reorder={row.task.parent_task_session_id ? undefined : orderedRoots.binding(row.key)}
           />
         ))}
       </ul>
@@ -584,6 +605,7 @@ function TaskSessionRow({
   onRenamed,
   selectedId,
   row: { task, selected },
+  reorder,
 }: {
   readonly activityForTask: ProjectTreeProps["activityForTask"];
   readonly kindForTask: ProjectTreeProps["kindForTask"];
@@ -594,8 +616,11 @@ function TaskSessionRow({
   readonly onRenamed: (taskSessionId: TaskSessionId, title: string, revision: number) => void;
   readonly selectedId: TaskSessionId | undefined;
   readonly row: SidebarTaskRow;
+  readonly reorder: SidebarReorderBinding | undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
+  const reordering = useContext(SidebarReorderingContext)!;
+  const orderedChildren = childTasks && reordering.arrange(childTasks, row => row.key, { kind: "child-tasks", parentId: task.task_session_id });
   const [renaming, setRenaming] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -622,6 +647,7 @@ function TaskSessionRow({
       <div
         aria-current={selected ? "page" : undefined}
         className={`project-task-row${childTasks ? " project-task-row--parent" : ""}`}
+        {...reorder?.target}
       >
         {childTasks ? (
           <button
@@ -675,10 +701,13 @@ function TaskSessionRow({
               kind: "task-session",
               task_session_id: task.task_session_id,
             })}
+            {...reorder?.handle}
+            title={reorder ? t("workspace.project.reorder") : undefined}
             type="button"
           >
             <SidebarTaskIcon kind={kind} />
             <span className="project-row-label-text">{task.display_title}</span>
+            {reorder ? <GripVertical aria-hidden="true" className="sidebar-reorder-grip" size={13} /> : null}
           </button>
         )}
         {renaming ? null : <SidebarTaskActivityIcon activity={activity} />}
@@ -737,9 +766,9 @@ function TaskSessionRow({
           title={episode ? deleteLabel : t("workspace.task.deleteTitle", { name: task.display_title })}
         />
       ) : null}
-      {expanded && childTasks ? (
+      {expanded && orderedChildren ? (
         <ul className="project-child-task-list" id={childrenId}>
-          {childTasks.map(child => (
+          {orderedChildren.items.map(child => (
             <TaskSessionRow
               activityForTask={activityForTask}
               kindForTask={kindForTask}
@@ -750,6 +779,7 @@ function TaskSessionRow({
               onRenamed={onRenamed}
               selectedId={selectedId}
               row={child}
+              reorder={orderedChildren.binding(child.key)}
             />
           ))}
         </ul>
