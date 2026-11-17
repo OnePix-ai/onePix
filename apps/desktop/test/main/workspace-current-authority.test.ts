@@ -108,33 +108,46 @@ it("admits the exact centrally managed project asset without looking up its old 
  await expect(authority.assetDirectoryAdmission({session_id:id,read_version:version},signal)).rejects.toThrow("asset_source_scope_denied");
 });
 
+it("never looks up a workspace publication path when managed asset storage is unavailable", async () => {
+ const f = await fixture(), publication = assetAdoptionFixture().publication;
+ vi.spyOn(FileAssetPublicationStore.prototype, "findPublication").mockResolvedValue(publication);
+ vi.spyOn(FileAssetPublicationStore.prototype, "loadLocation").mockResolvedValue({
+  schema_version: 1, version: publication.version, revision: 0, binding: publication.root_binding,
+ });
+ vi.spyOn(FileAssetPublicationStore.prototype, "load").mockResolvedValue({intent:{manifest:{entries:[]}}} as never);
+ const signal = new AbortController().signal;
+ await expect(f.authority().assetDirectoryAdmission({ session_id: id, read_version: publication.version }, signal))
+  .rejects.toThrow("asset_storage_unavailable");
+ expect(f.files.workspaceRoot).not.toHaveBeenCalled();
+});
+
 it("keeps an authorized unavailable asset root distinct from revoked access and storage failure",async()=>{
  const project_id=`project_${"p".repeat(26)}`,f=await fixture("working",false,false,false,project_id);
  const sample=assetAdoptionFixture().publication,scope={kind:"project" as const,project_id};
  const version={...sample.version,scope},binding={...sample.root_binding,scope};
  vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockResolvedValue({...sample,version,root_binding:binding});
- vi.spyOn(FileAssetPublicationStore.prototype,"loadLocation").mockResolvedValue({schema_version:1,version,revision:0,binding});
- f.files.workspaceRoot.mockImplementation(async value=>{if(value.kind==="project")throw new ProjectFileServiceError("PROJECT_FILE_UNAVAILABLE");return {root_identity:f.owner.root_identity,revision:f.owner.root_revision};});
- const read=()=>f.authority().assetDirectoryAdmission({session_id:id,read_version:version},new AbortController().signal);
+ const managedBinding=vi.fn().mockRejectedValueOnce(Error("asset_root_unbound")).mockRejectedValueOnce(Error("original storage failure"));
+ const authority=f.authority({binding:managedBinding});
+ const read=()=>authority.assetDirectoryAdmission({session_id:id,read_version:version},new AbortController().signal);
  expect(await read()).toMatchObject({source_root_unavailable:true,source_scopes:[{kind:"global"},scope]});
- f.files.workspaceRoot.mockImplementation(async value=>{if(value.kind==="project")throw Error("original storage failure");return {root_identity:f.owner.root_identity,revision:f.owner.root_revision};});
  await expect(read()).rejects.toThrow("original storage failure");
+ expect(f.files.workspaceRoot).not.toHaveBeenCalled();
  f.owner.source_read_revoked=true;
  await expect(read()).rejects.toThrow("asset_source_scope_denied");
 });
-it.each(["identity","revision","unavailable"] as const)("keeps asset metadata available after the original root becomes %s without renewing file authority",async change=>{
+it.each(["identity","revision","unavailable"] as const)("keeps managed asset access independent when the original workspace root becomes %s",async change=>{
  const f=await fixture(),sample=assetAdoptionFixture().publication;
  vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockResolvedValue(sample);
- vi.spyOn(FileAssetPublicationStore.prototype,"loadLocation").mockResolvedValue({schema_version:1,version:sample.version,revision:0,binding:sample.root_binding});
- vi.spyOn(FileAssetPublicationStore.prototype,"load").mockResolvedValue({intent:{manifest:{entries:[]}}} as never);
+ const binding={...sample.root_binding,root_id:"root_managed_assets"};
  f.files.workspaceRoot.mockImplementation(async()=>{
   if(change==="unavailable")throw new ProjectFileServiceError("PROJECT_FILE_UNAVAILABLE");
   return{root_identity:change==="identity"?"f".repeat(64):f.owner.root_identity,revision:f.owner.root_revision+(change==="revision"?1:0)};
  });
- const authority=f.authority(),signal=new AbortController().signal;
+ const authority=f.authority({binding:async()=>binding}),signal=new AbortController().signal;
  expect(await authority.assetDirectoryAdmission({session_id:id},signal)).toMatchObject({source_scopes:[{kind:"global"}]});
- expect(await authority.assetDirectoryAdmission({session_id:id,read_version:sample.version},signal)).toMatchObject({source_root_unavailable:true,source_scopes:[{kind:"global"}]});
+ expect(await authority.assetDirectoryAdmission({session_id:id,read_version:sample.version},signal)).toMatchObject({source_root:binding,source_scopes:[{kind:"global"}]});
  await expect(authority.assetAdmission({session_id:id,action_id:"unissued",command:{schema_version:1,operation:"query",query:{schema_version:1,limit:1,cursor:null,required_views:[]}}},signal)).rejects.toThrow();
+ expect(f.files.workspaceRoot).not.toHaveBeenCalled();
  f.owner.original_sha256="f".repeat(64);
  await expect(authority.assetDirectoryAdmission({session_id:id},signal)).rejects.toThrow("workspace_owner_mismatch");
 });

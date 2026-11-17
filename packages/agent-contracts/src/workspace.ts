@@ -160,7 +160,6 @@ export const assetWorkspaceCommandSchema=z.discriminatedUnion("operation",[
  z.object({schema_version:z.literal(1),operation:z.literal("query"),query:assetCatalogQuerySchema}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("adopt"),version:assetVersionRefSchema}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("archive"),version:assetVersionRefSchema,expected_lifecycle_revision:z.number().int().safe().nonnegative()}).strict(),
- z.object({schema_version:z.literal(1),operation:z.literal("rebind"),version:assetVersionRefSchema,expected_revision:z.number().int().safe().nonnegative()}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("export"),version:assetVersionRefSchema}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("import"),asset_id:assetVersionRefSchema.shape.asset_id,transfer:resourceRefSchema,entries:z.array(z.object({entry_id:assetVersionRefSchema.shape.asset_id,resource:resourceRefSchema}).strict()).min(1).max(128)}).strict(),
  z.object({schema_version:z.literal(1),operation:z.literal("register"),asset_id:assetVersionRefSchema.shape.asset_id,name:z.string().min(1).max(256),resource:resourceRefSchema}).strict(),

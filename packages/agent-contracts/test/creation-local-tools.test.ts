@@ -49,5 +49,9 @@ it("parses the full explicit host resource and asset maintenance grants within b
  const parsed=contracts.creationLocalToolPolicySchema.parse(contracts.defaultCreationLocalToolPolicy);
  expect(parsed.resource_mutations.some(ref=>ref.id==="resources.author")).toBe(true);
  expect(parsed.asset_mutations?.map(ref=>ref.id)).toEqual(expect.arrayContaining(["assets.copy","assets.edit","assets.restore"]));
+ const retired={id:"assets.rebind",version:"1.0.0"};
+ expect(parsed.asset_mutations).not.toContainEqual(retired);
+ const retained={...parsed,asset_mutations:[...(parsed.asset_mutations??[]),retired]};
+ expect(contracts.creationLocalToolPolicySchema.parse(retained)).toEqual(retained);
  expect(contracts.creationLocalToolPolicySchema.safeParse({...parsed,asset_mutations:[...(parsed.asset_mutations??[]),{id:"assets.unrestricted",version:"1.0.0"}]}).success).toBe(false);
 });

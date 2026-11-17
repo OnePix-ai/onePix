@@ -18,6 +18,7 @@ const legacy = z.object({
     version: z.literal("1.0.0"),
   }).strict()).max(9).optional(),
   source_mutations: z.array(z.object({ id: z.enum(["creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.caption.restore"]), version: z.literal("1.0.0") }).strict()).max(4).optional(),
+  // Historical admissions retain assets.rebind in their immutable authority proof.
   asset_mutations:z.array(z.object({id:z.enum(["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore"]),version:z.literal("1.0.0")}).strict()).max(10).optional(),
   asset_publication:z.object({write_global:z.boolean()}).strict().optional(),
   asset_access:z.object({read_global:z.boolean(),write_global:z.boolean(),read_projects:z.array(z.string().regex(/^project_[a-z0-9]{26}$/u)).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
@@ -43,7 +44,7 @@ const hostPolicy = policy.parse({
   resource_mutations: ["resources.style.mutate", "resources.knowledge.mutate", "resources.skill.mutate", "resources.skill.trial", "resources.skill.prove", "resources.author"].map(id => ({ id, version: "1.0.0" })),
   workspace_mutations: ["workspace.write", "workspace.patch", "workspace.mkdir", "workspace.copy", "workspace.move", "workspace.trash", "workspace.restore", "workspace.import", "workspace.export"].map(id => ({ id, version: "1.0.0" })),
   source_mutations: [{ id: "creation.source.adopt", version: "1.0.0" },{ id: "creation.source.refresh", version: "1.0.0" },{ id: "creation.screenplay.revise", version: "1.0.0" },{id:"creation.caption.restore",version:"1.0.0"}],
-  asset_mutations:["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore"].map(id=>({id,version:"1.0.0"})),
+  asset_mutations:["assets.adopt","assets.archive","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore"].map(id=>({id,version:"1.0.0"})),
   asset_access:{read_global:true,write_global:false},
   asset_publication:{write_global:false},
   quality_mutations: [{id:"creation.quality.repair",version:"1.0.0"}],

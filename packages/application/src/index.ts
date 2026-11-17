@@ -352,7 +352,7 @@ export {materialActionSchema,materialValueSchema,materialRowSchema,materialPageS
 export {compileMaterialText,compileMaterialMetadataRevision,selectMaterialPage} from "./assets/material-management.js";
 export { AssetLifecycleService, type AssetReferenceStore, type AssetRetentionPort, type AssetLifecycleStateV1 } from "./assets/index.js";
 
-export {AssetLocationService,assetLocationBindingSchema,assetRootRebindRequestSchema,type AssetLocationPort,type AssetLocationStatusV1,type AssetRootRebindRequestV1,type AssetLocationBindingV1,type AssetLocationDependencies} from "./assets/location-service.js";
+export {AssetLocationService,assetLocationBindingSchema,type AssetLocationStatusV1,type AssetLocationBindingV1,type AssetLocationDependencies} from "./assets/location-service.js";
 
 export {AssetTransferService,compileMediaAssetManifest,assetExportRequestSchema,assetImportRequestSchema,type AssetTransferPort,type AssetTransferDependencies,type AssetTransferEvidenceV1,type AssetExportRequestV1,type AssetImportRequestV1,type AssetImportPlanV1} from "./assets/transfer-service.js";
 

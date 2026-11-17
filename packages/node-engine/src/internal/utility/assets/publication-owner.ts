@@ -68,7 +68,8 @@ export class NativeAssetPublicationPayload {
   revalidate(intent: AssetPublicationIntentV1, signal: AbortSignal): Promise<void>;
  }) {}
  async prepare(intent: AssetPublicationIntentV1, signal: AbortSignal) {
-  if (intent.root_binding.root_id === MANAGED_ASSET_ROOT_ID) assertManagedPayloadPaths(intent.manifest);
+  assertManagedAssetBinding(intent.root_binding);
+  assertManagedPayloadPaths(intent.manifest);
   const specs = nativeAssetPayloadSpecifications(intent.manifest);
   if (specs.reduce((sum, item) => sum + item.byte_count, 0) > NATIVE_FS_GUARD_MAX_PUBLICATION_BYTES || nativeAssetPayloadDigest(intent.manifest) !== intent.payload_digest) throw Error("asset_publication_payload_changed");
   const admit = async () => { signal.throwIfAborted(); await this.options.revalidate(intent, signal); signal.throwIfAborted(); };

@@ -9,7 +9,7 @@ const rejected=(reason:z.infer<typeof reasonSchema>)=>({schema_version:1 as cons
 /** Every library effect first persists its human admission. A failed/corrupt read is never proof of absence. */
 export async function assetManagementPreAdmissionRejection(input:{command:AssetWorkspaceCommandV1;execution:CreationResourceExecution;admissions:AssetManagementAdmissions;catalog:Parameters<typeof assetManagementSourceTarget>[3]}){
  const {command,execution,admissions,catalog}=input,evidence=execution.management_evidence;
- if(!["copy","edit","archive","restore","import","promote","rebind"].includes(command.operation))return undefined;
+ if(!["copy","edit","archive","restore","import","promote"].includes(command.operation))return undefined;
  // Binding authenticates the original journal first: absence means no user event, while unreadable evidence throws.
  // Without that event no valid human admission (and therefore no library effect) can have been issued.
  if(!evidence)return rejected("creation_management_original_evidence_required");

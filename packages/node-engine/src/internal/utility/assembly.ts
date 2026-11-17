@@ -1,4 +1,3 @@
-import {NativeUnpublishedAssetCommand} from "./assets/unpublished-command.js";
 import {resolveCreationFileArtifact,createCreationFileReadCommand,resolveCreationPlanningFileContexts,verifyCreationFileSelection} from "./task-session/creation-file-references.js";
 import {createUtilityDirectMediaSnapshotRetention} from "./provider/direct-media-recovery.js";
 import {creationFileContextSchema} from "@onepix/agent-contracts";
@@ -443,20 +442,7 @@ const assetSource = new NativeSourceClient(new NativeFsGuardResolver({
   executionMode, platform: process.platform, resourcesRoot: nativeFsGuardResourcesRoot,
   target: nativeFsGuardTarget(process.platform, process.arch),
 }));
-const legacyAssetRoot = async (scope: ResourceScope) => {
-  if (scope.kind === "project") {
-    const project = await projectRepository.get(scope.project_id);
-    if (!project?.root_identity) throw Error("asset_root_unbound");
-    return { path: project.root_path, identity: project.root_identity, revision: project.revision };
-  }
-  const registration = await readNativeWorkspaceRegistration(agentRoot);
-  if (!registration || registration.root_path !== layout.workspaceRoot) throw Error("asset_root_unbound");
-  return { path: registration.root_path, identity: registration.root_identity, revision: 0 };
-};
-const assetStorage = new ManagedAssetStorage({
-  root: agentRoot, tasksRoot, source: assetSource, artifacts: artifactStore,
-  locateLegacy: publication => legacyAssetRoot(publication.version.scope),
-});
+const assetStorage = new ManagedAssetStorage({ root: agentRoot, tasksRoot, source: assetSource });
 const assetPackages = assetStorage.packages;
 const assetCatalog = new FileAssetCatalogStore(agentRoot);
 const verifyStagedAsset = assetStorage.verifyStaged.bind(assetStorage);
@@ -957,12 +943,8 @@ const actionTransferTaskServices = createUtilityActionTransferTaskServiceFactory
 const inspectAssetImage=createNativeAssetImageInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const inspectAssetMedia = createNativeAssetMediaInspector({artifacts:artifactStore,runtime:resolveFfmpegRuntime,utilityRoot:mediaRoot});
 const assetCommandFlows = new NativeAssetCommandFlows({
-  unpublished: new NativeUnpublishedAssetCommand({
-    source: assetSource, locate: legacyAssetRoot,
-    native: new NativeFsGuardClient({executionMode,leaseRoot:projectLeaseRoot,resourcesRoot:nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)}),
-  }),
   root: agentRoot, artifacts: artifactStore, resources: taskResourceStore, packages: assetPackages,
-  workspaces: taskWorkspaceStore, clock, verifyStaged: verifyStagedAsset, intents: projectOutputIntentStore,
+  workspaces: taskWorkspaceStore, clock, verifyStaged: verifyStagedAsset,
   admit: (request, signal) => {
     if (!creatorWorkspace.assetAdmission) throw Error("asset_admission_unavailable");
     return creatorWorkspace.assetAdmission(request, signal);

@@ -14,7 +14,6 @@ export interface WorkspacePublicationOwner {
 }
 interface Dependencies {
   series?:{resolve(admission:import("@onepix/agent-contracts").CreationAdmissionV2,workspace:TaskWorkspaceRecordV1):Promise<WorkspacePublicationOwner|undefined>};
-  assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> };
   tasks: Pick<FsTaskStore, "loadRun">;
   metadata: Pick<FileTaskSessionStore, "get">;
   workspaces: Pick<FsTaskWorkspaceStore, "load">;
@@ -30,10 +29,6 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalCreationVa
 export async function resolveWorkspacePublicationOwner(rawTaskId: string, dependencies: Dependencies, mode: "publish" | "reconcile" = "publish"): Promise<WorkspacePublicationOwner> {
   const taskId = taskIdSchema.parse(rawTaskId);
   const reconciling = mode === "reconcile";
-  if (!reconciling) {
-    const assetOwner = await dependencies.assets?.resolve(taskId);
-    if (assetOwner) return assetOwner;
-  }
   const run = taskRunSchema.parse(await dependencies.tasks.loadRun(taskId));
   const retainedFailure = reconciling && run.status === "failed" && run.error?.code === "WORKFLOW_FAILED" && run.error.retryable === false;
   if (run.task_id !== taskId || (run.status !== "completed" && !retainedFailure && (reconciling || run.status !== "running"))) throw Error("workspace_publication_run_invalid");
@@ -90,8 +85,8 @@ export async function resolveWorkspacePublicationOwner(rawTaskId: string, depend
 }
 export class WorkspacePublicationOwnerResolver {
   readonly #dependencies: Dependencies;
-  constructor(options: { root: string; tasksRoot: string; series?:Dependencies["series"]; assets?: { resolve(taskId: string): Promise<WorkspacePublicationOwner | undefined> } }) {
-    this.#dependencies = { ...(options.series?{series:options.series}:{}),...(options.assets ? { assets: options.assets } : {}), journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), metadata: new FileTaskSessionStore(options.root), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
+  constructor(options: { root: string; tasksRoot: string; series?:Dependencies["series"] }) {
+    this.#dependencies = { ...(options.series?{series:options.series}:{}), journal: new FileCreationJournalStore(options.root), tasks: new FsTaskStore(options.tasksRoot), metadata: new FileTaskSessionStore(options.root), workspaces: new FsTaskWorkspaceStore(options.tasksRoot), admissions: new FileCreationAdmissionStore(options.root), sessions: new FileCreationSessionStore(options.root), owners: new FileWorkspaceOwnerStore(options.root) };
   }
   resolve(taskId: string): Promise<WorkspacePublicationOwner> { return resolveWorkspacePublicationOwner(taskId, this.#dependencies); }
   resolveReconciliation(taskId: string): Promise<WorkspacePublicationOwner> { return resolveWorkspacePublicationOwner(taskId, this.#dependencies, "reconcile"); }

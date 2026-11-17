@@ -1,10 +1,11 @@
+import {seedNativeAssetPublication} from "../../../../packages/persistence/test/asset-publication-fixture.js";
 import {createHash} from "node:crypto";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {canonicalCreationValue,CreationSessionService,compileMediaAssetManifest,assetPublicationIntentSchema} from "@onepix/application";
-import {artifactRefSchema,assetPublicationSchema,assetAdoptionReceiptSchema,assetSourceBindingSchema,resourceRefSchema} from "@onepix/domain";
+import {artifactRefSchema,assetAdoptionReceiptSchema,assetSourceBindingSchema,resourceRefSchema} from "@onepix/domain";
 import type {AdoptedImageSource} from "../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js";
 import {creationJournalEventSchema,creationResearchGrantSchema,creationResearchImportSchema,type CreationJournalEventV2,type CreationTurnV2} from "@onepix/agent-contracts";
 import {FileAssetAdoptionStore,FileAssetPublicationStore,FileCreationResearchStore,FileCreationSessionStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
@@ -36,9 +37,8 @@ async function fixture(){
   const owned=command(key,"assets.register",{schema_version:1,operation:"register",asset_id:`asset_${key}`,name:"Published reference",resource:{schema_version:1,id:`res_${"a".repeat(26)}`,task_id:task,digest:"a".repeat(64)}}),operation_id=`asset_command_${hash({session:id,action:owned.action.event_id}).slice(0,40)}`;
   const manifest=compileMediaAssetManifest({asset:{asset_id:`asset_${key}`,scope:{kind:"global"},revision:1},name:"Published reference",entry:{id:"image",path:"image.png",digest:"a".repeat(64),byte_count:3,media_type:"image/png",role:"media",required:true,metadata:{kind:"image",width:1,height:1}}});
   const intent=assetPublicationIntentSchema.parse({schema_version:1,operation_id,publication_task_id:`task_publication_${key}`,source_task_id:task,source_work:{id:state.document.id,revision:state.document.revision,digest:hash(state.document)},version:{...manifest.asset,digest:hash(manifest)},manifest,root_binding:{root_id:"root_global",identity,revision:0,scope:{kind:"global"}},request_digest:"a".repeat(64),payload_digest:"b".repeat(64),source_authorization_digest:hash(owned.action),target_admission_digest:"c".repeat(64),expected_catalog_revision:0});
-  const store=new FileAssetPublicationStore(root);await store.createIntent(intent);
-  const retained_evidence=await store.retainNativeEvidence(operation_id,{schema_version:1,state:"committed",task_id:intent.publication_task_id,output_owner_task_id:intent.publication_task_id,manifest_sha256:intent.payload_digest,expected_root_identity:identity,expected_project_revision:0,project_id:"project_00000000000000000000000000",artifact_count:1,total_bytes:3,attempt_id:"original_attempt",protocol_version:"2.0",slot:0,prepared_at:now,updated_at:now});
-  const receipt=assetPublicationSchema.parse({schema_version:1,operation_id,publication_task_id:intent.publication_task_id,source_task_id:task,source_work:intent.source_work,version:intent.version,root_binding:intent.root_binding,payload_digest:intent.payload_digest,receipt:{outcome:"committed",native_manifest_digest:intent.payload_digest,retained_evidence}});await store.commitReceipt(operation_id,receipt);
+  const store=new FileAssetPublicationStore(root);
+  const receipt=await seedNativeAssetPublication(root,intent,{schema_version:1,state:"committed",task_id:intent.publication_task_id,output_owner_task_id:intent.publication_task_id,manifest_sha256:intent.payload_digest,expected_root_identity:identity,expected_project_revision:0,project_id:"project_00000000000000000000000000",artifact_count:1,total_bytes:3,attempt_id:"original_attempt",protocol_version:"2.0",slot:0,prepared_at:now,updated_at:now});
   await store.retainCommandEvidence(hash({task,path:`asset-commands/${operation_id}.receipt.json`}),{command:owned.decision.payload.type==="model.decision"&&owned.decision.payload.decision.type==="command"?owned.decision.payload.decision.input:{},action_digest:hash(owned.action),output:{schema_version:1,status:"published",publication:receipt}},async()=>{});
   const observation=add(`observation_${key}`,{type:"action.observation",continuation_id:"original_run",action_event_id:owned.action.event_id,operation_id:`operation_${key}`,status:"succeeded",output:{schema_version:1,status:"published",publication:receipt}});return {...owned,receipt,observation};
  };

@@ -11,7 +11,18 @@ export class NativeMaterialLifecycle {
  private async rows(scope:ResourceScope,id:string){return(await this.publications.listRetained(scope)).filter(row=>row.publication.version.asset_id===id);}
  private async independent(edge:AssetReferenceEdgeV1,signal:AbortSignal){
   if(edge.relation!=="derived"||edge.from.kind!=="derived-version")return false;
-  const state=await this.publications.load(edge.from.id);if(!state?.receipt)return false;
+  const state=await this.publications.load(edge.from.id);
+  if(!state)return false;
+  if(!state.receipt){
+   // An interrupted native commit can leave the derived edge without a receipt.
+   const {intent}=state,source=intent.manifest.derived_from;
+   const scope=intent.version.scope,nativeRootId=scope.kind==="global"?"root_global":`root_${scope.project_id}`;
+   const edgeId=`ref_${productionDigest({operationId:intent.operation_id,relation:"derived"}).slice(0,40)}`;
+   if(intent.root_binding.root_id!==nativeRootId||!source||!sameResourceScope(scope,edge.from.scope)||
+    productionDigest(source)!==productionDigest(edge.to)||edge.from.task_id!==undefined||edge.id!==edgeId)return false;
+   const indexed=await this.publications.loadByTask(intent.publication_task_id);
+   return indexed!==undefined&&!indexed.receipt&&productionDigest(indexed.intent)===productionDigest(intent);
+  }
   if(await this.references.deletion(state.receipt.version))return true;
   try{await this.options.packages.verifyPublication(state.receipt,signal);return true;}catch{signal.throwIfAborted();return false;}
  }
@@ -27,16 +38,8 @@ export class NativeMaterialLifecycle {
  }
  private async recoverableDeletions(scope: ResourceScope, signal: AbortSignal) {
   const pending = await this.options.store.pendingDeletions(scope);
-  const recoverable: typeof pending = [];
-  for (const original of pending) {
-   signal.throwIfAborted();
-   if (original.root_binding.root_id !== MANAGED_ASSET_ROOT_ID && original.action.kind === "delete") {
-    const fence = await this.references.deletion(original.action.version);
-    if (fence?.operation_id !== original.id || productionDigest(fence.version) !== productionDigest(original.action.version)) continue;
-   }
-   recoverable.push(original);
-  }
-  return recoverable;
+  signal.throwIfAborted();
+  return pending.filter(original=>original.root_binding.root_id===MANAGED_ASSET_ROOT_ID&&original.root_binding.revision===0);
  }
  /** Reconcile only previously admitted original deletes; never invent another nonce or target. */
  async recoverPending(scope:ResourceScope,signal:AbortSignal,check:()=>Promise<void>):Promise<number>{
@@ -50,18 +53,15 @@ export class NativeMaterialLifecycle {
   if(action.kind!=="delete")throw Error("material_deletion_action_invalid");if(!sameResourceScope(scope,action.version.scope))throw Error("material_scope_denied");
   const prior=await this.options.store.operation(action.operation_id);if(prior&&(productionDigest(prior.action)!==productionDigest(action)||!sameResourceScope(prior.scope,scope)))throw Error("material_operation_conflict");if(prior?.result)return prior.result;
   const original=prior??await this.options.store.reserve({id:action.operation_id,scope,root_binding:await this.options.rootBinding(scope),action,user_operation_id:context.operation_id,created_at:context.timestamp},check);
-  const legacy=original.root_binding.root_id!==MANAGED_ASSET_ROOT_ID;
+  if(original.root_binding.root_id!==MANAGED_ASSET_ROOT_ID||original.root_binding.revision!==0)throw Error("material_deletion_requires_new_operation");
   const retainedPlan=original.deletion;
-  if(legacy&&!retainedPlan)throw Error("material_deletion_requires_new_operation");
-  const expectedBinding=legacy?{scope,root_id:MANAGED_ASSET_ROOT_ID,revision:0,identity:retainedPlan!.artifact_root_identity}:original.root_binding;
-  const recheck=async()=>{await check();if(productionDigest(await this.options.rootBinding(scope))!==productionDigest(expectedBinding))throw Error("material_deletion_root_changed");};
+  const recheck=async()=>{await check();if(productionDigest(await this.options.rootBinding(scope))!==productionDigest(original.root_binding))throw Error("material_deletion_root_changed");};
   const prepared=await this.references.withDeletionProtection(async()=>{
    await recheck();const fence=await this.references.deletion(action.version);
    if(fence){
     if(fence.operation_id!==original.id||productionDigest(fence.version)!==productionDigest(action.version)||!retainedPlan)throw Error("material_deletion_conflict");
-    return legacy?{...retainedPlan,files:retainedPlan.files.filter(file=>file.root==="artifacts")}:retainedPlan;
+    return retainedPlan;
    }
-   if(legacy)throw Error("material_deletion_requires_new_operation");
    const impact=await this.impact(scope,action.version.asset_id,signal);if(!impact.deletable)return impact;if(productionDigest(impact.current_version)!==productionDigest(action.version))throw Error("material_catalog_head_conflict");
    const rows=await this.rows(scope,action.version.asset_id);for(const row of rows)await this.options.packages.verifyPublication(row.publication,signal);
    const plan=await this.options.store.retainDeletion(original.id,await this.options.cleanup.prepare(rows,signal),recheck);

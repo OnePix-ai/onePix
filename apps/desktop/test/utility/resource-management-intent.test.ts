@@ -152,12 +152,6 @@ it("does not let promotion permission replace original global consent",()=>{
  expect(()=>requireAssetManagementIntent(execution("Promote project asset ID alpha"),command,{asset_access:{read_global:true,write_global:false},asset_publication:{write_global:true}})).toThrow(/scope/);
  expect(()=>requireAssetManagementIntent(execution("Promote global asset ID alpha to global"),command,{asset_access:{read_global:true,write_global:false},asset_publication:{write_global:true}})).toThrow(/scope/);
 });
-it.each(["Rebind global asset ID alpha","重新绑定全局素材 ID alpha"])("keeps rebind authority on its exact existing source scope: %s",message=>{
- const command={schema_version:1 as const,operation:"rebind" as const,version:{asset_id:"alpha",scope,revision:0,digest:"a".repeat(64)},expected_revision:0};
- const policy={asset_access:{read_global:true,write_global:false}};
- expect(()=>requireAssetManagementIntent(execution(message),command,policy)).toThrow(/scope/);
- expect(requireAssetManagementIntent(execution(message),{...command,version:{...command.version,scope:{kind:"global"}}},policy)?.event_id).toBe("event");
-});
 it("binds promotion source identity before a new published name",()=>{
  const original=execution("promote asset A as B to global",true);
  expect(()=>requireCreationManagementIntent(original,{kind:"asset",action:"promote",scope:{kind:"global"},target:{id:"B",scope}})).toThrow(/target/);

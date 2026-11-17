@@ -40,7 +40,7 @@ export function assetManagementReceipt(admission:AssetManagementAdmission,output
  return {...value,management_receipt:{schema_version:1 as const,original_user_event_id:admission.source_event_id,original_action_id:admission.action.event_id,request_digest:admission.request_digest}};
 }
 
-export function assetManagementTargetScope(command:AssetWorkspaceCommandV1,taskScope:ResourceScope):ResourceScope{return command.operation==="promote"?{kind:"global"}:"version"in command&&["edit","archive","restore","rebind"].includes(command.operation)?command.version.scope:taskScope;}
+export function assetManagementTargetScope(command:AssetWorkspaceCommandV1,taskScope:ResourceScope):ResourceScope{return command.operation==="promote"?{kind:"global"}:"version"in command&&["edit","archive","restore"].includes(command.operation)?command.version.scope:taskScope;}
 /** A name refers only to a unique current, unarchived identity in the admitted read scopes. */
 export async function assetManagementSourceTarget(command:AssetWorkspaceCommandV1,scopes:readonly ResourceScope[],prior:AssetManagementAdmission|undefined,catalog:{list(scope:ResourceScope):Promise<{entries:readonly {version:AssetVersionRefV1;name:string;selected:boolean}[]}>;archived(version:AssetVersionRefV1):Promise<boolean>}){
  if(prior)return prior.source_target;

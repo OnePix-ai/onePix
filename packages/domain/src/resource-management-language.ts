@@ -4,7 +4,7 @@ export const resourceManagementKindPatterns = Object.freeze({
   asset: /素材|资产|asset|image|video|audio|图片|视频|音频/iu,
 });
 export const resourceManagementActionPatterns: Readonly<Record<string, RegExp>> = Object.freeze({
-  import: /导入|\bimport\b/iu, promote: /发布|推广|提升|\b(?:promote|publish)\b/iu, rebind: /重新绑定|重绑|\brebind\b/iu,
+  import: /导入|\bimport\b/iu, promote: /发布|推广|提升|\b(?:promote|publish)\b/iu,
   create: /创建|新建|新增|收录|另存为|保存|存成|存为|存到|存入|\b(?:save|store|create)\b/iu,
   update: /编辑|调整|修改|更新|改成|改为|改名|重命名|\b(?:rename|update|edit|change)\b/iu,
   edit: /编辑|调整|修改|更新|改成|改为|改名|重命名|\b(?:rename|update|edit|change)\b/iu,

@@ -198,7 +198,7 @@ import {
   AgentDocumentGrantReader,
   AgentDocumentImportService,
 } from "./agent-document-import-service.js";
-import { ProjectFileService, ProjectFileServiceError } from "./project-file-service.js";
+import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
 import { createRenderContentReader } from "./render-content-reader.js";
 import { ProjectService } from "./project-service.js";
@@ -539,24 +539,7 @@ async function bootstrap(): Promise<void> {
     }
   };
   const assetArtifacts = new FsArtifactStore(tasksRoot, { now: () => new Date() });
-  const assetStorage = new ManagedAssetStorage({
-    root: layout.agentRoot, tasksRoot, source: nativeSource, artifacts: assetArtifacts,
-    async locateLegacy(publication) {
-      try {
-        const { canonical, root_identity, revision } = await projectFiles.workspaceRoot(publication.version.scope);
-        return { path: canonical, identity: root_identity, revision };
-      } catch (error) {
-        if (error instanceof ProjectFileServiceError) throw Error("asset_root_unbound", { cause: error });
-        throw error;
-      }
-    },
-  });
-  try {
-    const unavailableCount = await assetStorage.migrateRetained(new AbortController().signal);
-    if (unavailableCount) logger.warn("assets.migration_incomplete", { unavailable_count: unavailableCount });
-  } catch (error) {
-    logger.warn("assets.migration_scan_failed", error);
-  }
+  const assetStorage = new ManagedAssetStorage({ root: layout.agentRoot, tasksRoot, source: nativeSource });
   const workspaceAuthority = new WorkspaceAuthority({ root: layout.agentRoot, tasksRoot, files: projectFiles, assetStorage, now: () => Date.now(), observeOriginalMutations:(requests,trash,signal)=>workspaceHost.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspaceHost.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspaceHost.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspaceHost.lookup(request,signal), readOriginalMutationBinding:(request,signal)=>workspaceHost.readOriginalMutationBinding(request,signal) });
   const creationFiles=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot,files:projectFiles,authority:workspaceAuthority,resources:taskResourceStore,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()})});
   const nativeWorkspace = new NativeWorkspaceClient({ leaseRoot: projectLeaseRoot, resolver: new NativeFsGuardResolver({

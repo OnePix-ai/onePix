@@ -212,6 +212,6 @@ export type SettingsResourceRequest = z.infer<typeof settingsResourceRequestSche
 export type SettingsResourceAction = z.infer<typeof settingsResourceActionSchema>;
 export type SettingsResourceValue = z.infer<typeof settingsResourceValueSchema>;
 export function isSettingsResourceMutation(action: SettingsResourceAction): boolean {
-  if(action.kind==="material")return ["create","import","edit","delete","rebind"].includes(action.action.kind);
+  if(action.kind==="material")return ["create","import","edit","delete"].includes(action.action.kind);
   return ["upgrade_style", "prepare_style_preview", "prepare_system", "save_collection", "save_document", "save_skill", "save_style", "lifecycle", "set_enabled", "clone", "restore_version", "set_default"].includes(action.kind);
 }

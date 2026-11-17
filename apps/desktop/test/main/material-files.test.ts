@@ -28,7 +28,7 @@ it("opens an exact managed material file and package folder after the workspace 
  const t=await publishedAssetFixture();
  try{
   await rename(t.scopeRoot,join(t.root,"moved-workspace"));
-  const storage=new ManagedAssetStorage({root:t.root,tasksRoot:t.tasksRoot,source:t.native.nativeSource,artifacts:t.artifacts});
+  const storage=new ManagedAssetStorage({root:t.root,tasksRoot:t.tasksRoot,source:t.native.nativeSource});
   const paths:string[]=[];
   const host=new MaterialFileHost({
    root:t.root,artifacts:t.artifacts,native:t.native.nativeSource,storage,authorizeScope:async()=>undefined,

@@ -339,7 +339,7 @@ describe("Agent workspace command boundary", () => {
 
 it("registers bounded asset commands separately from single-root generic workspace copies",()=>{
  const commands=createHostAssetCommandDefinitions({execute:async()=>({schema_version:1}),lookup:async()=>undefined});
- expect(commands.map(command=>command.id)).toEqual(["assets.query","assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore","assets.impact"]);
+ expect(commands.map(command=>command.id)).toEqual(["assets.query","assets.adopt","assets.archive","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore","assets.impact"]);
  const query=commands[0]!;expect(query.inputSchema.safeParse({schema_version:1,operation:"query",query:{schema_version:1,limit:51}}).success).toBe(false);
  expect(query.inputSchema.safeParse({schema_version:1,operation:"query",query:{schema_version:1},root_path:"/other-project"}).success).toBe(false);
  expect(commands[1]!.idempotency).toBe("keyed");for(const command of commands.slice(1).filter(command=>command.id!=="assets.impact"))expect(command.sideEffect).toBe("local-write");

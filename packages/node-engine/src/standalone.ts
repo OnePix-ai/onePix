@@ -20,7 +20,7 @@ import {StandaloneRenderHost} from "./render.js";
 import {prepareOnePixUserDataLayout} from "./internal/main/onepix-user-data-bootstrap.js";
 import {createAtomicFileAdapter} from "./internal/main/atomic-file-adapter.js";
 import {PersistentProviderSettingsService} from "./internal/main/provider-settings-service.js";
-import {ProjectFileService,ProjectFileServiceError} from "./internal/main/project-file-service.js";
+import {ProjectFileService} from "./internal/main/project-file-service.js";
 import {ProjectPreviewProtocol} from "./internal/main/project-preview-protocol.js";
 import {ProjectService} from "./internal/main/project-service.js";
 import {ingestProjectAgentDocument} from "./internal/main/project-agent-ingestion.js";
@@ -56,20 +56,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
   const globalRootIdentity=await initializeNativeGlobalWorkspace(layout.agentRoot,layout.workspaceRoot,expected=>nativeSource.root(layout.workspaceRoot,expected),process.platform==="darwin"?{fingerprint:expected=>nativeSource.rootContinuity(layout.workspaceRoot,expected)}:undefined);
   const preview=new ProjectPreviewProtocol({nativeSource,globalRootIdentity,clock:context.clock,globalWorkspaceRoot:layout.workspaceRoot,nextPreviewId:()=>id("project_preview"),projects});
   files=new ProjectFileService({nativeSource,globalRootIdentity,agentDocuments:{deleteIfOwned:receipt=>documents.deleteIfOwned(receipt as DocumentCreationReceipt),ingest:input=>ingestProjectAgentDocument(documents,input)},globalWorkspaceRoot:layout.workspaceRoot,privateAppRoot:layout.root,previewProtocol:preview,projects,resources:context.taskResourceStore,shell:{openPath:refuse}});
-  const projectFiles = files;
-  const assetStorage = new ManagedAssetStorage({
-   root: layout.agentRoot, tasksRoot: layout.tasksRoot, source: nativeSource, artifacts: context.artifactStore,
-   async locateLegacy(publication) {
-    try {
-     const {canonical,root_identity,revision} = await projectFiles.workspaceRoot(publication.version.scope);
-     return {path:canonical,identity:root_identity,revision};
-    } catch (error) {
-     if (error instanceof ProjectFileServiceError) throw Error("asset_root_unbound", {cause:error});
-     throw error;
-    }
-   },
-  });
-  await assetStorage.migrateRetained(new AbortController().signal).catch(() => undefined);
+  const assetStorage = new ManagedAssetStorage({root:layout.agentRoot,tasksRoot:layout.tasksRoot,source:nativeSource});
   const native=new NativeWorkspaceClient({leaseRoot:layout.projectLeasesRoot,resolver});
   const authority=new WorkspaceAuthority({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,assetStorage,now:Date.now,observeOriginalMutations:(requests,trash,signal)=>workspace.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspace.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspace.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspace.lookup(request,signal),readOriginalMutationBinding:(request,signal)=>workspace.readOriginalMutationBinding(request,signal)});
   const fileReferences=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,authority,resources:context.taskResourceStore,artifacts:context.artifactStore});

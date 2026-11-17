@@ -26,14 +26,39 @@ it("deletes only the central asset files after the old output folder has moved",
    .resolves.toEqual(Buffer.from(t.fixture.bytes[entry.id as keyof typeof t.fixture.bytes]));
  } finally {await rm(t.root,{recursive:true,force:true});}
 },60_000);
-it("removes only the exact admitted immutable file and reconciles absence without touching same-name replacements",async()=>{
- const t=await publishedAssetFixture();try{
- const path=`onepix-output/${t.publication.publication_task_id}/media/${t.publication.publication_task_id}/${t.fixture.manifest.entries[0]!.path}`,target=join(t.scopeRoot,path),entry=t.fixture.manifest.entries[0]!,original=await open(target,"r");let identity="";try{identity=await t.native.nativeSource.inspect({root:t.scopeRoot,rootIdentity:t.native.globalRootIdentity,relativePath:path,original,kind:"file"});}finally{await original.close();}
- const native=new NativeWorkspaceClient({leaseRoot:join(t.root,"leases"),resolver:testRecordLeaseResolver}),request={project_root:t.scopeRoot,root_identity:t.native.globalRootIdentity,lease_id:"material-file-delete",operation_id:"d".repeat(64),files:[{path,identity,sha256:entry.digest,byte_count:entry.byte_count}]},signal=new AbortController().signal;
- await expect(native.removeOwnedFiles(request,signal)).resolves.toBeUndefined();await expect(access(target)).rejects.toThrow();await expect(native.removeOwnedFiles(request,signal)).resolves.toBeUndefined();
- await writeFile(target,t.fixture.bytes[entry.id as keyof typeof t.fixture.bytes]);await expect(native.removeOwnedFiles(request,signal)).rejects.toThrow();await expect(access(target)).resolves.toBeUndefined();
- await expect(native.removeOwnedFiles({...request,files:[{...request.files[0]!,path:"outside.txt"}]},signal)).rejects.toThrow();
- }finally{await rm(t.root,{recursive:true,force:true});}
+it("removes only exact managed files and rejects legacy workspace targets and same-name replacements", async () => {
+ const t = await publishedAssetFixture();
+ try {
+  const taskId = t.publication.publication_task_id;
+  const entry = t.fixture.manifest.entries[0]!;
+  const bytes = Buffer.from(t.fixture.bytes[entry.id as keyof typeof t.fixture.bytes]);
+  const native = new NativeWorkspaceClient({leaseRoot:join(t.root,"leases"),resolver:testRecordLeaseResolver});
+  const signal = new AbortController().signal;
+  const requestFor = async (root: string, path: string) => {
+   const rootIdentity = await t.native.nativeSource.root(root);
+   const original = await open(join(root,path),"r");
+   try {
+    const identity = await t.native.nativeSource.inspect({root,rootIdentity,relativePath:path,original,kind:"file"});
+    return { project_root:root,root_identity:rootIdentity,lease_id:"material-file-delete",operation_id:"d".repeat(64),
+     files:[{path,identity,sha256:entry.digest,byte_count:entry.byte_count}] };
+   } finally { await original.close(); }
+  };
+
+  const legacyPath = `onepix-output/${taskId}/media/${taskId}/${entry.path}`;
+  const legacyRequest = await requestFor(t.scopeRoot,legacyPath);
+  await expect(native.removeOwnedFiles(legacyRequest,signal)).rejects.toThrow();
+  await expect(readFile(join(t.scopeRoot,legacyPath))).resolves.toEqual(bytes);
+
+  const path = `${taskId}/${entry.path}`, target = join(t.tasksRoot,path);
+  const request = await requestFor(t.tasksRoot,path);
+  await native.removeOwnedFiles(request,signal);
+  await expect(access(target)).rejects.toThrow();
+  await native.removeOwnedFiles(request,signal);
+  await writeFile(target,bytes);
+  await expect(native.removeOwnedFiles(request,signal)).rejects.toThrow();
+  await expect(readFile(target)).resolves.toEqual(bytes);
+  await expect(native.removeOwnedFiles({...request,files:[{...request.files[0]!,path:"outside.txt"}]},signal)).rejects.toThrow();
+ } finally { await rm(t.root,{recursive:true,force:true}); }
 },60_000);
 
 it("batches large asset histories within the native deletion byte limit on every retry", async () => {

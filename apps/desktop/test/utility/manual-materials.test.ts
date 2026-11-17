@@ -81,14 +81,13 @@ it("fences a legacy manual mutation and authenticates central staged bytes befor
  }finally{await rm(t.root,{recursive:true,force:true});}
 },60_000);
 
-it("recovers a fenced legacy delete against central bytes, preserving the legacy workspace copy",async()=>{
+it("leaves a previously fenced workspace delete intact without resuming either file removal",async()=>{
  const t=await publishedAssetFixture();try{
   const clock={now:()=>new Date("2026-10-28T00:00:00Z")},store=new FileMaterialManagementStore(t.root),leaseRoot=join(t.root,"legacy-delete-leases");await mkdir(leaseRoot);
   const native=new NativeWorkspaceClient({leaseRoot,resolver:testRecordLeaseResolver}),cleanup=new NativeMaterialFileCleanup({tasksRoot:t.tasksRoot,artifacts:t.artifacts,store,source:t.native.nativeSource,native});
   const {version,publication_task_id}=t.publication,scope=version.scope,binding=await t.managedStorage.binding(scope);
   const context={actor:"user" as const,task_scope:scope,operation_id:"user_delete",timestamp:clock.now().toISOString()},action={kind:"delete" as const,operation_id:op(900),version};
-  let wrongRoot=false;
-  const lifecycle=new NativeMaterialLifecycle({root:t.root,store,packages:t.managedStorage.packages,workspaces:t.workspaces,rootBinding:async()=>wrongRoot?{...binding,identity:t.publication.root_binding.identity}:binding,cleanup});
+  const lifecycle=new NativeMaterialLifecycle({root:t.root,store,packages:t.managedStorage.packages,workspaces:t.workspaces,rootBinding:async()=>binding,cleanup});
   await lifecycle.catalog.select(t.publication,t.fixture.manifest,0,signal);
   await store.reserve({id:action.operation_id,scope,root_binding:t.publication.root_binding,action,user_operation_id:context.operation_id,created_at:context.timestamp},check);
   const plan=await cleanup.prepare([{publication:t.publication,manifest:t.fixture.manifest}],signal);
@@ -100,14 +99,10 @@ it("recovers a fenced legacy delete against central bytes, preserving the legacy
   await expect(lifecycle.recoverPending(scope,signal,check)).resolves.toBe(0);
   expect(await readFile(centralPath)).toEqual(originalBytes);
   await t.references.beginDeletion(version,action.operation_id,check);
-  wrongRoot=true;
-  await expect(lifecycle.execute(action,context,signal,check)).rejects.toThrow("material_deletion_root_changed");
+  await expect(lifecycle.recoverPending(scope,signal,check)).resolves.toBe(0);
+  await expect(lifecycle.execute(action,context,signal,check)).rejects.toThrow("material_deletion_requires_new_operation");
   expect(await readFile(centralPath)).toEqual(originalBytes);
-  wrongRoot=false;
-  expect(await lifecycle.execute(action,context,signal,check)).toMatchObject({kind:"deleted",operation_id:action.operation_id});
-  await expect(readFile(centralPath)).rejects.toMatchObject({code:"ENOENT"});
   expect(await readFile(workspaceFile)).toEqual(originalBytes);
   expect((await store.operation(action.operation_id))?.deletion?.files.some(row=>row.root==="workspace")).toBe(true);
-  expect(await lifecycle.execute(action,context,signal,check)).toMatchObject({kind:"deleted",operation_id:action.operation_id});
  }finally{await rm(t.root,{recursive:true,force:true});}
 },60_000);

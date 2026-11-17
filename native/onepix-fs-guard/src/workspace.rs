@@ -1565,12 +1565,15 @@ mod implementation {
     fn remove_owned_files(lease:&Path,path:&Path,raw:Value)->Result<Value,E>{
         let request:RemoveOwnedFiles=serde_json::from_value(raw).map_err(|_|E::InvalidEntry)?;
         if request.schema_version!=2||request.kind!="remove_owned_files"||!hex(&request.operation_id)||request.files.is_empty()||request.files.len()>128{return Err(E::InvalidEntry)}
-        let root=Root::open(lease,path,&request.lease_id,&request.root_identity)?;
-        let mut targets=Vec::new();let mut total=0u64;let mut paths=std::collections::BTreeSet::new();
+        let mut total=0u64;let mut paths=std::collections::BTreeSet::new();
         for entry in &request.files{
-            let parts=entry.path.split('/').collect::<Vec<_>>();let task=if parts.first()==Some(&"onepix-output"){if parts.len()<5||parts[2]!="media"||parts[1]!=parts[3]{return Err(E::InvalidEntry)}parts[1]}else{if parts.len()<2{return Err(E::InvalidEntry)}parts[0]};
+            let (task, _) = entry.path.split_once('/').ok_or(E::InvalidEntry)?;
             if !valid_path(&entry.path)||!task.starts_with("task_")||task.len()!=31||!task[5..].bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit())||!hex(&entry.sha256)||entry.byte_count>MAX_BYTES||!paths.insert(entry.path.clone()){return Err(E::InvalidEntry)}
             total=total.checked_add(entry.byte_count).ok_or(E::InvalidEntry)?;if total>2*MAX_BYTES{return Err(E::InvalidEntry)}
+        }
+        let root=Root::open(lease,path,&request.lease_id,&request.root_identity)?;
+        let mut targets=Vec::new();
+        for entry in &request.files{
             let endpoint=match Endpoint::open(&root.file,&entry.path){Ok(value)=>value,Err(E::NotFound)=>continue,Err(e)=>return Err(e)};
             let held=match Held::mutation(&endpoint.parent,endpoint.name.to_str().map_err(|_|E::InvalidEntry)?,false){Ok(value)=>value,Err(E::NotFound)=>continue,Err(e)=>return Err(e)};
             if platform::opaque(held.id)!=entry.identity||digest_file(&held.file,entry.byte_count)?!=(entry.sha256.clone(),entry.byte_count){return Err(E::IdentityChanged)}

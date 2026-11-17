@@ -5,10 +5,9 @@ import {
   type AssetPublicationV1,
   type ResourceScope,
 } from "@onepix/domain";
-import { FileAssetPublicationStore, type FsArtifactStore } from "@onepix/persistence";
-import type { NativeSourceClient, NativeSourceReader } from "../native-fs-guard/source-client.js";
-import { assetPackageManifestPath, NativeAssetPackageReader, type NativeAssetPackageRoot } from "../utility/assets/package-reader.js";
-import { assertManagedPayloadPaths, nativeAssetPayloadSpecifications } from "../utility/assets/publication-owner.js";
+import { FileAssetPublicationStore } from "@onepix/persistence";
+import type { NativeSourceClient } from "../native-fs-guard/source-client.js";
+import { NativeAssetPackageReader, type NativeAssetPackageRoot } from "../utility/assets/package-reader.js";
 
 type RootBinding = AssetPublicationV1["root_binding"];
 type BoundRoot = NativeAssetPackageRoot & { readonly binding: RootBinding; readonly relativePrefix: string };
@@ -19,11 +18,9 @@ interface Options {
   readonly root: string;
   readonly tasksRoot: string;
   readonly source: Pick<NativeSourceClient, "root" | "withFile">;
-  readonly artifacts: Pick<FsArtifactStore, "restoreMissingStream">;
-  locateLegacy?(publication: AssetPublicationV1, signal: AbortSignal, binding: RootBinding): Promise<NativeAssetPackageRoot>;
 }
 
-/** The retained publication is immutable. Only its physical location changes on migration. */
+/** Opens central packages using their committed managed binding or a retained migration binding. */
 export class ManagedAssetStorage {
   readonly packages: NativeAssetPackageReader;
   private readonly publications: FileAssetPublicationStore;
@@ -32,7 +29,7 @@ export class ManagedAssetStorage {
     this.publications = new FileAssetPublicationStore(options.root);
     this.packages = new NativeAssetPackageReader({
       source: options.source,
-      locate: (publication, signal, candidate) => this.locate(publication, signal, candidate),
+      locate: (publication, signal) => this.locate(publication, signal),
     });
   }
 
@@ -71,23 +68,7 @@ export class ManagedAssetStorage {
       .verifyPublication(intent, signal);
   }
 
-  async migrateRetained(signal: AbortSignal): Promise<number> {
-    signal.throwIfAborted();
-    let unavailable = 0;
-    for (const publication of await this.publications.listLegacyPublications()) {
-      try {
-        await this.locate(publication, signal);
-      } catch (error) {
-        // Keep any unavailable closure at its original location for later verification.
-        signal.throwIfAborted();
-        if (!(error instanceof Error) || error.message !== "asset_deleted") unavailable += 1;
-      }
-    }
-    signal.throwIfAborted();
-    return unavailable;
-  }
-
-  async locate(publication: AssetPublicationV1, signal = new AbortController().signal, candidate?: RootBinding): Promise<BoundRoot> {
+  async locate(publication: AssetPublicationV1, signal = new AbortController().signal): Promise<BoundRoot> {
     signal.throwIfAborted();
     const state = await this.publications.load(publication.operation_id);
     if (!state?.receipt || !same(state.receipt, publication)) throw Error("asset_publication_identity_conflict");
@@ -95,77 +76,6 @@ export class ManagedAssetStorage {
     if (publication.root_binding.root_id === MANAGED_ASSET_ROOT_ID && !same(location.binding, publication.root_binding)) {
       throw Error("asset_root_unbound");
     }
-    if (location.binding.root_id === MANAGED_ASSET_ROOT_ID) {
-      if (candidate && !same(candidate, location.binding)) throw Error("asset_root_unbound");
-      return this.managedRoot(publication.publication_task_id, location.binding, signal);
-    }
-
-    return this.publications.withLocationMigration(publication.version, async () => {
-      signal.throwIfAborted();
-      const current = await this.publications.loadLocation(publication.version);
-      if (current.binding.root_id === MANAGED_ASSET_ROOT_ID) {
-        if (candidate && !same(candidate, current.binding)) throw Error("asset_root_unbound");
-        return this.managedRoot(publication.publication_task_id, current.binding, signal);
-      }
-
-      assertManagedPayloadPaths(state.intent.manifest);
-      const binding = await this.binding(publication.version.scope, signal);
-      if (candidate && !same(candidate, binding)) throw Error("asset_root_unbound");
-      const root: BoundRoot = { path: this.options.tasksRoot, identity: binding.identity, revision: 0, binding, relativePrefix: publication.publication_task_id };
-      const staged = new NativeAssetPackageReader({ source: this.options.source, locate: async () => root });
-      const missing = await staged.missingStagedFiles(publication, state.intent.manifest, signal);
-      if (missing.length) await this.restore(publication, state.intent.manifest, current.binding, missing, signal);
-
-      await this.publications.commitLocation(publication.version, current.revision, binding, async () => {
-        await staged.verifyPublication(publication, signal);
-        signal.throwIfAborted();
-      });
-      return root;
-    });
+    return this.managedRoot(publication.publication_task_id, location.binding, signal);
   }
-
-  private async restore(publication: AssetPublicationV1, manifest: AssetPublicationIntentV1["manifest"], binding: RootBinding, missing: readonly string[], signal: AbortSignal): Promise<void> {
-    if (!this.options.locateLegacy) throw Error("asset_root_unbound");
-    const root = await this.options.locateLegacy(publication, signal, binding);
-    const observedBinding = { ...binding, revision: root.revision };
-    if (root.identity !== binding.identity || root.binding && !same(root.binding, observedBinding)) throw Error("asset_root_unbound");
-    const legacy = new NativeAssetPackageReader({ source: this.options.source, locate: async () => ({ ...root, binding: observedBinding }) });
-    await legacy.verifyPublication(publication, signal);
-
-    const specs = nativeAssetPayloadSpecifications(manifest);
-    const admit = async () => signal.throwIfAborted();
-    for (const path of missing) {
-      const spec = specs.find(item => item.relative_path === path)!;
-      const entry = manifest.entries.find(item => item.path === path);
-      const store = (chunks: AsyncIterable<Uint8Array>) => this.options.artifacts.restoreMissingStream({
-        task_id: publication.publication_task_id,
-        path,
-        kind: entry?.metadata.kind ?? "manifest",
-        size: spec.byte_count,
-        sha256: spec.sha256,
-        chunks,
-        admit,
-      });
-      if (path === assetPackageManifestPath) {
-        const bytes = Buffer.from(`${canonicalCreationValue(manifest)}\n`);
-        await store((async function* () {
-          for (let offset = 0; offset < bytes.length; offset += 262144) yield bytes.subarray(offset, offset + 262144);
-        })());
-      } else {
-        await legacy.withEntry(publication, entry!, reader => store(assetChunks(reader, signal)), signal);
-      }
-    }
-  }
-}
-
-async function* assetChunks(reader: NativeSourceReader, signal: AbortSignal) {
-  for (let position = 0; position < reader.size;) {
-    signal.throwIfAborted();
-    const buffer = new Uint8Array(Math.min(262144, reader.size - position));
-    const { bytesRead } = await reader.read(buffer, 0, buffer.length, position);
-    if (!bytesRead) throw Error("asset_source_truncated");
-    position += bytesRead;
-    yield buffer.subarray(0, bytesRead);
-  }
-  await reader.verify();
 }

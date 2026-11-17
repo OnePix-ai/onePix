@@ -1,7 +1,7 @@
 import {expect,it,vi} from "vitest";
 import {join} from "node:path";
 import {rm,writeFile} from "node:fs/promises";
-import {publishedAssetFixture} from "../../../../packages/persistence/test/asset-publication-fixture.js";
+import {publishedAssetFixture,seedMigratedAssetLocation} from "../../../../packages/persistence/test/asset-publication-fixture.js";
 import {loadCurrentScriptToVideoSkill} from "../../../../tests/support/current-planning-skill.js";
 import {FileTaskSessionStore,FsProjectRepository,TaskResourceStore,FileAssetCatalogStore,FileWorkspaceOwnerStore,FileCreationJournalStore,FileAssetPublicationStore} from "@onepix/persistence";
 import {ProjectFileService} from "../../src/main/project-file-service.js";
@@ -12,10 +12,9 @@ import {CreationTaskSessionService} from "../../src/utility/task-session/creatio
 import {DesktopCreationRunnerFactory} from "../../src/utility/task-session/creation-runner-factory.js";
 import {creationModelFixture} from "./creation-model-fixture.js";
 import {createCreatorAssetCommands} from "../../../../packages/node-engine/src/internal/utility/assets/commands.js";
-import {ManagedAssetStorage} from "../../../../packages/node-engine/src/internal/shared/managed-asset-storage.js";
 const forbidden=():never=>{throw Error("unrelated paid effect");};
-it.each([false,true,"plain","plain-interrupted","plain-malformed","package-interrupted","maintenance","unbound","missing","changed","old-unbound","managed"] as const)("the normal creator queries and adopts a published version through original Main action authority (technical=%s)",async variant=>{
- const technical=variant===true||variant==="package-interrupted",maintenanceCase=variant==="maintenance",unboundCase=variant==="unbound"||variant==="old-unbound",unavailableCase=unboundCase||variant==="missing"||variant==="changed";
+it.each([false,true,"plain","plain-interrupted","plain-malformed","package-interrupted","maintenance","unbound","missing","changed","interrupted-unbound","managed"] as const)("the normal creator queries and adopts a published version through original Main action authority (technical=%s)",async variant=>{
+ const technical=variant===true||variant==="package-interrupted",maintenanceCase=variant==="maintenance",unboundCase=variant==="unbound"||variant==="interrupted-unbound",unavailableCase=unboundCase||variant==="missing"||variant==="changed";
  let configure:Parameters<typeof publishedAssetFixture>[0];
  if(variant==="plain"||variant==="plain-interrupted"||variant==="plain-malformed"){
   const {PNG}=await import("pngjs"),{compileMediaAssetManifest,canonicalCreationValue}=await import("@onepix/application"),{createHash}=await import("node:crypto"),bytes=variant==="plain-malformed"?new Uint8Array([1,2,3]):PNG.sync.write(new PNG({width:1,height:1})),digest=createHash("sha256").update(bytes).digest("hex");
@@ -27,15 +26,46 @@ it.each([false,true,"plain","plain-interrupted","plain-malformed","package-inter
  }
  const t=await publishedAssetFixture(configure),clock={now:()=>new Date("2026-10-20T00:00:00.000Z")},resources=new TaskResourceStore(t.tasksRoot),projects=new FsProjectRepository(join(t.root,"projects")),metadata=new FileTaskSessionStore(t.root);
  await new FileAssetCatalogStore(t.root).select(t.publication,t.fixture.manifest,0,new AbortController().signal);
- if(unboundCase)await t.publications.commitLocation(t.publication.version,0,{...t.publication.root_binding,revision:1},async()=>{});
- const front=join(t.scopeRoot,"onepix-output",t.publication.publication_task_id,"media",t.publication.publication_task_id,"front.png");
- if(variant==="missing"||variant==="managed")await rm(front);if(variant==="changed")await writeFile(front,new Uint8Array([9,9,9]));
+ const assetStorage=t.managedStorage;
+ if(unboundCase){
+  const binding=await assetStorage.binding(t.publication.version.scope);
+  await seedMigratedAssetLocation(t.root,t.publication.version,{...binding,identity:t.publication.root_binding.identity});
+ }
+ const front=join(t.tasksRoot,t.publication.publication_task_id,"front.png");
+ if(variant==="missing")await rm(front);if(variant==="changed")await writeFile(front,new Uint8Array([9,9,9]));
+ if(variant==="managed")await rm(join(t.scopeRoot,"onepix-output"),{recursive:true});
  const files=new ProjectFileService({...t.native,globalWorkspaceRoot:t.scopeRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({...t.native,globalWorkspaceRoot:t.scopeRoot,projects}),agentDocuments:{ingest:forbidden,deleteIfOwned:async()=>false},shell:{openPath:async()=>""}});
- const assetStorage=variant==="managed"?new ManagedAssetStorage({root:t.root,tasksRoot:t.tasksRoot,source:t.native.nativeSource,artifacts:t.artifacts}):undefined;
- const authority=new WorkspaceAuthority({root:t.root,tasksRoot:t.tasksRoot,files,now:()=>clock.now().getTime(),...(assetStorage?{assetStorage}:{})});
+ const authority=new WorkspaceAuthority({root:t.root,tasksRoot:t.tasksRoot,files,assetStorage,now:()=>clock.now().getTime()});
  let cachedRequest:Parameters<WorkspaceAuthority["assetAdmission"]>[0]|undefined,cacheChecked=false;
  const admission=authority.assetAdmission.bind(authority),visits=variant===false?vi.spyOn(FileCreationJournalStore.prototype,"visit"):undefined;
- if(variant===false)authority.assetAdmission=async(request,signal)=>{const proof=await admission(request,signal);if(request.command.operation==="adopt"&&!request.preflight_only&&!cacheChecked){cacheChecked=true;cachedRequest=request;const before=visits!.mock.calls.length;expect(await admission(request,signal)).toEqual(proof);expect(visits!.mock.calls.length-before).toBe(0);const detached=structuredClone(proof);proof.target_root.root_id="root_caller_mutation";try{expect(await admission(request,signal)).toEqual(detached);}finally{proof.target_root.root_id=detached.target_root.root_id;}const unavailable=vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockRejectedValue(Error("original source unavailable"));try{await expect(admission(request,signal)).rejects.toThrow("original source unavailable");}finally{unavailable.mockRestore();}const root=await files.workspaceRoot({kind:"global"}),changedRoot={...root,root_identity:(root.root_identity.slice(0,-1)+(root.root_identity.endsWith("0")?"1":"0")) as typeof root.root_identity},roots=vi.spyOn(files,"workspaceRoot").mockResolvedValue(changedRoot);try{await expect(admission(request,signal)).rejects.toThrow("workspace_owner_mismatch");}finally{roots.mockRestore();}const now=vi.spyOn(clock,"now").mockReturnValue(new Date("2026-10-20T00:05:00.001Z"));try{await expect(admission(request,signal)).rejects.toThrow("workspace_time_expired");}finally{now.mockRestore();}}return proof;};
+ if(variant===false)authority.assetAdmission=async(request,signal)=>{
+  const proof=await admission(request,signal);
+  if(request.command.operation!=="adopt"||request.preflight_only||cacheChecked)return proof;
+  cacheChecked=true;
+  cachedRequest=request;
+  const firstVisitCount=visits!.mock.calls.length;
+  expect(await admission(request,signal)).toEqual(proof);
+  expect(visits!.mock.calls.length-firstVisitCount).toBe(0);
+  const detached=structuredClone(proof);
+  proof.target_root.root_id="root_caller_mutation";
+  try { expect(await admission(request,signal)).toEqual(detached); }
+  finally { proof.target_root.root_id=detached.target_root.root_id; }
+  const unavailable=vi.spyOn(FileAssetPublicationStore.prototype,"findPublication").mockRejectedValue(Error("original source unavailable"));
+  try { await expect(admission(request,signal)).rejects.toThrow("original source unavailable"); }
+  finally { unavailable.mockRestore(); }
+  const ordinaryWorkspace=vi.spyOn(files,"workspaceRoot").mockRejectedValue(Error("ordinary workspace unavailable"));
+  try {
+   await expect(admission(request,signal)).resolves.toEqual(detached);
+   expect(ordinaryWorkspace).not.toHaveBeenCalled();
+  } finally { ordinaryWorkspace.mockRestore(); }
+  const managedRoot=vi.spyOn(assetStorage,"binding").mockRejectedValue(Error("asset_root_unbound"));
+  try { await expect(admission(request,signal)).rejects.toThrow("asset_root_unbound"); }
+  finally { managedRoot.mockRestore(); }
+  const expiredClock=vi.spyOn(clock,"now").mockReturnValue(new Date("2026-10-20T01:00:00.000Z"));
+  try { await expect(admission(request,signal)).rejects.toThrow("workspace_time_expired"); }
+  finally { expiredClock.mockRestore(); }
+  return proof;
+ };
  const entryOptions={root:t.root,sourceTasksRoot:t.tasksRoot,clock,metadata,tasks:t.tasks,workspaces:t.workspaces,artifacts:t.artifacts,kernel:{cancel:async()=>{},startWithAcceptance:forbidden},snapshots:{retainForTasks:forbidden}};let entry=new DesktopCreationEntry(entryOptions);
  const service=new CreationTaskSessionService({entry,clock,metadata,planner:{approve:forbidden,cancel:forbidden,get:forbidden,plan:forbidden,recoverGenerate:forbidden,reject:forbidden}}),id=`task_session_${"a".repeat(26)}`;
  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Reuse a cup",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:10,cost_policy:{kind:"unknown_allowed"}}}});
@@ -51,7 +81,7 @@ it.each([false,true,"plain","plain-interrupted","plain-malformed","package-inter
   return{schema_version:2,type:"reply",assistant_message:"Asset adopted",rolling_summary:"Reused a cup"};
  }});
  const skill=await loadCurrentScriptToVideoSkill();
- const runners=()=>new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{await authority.describe(id);return createCreatorAssetCommands({root:t.root,binding,bridge:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal)},packages:assetStorage?.packages??t.reader,resources,artifacts:t.artifacts}).map(command=>({...command,...(command.reconcile?{reconcile:async(input:unknown,context:import("@onepix/agent-execution").AgentCommandExecutionContext)=>{try{return await command.reconcile!(input,context);}catch(error){nativeErrors.push(`reconcile:${error instanceof Error?error.message:String(error)}`);throw error;}}}:{}),execute:async(input,context)=>{try{if(command.id==="assets.adopt"){adoptDispatches++;if(variant==="old-unbound")throw Error("asset_root_unbound");}if(maintenanceCase){const owned=await binding.resolve(context,"execute");expect(owned.original.local_tool_policy?.asset_access?.write_global).toBe(false);}if(technical&&command.id==="assets.archive"){const owned=await binding.resolve(context,"execute");return await authority.assetAdmission({session_id:id,action_id:owned.action.event_id,command:input as import("@onepix/agent-contracts").AssetWorkspaceCommandV1},context.signal);}return await command.execute(input,context);}catch(error){nativeErrors.push(error instanceof Error?error.message:String(error));throw error;}}}));}});
+ const runners=()=>new DesktopCreationRunnerFactory({entry,runtime:model.runtime,catalogChanges:async(scope,after)=>({schema_version:1,scope,system_inventory_digest:"a".repeat(64),after_revision:after,through_revision:after,catalog_revision:after,items:[]}),skills:{resolve:()=>skill},verifyArtifact:async()=>{},commands:async(_state,binding)=>{await authority.describe(id);return createCreatorAssetCommands({root:t.root,binding,bridge:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal)},packages:assetStorage.packages,resources,artifacts:t.artifacts}).map(command=>({...command,...(command.reconcile?{reconcile:async(input:unknown,context:import("@onepix/agent-execution").AgentCommandExecutionContext)=>{try{return await command.reconcile!(input,context);}catch(error){nativeErrors.push(`reconcile:${error instanceof Error?error.message:String(error)}`);throw error;}}}:{}),execute:async(input,context)=>{try{if(command.id==="assets.adopt"){adoptDispatches++;if(variant==="interrupted-unbound")throw Error("asset_root_unbound");}if(maintenanceCase){const owned=await binding.resolve(context,"execute");expect(owned.original.local_tool_policy?.asset_access?.write_global).toBe(false);}if(technical&&command.id==="assets.archive"){const owned=await binding.resolve(context,"execute");return await authority.assetAdmission({session_id:id,action_id:owned.action.event_id,command:input as import("@onepix/agent-contracts").AssetWorkspaceCommandV1},context.signal);}return await command.execute(input,context);}catch(error){nativeErrors.push(error instanceof Error?error.message:String(error));throw error;}}}));}});
  const {NativeAssetPackageHydration}=await import("../../../../packages/node-engine/src/internal/utility/assets/hydration-owner.js");
  const {NativeAdoptedImages}=await import("../../../../packages/node-engine/src/internal/utility/assets/adopted-image-sources.js"),prepareInterrupted=variant==="plain-interrupted"||variant==="plain-malformed"||variant==="package-interrupted"?vi.spyOn(variant==="package-interrupted"?NativeAssetPackageHydration.prototype:NativeAdoptedImages.prototype,"prepare").mockRejectedValueOnce(Error("fixture_after_original_adoption_commit")):undefined;
  const interrupted=variant==="plain-interrupted"||variant==="plain-malformed"||variant==="package-interrupted",appendOriginal=entry.journal.append.bind(entry.journal),crashBeforeObservation=interrupted?vi.spyOn(entry.journal,"append").mockImplementation(async(event,revision)=>{if(event.payload.type==="action.observation"&&event.payload.status==="unknown")throw Error("fixture_process_crash_before_observation");return appendOriginal(event,revision);}):undefined;
@@ -59,14 +89,14 @@ it.each([false,true,"plain","plain-interrupted","plain-malformed","package-inter
  await entry.controller.send({task_session_id:id,event_id:"reuse_asset",text:maintenanceCase?"Find Cup, adopt its exact version, archive Cup asset and restore Cup asset in the library":"Find Cup and adopt its exact version"});
  const firstContinue=entry.controller.continue({task_session_id:id,continuation_id:"asset_run",model_call_limit:5,tool_call_limit:5,signal:new AbortController().signal});if(interrupted)await expect(firstContinue).resolves.toEqual({status:"blocked",reason:"fixture_process_crash_before_observation"});else await firstContinue;crashBeforeObservation?.mockRestore();
  if(variant==="plain-interrupted"||variant==="plain-malformed"||variant==="package-interrupted"){prepareInterrupted!.mockRestore();entry=new DesktopCreationEntry(entryOptions);entry.controller.dependencies.runners=runners();await entry.controller.continue({task_session_id:id,continuation_id:"asset_run",model_call_limit:5,tool_call_limit:5,signal:new AbortController().signal});}
- if(variant==="old-unbound")await entry.controller.continue({task_session_id:id,continuation_id:"asset_run",model_call_limit:5,tool_call_limit:5,signal:new AbortController().signal});
+ if(variant==="interrupted-unbound")await entry.controller.continue({task_session_id:id,continuation_id:"asset_run",model_call_limit:5,tool_call_limit:5,signal:new AbortController().signal});
  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
  const observations=events.flatMap(event=>event.payload.type==="action.observation"||event.payload.type==="action.reconciliation"?[event.payload]:[]);
  if(variant==="package-interrupted"){const settled=observations.find(row=>row.status==="succeeded"&&!!row.output&&typeof row.output==="object"&&"asset_package"in row.output)!;expect(settled).toBeDefined();expect(observations.map(row=>row.status)).toEqual(["succeeded","succeeded","failed"]);expect(observations[1]).toEqual(settled);}
  if(unavailableCase){
   expect(observations[0]).toMatchObject({status:"succeeded",output:{items:[{availability:unboundCase?"root-unbound":variant,adoptable:false}]}});
   expect(observations.at(-1)).toMatchObject({status:"failed",output:{code:variant==="changed"?"asset_source_invalid":"asset_source_unavailable",applied:false,phase:"preflight"}});
-  expect(observations).toHaveLength(variant==="old-unbound"?3:2);expect(index).toBe(3);expect(adoptDispatches).toBe(1);
+  expect(observations).toHaveLength(variant==="interrupted-unbound"?3:2);expect(index).toBe(3);expect(adoptDispatches).toBe(1);
   expect(await t.artifacts.list((await new FileWorkspaceOwnerStore(t.root).get(id))!.task_id)).toEqual([]);
   return;
  }
@@ -74,7 +104,7 @@ it.each([false,true,"plain","plain-interrupted","plain-malformed","package-inter
  if(variant==="plain"||variant==="plain-interrupted"){expect(nativeErrors.filter(value=>value!=="fixture_after_original_adoption_commit")).toEqual([]);expect(adoptDispatches).toBe(1);const adopted=observations.find(row=>row.status==="succeeded"&&!!row.output&&typeof row.output==="object"&&"adopted_images"in row.output)!;expect(adopted).toBeDefined();const receipt=adopted?.output as unknown as import("@onepix/domain").AssetAdoptionReceiptV1;expect(adopted).toMatchObject({status:"succeeded",output:{adopted_images:[{entry_id:"front",artifact:{task_id:receipt.target_task_id,kind:"image",digest:receipt.entries[0]!.target.digest}}]}});return;}
  expect(nativeErrors).toEqual(variant==="package-interrupted"?["fixture_after_original_adoption_commit","creation_management_action_not_authorized"]:maintenanceCase||!technical?[]:["creation_management_action_not_authorized"]);if(maintenanceCase){expect(observations[2]).toMatchObject({status:"succeeded",output:{status:"archived"}});expect(observations[3]).toMatchObject({status:"succeeded",output:{status:"restored"}});expect(await t.references.lifecycle(t.publication.version)).toMatchObject({revision:2,archived:false});}else{expect(observations[2]).toMatchObject({status:"failed",output:{schema_version:1,saved:false,applied:false,rejection:{code:"scope_denied",reason:"creation_management_action_not_authorized"}}});expect((await t.references.lifecycle(t.publication.version)).archived).toBe(false);}expect(observations[0]).toMatchObject({status:"succeeded",output:{items:[{version:t.publication.version,assessment:"unassessed"}]}});
  expect(observations[1]).toMatchObject({status:"succeeded",output:{version:t.publication.version,entries:expect.any(Array)}});
- if(assetStorage)expect((await t.publications.loadLocation(t.publication.version)).binding).toEqual(await assetStorage.binding(t.publication.version.scope));
+ expect((await t.publications.loadLocation(t.publication.version)).binding).toEqual(await assetStorage.binding(t.publication.version.scope));
  const receipt=observations[1]!.output as unknown as import("@onepix/domain").AssetAdoptionReceiptV1;
  if(technical){
   const output=observations[1]!.output as unknown as {adopted_images:{entry_id:string;artifact:import("@onepix/domain").ArtifactRef;binding:import("@onepix/domain").AssetSourceBindingV1}[]};

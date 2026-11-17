@@ -5,8 +5,8 @@ import type {ResourceScope} from "@onepix/domain";
 import {requireAssetManagementIntent} from "../../../../packages/node-engine/src/internal/utility/assets/management-authority.js";
 const globalScope={kind:"global" as const},project={kind:"project" as const,project_id:`project_${"a".repeat(26)}`},version={scope:globalScope,asset_id:"cup",revision:1,digest:"a".repeat(64)},policy={asset_access:{read_global:true,write_global:false,read_projects:[project.project_id]},asset_publication:{write_global:false}};
 const execution=(message:string,scope:ResourceScope=globalScope)=>({task_session_id:"task_session_"+"a".repeat(26),access:{actor:"agent" as const,task_scope:scope,allow_global:true,allow_global_write:false},management_evidence:{task_session_id:"task_session_"+"a".repeat(26),event_id:"original_user",sequence:1,message,digest:createHash("sha256").update(message).digest("hex"),scope}});
-it.each(["archive","restore","edit","rebind","copy"] as const)("issues only the requested %s global maintenance authority from authentic user intent",operation=>{
- const command={schema_version:1,operation,version,...(operation==="archive"||operation==="restore"?{expected_lifecycle_revision:0}:operation==="edit"?{name:"New cup"}:operation==="rebind"?{expected_revision:0}:{asset_id:"copy_cup"})} as AssetWorkspaceCommandV1;
+it.each(["archive","restore","edit","copy"] as const)("issues only the requested %s global maintenance authority from authentic user intent",operation=>{
+ const command={schema_version:1,operation,version,...(operation==="archive"||operation==="restore"?{expected_lifecycle_revision:0}:operation==="edit"?{name:"New cup"}:{asset_id:"copy_cup"})} as AssetWorkspaceCommandV1;
  expect(requireAssetManagementIntent(execution(`${operation} Cup asset in the library`),command,policy,"Cup")?.event_id).toBe("original_user");
 });
 it("does not derive global writes from generic work, model assertions, read access or an implicit project-to-global request",()=>{

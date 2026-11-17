@@ -22,10 +22,12 @@ it("deletes generation history but protects the managed publication owner and ad
  const request = {...test.fixture.request,target_scope:{kind:"global" as const}};
  await test.workspaces.create({schema_version:1,task_id:request.target_task_id,display_title:"Reuse after deletion",output_policy:"global",created_at:at,updated_at:at});
  await test.tasks.saveMetadata(request.target_task_id,{task_id:request.target_task_id,status:"pending",created_at:at,input:{}});
- const authority = new DualScopeAssetAdoptionAuthority({source:{authorize:async version=>({version,root_binding:test.publication.root_binding,authorization_digest:"e".repeat(64)})},target:{authorize:async req=>({target_task_id:req.target_task_id,target_work:req.target_work,target_scope:req.target_scope,admission_digest:"f".repeat(64)})}});
+ const location = await test.publications.loadLocation(test.publication.version);
+ const authority = new DualScopeAssetAdoptionAuthority({source:{authorize:async version=>({version,root_binding:location.binding,authorization_digest:"e".repeat(64)})},target:{authorize:async req=>({target_task_id:req.target_task_id,target_work:req.target_work,target_scope:req.target_scope,admission_digest:"f".repeat(64)})}});
  const resources = new TaskResourceStore(test.tasksRoot);
- const adopted = await new AssetAdoptionService({authority,store:new FileAssetAdoptionStore(test.root),source:{open:async()=>({manifest,publication:test.publication}),read:(_admission,entry,signal)=>test.reader.readEntry(test.publication,entry,signal)},target:new NativeAssetAdoptionMaterializer({resources,artifacts:test.artifacts,revalidate:(admission,signal)=>authority.revalidate(admission,signal)})}).adopt(request,signal);
+ const adopted = await new AssetAdoptionService({authority,store:new FileAssetAdoptionStore(test.root),source:{open:async()=>({manifest,publication:test.publication,location}),read:(_admission,entry,signal)=>test.reader.readEntry(test.publication,entry,signal)},target:new NativeAssetAdoptionMaterializer({resources,artifacts:test.artifacts,revalidate:(admission,signal)=>authority.revalidate(admission,signal)})}).adopt(request,signal);
  expect(adopted.version.digest).toBe(test.publication.version.digest);
+ expect(adopted.publication_digest).toBe(assetFixtureHash(test.publication));
  expect(adopted.entries.every(entry=>entry.target.task_id===request.target_task_id)).toBe(true);
  const lifecycle = new AssetLifecycleService({references:test.references,authorize:async()=>undefined});
  await lifecycle.archive(test.publication.version);

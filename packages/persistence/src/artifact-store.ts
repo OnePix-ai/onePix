@@ -162,16 +162,7 @@ export class FsArtifactStore implements ArtifactStore {
   }
 
   /** Same pending/manifest publication transaction with a bounded host-owned byte stream. */
-  putStream(input:ArtifactStreamPutRequest):Promise<ArtifactRecord>{
-    return this.#putStream(input, false);
-  }
-
-  /** Restore an absent file from authenticated bytes without replacing any published file. */
-  restoreMissingStream(input: ArtifactStreamPutRequest): Promise<ArtifactRecord> {
-    return this.#putStream(input, true);
-  }
-
-  async #putStream(input:ArtifactStreamPutRequest, restoreMissing:boolean):Promise<ArtifactRecord>{
+  async putStream(input:ArtifactStreamPutRequest):Promise<ArtifactRecord>{
     return this.#enqueue(async()=>{try{
       if(typeof input.admit!=="function"||!Number.isSafeInteger(input.size)||input.size<0||input.size>MAX_ARTIFACT_BYTES||!/^[a-f0-9]{64}$/u.test(input.sha256)||typeof input.chunks?.[Symbol.asyncIterator]!=="function")throw new StorageFailure();
       const request=parsePutRequest({task_id:input.task_id,path:input.path,kind:input.kind,bytes:new Uint8Array(),admit:input.admit});
@@ -181,19 +172,9 @@ export class FsArtifactStore implements ArtifactStore {
         const existing=manifest.artifacts.find(row=>row.path.toLowerCase()===request.path.toLowerCase());
         if(existing){
           if(!recordMatchesRequest(existing,request,input.sha256,input.size))throw new StorageFailure();
-          const target = restoreMissing
-            ? await ensureArtifactTarget(taskDirectory, existing.path)
-            : await findArtifactTarget(taskDirectory, existing.path);
+          const target = await findArtifactTarget(taskDirectory, existing.path);
           if (!target) throw new StorageFailure();
-          if (restoreMissing && !await artifactTargetExists(target)) {
-            const pending = await loadPendingArtifact(taskDirectory, request.task_id);
-            if (pending && !artifactRecordsEqual(pending, existing)) throw new StorageFailure();
-            if (!await recoverUnpublishedArtifact(target, existing, undefined, taskDirectory, input.admit)) {
-              await writeArtifactAtomically(target, input, taskDirectory, input.admit);
-            }
-          } else {
-            await recoverArtifactPublication(target, input.admit);
-          }
+          await recoverArtifactPublication(target, input.admit);
           await verifyStreamedArtifact(taskDirectory,existing);await input.admit();await clearMatchingPendingArtifact(taskDirectory,existing);return existing;
         }
         const pending=await loadPendingArtifact(taskDirectory,request.task_id);

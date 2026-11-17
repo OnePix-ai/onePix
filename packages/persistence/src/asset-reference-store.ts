@@ -53,7 +53,17 @@ export class FileAssetReferenceStore implements AssetReferenceStore {
    const id=`deleted:${hash({scope:version.scope,asset_id:version.asset_id})}`,value=deletionSchema.parse({schema_version:1,id,version,operation_id:operationId});await writeAgentRecord(this.root,namespace,id,value,{check,assertActive:()=>undefined},{createOnly:true});return value;
   });
  }
- private async active(edges:readonly AssetReferenceEdgeV1[]){const rows=[];for(const edge of edges)if(edge.relation==="publication"||!edge.from.task_id||!await this.retired(edge.from.task_id))rows.push(edge);return rows;}
+ private async active(edges: readonly AssetReferenceEdgeV1[], matchesGraph: (edge: AssetReferenceEdgeV1) => boolean) {
+  const publications = new FileAssetPublicationStore(this.root);
+  const rows = [];
+  for (const edge of edges) {
+   if (edge.relation === "publication") {
+    if (matchesGraph(edge) && await publications.isRetiredPublicationOrigin(edge)) continue;
+   } else if (edge.from.task_id && await this.retired(edge.from.task_id)) continue;
+   rows.push(edge);
+  }
+  return rows;
+ }
  private async graph(id: string) {
   return (await readOnlyAssetRecord(this.root, namespace, id, value => graphSchema.parse(value), value => value.id))?.graph ?? assetReferenceGraphSchema.parse({ schema_version: 1, revision: 0, edges: [] });
  }
@@ -74,8 +84,14 @@ export class FileAssetReferenceStore implements AssetReferenceStore {
    }
   });
  }
- async forTask(taskId: string) { return this.active((await this.graph(`task:${taskIdSchema.parse(taskId)}`)).edges); }
- async forVersion(version: AssetVersionRefV1) { return this.active((await this.graph(`version:${hash(assetVersionRefSchema.parse(version))}`)).edges); }
+ async forTask(taskId: string) {
+  const id = taskIdSchema.parse(taskId);
+  return this.active((await this.graph(`task:${id}`)).edges, edge => edge.from.task_id === id);
+ }
+ async forVersion(version: AssetVersionRefV1) {
+  const versionHash = hash(assetVersionRefSchema.parse(version));
+  return this.active((await this.graph(`version:${versionHash}`)).edges, edge => hash(edge.to) === versionHash);
+ }
  async lifecycle(version: AssetVersionRefV1) {
   const ref = assetVersionRefSchema.parse(version), id = `lifecycle:${hash(ref)}`;
   return await readOnlyAssetRecord(this.root, namespace, id, value => lifecycleSchema.parse(value), value => value.id) ?? { revision: 0, archived: false };
@@ -111,7 +127,7 @@ export class FileAssetReferenceStore implements AssetReferenceStore {
  }
  async withHistoryProtection<T>(taskId: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
   taskIdSchema.parse(taskId); signal.throwIfAborted();
-  // Retention can migrate an older publication before releasing its source.
+  // Validate the publication owner and live references under the same ordered leases as deletion.
   return withAgentRecordLease(this.root, "asset-publications-v1", "history-retention", () =>
    withAgentRecordLease(this.root, namespace, "history-retention", async () => { signal.throwIfAborted(); return operation(); }));
  }

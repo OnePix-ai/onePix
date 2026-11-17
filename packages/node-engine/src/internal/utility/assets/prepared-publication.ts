@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {assetPackageSchema,assetDefinitionSchema,assetVersionRefSchema,MANAGED_ASSET_ROOT_ID,type AssetPackageV1} from "@onepix/domain";
+import {assetPackageSchema,assetDefinitionSchema,assetVersionRefSchema,type AssetPackageV1} from "@onepix/domain";
 import {AssetPublicationService,assetPublicationIntentSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,compileAssetPackagePublication,type AssetPublicationIntentV1} from "@onepix/application";
 import {creationAdmissionIdentity,creationAdmissionAuthorization,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import {assertCreationAdmissionNotCancelled} from "../task-session/creation-cancellation.js";
@@ -49,16 +49,14 @@ export class NativePreparedAssetPublication {
  async preflight(admission:CreationAdmissionV2,signal:AbortSignal){
   await this.grant(admission,signal);
   const binding=await this.options.binding(admission,signal);
+  assertManagedAssetBinding(binding);
   if(binding.scope.kind!==admission.scope||binding.scope.kind==="project"&&binding.scope.project_id!==admission.project_id)throw Error("asset_publication_scope");
   const stages=this.stages(admission);
   for(const row of await this.options.artifacts.list(admission.task_id)){
    const key=/^production\/stages\/(publication_[a-f0-9]{64})\.json$/u.exec(row.path)?.[1];
    if(!key)continue;
    const proof=z.union([proofSchema,reuseSchema]).parse(await stages.read(key,signal));
-   if("intent"in proof&&proof.intent.root_binding.root_id!==MANAGED_ASSET_ROOT_ID){
-    const prior=await this.options.publications.load(proof.intent.operation_id);
-    if(!prior?.receipt||!same(prior.intent,proof.intent))throw Error("asset_publication_requires_new_operation");
-   }
+   if("intent"in proof)assertManagedAssetBinding(proof.intent.root_binding);
   }
  }
  private reuseKey(pkg:AssetPackageV1){return this.key(productionDigest(["read-only-version",pkg.id,pkg.revision]));}
@@ -71,11 +69,7 @@ export class NativePreparedAssetPublication {
   const operation=`asset_publish_${productionDigest([admission.operation_id,pkg.asset_id,pkg.id,pkg.revision]).slice(0,40)}`;
   const prior=await this.options.publications.load(operation),rawProof=await this.stages(admission).read(this.key(operation),signal),proof=rawProof===undefined?undefined:proofSchema.parse(rawProof);
   const originalIntent=proof?.intent??prior?.intent;
-  if(originalIntent&&originalIntent.root_binding.root_id!==MANAGED_ASSET_ROOT_ID){
-   if(!prior?.receipt||!proof||!same(proof.intent,prior.intent)||!same(proof.package,pkg))throw Error("asset_publication_requires_new_operation");
-   await this.options.packages.verifyPublication(prior.receipt,signal);
-   return assetPackageSchema.parse({...pkg,publication:prior.receipt.version});
-  }
+  if(originalIntent)assertManagedAssetBinding(originalIntent.root_binding);
   const binding=await this.options.binding(admission,signal);
   assertManagedAssetBinding(binding);
   const catalog=await this.options.catalog.list(pkg.scope),revision=originalIntent?.version.revision??Math.max(0,...catalog.entries.filter(row=>row.version.asset_id===pkg.asset_id).map(row=>row.version.revision))+1,compiled=await this.compile(admission,pkg,revision,signal);

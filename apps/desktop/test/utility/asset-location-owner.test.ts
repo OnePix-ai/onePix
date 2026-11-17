@@ -1,48 +1,47 @@
-import { expect, it, vi } from "vitest";
-import { cp, mkdir, rename, writeFile } from "node:fs/promises";
+import { expect, it } from "vitest";
+import { rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { publishedAssetFixture } from "../../../../packages/persistence/test/asset-publication-fixture.js";
-import { AssetLocationService,AssetAdoptionService } from "@onepix/application";
-import type {AssetPublicationV1} from "@onepix/domain";
+import { AssetLocationService } from "@onepix/application";
 import { AssetLocationOwner } from "../../../../packages/node-engine/src/internal/utility/assets/location-owner.js";
-import {FileAssetAdoptionStore,TaskResourceStore} from "@onepix/persistence";
-import {DualScopeAssetAdoptionAuthority,NativeAssetAdoptionMaterializer} from "../../../../packages/node-engine/src/internal/utility/assets/adoption-owner.js";
-import { NativeAssetPackageReader } from "../../../../packages/node-engine/src/internal/utility/assets/package-reader.js";
-it("moves keep logical identity only after trusted rebind and never search another root", async () => {
- const test = await publishedAssetFixture(), signal = new AbortController().signal, moved = join(test.root, "moved");
- await mkdir(moved); await cp(join(test.scopeRoot,"onepix-output"), join(moved,"onepix-output"), {recursive:true});
- const identity = await test.native.nativeSource.root(moved);
- let current = {path:test.scopeRoot, identity:test.publication.root_binding.identity, revision:0};
- const locate = vi.fn(async (_publication:AssetPublicationV1) => current), modelSubmit = vi.fn();
- const reader = new NativeAssetPackageReader({source:test.native.nativeSource,locate});
- let allowed = true;
- const owner = new AssetLocationOwner({publications:test.publications,reader,authorize:async () => { if (!allowed) throw Error("root_grant_denied"); return {...test.publication.root_binding,identity:current.identity,revision:current.revision}; }});
- const service = new AssetLocationService(owner);
- expect((await service.verify(test.publication.version,signal)).status).toBe("available");
- current = {path:moved,identity,revision:1};
- expect((await service.verify(test.publication.version,signal)).status).toBe("root-unbound");
- allowed = false;
- await expect(service.rebind({version:test.publication.version,expected_revision:0},signal)).rejects.toThrow("root_grant_denied");
- allowed = true;
- await service.rebind({version:test.publication.version,expected_revision:0},signal);
- expect((await service.verify(test.publication.version,signal)).status).toBe("available");
- const request={...test.fixture.request,target_scope:{kind:"global" as const}},at="2026-10-20T00:00:00.000Z";
- await test.workspaces.create({schema_version:1,task_id:request.target_task_id,display_title:"Adopt moved asset",output_policy:"global",created_at:at,updated_at:at});
- await test.tasks.saveMetadata(request.target_task_id,{task_id:request.target_task_id,status:"pending",created_at:at,input:{}});
- const location=await test.publications.loadLocation(test.publication.version);
- const rebound=new NativeAssetPackageReader({source:test.native.nativeSource,locate:async()=>({...current,binding:location.binding})});
- const authority=new DualScopeAssetAdoptionAuthority({source:{authorize:async version=>({version,root_binding:location.binding,authorization_digest:"e".repeat(64)})},target:{authorize:async req=>({target_task_id:req.target_task_id,target_work:req.target_work,target_scope:req.target_scope,admission_digest:"f".repeat(64)})}});
- const resources=new TaskResourceStore(test.tasksRoot);
- const adoption=await new AssetAdoptionService({authority,store:new FileAssetAdoptionStore(test.root),source:{open:async()=>({manifest:await rebound.open(test.publication,signal),publication:test.publication,location}),read:(_a,entry,active)=>rebound.readEntry(test.publication,entry,active),withStream:(_a,entry,consume,active)=>rebound.withEntry(test.publication,entry,consume,active)},target:new NativeAssetAdoptionMaterializer({resources,artifacts:test.artifacts,revalidate:(a,s)=>authority.revalidate(a,s)})}).adopt(request,signal);
- expect(adoption.entries.every(entry=>entry.target.task_id===request.target_task_id)).toBe(true);
- expect(adoption.version).toEqual(test.publication.version);
- expect((await test.publications.load(test.publication.operation_id))?.receipt?.version).toEqual(test.publication.version);
- const entry = test.fixture.manifest.entries.find(row=>row.id==="front")!;
- const file = join(moved,"onepix-output",test.publication.publication_task_id,"media",test.publication.publication_task_id,entry.path);
- await writeFile(file,new Uint8Array([9,9,9]));
- expect((await service.verify(test.publication.version,signal)).status).toBe("changed");
- await rename(file,`${file}.renamed`);
- expect((await service.verify(test.publication.version,signal)).status).toBe("missing");
- for (const [publication] of locate.mock.calls) expect(publication).toEqual(test.publication);
- expect(modelSubmit).not.toHaveBeenCalled();
+
+it("verifies only the authorized managed closure and never changes the retained location", async () => {
+ const test = await publishedAssetFixture();
+ try {
+  const signal = new AbortController().signal;
+  const { version, publication_task_id } = test.publication;
+  const location = await test.publications.loadLocation(version);
+  let binding = location.binding;
+  let authorized = true;
+  const service = new AssetLocationService(new AssetLocationOwner({
+   publications: test.publications,
+   reader: test.managedStorage.packages,
+   authorize: async () => {
+    if (!authorized) throw Error("root_grant_denied");
+    return binding;
+   },
+  }));
+
+  await rename(test.scopeRoot, join(test.root, "moved"));
+  await expect(service.verify(version, signal)).resolves.toEqual({ version, status: "available" });
+
+  binding = { ...binding, identity: test.publication.root_binding.identity };
+  await expect(service.verify(version, signal)).resolves.toEqual({ version, status: "root-unbound" });
+  binding = location.binding;
+  authorized = false;
+  await expect(service.verify(version, signal)).rejects.toThrow("root_grant_denied");
+  authorized = true;
+
+  const entry = test.fixture.manifest.entries.find(row => row.id === "front")!;
+  const file = join(test.tasksRoot, publication_task_id, entry.path);
+  await writeFile(file, new Uint8Array([9, 9, 9]));
+  await expect(service.verify(version, signal)).resolves.toEqual({ version, status: "changed" });
+  await rm(file);
+  await expect(service.verify(version, signal)).resolves.toEqual({ version, status: "missing" });
+  await expect(test.publications.loadLocation(version)).resolves.toEqual(location);
+  await expect(test.publications.findPublication(version)).resolves.toEqual(test.publication);
+ } finally {
+  await test.native.nativeSource.dispose();
+  await rm(test.root, { recursive: true, force: true });
+ }
 });

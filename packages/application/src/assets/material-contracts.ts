@@ -17,7 +17,6 @@ export type MaterialQueryV1=z.infer<typeof materialQuerySchema>;
 export const materialActionSchema=z.discriminatedUnion("kind",[
  z.object({kind:z.literal("list"),filter:materialQuerySchema}).strict(),
  z.object({kind:z.literal("read"),version:assetVersionRefSchema}).strict(),
- z.object({kind:z.literal("rebind"),version:assetVersionRefSchema,expected_location_revision:count}).strict(),
  z.object({kind:z.literal("create"),operation_id:materialOperationIdSchema,name:materialNameSchema,description:materialDescriptionSchema,text:materialTextSchema}).strict(),
  z.object({kind:z.literal("import"),operation_id:materialOperationIdSchema,handle:materialImportHandleSchema,name:materialNameSchema,description:materialDescriptionSchema}).strict(),
  z.object({kind:z.literal("edit"),operation_id:materialOperationIdSchema,version:assetVersionRefSchema,name:materialNameSchema,description:materialDescriptionSchema,text:materialTextSchema.optional(),replacement_import:materialImportHandleSchema.optional()}).strict().refine(value=>value.text===undefined||value.replacement_import===undefined,"material_replacement_ambiguous"),
@@ -31,8 +30,7 @@ export const materialDeletionImpactSchema=z.object({kind:z.literal("impact"),ass
 export const materialValueSchema=z.discriminatedUnion("kind",[
  materialPageSchema,
  z.object({kind:z.literal("rejected"),reason:z.enum(["revision_conflict","validation_failed","scope_denied"]),applied:z.literal(false)}).strict(),
- z.object({kind:z.literal("detail"),row:materialRowSchema,manifest:assetVersionManifestSchema,current_version:assetVersionRefSchema.nullable(),versions:z.array(assetVersionRefSchema).max(2048),text:materialTextSchema.nullable(),files_status:z.enum(["available","missing","changed","damaged","root-unbound"]),location_revision:count}).strict(),
- z.object({kind:z.literal("rebound"),version:assetVersionRefSchema}).strict(),
+ z.object({kind:z.literal("detail"),row:materialRowSchema,manifest:assetVersionManifestSchema,current_version:assetVersionRefSchema.nullable(),versions:z.array(assetVersionRefSchema).max(2048),text:materialTextSchema.nullable(),files_status:z.enum(["available","missing","changed","damaged","root-unbound"])}).strict(),
  z.object({kind:z.literal("saved"),operation_id:materialOperationIdSchema,version:assetVersionRefSchema}).strict(),
  z.object({kind:z.literal("pending"),operation_id:materialOperationIdSchema}).strict(),
  z.object({kind:z.literal("missing"),operation_id:materialOperationIdSchema}).strict(),

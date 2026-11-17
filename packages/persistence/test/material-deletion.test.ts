@@ -2,7 +2,7 @@ import {it,expect} from "vitest";
 import {rm} from "node:fs/promises";
 import {FileAssetCatalogStore} from "../src/asset-catalog-store.js";
 import {FileAssetReferenceStore} from "../src/asset-reference-store.js";
-import {publishedAssetFixture} from "./asset-publication-fixture.js";
+import {publishedAssetFixture,seedNativeAssetIntent} from "./asset-publication-fixture.js";
 import {AssetRetentionOwner} from "../../node-engine/src/internal/utility/assets/retention-owner.js";
 it("blocks all new references and catalog resurrection after the logical asset deletion fence",async()=>{
  const t=await publishedAssetFixture();try{
@@ -15,6 +15,57 @@ it("blocks all new references and catalog resurrection after the logical asset d
  expect(await new FileAssetReferenceStore(t.root).beginDeletion(t.publication.version,"delete_one",async()=>undefined)).toEqual(receipt);
  }finally{await rm(t.root,{recursive:true,force:true});}
 },60_000);
+it.each(["retired", "managed", "unrelated", "invalid-root"] as const)("checks an interrupted derived publication before deleting its source (%s)", async mode => {
+ const t = await publishedAssetFixture();
+ try {
+  const { NativeMaterialLifecycle } = await import("../../node-engine/src/internal/utility/assets/material-lifecycle.js");
+  const { FileMaterialManagementStore } = await import("../src/material-management-store.js");
+  const { assetFixtureHash } = await import("../../application/test/asset-adoption-fixture.js");
+  const { nativeAssetPayloadDigest } = await import("../../node-engine/src/internal/utility/assets/publication-owner.js");
+  const signal = new AbortController().signal, catalog = new FileAssetCatalogStore(t.root);
+  await catalog.select(t.publication, t.fixture.manifest, 0, signal);
+  const version = t.publication.version, scope = version.scope;
+  const parent = (await t.publications.load(t.publication.operation_id))!.intent;
+  const manifest = {
+   ...parent.manifest, asset: { ...parent.manifest.asset, asset_id: "derived_material" },
+   derived_from: mode === "unrelated" ? { ...version, asset_id: "other_source" } : version,
+  };
+  const request = {
+   schema_version: 1 as const, operation_id: "interrupted_derived_publication", source_task_id: parent.source_task_id,
+   source_work: parent.source_work, manifest, target_scope: scope, expected_catalog_revision: 1,
+  };
+  const binding = await t.managedStorage.binding(scope);
+  const legacyBinding = { ...parent.root_binding, root_id: mode === "invalid-root" ? "root_unknown" : "root_global" };
+  const intent = {
+   ...parent, operation_id: request.operation_id, publication_task_id: `task_${"7".repeat(26)}`,
+   version: { ...manifest.asset, digest: assetFixtureHash(manifest) }, manifest, expected_catalog_revision: 1,
+   request_digest: assetFixtureHash(request), payload_digest: nativeAssetPayloadDigest(manifest),
+   root_binding: mode === "managed" ? binding : legacyBinding,
+  };
+  if (mode === "managed") await t.publications.createIntent(intent);
+  else await seedNativeAssetIntent(t.root, intent);
+  // commitReceipt records this edge before its final publication record.
+  await t.references.addEdges([{
+   id: `ref_${assetFixtureHash({ operationId: intent.operation_id, relation: "derived" }).slice(0, 40)}`,
+   from: { kind: "derived-version", id: intent.operation_id, scope }, to: version, relation: "derived",
+  }]);
+  const lifecycle = new NativeMaterialLifecycle({
+   root: t.root, store: new FileMaterialManagementStore(t.root), packages: t.reader, workspaces: t.workspaces,
+   rootBinding: async () => binding,
+   cleanup: {
+    prepare: async () => ({ artifact_root_identity: binding.identity, source_operations: [], files: [] }),
+    remove: async () => undefined,
+   },
+  });
+  const retired = mode === "retired", operation_id = `material_operation_${"7".repeat(32)}`;
+  expect(await lifecycle.impact(scope, version.asset_id, signal)).toMatchObject({ deletable: retired, dependency_count: retired ? 0 : 1 });
+  const result = await lifecycle.execute({ kind: "delete", operation_id, version }, {
+   actor: "user", task_scope: scope, operation_id: "delete_source", timestamp: "2026-10-20T00:00:00.000Z",
+  }, signal, async () => undefined);
+  expect(result.kind).toBe(retired ? "deleted" : "impact");
+  expect((await t.references.deletion(version))?.operation_id).toBe(retired ? operation_id : undefined);
+ } finally { await rm(t.root, { recursive: true, force: true }); }
+}, 60_000);
 it("unregisters active edges only after successful history removal, retaining protection on failure",async()=>{
  const t=await publishedAssetFixture();try{
  const task=t.fixture.request.target_task_id;await t.references.addEdges([{id:"live_task",from:{kind:"task-snapshot",id:"snapshot",scope:{kind:"global"},task_id:task},to:t.publication.version,relation:"snapshot"}]);
@@ -31,12 +82,19 @@ it("serializes deletion with an in-flight publication and rechecks a new consume
  await entered;let settled=false;const deletion=t.references.beginDeletion(t.publication.version,"delete_race",async()=>undefined).then(()=>{settled=true;return"deleted";},error=>{settled=true;return(error as Error).message;});await new Promise(r=>setTimeout(r,25));expect(settled).toBe(false);release();await active;expect(await deletion).toBe("asset_referenced");expect(await t.references.deletion(t.publication.version)).toBeUndefined();
  }finally{await rm(t.root,{recursive:true,force:true});}
 },60_000);
-it("keeps unresolved original publication intents as deletion blockers even before a receipt is committed",async()=>{
+it.each([true,false])("uses only current pending publications as deletion blockers (managed: %s)",async managed=>{
  const t=await publishedAssetFixture();try{
  const {NativeMaterialLifecycle}=await import("../../node-engine/src/internal/utility/assets/material-lifecycle.js"),{FileMaterialManagementStore}=await import("../src/material-management-store.js"),{assetFixtureHash}=await import("../../application/test/asset-adoption-fixture.js");
  const signal=new AbortController().signal,catalog=new FileAssetCatalogStore(t.root);await catalog.select(t.publication,t.fixture.manifest,0,signal);const state=(await t.publications.load(t.publication.operation_id))!,request={schema_version:1 as const,operation_id:"unresolved_publication",source_task_id:t.publication.source_task_id,source_work:t.publication.source_work,manifest:t.fixture.manifest,target_scope:t.publication.version.scope,expected_catalog_revision:1};
- await t.publications.createIntent({...state.intent,operation_id:request.operation_id,publication_task_id:`task_${"7".repeat(26)}`,expected_catalog_revision:1,request_digest:assetFixtureHash(request)});
- const lifecycle=new NativeMaterialLifecycle({root:t.root,store:new FileMaterialManagementStore(t.root),packages:t.reader,workspaces:t.workspaces,rootBinding:async()=>t.publication.root_binding,cleanup:{prepare:async()=>{throw Error("must not clean pending publication");},remove:async()=>{throw Error("must not clean pending publication");}}});
- expect(await lifecycle.impact({kind:"global"},t.publication.version.asset_id,signal)).toMatchObject({deletable:false,dependency_count:1});
+ const binding=await t.managedStorage.binding(t.publication.version.scope);
+ const intent={...state.intent,operation_id:request.operation_id,publication_task_id:`task_${"7".repeat(26)}`,expected_catalog_revision:1,request_digest:assetFixtureHash(request),root_binding:managed?binding:t.publication.root_binding};
+ if(managed)await t.publications.createIntent(intent);
+ else await seedNativeAssetIntent(t.root,intent);
+ expect((await t.publications.load(intent.operation_id))?.intent).toEqual(intent);
+ const lifecycle=new NativeMaterialLifecycle({root:t.root,store:new FileMaterialManagementStore(t.root),packages:t.reader,workspaces:t.workspaces,rootBinding:async()=>binding,cleanup:{prepare:async()=>{throw Error("must not clean pending publication");},remove:async()=>{throw Error("must not clean pending publication");}}});
+ expect(await lifecycle.impact({kind:"global"},t.publication.version.asset_id,signal)).toMatchObject({deletable:!managed,dependency_count:managed?1:0});
+ const result=t.references.beginDeletion(t.publication.version,"delete_after_abandonment",async()=>undefined);
+ if(managed)await expect(result).rejects.toThrow("asset_publication_pending");
+ else await expect(result).resolves.toMatchObject({operation_id:"delete_after_abandonment"});
  }finally{await rm(t.root,{recursive:true,force:true});}
 },60_000);

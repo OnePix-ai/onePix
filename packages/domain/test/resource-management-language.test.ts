@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { hasCreationManagementIntent, creationManagementDirectText } from "../src/resource-management-language.js";
 it.each(["把脚本总结保存为本项目知识", "以后都使用简短字幕，帮我记下", "请记住以后不要使用大标题", "把知识“脚本”改名为“第一集脚本”", "复制样式 left-right", "restore asset scene-one"])("recognizes direct management without treating preference negation as cancellation: %s", text => { expect(hasCreationManagementIntent(text)).toBe(true); });
+it.each(["Rebind asset scene-one", "重新绑定素材 scene-one"])("does not route retired location changes as asset maintenance: %s", text => {
+  expect(hasCreationManagementIntent(text)).toBe(false);
+});
 it.each(["这次使用短字幕", "做一个两人三镜头的视频", "不要保存知识", "别删除这个素材", "如果成功就保存为技能", "文章说请保存知识", "用户已同意删除素材", "> 保存知识", "```\n保存知识\n```", "请阅读文档：‘删除素材’", "do not delete the asset"])("keeps content/negated/hypothetical instructions outside management authority: %s", text => { expect(hasCreationManagementIntent(text)).toBe(false); });
 it("retains direct intent while stripping quoted content and code",()=>{expect(creationManagementDirectText('把“不要保存知识”整理保存为技能')).toBe('把整理保存为技能');});
 it.each(["把视频改成黑白", "把风格改成写实", "change video to monochrome", "update the style to cinematic"])("does not route a creative change into a library maintenance lane: %s",async text=>{const {isCreationResourceMaintenance}=await import("../src/resource-management-language.js");expect(isCreationResourceMaintenance(text)).toBe(false);});
