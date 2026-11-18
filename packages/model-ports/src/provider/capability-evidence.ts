@@ -9,6 +9,7 @@ export const modelCapabilitySourceSchema = z.enum(["provider", "probe"]);
 export const modelCapabilityReasonSchema = z.enum([
   "verified-json-object", "provider-declaration", "unsupported-response-format", "authentication",
   "rate-limited", "timeout", "cancelled", "invalid-output", "request-failed", "protocol-unavailable",
+  "parameter-rejected", "model-unavailable", "network-unavailable",
 ]);
 export const modelCapabilityObservationV1Schema = z.object({
   schema_version: z.literal(1),

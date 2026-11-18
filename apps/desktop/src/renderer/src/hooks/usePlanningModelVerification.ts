@@ -1,4 +1,4 @@
-import type { TextExecutionConfigV1 } from "@onepix/model-ports";
+import type { ModelCapabilityReason, TextExecutionConfigV1 } from "@onepix/model-ports";
 import type { ProviderModelCapabilityProbeResultV1 } from "@onepix/contracts";
 import { useEffect, useRef, useState } from "react";
 import type { OnePixApi } from "../../../preload/api.js";
@@ -8,7 +8,7 @@ type Selection = { readonly profile_id: string; readonly model_id: string };
 type Capability = "unknown" | "supported" | "unsupported";
 export type PlanningVerificationState = {
   readonly phase: "checking" | "failed" | "unsupported" | "ready";
-  readonly reason?: string;
+  readonly reason?: ModelCapabilityReason;
 };
 const inflight = new WeakMap<PlanningVerificationApi, Map<string, Promise<ProviderModelCapabilityProbeResultV1>>>();
 

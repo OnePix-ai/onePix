@@ -1,3 +1,4 @@
+import { usesOfficialOpenAiChat } from "../llm/chat-completion-body.js";
 import { createHash } from "node:crypto";
 import { resolveTextReasoning } from "./reasoning.js";
 
@@ -112,13 +113,16 @@ function pinExecutionBinding(profileValue: SafeProviderProfileV4): ExecutionBind
 
 function fingerprintForBinding(profile: ExecutionBinding, model: ModelDescriptor, value?: TextExecutionConfigV1): string {
   const execution = textExecutionConfigV1Schema.parse(value ?? { schema_version: 1, protocol: "chat-completions", response_format: "json", max_output_tokens: textOutputTokenAllowance(32768, model.context_window_tokens) });
-  const reasoning = resolveTextReasoning(model, execution.reasoning, execution.protocol, execution.response_format, execution.max_output_tokens ?? 32768);
+  const reasoning = resolveTextReasoning(model, execution.reasoning, execution.protocol, execution.response_format, execution.max_output_tokens ?? 32768, profile);
   // The custom chat adapter consumes only base_path from its open-ended config.
   const config = profile.template_id === "openai-compatible"
     ? { base_path: profile.config.base_path ?? "/v1" }
     : profile.config;
   return createHash("sha256").update(canonicalProviderJson({
     execution_contract: EXECUTION_CONTRACT,
+    ...(execution.protocol === "chat-completions" && usesOfficialOpenAiChat(profile)
+      ? { chat_request_contract: "openai-chat-completions" }
+      : {}),
     protocol: execution.protocol,
     response_format: execution.response_format,
     reasoning_parameters: reasoning.parameters,

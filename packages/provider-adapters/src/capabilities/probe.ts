@@ -1,7 +1,7 @@
 import { textOutputTokenAllowance, textExecutionConfigV1Schema, type TextExecutionConfigV1 } from "@onepix/model-ports";
 import { randomBytes } from "node:crypto";
 
-import { ProviderOperationError, modelCapabilityObservationV1Schema, type ModelCapabilityObservationV1, type ModelCapabilityReason, type ModelCapabilityState, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
+import { ProviderOperationError, modelCapabilityObservationV1Schema, type ModelCapabilityObservationV1, type ModelCapabilityReason, type ModelCapabilityState, type ModelDescriptor, type ProviderFailureCode, type SafeProviderProfileV4 } from "@onepix/model-ports";
 import { z } from "zod";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -22,6 +22,18 @@ const probeWireSchema = z.object({
       tool_calls: z.array(z.never()).max(0).nullish(), function_call: z.null().optional(), audio: z.null().optional() }),
   })).length(1),
 });
+
+const transportFailureReasons: Partial<Record<ProviderFailureCode, ModelCapabilityReason>> = {
+  AUTHENTICATION_FAILED: "authentication",
+  RATE_LIMITED: "rate-limited",
+  TIMEOUT: "timeout",
+  CANCELLED: "cancelled",
+  NETWORK_UNAVAILABLE: "network-unavailable",
+};
+
+const providerErrorSchema = z.object({ error: z.object({
+  code: z.string().nullish(), param: z.string().nullish(), message: z.string().optional(),
+}) });
 
 /** Explicit native-only operation: one fixed chat submission, no retries or managed tools. */
 export async function verifyModelJsonObjectCapability(profileValue: SafeProviderProfileV4, modelValue: ModelDescriptor, dependencies: LlmAdapterDependencies, signal: AbortSignal, configValue?: TextExecutionConfigV1): Promise<ModelCapabilityObservationV1> {
@@ -70,10 +82,8 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
     if (dependencies.clock.now() >= deadline) return observation("unknown", "timeout");
     const safe = snapshotLlmHttpResponse(response);
     if (safe.status < 200 || safe.status >= 300) {
-      if (safe.status === 401 || safe.status === 403) return observation("unknown", "authentication");
-      if (safe.status === 429) return observation("unknown", "rate-limited");
-      if (isUnsupportedFormat(safe)) return observation("unsupported", "unsupported-response-format");
-      return observation("unknown", "request-failed");
+      const reason = httpFailureReason(safe);
+      return observation(reason === "unsupported-response-format" ? "unsupported" : "unknown", reason);
     }
     try {
       if (safe.body.byteLength > 16384) throw new Error();
@@ -84,19 +94,24 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
     } catch { return observation("unknown", "invalid-output"); }
   } catch (error) {
     if (stopped !== undefined || signal.aborted) return observation("unknown", stopped ?? "cancelled");
-    const code = error instanceof ProviderOperationError ? error.failure.code : undefined;
-    return observation("unknown", code === "AUTHENTICATION_FAILED" ? "authentication" : code === "RATE_LIMITED" ? "rate-limited" : code === "TIMEOUT" ? "timeout" : code === "CANCELLED" ? "cancelled" : "request-failed");
+    const reason = error instanceof ProviderOperationError ? transportFailureReasons[error.failure.code] : undefined;
+    return observation("unknown", reason ?? "request-failed");
   } finally { dependencies.clock.clearTimeout(timer); signal.removeEventListener("abort", abort); }
 }
 
-function isUnsupportedFormat(response: ProviderHttpResponse): boolean {
-  if (response.status !== 400 && response.status !== 422) return false;
+function httpFailureReason(response: ProviderHttpResponse): ModelCapabilityReason {
+  if (response.status === 401 || response.status === 403) return "authentication";
+  if (response.status === 429) return "rate-limited";
+  if (![400, 404, 422].includes(response.status) || response.body.byteLength > 16384) return "request-failed";
   try {
-    if (response.body.byteLength > 16384) return false;
-    const body = z.object({ error: z.object({ code: z.string().optional(), param: z.string().nullish(), message: z.string() }) }).parse(parseBoundedProviderJson(response.body));
-    const error = body.error;
+    const { error } = providerErrorSchema.parse(parseBoundedProviderJson(response.body));
+    if (response.status === 404) return error.code === "model_not_found" ? "model-unavailable" : "request-failed";
     const exactCode = error.code === "unsupported_response_format" || error.code === "response_format_not_supported";
     const exactParam = error.param === "response_format" || error.param === "response_format.type";
-    return (exactCode || exactParam) && /(?:json_object|response_format)/iu.test(error.message) && /(?:not supported|unsupported|does not support)/iu.test(error.message);
-  } catch { return false; }
+    if ((exactCode || exactParam) && error.message && /(?:json_object|response_format)/iu.test(error.message) && /(?:not supported|unsupported|does not support)/iu.test(error.message)) {
+      return "unsupported-response-format";
+    }
+    if (error.code === "unsupported_parameter" || error.code === "unsupported_value") return "parameter-rejected";
+  } catch { /* Ignore unrecognized error bodies. */ }
+  return "request-failed";
 }

@@ -142,7 +142,7 @@ export function parseLlmChatResponse(
       ...(authority.request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: authority.profile.adapter,
       diagnostics: [],
-      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
+      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request, "chat-completions", authority.profile) }),
       response: content,
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
