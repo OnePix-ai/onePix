@@ -157,6 +157,39 @@ export function settledCancelledCreationConversation(cursor:CreationContinuation
     !lane.active_request&&!lane.active_decision&&!lane.active_action&&!lane.active_compaction;
 }
 export type CreationJournalHeadV2 = z.infer<typeof creationJournalHeadSchema>;
+export const creationActivityTurnSchema = z.object({
+  id, status: z.enum(["active", "yielded", "finished", "failed", "cancelled"]), revision: integer.min(1),
+}).strict();
+const failedTurnReasons = new Set([
+  "failed", "model_request_failed", "context_limit", "provider_context_limit", "context_compaction_failed",
+  "context_compaction_unknown", "recovery_exhausted", "recovery_not_allowed", "repeated_success_no_progress",
+]);
+/** Observational only. A settled turn keeps the revision of its lifecycle event across later messages. */
+export function creationActivityTurn(head: CreationJournalHeadV2, event?: CreationJournalEventV2): z.infer<typeof creationActivityTurnSchema> | undefined {
+  const cursor = head.continuation;
+  if (!cursor) return undefined;
+  if (cursor.status !== "cancelled" && (cursor.conversation || cursor.status === "active" && !cursor.consumed_conversations.length)) {
+    return {id: cursor.conversation?.conversation_id ?? cursor.continuation_id, status: "active", revision: head.revision};
+  }
+  if (!event) return undefined;
+  const p = event.payload;
+  if (!("continuation_id" in p) || p.continuation_id !== cursor.continuation_id) return undefined;
+  const revision = event.sequence + 1;
+  if (p.type === "conversation.finish" && cursor.status !== "cancelled") {
+    if (p.resume_work) return {id: p.continuation_id, status: "active", revision};
+    if (p.reason === "reply" || p.reason === "document_revised") return {id: p.conversation_id, status: "yielded", revision};
+    if (failedTurnReasons.has(p.reason)) return {id: p.conversation_id, status: "failed", revision};
+    return {id: p.conversation_id, status: "cancelled", revision};
+  }
+  if (p.type === "continuation.resume" || p.type === "continuation.start") {
+    return {id: p.continuation_id, status: "active", revision};
+  }
+  if (p.type === "continuation.finish" || p.type === "continuation.yield" || p.type === "continuation.cancel") {
+    const status = cursor.status !== "cancelled" && failedTurnReasons.has(p.reason) ? "failed" : cursor.status;
+    return {id: p.continuation_id, status, revision};
+  }
+  return undefined;
+}
 export interface CreationJournalPageQuery { readonly after_sequence?: number; readonly limit?: number }
 export interface CreationJournalPage { readonly items: readonly CreationJournalEventV2[]; readonly next_cursor?: number }
 export interface CreationJournalAppendResult { readonly appended: boolean; readonly event: CreationJournalEventV2; /** Head at this event's original commit. */ readonly head: CreationJournalHeadV2 }

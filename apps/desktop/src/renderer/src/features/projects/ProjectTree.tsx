@@ -9,6 +9,7 @@ import type { ProjectId,  TaskSessionId } from "@onepix/domain";
 import {
   ChevronDown,
   ChevronRight,
+  Circle,
   FileText,
   FileVideo,
   Folder,
@@ -16,8 +17,6 @@ import {
   FolderOpen,
   GripVertical,
   LoaderCircle,
-  MessageCircleMore,
-  MessageCircleWarning,
   MessageSquare,
   Pencil,
   Plus,
@@ -37,10 +36,10 @@ import { SidebarReorderingContext, useSidebarReordering, type SidebarReorderBind
 
 export type SidebarTaskActivity = "running" | "unread" | "unread-error";
 
-const taskActivities = {
-  running: { icon: LoaderCircle, label: "workspace.task.activity.running" },
-  unread: { icon: MessageCircleMore, label: "workspace.task.activity.unread" },
-  "unread-error": { icon: MessageCircleWarning, label: "workspace.task.activity.unreadError" },
+const taskActivityLabels = {
+  running: "workspace.task.activity.running",
+  unread: "workspace.task.activity.unread",
+  "unread-error": "workspace.task.activity.unreadError",
 } as const;
 
 export function SidebarTaskIcon({ kind }: { readonly kind: TaskSessionSummaryViewV1["kind"] }): React.JSX.Element {
@@ -58,11 +57,12 @@ export function SidebarTaskActivityIcon({ activity }: {
 }): React.JSX.Element | null {
   const { t } = useI18n();
   if (!activity) return null;
-  const { icon: Icon, label } = taskActivities[activity];
-  const title = t(label);
+  const title = t(taskActivityLabels[activity]);
   return (
     <span aria-label={title} className="project-task-activity" data-task-activity={activity} role="img" title={title}>
-      <Icon aria-hidden="true" className={activity === "running" ? "spin" : undefined} size={15} />
+      {activity === "running"
+        ? <LoaderCircle aria-hidden="true" className="spin" size={15} />
+        : <Circle aria-hidden="true" size={10} fill="currentColor" stroke="none" />}
     </span>
   );
 }
@@ -633,7 +633,7 @@ function TaskSessionRow({
   const kind = kindForTask?.(task) ?? task.kind;
   const kindLabel = t(`taskSession.kind.${kind}`);
   const activity = activityForTask?.(task);
-  const activityLabel = activity ? t(taskActivities[activity].label) : undefined;
+  const activityLabel = activity ? t(taskActivityLabels[activity]) : undefined;
   const deleteLabel = t(episode ? "workspace.task.deleteEpisodeVersion" : "workspace.task.delete");
   const selectedChildId = childTasks?.some(child => child.selected) ? selectedId : undefined;
   useEffect(() => {

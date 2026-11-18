@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { act, cleanup, createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, createEvent, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
   historyPageSchema,
@@ -420,6 +420,91 @@ describe("ProjectSidebar", () => {
       cleanup();
       vi.unstubAllGlobals();
     }
+  });
+
+  it("marks each background agent reply unread until that turn is viewed, even without a media run", () => {
+    const { api } = harness();
+    const original = { ...projectTask(`task_session_${"f".repeat(26)}`, "后台对话"), kind: "agent" as const, run_count: 0 };
+    const turn = (revision: number, status: "active" | "yielded" | "cancelled" | "failed" | "finished") => ({
+      ...original, phase: status === "active" ? "running" as const : "idle" as const,
+      activity_turn: { id: "continuation_sidebar", status, revision },
+    });
+    const detail = (summary: ReturnType<typeof turn>): TaskSessionDetailViewV1 => {
+      const {run_count: _count, ...fields} = summary;
+      return { ...fields, conversation: [], runs: [], agent_attempt_ids: [] };
+    };
+    const subscribe = vi.fn((_listener: (event: unknown) => void) => () => {});
+    Object.assign(api.taskSession, { onActivity: subscribe });
+    const hook = renderHook(({ viewed }: { viewed?: TaskSessionDetailViewV1 }) =>
+      useSidebarTaskActivity(api.taskSession, viewed, undefined), { initialProps: {} });
+    const marker = () => hook.result.current.activityForTask(original);
+    let observedAt = Date.now();
+    const list = (summary: ReturnType<typeof turn>) =>
+      act(() => hook.result.current.observeSummaries([summary], ++observedAt));
+    const live = (summary: ReturnType<typeof turn>) =>
+      act(() => subscribe.mock.lastCall?.[0]({ ...summary, timestamp: new Date(++observedAt).toISOString() }));
+
+    list(turn(7, "yielded"));
+    expect(marker()).toBeUndefined();
+    live(turn(10, "active"));
+    expect(marker()).toBe("running");
+    list(turn(13, "yielded"));
+    expect(marker()).toBe("unread");
+    list(turn(10, "active"));
+    hook.rerender({ viewed: detail(turn(7, "yielded")) });
+    expect(marker()).toBe("unread");
+    hook.rerender({ viewed: detail(turn(13, "yielded")) });
+    expect(marker()).toBeUndefined();
+    hook.rerender({});
+    live(turn(16, "active"));
+    live(turn(19, "yielded"));
+    expect(marker()).toBe("unread");
+    live(turn(21, "active"));
+    live(turn(22, "cancelled"));
+    expect(marker()).toBeUndefined();
+    list(turn(25, "failed"));
+    expect(marker()).toBe("unread-error");
+    hook.rerender({ viewed: detail(turn(25, "failed")) });
+    expect(marker()).toBeUndefined();
+    list(turn(30, "finished"));
+    expect(marker()).toBe("unread");
+    live(turn(33, "active"));
+    hook.rerender({ viewed: detail(turn(36, "yielded")) });
+    hook.rerender({});
+    live(turn(36, "yielded"));
+    expect(marker()).toBeUndefined();
+  });
+
+  it("keeps a newer conversation reply unread while its previous media output is open", () => {
+    const { api } = harness();
+    const output = task();
+    const agent = {
+      ...projectTask(`task_session_${"g".repeat(26)}`, "继续对话"), kind: "agent" as const,
+      latest_run: { ordinal: 1, artifact_available: true, selected: true, status: "completed" as const,
+        updated_at: output.updated_at, task_id: output.task_id },
+    };
+    const { result } = renderHook(() => useSidebarTaskActivity(api.taskSession, undefined, output));
+    act(() => result.current.observeSummaries([agent], 1));
+    expect(result.current.activityForTask(agent)).toBeUndefined();
+    act(() => result.current.observeSummaries([{ ...agent, phase: "running" }], 2));
+    act(() => result.current.observeSummaries([{ ...agent, activity_turn: { id: "conversation_new", revision: 12, status: "yielded" } }], 3));
+    expect(result.current.activityForTask(agent)).toBe("unread");
+  });
+
+  it("shows the result of a later media run after the previous reply was read", () => {
+    const { api } = harness();
+    const activity_turn = { id: "conversation_before_run", revision: 7, status: "yielded" as const };
+    const agent = { ...projectTask(`task_session_${"k".repeat(26)}`, "审批后生成"), kind: "agent" as const, activity_turn };
+    const { result } = renderHook(() => useSidebarTaskActivity(api.taskSession, undefined, undefined));
+    act(() => result.current.observeSummaries([agent], 1));
+    expect(result.current.activityForTask(agent)).toBeUndefined();
+    const run = { ordinal: 1, artifact_available: false, selected: true, task_id: "task_after_approval",
+      updated_at: agent.updated_at, status: "running" as const };
+    act(() => result.current.observeSummaries([{ ...agent, phase: "running", latest_run: run }], 2));
+    const completed = { ...agent, latest_run: { ...run, status: "completed" as const },
+      activity_turn: { ...activity_turn, superseded_by_run: true as const } };
+    act(() => result.current.observeSummaries([completed], 3));
+    expect(result.current.activityForTask(agent)).toBe("unread");
   });
 
   it("uses the conversation skill puzzle icon in expanded and compact configuration navigation", async () => {

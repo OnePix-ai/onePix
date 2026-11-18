@@ -25,7 +25,7 @@ import { currentCreationIntent, intentDigest, intentNotice } from "./creation-in
 import { resolveActivatedCreationIntent } from "../../creation-intent-authority.js";
 import {canRetireStandaloneApproval} from "./creation-standalone-approval.js";
 import { AgentStoreError, FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore, type ProjectOutputIntentStore } from "@onepix/persistence";
-import { creationIntentGrantSchema } from "@onepix/agent-contracts";
+import { creationActivityTurn, creationIntentGrantSchema } from "@onepix/agent-contracts";
 import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
 import { creationAppliedResourceProof, currentCreationResourceChoices } from "@onepix/agent-contracts";
@@ -63,6 +63,15 @@ type OriginalSeriesChild = {
   readonly pipelineId: string;
 };
 type TaskSessionSummary = NonNullable<ipc.TaskSessionSummaryViewV1["latest_episode"]>;
+type AgentActivityBoundary = {turn: NonNullable<TaskSessionSummary["activity_turn"]>; timestamp?: string};
+
+function projectActivityTurn(boundary: AgentActivityBoundary | undefined, terminalRunTime: string | undefined) {
+  if (!boundary) return undefined;
+  if (boundary.turn.status !== "active" && boundary.timestamp && terminalRunTime && Date.parse(terminalRunTime) > Date.parse(boundary.timestamp)) {
+    return {...boundary.turn, superseded_by_run: true as const};
+  }
+  return boundary.turn;
+}
 
 function episodeKey(summary: TaskSessionSummary): string | undefined {
   const {parent_task_session_id, series_child, project_id} = summary;
@@ -1702,7 +1711,7 @@ export class CreationTaskSessionService {
     const { schema_version: _schema, created_at: _created, identity_digest, ...input } = initialization;
     return identity_digest === intentDigest(input);
   }
-  private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<ipc.TaskSessionRunSummaryV1> {
+  private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<{summary: ipc.TaskSessionRunSummaryV1; terminalRunTime?: string}> {
     const task_id = metadata.run_task_ids[index]!;
     const run = await this.dependencies.entry.dependencies.tasks.loadRun(task_id);
     if (run && (run.task_id !== task_id || run.origin?.kind === "creation" && run.origin.task_session_id !== metadata.task_session_id)) throw Error("task_session_original_run_mismatch");
@@ -1712,7 +1721,7 @@ export class CreationTaskSessionService {
     const summary = rawSummary ? batchCreateOutputSchema.parse(rawSummary) : undefined;
     if (summary && summary.batch_id !== task_id) throw Error("task_session_original_batch_mismatch");
     const batchStatus = activity ? activity.phase === "cancelling" ? "running" as const : activity.phase : summary ? summary.counts.cancelled + summary.counts.not_started > 0 ? "cancelled" as const : "completed" as const : undefined;
-    return {
+    const runSummary: ipc.TaskSessionRunSummaryV1 = {
       task_id,
       ordinal: index + 1,
       selected: index === metadata.run_task_ids.length - 1,
@@ -1720,6 +1729,8 @@ export class CreationTaskSessionService {
       artifact_available: run?.status === "completed",
       updated_at: metadata.updated_at,
     };
+    const terminal = run && ["completed", "failed", "interrupted", "cancelled"].includes(run.status);
+    return {summary: runSummary, ...(terminal ? {terminalRunTime: run.updated_at} : {})};
   }
   private async showCurrentPlan(metadata: TaskSessionV1, state: CreationStateV2 | undefined, activeIntent: Awaited<ReturnType<typeof currentCreationIntent>>): Promise<boolean> {
     if (!metadata.current_agent_session_id) return false;
@@ -1840,7 +1851,10 @@ export class CreationTaskSessionService {
   private async readSummary(metadata: TaskSessionV1, signal?: AbortSignal): Promise<TaskSessionSummary> {
     signal?.throwIfAborted();
     const { state } = await this.readSessionState(metadata);
-    const latestRun = metadata.run_task_ids.length ? await this.readRunSummary(metadata, metadata.run_task_ids.length - 1) : undefined;
+    const boundary = metadata.kind === "agent" && state
+      ? await this.dependencies.entry.journal.readActivityTurn(metadata.task_session_id, signal) : undefined;
+    const run = metadata.run_task_ids.length ? await this.readRunSummary(metadata, metadata.run_task_ids.length - 1) : undefined;
+    const latestRun = run?.summary, activityTurn = projectActivityTurn(boundary, run?.terminalRunTime);
     const seriesChild = await this.readSeriesChildSummary(metadata);
     const active = this.#activeContinuations.has(metadata.task_session_id)||this.#resuming.has(metadata.task_session_id);
     const initialPhase = projectTaskSessionPhase(metadata, state, latestRun, active, false);
@@ -1859,6 +1873,7 @@ export class CreationTaskSessionService {
       updated_at: metadata.updated_at,
       display_title: metadata.display_title,
       output_policy: metadata.output_policy,
+      ...(activityTurn ? {activity_turn: activityTurn} : {}),
       ...seriesChild,
       ...(metadata.project_id ? { project_id: metadata.project_id } : {}),
       ...(terminalOutcome ?? metadata.last_outcome ? { last_outcome: terminalOutcome ?? metadata.last_outcome } : {}),
@@ -1935,7 +1950,14 @@ export class CreationTaskSessionService {
     // Reuse that request-local snapshot for derived fields; commands keep fresh proofs.
     const events = await this.events(request.task_session_id);
     let intentHead: CreationJournalHeadV2 | undefined;
-    for (const event of events) intentHead = reduceCreationJournal(intentHead, event);
+    let boundary: AgentActivityBoundary | undefined;
+    for (const event of events) {
+      intentHead = reduceCreationJournal(intentHead, event);
+      if (metadata.kind === "agent" && state) {
+        const turn = creationActivityTurn(intentHead, event);
+        if (turn) boundary = {turn, timestamp: event.timestamp};
+      }
+    }
     const sourceViews=state?await creationSourceViews(this.dependencies.entry.dependencies.root,state,events,this.dependencies.entry.dependencies.artifacts):undefined;
     const conversationPage = await new CreationConversationReader({visit:async (_id, visit) => { for (const event of events) visit(event); }}).page(request.task_session_id, {
       after_sequence: request.conversation_after_sequence ?? -1,
@@ -1952,7 +1974,9 @@ export class CreationTaskSessionService {
     const plan = showPlan && metadata.current_agent_session_id ? (await this.dependencies.planner.get(metadata.current_agent_session_id, signal))?.plan : undefined;
     const pendingPlanning=!historical&&metadata.phase==="planning"&&metadata.current_planning_operation_id?await this.dependencies.entry.planning.getAttempt(metadata.current_planning_operation_id):undefined;
     const planning_failure=!historical&&!plan?await this.planningFailure(metadata,signal):undefined;
-    const runs = await Promise.all(metadata.run_task_ids.map((_task_id, index) => this.readRunSummary(metadata, index)));
+    const runRecords = await Promise.all(metadata.run_task_ids.map((_task_id, index) => this.readRunSummary(metadata, index)));
+    const runs = runRecords.map(record => record.summary);
+    const activityTurn = projectActivityTurn(boundary, runRecords.at(-1)?.terminalRunTime);
     const latestCompleted = runs.findLast(run => run.status === "completed" && run.artifact_available);
     const outputReceipt = latestCompleted && await this.dependencies.outputIntents?.load(latestCompleted.task_id).catch(() => undefined);
     const outputScope = metadata.output_policy;
@@ -2043,6 +2067,7 @@ export class CreationTaskSessionService {
       : undefined;
     const detail = ipc.taskSessionDetailViewSchema.parse({
       ...display,
+      ...(activityTurn ? {activity_turn: activityTurn} : {}),
       ...(adoptionView !== undefined ? {series_episode_adoption: adoptionView} : {}),
       ...(episodeVersions !== undefined ? {series_episode_versions: episodeVersions} : {}),
       ...(confirmedResume?{creation_resume_available:true}:{}),

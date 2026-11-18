@@ -5,7 +5,7 @@ import { creationParentAllowanceSchema, resourceRefSchema, resourceRevisionRefSc
 import { creationResearchAuthorizationSchema, creationAuthorizationSchema } from "@onepix/domain";
 import {
   agentConversationDecisionSchema, agentPublicErrorSchema,
-  creationCurrentWorkViewSchema, creationResourceContextIssuesSchema,
+  creationActivityTurnSchema, creationCurrentWorkViewSchema, creationResourceContextIssuesSchema,
   creationViewPageCursorSchema,
   creationReviewArtifactPageCursorSchema,
   planningAttachmentSelectionSchema,
@@ -343,6 +343,8 @@ export const taskSessionSubscribeRequestSchema = z.object({
   task_session_id: taskSessionIdSchema,
 }).strict();
 
+const taskSessionActivityTurnSchema = creationActivityTurnSchema.extend({superseded_by_run: z.literal(true).optional()});
+
 export const taskSessionRunSummarySchema = z.object({
   artifact_available: z.boolean(),
   ordinal: z.number().int().safe().positive(),
@@ -353,6 +355,7 @@ export const taskSessionRunSummarySchema = z.object({
 }).strict();
 
 const taskSessionSummaryFields = z.object({
+  activity_turn: taskSessionActivityTurnSchema.optional(),
   created_at: isoDateTimeSchema,
   display_title: taskDisplayTitleSchema,
   kind: z.enum(["agent", "manual"]),
@@ -395,6 +398,7 @@ export const taskSessionSummaryViewSchema = taskSessionSummaryFields.extend({
 });
 
 export const taskSessionDetailViewSchema = z.object({
+  activity_turn: taskSessionActivityTurnSchema.optional(),
   agent_attempt_ids: z.array(taskSessionAgentAttemptIdSchema).max(128),
   agent_composition: taskAgentCompositionSchema.optional(),
   conversation: z.array(taskConversationEventSchema).max(500),
@@ -513,6 +517,7 @@ export const taskSessionSubscriptionEventSchema = z.union([
 ]);
 
 export const taskSessionActivityEventSchema = z.object({
+  activity_turn: taskSessionActivityTurnSchema.optional(),
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
   project_id: projectIdSchema.optional(),
@@ -534,16 +539,20 @@ export function projectTaskSessionActivity(detail: TaskSessionDetailViewV1, time
   const phase = detail.phase !== "planning" && recoverable === "working" ? "running" : detail.phase;
   const active = phase === "running" || phase === "planning";
   const finalMessage = detail.conversation_next_cursor === undefined ? detail.conversation.at(-1)?.payload : undefined;
+  const currentTurn = detail.activity_turn?.superseded_by_run ? undefined : detail.activity_turn;
+  const runFailed = detail.activity_turn?.superseded_by_run ? latest?.status === "failed" :
+    currentTurn?.status !== "yielded" && (last_outcome === "failed" || latest?.status === "failed");
   const abnormal = detail.planning_status === "recovery_required" ||
     recoverable === "execution_result_unknown" ||
     recoverable === "model_result_unknown" && (!active || detail.creation_model_unknown_stopped === true) ||
     (!active && (
-      last_outcome === "failed" || latest?.status === "failed" || detail.planning_failure !== undefined ||
+      runFailed || currentTurn?.status === "failed" || detail.planning_failure !== undefined ||
       (finalMessage?.type === "assistant.failure" && finalMessage.stage !== "cancellation")
     ));
 
   return {
     schema_version: 1, task_session_id, kind, timestamp, revision, updated_at, phase,
+    ...(detail.activity_turn ? {activity_turn: detail.activity_turn} : {}),
     ...(project_id ? { project_id } : {}),
     ...(latest ? { latest_run: { task_id: latest.task_id, status: latest.status } } : {}),
     ...(last_outcome ? { last_outcome } : {}),
