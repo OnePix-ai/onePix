@@ -3,7 +3,7 @@ import { artifactRefSchema,requireVideoCreationDocument } from "@onepix/domain";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
-import { creationJournalEventSchema, reduceCreationJournal, type CreationJournalStore, type CreationJournalEventV2, type CreationJournalHeadV2, creationAppliedResourceProof, defaultCreationLocalToolPolicy } from "@onepix/agent-contracts";
+import { creationActivityTurn, creationJournalEventSchema, reduceCreationJournal, type CreationJournalStore, type CreationJournalEventV2, type CreationJournalHeadV2, creationAppliedResourceProof, defaultCreationLocalToolPolicy } from "@onepix/agent-contracts";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -977,8 +977,11 @@ it("commits an authorized conversation revision at a quiescent working continuat
  expect(s.turns[2]!.document).toEqual(document);expect(s.counts()).toEqual({reads:0,submits:0});
  const events:CreationJournalEventV2[]=[];await s.journal.visit(id,event=>{events.push(event);});
  expect(events.find(event=>event.payload.type==="conversation.start")?.payload).toMatchObject({binding:{phase:"working",model_call_count:1}});
- expect(events.find(event=>event.payload.type==="conversation.finish")?.payload).toMatchObject({reason:"document_revised"});
- expect(events.find(event=>event.payload.type==="conversation.finish")?.payload).not.toHaveProperty("resume_work");
+ const finish=events.find(event=>event.payload.type==="conversation.finish")!;
+ expect(finish.payload).toMatchObject({reason:"document_revised"});
+ expect(finish.payload).not.toHaveProperty("resume_work");
+ const head=events.slice(0,finish.sequence+1).reduce<CreationJournalHeadV2|undefined>(reduceCreationJournal,undefined)!;
+ expect(creationActivityTurn(head,finish)).toMatchObject({status:"yielded",revision:finish.sequence+1});
 });
 
 it.each(["receipt","observation","response","finish","resume"] as const)("recovers its own committed working conversation revision after interruption before %s",async boundary=>{

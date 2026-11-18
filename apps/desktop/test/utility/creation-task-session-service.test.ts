@@ -2,7 +2,7 @@ import { assertCreationContinuityGraph, currentTaskComposition, requireVideoCrea
 import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../../../packages/node-engine/src/internal/shared/onepix-user-data-layout.js";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
-import { taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
+import { projectTaskSessionActivity, taskSessionCreateAgentRequestSchema, taskSessionGenerateRequestSchema, type TaskSessionGenerateRequestV1 } from "@onepix/contracts";
 import { assetPreparationDocumentSchema, seriesCreationDocumentSchema, videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, assetViewRecipeSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
@@ -387,6 +387,109 @@ it("reads and paginates the creator conversation after internal application rece
   const next = await service.get({schema_version:1,task_session_id:id,conversation_page_size:100,conversation_after_sequence:first.conversation_next_cursor});
   expect(next.conversation.map(event=>event.sequence)).toEqual([1,2,4,6,7]);
   expect(next.conversation_next_cursor).toBeUndefined();
+});
+it("projects consecutive background Agent replies without media as distinct sidebar results", async () => {
+  const f = await desktopFixture(), service = f.service();
+  const id = `task_session_${"r".repeat(26)}`, run = {continuation_id: "run:reply"};
+  await service.createAgent({schema_version: 1, task_session_id: id, idempotency_key: `task_session_operation_${"r".repeat(26)}`, display_title: "Reply only", output_policy: "global"});
+  let sequence = 0;
+  async function append(payload: unknown) {
+    const event = creationJournalEventSchema.parse({schema_version: 2, task_session_id: id, event_id: `reply:${sequence}`, sequence, timestamp: f.now, document_revision: 0, stage: "brief", payload});
+    await f.entry.journal.append(event, sequence || null);
+    sequence++;
+    return event.event_id;
+  }
+  async function expectTurn(status: "active" | "yielded" | "failed" | "cancelled", revision: number, turnId = run.continuation_id) {
+    const turn = {id: turnId, status, revision};
+    const detail = await service.get({schema_version: 1, task_session_id: id, conversation_page_size: 1});
+    expect(detail.runs).toEqual([]);
+    expect(detail.last_outcome).toBeUndefined();
+    expect(detail.activity_turn).toEqual(turn);
+    const activity = projectTaskSessionActivity(detail, f.now);
+    expect(activity.activity_turn).toEqual(turn);
+    if (status === "yielded") expect(activity.phase).not.toBe("running");
+    const visit = vi.spyOn(f.entry.journal, "visit"), readHead = vi.spyOn(f.entry.journal, "readHead");
+    try {
+      const {items} = await service.list({schema_version: 1});
+      expect(items.find(row => row.task_session_id === id)?.activity_turn).toEqual(turn);
+      expect(visit).not.toHaveBeenCalled();
+      expect(readHead).not.toHaveBeenCalled();
+    } finally { visit.mockRestore(); readHead.mockRestore(); }
+  }
+  await append({type: "continuation.start", ...run, model_call_limit: 2, tool_call_limit: 1});
+  await expectTurn("active", 1);
+  const request = await append({type: "model.request", ...run, resource_catalog: catalogFixture(0), applied_resources: []});
+  const decision = await append({type: "model.decision", ...run, request_event_id: request, decision: {schema_version: 2, type: "reply", assistant_message: "Ready", rolling_summary: "Ready"}});
+  await append({type: "assistant.response", ...run, decision_event_id: decision, text: "Ready", verified_previews: []});
+  await append({type: "continuation.yield", ...run, reason: "reply"});
+  await expectTurn("yielded", 5);
+  await append({type: "user.message", text: "Continue"});
+  await expectTurn("yielded", 5);
+  await append({type: "continuation.resume", ...run, reason: "continue"});
+  await append({type: "continuation.yield", ...run, reason: "reply"});
+  await expectTurn("yielded", 8);
+  await append({type: "continuation.resume", ...run, reason: "retry"});
+  await append({type: "continuation.yield", ...run, reason: "model_request_failed"});
+  await expectTurn("failed", 10);
+  await append({type: "continuation.resume", ...run, reason: "retry"});
+  await append({type: "continuation.finish", ...run, reason: "failed"});
+  await expectTurn("failed", 12);
+  const message = await append({type: "user.message", text: "Explain the last result"});
+  const lane = {...run, conversation_id: "followup"}, digest = "a".repeat(64);
+  await append({type: "conversation.start", ...lane, binding: {message_event_id: message, message_sequence: 12,
+    message_digest: digest, state_revision: 0, work_digest: digest, scope_digest: digest, review_digest: digest,
+    policy_digest: digest, model_digest: digest, phase: "working"}});
+  const nestedRequest = await append({type: "model.request", ...lane, resource_catalog: catalogFixture(0), applied_resources: []});
+  const nestedDecision = await append({type: "model.decision", ...lane, request_event_id: nestedRequest,
+    decision: {schema_version: 2, type: "reply", assistant_message: "Here is the result", rolling_summary: "Reply"}});
+  await append({type: "assistant.response", ...lane, decision_event_id: nestedDecision, text: "Here is the result", verified_previews: []});
+  await append({type: "conversation.finish", ...lane, reason: "reply"});
+  await expectTurn("yielded", 18, lane.conversation_id);
+  await append({type: "continuation.cancel", ...run, reason: "cancelled"});
+  await expectTurn("cancelled", 19);
+  await deleteAgentRecord(f.root, "creation-journals-v2", `${id}:event:18`);
+  const {items} = await service.list({schema_version: 1});
+  expect(items.map(row => row.task_session_id)).toContain(id);
+  expect(items.find(row => row.task_session_id === id)?.activity_turn).toBeUndefined();
+  await expect(service.get({schema_version: 1, task_session_id: id})).rejects.toThrow("journal_committed_event_missing");
+});
+it("orders an independently approved media result and Agent replies by the original run time", async () => {
+  const f = await desktopFixture(), service = f.service(), id = `task_session_${"q".repeat(26)}`;
+  await service.createAgent({schema_version: 1, task_session_id: id, idempotency_key: `task_session_operation_${"q".repeat(26)}`,
+    display_title: "Approved plan", output_policy: "global"});
+  const run = {continuation_id: "plan:reply"};
+  let sequence = 0;
+  async function append(payload: unknown, timestamp: string) {
+    const event = creationJournalEventSchema.parse({schema_version: 2, task_session_id: id, event_id: `plan:${sequence}`,
+      sequence, timestamp, document_revision: 0, stage: "brief", payload});
+    await f.entry.journal.append(event, sequence || null);
+    sequence++;
+  }
+  await append({type: "continuation.start", ...run, model_call_limit: 2, tool_call_limit: 1}, f.now);
+  await append({type: "continuation.yield", ...run, reason: "reply"}, f.now);
+  const owned = await f.entry.prepareApproved({task_id: "task_approved_independent", operation_id: "approved_independent",
+    task_session_id: id, request: {schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: {topic: "Plan"}},
+    budget: {max_calls: 3, max_cost_microunits: 0, cost_policy: {kind: "unknown_allowed"}}, estimated_cost: {kind: "unknown"}});
+  const failedAt = "2026-09-07T00:01:00.000Z", repliedAt = "2026-09-07T00:02:00.000Z";
+  f.runs.set(owned.task_id, {schema_version: 1, task_id: owned.task_id, pipeline_id: "standard", pipeline_version: "1.0.0",
+    origin: {kind: "creation", task_session_id: id, operation_id: owned.operation_id}, provider_invocation_scope: "agent-interactive",
+    status: "failed", created_at: f.now, updated_at: failedAt});
+  const metadata = (await f.metadata.get(id))!;
+  expect(await f.metadata.save({...metadata, display_title: "Renamed", revision: metadata.revision + 1,
+    updated_at: "2026-09-07T00:03:00.000Z"}, metadata.revision)).toBe(true);
+  async function expectOrder(revision: number, runIsNewer: boolean) {
+    const expected = {id: run.continuation_id, status: "yielded", revision, ...(runIsNewer ? {superseded_by_run: true} : {})};
+    const detail = await service.get({schema_version: 1, task_session_id: id});
+    const summary = (await service.list({schema_version: 1})).items.find(row => row.task_session_id === id);
+    expect(detail.activity_turn).toEqual(expected);
+    expect(summary?.activity_turn).toEqual(expected);
+    expect(summary?.latest_run?.status).toBe("failed");
+    expect(projectTaskSessionActivity(detail, repliedAt).abnormal).toBe(runIsNewer ? true : undefined);
+  }
+  await expectOrder(2, true);
+  await append({type: "continuation.resume", ...run, reason: "followup"}, repliedAt);
+  await append({type: "continuation.yield", ...run, reason: "reply"}, repliedAt);
+  await expectOrder(4, false);
 });
 it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable creation messages at the workflow boundary (%s)", async mode => {
   const f = await desktopFixture(), service = f.service();

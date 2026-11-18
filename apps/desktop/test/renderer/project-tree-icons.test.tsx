@@ -109,8 +109,14 @@ it("shows the running spinner and distinguishes the two unread outcomes beside t
   const episode = screen.getByRole("button", { name: "光影谜题" }).closest("[data-task-session-id]")!;
   const other = screen.getByRole("button", { name: "人物素材" }).closest("[data-task-session-id]")!;
   expect(within(parent as HTMLElement).getByRole("img", { name: "处理中" }).querySelector("svg.spin")).not.toBeNull();
-  expect(within(episode as HTMLElement).getByRole("img", { name: "未读运行结果" })).toBeTruthy();
-  expect(within(other as HTMLElement).getByRole("img", { name: "未读运行异常" })).toBeTruthy();
+  for (const [row, label, activity] of [
+    [episode, "未读运行结果", "unread"],
+    [other, "未读运行异常", "unread-error"],
+  ] as const) {
+    const indicator = within(row as HTMLElement).getByRole("img", { name: label });
+    expect(indicator.dataset.taskActivity).toBe(activity);
+    expect(indicator.querySelector('svg[fill="currentColor"] circle')).not.toBeNull();
+  }
 
   rerender(tree());
   expect(screen.queryByRole("img", { name: "未读运行结果" })).toBeNull();
