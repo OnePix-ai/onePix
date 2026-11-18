@@ -18,11 +18,12 @@ import {
 } from "@onepix/model-ports";
 
 import {
-  agentPlanImageModelIds,
   agentPlanImageDimensions,
   agentPlanImageInputLimit,
   agentPlanImageParameterValidator,
   agentPlanImageRequestSchema,
+  agentPlanManualImageInputLimit,
+  agentPlanManualImageRequestSchema,
   parseAgentPlanImageResponse,
 } from "../ark-agent-plan/image-contracts.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -198,7 +199,8 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
         const pixels = request.width * request.height;
         const ratio = request.width / request.height;
         const { min_pixels, max_pixels, max_aspect_ratio } = agentPlanImageDimensions;
-        if (request.inputs.length > agentPlanImageInputLimit || pixels < min_pixels || pixels > max_pixels ||
+        const inputLimit = this.#model.catalog_status === "available" ? agentPlanManualImageInputLimit : agentPlanImageInputLimit;
+        if (request.inputs.length > inputLimit || pixels < min_pixels || pixels > max_pixels ||
             ratio < 1 / max_aspect_ratio || ratio > max_aspect_ratio) throw new TypeError();
       } else assertRequestShape(request);
     } catch {
@@ -269,7 +271,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
 
     let json: StrictJsonRecord;
     try {
-      json = (this.#isAgentPlan() ? agentPlanImageRequestSchema : seedreamImageRequestSchema).parse(
+      json = (this.#isAgentPlan() ? this.#agentPlanRequestSchema() : seedreamImageRequestSchema).parse(
         this.#requestBody(request, parameters, image, true),
       ) as StrictJsonRecord;
     } catch {
@@ -296,7 +298,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     try {
       const value = parseSeedreamProviderJson(response.body);
       base64 = this.#isAgentPlan()
-        ? parseAgentPlanImageResponse(value, this.#model.model_id)
+        ? parseAgentPlanImageResponse(value, this.#model.model_id, this.#model.catalog_status === "available")
         : seedreamImageResponseSchema.parse(value).data[0]!.b64_json;
     } catch {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false, "ARK_IMAGE_OUTPUT_INVALID:response");
@@ -441,6 +443,10 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
 
   #isAgentPlan(): boolean { return this.#profile.provider_id === "volcengine-agent-plan"; }
 
+  #agentPlanRequestSchema() {
+    return this.#model.catalog_status === "available" ? agentPlanManualImageRequestSchema : agentPlanImageRequestSchema;
+  }
+
   #assertConfiguration(): void {
     const plan = this.#isAgentPlan();
     const adapter = plan ? { id: "volcengine-agent-plan", version: "1.0.0" } : ADAPTER;
@@ -458,7 +464,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       this.#model.adapter.id !== adapter.id ||
       this.#model.adapter.version !== adapter.version ||
       this.#model.provider_id !== this.#profile.provider_id ||
-      (plan ? !(agentPlanImageModelIds as readonly string[]).includes(this.#model.model_id) : this.#model.model_id !== MODEL_ID) ||
+      (plan ? !this.#agentPlanRequestSchema().shape.model.safeParse(this.#model.model_id).success : this.#model.model_id !== MODEL_ID) ||
       this.#model.version !== (plan ? "2026-10-27" : MODEL_VERSION) ||
       canonicalProviderJson(this.#model.capabilities) !== canonicalProviderJson(["image"]) ||
       canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(["text", "image"]) ||

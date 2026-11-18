@@ -734,10 +734,10 @@ describe("shared adapter lifecycle and registration", () => {
   });
 
   it("does not copy a selected model's capability proof to discovered IDs", async () => {
-    const http = new ScriptedHttp(response({ object: "list", data: [{ object: "model", id: "a-new-model" }] }));
+    const http = new ScriptedHttp(response({ object: "list", data: [{ object: "model", id: "gpt-6.1-sol" }] }));
     const { adapter } = adapterFor(http);
     const models = await adapter.refreshModels(new AbortController().signal);
-    expect(models[0]!.model_id).toBe("a-new-model");
+    expect(models[0]!.model_id).toBe("gpt-6.1-sol");
     expect(models[0]!.capability_observations).toBeUndefined();
   });
 
@@ -751,24 +751,62 @@ describe("shared adapter lifecycle and registration", () => {
     };
     const profile = { ...base, models: [configured] };
     const http = new ScriptedHttp(response({ object: "list", data: [
-      { object: "model", id: configured.model_id }, { object: "model", id: "gpt-unconfigured" },
+      { object: "model", id: configured.model_id }, { object: "model", id: "gpt-6.1-sol" },
     ] }));
     const { adapter } = adapterFor(http, { binding, profile });
     const [known, discovered] = await adapter.refreshModels(new AbortController().signal);
 
     expect(known).toMatchObject({ model_id: configured.model_id, context_window_tokens: 65_536, reasoning_capability: configured.reasoning_capability });
-    expect(discovered?.model_id).toBe("gpt-unconfigured");
+    expect(discovered?.model_id).toBe("gpt-6.1-sol");
     expect(discovered).not.toHaveProperty("context_window_tokens");
     expect(discovered).not.toHaveProperty("reasoning_capability");
   });
 
   it("omits unsupported realtime and embedding model families from compatible catalogs", async () => {
-    const ids = ["gpt-realtime", "vendor/gpt-Realtime-preview", "text-embedding-3-small", "gpt-4.1-mini"];
+    const binding = bindingFor("ollama");
+    const ids = ["gpt-realtime", "vendor/gpt-Realtime-preview", "text-embedding-3-small", "vendor/local-model"];
     const http = new ScriptedHttp(response({ object: "list", data: ids.map(id => ({ object: "model", id })) }));
-    const { adapter } = adapterFor(http);
+    const { adapter } = adapterFor(http, { binding, profile: profileFor(binding) });
     const models = await adapter.refreshModels(new AbortController().signal);
-    expect(models.map(model => model.model_id)).toEqual(["gpt-4.1-mini"]);
+    expect(models.map(model => model.model_id)).toEqual(["vendor/local-model"]);
     expect(http.requests).toHaveLength(1);
+  });
+
+  it("discovers only OpenAI chat generation IDs from the mixed official catalog", async () => {
+    const textIds = [
+      "chat-latest", "gpt-4.1-mini-2025-04-14", "gpt-4o-mini", "gpt-5.6-luna",
+      "gpt-6-astra", "gpt-6.1-sol", "o3", "ft:gpt-4.1-mini-2025-04-14:openai::ABCDE",
+    ];
+    const unrelatedIds = [
+      "chatgpt-image-latest", "gpt-image-2.6-sunburst", "gpt-4o-mini-transcribe-2025-12-15",
+      "gpt-4o-mini-tts", "gpt-4o-audio-preview", "gpt-4o-realtime-preview", "gpt-audio",
+      "text-embedding-3-small", "omni-moderation-latest", "sora-2", "gpt-5.5-pro",
+      "ft:gpt-4o-audio-preview:org::ABCDE", "unrecognized-preview",
+    ];
+    const http = new ScriptedHttp(response({
+      object: "list",
+      data: [...unrelatedIds, ...textIds, "chat-latest"].map(id => ({ object: "model", id })),
+    }));
+    const { adapter } = adapterFor(http);
+
+    const models = await adapter.refreshModels(new AbortController().signal);
+
+    expect(models.map(({ model_id }) => model_id)).toEqual([...textIds].sort());
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({ method: "GET", operation: "read" });
+    expect("target" in http.requests[0]! ? http.requests[0]!.target.href : undefined)
+      .toBe("https://api.openai.com/v1/models");
+  });
+
+  it("can test a manually configured OpenAI model whose family is absent from auto discovery", async () => {
+    const model = { ...OPENAI_MODEL, model_id: "private-preview" };
+    const profile = { ...OPENAI_PROFILE, models: [model] };
+    const http = new ScriptedHttp(response({ object: "list", data: [
+      { object: "model", id: model.model_id }, { object: "model", id: "gpt-6.1-sol" },
+    ] }));
+    const { adapter } = adapterFor(http, { profile });
+
+    await expect(adapter.testConnection(new AbortController().signal)).resolves.toBeUndefined();
   });
 
   it("discovers the configured local catalog seed as a candidate without adding execution capability proof", async () => {
@@ -804,13 +842,14 @@ describe("shared adapter lifecycle and registration", () => {
     ["ollama", undefined], ["ollama", null], ["ollama", "2028-02-29"],
   ] as const)("accepts standard model catalog metadata for %s with shutdown %s", async (providerId, shutdownDate) => {
     const binding = bindingFor(providerId), profile = profileFor(binding);
+    const modelId = providerId === "openai" ? "gpt-4.1-mini" : "entry-model";
     const http = new ScriptedHttp(response({ object: "list", data: [{
-      id: "entry-model", object: "model", created: 1, owned_by: "controlled-local",
+      id: modelId, object: "model", created: 1, owned_by: "organization-owner",
       ...(shutdownDate === undefined ? {} : { shutdown_date: shutdownDate }),
     }] }));
     const { adapter } = adapterFor(http, { binding, profile });
     const models = await adapter.refreshModels(new AbortController().signal);
-    expect(models.map(model => model.model_id)).toEqual(["entry-model"]);
+    expect(models.map(model => model.model_id)).toEqual([modelId]);
     expect(models[0]!.capabilities).toEqual(profile.models[0]!.capabilities);
     expect(models[0]!.capability_observations).toBeUndefined();
     for (const field of ["created", "owned_by", "shutdown_date"]) expect(models[0]).not.toHaveProperty(field);

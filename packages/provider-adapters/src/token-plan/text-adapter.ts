@@ -138,7 +138,7 @@ export class TokenPlanModelCatalogClient {
       throw this.#outputInvalid(modelId);
     }
     try {
-      return parseTokenPlanOpenAiModelCatalog(response.body);
+      return parseTokenPlanOpenAiModelCatalog(response.body, this.#profile.models);
     } catch {
       throw this.#outputInvalid(modelId);
     }

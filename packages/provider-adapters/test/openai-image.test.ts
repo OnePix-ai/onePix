@@ -21,6 +21,7 @@ import {
   ImmutableProviderRegistrySnapshot,
   OpenAiImageAdapter,
   openAiImageParameterValidator,
+  probeOpenAiImageModel,
   ProviderConcurrencyRegistry,
   type DirectMediaResourceResolver,
   type DirectMediaResultMaterializer,
@@ -343,7 +344,7 @@ describe("OpenAI Image binding catalog", () => {
       { ...PROFILE, models: [{ ...MODEL, parameter_schema: {} }] },
       { ...PROFILE, models: [{ ...MODEL, version: "2026-04-22" }] },
       { ...PROFILE, models: [{ ...MODEL, input_modalities: ["text"] }] },
-      { ...PROFILE, models: [{ ...MODEL, model_id: "gpt-image-unknown" }] },
+      { ...PROFILE, models: [{ ...MODEL, model_id: "../gpt-image-2" }] },
       { ...PROFILE, models: [MODEL, MODEL] },
       { ...PROFILE, adapter: { id: "openai-compatible", version: "1.0.0" } },
       { ...PROFILE, provider_id: "openai" },
@@ -362,6 +363,33 @@ describe("OpenAI Image binding catalog", () => {
 });
 
 describe("OpenAI Image registration", () => {
+  it("probes a configured model ID as one encoded path segment", async () => {
+    const modelId = "example/custom-image";
+    const profile = { ...PROFILE, models: [MODEL, { ...MODEL, model_id: modelId }] };
+    const control = new ScriptedControlHttp(reply({ id: modelId, object: "model", shutdown_date: "2027-04-01" }));
+
+    await expect(probeOpenAiImageModel(profile, modelId, {
+      clock: new ManualClock(), control,
+    }, new AbortController().signal)).resolves.toBeUndefined();
+
+    expect(control.requests).toHaveLength(1);
+    expect(control.requests[0]).toMatchObject({
+      method: "GET",
+      operation: "read",
+      path: "/v1/models/example%2Fcustom-image",
+      redirectPolicy: "reject",
+    });
+  });
+
+  it("rejects probing an ID outside the configured profile before network", async () => {
+    const control = new ScriptedControlHttp(reply({ id: "chatgpt-image-latest", object: "model" }));
+
+    await expectFailure(probeOpenAiImageModel(PROFILE, "chatgpt-image-latest", {
+      clock: new ManualClock(), control,
+    }, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(control.requests).toHaveLength(0);
+  });
+
   it("keeps the model probe on the ordinary eight MiB control boundary", async () => {
     const control = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
       clock: { now: () => 0 },
@@ -476,6 +504,59 @@ describe("OpenAI Image registration", () => {
     if (registration.connection.mode !== "remote-safe") throw new Error("Expected remote-safe probe");
     await expectFailure(registration.connection.probe(new AbortController().signal), "OUTPUT_INVALID", false);
     expect(control.requests).toHaveLength(1);
+  });
+
+  it("binds and probes each manually configured image model by its exact ID", async () => {
+    const models = [
+      { ...MODEL, model_id: "chatgpt-image-latest" },
+      { ...MODEL, model_id: "gpt-image-2.6-sunburst" },
+      { ...MODEL, model_id: "gpt-image-2.6-preview" },
+    ];
+    const profile = { ...PROFILE, models };
+    const control = new ScriptedControlHttp(
+      reply({ id: "chatgpt-image-latest", object: "model" }),
+      reply({ id: "gpt-image-2.6-sunburst", object: "model" }),
+      reply({ id: "gpt-image-2.6-preview", object: "model" }),
+    );
+    const bindings = openAiImageCatalog(profile);
+    const registration = createOpenAiImageRegistration(profile, bindings, {
+      clock: new ManualClock(), control, materializer: materializer().value,
+      media: new ScriptedMediaHttp(imageReply()),
+      resources: resourceResolver().resolver,
+    });
+
+    expect(registration.directMediaBindings?.map(({ protocol }) => protocol.model_id)).toEqual([
+      "chatgpt-image-latest", "gpt-image-2.6-sunburst", "gpt-image-2.6-preview",
+    ]);
+    expect(registration.production_capabilities?.["gpt-image-2.6-preview"]).toBeUndefined();
+    expect(registration.image_configurations?.["gpt-image-2.6-preview"]?.dimensions).toEqual({
+      kind: "sizes",
+      sizes: [{ width: 1024, height: 1024 }, { width: 1536, height: 1024 }, { width: 1024, height: 1536 }],
+    });
+    if (registration.connection.mode !== "remote-safe") throw new Error("Expected remote-safe probe");
+    await registration.connection.probe(new AbortController().signal);
+
+    expect(control.requests.map(({ method, path }) => ({ method, path }))).toEqual([
+      { method: "GET", path: "/v1/models/chatgpt-image-latest" },
+      { method: "GET", path: "/v1/models/gpt-image-2.6-sunburst" },
+      { method: "GET", path: "/v1/models/gpt-image-2.6-preview" },
+    ]);
+  });
+
+  it("rejects an unrelated or repeated binding when another configured model has no binding", () => {
+    const manualModel = { ...MODEL, model_id: "chatgpt-image-latest" };
+    const profile = { ...PROFILE, models: [MODEL, manualModel] };
+    const dependencies = {
+      clock: new ManualClock(), control: new ScriptedControlHttp(),
+      materializer: materializer().value, media: new ScriptedMediaHttp(),
+      resources: resourceResolver().resolver,
+    };
+    const unrelated = { ...MODEL, model_id: "gpt-image-2.6-sunburst" };
+
+    expect(() => createOpenAiImageRegistration(profile, [binding(), binding(unrelated)], dependencies))
+      .toThrow(TypeError);
+    expect(() => createOpenAiImageRegistration(profile, [binding(), binding()], dependencies))
+      .toThrow(TypeError);
   });
 
   it("rejects profile, model, binding, and protocol tampering", () => {
@@ -610,6 +691,44 @@ async function consumeTransportBody(
 }
 
 describe("OpenAI Image generation", () => {
+  it.each([
+    ["chatgpt-image-latest", 1536, 1024, "1536x1024"],
+    ["gpt-image-2.6-sunburst", 1536, 864, "1536x864"],
+    ["gpt-image-2.6-flare", 864, 1536, "864x1536"],
+  ] as const)(
+    "sends the exact %s model and the selected size",
+    async (modelId, width, height, size) => {
+      const model = { ...MODEL, model_id: modelId };
+      const profile = { ...PROFILE, models: [MODEL, model] };
+      const http = new ScriptedMediaHttp(imageReply());
+      const { adapter } = adapterFor(http, { model, profile, protocol: binding(model) });
+
+      await adapter.generate({
+        ...REQUEST,
+        width,
+        height,
+        parameters: { background: "auto", moderation: "auto", output_format: "png", quality: "auto" },
+        selection: { ...REQUEST.selection, model_id: modelId },
+      }, new AbortController().signal);
+
+      expect(http.requests).toHaveLength(1);
+      expect(http.requests[0]).toMatchObject({
+        method: "POST",
+        path: "/v1/images/generations",
+      });
+      expect(http.requests[0]?.json).toEqual({
+        background: "auto",
+        model: modelId,
+        moderation: "auto",
+        n: 1,
+        output_format: "png",
+        prompt: REQUEST.prompt,
+        quality: "auto",
+        size,
+      });
+    },
+  );
+
   it("omits unsupported response_format from the generation wire request", async () => {
     const http = new ScriptedMediaHttp(imageReply());
     const { adapter } = adapterFor(http);
@@ -724,6 +843,25 @@ describe("OpenAI Image generation", () => {
 });
 
 describe("OpenAI Image edits", () => {
+  it("sends the selected custom model in the multipart edit", async () => {
+    const model = { ...MODEL, model_id: "gpt-image-2.6-sunburst" };
+    const profile = { ...PROFILE, models: [MODEL, model] };
+    const http = new ScriptedMediaHttp(imageReply());
+    const { adapter } = adapterFor(http, { model, profile, protocol: binding(model) });
+
+    await adapter.generate({
+      ...editRequest(),
+      selection: { ...REQUEST.selection, model_id: model.model_id },
+    }, new AbortController().signal);
+
+    expect(http.requests).toHaveLength(1);
+    expect(http.requests[0]).toMatchObject({
+      method: "POST",
+      path: "/v1/images/edits",
+      multipart: { fields: { model: "gpt-image-2.6-sunburst" } },
+    });
+  });
+
   it("omits unsupported response_format from the edit wire request", async () => {
     const http = new ScriptedMediaHttp(imageReply());
     const { adapter } = adapterFor(http);
@@ -895,6 +1033,22 @@ describe("OpenAI Image edits", () => {
 });
 
 describe("OpenAI Image input validation", () => {
+  it("rejects custom dimensions for an older manually selected model before dispatch", async () => {
+    const model = { ...MODEL, model_id: "chatgpt-image-latest" };
+    const profile = { ...PROFILE, models: [MODEL, model] };
+    const http = new ScriptedMediaHttp(imageReply());
+    const { adapter } = adapterFor(http, { model, profile, protocol: binding(model) });
+    const request = {
+      ...REQUEST,
+      width: 1536,
+      height: 864,
+      selection: { ...REQUEST.selection, model_id: model.model_id },
+    };
+
+    await expectFailure(adapter.generate(request, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(http.requests).toHaveLength(0);
+  });
+
   it("binds only the actual adapter dimension declaration before dispatch",async()=>{
     const http=new ScriptedMediaHttp(imageReply()),{adapter}=adapterFor(http);
     await expectFailure(adapter.generate({...REQUEST,dimension_constraints:{...openAiImageConfiguration,version:"foreign"}},new AbortController().signal),"CONFIG_INVALID",false);
@@ -1014,6 +1168,35 @@ describe("OpenAI Image output and failure boundaries", () => {
       source: { data: PNG_BASE64, kind: "base64" },
       task_id: TASK_ID,
     }]);
+  });
+
+  it.each(["xhigh", "max"])("accepts a valid raster response with quality %s", async (quality) => {
+    const model = { ...MODEL, model_id: "gpt-image-2.6-sunburst" };
+    const profile = { ...PROFILE, models: [MODEL, model] };
+    const http = new ScriptedMediaHttp(reply({
+      created: 1_775_000_000,
+      data: [{ b64_json: PNG_BASE64 }],
+      quality,
+    }));
+    const { adapter } = adapterFor(http, { model, profile, protocol: binding(model) });
+
+    await expect(adapter.generate({
+      ...REQUEST,
+      selection: { ...REQUEST.selection, model_id: model.model_id },
+    }, new AbortController().signal)).resolves.toMatchObject({ artifact: MATERIALIZED.artifact });
+  });
+
+  it("accepts a null safety identifier without surfacing provider metadata", async () => {
+    const http = new ScriptedMediaHttp(reply({
+      created: 1_775_000_000,
+      data: [{ b64_json: PNG_BASE64 }],
+      safety_identifier: null,
+    }));
+    const { adapter } = adapterFor(http);
+
+    const result = await adapter.generate(REQUEST, new AbortController().signal);
+    expect(result.artifact).toEqual(MATERIALIZED.artifact);
+    expect(result).not.toHaveProperty("safety_identifier");
   });
 
   it.each([

@@ -2,25 +2,41 @@ import { z } from "zod";
 import { createDirectMediaParameterValidator } from "../direct-media/parameters.js";
 
 const seedance2 = { modern: false, maxImages: 9, maxAudio: 3, maxDuration: 15 };
+const seedance25 = { modern: true, maxImages: 30, maxAudio: 10, maxDuration: 30 };
 const standardResolutions = ["480p", "720p"] as const;
 const hdResolutions = [...standardResolutions, "1080p"] as const;
 const seedance2Compact = { ...seedance2, resolutions: standardResolutions };
 const definitions = {
-  "doubao-seedance-2.5": { modern: true, maxImages: 30, maxAudio: 10, maxDuration: 30, resolutions: hdResolutions },
+  "doubao-seedance-2.5": { ...seedance25, resolutions: hdResolutions },
+  "doubao-seedance-2.5-flash": {
+    ...seedance25, maxImages: 10, maxAudio: 5, resolutions: standardResolutions,
+    backendModelId: "doubao-seedance-2-5-flash-261115",
+  },
   "doubao-seedance-2.0": { ...seedance2, resolutions: [...hdResolutions, "4k"] },
   "doubao-seedance-2.0-fast": seedance2Compact,
   "doubao-seedance-2.0-mini": seedance2Compact,
 } as const;
+const manualDefinition = { modern: true, maxImages: 0, maxAudio: 0, maxDuration: 12, resolutions: ["720p"] } as const;
 
 export const agentPlanVideoModelIds = Object.keys(definitions);
 
-export function agentPlanVideoModelDefinition(modelId: string) {
+export function agentPlanVideoModelDefinition(modelId: string, manual = false) {
+  if (manual) return manualDefinition;
   if (!Object.hasOwn(definitions, modelId)) throw new TypeError("Unknown Agent Plan video model");
   return definitions[modelId as keyof typeof definitions];
 }
 
-export function agentPlanVideoDurations(modelId: string) {
-  return Array.from({ length: agentPlanVideoModelDefinition(modelId).maxDuration - 3 }, (_, index) => index + 4);
+export function agentPlanVideoDurations(modelId: string, manual = false) {
+  return Array.from({ length: agentPlanVideoModelDefinition(modelId, manual).maxDuration - 3 }, (_, index) => index + 4);
+}
+
+export function isAgentPlanVideoResponseModel(modelId: string, responseId: string, manual = false): boolean {
+  const model = agentPlanVideoModelDefinition(modelId, manual);
+  return responseId === modelId || ("backendModelId" in model && responseId === model.backendModelId);
+}
+
+export function agentPlanVideoInputRoles(manual = false): readonly ("first_frame" | "last_frame" | "reference_image" | "reference_audio")[] {
+  return manual ? ["first_frame"] : ["first_frame", "last_frame", "reference_image", "reference_audio"];
 }
 
 /** Exact first-frame sizes within the native compositor's supported canvases. */
@@ -32,7 +48,17 @@ export const agentPlanVideoProductionOutputs = [
 ] as const;
 
 const validators = new Map<string, ReturnType<typeof createDirectMediaParameterValidator>>();
-export function agentPlanVideoParameterValidator(modelId: string) {
+const manualValidator = createDirectMediaParameterValidator({
+  duration: { kind: "enum", values: agentPlanVideoDurations("", true), default: 5 },
+  generate_audio: { kind: "enum", values: [false], default: false },
+  ratio: { kind: "enum", values: ["adaptive"], default: "adaptive" },
+  resolution: { kind: "enum", values: manualDefinition.resolutions, default: "720p" },
+  return_last_frame: { kind: "enum", values: [false], default: false },
+  watermark: { kind: "boolean", default: false },
+});
+
+export function agentPlanVideoParameterValidator(modelId: string, manual = false) {
+  if (manual) return manualValidator;
   const existing = validators.get(modelId);
   if (existing !== undefined) return existing;
   const model = agentPlanVideoModelDefinition(modelId);

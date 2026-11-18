@@ -21,10 +21,8 @@ import {
   KlingVideoAdapter,
   type KlingVideoAdapterDependencies,
 } from "./adapter.js";
+import { KLING_ADAPTER as ADAPTER, KLING_MODEL_VERSION as MODEL_VERSION, klingModels } from "./catalog.js";
 import { klingVideoParameterValidator } from "./schemas.js";
-
-const ADAPTER = { id: "kling-video", version: "1.0.0" } as const;
-const MODEL_VERSION = "2026-01-01";
 
 export type KlingRegistration = ProviderAdapterRegistration;
 export type KlingRegistrationDependencies = Omit<
@@ -42,14 +40,12 @@ export function createKlingBindings(
       parsed.adapter.version !== ADAPTER.version ||
       parsed.provider_id !== "kling" ||
       parsed.endpoint.kind !== "https" ||
-      parsed.credential_kind !== "kling-access-secret" ||
-      parsed.models.length === 0
+      parsed.credential_kind !== "kling-access-secret"
     ) throw invalidCatalog();
 
-    const expectedModels = klingModels();
     const selected = new Set<string>();
     for (const model of parsed.models) {
-      const expected = expectedModels.find((entry) => entry.model_id === model.model_id);
+      const expected = klingModels.find((entry) => entry.model_id === model.model_id);
       if (
         expected === undefined ||
         selected.has(model.model_id) ||
@@ -58,7 +54,7 @@ export function createKlingBindings(
       selected.add(model.model_id);
     }
 
-    return Object.freeze(expectedModels
+    return Object.freeze(klingModels
       .filter((model) => selected.has(model.model_id))
       .map((model) => {
         const expected = protocolFor(model.model_id);
@@ -291,24 +287,6 @@ function invalidRegistration(): TypeError {
 
 function invalidCatalog(): TypeError {
   return new TypeError("Kling binding catalog is invalid");
-}
-
-function klingModels(): readonly ModelDescriptor[] {
-  return Object.freeze([
-    "kling-v2-5-turbo",
-    "kling-v2-6",
-    "kling-v3",
-  ].map((modelId) => Object.freeze({
-    adapter: ADAPTER,
-    capabilities: Object.freeze(["video"] as const),
-    input_modalities: Object.freeze(["text", "image"] as const),
-    model_id: modelId,
-    output_modalities: Object.freeze(["video"] as const),
-    parameter_schema: klingVideoParameterValidator.parameter_schema,
-    provider_id: "kling",
-    verified: true,
-    version: MODEL_VERSION,
-  })));
 }
 
 function freezeValue(value: unknown): unknown {

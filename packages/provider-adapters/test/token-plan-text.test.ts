@@ -197,10 +197,10 @@ describe("Token Plan Text adapter", () => {
     expect(http.requests[0]).not.toHaveProperty("query");
   });
 
-  it("resolves an unknown Token Plan model only after finding it in the authenticated catalog", async () => {
+  it("resolves an explicitly typed Token Plan model only after finding its exact ID in the authenticated catalog", async () => {
     const clock = new Clock();
-    const http = new Http(openAiCatalog(["future-text-model"]));
-    const pending = tokenPlanManualModelDescriptor("future-text-model");
+    const http = new Http(openAiCatalog(["future-unclassified-id"]));
+    const pending = tokenPlanManualModelDescriptor("future-unclassified-id", "text");
     const profile = { ...PROFILE, models: [pending] };
     const dependencies = {
       clock,
@@ -232,7 +232,7 @@ describe("Token Plan Text adapter", () => {
     });
     const refreshed = await catalog.refreshModels(new AbortController().signal);
     const discovered = refreshed.find(({ model_id }) => model_id === pending.model_id)!;
-    expect(discovered).toMatchObject({ capabilities: ["text"], verified: true });
+    expect(discovered).toMatchObject({ catalog_status: "available", capabilities: ["text"], verified: true });
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]).toMatchObject({ method: "GET", path: "/compatible-mode/v1/models" });
 

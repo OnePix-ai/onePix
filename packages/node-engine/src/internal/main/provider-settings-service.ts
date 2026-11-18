@@ -17,12 +17,14 @@ import {
   type ProviderAgentDefaults,
   type ProviderProfileDraft,
   type ProviderProfileId,
+  type ProviderModelTypeAssignment,
   type ModelDescriptor,
   type ModelCapabilityObservationV1,
   type ProviderTemplate,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  arkAgentPlanManualModelDescriptor,
   arkAgentPlanPendingModelDescriptor,
   assertProfileMatchesProviderTemplate,
   canonicalProviderTemplateLimits,
@@ -30,6 +32,7 @@ import {
   canonicalProviderJson,
   normalizeModelCapabilityEvidence,
   createProfileFromProviderTemplate,
+  listTokenPlanReviewedModelDescriptors,
   providerTemplateById,
   tokenPlanManualModelDescriptor,
 } from "@onepix/provider-adapters";
@@ -452,7 +455,7 @@ implements PersistentProviderSettingsServiceContract {
         ...(command.endpoint === undefined ? {} : { endpoint: command.endpoint }),
         ...(command.limits === undefined ? {} : { limits: command.limits }),
         ...((command.model_ids !== undefined || (providerTemplateHasEditableModelList(template) &&
-          template.model_catalog?.descriptor_source !== "pinned"))
+          template.model_catalog?.descriptor_source !== "pinned" && template.template_id !== "openai-image"))
           ? { model_ids: command.model_ids ?? [] }
           : {}),
         ...(command.model_settings === undefined ? {} : { model_settings: command.model_settings }),
@@ -964,6 +967,9 @@ export function reconstructEditableProfile(
     ? current.models
     : replaceModelMembership(current.models, base.models, template, command.model_ids);
   let models = mergeModelCapabilityEvidence(current, membership).models;
+  if (command.model_types !== undefined) {
+    models = applyManualModelTypes(models, template, command.model_types);
+  }
   if (command.model_settings !== undefined) {
     if (new Set(command.model_settings.map(value => value.model_id)).size !== command.model_settings.length) throw new TypeError("Model settings must be unique");
     for (const settings of command.model_settings) {
@@ -1015,10 +1021,41 @@ function replaceModelMembership(
     if (template.provider_id === "aliyun-token-plan") return tokenPlanManualModelDescriptor(modelId);
     if (template.provider_id === "volcengine-agent-plan") return arkAgentPlanPendingModelDescriptor(modelId);
     const [prototype] = canonical;
-    if (prototype === undefined || canonical.length !== 1 || template.model_catalog?.descriptor_source !== undefined) {
+    if (prototype === undefined || template.model_catalog?.descriptor_source !== undefined) {
       throw new TypeError("Provider adapter has no model descriptor for this ID");
     }
     return { ...prototype, model_id: modelId };
+  });
+}
+
+function applyManualModelTypes(
+  models: readonly ModelDescriptor[],
+  template: ProviderTemplate,
+  assignments: readonly ProviderModelTypeAssignment[],
+): readonly ModelDescriptor[] {
+  const tokenPlan = template.provider_id === "aliyun-token-plan";
+  if (!tokenPlan && template.provider_id !== "volcengine-agent-plan") {
+    throw new TypeError("This provider does not support manual model types");
+  }
+  const reviewed = tokenPlan ? listTokenPlanReviewedModelDescriptors() : template.profile_defaults.models;
+  const reviewedIds = new Set(reviewed.map(({ model_id }) => model_id));
+  const configuredIds = new Set(models.map(({ model_id }) => model_id));
+  const types = new Map(assignments.map(({ model_id, type }) => [model_id, type]));
+  for (const modelId of types.keys()) {
+    if (!configuredIds.has(modelId) || (!tokenPlan && reviewedIds.has(modelId))) {
+      throw new TypeError("Manual model types require an unclassified configured model");
+    }
+  }
+  return models.map((model) => {
+    const type = types.get(model.model_id);
+    if (type === undefined || (model.catalog_status === "available" && model.capabilities[0] === type)) return model;
+    if (tokenPlan) {
+      if (reviewedIds.has(model.model_id) || model.catalog_status === undefined) return model;
+      return tokenPlanManualModelDescriptor(model.model_id, type, model.catalog_status === "available");
+    }
+    return type === null
+      ? arkAgentPlanPendingModelDescriptor(model.model_id)
+      : arkAgentPlanManualModelDescriptor(model.model_id, type);
   });
 }
 

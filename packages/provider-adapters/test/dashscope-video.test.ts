@@ -617,6 +617,27 @@ describe("DashScope Video binding catalog", () => {
 });
 
 describe("DashScope Video adapter", () => {
+  it.each([
+    ["wan2.7-i2v", I2V_MODEL_ID, ["first_frame"]],
+    ["wan2.7-r2v", R2V_MODEL_ID, ["reference_image"]],
+    ["wan2.7-t2v", T2V_MODEL_ID, []],
+  ] as const)("dispatches the current model alias %s", async (model_id, originalId, roles) => {
+    const selectedModel = { ...model(originalId), model_id, version: "provider-managed" };
+    const selectedBinding = dashScopeCatalog(profile(selectedModel))[0]!;
+    const http = new ScriptedHttp(
+      reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }),
+      succeeded(),
+    );
+    const { adapter } = adapterFor(selectedModel, http, { selectedBinding });
+    const inputs = roles.map((kind) => input(kind, "i"));
+    await expect(adapter.generate(request(selectedModel, { inputs }), new AbortController().signal))
+      .resolves.toMatchObject({ adapter: ADAPTER });
+    expect(http.requests[0]).toMatchObject({
+      path: "/api/v1/services/aigc/video-generation/video-synthesis",
+      json: { model: model_id, input: roles.length ? { media: roles.map((type) => ({ type })) } : { prompt: "motion" } },
+    });
+  });
+
   it("exports the strict DashScope video adapter and lifecycle schemas", () => {
     expect(DashScopeVideoAdapter).toBeTypeOf("function");
     expect(dashScopeVideoAsyncAcceptedResponseSchema).toBeDefined();

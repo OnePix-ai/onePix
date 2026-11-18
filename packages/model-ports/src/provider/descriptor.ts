@@ -30,6 +30,18 @@ export const providerCapabilitySchema = z.enum([
 ]);
 export type ProviderCapability = z.infer<typeof providerCapabilitySchema>;
 
+export const manualProviderModelTypeSchema = z.enum(["text", "image", "video"]);
+export type ManualProviderModelType = z.infer<typeof manualProviderModelTypeSchema>;
+
+export const providerModelTypeAssignmentsSchema = z.array(z.object({
+  model_id: modelIdSchema,
+  type: manualProviderModelTypeSchema.nullable(),
+}).strict()).min(1).max(10_000).refine(
+  (assignments) => new Set(assignments.map(({ model_id }) => model_id)).size === assignments.length,
+  "Model type assignments must be unique",
+);
+export type ProviderModelTypeAssignment = z.infer<typeof providerModelTypeAssignmentsSchema>[number];
+
 export const modelModalitySchema = z.enum([
   "text",
   "image",

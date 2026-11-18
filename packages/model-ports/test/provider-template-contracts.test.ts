@@ -174,12 +174,21 @@ describe("provider template contracts", () => {
       ...refreshable,
       editable_fields: [],
     }).success).toBe(false);
-    expect(providerTemplateSchema.safeParse({
+    const multipleDefaults = {
       ...refreshable,
       profile_defaults: {
         ...profileDefaults,
         models: [textModel, { ...textModel, model_id: "second" }],
       },
+    };
+    expect(providerTemplateSchema.safeParse(multipleDefaults).success).toBe(true);
+    expect(providerTemplateSchema.safeParse({
+      ...multipleDefaults,
+      model_catalog: { ...refreshable.model_catalog, descriptor_source: "provider" },
+    }).success).toBe(false);
+    expect(providerTemplateSchema.safeParse({
+      ...refreshable,
+      profile_defaults: { ...profileDefaults, models: [] },
     }).success).toBe(false);
   });
 

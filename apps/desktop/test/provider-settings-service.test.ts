@@ -16,6 +16,7 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  arkAgentPlanPendingModelDescriptor,
   createProfileFromProviderTemplate,
   createProfileFromTemplate,
   createProviderConfigSnapshot,
@@ -1172,6 +1173,175 @@ describe("PersistentProviderSettingsService", () => {
     expect(reopened.current().profiles[0]?.models).toEqual([]);
   });
 
+  it("presets recent OpenAI Image models and persists manual model list changes", async () => {
+    const file = new GateFile();
+    const service = await createService(undefined, file);
+    const created = await service.prepareCreate({ template_id: "openai-image" });
+    await service.commitPrepared(created.prepared_settings_id);
+    const profileId = created.profile.profile_id;
+    expect(created.profile.models.map(({ model_id }) => model_id)).toEqual([
+      "gpt-image-2.6-sunburst",
+      "gpt-image-2.6-flare",
+    ]);
+
+    const edited = await service.prepareUpdate({
+      model_ids: ["gpt-image-2.6-flare", "chatgpt-image-latest"],
+      profile_id: profileId,
+    });
+    await service.commitPrepared(edited.prepared_settings_id);
+    const reopened = await createService(undefined, file);
+    const models = reopened.current().profiles[0]!.models;
+    expect(models.map(({ model_id }) => model_id)).toEqual([
+      "chatgpt-image-latest",
+      "gpt-image-2.6-flare",
+    ]);
+    expect(models.every((model) => isModelCapabilityCandidate(model, "image"))).toBe(true);
+
+    const cleared = await reopened.prepareUpdate({ model_ids: [], profile_id: profileId });
+    await reopened.commitPrepared(cleared.prepared_settings_id);
+    expect((await createService(undefined, file)).current().profiles[0]?.models).toEqual([]);
+  });
+
+  it("loads the existing saved gpt-image-2 descriptor alongside the new OpenAI Image presets", async () => {
+    const template = providerTemplateById("openai-image");
+    const profile = createProfileFromProviderTemplate({
+      alias: "Existing OpenAI Image",
+      profile_id: PROFILE_ID,
+      template_id: "openai-image",
+    }, template);
+    const existing = {
+      ...profile,
+      models: [{ ...profile.models[0]!, model_id: "gpt-image-2", version: "2026-04-21" }],
+    };
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({
+      schema_version: 6,
+      revision: 1,
+      defaults: {},
+      agent_defaults: {},
+      profiles: [existing],
+    }));
+    const service = await createService(undefined, file);
+
+    expect(service.current().profiles[0]?.models).toEqual(existing.models);
+  });
+
+  it("replaces the OpenAI Image model list with the refreshed image descriptors", async () => {
+    const file = new GateFile();
+    const service = await createService(undefined, file);
+    const created = await service.prepareCreate({ template_id: "openai-image" });
+    await service.commitPrepared(created.prepared_settings_id);
+    const profileId = created.profile.profile_id;
+    const models = [{ ...created.profile.models[0]!, model_id: "gpt-image-2" }];
+
+    const refreshed = await service.prepareModelRefresh(profileId, models);
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    const reopened = await createService(undefined, file);
+    expect(reopened.current().profiles[0]?.models).toEqual(models);
+    await expect(reopened.prepareModelRefresh(profileId, [{ ...MODEL }]))
+      .rejects.toMatchObject({ code: "PROVIDER_MODEL_REFRESH_INVALID" });
+    expect(reopened.current().profiles[0]?.models).toEqual(models);
+  });
+
+  it("adds current DashScope models on demand and preserves the edited list and default", async () => {
+    const template = providerTemplateById("dashscope-media");
+    const profile = createProfileFromProviderTemplate({
+      alias: "Existing DashScope",
+      profile_id: PROFILE_ID,
+      template_id: "dashscope-media",
+    }, template);
+    const additions = ["qwen3.8-max", "wan2.7-i2v", "wan2.7-r2v", "wan2.7-t2v"];
+    const models = profile.models.filter(({ model_id }) => !additions.includes(model_id));
+    const existing = { ...profile, credential_ref: CREDENTIAL_REF, enabled: true, models };
+    const selection = {
+      model_id: "wan2.7-i2v-2026-04-25",
+      profile_id: PROFILE_ID,
+      provider_id: "dashscope",
+    };
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({
+      schema_version: 6,
+      revision: 1,
+      defaults: { video: selection },
+      agent_defaults: {},
+      profiles: [existing],
+    }));
+    const service = await createService(undefined, file);
+
+    expect(service.current().profiles[0]).toEqual(existing);
+    const modelIds = [selection.model_id, ...additions].sort();
+    const edited = await service.prepareUpdate({ profile_id: PROFILE_ID, model_ids: modelIds });
+    await service.commitPrepared(edited.prepared_settings_id);
+    const reopened = await createService(undefined, file);
+    expect(reopened.current().profiles[0]?.models.map(({ model_id }) => model_id)).toEqual(modelIds);
+    expect(reopened.current().defaults.video).toEqual(selection);
+    await expect(reopened.prepareUpdate({ profile_id: PROFILE_ID, model_ids: ["unknown-dashscope-model"] }))
+      .rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+  });
+
+  it("activates newly supported Agent Plan models saved as pending", async () => {
+    const template = providerTemplateById("volcengine-agent-plan");
+    const base = createProfileFromProviderTemplate({
+      alias: "Existing Agent Plan",
+      profile_id: PROFILE_ID,
+      template_id: "volcengine-agent-plan",
+    }, template);
+    const pendingAlias = arkAgentPlanPendingModelDescriptor("glm-latest");
+    const pendingUnknown = arkAgentPlanPendingModelDescriptor("future-model");
+    const file = new GateFile();
+    file.value = new TextEncoder().encode(JSON.stringify({
+      schema_version: 6,
+      revision: 1,
+      defaults: {},
+      agent_defaults: {},
+      profiles: [{ ...base, models: [pendingAlias, pendingUnknown] }],
+    }));
+    const service = await createService(undefined, file);
+    const [alias, unknown] = service.current().profiles[0]!.models;
+
+    expect(alias).toMatchObject({ model_id: "glm-latest", capabilities: ["text"], verified: true });
+    expect(alias?.catalog_status).toBeUndefined();
+    expect(unknown).toEqual(pendingUnknown);
+    expect(file.writes).toHaveLength(0);
+  });
+
+  it("saves and clears manually assigned Agent Plan model types", async () => {
+    const file = new GateFile();
+    const service = await createService(undefined, file);
+    const created = await service.prepareCreate({ template_id: "volcengine-agent-plan" });
+    await service.commitPrepared(created.prepared_settings_id);
+    const profileId = created.profile.profile_id;
+    const modelTypes = [
+      { model_id: "new-chat-model", type: "text" },
+      { model_id: "new-image-model", type: "image" },
+      { model_id: "new-video-model", type: "video" },
+    ] as const;
+    const classified = await service.prepareUpdate({
+      profile_id: profileId,
+      model_ids: modelTypes.map(({ model_id }) => model_id),
+      model_types: modelTypes,
+    });
+    await service.commitPrepared(classified.prepared_settings_id);
+    const reopened = await createService(undefined, file);
+    for (const { model_id, type } of modelTypes) {
+      const model = reopened.list()[0]!.models.find((entry) => entry.model_id === model_id)!;
+      expect(model).toMatchObject({ catalog_status: "available", capabilities: [type] });
+      expect(isModelCapabilityCandidate(model, type)).toBe(true);
+    }
+    const cleared = await reopened.prepareUpdate({
+      profile_id: profileId,
+      model_types: [{ model_id: "new-video-model", type: null }],
+    });
+    expect(cleared.profile.models.find(({ model_id }) => model_id === "new-video-model"))
+      .toEqual(arkAgentPlanPendingModelDescriptor("new-video-model"));
+
+    await expect(reopened.prepareUpdate({
+      profile_id: profileId,
+      model_ids: ["glm-latest"],
+      model_types: [{ model_id: "glm-latest", type: "video" }],
+    })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
+  });
+
   it("keeps manually added Token Plan IDs out of selections until catalog discovery validates them", async () => {
     const service = await createService();
     const created = await service.prepareCreate({ template_id: "aliyun-token-plan-personal" });
@@ -1179,16 +1349,20 @@ describe("PersistentProviderSettingsService", () => {
     expect(created.profile.models).toEqual([]);
     const profileId = created.profile.profile_id;
     const pendingId = "future-qwen-preview";
-    const manual = await service.prepareUpdate({ profile_id: profileId, model_ids: [pendingId, "qwen3.6-flash"] });
+    const manual = await service.prepareUpdate({
+      profile_id: profileId,
+      model_ids: [pendingId, "qwen3.6-flash"],
+      model_types: [{ model_id: pendingId, type: "text" }],
+    });
     await service.commitPrepared(manual.prepared_settings_id);
     const pending = manual.profile.models.find(({ model_id }) => model_id === pendingId)!;
-    expect(pending).toMatchObject({ catalog_status: "pending", verified: false, capabilities: [] });
+    expect(pending).toMatchObject({ catalog_status: "pending", verified: false, capabilities: ["text"] });
     expect(isModelCapabilityCandidate(pending, "text")).toBe(false);
 
     const discovered = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
       object: "list",
       data: [{ object: "model", id: pendingId }],
-    })));
+    })), manual.profile.models);
     const refreshed = await service.prepareModelRefresh(profileId, discovered);
     await service.commitPrepared(refreshed.prepared_settings_id);
     expect(isModelCapabilityCandidate(refreshed.profile.models.find(({ model_id }) => model_id === pendingId)!, "text")).toBe(true);

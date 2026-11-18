@@ -31,6 +31,7 @@ import {
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
 import type {
+  ProviderHttpRequestInput,
   ProviderHttpTransport,
   ProviderMediaHttpTransport,
 } from "@onepix/provider-adapters/node";
@@ -92,9 +93,10 @@ describe("Utility direct-media composition", () => {
     } finally { host.dispose(); }
   });
 
-  it("routes both enabled WaveSpeed models through the native media policy without submitting", async () => {
+  it.each([false, true])("routes enabled WaveSpeed models through the native media policy (both=%s)", async (both) => {
     const base = createProfileFromTemplate({ alias: "WaveSpeed", profile_id: PROFILE_ID, template_id: "wavespeed" });
-    const snapshot = providerSnapshot({ ...base, enabled: true, credential_ref: CREDENTIAL_REF }, 92);
+    const models = both ? base.models : base.models.slice(1);
+    const snapshot = providerSnapshot({ ...base, models, enabled: true, credential_ref: CREDENTIAL_REF }, 92);
     const policies: string[] = [];
     const boundary = createProviderMediaHttpBoundary();
     const unexpected = async (): Promise<never> => { throw new Error("WaveSpeed construction I/O"); };
@@ -118,11 +120,16 @@ describe("Utility direct-media composition", () => {
       await host.applyStartupSnapshot(snapshot);
       const lease = host.retainCurrent();
       try {
-        for (const model_id of ["wavespeed-ai/longcat-avatar-1.5/multi", "wavespeed-ai/infinitetalk/multi"]) {
+        for (const { model_id } of models) {
           expect(lease.resolveVideo({ profile_id: PROFILE_ID, provider_id: "wavespeed", model_id })).toBeDefined();
           const descriptor=lease.productionCapabilities?.({profile_id:PROFILE_ID,provider_id:"wavespeed",model_id},"video");
           expect(descriptor?.model_id).toBe(model_id);
           expect(descriptor?.routes[0]?.inputs.map(row=>row.role)).toEqual(["first_frame","driving_audio_left","driving_audio_right"]);
+        }
+        if (!both) {
+          expect(() => lease.resolveVideo({
+            profile_id: PROFILE_ID, provider_id: "wavespeed", model_id: "wavespeed-ai/longcat-avatar-1.5/multi",
+          })).toThrow();
         }
       } finally { lease.release(); }
       expect(policies).toEqual(["wavespeed-managed"]);
@@ -167,7 +174,18 @@ describe("Utility direct-media composition", () => {
     const http = { request: vi.fn() } as unknown as ProviderHttpTransport;
     const registration = compositionFixture().createRegistration({ profile: snapshot.profiles[0]!, snapshot, concurrency, http });
     expect(registration.descriptor.capabilities).toEqual(["text", "image", "video", "speech", "transcription"]);
-    expect(registration.directMediaBindings).toHaveLength(6);
+    expect(registration.directMediaBindings?.map(({ protocol }) => [protocol.capability, protocol.model_id]))
+      .toEqual([
+        ["image", "doubao-seedream-5-0-pro"],
+        ["image", "doubao-seedream-5.0-flash"],
+        ["image", "doubao-seedream-5.0-pro"],
+        ["image", "doubao-seedream-5.5"],
+        ["video", "doubao-seedance-2.5"],
+        ["video", "doubao-seedance-2.5-flash"],
+        ["video", "doubao-seedance-2.0"],
+        ["video", "doubao-seedance-2.0-fast"],
+        ["video", "doubao-seedance-2.0-mini"],
+      ]);
     expect(registration.connection.mode).toBe(enabled ? "remote-safe" : "local-validation");
     if (enabled) {
       const context = { profile: snapshot.profiles[0]!, snapshot_id: snapshot.snapshot_id, concurrency, http };
@@ -291,6 +309,201 @@ describe("Utility direct-media composition", () => {
       selectedSnapshot.profiles[0]!,
       selectedSnapshot,
     )).toThrow(TypeError);
+  });
+
+  it("resolves each configured OpenAI Image model with its own image constraints", async () => {
+    const base = openAiProfile();
+    const [prototype] = base.models;
+    const configured = [
+      ["chatgpt-image-latest", "sizes"],
+      ["gpt-image-2.6-sunburst", "range"],
+      ["gpt-image-2.6-flare", "range"],
+      ["gpt-image-1.5", "sizes"],
+      ["gpt-image-1-mini", "sizes"],
+    ] as const;
+    const models = configured.map(([model_id]) => ({ ...prototype!, model_id }));
+    const snapshot = providerSnapshot({ ...base, models }, 94);
+    const unexpected = async (): Promise<never> => { throw new Error("Image port resolution made an external call"); };
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { resolve: unexpected }, directMedia: compositionFixture(),
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"e".repeat(26)}` },
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      const lease = host.retainCurrent();
+      try {
+        for (const [model_id, kind] of configured) {
+          const selection = { profile_id: PROFILE_ID, provider_id: "openai-image", model_id };
+          expect(lease.resolveImage(selection)).toBeDefined();
+          expect(lease.imageConfiguration?.(selection)?.dimensions.kind).toBe(kind);
+          expect(lease.productionCapabilities?.(selection, "image")).toMatchObject({
+            model_id, routes: [{ id: "reference-image", inputs: [{ role: "reference_image", max: 16 }] }],
+          });
+        }
+        expect(() => lease.resolveImage({
+          profile_id: PROFILE_ID, provider_id: "openai-image", model_id: "gpt-image-2",
+        })).toThrow();
+      } finally { lease.release(); }
+    } finally { host.dispose(); }
+  });
+
+  it.each([false, true])("activates an empty OpenAI Image profile (enabled=%s)", async (enabled) => {
+    const { credential_ref, ...base } = openAiProfile();
+    const snapshot = providerSnapshot({
+      ...base,
+      enabled,
+      models: [],
+      ...(enabled ? { credential_ref } : {}),
+    }, 93);
+    const unexpected = async (): Promise<never> => { throw new Error("Empty profile made an external call"); };
+    const composition = createUtilityDirectMediaComposition({
+      bindings: noWriteBindingStore(), clock: providerClock(),
+      createMaterializer() { throw new Error("Empty profile constructed a materializer"); },
+      media: { request: unexpected }, observations: { observeFailure: unexpected },
+      poll_interval_ms: 1, recovery: { discoverForTaskSnapshot: unexpected },
+      resources: { resolve: unexpected }, sleeper: { sleep: unexpected },
+    });
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { resolve: unexpected }, directMedia: composition,
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"d".repeat(26)}` },
+    });
+    try {
+      await expect(host.applyStartupSnapshot(snapshot)).resolves.toEqual({ snapshot_id: snapshot.snapshot_id });
+      const lease = host.retainCurrent();
+      try {
+        expect(lease.snapshot.profiles[0]?.models).toEqual([]);
+        expect(() => lease.resolveImage({
+          profile_id: PROFILE_ID, provider_id: "openai-image", model_id: "gpt-image-2",
+        })).toThrow();
+      } finally { lease.release(); }
+      if (enabled) {
+        await expect(host.testConnection(PROFILE_ID, new AbortController().signal)).resolves.toEqual({
+          mode: "local-validation", provider_id: "openai-image",
+        });
+      }
+    } finally { host.dispose(); }
+  });
+
+  it.each(["dashscope-media", "kling-video", "volcengine-ark-media", "wavespeed"])(
+    "activates empty %s without constructing a media port",
+    async (template_id) => {
+      const base = createProfileFromTemplate({ alias: "Editable media", profile_id: PROFILE_ID, template_id });
+      const videoModel = base.models.find(({ capabilities }) => capabilities.includes("video"))!;
+      const snapshot = providerSnapshot({ ...base, credential_ref: CREDENTIAL_REF, enabled: true, models: [] }, 96);
+      const unexpected = async (): Promise<never> => { throw new Error("Empty media profile made an external call"); };
+      const composition = createUtilityDirectMediaComposition({
+        bindings: noWriteBindingStore(), clock: providerClock(),
+        createMaterializer() { throw new Error("Empty profile constructed a materializer"); },
+        issueWaveSpeedUploadAuthority() { throw new Error("Empty profile issued upload authority"); },
+        media: { request: unexpected }, observations: { observeFailure: unexpected },
+        poll_interval_ms: 1, recovery: { discoverForTaskSnapshot: unexpected },
+        resources: { resolve: unexpected }, sleeper: { sleep: unexpected },
+      });
+      const host = new UtilityProviderHost({
+        clock: providerClock(), credentialResolver: { resolve: unexpected }, directMedia: composition,
+        ids: { preparedProviderRegistryId: () => `provider_prepared_${"d".repeat(26)}` },
+      });
+      try {
+        await expect(host.applyStartupSnapshot(snapshot)).resolves.toEqual({ snapshot_id: snapshot.snapshot_id });
+        const lease = host.retainCurrent();
+        try {
+          expect(() => lease.resolveVideo({
+            profile_id: PROFILE_ID, provider_id: base.provider_id, model_id: videoModel.model_id,
+          })).toThrow();
+        } finally { lease.release(); }
+        await expect(host.testConnection(PROFILE_ID, new AbortController().signal)).resolves.toEqual({
+          mode: "local-validation", provider_id: base.provider_id,
+        });
+      } finally { host.dispose(); }
+    },
+  );
+
+  it("activates a DashScope profile that keeps only its vision model", async () => {
+    const base = dashScopeProfile();
+    const model = base.models.find(({ capabilities }) => capabilities.includes("vision"))!;
+    const snapshot = providerSnapshot({ ...base, models: [model] }, 97);
+    const unexpected = async (): Promise<never> => { throw new Error("Vision port resolution made an external call"); };
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { resolve: unexpected }, directMedia: compositionFixture(),
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"e".repeat(26)}` },
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      const lease = host.retainCurrent();
+      try {
+        expect(lease.resolveVision({ profile_id: PROFILE_ID, provider_id: base.provider_id, model_id: model.model_id })).toBeDefined();
+      } finally { lease.release(); }
+    } finally { host.dispose(); }
+  });
+
+  it.each([false, true])("refreshes documented image models for an empty OpenAI Image profile (enabled=%s)", async (enabled) => {
+    const base = createProfileFromTemplate({ alias: "OpenAI Image", profile_id: PROFILE_ID, template_id: "openai-image" });
+    const proxy = { origin: "http://127.0.0.1:10808" };
+    const snapshot = providerSnapshot({
+      ...base,
+      credential_ref: CREDENTIAL_REF,
+      enabled,
+      endpoint: { kind: "https", origin: "https://api.openai.com", proxy },
+      models: [],
+    }, 95);
+    const mixedCatalog = [
+      "gpt-image-2.6-sunburst",
+      "gpt-6.1-sol",
+      "gpt-4o-mini-transcribe",
+      "text-embedding-3-small",
+      "dall-e-3",
+      "gpt-image-1",
+      "unreviewed-image-model",
+      "chatgpt-image-latest",
+      "gpt-image-2.6-flare",
+      "gpt-image-2.6-sunburst",
+    ];
+    const request = vi.fn(async (_input: ProviderHttpRequestInput) => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        object: "list",
+        data: mixedCatalog.map((id) => ({ id, object: "model", shutdown_date: null })),
+      })),
+      headers: {},
+      status: 200,
+    }));
+    const unexpected = async (): Promise<never> => { throw new Error("Unexpected model refresh dependency"); };
+    const host = new UtilityProviderHost({
+      clock: providerClock(),
+      createHttpTransport: () => ({ request }) as unknown as ProviderHttpTransport,
+      credentialResolver: { resolve: unexpected },
+      directMedia: compositionFixture(),
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"f".repeat(26)}` },
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      expect(request).not.toHaveBeenCalled();
+      const refreshed = await host.refreshModels(PROFILE_ID, new AbortController().signal);
+      expect(refreshed).toEqual({
+        models: ["chatgpt-image-latest", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst"].map((model_id) => ({
+          ...base.models[0]!, model_id,
+        })),
+        profile_id: PROFILE_ID,
+        stale: false,
+      });
+      expect(request).toHaveBeenCalledTimes(1);
+      expect(request.mock.calls[0]?.[0]).toMatchObject({
+        credential: {
+          credential_ref: CREDENTIAL_REF,
+          placements: [{ kind: "bearer" }],
+          purpose: { authorization: "bearer", kind: "provider-http", profile_id: PROFILE_ID, provider_id: "openai-image" },
+        },
+        method: "GET",
+        operation: "read",
+        origin: "https://api.openai.com",
+        path: "/v1/models",
+        proxy,
+        redirectPolicy: "reject",
+      });
+      const lease = host.retainCurrent();
+      try {
+        expect(lease.snapshot.profiles[0]?.models).toEqual([]);
+      } finally { lease.release(); }
+    } finally { host.dispose(); }
   });
 
   it("keeps a disabled Token Plan profile dormant without constructing media resources", () => {

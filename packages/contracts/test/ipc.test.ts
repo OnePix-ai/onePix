@@ -1068,6 +1068,12 @@ describe("ipcContract", () => {
       enabled: true,
       profile_id: providerProfile.profile_id,
     });
+    const modelTypeUpdate = { profile_id: providerProfile.profile_id, model_types: [{ model_id: "manual-image", type: "image" }] };
+    const providerUpdate = ipcContract[ipcChannels.providerUpdate].request;
+    expect(providerUpdate.parse(modelTypeUpdate)).toEqual(modelTypeUpdate);
+    expect(providerUpdate.safeParse({ ...modelTypeUpdate, model_types: [
+      ...modelTypeUpdate.model_types, { model_id: "manual-image", type: "text" },
+    ] }).success).toBe(false);
     expect(ipcContract[ipcChannels.providerSetDefault].request.safeParse({
       capability: "text",
       model_id: "gpt-4.1-mini",

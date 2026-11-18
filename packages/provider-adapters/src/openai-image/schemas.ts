@@ -2,6 +2,7 @@ import { isCanonicalBase64 } from "../core/base64.js";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
+import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
 import { createDirectMediaParameterValidator } from "../direct-media/parameters.js";
 
 const MAX_PROVIDER_JSON_BYTES = 64 * 1024 * 1024;
@@ -43,16 +44,19 @@ export const openAiImageResponseSchema = z.object({
     b64_json: strictBase64Schema,
   }).strict()).length(1),
   output_format: z.enum(["png", "webp", "jpeg"]).optional(),
-  quality: z.enum(["low", "medium", "high"]).optional(),
+  quality: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
+  // The adapter sends neither safety_identifier nor its deprecated user alias.
+  safety_identifier: z.null().optional(),
   size: z.string().regex(/^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$/u).optional(),
   usage: imageUsageSchema.optional(),
 }).strict();
 
 export const openAiImageModelResponseSchema = z.object({
   created: z.number().int().safe().nonnegative().optional(),
-  id: z.literal("gpt-image-2"),
+  id: directMediaProtocolBindingBodySchema.shape.model_id,
   object: z.literal("model").optional(),
   owned_by: z.string().min(1).max(256).optional(),
+  shutdown_date: z.iso.date().nullish(),
 }).strict();
 
 export function parseOpenAiImageProviderJson(body: Uint8Array): unknown {

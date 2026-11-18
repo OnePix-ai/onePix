@@ -7,12 +7,9 @@ import {
   type ProviderTemplateId,
 } from "@onepix/model-ports";
 
-import {
-  dashScopeImageParameterValidator,
-  dashScopeVideoParameterValidator,
-  dashScopeVisionParameterValidator,
-} from "../dashscope/schemas.js";
-import { klingVideoParameterValidator } from "../kling/schemas.js";
+import { listDashScopeModelDescriptors } from "../dashscope/catalog.js";
+import { KLING_ADAPTER, klingModels } from "../kling/catalog.js";
+import { OPENAI_IMAGE_MODEL_DESCRIPTOR_VERSION } from "../openai-image/configuration.js";
 import { openAiImageParameterValidator } from "../openai-image/schemas.js";
 import {
   seedanceVideoParameterValidator,
@@ -76,15 +73,6 @@ function model(
   };
 }
 
-function requiredParameterSchema(
-  validator: { readonly parameter_schema: ModelDescriptor["parameter_schema"] } | undefined,
-): ModelDescriptor["parameter_schema"] {
-  if (validator === undefined) {
-    throw new TypeError("Built-in provider parameter schema is unavailable");
-  }
-  return validator.parameter_schema;
-}
-
 function comfyUiTemplate(): ProviderTemplate {
   const adapter = { id: "comfyui", version: BUILT_IN_VERSION } as const;
   return providerTemplateSchema.parse({
@@ -133,52 +121,12 @@ function comfyUiTemplate(): ProviderTemplate {
 
 function dashScopeTemplate(): ProviderTemplate {
   const adapter = { id: "dashscope-media", version: BUILT_IN_VERSION } as const;
-  const dashScopeModel = (
-    modelId: string,
-    version: string,
-    capability: "image" | "video" | "vision",
-    inputModalities: ModelDescriptor["input_modalities"],
-    outputModalities: ModelDescriptor["output_modalities"],
-    parameterSchema: ModelDescriptor["parameter_schema"],
-  ): ModelDescriptor => model(
-    adapter,
-    "dashscope",
-    modelId,
-    version,
-    capability,
-    inputModalities,
-    outputModalities,
-    parameterSchema,
-    true,
-  );
-  const image = (
-    modelId: "wan2.6-t2i" | "wan2.7-image" | "wan2.7-image-pro",
-    inputModalities: ModelDescriptor["input_modalities"],
-  ): ModelDescriptor => dashScopeModel(
-    modelId,
-    "2026-01-01",
-    "image",
-    inputModalities,
-    ["image"],
-    requiredParameterSchema(dashScopeImageParameterValidator(modelId)),
-  );
-  const video = (
-    modelId: string,
-    version: string,
-    inputModalities: ModelDescriptor["input_modalities"],
-  ): ModelDescriptor => dashScopeModel(
-    modelId,
-    version,
-    "video",
-    inputModalities,
-    ["video"],
-    requiredParameterSchema(dashScopeVideoParameterValidator(modelId)),
-  );
   return providerTemplateSchema.parse({
     capabilities: ["vision", "image", "video"],
     display_name: "DashScope Direct Media",
     editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
+    model_catalog: { max_models: 10_000, mode: "manual", descriptor_source: "pinned" },
     profile_defaults: {
       adapter,
       credential_kind: "bearer",
@@ -189,26 +137,7 @@ function dashScopeTemplate(): ProviderTemplate {
         proxy: null,
       },
       limits: DEFAULT_LIMITS,
-      models: [
-        dashScopeModel(
-          "qwen3.5-plus-2026-02-15",
-          "2026-02-15",
-          "vision",
-          ["text", "image", "video"],
-          ["text", "json"],
-          requiredParameterSchema(
-            dashScopeVisionParameterValidator("qwen3.5-plus-2026-02-15"),
-          ),
-        ),
-        image("wan2.6-t2i", ["text"]),
-        image("wan2.7-image", ["text", "image"]),
-        image("wan2.7-image-pro", ["text", "image"]),
-        video("wan2.6-i2v", "2026-01-01", ["text", "image", "video", "audio"]),
-        video("wan2.7-i2v-2026-04-25", "2026-04-25", ["text", "image", "video", "audio"]),
-        video("wan2.7-r2v-2026-06-12", "2026-06-12", ["text", "image", "video", "audio"]),
-        video("wan2.7-t2v-2026-06-12", "2026-06-12", ["text", "audio"]),
-        video("wan2.7-videoedit", "2026-01-01", ["text", "image", "video", "audio"]),
-      ],
+      models: listDashScopeModelDescriptors(),
       result_origins: [
         "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com",
       ],
@@ -402,14 +331,14 @@ function directTtsTemplate(binding: DirectTtsProtocolBinding): ProviderTemplate 
 }
 
 function klingTemplate(): ProviderTemplate {
-  const adapter = { id: "kling-video", version: BUILT_IN_VERSION } as const;
   return providerTemplateSchema.parse({
     capabilities: ["video"],
     display_name: "Kling Video",
     editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
+    model_catalog: { descriptor_source: "pinned", max_models: 10_000, mode: "manual" },
     profile_defaults: {
-      adapter,
+      adapter: KLING_ADAPTER,
       credential_kind: "kling-access-secret",
       enabled: false,
       endpoint: {
@@ -418,17 +347,7 @@ function klingTemplate(): ProviderTemplate {
         proxy: null,
       },
       limits: DEFAULT_LIMITS,
-      models: [model(
-        adapter,
-        "kling",
-        "kling-v3",
-        "2026-01-01",
-        "video",
-        ["text", "image"],
-        ["video"],
-        klingVideoParameterValidator.parameter_schema,
-        true,
-      )],
+      models: [...klingModels].reverse(),
       result_origins: ["https://cdn.klingai.com"],
     },
     provider_id: "kling",
@@ -675,8 +594,12 @@ function openAiImageTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["image"],
     display_name: "OpenAI Image",
-    editable_fields: EDITABLE_EXECUTION_LIMITS,
+    editable_fields: [
+      ...EDITABLE_EXECUTION_LIMITS,
+      { kind: "model-id", name: "model_id" },
+    ],
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
+    model_catalog: { max_models: 10_000, mode: "refreshable" },
     profile_defaults: {
       adapter,
       credential_kind: "bearer",
@@ -687,17 +610,17 @@ function openAiImageTemplate(): ProviderTemplate {
         proxy: null,
       },
       limits: DEFAULT_LIMITS,
-      models: [model(
+      models: ["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"].map((modelId) => model(
         adapter,
         "openai-image",
-        "gpt-image-2",
-        "2026-04-21",
+        modelId,
+        OPENAI_IMAGE_MODEL_DESCRIPTOR_VERSION,
         "image",
         ["text", "image"],
         ["image"],
         openAiImageParameterValidator.parameter_schema,
         true,
-      )],
+      )),
       result_origins: [],
     },
     provider_id: "openai-image",
@@ -752,6 +675,7 @@ function volcengineArkTemplate(): ProviderTemplate {
     display_name: "Volcengine Ark",
     editable_fields: EDITABLE_EXECUTION_LIMITS,
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
+    model_catalog: { descriptor_source: "pinned", max_models: 10_000, mode: "manual" },
     profile_defaults: {
       adapter,
       credential_kind: "bearer",

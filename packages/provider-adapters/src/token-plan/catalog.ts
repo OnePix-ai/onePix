@@ -1,8 +1,10 @@
 import {
+  manualProviderModelTypeSchema,
   modelDescriptorSchema,
   modelIdSchema,
   providerTemplateSchema,
   providerRequestTimeoutPolicy,
+  type ManualProviderModelType,
   type ModelDescriptor,
   type ModelModality,
   type ProviderCapability,
@@ -24,6 +26,7 @@ import {
 } from "./media-parameters.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
+import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
 import { reviewedTokenPlanTextSettings, TOKEN_PLAN_PROVIDER_ID } from "./text-settings.js";
 
 export const TOKEN_PLAN_ORIGIN =
@@ -227,9 +230,23 @@ export function listTokenPlanReviewedModelDescriptors(): readonly ModelDescripto
   return Object.freeze(tokenPlanModelBindings.map(descriptor));
 }
 
-export function tokenPlanManualModelDescriptor(modelId: string): ModelDescriptor {
+export function tokenPlanManualModelDescriptor(
+  modelId: string,
+  type?: ManualProviderModelType | null,
+  listed = false,
+): ModelDescriptor {
   const reviewed = bindingsByModelId.get(modelId);
   if (reviewed !== undefined) return descriptor(reviewed);
+
+  if (type !== undefined && type !== null) {
+    if (type !== "text") directMediaProtocolBindingBodySchema.shape.model_id.parse(modelId);
+    if (modelId.trim() !== modelId || /[\p{Cc}\p{Cf}]/u.test(modelId)) throw new TypeError("Invalid Token Plan model ID");
+    return modelDescriptorSchema.parse({
+      ...descriptorForCapabilities(modelId, [type]),
+      catalog_status: listed ? "available" : "pending",
+      verified: listed,
+    });
+  }
 
   return modelDescriptorSchema.parse({
     adapter: TOKEN_PLAN_ADAPTER,
@@ -420,11 +437,13 @@ const nativeOnlyReviewedModelIds = Object.freeze([
 
 export function parseTokenPlanOpenAiModelCatalog(
   body: Uint8Array,
+  configuredModels: readonly ModelDescriptor[] = [],
 ): readonly ModelDescriptor[] {
   const parsed = tokenPlanOpenAiCatalogSchema.parse(
     parseBoundedProviderJson(body),
   );
   const byId = new Map<string, ModelDescriptor>();
+  const configuredById = new Map(configuredModels.map(model => [model.model_id, model]));
   const seenModelIds = new Set<string>();
   for (const source of parsed.data) {
     if (seenModelIds.has(source.id)) throw new TypeError("Duplicate Token Plan model");
@@ -432,7 +451,7 @@ export function parseTokenPlanOpenAiModelCatalog(
     // The provider may list model families that onePix does not integrate.
     // Omit them before generic inference can make them selectable as text.
     if (isUnsupportedModelCatalogId(source.id)) continue;
-    byId.set(source.id, descriptorForDiscoveredModel(source.id));
+    byId.set(source.id, descriptorForDiscoveredModel(source.id, configuredById.get(source.id)));
   }
   for (const modelId of nativeOnlyReviewedModelIds) {
     const modelBinding = bindingsByModelId.get(modelId);
@@ -442,10 +461,20 @@ export function parseTokenPlanOpenAiModelCatalog(
   return Object.freeze([...byId.keys()].sort().map(modelId => byId.get(modelId)!));
 }
 
-function descriptorForDiscoveredModel(modelId: string): ModelDescriptor {
+function descriptorForDiscoveredModel(modelId: string, configured?: ModelDescriptor): ModelDescriptor {
   const reviewed = bindingsByModelId.get(modelId);
   if (reviewed !== undefined) return descriptor(reviewed);
+  if (configured?.catalog_status !== undefined && configured.capabilities.length === 1) {
+    const type = manualProviderModelTypeSchema.safeParse(configured.capabilities[0]);
+    if (type.success) return tokenPlanManualModelDescriptor(modelId, type.data, true);
+  }
   const capabilities = inferCapabilitiesFromModelId(modelId);
+  return capabilities.length === 0
+    ? tokenPlanManualModelDescriptor(modelId)
+    : descriptorForCapabilities(modelId, capabilities);
+}
+
+function descriptorForCapabilities(modelId: string, capabilities: readonly ProviderCapability[]): ModelDescriptor {
   const modalities = defaultModalities(capabilities);
   const preliminary = modelDescriptorSchema.parse({
     adapter: TOKEN_PLAN_ADAPTER,
@@ -479,7 +508,8 @@ function inferCapabilitiesFromModelId(
   if (category("vision") || category("vl") || category("omni")) {
     return ["text", "vision"];
   }
-  return ["text"];
+  const textFamily = /^(?:qwen(?:\d|[-_.](?:max|plus|turbo|coder|long|flash))|(?:deepseek|glm|kimi|minimax|mimo)[-_.]|kimi\/kimi[-_.]|zhipu\/glm[-_.])/iu;
+  return modelId === "auto" || category("text") || textFamily.test(modelId) ? ["text"] : [];
 }
 
 function defaultModalities(capabilities: readonly ProviderCapability[]): {

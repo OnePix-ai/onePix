@@ -9,6 +9,7 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  arkAgentPlanManualModelDescriptor,
   createDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
@@ -309,16 +310,29 @@ describe("Agent Plan image", () => {
     await expect(state.adapter.generate(REQUEST, new AbortController().signal)).resolves.toMatchObject({ adapter: ADAPTER });
     expect(state.materializerState.calls[0]!.source).toEqual({ kind: "base64", data });
   });
+  it("uses the exact manually classified image ID on the Plan image API", async () => {
+    const model = arkAgentPlanManualModelDescriptor("custom-plan-image", "image");
+    const http = new ScriptedMediaHttp(reply({ created: 1, model: model.model_id, data: [{ b64_json: PNG_BASE64 }] }));
+    const { adapter } = adapterFor(http, { model, profile: { ...PROFILE, models: [model] }, protocol: binding(model) });
+    const selection = { ...REQUEST.selection, model_id: model.model_id };
+    await expect(adapter.generate({ ...REQUEST, selection }, new AbortController().signal)).resolves.toMatchObject({ adapter: ADAPTER });
+    expect(http.requests[0]).toMatchObject({ path: "/api/plan/v3/images/generations", json: { model: model.model_id, response_format: "b64_json" } });
+  });
+
   it("exports the pinned parameter contract", () => {
     expect(agentPlanImageParameterValidator.parameter_schema).toEqual(PARAMETERS.parameter_schema);
   });
   it.each([
     ["doubao-seedream-5-0-pro", "doubao-seedream-5-0-pro-260628"],
     ["doubao-seedream-5.0-flash", "doubao-seedream-5-0-flash-260915"],
+    ["doubao-seedream-5.0-pro", "doubao-seedream-5-0-pro-260628"],
+    ["doubao-seedream-5.5", "doubao-seedream-5-5-261028"],
   ])("accepts only the known backend version for %s", async (modelId, backend) => {
     const model = { ...MODEL, model_id: modelId! };
-    const state = adapterFor(new ScriptedMediaHttp(reply({ created: 1, model: backend, data: [{ b64_json: PNG_BASE64 }] })), { model, profile: { ...PROFILE, models: [model] }, protocol: binding(model) });
+    const http = new ScriptedMediaHttp(reply({ created: 1, model: backend, data: [{ b64_json: PNG_BASE64 }] }));
+    const state = adapterFor(http, { model, profile: { ...PROFILE, models: [model] }, protocol: binding(model) });
     await expect(state.adapter.generate({ ...REQUEST, selection: { ...REQUEST.selection, model_id: modelId! } }, new AbortController().signal)).resolves.toMatchObject({ adapter: ADAPTER });
+    expect(http.requests[0]?.json).toMatchObject({ model: modelId });
   });
   it("rejects a backend belonging to the other image model", async () => {
     await expectFailure(adapterFor(new ScriptedMediaHttp(reply({ created: 1, model: "doubao-seedream-5-0-flash-260915", data: [{ b64_json: PNG_BASE64 }] }))).adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);

@@ -12,6 +12,7 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  arkAgentPlanManualModelDescriptor,
   createDirectMediaModelBinding,
   createDirectMediaProtocolBinding,
   createDirectMediaTaskRecovery,
@@ -66,10 +67,11 @@ const PROFILE: SafeProviderProfileV4 = {
 };
 
 function binding(model = MODEL, overrides: Record<string, unknown> = {}) {
+  const manual = model.catalog_status === "available";
   return createDirectMediaModelBinding({
-    model, parameters: agentPlanVideoParameterValidator(model.model_id), profile_id: PROFILE.profile_id,
+    model, parameters: agentPlanVideoParameterValidator(model.model_id, manual), profile_id: PROFILE.profile_id,
     protocol: createDirectMediaProtocolBinding({
-      adapter: ADAPTER, capability: "video", input_roles: ["first_frame", "last_frame", "reference_image", "reference_audio"],
+      adapter: ADAPTER, capability: "video", input_roles: manual ? ["first_frame"] : ["first_frame", "last_frame", "reference_image", "reference_audio"],
       model_id: model.model_id, model_version: model.version, operation: "ark-video",
       output_policy: "ark-managed", protocol: "ark-agent-plan-video-v3-async", provider_id: model.provider_id,
       submission: "async-task", supports_cancel: true, version: "1.0.0", ...overrides,
@@ -218,6 +220,31 @@ async function fails(promise: Promise<unknown>, code: string, retryable?: boolea
 }
 
 describe("Agent Plan video", () => {
+  it("uses an unfamiliar video ID only through the manually selected Plan contract", async () => {
+    const model = arkAgentPlanManualModelDescriptor("custom-plan-video", "video");
+    expect(() => adapterFor(new Http(), { model: { ...model, catalog_status: undefined } })).toThrow();
+    const http = new Http([accepted(), succeeded(undefined, model.model_id)]);
+    const { adapter } = adapterFor(http, { model });
+    const selection = { ...request().selection, model_id: model.model_id };
+    await fails(adapter.generate(request({ selection, inputs: [{ ...firstFrame(), kind: "reference_audio" }] }), new AbortController().signal), "CONFIG_INVALID", false);
+    expect(http.requests).toHaveLength(0);
+    await expect(adapter.generate(request({ selection, inputs: [firstFrame()] }), new AbortController().signal)).resolves.toMatchObject({ artifact: { kind: "video" } });
+    expect(http.requests[0]).toMatchObject({ path: "/api/plan/v3/contents/generations/tasks", json: { model: model.model_id, resolution: "720p", generate_audio: false } });
+  });
+
+  it("submits the exact Flash alias and accepts its known dated backend", async () => {
+    const modelId = "doubao-seedance-2.5-flash";
+    const model = createProfileFromTemplate({ alias: "Plan", profile_id: PROFILE.profile_id, template_id: PROFILE.template_id })
+      .models.find(({ model_id }) => model_id === modelId);
+    expect(model).toMatchObject({ capabilities: ["video"], verified: true });
+    const http = new Http([accepted(), succeeded(undefined, "doubao-seedance-2-5-flash-261115")]);
+    const { adapter } = adapterFor(http, { model: model! });
+    const selection = { ...request().selection, model_id: modelId };
+    await fails(adapter.generate(request({ selection, parameters: { duration: 5, resolution: "1080p" } }), new AbortController().signal), "CONFIG_INVALID", false);
+    expect(http.requests).toHaveLength(0);
+    await expect(adapter.generate(request({ selection, parameters: { duration: 30, resolution: "720p" } }), new AbortController().signal)).resolves.toMatchObject({ artifact: { kind: "video" } });
+    expect(http.requests[0]).toMatchObject({ path: "/api/plan/v3/contents/generations/tasks", json: { model: modelId, duration: 30, resolution: "720p" } });
+  });
   it.each([1_799_000,1_800_001])("keeps one original thirty-minute video deadline through polling: completion at %ims",async completedAt=>{
     const base=createProfileFromTemplate({alias:"One hour",profile_id:PROFILE.profile_id,template_id:"volcengine-agent-plan"});
     const profile=assertProfileMatchesTemplate({...base,enabled:true,credential_ref:CREDENTIAL_REF,limits:{...base.limits,total_timeout_ms:1_800_000}});

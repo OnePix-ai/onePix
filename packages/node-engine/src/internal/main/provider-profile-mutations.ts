@@ -8,6 +8,7 @@ import {
   providerCapabilitySchema,
   providerExecutionLimitsSchema,
   providerManagedToolsSchema,
+  providerModelTypeAssignmentsSchema,
   providerProfileConfigSchema,
   providerProfileIdSchema,
   providerTemplateIdSchema,
@@ -16,6 +17,7 @@ import {
   type ProviderAlias,
   type ProviderCapability,
   type ProviderManagedTools,
+  type ProviderModelTypeAssignment,
   type ExactProviderCapabilityDefaults,
   type ProviderAgentDefaults,
   type ProviderProfileId,
@@ -80,6 +82,7 @@ export interface ProviderProfileUpdateCommand {
   readonly limits?: ProviderEditableLimits | undefined;
   readonly model_ids?: readonly string[] | undefined;
   readonly model_settings?: readonly ModelTextSettings[] | undefined;
+  readonly model_types?: readonly ProviderModelTypeAssignment[] | undefined;
   readonly profile_id: ProviderProfileId;
 }
 
@@ -93,6 +96,7 @@ export const providerProfileUpdateCommandSchema: z.ZodType<
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(modelIdSchema).max(10_000).optional(),
   model_settings: z.array(modelTextSettingsSchema).min(1).max(10_000).optional(),
+  model_types: providerModelTypeAssignmentsSchema.optional(),
   profile_id: providerProfileIdSchema,
 }).strict();
 

@@ -51,8 +51,7 @@ export function createVolcengineArkBindings(
       parsed.adapter.version !== ADAPTER.version ||
       parsed.provider_id !== "volcengine-ark" ||
       parsed.endpoint.kind !== "https" ||
-      parsed.credential_kind !== "bearer" ||
-      parsed.models.length === 0
+      parsed.credential_kind !== "bearer"
     ) throw invalidCatalog();
 
     const expectedModels = volcengineArkModels();

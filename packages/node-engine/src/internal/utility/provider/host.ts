@@ -41,6 +41,7 @@ import {
   createComfyUiRegistration,
   createEdgeSpeechRegistration,
   createOpenAiCompatibleRegistration,
+  createOpenAiImageModelCatalogRefresher,
   createProviderConfigSnapshot,
   createRunningHubRegistration,
   ImmutableProviderRegistrySnapshot,
@@ -1078,6 +1079,14 @@ function buildRegistry(
           profile.profile_id,
           (signal) => catalog.refreshModels(signal),
         );
+      }
+      if (identity === "openai-image@1.0.0") {
+        modelRefreshers.set(profile.profile_id, createOpenAiImageModelCatalogRefresher(profile, {
+          clock: dependencies.clock,
+          concurrency,
+          http,
+          snapshot_id: snapshot.snapshot_id,
+        }));
       }
       if (arkPlan) {
         const catalog = new ArkAgentPlanModelCatalogClient(profile, {

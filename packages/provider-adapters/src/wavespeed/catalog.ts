@@ -28,6 +28,7 @@ export function waveSpeedTemplate(): ProviderTemplate {
     display_name: "WaveSpeed",
     capabilities: ["video"],
     invocation_scopes: ["agent-interactive", "direct"],
+    model_catalog: { descriptor_source: "pinned", max_models: 10_000, mode: "manual" },
     editable_fields: [{
       kind: "origin",
       name: "origin"
@@ -68,7 +69,19 @@ export function waveSpeedTemplate(): ProviderTemplate {
 }
 export function assertWaveSpeedProfile(value: SafeProviderProfileV4): SafeProviderProfileV4 {
   const profile = safeProviderProfileV4Schema.parse(value) as SafeProviderProfileV4;
-  if (profile.provider_id !== "wavespeed" || profile.template_id !== "wavespeed" || profile.template_version !== 1 || canonicalProviderJson(profile.adapter) !== canonicalProviderJson(WAVE_SPEED_ADAPTER) || profile.credential_kind !== "bearer" || profile.endpoint.kind !== "https" || canonicalProviderJson(profile.models) !== canonicalProviderJson(waveSpeedModels()) || profile.enabled && profile.credential_ref === undefined || Object.keys(profile.config).length !== 0) throw new TypeError("WaveSpeed profile is invalid");
+  const supported = new Map(waveSpeedModels().map((model) => [model.model_id, model]));
+  const uniqueModels = new Set(profile.models.map((model) => model.model_id));
+  if (
+    profile.provider_id !== "wavespeed" || profile.template_id !== "wavespeed" || profile.template_version !== 1 ||
+    canonicalProviderJson(profile.adapter) !== canonicalProviderJson(WAVE_SPEED_ADAPTER) ||
+    profile.credential_kind !== "bearer" || profile.endpoint.kind !== "https" ||
+    (profile.enabled && profile.credential_ref === undefined) || Object.keys(profile.config).length !== 0 ||
+    profile.models.length !== uniqueModels.size ||
+    profile.models.some((model) => {
+      const descriptor = supported.get(model.model_id);
+      return descriptor === undefined || canonicalProviderJson(model) !== canonicalProviderJson(descriptor);
+    })
+  ) throw new TypeError("WaveSpeed profile is invalid");
   return profile;
 }
 export function createWaveSpeedBindings(value: SafeProviderProfileV4) {

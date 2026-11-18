@@ -12,7 +12,7 @@ import { SeedreamImageAdapter, type SeedreamImageAdapterDependencies } from "../
 import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../volcengine-ark/video-adapter.js";
 import { ARK_AGENT_PLAN_ID } from "./catalog.js";
 import { agentPlanImageParameterValidator } from "./image-contracts.js";
-import { agentPlanVideoParameterValidator } from "./video-contracts.js";
+import { agentPlanVideoInputRoles, agentPlanVideoParameterValidator } from "./video-contracts.js";
 import { arkAgentPlanProductionModel } from "./production-capability.js";
 import { ArkAgentPlanSpeechAdapter, type ArkAgentPlanSpeechAdapterDependencies } from "./speech-adapter.js";
 import { arkAgentPlanSpeechConfiguration } from "./speech-contracts.js";
@@ -39,11 +39,12 @@ export function createArkAgentPlanBindings(value: SafeProviderProfileV4): readon
     const capability = model.capabilities.includes("image") ? "image" : model.capabilities.includes("video") ? "video" : undefined;
     if (capability === undefined) return [];
     const image = capability === "image";
+    const manual = model.catalog_status === "available";
     return [createDirectMediaModelBinding({
       model, profile_id: profile.profile_id,
-      parameters: image ? agentPlanImageParameterValidator : agentPlanVideoParameterValidator(model.model_id),
+      parameters: image ? agentPlanImageParameterValidator : agentPlanVideoParameterValidator(model.model_id, manual),
       protocol: createDirectMediaProtocolBinding({
-        adapter: profile.adapter, capability, input_roles: image ? ["reference_image"] : ["first_frame", "last_frame", "reference_image", "reference_audio"],
+        adapter: profile.adapter, capability, input_roles: image ? ["reference_image"] : agentPlanVideoInputRoles(manual),
         model_id: model.model_id, model_version: model.version, provider_id: profile.provider_id,
         operation: image ? "ark-image" : "ark-video", output_policy: image ? "base64-only" : "ark-managed",
         protocol: image ? "ark-agent-plan-image-v3-sync" : "ark-agent-plan-video-v3-async",
@@ -75,7 +76,8 @@ export function createArkAgentPlanRegistration(
   const textModel = profile.models.find(model => model.capabilities.includes("text"))!;
   const capabilities = (["text", "image", "video", "speech", "transcription"] as const)
     .filter(capability => profile.models.some(model => model.capabilities.includes(capability)));
-  const production = bindings.map(arkAgentPlanProductionModel);
+  const manualModelIds = new Set(profile.models.filter(model => model.catalog_status === "available").map(model => model.model_id));
+  const production = bindings.map(binding => arkAgentPlanProductionModel(binding, manualModelIds.has(binding.protocol.model_id)));
   const textDependencies = snapshotLlmAdapterDependencies({ clock: dependencies.clock, concurrency: dependencies.concurrency, http: dependencies.http, snapshot_id: dependencies.snapshot_id });
   const probe = async (signal: AbortSignal): Promise<void> => {
     const correlation_id = "correlation_00000000000000000000000000";

@@ -1,5 +1,5 @@
 import {materialFileRequestSchema,materialFileValueSchema} from "./materials.js";
-import { modelTextSettingsSchema, textReasoningModeSchema, planningVerificationConfigurationsSchema } from "@onepix/model-ports";
+import { modelTextSettingsSchema, textReasoningModeSchema, planningVerificationConfigurationsSchema, providerModelTypeAssignmentsSchema } from "@onepix/model-ports";
 import {
   providerModelCapabilityProbeRequestV1Schema,
   providerModelCapabilityProbeResultV1Schema,
@@ -581,6 +581,7 @@ const providerUpdateRequestSchema = z.object({
   limits: providerEditableLimitsSchema.optional(),
   model_ids: z.array(modelIdSchema).max(10_000).optional(),
   model_settings: z.array(modelTextSettingsSchema).min(1).max(10_000).optional(),
+  model_types: providerModelTypeAssignmentsSchema.optional(),
   profile_id: providerProfileIdSchema,
 }).strict();
 const providerSetDefaultRequestSchema = z.object({

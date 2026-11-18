@@ -8,6 +8,7 @@ import type {
 } from "@onepix/model-ports";
 import {
   cloneRendererSafeMetadataValue,
+  providerTemplateHasEditableModelList,
 
 
   safeProviderProfileV4Schema,
@@ -186,11 +187,19 @@ describe("provider template catalog", () => {
         template_id: templateId,
       }));
 
-    expect(createDashScopeBindings(profile("dashscope-media", 1))).toHaveLength(9);
-    expect(createOpenAiImageBindings(profile("openai-image", 2))).toHaveLength(1);
+    expect(createDashScopeBindings(profile("dashscope-media", 1))).toHaveLength(13);
+    expect(createOpenAiImageBindings(profile("openai-image", 2)).map(({ protocol }) => protocol.model_id))
+      .toEqual(["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]);
     expect(createVolcengineArkBindings(profile("volcengine-ark-media", 3)))
       .toHaveLength(2);
-    expect(createKlingBindings(profile("kling-video", 4))).toHaveLength(1);
+    expect(createKlingBindings(profile("kling-video", 4)).map(({ protocol }) => protocol.model_id))
+      .toEqual(expect.arrayContaining(["kling-v3", "kling-v2-6", "kling-v2-5-turbo"]));
+  });
+
+  it("keeps fixed identifiers only for workflow runtimes and Edge read aloud", () => {
+    expect(listProviderTemplates()
+      .filter((template) => !providerTemplateHasEditableModelList(template))
+      .map(({ template_id }) => template_id)).toEqual(["comfyui-local", "edge-speech", "runninghub"]);
   });
 
   it("clones, freezes, and rejects profiles that do not match template identity", () => {

@@ -98,7 +98,7 @@ describe("saved built-in provider editability", () => {
     expect((await open()).current().profiles[0]!.limits).toMatchObject({ first_byte_timeout_ms: 60_000, idle_timeout_ms: 90_000, total_timeout_ms: 300_000 });
   });
 
-  it("saves WaveSpeed without a Key and preserves both fixed models through settings edits", async () => {
+  it("saves WaveSpeed without a key and edits only supported model IDs", async () => {
     const template = listProviderTemplates().find(row => row.provider_id === "wavespeed");
     expect(template).toBeDefined();
     const service = await open();
@@ -137,9 +137,16 @@ describe("saved built-in provider editability", () => {
       "wavespeed-ai/longcat-avatar-1.5/multi",
     ]);
     expect(catalog.entries.every(row => row.capability === "video" && !row.enabled)).toBe(true);
+    const modelUpdate = await service.prepareUpdate({
+      profile_id: PROFILE_ID,
+      model_ids: ["wavespeed-ai/infinitetalk/multi"],
+    });
+    await service.commitPrepared(modelUpdate.prepared_settings_id);
+    expect((await open()).current().profiles[0]?.models.map(({ model_id }) => model_id))
+      .toEqual(["wavespeed-ai/infinitetalk/multi"]);
     await expect(service.prepareUpdate({
       profile_id: PROFILE_ID,
-      model_ids: ["wavespeed-ai/infinitetalk/multi", "wavespeed-ai/longcat-avatar-1.5/multi"],
+      model_ids: ["wavespeed-ai/non-avatar"],
     })).rejects.toMatchObject({ code: "PROVIDER_PROFILE_UPDATE_INVALID" });
     await expect(service.prepareModelRefresh(PROFILE_ID, retained.profiles[0]!.models))
       .rejects.toMatchObject({ code: "PROVIDER_MODEL_REFRESH_INVALID" });

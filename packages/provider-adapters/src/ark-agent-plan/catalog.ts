@@ -1,4 +1,5 @@
-import { modelDescriptorSchema, providerTemplateSchema, providerRequestTimeoutPolicy, type ModelDescriptor, type ProviderTemplate } from "@onepix/model-ports";
+import { modelDescriptorSchema, modelIdSchema, providerTemplateSchema, providerRequestTimeoutPolicy, type ModelDescriptor, type ProviderTemplate } from "@onepix/model-ports";
+import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
 import { agentPlanImageModelIds, agentPlanImageParameterValidator } from "./image-contracts.js";
 import { agentPlanVideoModelIds, agentPlanVideoParameterValidator } from "./video-contracts.js";
 
@@ -7,6 +8,21 @@ export const ARK_AGENT_PLAN_ADAPTER = Object.freeze({ id: ARK_AGENT_PLAN_ID, ver
 export const ARK_AGENT_PLAN_CATALOG_VERSION = "2026-11-05";
 export const ARK_AGENT_PLAN_ORIGIN = "https://ark.cn-beijing.volces.com";
 export const ARK_AGENT_PLAN_BASE_PATH = "/api/plan/v3";
+const nativeModel = { adapter: ARK_AGENT_PLAN_ADAPTER, provider_id: ARK_AGENT_PLAN_ID, version: "2026-10-27", verified: true } as const;
+const emptyParameterSchema = { type: "object", properties: {}, additionalProperties: false } as const;
+
+export type ArkAgentPlanManualModelType = "text" | "image" | "video";
+
+export function arkAgentPlanManualModelDescriptor(modelId: string, type: ArkAgentPlanManualModelType): ModelDescriptor {
+  const model_id = (type === "text" ? modelIdSchema : directMediaProtocolBindingBodySchema.shape.model_id).parse(modelId);
+  if (model_id.trim() !== model_id || /[\p{Cc}\p{Cf}]/u.test(model_id)) throw new TypeError("Invalid Agent Plan model ID");
+  const protocol = {
+    text: { input_modalities: ["text"], output_modalities: ["text", "json"], parameter_schema: emptyParameterSchema },
+    image: { input_modalities: ["text", "image"], output_modalities: ["image"], parameter_schema: agentPlanImageParameterValidator.parameter_schema },
+    video: { input_modalities: ["text", "image"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id, true).parameter_schema },
+  }[type];
+  return modelDescriptorSchema.parse({ ...nativeModel, ...protocol, model_id, capabilities: [type], catalog_status: "available" });
+}
 
 export function arkAgentPlanPendingModelDescriptor(modelId: string): ModelDescriptor {
   return modelDescriptorSchema.parse({
@@ -23,7 +39,7 @@ export function arkAgentPlanPendingModelDescriptor(modelId: string): ModelDescri
   });
 }
 
-// Official Agent Plan supported models, checked 2026-11-05:
+// Official Agent Plan supported models and routing aliases:
 // https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview
 const textModels = [
   ["doubao-seed-2.1-pro", 1_048_576], ["doubao-seed-2.0-mini", 262_144],
@@ -32,29 +48,28 @@ const textModels = [
   ["deepseek-v4.1-flash", 1_048_576], ["deepseek-v4.1-flash-economy", 1_048_576],
   ["glm-5.3-flash", 1_048_576], ["glm-5.3", 1_048_576],
   ["kimi-k2.8-preview", 1_048_576], ["kimi-k3", 1_048_576], ["kimi-k3.1-pro", 1_048_576],
-  ["ark-code-latest", 262_144],
+  ["ark-code-latest", 262_144], ["glm-latest", 262_144], ["kimi-latest", 262_144],
 ] as const;
 
 export function arkAgentPlanModels(): readonly ModelDescriptor[] {
   // Existing text/image/video contract identities stay stable; these protocols
   // have not changed when adding independently versioned speech models.
-  const common = { adapter: ARK_AGENT_PLAN_ADAPTER, provider_id: ARK_AGENT_PLAN_ID, version: "2026-10-27", verified: true };
   return [
     ...textModels.map(([model_id, context_window_tokens]) => modelDescriptorSchema.parse({
-      ...common, model_id, context_window_tokens, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"],
+      ...nativeModel, model_id, context_window_tokens, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"],
       parameter_schema: { type: "object", properties: {}, additionalProperties: false },
     })),
     ...agentPlanImageModelIds.map(model_id => modelDescriptorSchema.parse({
-      ...common, model_id, capabilities: ["image"], input_modalities: ["text", "image"], output_modalities: ["image"], parameter_schema: agentPlanImageParameterValidator.parameter_schema,
+      ...nativeModel, model_id, capabilities: ["image"], input_modalities: ["text", "image"], output_modalities: ["image"], parameter_schema: agentPlanImageParameterValidator.parameter_schema,
     })),
     ...agentPlanVideoModelIds.map(model_id => modelDescriptorSchema.parse({
-      ...common, model_id, capabilities: ["video"], input_modalities: ["text", "image", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
+      ...nativeModel, model_id, capabilities: ["video"], input_modalities: ["text", "image", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
     })),
     ...([
       { model_id: "doubao-seed-tts-2.0", capabilities: ["speech"], input_modalities: ["text"], output_modalities: ["audio"] },
       { model_id: "doubao-seed-asr-2.0", capabilities: ["transcription"], input_modalities: ["audio"], output_modalities: ["text"] },
     ] as const).map(model => modelDescriptorSchema.parse({
-      ...common,
+      ...nativeModel,
       ...model,
       version: ARK_AGENT_PLAN_CATALOG_VERSION,
       parameter_schema: { type: "object", properties: {}, additionalProperties: false },

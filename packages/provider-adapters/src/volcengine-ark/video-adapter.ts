@@ -1,6 +1,6 @@
 import { prepareDirectMediaDataUrls, DirectMediaDataUrlStopError } from "../direct-media/data-url.js";
 import { createHash } from "node:crypto";
-import { agentPlanVideoModelDefinition, agentPlanVideoParameterValidator, agentPlanVideoPollResponseSchema } from "../ark-agent-plan/video-contracts.js";
+import { agentPlanVideoInputRoles, agentPlanVideoModelDefinition, agentPlanVideoParameterValidator, agentPlanVideoPollResponseSchema, isAgentPlanVideoResponseModel } from "../ark-agent-plan/video-contracts.js";
 import {
   modelDescriptorSchema,
   ProviderOperationError,
@@ -303,7 +303,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     this.#throwForStatus(response, correlationId, "poll");
     try {
       const parsed = (this.#plan ? agentPlanVideoPollResponseSchema : seedanceVideoPollResponseSchema).parse(parseSeedanceProviderJson(response.body));
-      if (this.#plan && parsed.model !== this.#model.model_id) throw new TypeError();
+      if (this.#plan && !isAgentPlanVideoResponseModel(this.#model.model_id, parsed.model, this.#model.catalog_status === "available")) throw new TypeError();
       if (parsed.id !== externalTaskRef) throw new TypeError();
       switch (parsed.status) {
         case "queued": return { kind: "pending", status: "queued" };
@@ -574,7 +574,8 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   }
 
   #assertPlanConfiguration(): void {
-    const validator = agentPlanVideoParameterValidator(this.#model.model_id);
+    const manual = this.#model.catalog_status === "available";
+    const validator = agentPlanVideoParameterValidator(this.#model.model_id, manual);
     const adapter = { id: "volcengine-agent-plan", version: "1.0.0" };
     if (canonicalProviderJson(this.#profile.adapter) !== canonicalProviderJson(adapter) ||
       canonicalProviderJson(this.#model.adapter) !== canonicalProviderJson(adapter) ||
@@ -584,7 +585,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       this.#profile.credential_kind !== "bearer" || this.#profile.credential_ref === undefined ||
       this.#model.provider_id !== this.#profile.provider_id || this.#model.version !== "2026-10-27" || !this.#model.verified ||
       canonicalProviderJson(this.#model.capabilities) !== canonicalProviderJson(["video"]) ||
-      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(["text", "image", "audio"]) ||
+      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(manual ? ["text", "image"] : ["text", "image", "audio"]) ||
       canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["video"]) ||
       canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(validator.parameter_schema) ||
       this.#binding.parameters !== validator ||
@@ -593,16 +594,18 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       this.#binding.protocol.operation !== "ark-video" ||
       this.#binding.protocol.capability !== "video" || this.#binding.protocol.output_policy !== "ark-managed" ||
       this.#binding.protocol.submission !== "async-task" || !this.#binding.protocol.supports_cancel ||
-      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(["first_frame", "last_frame", "reference_image", "reference_audio"]) ||
+      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(agentPlanVideoInputRoles(manual)) ||
       !snapshotContainsProfile(this.#snapshot, this.#profile) ||
       !this.#profile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(this.#model)) ||
       !Number.isSafeInteger(this.#dependencies.poll_interval_ms) || this.#dependencies.poll_interval_ms <= 0) throw new TypeError();
   }
 
   #assertPlanRequest(request: VideoGenerationRequest): void {
-    const model = agentPlanVideoModelDefinition(this.#model.model_id);
+    const manual = this.#model.catalog_status === "available";
+    const model = agentPlanVideoModelDefinition(this.#model.model_id, manual);
+    const roles = new Set<string>(agentPlanVideoInputRoles(manual));
     const counts = (kind: string) => request.inputs.filter((entry) => entry.kind === kind).length;
-    if (request.prompt.length > 20_000 || request.inputs.some((entry) => !["first_frame", "last_frame", "reference_image", "reference_audio"].includes(entry.kind))) throw new TypeError();
+    if (request.prompt.length > 20_000 || request.inputs.some((entry) => !roles.has(entry.kind))) throw new TypeError();
     const frames = counts("first_frame") + counts("last_frame");
     if (counts("first_frame") > 1 || counts("last_frame") > 1 || (counts("last_frame") > 0 && counts("first_frame") !== 1) ||
       (frames > 0 && counts("reference_image") + counts("reference_audio") > 0) ||

@@ -11,18 +11,18 @@ import {
   verifyDirectMediaModelBinding,
   type DirectMediaModelBinding,
 } from "../direct-media/index.js";
+import { dashScopeVideoProtocol, listDashScopeModelDescriptors } from "./catalog.js";
 import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from "./image-adapter.js";
 import {
   dashScopeImageParameterValidator,
   dashScopeVideoParameterValidator,
+  dashScopeVisionModelVersion,
   dashScopeVisionParameterValidator,
 } from "./schemas.js";
 import { DashScopeVideoAdapter, type DashScopeVideoAdapterDependencies } from "./video-adapter.js";
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
-const VISION_MODEL_ID = "qwen3.5-plus-2026-02-15";
-const VISION_MODEL_VERSION = "2026-02-15";
 const IMAGE_MODEL_VERSION = "2026-01-01";
 
 export type DashScopeRegistration = ProviderAdapterRegistration;
@@ -47,11 +47,10 @@ export function createDashScopeBindings(
       parsed.adapter.version !== ADAPTER.version ||
       parsed.provider_id !== "dashscope" ||
       parsed.endpoint.kind !== "https" ||
-      parsed.credential_kind !== "bearer" ||
-      parsed.models.length === 0
+      parsed.credential_kind !== "bearer"
     ) throw invalidCatalog();
 
-    const expectedModels = dashScopeModels();
+    const expectedModels = listDashScopeModelDescriptors();
     const selected = new Set<string>();
     for (const model of parsed.models) {
       const expected = expectedModels.find((entry) => entry.model_id === model.model_id);
@@ -153,10 +152,10 @@ function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bind
     !directMediaModelBindingMatchesModel(binding, profile.profile_id, model)
   ) return false;
   if (capability === "vision") {
-    return model.model_id === VISION_MODEL_ID && model.version === VISION_MODEL_VERSION && binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" && binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
+    return model.version === dashScopeVisionModelVersion(model.model_id) && binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" && binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
   }
   if (capability === "video") {
-    const expected = videoProtocol(model.model_id);
+    const expected = dashScopeVideoProtocol(model.model_id);
     const expectedParameters = dashScopeVideoParameterValidator(model.model_id);
     if (expected === undefined || model.version !== expected.version || binding.protocol.operation !== "dashscope-video" || binding.protocol.output_policy !== "dashscope-managed" || binding.protocol.protocol !== expected.protocol || binding.protocol.submission !== "async-task" || !binding.protocol.supports_cancel || canonicalProviderJson(binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles)) return false;
     return expectedParameters !== undefined &&
@@ -192,41 +191,6 @@ function imageProtocol(modelId: string): { readonly inputRoles: readonly "refere
     case "wan2.6-t2i": return { inputRoles: [], protocol: "dashscope-image-2.6-sync", submission: "synchronous", supportsCancel: false };
     case "wan2.7-image": return { inputRoles: ["reference_image"], protocol: "dashscope-image-2.7-sync", submission: "synchronous", supportsCancel: false };
     case "wan2.7-image-pro": return { inputRoles: ["reference_image"], protocol: "dashscope-image-2.7-async", submission: "async-task", supportsCancel: true };
-    default: return undefined;
-  }
-}
-
-function videoProtocol(modelId: string): {
-  readonly inputRoles: readonly ("driving_audio" | "first_clip" | "first_frame" | "last_frame" | "reference_audio" | "reference_image" | "reference_video")[];
-  readonly protocol: string;
-  readonly version: string;
-} | undefined {
-  switch (modelId) {
-    case "wan2.6-i2v": return {
-      inputRoles: ["first_frame"],
-      protocol: "dashscope-video-legacy-first-frame",
-      version: "2026-01-01",
-    };
-    case "wan2.7-i2v-2026-04-25": return {
-      inputRoles: ["first_frame", "last_frame", "first_clip", "driving_audio"],
-      protocol: "dashscope-video-wan-media",
-      version: "2026-04-25",
-    };
-    case "wan2.7-r2v-2026-06-12": return {
-      inputRoles: ["first_frame", "reference_image", "reference_video", "reference_audio"],
-      protocol: "dashscope-video-reference",
-      version: "2026-06-12",
-    };
-    case "wan2.7-t2v-2026-06-12": return {
-      inputRoles: ["reference_audio"],
-      protocol: "dashscope-video-text",
-      version: "2026-06-12",
-    };
-    case "wan2.7-videoedit": return {
-      inputRoles: ["first_clip", "reference_image"],
-      protocol: "dashscope-video-edit",
-      version: "2026-01-01",
-    };
     default: return undefined;
   }
 }
@@ -296,7 +260,7 @@ function createDashScopeBinding(
   }
   if (capability === "video") {
     const parameters = dashScopeVideoParameterValidator(model.model_id);
-    const expected = videoProtocol(model.model_id);
+    const expected = dashScopeVideoProtocol(model.model_id);
     if (parameters === undefined || expected === undefined) throw invalidCatalog();
     return createDirectMediaModelBinding({
       model,
@@ -321,43 +285,4 @@ function createDashScopeBinding(
   throw invalidCatalog();
 }
 
-function dashScopeModels(): readonly ModelDescriptor[] {
-  const model = (
-    modelId: string,
-    version: string,
-    capabilities: readonly ("image" | "video" | "vision")[],
-    inputModalities: ModelDescriptor["input_modalities"],
-    outputModalities: ModelDescriptor["output_modalities"],
-    parameterSchema: ModelDescriptor["parameter_schema"],
-  ): ModelDescriptor => Object.freeze({
-    adapter: ADAPTER,
-    capabilities: Object.freeze([...capabilities]),
-    input_modalities: Object.freeze([...inputModalities]),
-    model_id: modelId,
-    output_modalities: Object.freeze([...outputModalities]),
-    parameter_schema: parameterSchema,
-    provider_id: "dashscope",
-    verified: true,
-    version,
-  });
-  const visionParameters = dashScopeVisionParameterValidator(VISION_MODEL_ID)!;
-  const legacyImageParameters = dashScopeImageParameterValidator("wan2.6-t2i")!;
-  const wan27ImageParameters = dashScopeImageParameterValidator("wan2.7-image")!;
-  const video = (modelId: string, version: string, inputModalities: ModelDescriptor["input_modalities"]) => {
-    const parameters = dashScopeVideoParameterValidator(modelId);
-    if (parameters === undefined) throw invalidCatalog();
-    return model(modelId, version, ["video"], inputModalities, ["video"], parameters.parameter_schema);
-  };
-  return Object.freeze([
-    model(VISION_MODEL_ID, VISION_MODEL_VERSION, ["vision"], ["text", "image", "video"], ["text", "json"], visionParameters.parameter_schema),
-    model("wan2.6-t2i", IMAGE_MODEL_VERSION, ["image"], ["text"], ["image"], legacyImageParameters.parameter_schema),
-    model("wan2.7-image", IMAGE_MODEL_VERSION, ["image"], ["text", "image"], ["image"], wan27ImageParameters.parameter_schema),
-    model("wan2.7-image-pro", IMAGE_MODEL_VERSION, ["image"], ["text", "image"], ["image"], wan27ImageParameters.parameter_schema),
-    video("wan2.6-i2v", "2026-01-01", ["text", "image", "video", "audio"]),
-    video("wan2.7-i2v-2026-04-25", "2026-04-25", ["text", "image", "video", "audio"]),
-    video("wan2.7-r2v-2026-06-12", "2026-06-12", ["text", "image", "video", "audio"]),
-    video("wan2.7-t2v-2026-06-12", "2026-06-12", ["text", "audio"]),
-    video("wan2.7-videoedit", "2026-01-01", ["text", "image", "video", "audio"]),
-  ]);
-}
 function freezeValue(value: unknown): unknown { if (Array.isArray(value)) return Object.freeze(value.map(freezeValue)); if (value !== null && typeof value === "object") return Object.freeze(Object.fromEntries(Object.entries(value).map(([key, nested]) => [key, freezeValue(nested)]))); return value; }

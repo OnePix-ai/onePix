@@ -1,10 +1,12 @@
 import {
+  manualProviderModelTypeSchema,
   modelIdSchema,
   modelTextSettingsSchema,
   providerTemplateHasEditableModelList,
   providerTemplateSupportsProxy,
   safeProviderProxySchema,
   type ModelTextSettings,
+  type ProviderModelTypeAssignment,
 } from "@onepix/model-ports";
 import { ModelCapabilityFields } from "./ModelCapabilityFields.js";
 import {
@@ -22,7 +24,7 @@ import { localizedProviderAlias, localizedProviderName } from "../../localizatio
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
-import { ProviderModelList, type ProviderModelRow } from "./ProviderModelList.js";
+import { ProviderModelList, type ProviderModelRow, type ProviderModelTypeState } from "./ProviderModelList.js";
 import {
   canonicalProviderAlias,
   providerFieldsValid,
@@ -246,7 +248,7 @@ export function ProviderProfileCard({
     : lacksRequiredCredential(profile, credentialConfigured);
   const editableModels = template !== undefined && providerTemplateHasEditableModelList(template);
   const maxModels = template?.model_catalog?.max_models ?? 10_000;
-  const modelRows = modelDraft ?? availableModels.map(model => ({
+  const modelRows: readonly ProviderModelRow[] = modelDraft ?? availableModels.map(model => ({
     key: savedModelKey(model.model_id),
     modelId: model.model_id,
   }));
@@ -264,14 +266,48 @@ export function ProviderProfileCard({
   );
 
   const descriptors = new Map(availableModels.map(model => [model.model_id, model]));
+  const modelTypes = new Map<string, ProviderModelTypeState>();
+  const modelTypeAssignments: ProviderModelTypeAssignment[] = [];
+  const isTokenPlan = template?.provider_id === "aliyun-token-plan";
+  const supportsModelTypeAssignment = isTokenPlan || template?.provider_id === "volcengine-agent-plan";
+  const pinnedModels = template?.model_catalog?.mode === "manual" ? template.profile_defaults.models : undefined;
+  const modelChoices = pinnedModels?.flatMap(model => {
+    const type = model.capabilities[0];
+    return type === undefined ? [] : [{ modelId: model.model_id, type }];
+  });
+  if (template !== undefined && (supportsModelTypeAssignment || pinnedModels !== undefined)) {
+    const knownModels = new Map(template.profile_defaults.models.map(model => [model.model_id, model]));
+    for (const row of modelRows) {
+      const modelId = modelRowId(row);
+      if (!modelId) continue;
+      const saved = descriptors.get(modelId);
+      const knownType = knownModels.get(modelId)?.capabilities[0] ?? (
+        isTokenPlan && saved?.catalog_status === undefined ? saved?.capabilities[0] : undefined
+      );
+      if (knownType !== undefined) {
+        modelTypes.set(row.key, { editable: false, value: knownType });
+        continue;
+      }
+      if (!supportsModelTypeAssignment) continue;
+      const savedType = manualProviderModelTypeSchema.safeParse(saved?.capabilities[0]);
+      const original = savedType.success ? savedType.data : null;
+      const type = row.typeDraft?.modelId === modelId ? row.typeDraft.value : original;
+      modelTypes.set(row.key, { editable: true, value: type });
+      if (type !== original) modelTypeAssignments.push({ model_id: modelId, type });
+    }
+  }
   const supportsUnlistedTextModel = editableModels && template.model_catalog?.descriptor_source === undefined &&
     template.capabilities.includes("text");
   const capabilityRows = modelRows.flatMap((row, index) => {
     const modelId = modelIds[index]!;
     const descriptor = descriptors.get(modelId);
-    const supportsText = descriptor === undefined
-      ? supportsUnlistedTextModel
-      : descriptor.catalog_status !== "pending" && descriptor.capabilities.includes("text");
+    const type = modelTypes.get(row.key);
+    const supportsText = type !== undefined
+      ? type.value === "text" && (!isTokenPlan || (!type.editable || (
+          descriptor?.catalog_status === "available" && descriptor.capabilities.includes("text")
+        )))
+      : descriptor === undefined ? supportsUnlistedTextModel
+        : descriptor.catalog_status !== "pending" && descriptor.capabilities.includes("text");
     if (!supportsText || !modelId || uniqueIds.size !== modelIds.length) return [];
     const draft = capabilityDrafts.get(row.key);
     const settings = draft?.model_id === modelId ? draft : {
@@ -440,6 +476,7 @@ export function ProviderProfileCard({
         const committed = await api.providers.update({
           ...updateCommand,
           ...(modelsChanged ? { model_ids: modelIds } : {}),
+          ...(modelTypeAssignments.length > 0 ? { model_types: modelTypeAssignments } : {}),
           ...(proxyUpdate === undefined ? {} : { endpoint: { ...updateCommand.endpoint, proxy: proxyUpdate } }),
           ...(settings.length ? { model_settings: settings } : {}),
         });
@@ -784,6 +821,7 @@ export function ProviderProfileCard({
               />
             )}
             <ProviderModelList
+              choices={modelChoices}
               disabled={operation?.action === "refresh"}
               editable={editableModels}
               invalid={!modelIdsValid}
@@ -793,6 +831,7 @@ export function ProviderProfileCard({
               pendingLabel={profile.provider_id === "aliyun-token-plan" ? "providers.modelsPendingValidation" : "providers.modelsPendingAdaptation"}
               refreshable={showModelRefresh}
               rows={modelRows}
+              types={modelTypes}
             />
             {profileEditorTemplate === undefined ? null : (
               <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={drafts => {

@@ -1,4 +1,3 @@
-import {openAiImageConfiguration} from "./configuration.js";
 import {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
@@ -6,6 +5,7 @@ import {
   ProviderOperationError,
   providerSnapshotIdSchema,
   safeProviderProfileV4Schema,
+  selectImageGenerationSize,
   type ImageGenerationPort,
   type ImageGenerationRequest,
   type ImageGenerationResult,
@@ -38,6 +38,8 @@ import {
   type ProviderMediaHttpRequest,
   type ProviderMediaHttpTransport,
 } from "../node/media-http-transport.js";
+import { OPENAI_IMAGE_MODEL_DESCRIPTOR_VERSION, openAiImageConfigurationFor } from "./configuration.js";
+import { buildOpenAiImageModelsRequest, openAiImageCredential } from "./request.js";
 import {
   openAiImageModelResponseSchema,
   openAiImageParameterValidator,
@@ -48,16 +50,10 @@ import {
 const ADAPTER = { id: "openai-image", version: "1.0.0" } as const;
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_PROVIDER_ID = "provider-core";
-const MODEL_ID = "gpt-image-2";
-const MODEL_VERSION = "2026-04-21";
 const PROTOCOL = "openai-image-v1-sync";
 const GENERATION_PATH = "/v1/images/generations";
 const EDIT_PATH = "/v1/images/edits";
-const MODEL_PATH = "/v1/models/gpt-image-2";
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
-const MIN_PIXELS = 655_360;
-const MAX_PIXELS = 8_294_400;
-const MAX_EDGE = 3_840;
 const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 
 type OpenAiImageParameters = {
@@ -131,8 +127,13 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
     let parameters: OpenAiImageParameters;
     try {
       parameters = this.#parameters(request);
-      assertDimensions(request.width, request.height);
-      if(request.dimension_constraints&&canonicalProviderJson(request.dimension_constraints)!==canonicalProviderJson(openAiImageConfiguration))throw new TypeError();
+      const constraints = openAiImageConfigurationFor(this.#model.model_id);
+      const size = { width: request.width, height: request.height };
+      selectImageGenerationSize(size, constraints, size);
+      if (
+        request.dimension_constraints !== undefined &&
+        canonicalProviderJson(request.dimension_constraints) !== canonicalProviderJson(constraints)
+      ) throw new TypeError();
       assertParameterCombination(parameters);
     } catch {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
@@ -238,7 +239,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
     deadlineAtMs: number,
   ): ProviderMediaHttpRequest {
     const json: Record<string, string | number> = {
-      model: MODEL_ID,
+      model: this.#model.model_id,
       n: 1,
       prompt: request.prompt,
       size: `${request.width}x${request.height}`,
@@ -287,7 +288,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       files.push(Object.freeze({ field: "image[]", grant: resolved.grant }));
     }
     const fields: Record<string, string> = {
-      model: MODEL_ID,
+      model: this.#model.model_id,
       n: "1",
       prompt: request.prompt,
       size: `${request.width}x${request.height}`,
@@ -307,7 +308,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
     multipart?: ProviderMediaHttpRequest["multipart"],
   ): ProviderMediaHttpRequest {
     return {
-      credential: providerCredential(this.#profile),
+      credential: openAiImageCredential(this.#profile),
       deadline_at_ms: deadlineAtMs,
       headers: { accept: "application/json" },
       ...(json === undefined ? {} : { json }),
@@ -402,8 +403,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       this.#model.adapter.id !== ADAPTER.id ||
       this.#model.adapter.version !== ADAPTER.version ||
       this.#model.provider_id !== this.#profile.provider_id ||
-      this.#model.model_id !== MODEL_ID ||
-      this.#model.version !== MODEL_VERSION ||
+      this.#model.version !== OPENAI_IMAGE_MODEL_DESCRIPTOR_VERSION ||
       this.#model.capabilities.length !== 1 ||
       this.#model.capabilities[0] !== "image" ||
       this.#model.input_modalities.length !== 2 ||
@@ -547,10 +547,15 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
 
 export async function probeOpenAiImageModel(
   profile: SafeProviderProfileV4,
+  modelId: string,
   dependencies: OpenAiImageProbeDependencies,
   signal: AbortSignal,
 ): Promise<void> {
   const correlationId = FALLBACK_CORRELATION_ID;
+  const parsedId = openAiImageModelResponseSchema.shape.id.safeParse(modelId);
+  const configuredId = parsedId.success && profile.models.some((model) => model.model_id === parsedId.data)
+    ? parsedId.data
+    : undefined;
   const failure = (
     code: ProviderFailureCode,
     phase: "cancel" | "connect" | "decode",
@@ -560,12 +565,13 @@ export async function probeOpenAiImageModel(
     code,
     correlation_id: correlationId,
     detail: code === "OUTPUT_INVALID" ? "Provider output was invalid" : "Provider operation failed",
-    model_id: MODEL_ID,
+    ...(configuredId === undefined ? {} : { model_id: configuredId }),
     phase,
     provider_id: profile.provider_id,
     retryable,
   }));
   if (signal.aborted) throw failure("CANCELLED", "cancel", false);
+  if (configuredId === undefined) throw failure("CONFIG_INVALID", "connect", false);
   const deadlineAtMs = dependencies.clock.now() + profile.limits.total_timeout_ms;
   if (!Number.isSafeInteger(deadlineAtMs)) throw failure("CONFIG_INVALID", "connect", false);
   const remainingMs = deadlineAtMs - dependencies.clock.now();
@@ -573,22 +579,10 @@ export async function probeOpenAiImageModel(
   const scope = createMediaStopScope(signal, deadlineAtMs, dependencies.clock);
   let response: ProviderHttpResponse;
   try {
-    response = await raceWithMediaStop(scope, () => dependencies.control.request({
-      credential: providerCredential(profile),
-      headers: { accept: "application/json" },
-      limits: {
-        connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remainingMs),
-        first_byte_timeout_ms: Math.min(profile.limits.first_byte_timeout_ms, remainingMs),
-        idle_timeout_ms: Math.min(profile.limits.idle_timeout_ms, remainingMs),
-        total_timeout_ms: remainingMs,
-      },
-      method: "GET",
-      operation: "read",
-      origin: profile.endpoint.kind === "https" ? profile.endpoint.origin : "",
-      path: MODEL_PATH,
-      proxy: profile.endpoint.kind === "https" ? profile.endpoint.proxy : null,
-      redirectPolicy: "reject",
-    }, scope.signal));
+    response = await raceWithMediaStop(scope, () => dependencies.control.request(
+      buildOpenAiImageModelsRequest(profile, remainingMs, configuredId),
+      scope.signal,
+    ));
   } catch (value) {
     if (value instanceof MediaStopError) {
       throw failure(
@@ -614,7 +608,8 @@ export async function probeOpenAiImageModel(
     throw failure(status >= 500 ? "UPSTREAM_UNAVAILABLE" : "UPSTREAM_REJECTED", "connect", status >= 500);
   }
   try {
-    openAiImageModelResponseSchema.parse(parseOpenAiImageProviderJson(response.body));
+    const parsed = openAiImageModelResponseSchema.parse(parseOpenAiImageProviderJson(response.body));
+    if (parsed.id !== configuredId) throw new TypeError();
   } catch {
     throw failure("OUTPUT_INVALID", "decode", false);
   }
@@ -687,23 +682,6 @@ function raceWithMediaStop<T>(
   ]);
 }
 
-function assertDimensions(width: number, height: number): void {
-  const pixels = width * height;
-  const longest = Math.max(width, height);
-  const shortest = Math.min(width, height);
-  if (
-    !Number.isSafeInteger(width) ||
-    !Number.isSafeInteger(height) ||
-    width % 16 !== 0 ||
-    height % 16 !== 0 ||
-    longest > MAX_EDGE ||
-    longest > shortest * 3 ||
-    !Number.isSafeInteger(pixels) ||
-    pixels < MIN_PIXELS ||
-    pixels > MAX_PIXELS
-  ) throw new TypeError();
-}
-
 function assertParameterCombination(parameters: OpenAiImageParameters): void {
   if (
     parameters.output_compression !== undefined &&
@@ -745,19 +723,6 @@ function matchesImageResource(resource: DirectMediaResolvedResource): boolean {
     resource.filename === grant.filename &&
     IMAGE_MIME_TYPES.has(resource.content_type)
   );
-}
-
-function providerCredential(profile: SafeProviderProfileV4) {
-  return {
-    credential_ref: profile.credential_ref!,
-    placements: [{ kind: "bearer" as const }],
-    purpose: {
-      authorization: "bearer" as const,
-      kind: "provider-http" as const,
-      profile_id: profile.profile_id,
-      provider_id: profile.provider_id,
-    },
-  };
 }
 
 function safeCorrelationId(value: unknown): string {

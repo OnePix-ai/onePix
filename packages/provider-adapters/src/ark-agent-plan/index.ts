@@ -1,4 +1,4 @@
-export { arkAgentPlanModels, arkAgentPlanPendingModelDescriptor, arkAgentPlanTemplate } from "./catalog.js";
+export { arkAgentPlanManualModelDescriptor, arkAgentPlanModels, arkAgentPlanPendingModelDescriptor, arkAgentPlanTemplate, type ArkAgentPlanManualModelType } from "./catalog.js";
 export { ArkAgentPlanModelCatalogClient, parseArkAgentPlanModelCatalog } from "./model-catalog.js";
 export { createArkAgentPlanBindings, createArkAgentPlanRegistration, type ArkAgentPlanRegistrationDependencies } from "./registration.js";
 export {ArkAgentPlanSpeechAdapter,type ArkAgentPlanSpeechAdapterDependencies} from "./speech-adapter.js";

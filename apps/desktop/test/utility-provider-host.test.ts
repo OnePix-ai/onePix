@@ -1541,7 +1541,8 @@ describe("UtilityProviderHost", () => {
     const openAiIndex = NAMED_LLM_BINDINGS.findIndex(
       ({ provider_id }) => provider_id === "openai",
     );
-    const profile = namedLlmProfile(openAiIndex, true);
+    const configured = namedLlmProfile(openAiIndex, true);
+    const profile = { ...configured, models: [{ ...configured.models[0]!, model_id: "gpt-4.1-mini" }] };
     const active = createProviderConfigSnapshot({
       defaults: {
         text: {
@@ -1559,10 +1560,11 @@ describe("UtilityProviderHost", () => {
     http.operation = async () => ({
       body: new TextEncoder().encode(JSON.stringify({
         data: [
-          { id: "zeta-model", object: "model" },
+          { id: "gpt-6.1-sol", object: "model" },
           { id: profile.models[0]!.model_id, object: "model" },
-          { id: "alpha-model", object: "model" },
-          { id: "zeta-model", object: "model" },
+          { id: "chat-latest", object: "model" },
+          { id: "gpt-6.1-sol", object: "model" },
+          { id: "chatgpt-image-latest", object: "model" },
         ],
         object: "list",
       })),
@@ -1582,9 +1584,9 @@ describe("UtilityProviderHost", () => {
       stale: false,
     });
     expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([
-      "alpha-model",
+      "chat-latest",
       profile.models[0]!.model_id,
-      "zeta-model",
+      "gpt-6.1-sol",
     ].sort());
     expect(refreshed.models).toEqual(refreshed.models.map((modelValue) => ({
       ...profile.models[0],
@@ -1642,10 +1644,10 @@ describe("UtilityProviderHost", () => {
     http.operation = async () => ({
       body: new TextEncoder().encode(JSON.stringify({
         data: [
-          { id: "b-model", object: "model" },
+          { id: "gpt-6.2-sol", object: "model" },
           { id: "x".repeat(129), object: "model" },
-          { id: "a-model", object: "model" },
-          { id: "b-model", object: "model" },
+          { id: "gpt-4.1-mini", object: "model" },
+          { id: "gpt-6.2-sol", object: "model" },
         ],
         object: "list",
       })),
@@ -1661,8 +1663,8 @@ describe("UtilityProviderHost", () => {
     );
 
     expect(refreshed.models.map(({ model_id }) => model_id)).toEqual([
-      "a-model",
-      "b-model",
+      "gpt-4.1-mini",
+      "gpt-6.2-sol",
     ]);
     expect(http.requests).toHaveLength(1);
   });
@@ -1872,10 +1874,11 @@ describe("UtilityProviderHost", () => {
       agent_defaults: {},
       schema_version: 6,
     });
+    const modelId = template === "openai" ? "gpt-6.1-sol" : "new-text-model";
     const { host, http } = hostHarness();
     http.operation = async () => ({
       body: new TextEncoder().encode(JSON.stringify({
-        data: [{ id: "new-text-model", object: "model" }],
+        data: [{ id: modelId, object: "model" }],
         object: "list",
       })),
       headers: {},
@@ -1892,7 +1895,7 @@ describe("UtilityProviderHost", () => {
       expect(http.requests).toEqual([]);
 
       await expect(host.refreshModels(PROFILE_ID, new AbortController().signal)).resolves.toMatchObject({
-        models: [{ capabilities: ["text"], model_id: "new-text-model", provider_id: template }],
+        models: [{ capabilities: ["text"], model_id: modelId, provider_id: template }],
         profile_id: PROFILE_ID,
         stale: false,
       });

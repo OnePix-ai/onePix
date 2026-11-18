@@ -1119,7 +1119,7 @@ describe("ProviderConfigurationCoordinator", () => {
       nextPreparedSettingsId: () => `model-list-settings-${++sequence}`,
       nextProfileId: () => PROFILE_ID,
     });
-    const candidateId = "future-test-model";
+    const candidateId = isTokenPlan ? "future-test-model" : "gpt-6.1-sol";
     const requests: ProviderHttpRequestInput[] = [];
     let failing = true;
     const signal = new AbortController().signal;
@@ -1149,7 +1149,11 @@ describe("ProviderConfigurationCoordinator", () => {
           requests.push(request);
           return {
             body: new TextEncoder().encode(JSON.stringify({
-              object: "list", data: [{ object: "model", id: candidateId }],
+              object: "list",
+              data: [
+                { object: "model", id: candidateId },
+                ...(!isTokenPlan ? [{ object: "model", id: "chatgpt-image-latest" }] : []),
+              ],
             })),
             headers: {},
             status: failing ? 401 : 200,
@@ -1177,7 +1181,11 @@ describe("ProviderConfigurationCoordinator", () => {
       await coordinator.create({ template_id: template });
       expect(settings.current().profiles[0]?.models).toEqual([]);
       await coordinator.attachCredential(PROFILE_ID, CREDENTIAL_REF);
-      await coordinator.update({ profile_id: PROFILE_ID, model_ids: ["manual-model", candidateId] });
+      await coordinator.update({
+        profile_id: PROFILE_ID,
+        model_ids: ["manual-model", candidateId],
+        ...(isTokenPlan ? { model_types: [{ model_id: candidateId, type: "text" }] } : {}),
+      });
       const before = settings.current();
       const savedBefore = new Uint8Array(file.value!);
       expect(before.profiles[0]?.enabled).toBe(false);
@@ -1193,7 +1201,10 @@ describe("ProviderConfigurationCoordinator", () => {
         expect(settings.current()).toBe(before);
       }
       const refreshed = await coordinator.refreshModels(PROFILE_ID);
-      expect(refreshed.models.map(({ model_id }) => model_id)).not.toContain("manual-model");
+      const modelIds = refreshed.models.map(({ model_id }) => model_id);
+      if (isTokenPlan) expect(modelIds).toContain(candidateId);
+      else expect(modelIds).toEqual([candidateId]);
+      expect(modelIds).not.toContain("manual-model");
       expect(refreshed.models.find(({ model_id }) => model_id === candidateId)?.catalog_status).not.toBe("pending");
       expect(requests.every((request) => request.method === "GET" &&
         ("target" in request ? request.target.pathname : request.path) === path &&
@@ -1396,7 +1407,7 @@ describe("ProviderConfigurationCoordinator", () => {
       nextProfileId: () => PROFILE_ID,
     });
     const oldSnapshot = settings.current();
-    const nextModelId = "refreshed-model";
+    const nextModelId = "gpt-6.1-sol";
     const authorizedSnapshots: ProviderSnapshotId[] = [];
     const textRequests: ProviderHttpRequestInput[] = [];
     const http = {

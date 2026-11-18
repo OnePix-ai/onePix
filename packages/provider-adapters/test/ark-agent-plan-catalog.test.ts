@@ -18,22 +18,23 @@ describe("Ark Agent Plan catalog authority", () => {
     expect(profile().config.base_path).toBe("/api/plan/v3");
     expect(profile().credential_ref).toBeUndefined();
     expect(profile().models.filter(m => m.capabilities.includes("video")).map(m => m.model_id)).toEqual([
-      "doubao-seedance-2.5", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini",
+      "doubao-seedance-2.5", "doubao-seedance-2.5-flash", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini",
     ]);
-    expect(profile().models.filter(m => m.capabilities.includes("image")).map(m => m.model_id)).toEqual(["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"]);
+    expect(profile().models.filter(m => m.capabilities.includes("image")).map(m => m.model_id)).toEqual([
+      "doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash", "doubao-seedream-5.0-pro", "doubao-seedream-5.5",
+    ]);
   });
 
-  it("pins text calls to the plan path and separate credential purpose", () => {
+  it.each(["doubao-seed-2.1-pro", "glm-latest", "kimi-latest"])("pins %s calls to the plan path and separate credential purpose", (modelId) => {
     const p = { ...profile(), enabled: true, credential_ref: "credential_01j00000000000000000000000" };
-    const model = p.models.find(m => m.model_id === "doubao-seed-2.1-pro")!;
     const req = buildLlmChatRequest(llmProtocolBindingForProfile(p), p, {
       correlation_id: "correlation_00000000000000000000000000", max_output_tokens: 512, prompt: "Write a short script", response_format: "text",
-      selection: { profile_id: p.profile_id, provider_id: p.provider_id, model_id: model.model_id }, task_id: "20261027_000000_plan", temperature: 0.7,
+      selection: { profile_id: p.profile_id, provider_id: p.provider_id, model_id: modelId }, task_id: "20261027_000000_plan", temperature: 0.7,
     }, { now_ms: 0, deadline_at_ms: 5000 });
     expect("target" in req && String(req.target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
     expect(req.credential?.purpose.provider_id).toBe("volcengine-agent-plan");
     expect(req.redirectPolicy).toBe("reject");
-    expect(JSON.parse(new TextDecoder().decode(req.body))).toMatchObject({ model: "doubao-seed-2.1-pro" });
+    expect(JSON.parse(new TextDecoder().decode(req.body))).toMatchObject({ model: modelId });
     expect(() => assertProfileMatchesTemplate({ ...p, config: { ...p.config, base_path: "/api/v3" } })).toThrow();
     expect(() => assertProfileMatchesTemplate({ ...p, endpoint: { kind: "https", proxy: null, origin: "https://example.com" } })).toThrow();
   });
@@ -66,6 +67,9 @@ describe("Ark Agent Plan catalog authority", () => {
       duration_parameter: "duration", request_parameters: { ratio: "adaptive", resolution: "1080p", generate_audio: false },
     });
     expect(video?.duration_seconds).toEqual(Array.from({ length: 27 }, (_, i) => i + 4));
+    const flashRoutes = production["doubao-seedance-2.5-flash"]!.routes;
+    expect(flashRoutes.every(route => route.request_parameters?.resolution === "720p")).toBe(true);
+    expect(flashRoutes[0]?.duration_seconds).toEqual(Array.from({ length: 27 }, (_, i) => i + 4));
     const routes = production["doubao-seedance-2.0"]!.routes;
     expect(routes.some(route => route.request_parameters?.resolution === "4k")).toBe(false);
     const landscape = routes.find(route => route.output_sizes?.some(size => size.width === 1920 && size.height === 1080));

@@ -3,6 +3,7 @@ import {
   providerConfigSnapshotBodySchema,
   type ProviderConfigSnapshotBody,
   type ProviderTemplate,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesProviderTemplate,
@@ -78,9 +79,20 @@ function templateConsistentBody(
   return providerConfigSnapshotBodySchema.parse({
     ...body,
     profiles: body.profiles.map(value => normalizeModelCapabilityEvidence(
-      normalizeTokenPlanModelParameterSchemas(assertProfileMatchesProviderTemplate(value, templateById(value.template_id))),
+      normalizeTokenPlanModelParameterSchemas(loadProfile(value, templateById(value.template_id))),
     )),
   }) as ProviderConfigSnapshotBody;
+}
+
+function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate): SafeProviderProfileV4 {
+  const validated = assertProfileMatchesProviderTemplate(profile, template);
+  if (template.template_id !== "volcengine-agent-plan") return validated;
+  const reviewed = new Map(template.profile_defaults.models.map((model) => [model.model_id, model]));
+  return {
+    ...validated,
+    models: validated.models.map((model) =>
+      model.catalog_status === "pending" ? reviewed.get(model.model_id) ?? model : model),
+  };
 }
 
 function cloneAndFreeze<Value>(value: Value): Value {

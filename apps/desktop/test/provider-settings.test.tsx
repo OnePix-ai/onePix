@@ -222,6 +222,8 @@ function providerTemplate(
   };
 }
 
+const OPENAI_IMAGE_TEMPLATE = providerTemplateById("openai-image") as RendererProviderTemplate;
+
 const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
   providerTemplate(PROFILES[0]!, [
     { kind: "origin", name: "origin" },
@@ -231,7 +233,9 @@ const PROVIDER_TEMPLATES: readonly RendererProviderTemplate[] = [
     { kind: "origin", name: "origin" },
     { default: "http", kind: "enum", name: "progress", options: ["http", "websocket"] },
   ]),
-  ...PROFILES.slice(2).map((candidate) => providerTemplate(candidate)),
+  ...PROFILES.slice(2).map((candidate) => candidate.template_id === "openai-image"
+    ? OPENAI_IMAGE_TEMPLATE
+    : providerTemplate(candidate)),
 ];
 
 function rendererTemplateDefaults(template: RendererProviderTemplate) {
@@ -361,9 +365,10 @@ function harness(
       const limits = { ...current.limits };
       Object.assign(limits, draft.limits);
       const template = templates.find(({ template_id }) => template_id === current.template_id);
+      const templateModels = template === undefined ? [] : rendererTemplateDefaults(template).models;
       const models = draft.model_ids?.map(modelId => {
         const descriptor = current.models.find(model => model.model_id === modelId) ??
-          (template === undefined ? undefined : rendererTemplateDefaults(template).models[0]);
+          templateModels.find(model => model.model_id === modelId) ?? templateModels[0];
         if (descriptor === undefined) throw new Error("No model descriptor in fixture");
         return { ...descriptor, model_id: modelId };
       }) ?? current.models;
@@ -431,7 +436,8 @@ function harness(
           : template.profile_defaults.endpoint.kind === "edge-speech"
           ? template.profile_defaults.endpoint
           : { ...template.profile_defaults.endpoint, origin: command.endpoint.origin },
-        models: (providerTemplateHasEditableModelList(template) &&
+        models: (template.template_id !== "openai-image" &&
+          providerTemplateHasEditableModelList(template) &&
           template.model_catalog?.descriptor_source !== "pinned"
           ? []
           : template.profile_defaults.models).map((model) => ({
@@ -820,6 +826,78 @@ describe("ProviderSettings Ark Agent Plan", () => {
     expect(screen.queryByRole("option", { name: /future-model/ })).toBeNull();
     expect(screen.queryByRole("group", { name: "future-model" })).toBeNull();
     expect(document.querySelector(".provider-row__summary")?.textContent).not.toContain("Embedding");
+  });
+
+  it("saves and clears an Ark Agent Plan model type while leaving recognized types read-only", async () => {
+    const fixture = planFixture();
+    const unknown = {
+      ...fixture.selected.models[0]!,
+      model_id: "future-model",
+      catalog_status: "pending" as const,
+      verified: false,
+      capabilities: [],
+      input_modalities: [],
+      output_modalities: [],
+    };
+    fixture.selected.models.push(unknown);
+    fixture.update
+      .mockResolvedValueOnce({ ...fixture.selected, models: fixture.selected.models.map(model => model === unknown ? {
+        ...unknown,
+        capabilities: ["image"],
+        catalog_status: "available",
+        input_modalities: ["text", "image"],
+        output_modalities: ["image"],
+        verified: true,
+      } : model) })
+      .mockResolvedValueOnce(fixture.selected);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+
+    const models = within(screen.getByRole("group", { name: "Models" }));
+    const known = within(models.getByText("doubao-seed-2.1-pro").closest("li")!);
+    expect(known.getByText("Text")).toBeDefined();
+    expect(known.queryByRole("combobox")).toBeNull();
+    const type = screen.getByRole("combobox", { name: "Model type for future-model" });
+    expect(within(type).getAllByRole("option").map(option => option.textContent)).toEqual([
+      "Unspecified", "Text", "Image", "Video",
+    ]);
+    await userEvent.selectOptions(type, "image");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      model_types: [{ model_id: "future-model", type: "image" }],
+    }));
+    expect(fixture.update.mock.lastCall?.[0]).not.toHaveProperty("model_ids");
+    expect(type).toHaveProperty("value", "image");
+
+    await userEvent.selectOptions(type, "");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      model_types: [{ model_id: "future-model", type: null }],
+    }));
+    expect(within(screen.getByText("future-model").closest("li")!).getByText("Pending adapter support")).toBeDefined();
+  });
+
+  it("saves a manually added Ark Agent Plan ID with its type and scopes the choice to the exact ID", async () => {
+    const fixture = planFixture();
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Volcengine Ark Agent Plan" }));
+    const models = within(screen.getByRole("group", { name: "Models" }));
+    await userEvent.click(models.getByRole("button", { name: "Add model" }));
+    fireEvent.change(models.getByLabelText("Model ID"), { target: { value: "future-original" } });
+    await userEvent.selectOptions(models.getByRole("combobox", { name: "Model type for future-original" }), "image");
+
+    await userEvent.click(models.getByRole("button", { name: "Edit model future-original" }));
+    fireEvent.change(models.getByLabelText("Model ID"), { target: { value: "future-renamed" } });
+    const type = models.getByRole("combobox", { name: "Model type for future-renamed" });
+    expect(type).toHaveProperty("value", "");
+    await userEvent.selectOptions(type, "video");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(fixture.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model_ids: expect.arrayContaining(["future-renamed"]),
+      model_types: [{ model_id: "future-renamed", type: "video" }],
+    }));
   });
 
   it("localizes catalog credential fields without unused vector settings", async () => {
@@ -1514,6 +1592,47 @@ describe("ProviderSettings model refresh", () => {
     expect(models.getByRole("button", { name: `Edit model ${reviewed.model_id}` })).toBeDefined();
   });
 
+  it("keeps a manually typed Token Plan model pending until refresh", async () => {
+    const reviewed = TOKEN_PLAN_PROFILE.models.find(model => model.capabilities.includes("text"))!;
+    const pending = {
+      ...reviewed,
+      model_id: "future-token-plan-model",
+      catalog_status: "pending" as const,
+      capabilities: [] as typeof reviewed.capabilities,
+      input_modalities: [],
+      output_modalities: [],
+      verified: false,
+    };
+    const selected = { ...TOKEN_PLAN_PROFILE, models: [reviewed, pending] };
+    const fixture = harness([selected], [TOKEN_PLAN_TEMPLATE]);
+    const typed = { ...pending, capabilities: ["video" as const], output_modalities: ["video" as const] };
+    fixture.update.mockResolvedValueOnce({ ...selected, models: [reviewed, typed] });
+    fixture.refreshModels.mockResolvedValueOnce({
+      models: [reviewed, { ...typed, catalog_status: "available", verified: true }],
+      profile_id: selected.profile_id,
+      stale: false,
+    });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    const models = within(screen.getByRole("group", { name: "Models" }));
+    expect(models.queryByRole("combobox", { name: `Model type for ${reviewed.model_id}` })).toBeNull();
+    const type = models.getByRole("combobox", { name: "Model type for future-token-plan-model" });
+    await userEvent.selectOptions(type, "video");
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      model_types: [{ model_id: "future-token-plan-model", type: "video" }],
+    }));
+    expect(type).toHaveProperty("value", "video");
+    expect(models.getByText("Pending validation")).toBeDefined();
+    expect(screen.queryByRole("option", { name: /future-token-plan-model/u })).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Refresh models" }));
+    await screen.findByText("Models refreshed");
+    expect(models.queryByText("Pending validation")).toBeNull();
+    expect(type).toHaveProperty("value", "video");
+  });
+
   it("restores download sources and planning verification from the saved catalog", async () => {
     const planningModel = TOKEN_PLAN_PROFILE.models.find(model => model.capabilities.includes("text"))!;
     const projected = {
@@ -1694,7 +1813,7 @@ describe("ProviderSettings voice catalog", () => {
 });
 
 describe("ProviderSettings direct media profiles", () => {
-  it("lists eight starters and shows fixed direct models in one inline editor", async () => {
+  it("lists eight starters and shows their models in one inline editor", async () => {
     const fixture = harness();
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
 
@@ -1705,6 +1824,7 @@ describe("ProviderSettings direct media profiles", () => {
     await userEvent.click(screen.getByRole("button", { name: "OpenAI Image" }));
     expect(screen.getAllByText("gpt-image-2").length).toBeGreaterThan(0);
     expect(screen.queryByLabelText("Model ID")).toBeNull();
+    expect(screen.getByRole("button", { name: "Edit model gpt-image-2" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Test OpenAI Image" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", {
@@ -1714,6 +1834,130 @@ describe("ProviderSettings direct media profiles", () => {
       .toBeGreaterThan(0);
     expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
     expect(document.querySelector("dialog")).toBeNull();
+  });
+
+  it("creates an OpenAI Image profile with editable preset models", async () => {
+    const fixture = harness([], [OPENAI_IMAGE_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+
+    await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+    const form = within(screen.getByRole("form", { name: "Add provider" }));
+    expect(form.queryByLabelText("Model ID")).toBeNull();
+    await userEvent.click(form.getByRole("button", { name: "Create provider" }));
+    expect(fixture.create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      alias: "OpenAI Image",
+      template_id: "openai-image",
+    }));
+    expect(fixture.create.mock.calls[0]?.[0]).not.toHaveProperty("model_ids");
+
+    const models = within(await screen.findByRole("group", { name: "Models" }));
+    expect(models.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "gpt-image-2.6-sunburst",
+      "gpt-image-2.6-flare",
+    ]);
+    expect(screen.getByRole("button", { name: "Refresh models" })).toHaveProperty("disabled", true);
+
+    await userEvent.click(models.getByRole("button", { name: "Edit model gpt-image-2.6-sunburst" }));
+    fireEvent.change(models.getByLabelText("Model ID"), { target: { value: "gpt-image-2.5-sunburst" } });
+    await userEvent.click(models.getByRole("button", { name: "Remove model gpt-image-2.6-flare" }));
+    await userEvent.click(models.getByRole("button", { name: "Add model" }));
+    fireEvent.change(models.getByLabelText("Model ID"), { target: { value: "chatgpt-image-latest" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+
+    await screen.findByText("Provider saved");
+    expect(fixture.update.mock.calls[0]?.[0].model_ids).toEqual([
+      "gpt-image-2.5-sunburst",
+      "chatgpt-image-latest",
+    ]);
+    expect(models.getByText("gpt-image-2.5-sunburst")).toBeDefined();
+    expect(models.getByText("chatgpt-image-latest")).toBeDefined();
+    expect(models.queryByText("gpt-image-2.6-flare")).toBeNull();
+  });
+
+  it("edits a fixed DashScope catalog using known model IDs filtered by type", async () => {
+    const template = providerTemplateById("dashscope-media") as RendererProviderTemplate;
+    const defaults = rendererTemplateDefaults(template);
+    const selected = profile({
+      ...defaults,
+      display_name: template.display_name,
+      models: defaults.models.filter(model => ["qwen3.8-max", "wan2.6-t2i"].includes(model.model_id)),
+      profile_id: PROFILE_ID,
+      provider_id: template.provider_id,
+      template_id: template.template_id,
+    });
+    const fixture = harness([selected], [template]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "DashScope Direct Media" }));
+    const models = within(screen.getByRole("group", { name: "Models" }));
+
+    await userEvent.click(models.getByRole("button", { name: "Edit model wan2.6-t2i" }));
+    await userEvent.selectOptions(models.getByRole("combobox", { name: "Filter models by type" }), "video");
+    const video = models.getByRole("combobox", { name: "Model ID" });
+    expect(within(video).queryByRole("option", { name: "wan2.7-image" })).toBeNull();
+    await userEvent.selectOptions(video, "wan2.7-r2v");
+    expect(within(models.getByText("wan2.7-r2v").closest("li")!).getByText("Video")).toBeDefined();
+
+    await userEvent.click(models.getByRole("button", { name: "Add model" }));
+    const newModel = models.getByRole("combobox", { name: "Model ID" });
+    expect(within(newModel).queryByRole("option", { name: "wan2.7-r2v" })).toBeNull();
+    await userEvent.selectOptions(models.getByRole("combobox", { name: "Filter models by type" }), "image");
+    await userEvent.selectOptions(newModel, "wan2.7-image");
+    await userEvent.click(models.getByRole("button", { name: "Remove model qwen3.8-max" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.update).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      model_ids: ["wan2.7-r2v", "wan2.7-image"],
+    }));
+    expect(fixture.update.mock.lastCall?.[0]).not.toHaveProperty("model_types");
+    expect(within(models.getByText("wan2.7-image").closest("li")!).getByText("Image")).toBeDefined();
+  });
+
+  it("refreshes OpenAI Image models with a saved API key while the profile is disabled", async () => {
+    const selected = profile({
+      ...rendererTemplateDefaults(OPENAI_IMAGE_TEMPLATE),
+      display_name: "OpenAI Image",
+      profile_id: PROFILE_ID,
+      provider_id: "openai-image",
+    });
+    const fixture = harness([selected], [OPENAI_IMAGE_TEMPLATE]);
+    const discovered = { ...selected.models[0]!, model_id: "gpt-image-2.5-flare" };
+    fixture.refreshModels
+      .mockRejectedValueOnce(new Error("provider unavailable"))
+      .mockResolvedValueOnce({ models: [discovered], profile_id: PROFILE_ID, stale: false });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: "OpenAI Image" }));
+
+    const models = within(screen.getByRole("group", { name: "Models" }));
+    const refresh = screen.getByRole("button", { name: "Refresh models" });
+    expect(refresh).toHaveProperty("disabled", true);
+    await userEvent.type(screen.getByLabelText("API key"), "image-api-key");
+    expect(refresh).toHaveProperty("disabled", true);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(fixture.setCredential).toHaveBeenCalledExactlyOnceWith(PROFILE_ID, {
+      kind: "bearer",
+      secret: "image-api-key",
+    });
+    expect(screen.getByRole("button", { name: "Enable OpenAI Image" })).toBeDefined();
+    expect(refresh).toHaveProperty("disabled", false);
+
+    await userEvent.click(refresh);
+    await screen.findByText("Model refresh failed.");
+    expect(models.getByText("gpt-image-2.6-sunburst")).toBeDefined();
+    expect(models.getByText("gpt-image-2.6-flare")).toBeDefined();
+
+    await userEvent.click(refresh);
+    await screen.findByText("Models refreshed");
+    expect(fixture.refreshModels.mock.calls).toEqual([[PROFILE_ID], [PROFILE_ID]]);
+    expect(models.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "gpt-image-2.5-flare",
+    ]);
+
+    await userEvent.click(models.getByRole("button", { name: "Edit model gpt-image-2.5-flare" }));
+    fireEvent.change(models.getByLabelText("Model ID"), { target: { value: "chatgpt-image-latest" } });
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    await screen.findByText("Provider saved");
+    expect(models.getByText("chatgpt-image-latest")).toBeDefined();
   });
 
   it("fails closed to Validate and uses the returned mode for success copy", async () => {
@@ -2163,10 +2407,10 @@ describe("ProviderSettings aliased profiles", () => {
     const fixture = harness([saved], [template]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
     await userEvent.click(await screen.findByRole("button", { name: "WaveSpeed" }));
-    const models = screen.getByText("Models").closest(".provider-models")!;
-    expect(within(models as HTMLElement).getAllByRole("listitem").map(row => row.textContent)).toEqual([
-      "wavespeed-ai/longcat-avatar-1.5/multi", "wavespeed-ai/infinitetalk/multi",
-    ]);
+    const models = within(screen.getByRole("group", { name: "Models" }));
+    expect(models.getByText("wavespeed-ai/longcat-avatar-1.5/multi")).toBeDefined();
+    expect(models.getByText("wavespeed-ai/infinitetalk/multi")).toBeDefined();
+    expect(models.getAllByText("Video")).toHaveLength(2);
     expect(screen.queryByRole("button", { name: "Refresh models" })).toBeNull();
     expect(screen.getByRole("button", { name: "Enable WaveSpeed" })).toHaveProperty("disabled", true);
     expect(screen.getByRole("button", { name: "Save Provider" })).toHaveProperty("disabled", false);

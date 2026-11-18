@@ -45,6 +45,7 @@ import {
   MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
   type ProviderMediaHttpRequest,
 } from "../node/media-http-transport.js";
+import { dashScopeVideoProtocol } from "./catalog.js";
 import {
   dashScopeVideoAsyncAcceptedResponseSchema,
   dashScopeVideoAsyncPollResponseSchema,
@@ -800,34 +801,7 @@ function expectedProtocol(
       version: model.version,
     };
   }
-  switch (model.model_id) {
-    case "wan2.6-i2v": return {
-      inputRoles: ["first_frame"],
-      protocol: "dashscope-video-legacy-first-frame",
-      version: "2026-01-01",
-    };
-    case "wan2.7-i2v-2026-04-25": return {
-      inputRoles: ["first_frame", "last_frame", "first_clip", "driving_audio"],
-      protocol: "dashscope-video-wan-media",
-      version: "2026-04-25",
-    };
-    case "wan2.7-r2v-2026-06-12": return {
-      inputRoles: ["first_frame", "reference_image", "reference_video", "reference_audio"],
-      protocol: "dashscope-video-reference",
-      version: "2026-06-12",
-    };
-    case "wan2.7-t2v-2026-06-12": return {
-      inputRoles: ["reference_audio"],
-      protocol: "dashscope-video-text",
-      version: "2026-06-12",
-    };
-    case "wan2.7-videoedit": return {
-      inputRoles: ["first_clip", "reference_image"],
-      protocol: "dashscope-video-edit",
-      version: "2026-01-01",
-    };
-    default: return undefined;
-  }
+  return dashScopeVideoProtocol(model.model_id);
 }
 
 const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> = Object.freeze({

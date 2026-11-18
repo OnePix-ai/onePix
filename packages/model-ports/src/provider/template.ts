@@ -509,8 +509,10 @@ function deepFreeze<Value>(value: Value): Value {
 const providerModelCatalogSchema = z.object({
   descriptor_source: z.enum(["provider", "pinned"]).optional(),
   max_models: z.literal(10_000),
-  mode: z.literal("refreshable"),
-}).strict();
+  mode: z.enum(["refreshable", "manual"]),
+}).strict().refine((catalog) => catalog.mode !== "manual" || catalog.descriptor_source === "pinned", {
+  message: "Manual model catalogs require pinned descriptors",
+});
 
 export { providerInvocationScopeSchema };
 export type { ProviderInvocationScope };
@@ -658,14 +660,15 @@ const providerTemplateObjectSchema = z.object({
   if (
     value.model_catalog !== undefined &&
     value.model_catalog.descriptor_source !== "pinned" &&
-    (value.profile_defaults.models.length !== 1 ||
+    (value.profile_defaults.models.length === 0 ||
+      (value.model_catalog.descriptor_source === "provider" && value.profile_defaults.models.length !== 1) ||
       !value.editable_fields.some((field) =>
         field.kind === "model-id" && field.name === "model_id"
       ))
   ) {
     context.addIssue({
       code: z.ZodIssueCode.custom,
-      message: "Refreshable model catalogs require one editable canonical model",
+      message: "Refreshable model catalogs require an editable model field and canonical model defaults",
       path: ["model_catalog"],
     });
   }
@@ -679,7 +682,7 @@ export interface ProviderTemplate {
   readonly model_catalog?: Readonly<{
     readonly descriptor_source?: "provider" | "pinned";
     readonly max_models: 10_000;
-    readonly mode: "refreshable";
+    readonly mode: "refreshable" | "manual";
   }>;
   readonly profile_defaults: ProviderTemplateProfileDefaults;
   readonly provider_id: string;

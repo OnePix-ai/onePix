@@ -231,15 +231,16 @@ function createRegistration(
   ) {
     throw invalidComposition();
   }
-  const materializer = policyId === "none"
-    ? undefined
-    : dependencies.createMaterializer(profile, policyId);
   const recovery = recoveryFor(
     input.recovery,
     profile,
     snapshot,
     bindings,
   );
+  if (bindings.length === 0) return dormantRegistration(profile, bindings, "local-validation");
+  const materializer = policyId === "none"
+    ? undefined
+    : dependencies.createMaterializer(profile, policyId);
   const asyncDependencies = {
     ...(input.recovery_cancel_mode === undefined ? {} : { recovery_cancel_mode: input.recovery_cancel_mode }),
     observe_failure: (value: AsyncDirectMediaFailureObservationInput) =>
@@ -468,6 +469,7 @@ function validateOutputPolicy(
   policyId: DirectMediaOutputPolicyId,
 ): void {
   if (profile.endpoint.kind !== "https") throw invalidComposition();
+  if (policyId === "none") return;
   new DirectMediaOutputDownloadPolicy({
     endpoint_origin: profile.endpoint.origin,
     policy_id: policyId,

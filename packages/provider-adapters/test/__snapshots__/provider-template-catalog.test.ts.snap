@@ -396,6 +396,15 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "capabilities": [
           "vision",
         ],
+        "model_id": "qwen3.8-max",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
         "model_id": "qwen3.5-plus-2026-02-15",
         "provider_id": "dashscope",
         "verified": true,
@@ -441,6 +450,15 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "capabilities": [
           "video",
         ],
+        "model_id": "wan2.7-i2v",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
         "model_id": "wan2.7-i2v-2026-04-25",
         "provider_id": "dashscope",
         "verified": true,
@@ -450,10 +468,28 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "capabilities": [
           "video",
         ],
+        "model_id": "wan2.7-r2v",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
         "model_id": "wan2.7-r2v-2026-06-12",
         "provider_id": "dashscope",
         "verified": true,
         "version": "2026-06-12",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan2.7-t2v",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
       },
       {
         "capabilities": [
@@ -791,6 +827,24 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
           "video",
         ],
         "model_id": "kling-v3",
+        "provider_id": "kling",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "kling-v2-6",
+        "provider_id": "kling",
+        "verified": true,
+        "version": "2026-01-01",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "kling-v2-5-turbo",
         "provider_id": "kling",
         "verified": true,
         "version": "2026-01-01",
@@ -1194,7 +1248,16 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "capabilities": [
           "image",
         ],
-        "model_id": "gpt-image-2",
+        "model_id": "gpt-image-2.6-sunburst",
+        "provider_id": "openai-image",
+        "verified": true,
+        "version": "2026-04-21",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "gpt-image-2.6-flare",
         "provider_id": "openai-image",
         "verified": true,
         "version": "2026-04-21",
@@ -1480,6 +1543,24 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "text",
+        ],
+        "model_id": "glm-latest",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "kimi-latest",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
           "image",
         ],
         "model_id": "doubao-seedream-5-0-pro",
@@ -1498,9 +1579,36 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "image",
+        ],
+        "model_id": "doubao-seedream-5.0-pro",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "doubao-seedream-5.5",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
           "video",
         ],
         "model_id": "doubao-seedance-2.5",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "doubao-seedance-2.5-flash",
         "provider_id": "volcengine-agent-plan",
         "verified": true,
         "version": "2026-10-27",

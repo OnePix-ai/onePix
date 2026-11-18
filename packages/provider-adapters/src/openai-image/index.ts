@@ -4,6 +4,7 @@ export {
   type OpenAiImageAdapterDependencies,
   type OpenAiImageProbeDependencies,
 } from "./adapter.js";
+export { createOpenAiImageModelCatalogRefresher } from "./model-catalog.js";
 export {
   createOpenAiImageBindings,
   createOpenAiImageRegistration,

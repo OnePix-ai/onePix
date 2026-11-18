@@ -7,6 +7,7 @@ import {
   visionAnalysisRequestSchema,
 } from "@onepix/model-ports";
 import {
+  createDashScopeBindings,
   createDashScopeRegistration,
   DashScopeVisionAdapter,
   createDirectMediaModelBinding,
@@ -271,6 +272,26 @@ async function expectFailure(promise: Promise<unknown>, code: string, retryable:
 }
 
 describe("DashScope Vision", () => {
+  it("dispatches qwen3.8-max through the native multimodal endpoint", async () => {
+    const model = { ...MODEL, model_id: "qwen3.8-max", version: "provider-managed" };
+    const profile = { ...PROFILE, models: [model, MODEL] };
+    const http = new ScriptedMediaHttp(completion());
+    const clock = new ManualClock();
+    const registration = createDashScopeRegistration(profile, createDashScopeBindings(profile), {
+      clock, http, resources: resourceResolver(),
+    });
+    const adapter = registration.createVision!(model, {
+      concurrency: new ProviderConcurrencyRegistry(clock), http: {} as never, profile, snapshot_id: SNAPSHOT_ID,
+    });
+    await expect(adapter.analyze({
+      ...REQUEST, selection: { ...REQUEST.selection, model_id: model.model_id },
+    }, new AbortController().signal)).resolves.toMatchObject({ response: "scene" });
+    expect(http.requests[0]).toMatchObject({
+      path: "/api/v1/services/aigc/multimodal-generation/generation",
+      json: { model: model.model_id },
+    });
+  });
+
   it("sends the exact prompt-first ordered multimodal request and returns usage", async () => {
     const http = new ScriptedMediaHttp(completion());
     const { adapter } = adapterFor(http);

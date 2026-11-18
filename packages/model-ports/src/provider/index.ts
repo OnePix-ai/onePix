@@ -27,17 +27,21 @@ export { providerRequestTimeoutPolicy } from "./request-timeouts.js";
 export {
   displayNameSchema,
   isModelCapabilityCandidate,
+  manualProviderModelTypeSchema,
   modelIdSchema,
   modelDescriptorSchema,
   modelModalitySchema,
   providerCapabilitySchema,
   providerDescriptorSchema,
   providerIdSchema,
+  providerModelTypeAssignmentsSchema,
   providerTransportKindSchema,
   type ModelDescriptor,
+  type ManualProviderModelType,
   type ModelModality,
   type ProviderCapability,
   type ProviderDescriptor,
+  type ProviderModelTypeAssignment,
   type ProviderTransportKind,
 } from "./descriptor.js";
 export {

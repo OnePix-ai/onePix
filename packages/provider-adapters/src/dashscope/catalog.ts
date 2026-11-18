@@ -1,0 +1,114 @@
+import type { ModelDescriptor, VideoGenerationRequest } from "@onepix/model-ports";
+import {
+  dashScopeImageParameterValidator,
+  dashScopeVideoParameterValidator,
+  dashScopeVisionModelVersion,
+  dashScopeVisionParameterValidator,
+} from "./schemas.js";
+
+const ADAPTER = Object.freeze({ id: "dashscope-media", version: "1.0.0" });
+const MANAGED_MODEL_VERSION = "provider-managed";
+
+type DashScopeVideoProtocol =
+  | "dashscope-video-edit"
+  | "dashscope-video-legacy-first-frame"
+  | "dashscope-video-reference"
+  | "dashscope-video-text"
+  | "dashscope-video-wan-media";
+
+export function dashScopeVideoProtocol(modelId: string): {
+  readonly inputRoles: readonly VideoGenerationRequest["inputs"][number]["kind"][];
+  readonly protocol: DashScopeVideoProtocol;
+  readonly version: string;
+} | undefined {
+  switch (modelId) {
+    case "wan2.6-i2v": return {
+      inputRoles: ["first_frame"],
+      protocol: "dashscope-video-legacy-first-frame",
+      version: "2026-01-01",
+    };
+    case "wan2.7-i2v":
+    case "wan2.7-i2v-2026-04-25": return {
+      inputRoles: ["first_frame", "last_frame", "first_clip", "driving_audio"],
+      protocol: "dashscope-video-wan-media",
+      version: modelId === "wan2.7-i2v" ? MANAGED_MODEL_VERSION : "2026-04-25",
+    };
+    case "wan2.7-r2v":
+    case "wan2.7-r2v-2026-06-12": return {
+      inputRoles: ["first_frame", "reference_image", "reference_video", "reference_audio"],
+      protocol: "dashscope-video-reference",
+      version: modelId === "wan2.7-r2v" ? MANAGED_MODEL_VERSION : "2026-06-12",
+    };
+    case "wan2.7-t2v":
+    case "wan2.7-t2v-2026-06-12": return {
+      inputRoles: ["reference_audio"],
+      protocol: "dashscope-video-text",
+      version: modelId === "wan2.7-t2v" ? MANAGED_MODEL_VERSION : "2026-06-12",
+    };
+    case "wan2.7-videoedit": return {
+      inputRoles: ["first_clip", "reference_image"],
+      protocol: "dashscope-video-edit",
+      version: "2026-01-01",
+    };
+    default: return undefined;
+  }
+}
+
+function model(
+  modelId: string,
+  version: string,
+  capability: "image" | "video" | "vision",
+  inputModalities: ModelDescriptor["input_modalities"],
+  outputModalities: ModelDescriptor["output_modalities"],
+  parameterSchema: ModelDescriptor["parameter_schema"],
+): ModelDescriptor {
+  return Object.freeze({
+    adapter: ADAPTER,
+    capabilities: Object.freeze([capability]),
+    input_modalities: Object.freeze([...inputModalities]),
+    model_id: modelId,
+    output_modalities: Object.freeze([...outputModalities]),
+    parameter_schema: parameterSchema,
+    provider_id: "dashscope",
+    verified: true,
+    version,
+  });
+}
+
+function vision(modelId: string): ModelDescriptor {
+  return model(modelId, dashScopeVisionModelVersion(modelId)!, "vision",
+    ["text", "image", "video"], ["text", "json"], dashScopeVisionParameterValidator(modelId)!.parameter_schema);
+}
+
+function image(modelId: string, inputModalities: ModelDescriptor["input_modalities"]): ModelDescriptor {
+  return model(modelId, "2026-01-01", "image",
+    inputModalities, ["image"], dashScopeImageParameterValidator(modelId)!.parameter_schema);
+}
+
+function video(
+  modelId: string,
+  inputModalities: ModelDescriptor["input_modalities"] = ["text", "image", "video", "audio"],
+): ModelDescriptor {
+  return model(modelId, dashScopeVideoProtocol(modelId)!.version, "video",
+    inputModalities, ["video"], dashScopeVideoParameterValidator(modelId)!.parameter_schema);
+}
+
+const models = Object.freeze([
+  vision("qwen3.8-max"),
+  vision("qwen3.5-plus-2026-02-15"),
+  image("wan2.6-t2i", ["text"]),
+  image("wan2.7-image", ["text", "image"]),
+  image("wan2.7-image-pro", ["text", "image"]),
+  video("wan2.6-i2v"),
+  video("wan2.7-i2v"),
+  video("wan2.7-i2v-2026-04-25"),
+  video("wan2.7-r2v"),
+  video("wan2.7-r2v-2026-06-12"),
+  video("wan2.7-t2v", ["text", "audio"]),
+  video("wan2.7-t2v-2026-06-12", ["text", "audio"]),
+  video("wan2.7-videoedit"),
+]);
+
+export function listDashScopeModelDescriptors(): readonly ModelDescriptor[] {
+  return models;
+}

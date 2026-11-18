@@ -1,5 +1,6 @@
 import {
   isExactSingleLabelHttpsOrigin,
+  manualProviderModelTypeSchema,
   providerAliasSchema,
   providerProfileIdSchema,
   providerTemplateHasEditableModelList,
@@ -18,7 +19,7 @@ import {
 
   providerTemplateById,
 } from "./provider-templates.js";
-import { arkAgentPlanPendingModelDescriptor } from "../ark-agent-plan/catalog.js";
+import { arkAgentPlanManualModelDescriptor, arkAgentPlanPendingModelDescriptor } from "../ark-agent-plan/catalog.js";
 import { tokenPlanManualModelDescriptor } from "../token-plan/catalog.js";
 
 export interface CreateProfileFromTemplateInput {
@@ -356,29 +357,46 @@ function matchesTemplateModels(
   if (template.model_catalog?.descriptor_source === "pinned") {
     const known = new Map(canonical.map((model) => [model.model_id, model]));
     return models.every((model) => {
+      if (template.provider_id === "volcengine-agent-plan") {
+        if (model.catalog_status === "pending") {
+          return sameJson(model, arkAgentPlanPendingModelDescriptor(model.model_id));
+        }
+        if (model.catalog_status === "available") {
+          const type = manualProviderModelTypeSchema.safeParse(model.capabilities[0]);
+          return type.success && sameJson(withoutModelEvidence(model),
+            withoutModelEvidence(arkAgentPlanManualModelDescriptor(model.model_id, type.data)));
+        }
+      }
       const expected = known.get(model.model_id);
-      if (expected !== undefined) return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
-      return template.provider_id === "volcengine-agent-plan" &&
-        sameJson(model, arkAgentPlanPendingModelDescriptor(model.model_id));
+      return expected !== undefined && sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
     });
   }
 
-  const expected = canonical[0];
-  if (expected === undefined || canonical.length !== 1) return false;
+  const prototype = canonical[0];
+  if (prototype === undefined) return false;
   if (template.model_catalog?.descriptor_source === "provider") {
+    if (canonical.length !== 1) return false;
     return models.every((model) => {
-      if (!sameAdapter(model.adapter, expected.adapter) || model.provider_id !== expected.provider_id ||
-          model.version !== expected.version) return false;
+      if (!sameAdapter(model.adapter, prototype.adapter) || model.provider_id !== prototype.provider_id ||
+          model.version !== prototype.version) return false;
+      if (template.provider_id === "aliyun-token-plan" && model.catalog_status !== undefined) {
+        if (sameJson(model, prototype)) return true;
+        const type = manualProviderModelTypeSchema.safeParse(model.capabilities[0]);
+        if (model.catalog_status === "available" && !type.success) return false;
+        const expected = tokenPlanManualModelDescriptor(model.model_id, type.data, model.catalog_status === "available");
+        return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
+      }
       if (model.catalog_status === "pending") {
-        return sameJson(model, expected) || (template.provider_id === "aliyun-token-plan" &&
-          sameJson(model, tokenPlanManualModelDescriptor(model.model_id)));
+        return sameJson(model, prototype);
       }
       return model.verified && model.capabilities.every((capability) => template.capabilities.includes(capability));
     });
   }
-  return models.every((model) => sameJson(
-    withoutModelEvidence({ ...model, model_id: expected.model_id }), withoutModelEvidence(expected),
-  ));
+  const known = new Map(canonical.map((model) => [model.model_id, model]));
+  return models.every((model) => {
+    const expected = known.get(model.model_id) ?? { ...prototype, model_id: model.model_id };
+    return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
+  });
 }
 
 function matchesTemplateResultOrigins(

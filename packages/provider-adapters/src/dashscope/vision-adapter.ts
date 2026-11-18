@@ -26,15 +26,13 @@ import {
 } from "../direct-media/index.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { ProviderMediaHttpRequest, ProviderMediaHttpTransport } from "../node/media-http-transport.js";
-import { dashScopeVisionResponseSchema, parseDashScopeJsonText, parseDashScopeProviderJson } from "./schemas.js";
+import { dashScopeVisionModelVersion, dashScopeVisionResponseSchema, parseDashScopeJsonText, parseDashScopeProviderJson } from "./schemas.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_PROVIDER_ID = "provider-core";
 const DASH_SCOPE_PATH = "/api/v1/services/aigc/multimodal-generation/generation";
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
-const VISION_MODEL_ID = "qwen3.5-plus-2026-02-15";
-const VISION_MODEL_VERSION = "2026-02-15";
 
 export interface DashScopeVisionAdapterDependencies {
   readonly clock: ProviderSemaphoreClock;
@@ -246,8 +244,7 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
       this.#model.adapter.id !== ADAPTER.id ||
       this.#model.adapter.version !== ADAPTER.version ||
       this.#model.provider_id !== this.#profile.provider_id ||
-      this.#model.model_id !== VISION_MODEL_ID ||
-      this.#model.version !== VISION_MODEL_VERSION ||
+      this.#model.version !== dashScopeVisionModelVersion(this.#model.model_id) ||
       !this.#model.capabilities.includes("vision") ||
       !directMediaModelBindingMatchesModel(
         this.#binding,

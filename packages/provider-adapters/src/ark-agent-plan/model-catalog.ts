@@ -16,10 +16,14 @@ export function parseArkAgentPlanModelCatalog(body: Uint8Array, profile: SafePro
     if (parsed.Error !== undefined || parsed.ResponseMetadata?.Error !== undefined || parsed.Result?.Error !== undefined || parsed.Datas !== undefined && parsed.Result?.Datas !== undefined) throw new TypeError();
     const listed = entries.parse(parsed.Datas ?? parsed.Result?.Datas);
     const previous = new Map(profile.models.map(model => [model.model_id, model]));
-    const models = new Map(arkAgentPlanModels().map(model => [model.model_id, previous.get(model.model_id) ?? model]));
+    const models = new Map(arkAgentPlanModels().map(model => {
+      const configured = previous.get(model.model_id);
+      return [model.model_id, configured?.catalog_status === undefined ? configured ?? model : model];
+    }));
     for (const { ModelID } of listed) {
       if (!isUnsupportedModelCatalogId(ModelID) && !models.has(ModelID)) {
-        models.set(ModelID, arkAgentPlanPendingModelDescriptor(ModelID));
+        const configured = previous.get(ModelID);
+        models.set(ModelID, configured?.catalog_status === "available" ? configured : arkAgentPlanPendingModelDescriptor(ModelID));
       }
     }
     if (models.size > 10000) throw new TypeError();

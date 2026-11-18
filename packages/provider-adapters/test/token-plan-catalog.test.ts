@@ -103,11 +103,11 @@ describe("Token Plan Personal catalog", () => {
     }
   });
 
-  it("marks only the synthetic catalog entry pending rather than inferring pending state from provider model IDs", () => {
+  it("does not infer a runnable type from an unfamiliar catalog ID", () => {
     const template = providerTemplateById("aliyun-token-plan-personal");
     expect(template.profile_defaults.models[0]).toMatchObject({ catalog_status: "pending", verified: false });
-    const discovered = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["token-plan-catalog-pending"]));
-    expect(discovered.find(({ model_id }) => model_id === "token-plan-catalog-pending")).not.toHaveProperty("catalog_status", "pending");
+    const discovered = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["future-unclassified-id"]));
+    expect(discovered.find(({ model_id }) => model_id === "future-unclassified-id")).toMatchObject({ catalog_status: "pending", capabilities: [], verified: false });
   });
 
   it("gives a manually entered reviewed ID its documented protocol and capabilities", () => {
@@ -139,6 +139,23 @@ describe("Token Plan Personal catalog", () => {
     expect(discovered.catalog_status).not.toBe("pending");
     expect(tokenPlanModelBindingForDescriptor(discovered).protocols).toEqual(["dashscope-multimodal-generation"]);
     expect(refreshed.some(({ model_id }) => model_id === "future-image-realtime")).toBe(false);
+  });
+
+  it.each([
+    ["text", "chat-completions"],
+    ["image", "dashscope-multimodal-generation"],
+    ["video", "dashscope-video-generation"],
+  ] as const)("uses explicit %s only after the authenticated list returns the exact ID", (type, protocol) => {
+    const id = "future-unclassified-id";
+    const pending = tokenPlanManualModelDescriptor(id, type);
+    expect(pending).toMatchObject({ model_id: id, catalog_status: "pending", capabilities: [type], verified: false });
+    expect(() => tokenPlanModelBindingForDescriptor(pending)).toThrow("Unknown Token Plan model");
+    const unlisted = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["future-other-id"]), [pending]);
+    expect(unlisted.some(({ model_id }) => model_id === id)).toBe(false);
+    const refreshed = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([id]), [pending]);
+    const available = refreshed.find(({ model_id }) => model_id === id)!;
+    expect(available).toMatchObject({ model_id: id, catalog_status: "available", capabilities: [type], verified: true });
+    expect(tokenPlanModelBindingForDescriptor(available)).toMatchObject({ model_id: id, protocols: [protocol] });
   });
 
   it("ships a provider-discovered template for Agent and Direct invocation", () => {

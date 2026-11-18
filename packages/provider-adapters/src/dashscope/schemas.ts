@@ -38,9 +38,17 @@ export function dashScopeImageParameterValidator(
 export function dashScopeVisionParameterValidator(
   modelId: string,
 ): DirectMediaParameterValidator | undefined {
-  return modelId === "qwen3.5-plus-2026-02-15"
+  return dashScopeVisionModelVersion(modelId) !== undefined
     ? dashScopeVisionParameters
     : undefined;
+}
+
+export function dashScopeVisionModelVersion(modelId: string): string | undefined {
+  switch (modelId) {
+    case "qwen3.5-plus-2026-02-15": return "2026-02-15";
+    case "qwen3.8-max": return "provider-managed";
+    default: return undefined;
+  }
 }
 
 const VIDEO_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"] as const;
@@ -87,8 +95,11 @@ export function dashScopeVideoParameterValidator(
 ): DirectMediaParameterValidator | undefined {
   switch (modelId) {
     case "wan2.6-i2v": return legacyVideoParameters;
+    case "wan2.7-i2v":
     case "wan2.7-i2v-2026-04-25": return wan27I2vParameters;
-    case "wan2.7-r2v-2026-06-12": return wan27T2vAndR2vParameters;
+    case "wan2.7-r2v":
+    case "wan2.7-r2v-2026-06-12":
+    case "wan2.7-t2v":
     case "wan2.7-t2v-2026-06-12": return wan27T2vAndR2vParameters;
     case "wan2.7-videoedit": return wan27VideoEditParameters;
     default: return undefined;

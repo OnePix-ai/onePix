@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { arkAgentPlanPendingModelDescriptor, createProfileFromTemplate, ProviderConcurrencyRegistry } from "../src/index.js";
+import { arkAgentPlanManualModelDescriptor, arkAgentPlanPendingModelDescriptor, createProfileFromTemplate, ProviderConcurrencyRegistry } from "../src/index.js";
 import { ArkAgentPlanModelCatalogClient, parseArkAgentPlanModelCatalog } from "../src/ark-agent-plan/model-catalog.js";
 import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
 
@@ -27,6 +27,34 @@ it("replaces stale manual rows with the supported catalog and its current discov
   expect(result).toContainEqual(current.models[0]);
   expect(result).toContainEqual(arkAgentPlanPendingModelDescriptor("new-model"));
   expect(result.map(({ model_id }) => model_id)).not.toContain("unlisted-manual-model");
+});
+it("promotes newly supported Plan IDs while keeping retired IDs non-runnable", () => {
+  const current = profile();
+  const supported = [
+    ["doubao-seedream-5.0-pro", "image"],
+    ["doubao-seedream-5.5", "image"],
+    ["doubao-seedance-2.5-flash", "video"],
+    ["glm-latest", "text"],
+    ["kimi-latest", "text"],
+  ] as const;
+  const ids = [...supported.map(([id]) => id), "kimi-k2.7-code"];
+  const result = parseArkAgentPlanModelCatalog(bytes({ Datas: ids.map(ModelID => ({ ModelID })) }), {
+    ...current, models: ids.map(id => id === "doubao-seedream-5.5"
+      ? arkAgentPlanManualModelDescriptor(id, "text")
+      : arkAgentPlanPendingModelDescriptor(id)),
+  });
+  for (const [model_id, capability] of supported) {
+    expect(result.find(model => model.model_id === model_id)).toMatchObject({ model_id, capabilities: [capability], verified: true });
+  }
+  expect(result.find(model => model.model_id === "kimi-k2.7-code")).toEqual(arkAgentPlanPendingModelDescriptor("kimi-k2.7-code"));
+});
+it("retains an explicit route for the same unfamiliar model when the catalog refreshes", () => {
+  const manual = arkAgentPlanManualModelDescriptor("new-manual-image", "image");
+  const result = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: manual.model_id }, { ModelID: "other-unfamiliar-model" }] }), {
+    ...profile(), models: [manual],
+  });
+  expect(result).toContainEqual(manual);
+  expect(result).toContainEqual(arkAgentPlanPendingModelDescriptor("other-unfamiliar-model"));
 });
 it("omits unsupported vector models when the remote Plan list includes them", () => {
   const current = profile();
