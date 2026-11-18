@@ -9,6 +9,7 @@ import { providerTemplateById } from "../catalog/provider-templates.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 import { executeProviderOperation } from "../core/operation.js";
 import type { ProviderHttpRequestInput } from "../http/contracts.js";
+import { openAiBaseModelId } from "./chat-completion-body.js";
 import type { LlmProtocolBinding } from "./binding.js";
 import { llmProtocolBindingForProfile } from "./catalog.js";
 import {
@@ -197,15 +198,14 @@ export function createModelCatalogIdsReader(
 // GET /v1/models does not describe model capabilities. Match reviewed Chat Completions
 // families and their dated snapshots. The service still controls which IDs are returned.
 const openAiChatModelFamilies = [
-  /^(?:chat-latest|chatgpt-4o-latest|codex-mini-latest)$/u,
-  /^gpt-(?:[456](?:\.\d+)?|4o)(?:-(?:astra|sol|terra|luna|mini|nano|codex(?:-mini|-max)?|chat-latest))?(?:-\d{4}-\d{2}-\d{2})?$/u,
+  /^(?:chat-latest|chatgpt-4o-latest)$/u,
+  /^gpt-(?:[456](?:\.\d+)?|4o)(?:-(?:astra|sol|terra|luna|mini|nano|chat-latest))?(?:-\d{4}-\d{2}-\d{2})?$/u,
   /^gpt-4(?:-(?:turbo(?:-preview)?|vision-preview|32k|preview))?(?:-\d{4}(?:-\d{2}-\d{2})?(?:-preview)?)?$/u,
   /^gpt-3\.5-turbo(?:-16k)?(?:-\d{4})?$/u,
   /^(?:gpt-4o(?:-mini)?-search-preview|gpt-5-search-api|o[134](?:-mini|-preview)?)(?:-\d{4}-\d{2}-\d{2})?$/u,
 ];
 
 function isOpenAiChatModelId(id: string): boolean {
-  const fineTuned = /^ft:([^:]+):[\w.-]+:[\w.-]*:[\w.-]+(?::ckpt-step-\d+)?$/u.exec(id);
-  const baseId = fineTuned?.[1] ?? id;
+  const baseId = openAiBaseModelId(id);
   return openAiChatModelFamilies.some((family) => family.test(baseId));
 }
