@@ -36,6 +36,7 @@ import {
   areAgentModelSelectionsValid,
 } from "./AgentModelSettings.js";
 import {TaskSourceControls} from "./TaskSourceControls.js";
+import { agentUnavailableLabel } from "./agent-failure-format.js";
 import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import {
@@ -286,7 +287,7 @@ export function AgentPlanningWorkspace({
       ? t("agent.status.failed")
       : agentErrorStatusLabel(controller.errorCode, t)
     : controller.availability !== undefined && !controller.availability.available
-    ? t("agent.status.unavailable")
+    ? agentUnavailableLabel(controller.availability, t)
     : statusText;
   const composerStatusText = turns.length === 0 ? actionStatusText : undefined;
   const showReview = !editing

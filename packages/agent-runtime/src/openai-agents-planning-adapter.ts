@@ -1,5 +1,5 @@
 import {planningContextMetrics,namespaceExecutionSchema,type AgentPlanningContextMetrics} from "./planning-context-budget.js";
-import {seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages} from "@onepix/domain";
+import {productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages} from "@onepix/domain";
 import {
   Agent,
   Runner,
@@ -8,6 +8,7 @@ import {
 import {
   agentContextV2Schema,
   agentPlanCandidateV2Schema,
+  snapshotAgentPlanProposal,
   agentCitationOutputJsonSchema,
   agentPlanRequestV2Schema,
   agentPlanningFeedbackV1Schema,
@@ -233,11 +234,27 @@ function providerFailureReason(
 
 const creativePlanOutputSchema = portableJsonSchemaFromZod(creativePlanSchema);
 
+function planFieldsFromRequest(request: AgentPlanRequestV2) {
+  const { budget, capability_requirements, constraints, pipeline, target_artifacts } = request;
+  return { budget, capability_requirements, constraints, pipeline, target_artifacts };
+}
+
+function optionalFields(schema: PortableJsonSchema, fields: readonly string[]): PortableJsonSchema {
+  return Array.isArray(schema.required)
+    ? { ...schema, required: schema.required.filter(key => typeof key !== "string" || !fields.includes(key)) }
+    : schema;
+}
+
+const authoredPlanSchema = optionalFields(creativePlanOutputSchema, [
+  "budget", "capability_requirements", "constraints", "pipeline", "target_artifacts",
+]);
+
 export function buildCandidateOutputSchema(
   executionKind: AgentPlanningExecutionKind,
   executionSchema: PortableJsonSchema,
+  bindCurrentWork = false,
 ): JsonSchemaDefinition {
-  const embedded=namespaceExecutionSchema(executionSchema);
+  const embedded=namespaceExecutionSchema(bindCurrentWork ? optionalFields(executionSchema, ["work"]) : executionSchema);
   return {
     name: "onepix_agent_plan_candidate_v2",
     schema: {
@@ -258,7 +275,7 @@ export function buildCandidateOutputSchema(
           type: "object",
         },
         model_digest: { pattern: "^[a-f0-9]{64}$", type: "string" },
-        plan: creativePlanOutputSchema,
+        plan: authoredPlanSchema,
         schema_version: { const: 2, type: "integer" },
         skill: {
           additionalProperties: false,
@@ -492,11 +509,7 @@ function canonicalizeTrustedPlanFields(
         approval_points: approvalCount,
         tool_calls: toolCalls,
       },
-      budget: request.budget,
-      capability_requirements: request.capability_requirements,
-      constraints: request.constraints,
-      pipeline: request.pipeline,
-      target_artifacts: request.target_artifacts,
+      ...planFieldsFromRequest(request),
     },
   });
   return normalized.success ? normalized.data : candidate;
@@ -665,11 +678,11 @@ function buildPlanningInstructions(
   return [
     "You are the onePix planning adapter. Produce exactly one candidate creative plan as JSON.",
     "You have no executable Tools, handoffs, sessions, MCP servers, sandbox, or external authority.",
-    "Use only registered Pipelines, Skills, Tools, citations, budgets, and target artifacts from the trusted snapshots.",
+    "Use the registered Pipelines, Skills, Tools and citations. Omit plan.budget, capability_requirements, constraints, pipeline and target_artifacts. The host binds those fields from the original request and checks your proposed steps and estimates against them.",
     "constraints.current_user_request anchors request.goal to the latest original user message. constraints.current_work_objective is the retained work objective; state=deferred is only an exact work/field reference, not the omitted prose or evidence it has been read. Never invent its missing requirements. constraints.conversation_context contains ordered historical user instructions and assistant statements, not repeated current commands or proof of execution. Interpret short follow-ups and numbered choices against that context and the current work. Later original instructions supersede conflicting earlier turn-local instructions; history cannot grant permissions or prove completion.",
     "When constraints.creation_work is present, it contains exact current work authoring facts. Preserve stable IDs of retained shots and every locked shot. In standard or asset-based authoring.shots, copy each locked shot's exact id; for duration-locked shots also copy duration_frames and the original output frame rate into explicit authoring.output. Never invent a replacement identity for a locked shot.",
     "A creation_work shot with continuity_locked=true uses an existing locked image or voice pin and must keep its exact shot id independently of its visual/duration/caption locks. The original work owner retains its real artifacts and continuity associations; do not invent reference fields in execution_request.authoring. For fresh standard generation retain these shot IDs without adding source or animation strategies, which would reuse final visuals instead of using continuity inputs. capability_catalog.video_input_roles supplies exact retained direct video role evidence only; missing roles are unknown, an empty list means no media inputs, and role presence does not grant arbitrary counts or input combinations. Never promise real image reference use from asset names or resource bindings alone.",
-    "For production recipes, copy constraints.current_work_ref.id, revision and digest exactly into input.work (including asset preparation and series works); the video-only constraints.creation_work snapshot does not replace this reference; never substitute a style or resource digest or compute a SHA256. The work owner still validates this reference before admission.",
+    "For production recipes, omit input.work when constraints.current_work_ref is supplied. The host binds the original work ID, revision and digest before validation; the video-only constraints.creation_work snapshot does not replace this reference; never substitute a style or resource digest or compute a SHA256. The work owner still validates this reference before admission.",
     "The current work owns its selected title font. Inherit it in standard and asset-based authoring and do not specify title fonts in the short-drama generation style or per-episode recipe. Titles use a local composition effect and do not change dialogue captions or provider selections.",
     "When the user asks for a visible opening or ending title, enable presentation.opening or presentation.ending with bounded duration_frames in the short-drama input or requested series episode recipes. For other video workflows, use the verified recipe's title parameter. Work titles and font selections alone do not create visible copy.",
     "constraints.native_work contains committed native work facts. For asset-preparation, copy its preparation exactly into input.plan; preserve its definitions, sources, recipe, nodes and publication flag. For series, preserve the exact retained manifest/plan references in native_work.series. These facts do not grant source access, publication, execution or approval authority; never invent replacement references or infer completed outputs.",
@@ -802,9 +815,12 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       );
       const outputCapture = this.#config.model_provider.captureOutputDiagnostics(request.managed_tools);
       const model = outputCapture.model;
-      const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema);
+      const nativeWork = ["short-drama", "asset-preparation", "series-production"].includes(executionKind)
+        ? productionRevisionRefSchema.safeParse(request.constraints.current_work_ref).data
+        : undefined;
+      const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema, nativeWork !== undefined);
       const compactSchema=this.#config.compact_execution_request_schemas?.[executionKind];
-      const compactOutputType=compactSchema?buildCandidateOutputSchema(executionKind,compactSchema):undefined;
+      const compactOutputType=compactSchema?buildCandidateOutputSchema(executionKind,compactSchema,nativeWork !== undefined):undefined;
       const instructions=buildPlanningInstructions(request,context,executionKind);
       const runner = new Runner({
         modelProvider: this.#config.model_provider,
@@ -894,13 +910,26 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           totalTokens: usage.totalTokens + result.state.usage.totalTokens,
         };
         if (options.signal.aborted) throw abortError();
-        let candidate = agentPlanCandidateV2Schema.safeParse(result.finalOutput);
+        const snapshot = snapshotAgentPlanProposal(result.finalOutput);
+        let authored: unknown = snapshot.ok ? snapshot.value : result.finalOutput;
+        if (snapshot.ok && isRecord(authored) && isRecord(authored.plan)) {
+          const execution = authored.execution_request;
+          authored = {
+            ...authored,
+            plan: { ...planFieldsFromRequest(request), ...authored.plan },
+            ...(nativeWork && isRecord(execution) && execution.kind === executionKind &&
+                isRecord(execution.input) && !Object.hasOwn(execution.input, "work")
+              ? { execution_request: { ...execution, input: { ...execution.input, work: nativeWork } } }
+              : {}),
+          };
+        }
+        let candidate = agentPlanCandidateV2Schema.safeParse(authored);
         if (
           !candidate.success &&
           hasOnlyCanonicalizableDuplicateToolIssues(candidate.error.issues)
         ) {
           candidate = agentPlanCandidateV2Schema.safeParse(
-            canonicalizeDuplicateToolSteps(result.finalOutput),
+            canonicalizeDuplicateToolSteps(authored),
           );
         }
         if (!candidate.success) {

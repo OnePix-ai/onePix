@@ -1436,6 +1436,124 @@ it.each(["run id","run origin","session id","session scope"] as const)("rejects 
   await expect(service.list({schema_version:1})).rejects.toThrow(mismatch.startsWith("run")?"task_session_original_run_mismatch":"task_session_original_scope_mismatch");
   expect(f.starts).toEqual([]);
 });
+it.each(["verified", "missing checkpoint", "wrong receipt", "invalid publication", "user cancelled", "cancel during verification", "busy owner",
+  "startup interrupted", "interrupted before finalize event", "interrupted during replay", "interrupted missing checkpoint", "interrupted cancelled event", "publish unavailable"] as const)(
+  "opens an abandoned finalized composition from its exact original evidence (%s)", async mode => {
+    const f = await desktopFixture(), task = `task_${"e".repeat(26)}`;
+    const request = pipelineRequestSchema.parse({ schema_version: 1, pipeline_id: "creation.compose", pipeline_version: "1.0.0",
+      input: { schema_version: 1, intent: { execution_id: "original_execution", owner: { kind: "creation", admission_id: "original_composition" } }, expected_owner_digest: "a".repeat(64) } });
+    await f.entry.start(task, request);
+    const owner = (await f.entry.originalAdmission(task))!, id = owner.task_session_id;
+    const run = { schema_version: 1, task_id: task, pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version,
+      provider_invocation_scope: "direct", created_at: f.now, updated_at: f.now, origin: { kind: "creation", operation_id: owner.operation_id, task_session_id: id } } as const;
+    const failure = { code: "WORKFLOW_FAILED", message: "Pipeline execution failed", retryable: false } as const;
+    const interrupted = mode.includes("interrupted");
+    const canRecover = ["verified", "startup interrupted", "interrupted before finalize event", "interrupted during replay"].includes(mode);
+    f.runs.set(task, interrupted ? { ...run, status: "interrupted" } : { ...run, status: "failed", error: failure });
+    const ref = artifactRefSchema.parse({ schema_version: 1, task_id: task, id: `art_${"v".repeat(26)}`, kind: "video", digest: "a".repeat(64) });
+    const receipt = resourceRefSchema.parse({ schema_version: 1, task_id: task, id: `res_${"r".repeat(26)}`, digest: "b".repeat(64) });
+    const { creationCompositionOutputSchema, compositionCompletionOutput } = await import("@onepix/pipelines/creation-composition");
+    const output = creationCompositionOutputSchema.parse({ schema_version: 1, task_id: task, pipeline: { id: "creation.compose", version: "1.0.0" },
+      final_video: ref, thumbnail: { ...ref, id: `art_${"i".repeat(26)}`, kind: "image" }, receipt_ref: receipt,
+      work: { id: owner.document.id, revision: owner.document.revision, digest: createHash("sha256").update(canonicalCreationValue(owner.document)).digest("hex") },
+      variant: { id: "original", revision: 0, purpose: "export", policy_version: "composition-v1" },
+      probe: { format: { duration: 3, format_name: "mp4" }, streams: [{ codec_type: "video", codec_name: "h264", width: 1080, height: 1920, pixel_format: "yuv420p", r_frame_rate: "30/1" }] }, evidence: {} });
+    const { taskMetadataSchema, pipelineCheckpointSchema, artifactRecordSchema } = await import("@onepix/domain");
+    const checkpoint = pipelineCheckpointSchema.parse({ schema_version: 1, task_id: task, pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version,
+      request_sha256: owner.input_digest, original_request: request, updated_at: f.now, external_task_refs: {}, completed_stage: "finalize", next_stage: null,
+      context: { schema_version: 1, task_id: task, admitted: true, input: request.input, output, receipt_ref: mode === "wrong receipt" ? { ...receipt, digest: "f".repeat(64) } : receipt } });
+    const events: import("@onepix/domain").TaskEventRecordV1[] = [];
+    const append = (event: import("@onepix/domain").PipelineEventV1) => events.push({ schema_version: 1, task_id: task, journal_sequence: events.length, kind: "pipeline", event });
+    const header = { schema_version: 1, timestamp: f.now } as const;
+    append({ ...header, sequence: 0, type: "pipeline.started", pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version });
+    append({ ...header, sequence: 1, type: "stage.started", stage: "finalize" });
+    if (mode !== "interrupted before finalize event") append({ ...header, sequence: 2, type: "stage.completed", stage: "finalize" });
+    if (!interrupted || mode === "interrupted during replay") append({ ...header, sequence: 3, type: "pipeline.failed", error: failure });
+    if (mode === "interrupted during replay") append({ ...header, sequence: 0, type: "pipeline.resumed", pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version });
+    if (mode === "interrupted cancelled event") append({ ...header, sequence: 3, type: "pipeline.cancelled", error: { code: "TASK_CANCELLED", message: "Cancelled", retryable: false } });
+    f.dependencies.events = { read: async () => events };
+    f.dependencies.artifacts.list = async () => [artifactRecordSchema.parse({ schema_version: 1, task_id: task, path: `media/${ref.id}.mp4`, kind: "video", sha256: ref.digest, size: 22, created_at: f.now })];
+    f.dependencies.tasks.loadMetadata = async () => taskMetadataSchema.parse({ task_id: task, created_at: f.now, completed_at: f.now, input: request.input, status: "completed", result: output });
+    f.dependencies.checkpoints = { load: async () => mode.includes("missing checkpoint") ? undefined : checkpoint };
+    const verify = vi.fn(async () => { if (mode === "invalid publication") throw Error("original_receipt_mismatch"); });
+    const replay = vi.fn(async () => {
+      append({ ...header, sequence: 3, type: "pipeline.completed", output: compositionCompletionOutput(output) });
+      f.runs.set(task, { ...run, status: "completed" });
+    });
+    if (mode === "publish unavailable") replay.mockImplementationOnce(async () => {
+      append({ ...header, sequence: 0, type: "pipeline.resumed", pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version });
+      append({ ...header, sequence: 1, type: "pipeline.failed", error: failure });
+      throw Error("Export destination unavailable");
+    });
+    f.dependencies.finalizedComposition = { verify, replay };
+    f.dependencies.composition = { verify: async (_owner, original) => creationCompositionOutputSchema.parse(original) };
+    await f.entry.controller.recover(id, owner.operation_id);
+    expect((await f.entry.sessions.get(id))?.operations.find(op => op.id === owner.operation_id)?.status).toBe("unknown");
+    const service = f.service();
+    const cancel = async () => {
+      const head = await f.entry.journal.readHead(id);
+      await f.entry.journal.append({ schema_version: 2, task_session_id: id, event_id: "cancel_after_export", sequence: head?.event_count ?? 0, timestamp: f.now,
+        document_revision: owner.document.revision, stage: "brief", payload: { type: "control.notice", text: "The user cancelled future progression." } }, head?.revision ?? null);
+    };
+    if (mode === "user cancelled") await cancel();
+    if (mode === "cancel during verification") verify.mockImplementationOnce(cancel);
+    let release: (() => void) | undefined, live: Promise<void> | undefined;
+    if (mode === "verified" || mode === "busy owner") {
+      const { NativeExecutionOwnership } = await import("../../../../packages/node-engine/src/execution-ownership.js");
+      const onePixRoot = join(f.root, ".onepix");
+      await mkdir(createOnePixUserDataLayoutFromRoot(onePixRoot, onePixPathFlavorForPlatform(process.platform)).dataRoot, { recursive: true });
+      const options = { onePixRoot, executionMode: "development" as const, nativeFsGuardResourcesRoot: resolve(".cache/native-fs-guard", `${process.platform}-${process.arch}`) };
+      const locks = new NativeExecutionOwnership(options);
+      service.dependencies.ownership = locks;
+      service.dependencies.entry.dependencies.ownership = locks;
+      f.dependencies.finalizedComposition.replay = () => locks.withTask(task, new AbortController().signal, async () => {
+        await locks.verifyTask(id);
+        await locks.verifyTask(task);
+        await replay();
+      });
+      if (mode === "busy owner") {
+        const other = new NativeExecutionOwnership(options), entered = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+        release = finish.resolve;
+        live = other.withSession(id, new AbortController().signal, async () => { entered.resolve(); await finish.promise; });
+        void live.catch(entered.reject);
+        await entered.promise;
+      }
+    }
+    try {
+      await service.list({ schema_version: 1 });
+      expect(replay).not.toHaveBeenCalled();
+      const views = await Promise.all([0, 1].map(() => service.get({ schema_version: 1, task_session_id: id })));
+      const again = await service.get({ schema_version: 1, task_session_id: id });
+      for (const view of [...views, again]) {
+        expect(view.runs[0]).toMatchObject({ task_id: task, status: canRecover ? "completed" : "failed", artifact_available: canRecover });
+        if (canRecover) {
+          expect(view.creation?.phase).toBe("completed");
+          expect(view.creation_document?.artifacts.map(row => row.content)).toContainEqual(ref);
+        }
+      }
+      expect(verify).toHaveBeenCalledTimes(canRecover || mode === "publish unavailable" || mode === "invalid publication" || mode === "cancel during verification" ? 1 : 0);
+      expect(replay).toHaveBeenCalledTimes(canRecover || mode === "publish unavailable" ? 1 : 0);
+      if (mode === "publish unavailable") {
+        const explicitResume = vi.fn(async () => undefined);
+        f.dependencies.kernel.resume = explicitResume;
+        await f.entry.resume(task, id);
+        expect(explicitResume).toHaveBeenCalledExactlyOnceWith(task);
+        vi.spyOn(f.clock, "now").mockReturnValue(new Date(Date.parse(f.now) + 60_000));
+        const repaired = await service.get({ schema_version: 1, task_session_id: id });
+        expect(repaired.runs[0]).toMatchObject({ task_id: task, status: "completed", artifact_available: true });
+        expect(replay).toHaveBeenCalledTimes(2);
+      }
+      if (interrupted && !canRecover) expect(f.runs.get(task)?.status).toBe("interrupted");
+      if (mode === "interrupted missing checkpoint") {
+        const resume = vi.fn(async () => undefined);
+        f.dependencies.kernel.resume = resume;
+        await f.entry.resume(task, id);
+        expect(resume).toHaveBeenCalledExactlyOnceWith(task);
+      }
+      expect(f.starts).toEqual([task]);
+    } finally { release?.(); await live; }
+  },
+);
 it("keeps sidebar reads passive while an original completed kernel result awaits canonical reconciliation", async()=>{
   const f=await desktopFixture(),task_id="task_sidebar_abandoned_completion";
   await f.entry.start(task_id,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{topic:"Completed elsewhere"}});

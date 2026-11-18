@@ -212,7 +212,6 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     }));
     expect(outputSchema.properties.plan.required).toEqual(expect.arrayContaining([
       "approval_points",
-      "pipeline",
       "steps",
     ]));
     expect(runner).toMatchObject({
@@ -636,6 +635,36 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(retry).toContain("unexpected fields inside the required object");
     expect(retry).toContain('"allowed_keys":["schema_version","id","revision","assets","publish"]');
     expect(retry).not.toContain("privateExtraKey");
+  });
+
+  test("compiles a short-drama proposal from creative fields and the actual request before executable input validation", async () => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    const { work, ...input } = productionAuthoringFixture();
+    const pipeline = { id: "short-drama", version: "1.0.0" };
+    const request = { ...reviewed.request, pipeline, constraints: { current_work_ref: work } };
+    const { approval_points, estimates, max_steps, schema_version, steps } = reviewed.candidate.plan;
+    sdk.finalOutput = {
+      ...reviewed.candidate, plan: { approval_points, estimates, max_steps, schema_version, steps },
+      execution_request: { kind: pipeline.id, input },
+    };
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
+      model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+      validate_execution_request: (_kind, draft) => shortDramaPipelineInputSchema.safeParse(draft).success,
+    });
+    await expect(adapter.plan(request, reviewed.context, { signal: new AbortController().signal })).resolves.toMatchObject({
+      status: "candidate", candidate: {
+        plan: { pipeline, constraints: request.constraints, budget: request.budget, target_artifacts: request.target_artifacts },
+        execution_request: { kind: pipeline.id, input: { work } },
+      },
+    });
+    expect(sdk.runCalls).toHaveLength(1);
+    const { outputType: schema } = sdk.agentConfigs[0] as {outputType:{schema:{properties:{plan:{required:string[]};execution_request:{properties:{input:{required:string[]}}}}}}};
+    for (const key of ["pipeline", "constraints", "budget", "capability_requirements", "target_artifacts"]) {
+      expect(schema.schema.properties.plan.required).not.toContain(key);
+    }
+    expect(schema.schema.properties.execution_request.properties.input.required).not.toContain("work");
+    await expect(adapter.plan({ ...request, constraints: {} }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ code: "invalid_model_output" });
   });
 
   test("retries when the injected application execution draft validator rejects", async () => {

@@ -1,3 +1,5 @@
+import { isStoppedCompositionRun } from "../composition/pipeline.js";
+import { recoverFinalizedComposition } from "./finalized-composition-recovery.js";
 import {taskOwnershipScope} from "@onepix/domain";
 import type {PlanningAdoptedImage} from "../assets/adopted-image-sources.js";
 import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
@@ -184,6 +186,8 @@ export class CreationTaskSessionService {
   readonly #planningRuns = new Map<TaskSessionId,{operation_id:string;request:ipc.TaskSessionGenerateHostRequestV1;origin:PlanningGenerateOrigin;controller:AbortController;finished:ReturnType<typeof Promise.withResolvers<void>>}>();
   readonly #batchActivities = new Map<TaskId, ipc.BatchActivityV1>();
   readonly #automaticRecovery=new AbortController();
+  readonly #finalizedRetryAfter = new Map<TaskId, number>();
+  readonly #finalizedReplays = new Map<TaskId, Promise<boolean>>();
   readonly dependencies: CreationTaskSessionServiceDependencies;
   constructor(dependencies: CreationTaskSessionServiceDependencies) { this.dependencies = dependencies; }
   async initialize():Promise<void> {
@@ -1565,6 +1569,29 @@ export class CreationTaskSessionService {
     // the controller's completion hook and again by the quality projection below.
     return state.current_quality?.document_revision !== state.document.revision || canonicalJson(state.current_quality.output) !== canonicalJson(video);
   }
+  private async reopenFinalizedComposition(task: TaskSessionV1, state: CreationStateV2 | undefined) {
+    const { entry, ownership } = this.dependencies, taskId = task.run_task_ids.at(-1);
+    if (!entry.dependencies.finalizedComposition || !taskId || ownership?.currentSignal() || this.#automaticRecovery.signal.aborted) return false;
+    const pending = this.#finalizedReplays.get(taskId);
+    if (pending) return pending;
+    if (!state?.operations.some(op => op.capability === "creation.compose" && this.completionPending(state, op))) return false;
+    const now = this.dependencies.clock.now().getTime();
+    for (const [id, expires] of this.#finalizedRetryAfter) if (expires <= now) this.#finalizedRetryAfter.delete(id);
+    if (this.#finalizedRetryAfter.has(taskId)) return false;
+    const replay = entry.dependencies.tasks.loadRun(taskId).then(async run => {
+      if (!run || !isStoppedCompositionRun(run)) return false;
+      const result = await recoverFinalizedComposition(entry, task.task_session_id, taskId, this.#automaticRecovery.signal);
+      if (result !== "retry_later") return result;
+      // A broken publication must not append resumed/failed on every detail refresh.
+      this.#finalizedRetryAfter.set(taskId, this.dependencies.clock.now().getTime() + 30_000);
+      return false;
+    })
+      // A busy owner or unavailable proof leaves the failed run inspectable.
+      .catch(() => false)
+      .finally(() => this.#finalizedReplays.delete(taskId));
+    this.#finalizedReplays.set(taskId, replay);
+    return replay;
+  }
   private async reconcileCompleted(metadata: TaskSessionV1, state: CreationStateV2 | undefined, signal?: AbortSignal): Promise<boolean> {
     const { entry, ownership } = this.dependencies;
     // The live original lifetime owns its completion. Reads only settle an abandoned,
@@ -1847,7 +1874,9 @@ export class CreationTaskSessionService {
     const originalState = await this.readSessionState(metadata);
     const historical = originalState.historical;
     let state = originalState.state;
-    const reconciled = !historical && mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
+    const replayed = !historical && mode === "read" && await this.reopenFinalizedComposition(metadata, state);
+    signal?.throwIfAborted();
+    const reconciled = replayed || !historical && mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
     if (reconciled) {
       metadata = await this.required(request.task_session_id);
       state = await this.dependencies.entry.sessions.get(request.task_session_id);

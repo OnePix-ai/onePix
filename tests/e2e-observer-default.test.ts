@@ -14,6 +14,15 @@ it("pins installation identities only for the exact fresh original product-entry
   delete process.env.ONEPIX_PRODUCT_ENTRY_OBSERVER;delete process.env.ONEPIX_QUALITY_OBSERVER_CONFIG;
   const unrelated=join(invocation,"e2e-other.el-abc-real-output","original-12345678-1234-1234-1234-123456789abc");mkdirSync(unrelated,{recursive:true});
   expect(JSON.parse(readFileSync(observerConfigFor(join(unrelated,"model.jsonl")).config,"utf8")).install_executable_snapshot).toBeUndefined();
+  const outputName = "e2e-agent-planning.electro-bd4e3-nto-durable-output-controls";
+  for (const [directory, expected] of [[outputName,true], [outputName+"-similar",false], [join(outputName,"nested"),false]] as const) {
+    delete process.env.ONEPIX_PRODUCT_ENTRY_OBSERVER;
+    delete process.env.ONEPIX_QUALITY_OBSERVER_CONFIG;
+    const output = join(invocation,directory);
+    mkdirSync(output,{recursive:true});
+    const config = JSON.parse(readFileSync(observerConfigFor(join(output,"model.jsonl")).config,"utf8"));
+    expect(config.install_executable_snapshot?.scope === "original-product-entry").toBe(expected);
+  }
  }finally{for(const [key,value]of [["ONEPIX_PRODUCT_ENTRY_OBSERVER",previous.module],["ONEPIX_QUALITY_OBSERVER_CONFIG",previous.config]]as const){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
 });
 it("provides repository observer defaults within fresh Playwright output and preserves explicit scopes",()=>{

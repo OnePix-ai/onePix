@@ -1775,7 +1775,7 @@ it("shows compact tool summaries inline while keeping unknown results distinct a
  renderRoute(vi.fn(),current);
  const summary=await screen.findByLabelText("操作摘要");
  expect(summary.textContent).toContain("assets.adopt");expect(summary.textContent).toContain("需核对原操作");expect(summary.textContent).toContain("1.2 秒");
- expect(screen.getByText("Action result unknown").closest("section")?.getAttribute("data-stage-status")).toBe("unknown");
+ expect(screen.getByText("等待核对原操作回执").closest("section")?.getAttribute("data-stage-status")).toBe("unknown");
  expect(screen.getByText("你希望画风偏卡通还是写实？")).toBeDefined();
  expect(within(summary).queryByRole("button")).toBeNull();
 });
@@ -1841,4 +1841,32 @@ it("recovers an orphaned original planning operation with its saved request inst
 it("keeps a genuinely owned planning operation cancellable without offering recovery",async()=>{
  const current=detail(4);current.phase="planning";current.planning_status="running";current.planning_request={schema_version:1,task_session_id:ID,expected_revision:2,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
  const h=renderRoute(vi.fn(),current);await screen.findByRole("button",{name:"取消任务"});expect(screen.queryByRole("button",{name:"恢复原规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
+});
+
+it("shows one localized search card with its original attempts when a late receipt resolves the operation",async()=>{
+ const current=detail(),base=current.conversation[2]!;
+ for(const [index,status] of (["running","unknown","failed"] as const).entries()){
+  const sequence=3+index;
+  current.conversation.push({...base,sequence,event_id:`task_session_event_${String(sequence).repeat(26)}`,creation:{event_id:`original_${sequence}`,document_revision:1,stage:"research",action_event_id:"search_start"},
+   payload:{type:"creation.stage",review:false,status,label:"Action "+status,summary:{operation:"command",tool:"web.search",facts:[],...(status==="failed"?{disposition:"search_result_unavailable"}:status==="unknown"?{disposition:"check_original"}:{})}}});
+ }
+ renderRoute(vi.fn(),current);
+ const title=await screen.findByText("未能取回本次搜索结果");
+ const card=title.closest("section")!;
+ expect(card.dataset.stageStatus).toBe("failed");
+ expect(document.querySelectorAll(".creation-process-card")).toHaveLength(1);
+ expect(card.querySelector("details")).toBeTruthy();
+ expect(card.querySelector("details")?.open).toBe(false);
+ expect(card.querySelectorAll("details li")).toHaveLength(3);
+ expect(card.textContent).not.toContain("Action failed");
+});
+
+it("shows the confirmed quota failure and how to resume from saved progress",async()=>{
+ const current=detail(),base=current.conversation[2]!;
+ current.conversation.push({...base,sequence:3,event_id:`task_session_event_${"3".repeat(26)}`,creation:{event_id:"episode_refused",document_revision:1,stage:"assets",action_event_id:"episode_start"},
+  payload:{type:"creation.stage",review:false,status:"failed",label:"Action failed",summary:{operation:"command",tool:"pipeline.execute",facts:[],disposition:"provider_quota_exceeded"}}});
+ renderRoute(vi.fn(),current);
+ const card=(await screen.findByText(/供应商额度.*不足/)).closest("section")!;
+ expect(card.textContent).toMatch(/已保存.*额度恢复后.*继续/);
+ expect(card.textContent).toMatch(/更换供应商.*授权/);
 });

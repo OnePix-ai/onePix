@@ -930,6 +930,11 @@ const agentPlanCandidateV2ParsedSchema = z
     );
   });
 
+/** Inspect model-authored fields only after applying the normal plan ingress bounds. */
+export function snapshotAgentPlanProposal(value: unknown) {
+  return preflightSafeJsonValue(value, ingressOptions(MAX_AGENT_BUNDLE_BYTES));
+}
+
 export const agentPlanCandidateV2Schema = safeSnapshotSchema(
   agentPlanCandidateV2ParsedSchema,
   MAX_AGENT_BUNDLE_BYTES,

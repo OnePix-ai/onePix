@@ -104,6 +104,22 @@ submission, new allowance or invented successful terminal. Original model,
 Provider snapshot, resource selection, root identity and receipt bindings stay
 attached to the task. Explicit cancellation is a separate authorized action.
 
+For video revisions, the model can bind a narration or music clip using a
+source handle from the current work or an audio attachment materialized for
+the current scope. The host resolves the exact artifact and revision, applies
+the timing and gain, and checks protected tracks. Formal plans inherit the
+request's budget, capability limits, constraints, pipeline and intended outputs.
+The host validates the resulting plan and reports the affected shot and field
+when a native continuity requirement is missing.
+
+The conversation groups observations of the same original operation into one
+status card. Expanding the card shows its observations. Opening a task can
+also settle an original composition whose final checkpoint and published media
+survived an interruption. The host checks task ownership, the current work
+revision, cancellation, the receipt and the media before adopting that export.
+Series tasks show available episode videos and the last recorded count of
+retained motion shots.
+
 ## Files and research
 
 The model chooses a useful operation; workspace/resource owners decide whether
@@ -208,6 +224,10 @@ to redispatch the original operation. See the
 [standalone installation contract](../packages/node-engine/src/standalone.ts).
 
 ## Verification
+
+To compare task cohorts, use the [offline journey report](../scripts/quality/agent-creation/journey.md).
+It reads the original journals and media and reports observed interruptions,
+recovery time, verified delivery and the evidence available for duplicate charges.
 
 During development, run the smallest causal failure and its direct regression
 set, strict TypeScript and a necessary current build when runtime changes.

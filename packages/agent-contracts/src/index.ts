@@ -162,6 +162,7 @@ export {
   agentModelOverridesV2Schema,
   agentPlanBundleSchema,
   agentPlanCandidateV2Schema,
+  snapshotAgentPlanProposal,
   agentPlanIdSchema,
   agentPlanRequestV2Schema,
   agentPublicErrorSchema,

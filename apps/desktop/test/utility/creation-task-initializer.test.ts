@@ -42,6 +42,33 @@ it("classifies absent checkpoint from original live owner and rejects corrupted 
  await f.operations.cancel({task_session_id:f.admission.task_session_id,operation_id:f.admission.operation_id,expected_revision:2});await expect(f.create().prepare({run:f.run})).rejects.toThrow();
 });
 
+it("restricts a finalized replay to the verified checkpoint even if the checkpoint disappears", async () => {
+  const f = await fixture(), signal = new AbortController().signal;
+  const { FsCheckpointStore } = await import("@onepix/persistence");
+  const { pipelineCheckpointSchema } = await import("@onepix/domain");
+  const { createCreationCompositionLocalFactory } = await import("../../src/utility/composition/pipeline.js");
+  const checkpoint = pipelineCheckpointSchema.parse({ schema_version: 1, completed_stage: "finalize", next_stage: null,
+    task_id: f.run.task_id, pipeline_id: f.request.pipeline_id, pipeline_version: f.request.pipeline_version,
+    request_sha256: f.admission.input_digest, original_request: f.request, context: { output: { original: "verified" } }, external_task_refs: {}, updated_at: clock.now().toISOString() });
+  const store = new FsCheckpointStore(f.tasksRoot);
+  await f.create().prepare({ run: f.run });
+  const metadata = (await f.tasks.loadMetadata(f.run.task_id))!;
+  await f.tasks.saveMetadata(f.run.task_id, { ...metadata, status: "completed", completed_at: clock.now().toISOString(), result: checkpoint.context.output! });
+  await store.save(checkpoint);
+  const factory = createCreationCompositionLocalFactory({ initializer: f.create(), port: () => { throw Error("Accessed original production port"); } });
+  const local = factory.create("creation.compose", "1.0.0")!;
+  const { composition } = local.services as import("@onepix/pipelines/creation-composition").CreationCompositionPipelineServices;
+  const request = { task_id: f.run.task_id, input: (await import("@onepix/pipelines/creation-composition")).creationCompositionInputSchema.parse(f.request.input) };
+  await factory.replayFinalized(checkpoint, async () => {
+    expect(await local.recover!(f.run, f.request, signal)).toEqual({ mode: "resume", input: f.request.input });
+    for (const run of [() => composition.admit(request, signal), () => composition.reconcile(request, signal)]) {
+      expect(run).toThrow("Finalized composition cannot restart production");
+    }
+    await store.remove(f.run.task_id);
+    await expect(local.recover!(f.run, f.request, signal)).rejects.toThrow("Original finalized checkpoint changed");
+  });
+});
+
 it.each(["saved-run","initialized-metadata","video-acknowledgement","finalized-metadata"] as const)("recovers %s with original owner/files/common captures through the one production local factory",async window=>{
  const {harness,imagePlan,imageBytes,digest}=await import("../../../../packages/media/test/composition-fixture.js");
  const {artifactRefSchema}=await import("@onepix/domain");

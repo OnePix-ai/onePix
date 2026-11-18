@@ -13,6 +13,22 @@ it("shows the native selected episode and actual child stage within the existing
  render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}><CreationWork onOpenTaskSession={onOpenTaskSession} detail={detail as never} api={{} as never} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/></LocaleProvider>); openCreationDetails();expect(screen.getByText("九点见。")).toBeDefined();expect(screen.getByText("镜头 2 · 口型与对白后处理")).toBeDefined();fireEvent.click(screen.getByRole("button",{name:"打开本集任务"}));expect(onOpenTaskSession).toHaveBeenCalledWith(`task_session_${"b".repeat(26)}`);const selector=screen.getByRole("combobox",{name:"选择剧集"});fireEvent.change(selector,{target:{value:"E3"}});expect(screen.queryByText("九点见。")).toBeNull();expect(screen.getByText("等待制作")).toBeDefined();expect(screen.getByText(/19/)).toBeDefined();
 });
 
+it("shows retained shot progress and playable episodes when a series stops part way through", () => {
+ const document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_work",revision:4,brief:{title:"寻宝",objective:"三集",language:"zh"},artifacts:[],resource_bindings:[],series:{}});
+ const video={kind:"video",task_id:"task_child",id:"video",digest:"a".repeat(64)};
+ const detail={task_session_id:"task_session_series",creation_document:document,creation:{aggregate_revision:4,current_stage:"assets",current_mode:"direct",phase:"working"},creation_production:{schema_version:1,assets:[],roles:[],dialogue:[],boards:[],assessment:"not-assessed",series:{
+   series_id:"series_A",title:"寻宝",current:true,requested_episode_ids:["E1","E2","E3"],delivery_status:"partial",shared_status:"succeeded",allowance:{call_count:2,max_calls:8,unknown_reserved_count:0,cost:{kind:"unknown"}},
+   episodes:[{episode_id:"E1",title:"开篇",display_number:1,status:"blocked",progress:{shot_id:"S2",shot_number:2,operation:"video",completed_shots:1,total_shots:5}},
+     ...[2,3].map(i=>({episode_id:"E"+i,title:"续篇"+i,display_number:i,status:"succeeded",content:{assets:[],roles:[],dialogue:[],boards:[],assessment:"not-assessed",final_video:video}}))]}}};
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}><CreationWork detail={detail as never} api={{} as never} busy={false} apply={vi.fn()} onFeedback={vi.fn()}/></LocaleProvider>);
+ openCreationDetails();
+ expect(screen.getByText("已保留 1/5 个动态镜头")).toBeDefined();
+ expect(screen.getByText("已有 2/3 集可播放")).toBeDefined();
+ const available = screen.getByRole("option", {name:"2. 续篇2 · 可播放"});
+ fireEvent.change(screen.getByRole("combobox", {name:"选择剧集"}), {target:{value:(available as HTMLOptionElement).value}});
+ expect(screen.queryByText("已保留 1/5 个动态镜头")).toBeNull();
+});
+
 it.each(["asset_preparation","series"] as const)("retains %s work quick actions and its pending review gate without opening details",kind=>{
  const common={schema_version:2,work_kind:kind,id:"production_work",revision:3,brief:{title:"约定",objective:"准备作品",language:"zh"},artifacts:[],resource_bindings:[]};
  const document=kind==="series"?seriesCreationDocumentSchema.parse({...common,series:{}}):assetPreparationDocumentSchema.parse({...common,packages:[]});

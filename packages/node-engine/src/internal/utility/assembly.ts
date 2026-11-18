@@ -109,7 +109,7 @@ import { DesktopCreationCompositionAuthority } from "./media/creation-compositio
 import { FileProducerCheckpointStore, FileSeriesRunStore, FileCreationAdmissionStore, FileCreationSessionStore } from "@onepix/persistence";
 import { createCreationCompositionLocalFactory } from "./composition/pipeline.js";
 import { DesktopCreationTaskInitializer } from "./task-session/creation-task-initializer.js";
-import type { CreationCompositionPipelinePort } from "@onepix/pipelines/creation-composition";
+import { creationCompositionOutputSchema, type CreationCompositionPipelinePort } from "@onepix/pipelines/creation-composition";
 import {DesktopCreationPlanEntry} from "./task-session/creation-plan-entry.js";
 import {CreationTaskSessionService} from "./task-session/creation-service.js";
 import { createCreatorResourceCommands } from "./resources/creator-commands.js";
@@ -1232,6 +1232,10 @@ const coreCoordinator = new DefaultTaskCoordinator({
         : record.event.type === "pipeline.cancelled"
         ? "cancelled" as const
         : undefined;
+      if (record.kind === "pipeline" && record.event.type === "pipeline.completed" && creationCompositionOutputSchema.safeParse(record.event.output).success) {
+        // The original run and compact completion event are now durable.
+        await producerCheckpointStore.remove(record.task_id).catch(() => {});
+      }
       if (outcome !== undefined) {
         await (productEntryCompletionDiagnostic?productEntryCompletionDiagnostic.run("completion.observe",()=>taskSessionServiceRef?.observeRunOutcome(record.task_id,outcome),{task_id:record.task_id}):taskSessionServiceRef?.observeRunOutcome(record.task_id,outcome));
       }
@@ -1269,6 +1273,10 @@ const creationEntry = new DesktopCreationEntry({
   ? retainedExport.verify(admission,output,signal)
   : dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
   analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);},resolve:(ref,signal)=>taskResourceResolver.resolve(ref,signal)},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:(...args)=>creationResourceAccess.validateBindings(...args),get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
+creationEntry.dependencies.finalizedComposition = {
+  verify: (parent, output, signal) => creationCompositionHost.completed.verifyStoppedPublication(parent, output, signal),
+  replay: checkpoint => creationCompositionLocal.replayFinalized(checkpoint, () => coordinator.resume(checkpoint.task_id)),
+};
 creationEntry.dependencies.providerRecovery = providerRecovery;
 if(fixtureCapabilities)appendFileSync(join(layout.cacheRoot,"product-entry-runtime-bindings.jsonl"),JSON.stringify({
   assembly_diagnostic_fixture:productEntryAssemblyDiagnostic!==undefined,

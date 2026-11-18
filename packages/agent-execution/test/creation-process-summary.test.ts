@@ -72,3 +72,27 @@ it("summarizes the real document-edit receipt without confusing its aggregate re
 it("uses the typed successful resource envelope for its concise save result",()=>{
  expect(projectCreationJournalPage(task,{items:[decision,action,observed({status:"ok",value:{saved:true,receipt:{resource_ref:{revision:2}}}})]}).items.at(-1)).toMatchObject({summary:{facts:[{kind:"outcome",value:"saved"},{kind:"revision",value:2},{kind:"elapsed_ms",value:1000}]}});
 });
+
+it.each([
+ ["unknown","AUTHENTICATION_FAILED",false,"check_original"],
+ ["failed","AUTHENTICATION_FAILED",false,"provider_authentication_failed"],
+ ["failed","AUTH_FAILED",false,"provider_authentication_failed"],
+ ["failed","CONFIG_MISSING",false,"provider_configuration_invalid"],
+ ["failed","CONFIG_INVALID",false,"provider_configuration_invalid"],
+ ["failed","PERMISSION_DENIED",false,"provider_permission_denied"],
+ ["failed","QUOTA_EXCEEDED",false,"provider_quota_exceeded"],
+ ["unknown","QUOTA_EXCEEDED",false,"check_original"],
+ ["failed","PROVIDER_RATE_LIMITED",false,"provider_rate_limited"],
+ ["failed","RATE_LIMITED",true,"provider_rate_limited"],
+ ["failed","PROVIDER_TRANSIENT",false,"provider_retry_disabled"],
+ ["failed","PROVIDER_TRANSIENT",true,"provider_unavailable"],
+ ["failed","WORKFLOW_FAILED",false,"requires_attention"],
+ ["failed","PRIVATE_PROVIDER_CODE",true,undefined],
+] as const)("projects original %s provider outcome %s with retryable=%s", (status,code,retryable,disposition)=>{
+ const provider=event(1,{type:"model.decision",continuation_id:"run",request_event_id:"event:0",decision:{schema_version:2,type:"command",tool:{id:"pipeline.execute",version:"1.0.0"},input:{},assistant_message:"Generate"}});
+ const receipt=observed({provider_receipt:"PRIVATE_RECEIPT",error:{code,retryable}},status);
+ const card=projectCreationJournalPage(task,{items:[provider,action,receipt]}).items.at(-1)!;
+ assert(card.kind==="process");
+ expect(card.summary?.disposition).toBe(disposition);
+ expect(JSON.stringify(card)).not.toMatch(/PRIVATE_/);
+});

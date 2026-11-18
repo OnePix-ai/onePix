@@ -1,4 +1,5 @@
 import { producerCheckpointCaptureSchema, type CheckpointStore, type ProducerCheckpointCaptureStore, type PipelineCheckpointV1 } from "@onepix/application";
+import { isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
 import { type TaskId } from "@onepix/domain";
 import { DesktopCreationCompositionAuthority, compositionDigest } from "../media/creation-composition-authority.js";
 
@@ -21,6 +22,11 @@ export class DesktopProducerCheckpointStore implements CheckpointStore {
   async remove(taskId: TaskId) {
     const saved = await this.options.checkpoints.load(taskId);
     if (saved) {
+      if (isCreationCompositionPipeline(saved.pipeline_id, saved.pipeline_version) && saved.completed_stage === "finalize" && saved.next_stage === null) {
+        // The runner finishes before the coordinator commits the project export, run and terminal event.
+        const run = await this.options.authority.options.tasks.loadRun(taskId);
+        if (run?.status !== "completed" && run?.status !== "cancelled") return;
+      }
       await this.capture(saved);
       const current = await this.options.checkpoints.load(taskId);
       if (!current || compositionDigest(current) !== compositionDigest(saved)) throw Error("producer_checkpoint_changed_before_cleanup");

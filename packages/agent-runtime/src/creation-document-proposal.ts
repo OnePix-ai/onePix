@@ -1,5 +1,6 @@
 import {z} from "zod";
 import {creationDocumentSchema,type CreationDocumentV2} from "@onepix/domain";
+import {audioBindingsSchema,compileAudioBindings,type AudioSources} from "./creation-audio-bindings.js";
 
 function objectSchema(schema:z.ZodType):z.ZodObject|undefined{
  if(schema instanceof z.ZodOptional||schema instanceof z.ZodNullable)return objectSchema(schema.unwrap() as z.ZodType);
@@ -25,8 +26,10 @@ export function creationInitialDocumentProposalSchema(document:CreationDocumentV
  const selected=creationDocumentSchema.options.find(schema=>schema.shape.work_kind.value!==document.work_kind&&schema.shape.work_kind.value===kind&&creationDocumentProposalKinds(document,initialWorkKinds).includes(schema.shape.work_kind.value));
  return selected?partialObject(z.object({...selected.shape,id:z.string().pipe(z.literal(document.id)),revision:z.number().pipe(z.literal(document.revision+1))})).required({work_kind:true}):undefined;
 }
-export function creationDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[]){
- const current=partialObject(z.object({...shape(document).shape,id:z.literal(document.id),revision:z.literal(document.revision+1)})).superRefine((proposal,ctx)=>{
+export function creationDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map()){
+ const base=partialObject(z.object({...shape(document).shape,id:z.literal(document.id),revision:z.literal(document.revision+1)}));
+ const current=(sources.size?base.extend({bind_audio_tracks:audioBindingsSchema().optional()}):base).superRefine((proposal,ctx)=>{
+  if(proposal.bind_audio_tracks && Object.keys(proposal).some(key=>!["id","revision","schema_version","work_kind","bind_audio_tracks"].includes(key)))ctx.addIssue({code:"custom",path:["bind_audio_tracks"],message:"Submit audio bindings as one scoped edit"});
   if(!Object.keys(proposal).some(key=>!["id","revision","schema_version","work_kind"].includes(key)))ctx.addIssue({code:"custom",message:"Document proposal requires a changed section",params:{constraint:"document_changes_required"}});
  });
  const declarations=creationDocumentSchema.options.flatMap(schema=>{const selected=creationInitialDocumentProposalSchema(document,initialWorkKinds,schema.shape.work_kind.value);return selected?[selected]:[];});
@@ -43,7 +46,8 @@ function merge(base:Record<string,unknown>,patch:Record<string,unknown>,schema:z
  return next;
 }
 /** A model proposal never becomes state until the complete canonical validator and owner admit it. */
-export function compileCreationDocumentProposal(document:CreationDocumentV2,proposal:Record<string,unknown>,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[]):unknown{
+export function compileCreationDocumentProposal(document:CreationDocumentV2,proposal:Record<string,unknown>,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map()):unknown{
+ if(document.work_kind==="video" && proposal.bind_audio_tracks!==undefined)return compileAudioBindings(document,proposal.bind_audio_tracks,sources);
  if(proposal.work_kind!==undefined&&proposal.work_kind!==document.work_kind){
   const patch=creationDocumentProposalSchema(document,initialWorkKinds).parse(proposal),selected=creationDocumentSchema.options.find(schema=>schema.shape.work_kind.value===proposal.work_kind)!;
   const base={schema_version:document.schema_version,id:document.id,revision:document.revision+1,work_kind:proposal.work_kind,brief:{title:document.brief.title,objective:document.brief.objective,language:document.brief.language},artifacts:document.artifacts,resource_bindings:document.resource_bindings,...(document.style_selection?{style_selection:document.style_selection}:{}),...(proposal.work_kind==="asset_preparation"?{packages:[]}:{series:{}})};

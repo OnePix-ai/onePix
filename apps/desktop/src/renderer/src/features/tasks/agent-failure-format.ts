@@ -1,10 +1,52 @@
-import type { AgentPublicErrorV1 } from "@onepix/agent-contracts";
+import type { AgentPlanningFeedbackV1, AgentPublicErrorV1 } from "@onepix/agent-contracts";
+import type { AgentAvailabilityV1 } from "@onepix/contracts";
 
 import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 
 const SAFE_DIAGNOSTIC_CODE = /^[a-z][a-z0-9_]{0,63}$/u;
 
+export function agentUnavailableLabel(availability: Extract<AgentAvailabilityV1, {available: false}>, t: Translate): string {
+  return t(availability.reason === "registry_invalid" ? "agent.status.invalidModelCatalog" : "agent.status.unavailable");
+}
+
+const planningFields: Readonly<Record<string, MessageKey>> = {
+  asset_preparation: "agent.failure.field.assets",
+  shared_assets: "agent.failure.field.assets",
+  reference_artifact: "agent.failure.field.reference",
+  template: "agent.failure.field.template",
+  audio_tracks: "agent.failure.field.audio",
+  storyboard: "agent.failure.field.storyboard",
+  required_facts: "agent.failure.field.facts",
+};
+const shotProblems: Partial<Record<Extract<AgentPlanningFeedbackV1, {kind: "guard"}>["guard"], MessageKey>> = {
+  native_continuity_reference_missing: "agent.failure.shot.reference",
+  native_continuity_subject_scope_mismatch: "agent.failure.shot.subject",
+  native_continuity_voice_mismatch: "agent.failure.shot.voice",
+  native_continuity_voice_pin_ambiguous: "agent.failure.shot.voice",
+};
+
+function planningCorrection(feedback: AgentPlanningFeedbackV1 | undefined, t: Translate): string | undefined {
+  if (feedback?.kind === "guard") {
+    const key = shotProblems[feedback.guard];
+    if (key && feedback.shot_number) return t(key, {shot: feedback.shot_number});
+  }
+  if (feedback?.kind !== "validation") return;
+  for (const {path} of feedback.issues) {
+    const field = path.findLast(part => typeof part === "string" && Object.hasOwn(planningFields, part));
+    if (typeof field !== "string") continue;
+    const label = t(planningFields[field]!);
+    const location: string[] = [];
+    for (const [index, part] of path.entries()) {
+      const next = path[index + 1];
+      if (typeof next !== "number") continue;
+      if (part === "shots" || part === "episodes") {
+        location.push(t(part === "shots" ? "agent.failure.field.shot" : "agent.failure.field.episode", {number: next + 1}));
+      }
+    }
+    return t("agent.failure.field.review", {field: [...location, label].join(" · ")});
+  }
+}
 export function agentDiagnosticFailureLabel(
   error: AgentPublicErrorV1,
   t: Translate,
@@ -14,6 +56,10 @@ export function agentDiagnosticFailureLabel(
     readonly reason: unknown;
     readonly stage: unknown;
   };
+  if (diagnostic.reason === "model_output_schema_mismatch") {
+    const correction = planningCorrection(error.diagnostic.planning_feedback, t);
+    if (correction) return correction;
+  }
   const reason = agentFailureReasonKey(diagnostic.reason);
   const action = agentFailureActionKey(diagnostic.reason, error.retryable);
   return t("agent.failure.message", {

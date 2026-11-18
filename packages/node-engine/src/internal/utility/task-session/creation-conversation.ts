@@ -35,7 +35,7 @@ export function isCreationConversationEvent(event: CreationJournalEventV2): bool
   const p=event.payload;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" || p.type === "planning.observation" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
-    ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.resume","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","application.receipt"].includes(p.type) ||
+    ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.resume","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","action.reconciliation","application.receipt"].includes(p.type) ||
     p.type === "model.decision" && p.decision.type === "submit_review";
 }
 
@@ -64,7 +64,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   if (!visible) return undefined;
   return taskConversationEventSchema.parse({
     schema_version: 1, task_session_id: event.task_session_id,
-    creation:{event_id:event.event_id,document_revision:event.document_revision,stage:event.stage},
+    creation:{event_id:event.event_id,...(card?.kind==="process"&&card.action_event_id?{action_event_id:card.action_event_id}:{}),document_revision:event.document_revision,stage:event.stage},
     event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
     sequence: event.sequence, timestamp: event.timestamp, payload: visible,
   });
@@ -79,25 +79,34 @@ export class CreationConversationReader implements Pick<TaskConversationStore, "
     if (!Number.isSafeInteger(after) || after < -1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("creation_conversation_invalid_query");
     const items: TaskConversationEventV1[] = [];
     let previous = -1, more = false;
-    const decisions = new Map<string, CreationJournalEventV2>(), actions = new Map<string, CreationJournalEventV2>(), requests=new Map<string,CreationJournalEventV2>();
+    const decisions = new Map<string, CreationJournalEventV2>(), requests = new Map<string, CreationJournalEventV2>();
+    // The journal permits one outstanding action in each lane. Pin its original
+    // decision even if many nested requests arrive before its receipt.
+    const actions = new Map<"outer" | "nested", { action: CreationJournalEventV2; decision: CreationJournalEventV2 | undefined }>();
     await this.#journal.visit(task, raw => {
       const event = creationJournalEventSchema.parse(raw);
       if (event.task_session_id !== task || event.sequence <= previous) throw new Error("creation_conversation_invalid_source");
       previous = event.sequence;
-      if (event.payload.type === "model.decision" && ["reply", "command", "revise_document"].includes(event.payload.decision.type)) decisions.set(event.event_id, event);
-      if (event.payload.type === "action.intent") actions.set(event.event_id, event);
+      // A new continuation cannot settle actions owned by its predecessor.
+      if (event.payload.type === "continuation.start") {
+        actions.clear(); decisions.clear(); requests.clear();
+      }
+      const p = event.payload;
+      const lane = "conversation_id" in p && p.conversation_id !== undefined ? "nested" : "outer";
+      if (p.type === "model.decision") decisions.set(event.event_id, event);
+      if (p.type === "action.intent") actions.set(lane,{action:event,decision:decisions.get(p.decision_event_id)});
       if(event.payload.type==="model.request"||event.payload.type==="phase.feedback.request")requests.set(event.event_id,event);
-      const action = event.payload.type === "action.observation" || event.payload.type === "application.receipt" ? actions.get(event.payload.action_event_id) : undefined;
-      const originalAction=event.payload.type==="action.intent"?event:action;
-      const decision = originalAction?.payload.type === "action.intent" ? decisions.get(originalAction.payload.decision_event_id) : undefined;
+      const pending = actions.get(lane);
+      const action = "action_event_id" in p && pending?.action.event_id === p.action_event_id ? pending.action : undefined;
+      const decision = p.type === "action.intent" || action ? pending?.decision : undefined;
       const request="request_event_id"in event.payload?requests.get(event.payload.request_event_id):undefined;
       const replyDecision = event.payload.type === "assistant.response" ? decisions.get(event.payload.decision_event_id) : undefined;
       if (event.payload.type === "assistant.response") decisions.delete(event.payload.decision_event_id);
-      if (event.payload.type === "action.observation" && ["succeeded", "failed"].includes(event.payload.status) && action?.payload.type === "action.intent") {
-        actions.delete(action.event_id); decisions.delete(action.payload.decision_event_id);
+      if ((event.payload.type === "action.observation" || event.payload.type === "action.reconciliation") && ["succeeded", "failed"].includes(event.payload.status) && action?.payload.type === "action.intent") {
+        actions.delete(lane); decisions.delete(action.payload.decision_event_id);
       }
       // Retain only in-flight links, including when reading a later conversation page.
-      for (const index of [actions, decisions, requests]) if (index.size > 128) index.delete(index.keys().next().value!);
+      for (const index of [decisions, requests]) if (index.size > 128) index.delete(index.keys().next().value!);
       if (event.sequence <= after || !isCreationConversationEvent(event)) return;
       if (event.payload.type === "application.receipt" && (decision?.payload.type !== "model.decision" || decision.payload.decision.type !== "revise_document" || !decision.payload.decision.document.resource_bindings.length)) return;
       if (items.length < limit) {

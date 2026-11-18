@@ -265,7 +265,7 @@ export class NativeSeriesEpisodeSupplement implements NativeDramaVideoSupplement
     const source = await this.verifyReference(grant, await stages.read(referenceKey, signal), signal);
     const request = this.request(slot, grant, source), check = () => this.guard(grant, signal);
     const files = this.files(child, signal, true);
-    await runtime.emitProgress((slot.shot_index + 0.25) / 5, JSON.stringify({ kind: "production-node", shot_id: slot.input.shot_id, operation: "video" }));
+    await runtime.emitProgress((slot.shot_index + 0.25) / 5, JSON.stringify({ kind: "production-node", shot_id: slot.input.shot_id, operation: "video", completed_shots: slot.shot_index }));
     const output = await runSupplementCall({
       key: slot.input.shot_id, request, snapshotDigest: grant.snapshot_digest, check,
       read: key => stages.read(key, signal), retain: (key, value) => stages.retain(key, value, signal),

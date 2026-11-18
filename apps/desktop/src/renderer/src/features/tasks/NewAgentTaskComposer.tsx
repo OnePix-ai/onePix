@@ -1,3 +1,4 @@
+import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import {AssetProjectReads} from "./AssetProjectReads.js";
 import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import { DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
@@ -27,6 +28,7 @@ import {
   areAgentModelSelectionsValid,
 } from "./AgentModelSettings.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
+import { agentUnavailableLabel } from "./agent-failure-format.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import {
   newTaskSessionId,
@@ -203,10 +205,10 @@ export function NewAgentTaskComposer({
         ? await loadCompleteTaskSession(api.taskSession, created.task_session_id, current) : sentPage;
       if (!current()) return;
       const afterSequence = created.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1);
-      const freshEvents = projectTaskConversation(sent.conversation).at(-1)?.items.filter(event => event.sequence > afterSequence) ?? [];
+      const freshEvents = currentOperationEvents(projectTaskConversation(sent.conversation).at(-1)?.items ?? []).filter(event => event.sequence > afterSequence);
       const reply = freshEvents.findLast(event => event.payload.type === "assistant.reply");
       const readySequence = reply?.payload.type === "assistant.reply" && reply.payload.decision === "plan" ? reply.sequence : afterSequence;
-      if (freshEvents.some(({ payload, sequence }) => payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) || sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice)))) return;
+      if (freshEvents.some(operationBlocksHandoff) || freshEvents.some(({ payload, sequence }) => sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice)))) return;
       if (attempt.creationAuthorization.execution_policy.mode === "plan_review" && !isCreationResourceMaintenance(attempt.message)) {
         const claim = automaticPlanningClaim(api.taskSession, sent, { expectedTaskSessionId: created.task_session_id, afterSequence });
         if (claim) await claim.start();
@@ -267,7 +269,7 @@ export function NewAgentTaskComposer({
         )}
         {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
         {agent.availability?.available === false ? (
-          <p className="inline-status" role="status">{t("agent.status.unavailable")}</p>
+          <p className="inline-status" role="status">{agentUnavailableLabel(agent.availability, t)}</p>
         ) : null}
       </div>
       <div className="agent-planning-actions">

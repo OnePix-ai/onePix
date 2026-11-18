@@ -179,3 +179,20 @@ it("stops recovery when the original workspace receipt denies the write",()=>{
  const f=fixture();f.accept(command("denied","workspace.write"));f.accept({type:"action.intent",decision_event_id:"event_0",operation_id:"denied"});f.accept({type:"action.observation",operation_id:"denied",status:"failed",output:{status:"denied"}});
  expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
 });
+
+it("honors the terminal provider receipt when a nested transient error forbids another charge",()=>{
+ const f=fixture();
+ const decision=f.accept(command("speech","pipeline.execute"));
+ const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:"original_speech"});
+ const evidence={status:"failed",provider_receipt:"original_run",error:{code:"PROVIDER_TRANSIENT",retryable:false}};
+ f.accept({type:"action.observation",action_event_id:action.event_id,operation_id:"original_speech",status:"failed",output:evidence});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
+});
+
+it.each(["quota","permission"])("waits for user action on a confirmed provider %s refusal even with a retryable transport code",category=>{
+ const f=fixture(),decision=f.accept(command("episode","pipeline.execute"));
+ const action=f.accept({type:"action.intent",decision_event_id:decision.event_id,operation_id:"original_episode"});
+ f.accept({type:"action.observation",action_event_id:action.event_id,operation_id:"original_episode",status:"failed",
+  output:{status:"failed",error:{code:"PROVIDER_RATE_LIMITED",retryable:true,provider_rejection:{category,http_status:429}}}});
+ expect(f.tracker.snapshot("brief",0,2)).toMatchObject({blocked:true,reason:"recovery_not_allowed"});
+});

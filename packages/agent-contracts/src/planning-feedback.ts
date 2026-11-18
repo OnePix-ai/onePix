@@ -31,7 +31,7 @@ const base = {
 /** Finite host observations only: no rejected output, validator prose or new authority. */
 export const agentPlanningFeedbackV1Schema = z.discriminatedUnion("kind", [
   z.object({ ...base, kind: z.literal("validation"), issues: z.array(issueSchema).min(1).max(16) }).strict(),
-  z.object({ ...base, kind: z.literal("guard"), guard: agentPlanningGuardSchema }).strict(),
+  z.object({ ...base, kind: z.literal("guard"), guard: agentPlanningGuardSchema, shot_number: z.number().int().min(1).max(128).optional() }).strict(),
   z.object({ ...base, kind: z.literal("unexpected") }).strict(),
 ]);
 export type AgentPlanningFeedbackV1 = z.infer<typeof agentPlanningFeedbackV1Schema>;

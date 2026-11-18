@@ -1,3 +1,4 @@
+import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import {CreationExecutionInputFailure} from "@onepix/agent-planning";
 import {CreationRecoveryTracker} from "./creation-recovery.js";
 import {CreationContextReads} from "./creation-context-reads.js";
@@ -784,7 +785,8 @@ export class CreationRunner {
             const tool = operationTools.get(observation.operation_id);
             if (!tool) throw new Error("context_limit");
             observations.delete(observation.operation_id);
-            observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, status: observation.status, output: observation.output, source_event:{event_id:e.event_id,sequence:e.sequence,timestamp:e.timestamp,action_sequence:operationSequences.get(observation.operation_id)!} });
+            const {disposition}=creationOperationOutcome(observation.status,observation.output,tool.id);
+            observations.set(observation.operation_id, { operation_id: observation.operation_id, tool, ...(disposition?{disposition}:{}), status: observation.status, output: observation.output, source_event:{event_id:e.event_id,sequence:e.sequence,timestamp:e.timestamp,action_sequence:operationSequences.get(observation.operation_id)!} });
           }
           const ordinaryObservations=[...observations.values()],latestSuccess=ordinaryObservations.findLast(row=>row.status==="succeeded");
           const latestBrowser=ordinaryObservations.findLast(row=>{

@@ -1,7 +1,8 @@
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
 import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
-import {CreationStageCard} from "./CreationStageCard.js";
+import {conversationOperations,currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
+import {CreationStageCard,OperationAttempts} from "./CreationStageCard.js";
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
@@ -122,6 +123,7 @@ export function AgentTaskConversation({
     availabilityRevision: workflowCatalogRevision,
     recoverExistingSession: false,
   });
+  const operations = useMemo(() => conversationOperations(detail.conversation), [detail.conversation]);
   const turns = useMemo(() => projectTaskConversation(detail.conversation, detail.recovery_messages), [detail.conversation, detail.recovery_messages]);
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
   const cancelledCreation = latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "cancelled" ||
@@ -328,15 +330,14 @@ export function AgentTaskConversation({
       return;
     }
     const turn = projectTaskConversation(result.conversation).at(-1);
-    const freshEvents = turn?.items.filter(event => event.sequence > afterSequence) ?? [];
+    const freshEvents = currentOperationEvents(turn?.items ?? []).filter(event => event.sequence > afterSequence);
     const reply = freshEvents.findLast(event => event.payload.type === "assistant.reply");
     const readySequence = reply?.payload.type === "assistant.reply" && reply.payload.decision === "plan"
       ? reply.sequence : afterSequence;
     if (hasTaskSessionPages(result) || management || result.creation_history !== undefined || result.creation_intent_required || result.creation_intent_blocked ||
       result.creation_readiness?.status === "resource_preparation_pending" ||
       result.phase === "awaiting_approval" || result.phase === "planning" || result.phase === "running" ||
-      freshEvents.some(({payload, sequence}) =>
-        payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) ||
+      freshEvents.some(operationBlocksHandoff) || freshEvents.some(({payload, sequence}) =>
         sequence > readySequence && (payload.type === "assistant.failure" ||
           payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice) ||
           payload.type === "creation.stage" && payload.status === "failed"))) return;
@@ -445,7 +446,11 @@ export function AgentTaskConversation({
           const transientReply = !turn.user.recoveryControl && streamingReply?.turnSequence === turn.user.sequence
             ? streamingReply
             : undefined;
-          const showAssistant = turn.items.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
+          const visibleItems = turn.items.filter(item => {
+            const group = operations.get(item.event_id);
+            return !group || group.first.event_id === item.event_id;
+          });
+          const showAssistant = visibleItems.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
             turn.failure !== undefined || otherNotices.length > 0 || transientReply !== undefined ||
             (latest && active);
           return (
@@ -459,11 +464,12 @@ export function AgentTaskConversation({
                   <div className="agent-message-bubble task-session-assistant-bubble">
                     <TurnElapsed turn={turn} active={latest&&active} complete={detail.conversation_next_cursor===undefined}/>
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
-                    {turn.items.map(item=>{
+                    {visibleItems.map(first=>{
+                      const group=operations.get(first.event_id),item=group?.current??first;
                       const payload=item.payload;
-                      if(payload.type==="resource.activity")return <div key={item.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}</div>;
+                      if(payload.type==="resource.activity")return <div key={first.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}<OperationAttempts events={group?.events}/></div>;
                       if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision}/>)}</div>;
-                      if(payload.type==="creation.stage")return <CreationStageCard key={item.event_id} payload={payload} stage={item.creation?.stage} revision={item.creation?.document_revision}/>;
+                      if(payload.type==="creation.stage")return <CreationStageCard key={first.event_id} attempts={group?.events} payload={payload} stage={item.creation?.stage} revision={item.creation?.document_revision}/>;
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
                     })}
@@ -523,7 +529,7 @@ export function AgentTaskConversation({
       )}
       <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
         <div className="agent-composer__body">
-          {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic?.output_diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
+          {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
           {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
           {detail.creation_intent_blocked === "reconciliation_required" ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
           {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}

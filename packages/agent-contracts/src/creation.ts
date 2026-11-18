@@ -6,7 +6,7 @@ import { providerSnapshotIdSchema } from "@onepix/model-ports/provider-snapshot-
 import { agentCapabilityCatalogSchema, agentResolvedModelPolicySchema, agentExecutionModelSelectionsSchema } from "./session.js";
 import { creationResourceContextIssuesSchema } from "./creation-port.js";
 import {
-  templateBundleRefSchema,
+  templateBundleRefSchema, creationOperationDispositionSchema,
   resourceChangesPageSchema, resourceCatalogPageSchema, resourceCatalogCursorSchema, resourceScopeSchema, managedReferenceSchema,
   artifactRefSchema,
   creationArtifactRevisionRefSchema,
@@ -67,6 +67,7 @@ const observationSchema = z.object({
   tool: toolReferenceSchema,
   status: z.enum(["succeeded", "failed", "running", "unknown"]),
   output: toolJson,
+  disposition: creationOperationDispositionSchema.optional(),
   /** Host journal provenance; output data cannot establish when an action ran. */
   source_event: z.object({event_id:identifier,sequence:revision,timestamp:z.iso.datetime({offset:true}),action_sequence:revision.optional()}).strict().optional(),
 }).strict();

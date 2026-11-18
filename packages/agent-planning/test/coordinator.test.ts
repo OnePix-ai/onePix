@@ -467,7 +467,7 @@ describe("AgentPlanningCoordinator", () => {
     const fixture = coordinatorFixture(runtime, undefined, undefined, { context, request, expected_model_digest: nativeCandidate.model_digest, validation: actualValidation }, undefined, undefined, event => observations.push(event));
     fixture.validator.validate = value => new PlanValidator().validate(value, actualValidation);
     const result = await fixture.coordinator.plan(goal);
-    const feedback = { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_voice_pin_ambiguous" };
+    const feedback = { schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_voice_pin_ambiguous", shot_number: 1 };
     expect(result).toMatchObject({ status: "failed", error: { code: "invalid_model_output", diagnostic: { reason: "model_output_schema_mismatch", planning_feedback: feedback } } });
     expect(runOptions).toHaveLength(2);
     expect(runOptions[1]).toMatchObject({ validation_retry: "model_output_schema_mismatch", planning_feedback: feedback });

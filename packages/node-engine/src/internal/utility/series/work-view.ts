@@ -11,8 +11,26 @@ import type {NativeSeriesEpisodeAdoption} from "./episode-adoption.js";
 import type {NativeProductionWorkView} from "../short-drama/work-view.js";
 import {NativeProductionStageStore} from "../short-drama/records.js";
 import {NativeProductionFiles,productionDigest} from "../short-drama/files.js";
-const progress=z.object({kind:z.literal("production-node"),shot_id:z.string().min(1).max(128),operation:z.enum(["video","lip-sync"])}).strict();
-export function projectSeriesProgress(raw:readonly PipelineEventV1[],shotIds:readonly string[]){for(const event of [...raw].reverse()){if(event.type!=="stage.progress"||event.stage!=="produce_assets"||!event.detail)continue;let data;try{data=progress.parse(JSON.parse(event.detail));}catch{continue;}const index=shotIds.indexOf(data.shot_id);if(index>=0)return{shot_id:data.shot_id,shot_number:index+1,operation:data.operation};}return undefined;}
+const progress = z.object({
+  kind: z.literal("production-node"),
+  shot_id: z.string().min(1).max(128),
+  operation: z.enum(["video", "lip-sync"]),
+  completed_shots: z.number().int().min(0).max(128).optional(),
+}).strict();
+
+export function projectSeriesProgress(events: readonly PipelineEventV1[], shotIds: readonly string[]) {
+  for (const event of [...events].reverse()) {
+    if (event.type !== "stage.progress" || event.stage !== "produce_assets" || !event.detail) continue;
+    let data;
+    try { data = progress.parse(JSON.parse(event.detail)); } catch { continue; }
+    const index = shotIds.indexOf(data.shot_id);
+    if (index < 0 || (data.completed_shots !== undefined && data.completed_shots !== index)) continue;
+    return {
+      shot_id: data.shot_id, shot_number: index + 1, operation: data.operation,
+      ...(data.completed_shots === undefined ? {} : {completed_shots: data.completed_shots, total_shots: shotIds.length}),
+    };
+  }
+}
 const empty=()=>({assets:[],roles:[],dialogue:[],boards:[],assessment:"not-assessed" as const});
 /** Bounded summaries and existing preview grants. No read method publishes data or resolves a model. */
 export class NativeSeriesWorkView {

@@ -1,4 +1,5 @@
 import {projectCreationTool} from "./creation-tool-projection.js";
+import {creationAudioSources,type AudioSources} from "./creation-audio-bindings.js";
 import {creationContextMetrics,deferredToolDiagnosticInput,type CreationContextMetrics} from "./creation-context-metrics.js";
 import {creationDocumentProposalKinds,creationInitialDocumentProposalSchema,creationDocumentProposalSchema,compileCreationDocumentProposal} from "./creation-document-proposal.js";
 import {creationOutputDiagnosticIssues} from "./creation-output-diagnostics.js";
@@ -46,14 +47,14 @@ function decisionSchema(turn: CreationTurnV2) {
   }
   return z.discriminatedUnion("type", [options[0], options[1], revision, options[3]]);
 }
-function outputType(turn: CreationTurnV2): JsonSchemaDefinition {
+function outputType(turn: CreationTurnV2, sources: AudioSources): JsonSchemaDefinition {
   return { type: "json_schema", name: "onepix_creation_decision_v2", strict: false,
     schema: { type: "object", properties: {}, required: [], additionalProperties: true,
-      ...portableJsonSchemaFromZod(modelDecisionSchema(turn), { reuseDefinitions: true }) } };
+      ...portableJsonSchemaFromZod(modelDecisionSchema(turn, sources), { reuseDefinitions: true }) } };
 }
-function modelDecisionSchema(turn:CreationTurnV2){
+function modelDecisionSchema(turn:CreationTurnV2,sources:AudioSources){
  const options=creationDecisionSchema.options;
- const revision=z.object({...options[2].shape,document:creationDocumentProposalSchema(turn.document,turn.initial_work_kinds)}).strict();
+ const revision=z.object({...options[2].shape,document:creationDocumentProposalSchema(turn.document,turn.initial_work_kinds,sources)}).strict();
  return turn.execution_policy.mode==="plan_review"&&turn.execution_policy.approved_plan_revision===null?
   z.discriminatedUnion("type",[options[0].safeExtend({planning_intent:options[0].shape.planning_intent.unwrap()}),options[1],revision]):
   z.discriminatedUnion("type",[options[0],options[1],revision,options[3]]);
@@ -191,7 +192,7 @@ function modelObservations(observations:CreationTurnV2["observations"]):Creation
   seen.add(key);return true;
  }).reverse();
 }
-function creationInput(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): string {
+function creationInput(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[], sources: AudioSources): string {
     const { context_checkpoint, current_user_request, output_feedback, planning_feedback, execution_inputs, messages, observations:rawObservations, source_links,file_references, tools, document, current_work_ref, resource_catalog, resource_context_issues, ...state } = turn;
     const observations=modelObservations(rawObservations).map(row=>{
       if(!current_user_request||!row.source_event)return row;
@@ -202,6 +203,12 @@ function creationInput(turn: CreationTurnV2, resources: readonly CreationApplied
     const duplicate=current_user_request?messages.findLastIndex(message=>message.role==="user"&&message.text===current_user_request.text):-1;
     const conversation=messages.map((message,index)=>{if(index!==duplicate)return message;const {text:_duplicate,...rest}=message;return{...rest,text_ref:"current_user_request.text"};});
     const available_tools=tools.map(projectCreationTool);
+    const lastObservation=observations.at(-1);
+    const providerIssue=lastObservation?.status==="failed"?lastObservation.disposition:undefined;
+    const providerAction=providerIssue==="provider_quota_exceeded"?"Continue when quota is restored.":
+      providerIssue==="provider_authentication_failed"?"Ask the user to check the saved credential.":
+      providerIssue==="provider_permission_denied"?"Ask the user to check model access.":
+      providerIssue==="provider_configuration_invalid"?"Ask the user to check the provider and model settings.":undefined;
     const planningIssues=planning_feedback?.diagnostic.planning_feedback;
     const planningGuidance=planningIssues?.kind==="validation"?assetPreparationPlanFeedback(planningIssues.issues):undefined;
     return JSON.stringify({
@@ -209,6 +216,7 @@ function creationInput(turn: CreationTurnV2, resources: readonly CreationApplied
       ...(output_feedback ? { output_feedback } : {}),
       ...(planning_feedback ? { planning_feedback } : {}),
       ...(planningGuidance ? { planning_feedback_guidance: planningGuidance } : {}),
+      ...(providerAction ? {provider_recovery_guidance:`For work that depends on this operation, report verified progress and the original provider failure. ${providerAction} Changing provider requires explicit user authorization.`} : {}),
       ...(execution_inputs?{execution_inputs}:{}),
       trusted_state: state,
       ...(context_checkpoint ? { historical_context: context_checkpoint } : {}),
@@ -217,6 +225,12 @@ function creationInput(turn: CreationTurnV2, resources: readonly CreationApplied
       read_progress: readProgress(observations),
       available_tools,
       current_document: document,
+      ...(sources.size ? {
+        // Selected files already carry their display names in evidence.file_references.
+        // Existing work IDs and revisions appear in current_document.artifacts.
+        audio_sources: (file_references ?? []).map(file => file.reference.id).filter(id => sources.has(id)),
+        audio_binding_guidance: "Prefer a standalone revise_document.document.bind_audio_tracks edit. Use a selected file ID from audio_sources, or work:<revision>:<id> for an audio artifact in current_document.artifacts. Supply timing and gain. The host upserts named clips on the named tracks and resolves selected files and work revisions. A filename is only a label. Choose its role from user direction or verified assessment.",
+      } : {}),
       ...(current_work_ref?{current_work_ref}:{}),
       resource_notices: resource_catalog,
       resource_context_issues,
@@ -243,7 +257,8 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
 
   measureContext(rawTurn: CreationTurnV2, rawResources: readonly CreationAppliedResourceV1[]) {
     const turn=parseCreationTurn(rawTurn);
-    const input=creationInput(turn,parseCreationAppliedResources(rawResources)),output=outputType(turn);
+    const sources=creationAudioSources(turn);
+    const input=creationInput(turn,parseCreationAppliedResources(rawResources),sources),output=outputType(turn,sources);
     const measured=this.#config.model_provider.measureContext({input,systemInstructions:instructions,outputType:output});
     if(!measured.fits&&this.#config.recordContextMetrics)try{
       const counterfactual=this.#config.model_provider.measureContext({input:deferredToolDiagnosticInput(input),systemInstructions:instructions,outputType:output});
@@ -282,12 +297,13 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
     options.signal.throwIfAborted();
     const turn = parseCreationTurn(rawTurn);
     const resources = parseCreationAppliedResources(options.applied_resources ?? []);
-    const input = creationInput(turn, resources);
+    const sources = creationAudioSources(turn);
+    const input = creationInput(turn, resources, sources);
     const agent = new Agent({
       name: "onePix creation", instructions,
       model: this.#config.model_provider.getModel(this.#config.model_id),
       modelSettings: { parallelToolCalls: false, store: false, temperature: 0, toolChoice: "none" },
-      outputType: outputType(turn), tools: [], handoffs: [], mcpServers: [], inputGuardrails: [], outputGuardrails: [],
+      outputType: outputType(turn, sources), tools: [], handoffs: [], mcpServers: [], inputGuardrails: [], outputGuardrails: [],
     });
     const runner = new Runner({ modelProvider: this.#config.model_provider, traceIncludeSensitiveData: false, tracingDisabled: true });
     const result = await runner.run(agent, input, { maxTurns: 1, signal: options.signal });
@@ -297,8 +313,8 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
       const snapshot=preflightSafeJsonValue(result.finalOutput,{maxArrayItems:4096,maxDepth:64,maxNodes:65536,maxObjectKeys:2048,maxSerializedBytes:1024*1024,maxStringBytes:1024*1024});
       if(!snapshot.ok)throw new TypeError("Invalid bounded creation proposal");
       received = snapshot.value;
-      const proposal=modelDecisionSchema(turn).parse(snapshot.value);
-      const compiled=proposal.type==="revise_document"?{...proposal,document:compileCreationDocumentProposal(turn.document,proposal.document,turn.initial_work_kinds)}:proposal;
+      const proposal=modelDecisionSchema(turn,sources).parse(snapshot.value);
+      const compiled=proposal.type==="revise_document"?{...proposal,document:compileCreationDocumentProposal(turn.document,proposal.document,turn.initial_work_kinds,sources)}:proposal;
       let decision=decisionSchema(turn).parse(parseCreationDecision(compiled));
       if(turn.planning_feedback&&decision.type==="reply"&&decision.planning_intent==="ready")decision={...decision,planning_intent:"none"};
       if(decision.type==="reply"&&decision.planning_intent==="ready"){
@@ -311,9 +327,11 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
     catch (error) {
       // No proposal was applied; only finite type/constraint facts and schema-owned paths become feedback.
       const schema = portableJsonSchemaFromZod(decisionSchema(turn));
+      const bindingSchema = error instanceof z.ZodError && error.issues.some(issue => issue.path[1] === "bind_audio_tracks")
+        ? portableJsonSchemaFromZod(modelDecisionSchema(turn, sources)) : undefined;
       const issues = error instanceof z.ZodError ? initialDeclarationIssues(turn, received, error.issues).slice(0, 16).flatMap(issue => {
         if(issue.code==="unrecognized_keys"&&issue.path.length===0)return rootDiagnosticPaths(issue).map(path=>({code:issue.code,path}));
-        return creationOutputDiagnosticIssues(schema,[issue]);
+        return creationOutputDiagnosticIssues(issue.path[1] === "bind_audio_tracks" && bindingSchema ? bindingSchema : schema,[issue]);
       }).slice(0, 16) : [{ code: "invalid_json", path: [] }];
       const decision_type = creationOutputDecisionType(result.finalOutput);
       const diagnostic = creationOutputDiagnosticSchema.parse({ schema_version: 1, ...(decision_type ? { decision_type } : {}), issues });

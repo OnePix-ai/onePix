@@ -128,6 +128,8 @@ test("routes an Agent-created video into durable output controls", async ({}, te
   test.setTimeout(600_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-batch-profile");
+  const deliveryRoot = testInfo.outputPath("delivery");
+  await mkdir(deliveryRoot, { recursive: true });
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
   const model = await listenProductEntryPipelineModel(testInfo.outputPath("current-model.jsonl"), {});
@@ -148,6 +150,10 @@ test("routes an Agent-created video into durable output controls", async ({}, te
         ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES: "1",
         ONEPIX_PRODUCT_ENTRY_IPC: testInfo.outputPath("current-ipc.jsonl"),
         ONEPIX_PRODUCT_ENTRY_MEDIA_ORIGIN: model.origin,
+        ONEPIX_HISTORY_STORAGE_FIXTURES: "1",
+        ONEPIX_HISTORY_STORAGE_EXPORT_ROOT: deliveryRoot,
+        ONEPIX_HISTORY_WORKBENCH_FIXTURES: "1",
+        ONEPIX_HISTORY_WORKBENCH_VIDEO_SAVE_ROOT: deliveryRoot,
       },
       timeout: 20_000,
     });
@@ -158,6 +164,7 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     await useEnglish(page);
     await waitForReady(page);
     await configureCurrentCreationModel(page, model.origin, true);
+    expect((await page.evaluate(() => window.onePix.agent.current())).availability).toMatchObject({ available: true });
     await page.locator(".new-task-button").click();
     await enterAgent(page);
 
@@ -177,7 +184,7 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     expect(accepted.task_session_id).toBe(original.request.task_session_id);
     expect(accepted.conversation).toContainEqual(expect.objectContaining({ task_session_id: original.request.task_session_id,
       creation: expect.objectContaining({ event_id: original.request.idempotency_key }), payload: { type: "user.message", message: goal } }));
-    await waitForReview(page, 60_000);
+    await waitForReview(page, 150_000);
     const pending = await page.evaluate(id => window.onePix.taskSession.get({ schema_version: 1, task_session_id: id }), original.request.task_session_id);
     expect(pending).toMatchObject({ task_session_id: original.request.task_session_id, phase: "awaiting_approval", runs: [],
       creation_document: { id: accepted.creation_document.id, revision: accepted.creation_document.revision + 1,
@@ -188,9 +195,14 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     expect(model.calls.filter(call => call.operation === "OPENAI_IMAGE_GENERATE")).toHaveLength(0);
     await page.getByRole("button", { name: /^(?:Approve and run|Approve generation)$/u }).click();
 
-    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 90_000 });
+    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 180_000 });
     expect(await stressedTaskStatusHeight(page)).toBeLessThanOrEqual(30);
-    await expect(page.getByLabel("Final video")).toBeVisible();
+    const player = page.getByLabel("Final video");
+    await expect(player).toBeVisible();
+    await expect.poll(() => player.evaluate(node => {
+      const video = node as HTMLVideoElement;
+      return video.readyState >= 1 && video.duration > 0 && video.videoWidth > 0 && video.error === null;
+    }), { timeout: 30_000 }).toBe(true);
     await expect(page.getByRole("button", { name: "Save final video" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Export archive" })).toBeEnabled();
     await expect(page.locator(".creation-stage-card").first()).toBeVisible();
@@ -202,6 +214,18 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     expect(replies).toHaveLength(1);
     expect(replies[0].response.ok).toBe(true);
     expect(replies[0].response.value.runs).toHaveLength(1);
+    const taskId = replies[0].response.value.runs[0].task_id;
+    await page.getByRole("button", { name: "Save final video" }).click();
+    await expect(async () => {
+      const video = await readFile(join(deliveryRoot, `${taskId}.mp4`));
+      expect(video.toString("ascii", 4, 8)).toBe("ftyp");
+    }).toPass({ timeout: 30_000 });
+    await page.getByRole("button", { name: "Export archive" }).click();
+    await expect(async () => {
+      const archive = await readFile(join(deliveryRoot, `${taskId}-1.zip`));
+      expect(archive.readUInt32LE(0)).toBe(0x04034b50);
+      expect(archive.includes(Buffer.from("final.mp4"))).toBe(true);
+    }).toPass({ timeout: 30_000 });
     const journal = await readFile(resolve(profilePath, "home", ".onepix", "cache", "standard-pipeline-fixture-utility-events.jsonl"), "utf8");
     const starts = journal.split("\n").slice(0, -1).map(line => JSON.parse(line)).filter(row =>
       row.type === "task.event" && row.event?.kind === "pipeline" && row.event.event?.type === "pipeline.started");

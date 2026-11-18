@@ -887,8 +887,8 @@ describe("inline Agent planning workspace", () => {
     const userMessage = screen.getByRole("article", { name: "You" });
     const sentTime = userMessage.querySelector("time");
     expect(sentTime?.dateTime).toBe(NOW);
-    expect(userMessage.firstElementChild).toBe(sentTime);
-    expect(sentTime?.nextElementSibling?.classList.contains("agent-message-bubble")).toBe(true);
+    expect(userMessage.lastElementChild).toBe(sentTime);
+    expect(sentTime?.previousElementSibling?.classList.contains("agent-message-bubble")).toBe(true);
     expect(screen.getByRole("timer").textContent).toBe("Working 5s");
     expect(screen.getByRole("timer").parentElement?.firstElementChild).toBe(screen.getByRole("timer"));
     expect(container.querySelector(".agent-message-avatar")).toBeNull();
@@ -987,7 +987,7 @@ describe("inline Agent planning workspace", () => {
     [
       "provider_quota_exceeded",
       "the planning provider quota is exhausted",
-      "Check the Token Plan subscription and provider quota, then retry",
+      "Resume from saved progress when the quota is restored. Switching providers requires your authorization.",
       false,
     ],
     [

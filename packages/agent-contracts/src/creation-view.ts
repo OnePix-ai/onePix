@@ -202,6 +202,7 @@ const historicalReviewSchema = z.object({
 const creationJournalProcessCardSchema = z.object({
   ...journalCardFields,
   kind: z.literal("process"),
+  action_event_id: eventIdentifierSchema.optional(),
   summary:creationProcessSummarySchema.optional(),
   label: z.string().min(1).max(128),
   review: historicalReviewSchema.optional(),

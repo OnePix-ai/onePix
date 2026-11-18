@@ -28,6 +28,15 @@ const manifestSchema = z.object({
   chunks: z.array(rowSchema).min(1).max(4_096)
 }).strict().refine(value => value.chunks.every((row, index) => row.ordinal === index), "Projection chunks must have contiguous identities");
 type Chunk = z.infer<typeof chunkSchema>;
+type ProjectionGuard = import("@onepix/application").ResourceVersionEffectGuard;
+interface ProjectionRecord {
+  readonly id: string;
+  readonly value: unknown;
+  readonly schema: z.ZodType;
+}
+const manifestRecordSchema = z.object({ manifest: manifestSchema, digest: sha256Schema }).strict();
+// Do not monopolize the shared index namespace for a large imported document.
+const MAX_RECORDS_PER_LEASE = 32;
 const byteDigest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const key = (content: KnowledgeDocumentRevision) => `knowledge:${canonicalAgentJson(content.metadata.ref)}`;
 export interface FileKnowledgeProjectionStoreOptions {
@@ -116,15 +125,18 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       });
       if (Buffer.byteLength(JSON.stringify(manifest), "utf8") > 1_000_000) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index inventory exceeds its JSON boundary; split this document");
       const directory = await this.#directory();
-      for (const chunk of chunks) await this.#save(directory, `${key(content)}:chunk:${chunk.ordinal}`, chunk, chunkSchema,guard,repair);
-      await this.#options.hooks?.beforeManifest?.();
-      await this.#save(directory, key(content), {
-        manifest,
-        digest: resourceHash(manifest)
-      }, z.object({
-        manifest: manifestSchema,
-        digest: sha256Schema
-      }).strict(),guard,repair);
+      const documentKey = key(content);
+      const records: ProjectionRecord[] = chunks.map(chunk => ({ id: `${documentKey}:chunk:${chunk.ordinal}`, value: chunk, schema: chunkSchema }));
+      const terminal = { id: documentKey, value: { manifest, digest: resourceHash(manifest) }, schema: manifestRecordSchema };
+      records.push(terminal);
+      if (repair) {
+        await this.#ensureRecords(directory, records, guard);
+      } else {
+        for (const record of records) {
+          if (record === terminal) await this.#options.hooks?.beforeManifest?.();
+          await this.#save(directory, record.id, record.value, record.schema, guard);
+        }
+      }
       await guard?.check();
       return {
         ref: content.metadata.ref,
@@ -144,10 +156,7 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       const offset = query.cursor?.offset ?? 0;
       if (query.cursor && (!sameResourceRevision(query.cursor.ref, content.metadata.ref) || query.cursor.query_digest !== queryDigest)) throw new ResourceStoreFailure("cursor_invalid", "Knowledge search cursor belongs to another query or exact document revision");
       const directory = await this.#directory();
-      const record = await this.#read(directory, key(content), z.object({
-        manifest: manifestSchema,
-        digest: sha256Schema
-      }).strict());
+      const record = await this.#read(directory, key(content), manifestRecordSchema);
       if (!record || resourceHash(record.manifest) !== record.digest || !sameResourceRevision(record.manifest.ref, content.metadata.ref) || record.manifest.source_digest !== content.body.source.snapshot.digest) throw new ResourceStoreFailure("recovery_required", "Knowledge projection manifest is missing or inconsistent");
       const searchText = query.query.normalize("NFKC").toLocaleLowerCase("und");
       const terms = [...new Set(tokenizeRetrievalText(searchText))];
@@ -231,31 +240,38 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       return schema.parse(envelope.record);
     },directory.identity);
   }
-  async #save<T>(directory: TaskDirectoryReference, id: string, value: T, schema: z.ZodType<T>,guard?:import("@onepix/application").ResourceVersionEffectGuard,repair=false) {
-    await guard?.check();
-    const encoded={schema_version:1,digest:resourceHash(value),record:value};
-    if(repair){
-      await withDirectoryGuard(directory.path,async original=>{
-        const native=await acquireFixedRecordLease({root:this.#options.root,namespace:"resource-knowledge-index-v1",directory:original.identityToken(),originalHandle:original.nativeOriginalHandle()});
-        try{
-          await original.assertStable(true);await guard?.check();
-          const name=recordFileName(id),entries=await readdir(directory.path);
-          const expected=Buffer.from(canonicalAgentJson(encoded)+"\n");
-          if(entries.includes(name)){
-            if(!native.read)throw Error("record_read_unavailable");
-            const observed=await native.read(name);
-            if(Buffer.from(observed.bytes).equals(expected))return;
-            // Native pins the original regular entry under the namespace lock.
-            // Preserve corrupt derived evidence; never remove a source file.
-            await guard?.check();await native.quarantine(name);
+  async #ensureRecords(directory: TaskDirectoryReference, records: readonly ProjectionRecord[], guard?: ProjectionGuard) {
+    for (let offset = 0; offset < records.length; offset += MAX_RECORDS_PER_LEASE) {
+      await guard?.check();
+      await withDirectoryGuard(directory.path, async original => {
+        const native = await acquireFixedRecordLease({ root: this.#options.root, namespace: "resource-knowledge-index-v1", directory: original.identityToken(), originalHandle: original.nativeOriginalHandle() });
+        try {
+          for (const record of records.slice(offset, offset + MAX_RECORDS_PER_LEASE)) {
+            if (record === records.at(-1)) await this.#options.hooks?.beforeManifest?.();
+            await original.assertStable(true);
+            await guard?.check();
+            const name = recordFileName(record.id);
+            const expected = Buffer.from(canonicalAgentJson({ schema_version: 1, digest: resourceHash(record.value), record: record.value }) + "\n");
+            if ((await readdir(directory.path)).includes(name)) {
+              if (!native.read) throw Error("record_read_unavailable");
+              if (Buffer.from((await native.read(name)).bytes).equals(expected)) continue;
+              // Preserve corrupt derived evidence under the same original-directory lease.
+              await guard?.check();
+              await native.quarantine(name);
+            }
+            await guard?.check();
+            guard?.assertActive();
+            await native.write({ name, bytes: expected, createOnly: true });
+            await original.assertStable(true);
+            await guard?.check();
           }
-          await guard?.check();guard?.assertActive();
-          await native.write({name,bytes:expected,createOnly:true});
-          await original.assertStable(true);await guard?.check();
-        }finally{await native.close();}
-      },directory.identity);
-      return;
+        } finally { await native.close(); }
+      }, directory.identity);
     }
+  }
+  async #save<T>(directory: TaskDirectoryReference, id: string, value: T, schema: z.ZodType<T>, guard?: ProjectionGuard) {
+    await guard?.check();
+    const encoded = { schema_version: 1, digest: resourceHash(value), record: value };
     let existing: T | undefined = await this.#read(directory, id, schema);
     if (!existing) {
       const outcome = await writeAtomicCanonicalJsonIfAbsent(directory.path, recordFileName(id), encoded, directory.identity,guard?{beforeLink:()=>guard.check(),assertBeforeLink:()=>guard.assertActive()}:{});

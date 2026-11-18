@@ -362,7 +362,7 @@ export {seriesProductionPipelineStages} from "./pipeline.js";
 export { managedReferenceSchema, type ManagedReference } from "./managed-resources.js";
 
 export { resourceActivitySchema, resourceActivityPayloadSchema, type ResourceActivity } from "./resource-activity.js";
-export {creationProcessSummarySchema,type CreationProcessSummary} from "./creation-process-summary.js";
+export {creationOperationDispositionSchema,creationProcessSummarySchema,type CreationProcessSummary} from "./creation-process-summary.js";
 
 export { creationManagementDirectText, hasCreationManagementIntent, isCreationResourceMaintenance, resourceManagementKindPatterns, resourceManagementActionPatterns } from "./resource-management-language.js";
 export {authoredSceneText,type AuthoredSceneText} from './creation-scene-text.js';

@@ -5,7 +5,7 @@ import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.j
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { describe, expect, it } from "vitest";
 import { artifactRefSchema } from "@onepix/domain";
-import { parseCreationTurn, type CreationTurnV2, type CreationDecisionV2 } from "@onepix/agent-contracts";
+import { creationFileContextSchema, parseCreationTurn, type CreationTurnV2, type CreationDecisionV2 } from "@onepix/agent-contracts";
 import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
 import { CreationDecisionOutputFailure } from "@onepix/agent-contracts/creation-output-failure";
 import * as runtime from "../src/index.js";
@@ -72,6 +72,79 @@ it("compiles a typed partial document section against the exact host work and pr
  const before=structuredClone(current.document),port=new CountingPort([{schema_version:2,type:"revise_document",assistant_message:"Update the title",document:{brief:{title:"Winter snowball film"}}}]);
  await expect(adapter(port).decide(current,options())).resolves.toMatchObject({type:"revise_document",document:{...before,revision:before.revision+1,brief:{...before.brief,title:"Winter snowball film"}}});
  expect(current.document).toEqual(before);expect(port.calls).toHaveLength(1);
+});
+function selectedAudio(letter: string, display_name: string) {
+  const id = `agent_file_${letter.repeat(32)}`, digest = letter.repeat(64), task_id = "task_original_files";
+  return creationFileContextSchema.parse({
+    schema_version: 1, reference: { schema_version: 1, id, kind: "audio", digest, display_name, scope: { kind: "global" } },
+    materialization_digest: "f".repeat(64), media_type: "audio/wav", byte_count: 200,
+    resource: { schema_version: 1, task_id, id: `res_${letter.repeat(26)}`, digest },
+    media: { assessment: "unassessed", artifact: { schema_version: 1, task_id, id: `art_${letter.repeat(26)}`, kind: "audio", digest },
+      record: { schema_version: 1, task_id, sha256: digest, size: 200, kind: "audio", path: `references/${id}.wav`, created_at: "2026-11-17T00:00:00Z" } },
+  });
+}
+it("binds selected voice and music files and exact work revisions without asking the model to author artifact identities", async () => {
+  const current = turn(), video = requireVideoCreationDocument(current.document);
+  const voice = selectedAudio("a", "旁白.wav"), music = selectedAudio("b", "配乐.wav");
+  current.file_references = [voice, music];
+  const adopted = { id: "original_music", revision: 3, kind: "audio" as const, digest: music.reference.digest, content: music.media!.artifact, dependencies: [] };
+  video.artifacts = [adopted];
+  const untouched = { id: "other", role: "effect" as const, locked: true, clips: [] };
+  video.audio_tracks = [untouched];
+  const clip = { id: "voice_1", source: voice.reference.id, start_frame: 0, source_in_frame: 0, duration_frames: 80, gain: 1 };
+  const bind_audio_tracks = [
+    { id: "voice", role: "narration", clips: [clip] },
+    { id: "score", role: "music", clips: [{ ...clip, id: "music_1", source: "work:3:original_music", gain: 0.3, fade_in_frames: 10 }] },
+  ];
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Bind the two sound tracks", document: { bind_audio_tracks } }]);
+  const before = structuredClone(current), decision = await adapter(port).decide(current, options());
+  expect(decision.type).toBe("revise_document");
+  if (decision.type !== "revise_document") throw Error("Expected an audio track edit");
+  const next = requireVideoCreationDocument(decision.document);
+  expect(next.artifacts).toEqual([adopted, { id: voice.reference.id, revision: 0, kind: "audio", digest: voice.reference.digest, content: voice.media!.artifact, dependencies: [] }]);
+  expect(next.audio_tracks).toEqual([untouched, { id: "voice", role: "narration", locked: false, clips: [{ id: "voice_1", artifact: { id: voice.reference.id, revision: 0 }, start_frame: 0, source_in_frame: 0, duration_frames: 80, gain: 1 }] },
+    { id: "score", role: "music", locked: false, clips: [{ id: "music_1", artifact: { id: adopted.id, revision: 3 }, start_frame: 0, source_in_frame: 0, duration_frames: 80, gain: 0.3, fade_in_frames: 10 }] }]);
+  expect(payload(port.calls[0]!.prompt).audio_sources).toEqual([voice.reference.id, music.reference.id]);
+  expect(current).toEqual(before);
+  expect(port.calls).toHaveLength(1);
+});
+it("rejects unlisted audio sources, locked track edits, competing inventories and out-of-range clips before returning a document", async () => {
+  const current = turn(), source = selectedAudio("a", "voice.wav"), video = requireVideoCreationDocument(current.document);
+  current.file_references = [source];
+  video.audio_tracks = [{ id: "fixed", role: "narration", locked: true, clips: [] }];
+  const clip = { id: "line", source: source.reference.id, start_frame: 0, source_in_frame: 0, duration_frames: 45, gain: 1 };
+  const track = { id: "voice", role: "narration", clips: [clip] };
+  for (const document of [
+    { bind_audio_tracks: [{ ...track, clips: [{ ...clip, source: "unselected_private_file" }] }] },
+    { bind_audio_tracks: [{ ...track, id: "fixed" }] },
+    { bind_audio_tracks: [track], artifacts: [] },
+    { bind_audio_tracks: [{ ...track, clips: [{ ...clip, duration_frames: 100 }] }] },
+  ]) {
+    const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Bind sources", document }]);
+    await expect(adapter(port).decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  }
+  expect(video.artifacts).toEqual([]);
+});
+it("adopts two newly selected files in a project, reuses a repeated music source and leaves an unedited clip intact", async () => {
+  const current = turn(), voice = selectedAudio("a", "voice.wav"), score = selectedAudio("b", "score.wav");
+  const project = parseCreationTurn({ ...current, scope: "project", project_id: `project_${"a".repeat(26)}` });
+  for (const file of [voice, score]) file.reference.scope = { kind: "project", project_id: project.project_id! };
+  project.file_references = [voice, score];
+  const clip = { id: "voice", source: voice.reference.id, start_frame: 0, source_in_frame: 0, duration_frames: 85, gain: 1 };
+  const music = { ...clip, id: "opening", source: score.reference.id, duration_frames: 40, gain: 0.3 };
+  const edit = (tracks: unknown[]) => ({ schema_version: 2, type: "revise_document", assistant_message: "Place audio", document: { bind_audio_tracks: tracks } });
+  const port = new CountingPort([
+    edit([{ id: "voice", role: "narration", clips: [clip] }, { id: "score", role: "music", clips: [music] }]),
+    edit([{ id: "score", role: "music", clips: [{ ...music, id: "ending", start_frame: 40, fade_out_frames: 8 }] }]),
+  ]);
+  const creator = adapter(port), first = await creator.decide(project, options());
+  if (first.type !== "revise_document") throw Error("Expected two adopted tracks");
+  const next = await creator.decide({ ...project, document: first.document }, options());
+  if (next.type !== "revise_document") throw Error("Expected the music edit");
+  const audio = requireVideoCreationDocument(next.document);
+  expect(audio.artifacts.map(artifact => artifact.content)).toEqual([voice.media!.artifact, score.media!.artifact]);
+  expect(audio.audio_tracks[0]).toEqual(requireVideoCreationDocument(first.document).audio_tracks[0]);
+  expect(audio.audio_tracks[1]!.clips.map(({ id, artifact }) => ({ id, artifact }))).toEqual(["opening", "ending"].map(id => ({ id, artifact: { id: score.reference.id, revision: 0 } })));
 });
 it.each(["plan_review", "direct", "interactive"] as const)("guides reusable referenced views through pending native preparation under the original %s authority", async mode => {
   const current = turn(), document = creationFixture();
@@ -992,4 +1065,39 @@ it('provides the trusted current work reference separately from resource and sty
  await adapter(port).decide(current,options());expect(payload(port.calls[0]!.prompt).current_work_ref).toEqual(reference);
  expect(()=>parseCreationTurn({...base,current_work_ref:{...reference,id:'other-work'}})).toThrow();expect(()=>parseCreationTurn({...base,current_work_ref:{...reference,revision:reference.revision+1}})).toThrow();
  expect(port.calls[0]!.prompt.split('[USER]\n')[0]).toContain('never substitute a style or resource digest');
+});
+
+it("measures a 1025-source work and can reply or bind its last audio revision without repeating the work inventory",async()=>{
+ const current=turn(), video=requireVideoCreationDocument(current.document);
+ const native=selectedAudio("c","reference.wav");
+ video.artifacts=Array.from({length:1025},(_,i)=>({id:`audio_${i}`,revision:3,kind:"audio",digest:native.reference.digest,content:native.media!.artifact,dependencies:[]}));
+ const selected=selectedAudio("a","selected.wav");current.file_references=[selected];
+ const source="work:3:audio_1024";
+ const clip={id:"last",source,start_frame:0,source_in_frame:0,duration_frames:30,gain:1};
+ const bind=(clipSource:string)=>({schema_version:2,type:"revise_document",assistant_message:"Bind source",document:{bind_audio_tracks:[{id:"voice",role:"narration",clips:[{...clip,source:clipSource}]}]}});
+ const port=new CountingPort([reply,bind(source),bind("private_unselected_source")]);
+ const creator=new runtime.OpenAiAgentsCreationAdapter({model_id:"fixture-model",model_provider:runtime.createOnePixAgentsModelProvider({max_output_tokens:2048,context_window_tokens:1_000_000,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:port})});
+ expect(creator.measureContext(current,[]).fits).toBe(true);
+ expect(port.calls).toHaveLength(0);
+ await expect(creator.decide(current,options())).resolves.toEqual(reply);
+ const prompt=port.calls[0]!.prompt;
+ expect(JSON.stringify(payload(prompt).audio_sources).length).toBeLessThan(1024);
+ expect(prompt).not.toContain(source);
+ const decision=await creator.decide(current,options());
+ if(decision.type!=="revise_document")throw Error("Expected exact work source binding");
+ expect(requireVideoCreationDocument(decision.document).audio_tracks[0]?.clips[0]?.artifact).toEqual({id:"audio_1024",revision:3});
+ await expect(creator.decide(current,options())).rejects.toMatchObject({diagnostic:{decision_type:"revise_document",issues:[{path:["document","bind_audio_tracks",0,"clips",0,"source"]}]}});
+});
+
+it("gives the next decision quota-specific guidance only for a confirmed refusal",async()=>{
+ const current=turn(), port=new CountingPort([reply,reply]),model=adapter(port);
+ current.observations=[{operation_id:"episode",tool,status:"failed",disposition:"provider_quota_exceeded",output:{}}];
+ await model.decide(current,options());
+ const guidance=payload(port.calls[0]!.prompt).provider_recovery_guidance;
+ expect(guidance).toContain("when quota is restored");
+ expect(guidance).toContain("verified progress");
+ expect(guidance).toContain("Changing provider requires explicit user authorization");
+ current.observations[0]={...current.observations[0]!,status:"unknown",disposition:"check_original"};
+ await model.decide(current,options());
+ expect(payload(port.calls[1]!.prompt)).not.toHaveProperty("provider_recovery_guidance");
 });

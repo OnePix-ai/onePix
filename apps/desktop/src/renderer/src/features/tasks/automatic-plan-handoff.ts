@@ -1,3 +1,4 @@
+import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import type { TaskSessionDetailViewV1, TaskSessionGenerateRequestV1 } from "@onepix/contracts";
 import { isCreationResourceMaintenance } from "@onepix/domain";
 import type { TaskSessionApi } from "../../../../preload/task-session-api.js";
@@ -66,8 +67,8 @@ export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionD
   if (!reply || reply.payload.type !== "assistant.reply" || reply.payload.decision !== "plan" || reply.sequence <= Math.max(turn.user.sequence, options.afterSequence ?? -1)) return undefined;
   if (reply.creation && (reply.creation.document_revision !== detail.creation.document_revision || reply.creation.stage !== detail.creation.current_stage ||
     detail.creation_document && detail.creation_document.revision !== detail.creation.document_revision)) return undefined;
-  if (turn.items.some(({ payload, sequence }) =>
-    payload.type === "creation.stage" && ["unknown", "cancelled"].includes(payload.status) ||
+  const current = currentOperationEvents(turn.items);
+  if (current.some(operationBlocksHandoff) || current.some(({ payload, sequence }) =>
     sequence > reply.sequence && (payload.type === "assistant.failure" || payload.type === "plan.linked" || payload.type === "run.linked" ||
       payload.type === "system.notice" && ["process_unavailable", "creation_no_progress", "planning_failed", "planning_interrupted", "task_cancelled"].includes(payload.notice) ||
       payload.type === "creation.stage" && payload.status === "failed"))) return undefined;

@@ -59,6 +59,7 @@
     "release-hardening:recovery": "node scripts/quality/release-hardening/recovery-drills.mjs",
     "release-hardening:workflow:check": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/release-hardening/aggregate-audit.mjs verify-workflow .github/workflows/desktop-build.yml",
     "agent-creation:evaluate": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/agent-creation/evaluate.mjs",
+    "agent-creation:journey": "node --import ./scripts/register-typescript-relative-loader.mjs scripts/quality/agent-creation/journey.mjs",
     "agent-creation:scan": "node scripts/quality/agent-creation/production-scan.mjs",
     "agent-creation:audit": "node scripts/quality/agent-creation/audit.mjs",
     "agent-creation:gate": "node scripts/run-agent-creation-gate.mjs",

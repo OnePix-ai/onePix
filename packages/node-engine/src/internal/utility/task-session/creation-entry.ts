@@ -66,6 +66,10 @@ export interface DesktopCreationEntryDependencies {
   events?: Pick<EventJournalPort, "read">;
   checkpoints?: Pick<CheckpointStore, "load">;
   composition?: Pick<DesktopCompletedCompositionPublication, "verify">;
+  finalizedComposition?: {
+    verify: DesktopCompletedCompositionPublication["verifyStoppedPublication"];
+    replay(checkpoint: import("@onepix/domain").PipelineCheckpointV1): Promise<void>;
+  };
   productionPhase?: {verifyVoice?(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,mode:"live"|"terminal"|"recovery",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
   providerRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
   localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};

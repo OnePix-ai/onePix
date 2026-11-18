@@ -63,15 +63,15 @@ export class DesktopCompletedCompositionPublication {
     if (resolved.mediaType !== "application/json" || resolved.bytes.length !== resolved.size || hashBytes(resolved.bytes) !== ref.digest) throw Error("Completed composition JSON bytes differ");
     signal.throwIfAborted(); return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(resolved.bytes)) as unknown;
   }
-  async #owner(parent: CreationAdmissionV2, signal: AbortSignal) {
+  async #owner(parent: CreationAdmissionV2, signal: AbortSignal, stopped: boolean) {
     signal.throwIfAborted(); const run = await this.#tasks.loadRun(parent.task_id);
     if (!run) throw Error("Completed composition original run missing");
-    const original = await this.#initializer.completedOriginal(run);
+    const original = stopped ? await this.#initializer.stoppedFinalizedOriginal(run) : await this.#initializer.completedOriginal(run);
     requireSame(original.admission, parent, "original parent"); signal.throwIfAborted(); return original;
   }
-  private async readVerified(rawParent: CreationAdmissionV2, rawOutput: unknown, signal: AbortSignal) {
+  private async readVerified(rawParent: CreationAdmissionV2, rawOutput: unknown, signal: AbortSignal, stopped = false) {
     const parent = creationAdmissionSchema.parse(rawParent), output = creationCompositionOutputSchema.parse(rawOutput);
-    const original = await this.#owner(parent, signal), input = creationCompositionInputSchema.parse(original.request.input);
+    const original = await this.#owner(parent, signal, stopped), input = creationCompositionInputSchema.parse(original.request.input);
     const { preparation, input: preparedInput } = await this.#preparation.get(input.intent.owner.admission_id);
     requireSame(preparedInput, input, "prepared input");
     requireSame(preparation.origin, compositionOriginSchema.parse({ schema_version: 1, kind: "creation.compose.origin", task_id: parent.task_id, task_session_id: parent.task_session_id, operation_id: parent.operation_id, scope: original.scope,
@@ -112,9 +112,12 @@ export class DesktopCompletedCompositionPublication {
       work: { id: binding.document.id, revision: binding.document.revision, digest: binding.document_digest }, variant: binding.variant, probe: verified.video.probe, evidence: verified.video.evidence });
     requireSame(metadata.result, expected, "metadata terminal");
     if (!same(output, expected)) requireSame(output, compositionCompletionOutput(expected), "terminal publication");
-    requireSame(await this.#owner(parent, signal), original, "terminal owner after verification");
+    requireSame(await this.#owner(parent, signal, stopped), original, "terminal owner after verification");
     requireSame(await this.#tasks.loadMetadata(parent.task_id), metadata, "metadata after verification");
     signal.throwIfAborted(); return {owner:child,publication:verified,output};
+  }
+  async verifyStoppedPublication(parent: CreationAdmissionV2, output: unknown, signal: AbortSignal): Promise<void> {
+    await this.readVerified(parent, output, signal, true);
   }
   async verify(parent:CreationAdmissionV2,output:unknown,signal:AbortSignal){return (await this.readVerified(parent,output,signal)).output;}
   /** Report data is read from the same fully checked historical publication, never fresh preparation. */

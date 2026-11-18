@@ -445,6 +445,16 @@ describe("NewAgentTaskComposer", () => {
     expect(await screen.findByText("Agent planning unavailable")).toBeTruthy();
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Start" }).disabled).toBe(true);
   });
+
+  it("explains why Start is disabled when the configured model catalog is invalid", async () => {
+    const api = composerApi();
+    vi.mocked(api.agent.current).mockResolvedValue({
+      availability: {available: false, reason: "registry_invalid"}, session: null,
+    });
+    renderComposer(api, vi.fn());
+    expect(await screen.findByText("The configured model catalog failed validation. Check the enabled models in Settings.")).toBeTruthy();
+    expect(screen.getByRole<HTMLButtonElement>("button", {name: "Start"}).disabled).toBe(true);
+  });
 });
 
 function renderComposer(
@@ -502,7 +512,7 @@ function composerApi(
       profile_id: profileId,
       provider_id: "studio",
     },
-  } : { available: false as const, reason: "no_planning_provider" as const };
+  } : { available: false as const, reason: "provider_unavailable" as const };
   return {
     agent: {
       current: vi.fn(async () => ({ availability, schema_version: 1 as const })),

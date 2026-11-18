@@ -1,5 +1,6 @@
 import { AgentPlanningFailure, agentPlanningFeedbackV1Schema, type AgentPlanningFeedbackV1 } from "@onepix/agent-contracts";
 import { z } from "zod";
+import { NativeContinuityShotError } from "@onepix/application";
 import { AgentExecutionModelUnavailableError } from "./plan-validator.js";
 import { executionInputValidationDiagnostic } from "./execution-input-validation.js";
 
@@ -63,6 +64,7 @@ export interface PlanningValidationFailureDiagnostic {
   readonly boundary: "normalization" | "validation";
   readonly kind: "guard" | "validation" | "unexpected";
   readonly guard?: Guard;
+  readonly shot_number?: number | undefined;
   readonly issues?: readonly { readonly code: string; readonly path: readonly (string | number)[] }[];
 }
 
@@ -83,7 +85,11 @@ export function planningValidationFeedback(error: unknown, boundary: "normalizat
     if (reason === "model_output_schema_mismatch" || reason === "unexpected_internal_failure") return { ...base, kind: "guard", guard: reason };
   }
   if (error instanceof Error) {
-    if (Object.hasOwn(guards, error.message)) return { ...base, kind: "guard", guard: guards[error.message as keyof typeof guards] };
+    if (Object.hasOwn(guards, error.message)) return {
+      ...base, kind: "guard", guard: guards[error.message as keyof typeof guards],
+      ...(error instanceof NativeContinuityShotError && error.shotNumber >= 1 && error.shotNumber <= 128
+        ? { shot_number: error.shotNumber } : {}),
+    };
     const tool = toolGuards.find(([prefix]) => error.message.startsWith(prefix));
     if (tool) return { ...base, kind: "guard", guard: tool[1] };
   }

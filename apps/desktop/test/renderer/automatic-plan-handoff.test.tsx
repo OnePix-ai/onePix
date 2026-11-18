@@ -252,3 +252,21 @@ it("rebases only recovery-message CAS after an uncommitted conflict without repl
  await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(2));expect(h.generate).toHaveBeenCalledTimes(2);
  const {expected_revision:firstRevision,...first}=h.send.mock.calls[0]![0],{expected_revision:secondRevision,...second}=h.send.mock.calls[1]![0];expect(secondRevision).toBeGreaterThan(firstRevision);expect(second).toEqual(first);expect(h.approve).not.toHaveBeenCalled();
 });
+
+it("hands off a ready reply after the exact pending tool operation settled, keeping a different unknown operation blocking",()=>{
+ const value=initial(),base=value.conversation[0]!;
+ for(const [index,status] of (["unknown","completed"] as const).entries()){
+  const sequence=index+1;
+  value.conversation.push({...base,sequence,event_id:`task_session_event_${String(sequence).repeat(26)}`,creation:{event_id:`source_${sequence}`,document_revision:0,stage:"brief",action_event_id:"action_search"},
+   payload:{type:"creation.stage",label:status,status,review:false}});
+ }
+ const h=fixture(),complete=ready(value);
+ expect(automaticPlanningClaim(h.api.taskSession,complete,{expectedTaskSessionId:ID})).toBeDefined();
+ const latest=value.conversation[2]!;
+ if(latest.payload.type!=="creation.stage")throw Error("expected original operation status");
+ latest.payload.status="running";
+ expect(automaticPlanningClaim(h.api.taskSession,ready(value),{expectedTaskSessionId:ID})).toBeUndefined();
+ latest.payload.status="completed";
+ latest.creation!.action_event_id="different_search";
+ expect(automaticPlanningClaim(h.api.taskSession,ready(value),{expectedTaskSessionId:ID})).toBeUndefined();
+});

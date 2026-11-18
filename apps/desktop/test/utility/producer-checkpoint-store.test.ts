@@ -49,6 +49,21 @@ async function fixture(pipeline = "standard") {
   return { root, owners, tasksRoot, tasks, raw, artifacts, admissions, sessions, media, bytes, record, producer, checkpoint, owner, build };
 }
 
+it("retains the final composition checkpoint through crashes and publication failures until durable completion", async () => {
+  const f = await fixture("creation.compose"), store = f.build().checkpoints;
+  const final = { ...f.checkpoint, completed_stage: "finalize", next_stage: null } as const;
+  await store.save(final);
+  const run = (await f.tasks.loadRun(final.task_id))!;
+  for (const status of ["running", "interrupted", "failed"] as const) {
+    await f.tasks.saveRun({ ...run, status });
+    await store.remove(final.task_id);
+    expect(await f.raw.load(final.task_id)).toEqual(final);
+  }
+  await f.tasks.saveRun({ ...run, status: "completed" });
+  await store.remove(final.task_id);
+  expect(await f.raw.load(final.task_id)).toBeUndefined();
+});
+
 it("captures an original producer before cleanup and admits the first adopted child after the terminal gap", async () => {
   const f = await fixture(), first = f.build();
   await first.checkpoints.save(f.checkpoint);

@@ -210,6 +210,14 @@ test("requires host-authenticated generic conditioning refs in a short-drama can
   expect(() => assertCreationPlanningWorkNativeContinuity(snapshot, input)).toThrow("creation_continuity_native:reference_missing");
   const trusted = { ...snapshot, asset_conditioning_references: [source] };
   expect(() => assertCreationPlanningWorkNativeContinuity(trusted, input)).not.toThrow();
+  const withoutReference = structuredClone(input);
+  delete withoutReference.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact;
+  const { planningValidationFeedback } = await import("../src/planning-validation-diagnostic.js");
+  let failure: unknown;
+  try { assertCreationPlanningWorkNativeContinuity(trusted, withoutReference); } catch (error) { failure = error; }
+  expect(planningValidationFeedback(failure, "validation")).toMatchObject({
+    kind: "guard", guard: "native_continuity_reference_missing", shot_number: 1,
+  });
   asset.recipe.required_views.push("top");
   expect(() => assertCreationPlanningWorkNativeContinuity(trusted, input)).toThrow("asset_missing_view_not_authorized");
   asset.recipe.required_views.pop();

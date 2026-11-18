@@ -1,9 +1,15 @@
 import {z} from "zod";
 const count=z.number().int().safe().nonnegative();
+export const creationOperationDispositionSchema=z.enum([
+ "not_sent","check_original","search_result_unavailable","browser_unavailable",
+ "provider_quota_exceeded","provider_authentication_failed","provider_permission_denied","provider_configuration_invalid","provider_rate_limited",
+ "provider_retry_disabled","provider_unavailable","provider_rejected","requires_attention",
+]);
 /** Presentation-only allowlist. Raw inputs, messages, paths and output bodies have no slot here. */
 export const creationProcessSummarySchema=z.object({
  operation:z.enum(["command","revise_document","submit_review","model","continuation"]),
  tool:z.string().regex(/^[a-z][a-z0-9_.-]{0,95}$/iu).optional(),
+ disposition:creationOperationDispositionSchema.optional(),
  context_budget:z.object({source:z.enum(["declared","fallback"]),input_budget_tokens:count.positive()}).strict().optional(),
  facts:z.array(z.union([
   z.object({kind:z.enum(["items","bytes","revision","resources","input_tokens","elapsed_ms","model_limit","tool_limit"]),value:count}).strict(),

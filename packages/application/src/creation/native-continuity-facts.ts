@@ -66,6 +66,13 @@ function usesReference(asset: Asset, angle: string, reference: ArtifactRef, char
   return node ? visit(node) : matches(selectedSource(undefined, angle));
 }
 
+/** Carries the ordinal from the admitted work without exposing proposed IDs or prose. */
+export class NativeContinuityShotError extends Error {
+  constructor(reason: "reference_missing" | "subject_not_in_shot" | "voice_mismatch" | "voice_pin_ambiguous", readonly shotNumber: number) {
+    super(`creation_continuity_native:${reason}`);
+  }
+}
+
 /** Shared structural checks never need to read an opaque retained screenplay reference. */
 function checkedNativeContinuityStructure(rawFacts: Facts, raw: ShortDramaPipelineInputV2): { facts: Facts; input: ShortDramaPipelineInputV2 } | undefined {
   const facts = creationNativeContinuityFactsSchema.parse(rawFacts);
@@ -109,7 +116,7 @@ function checkedNativeContinuityStructure(rawFacts: Facts, raw: ShortDramaPipeli
     for (const shotId of requirement.shot_ids) {
       const shot = input.shots.find(row => row.shot_id === shotId), layout = input.layouts.find(row => row.id === shot?.layout_id);
       const visible = instance && shot?.visible_instance_ids.includes(instance.instance_id) && shot.views.some(view => view.instance_id === instance.instance_id);
-      if (!visible && !(scene && layout?.scene.asset_id === subjectId)) throw Error("creation_continuity_native:subject_not_in_shot");
+      if (!visible && !(scene && layout?.scene.asset_id === subjectId)) throw new NativeContinuityShotError("subject_not_in_shot", facts.shot_ids.indexOf(shotId) + 1);
     }
   }
   for (const reference of facts.visuals) {
@@ -120,7 +127,7 @@ function checkedNativeContinuityStructure(rawFacts: Facts, raw: ShortDramaPipeli
       return instance?.asset_id === asset.definition.asset_id &&
         usesReference(asset, view.angle, reference.artifact, !view.view_id && view.instance_id === characterInstance(reference));
     }) || layout?.scene.asset_id === asset.definition.asset_id && usesReference(asset, layout.scene.angle, reference.artifact));
-    if (!consumed.length) throw Error("creation_continuity_native:reference_missing");
+    if (!consumed.length) throw new NativeContinuityShotError("reference_missing", facts.shot_ids.indexOf(reference.shot_id) + 1);
     for (const requirement of facts.requirements.filter(value => value.shot_ids.includes(reference.shot_id) && value.visual_inputs.some(input => input.pin_id === reference.pin_id))) {
       if (!consumed.some(asset => retains(asset, requirement.invariants))) throw Error("creation_continuity_native:invariants_missing");
     }
@@ -149,9 +156,9 @@ function assertNativeContinuityVoices(facts: Facts, input: ShortDramaPipelineInp
       const shot = input.shots.find(row => row.shot_id === original.shot_id);
       const roles = new Set(shot ? resolveShotDialogue(shot, screenplay, input.characters, input.video.dialogue_route).map(row => row.utterance.role_id) : []);
       // A shot-level pin has no role selector. Never silently apply it only to the first cue.
-      if (roles.size > 1) throw Error("creation_continuity_native:voice_pin_ambiguous");
+      if (roles.size > 1) throw new NativeContinuityShotError("voice_pin_ambiguous", facts.shot_ids.indexOf(original.shot_id) + 1);
       const planned = input.characters.find(row => roles.has(row.role_id))?.voice;
-      if (!planned || !same(original.selection, planned.selection) || original.voice_id !== planned.voice_id || original.speed !== planned.speed || !same(original.reference_audio, planned.reference_audio)) throw Error("creation_continuity_native:voice_mismatch");
+      if (!planned || !same(original.selection, planned.selection) || original.voice_id !== planned.voice_id || original.speed !== planned.speed || !same(original.reference_audio, planned.reference_audio)) throw new NativeContinuityShotError("voice_mismatch", facts.shot_ids.indexOf(original.shot_id) + 1);
     }
   }
 }

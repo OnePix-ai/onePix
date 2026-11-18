@@ -29,3 +29,13 @@ it.each([
   expect(incomplete).toEqual({reason:expected.reason,action:expected.action});
   expect(incomplete.reason).not.toBe(formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"conversation",reason:"model_output_invalid_json",retryable:false},t).reason);
 });
+
+it("identifies the original shot and exact authoring field to correct before production", async () => {
+  const {agentDiagnosticFailureLabel} = await import("../../src/renderer/src/features/tasks/agent-failure-format.js");
+  const common = {code:"invalid_model_output", retryable:true, diagnostic:{schema_version:1, stage:"plan_validation", reason:"model_output_schema_mismatch"}} as const;
+  const guard = {boundary:"validation",schema_version:1,kind:"guard",guard:"native_continuity_reference_missing",shot_number:3} as const;
+  const t = createTranslate("zh-CN");
+  expect(agentDiagnosticFailureLabel({...common, diagnostic:{...common.diagnostic, planning_feedback:guard}},t)).toContain("第 3 个镜头缺少连续性参考图");
+  const feedback = {boundary:"execution_input",schema_version:1,kind:"validation",issues:[{code:"invalid_type",path:["execution_request","input","episodes",1,"recipe","template"]}]} as const;
+  expect(agentDiagnosticFailureLabel({...common,diagnostic:{...common.diagnostic,planning_feedback:structuredClone({...feedback,issues:[{code:"invalid_type",path:[...feedback.issues[0].path]}]})}},t)).toContain("分集 2 · 制作模板");
+});

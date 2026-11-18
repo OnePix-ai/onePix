@@ -181,3 +181,40 @@ it.each([["failed","failed","Creation failed"],["completed","completed","Creatio
  const projected=projectCreationConversationEvent(original);
  expect(projected).toMatchObject({creation:{event_id:original.event_id,document_revision:4,stage:"final"},payload:{type:"creation.stage",label,status,review:false}});
 });
+
+it("binds a later-page search reconciliation to its original operation and reports the known outcome", async () => {
+ const decision=event(1,{type:"model.decision",continuation_id:"run",request_event_id:"original:0",decision:{schema_version:2,type:"command",tool:{id:"web.search",version:"1.0.0"},input:{},assistant_message:"Search"}});
+ const intent=event(2,{type:"action.intent",continuation_id:"run",decision_event_id:decision.event_id,operation_id:"search"});
+ const binding={continuation_id:"run",action_event_id:intent.event_id,operation_id:"search"};
+ const pending=event(3,{type:"action.observation",...binding,status:"unknown",output:{reason:"original_research_reply_unavailable"}});
+ const settled=event(5,{type:"action.reconciliation",...binding,decision_event_id:decision.event_id,status:"failed",output:{reason:"research_search_result_unavailable",message:"PRIVATE_DIAGNOSTICS"}});
+ const rows=[decision,intent,pending,event(4,{type:"continuation.cancel",continuation_id:"run",reason:"user_cancelled"}),settled];
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>rows.forEach(visit)});
+ const first=await reader.page(task,{limit:2});
+ expect(first.items.map(row=>row.creation?.action_event_id)).toEqual([intent.event_id,intent.event_id]);
+ expect(first.items[1]?.payload).toMatchObject({status:"unknown",summary:{disposition:"check_original"}});
+ const last=await reader.page(task,{after_sequence:4});
+ expect(last.items).toHaveLength(1);
+ expect(last.items[0]).toMatchObject({sequence:5,creation:{action_event_id:intent.event_id},payload:{status:"failed",summary:{tool:"web.search",disposition:"search_result_unavailable"}}});
+ expect(JSON.stringify(last)).not.toContain("PRIVATE_DIAGNOSTICS");
+ const wrong=event(6,{...settled.payload,decision_event_id:"unrelated"});
+ expect(projectCreationConversationEvent(wrong,undefined,undefined,[decision,intent])).toBeUndefined();
+});
+
+it("describes a model request rejected by its local owner before dispatch",()=>{
+ const row=projectCreationConversationEvent(event(1,{type:"model.failure",continuation_id:"run",request_event_id:"original:0",message:"Model request was not sent: execution ownership lost"}));
+ expect(row?.payload).toMatchObject({type:"creation.stage",status:"failed",summary:{disposition:"not_sent"}});
+});
+
+it("pins a pending outer decision while nested conversation activity outlives the recent-event window",async()=>{
+ const decision=(sequence:number,tool:string,nested=false)=>event(sequence,{type:"model.decision",continuation_id:"run",...(nested?{conversation_id:"conversation"}:{}),request_event_id:`req:${sequence}`,decision:{schema_version:2,type:"command",tool:{id:tool,version:"1.0.0"},input:{},assistant_message:"Read"}});
+ const outer=decision(0,"web.search"),intent=event(1,{type:"action.intent",continuation_id:"run",decision_event_id:outer.event_id,operation_id:"search"});
+ const rows=[outer,intent];
+ // The long-lived decision must be recoverable independently of the bounded recent-decision index.
+ for(let index=0;index<140;index++)rows.push(decision(index+2,"assets.query",true));
+ const sequence=rows.length;
+ rows.push(event(sequence,{type:"action.observation",continuation_id:"run",action_event_id:intent.event_id,operation_id:"search",status:"succeeded",output:{items:[]}}));
+ const reader=new CreationConversationReader({visit:async(_id,visit)=>rows.forEach(visit)});
+ const page=await reader.page(task,{after_sequence:sequence-1,limit:1});
+ expect(page.items[0]).toMatchObject({creation:{action_event_id:intent.event_id},payload:{status:"completed",summary:{tool:"web.search"}}});
+});

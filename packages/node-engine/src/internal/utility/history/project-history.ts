@@ -45,6 +45,7 @@ import {
 import { compositionEvidenceSchema, normalizedProbeSchema } from "@onepix/media";
 import type { HistoryStoredBundle } from "@onepix/persistence";
 
+import { isStoppedCompositionRun } from "../composition/pipeline.js";
 import { projectTaskCreationPreset } from "./task-creation-preset.js";
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "cancelled", "interrupted"]);
@@ -97,7 +98,9 @@ function hasFailedSeriesCheckpoint(bundle:HistoryStoredBundle):boolean {
   return checkpoint;
 }
 
-function capturedComposition(bundle: HistoryStoredBundle): CreationCompositionPipelineOutput | undefined {
+type CompositionHistory = Pick<HistoryStoredBundle, "run" | "metadata" | "events" | "artifacts">;
+
+function capturedComposition(bundle: CompositionHistory): CreationCompositionPipelineOutput | undefined {
   const { run, metadata } = bundle;
   if (!metadata || metadata.status !== "completed" || metadata.task_id !== run.task_id ||
       metadata.created_at !== run.created_at || !creationCompositionInputSchema.safeParse(metadata.input).success) return;
@@ -105,32 +108,33 @@ function capturedComposition(bundle: HistoryStoredBundle): CreationCompositionPi
   if (result.success && result.data.task_id === run.task_id && result.data.pipeline.version === run.pipeline_version) return result.data;
 }
 
-function compositionArtifact(bundle: HistoryStoredBundle, output: CreationCompositionPipelineOutput): ArtifactRecord | undefined {
+function compositionArtifact(bundle: CompositionHistory, output: CreationCompositionPipelineOutput): ArtifactRecord | undefined {
   const final = output.final_video;
   return bundle.artifacts.find(candidate => candidate.task_id === final.task_id && candidate.kind === "video" &&
     candidate.path === `media/${final.id}.mp4` && candidate.sha256 === final.digest);
 }
 
-/** This read only exposes the original resume action. The native worker revalidates the checkpoint. */
-function hasFailedCompositionCheckpoint(bundle: HistoryStoredBundle): boolean {
+/** A journal and media inventory hint only. Automatic recovery independently authenticates the exact final checkpoint. */
+export function hasStoppedCompositionOutput(bundle: CompositionHistory): boolean {
   const { run } = bundle;
-  if (run.status !== "failed" || run.pipeline_id !== "creation.compose" || run.origin?.kind !== "creation" ||
-      run.error?.code !== "WORKFLOW_FAILED" || run.error.retryable) return false;
+  if (!isStoppedCompositionRun(run)) return false;
   const events = bundle.events.flatMap(record => record.kind === "pipeline" && record.task_id === run.task_id ? [record.event] : []);
   const failure = events.at(-1);
-  if (failure?.type !== "pipeline.failed" || canonicalCreationValue(failure.error) !== canonicalCreationValue(run.error)) return false;
+  if (run.status === "failed" && (failure?.type !== "pipeline.failed" || canonicalCreationValue(failure.error) !== canonicalCreationValue(run.error))) return false;
   let matchingPipeline = false;
   let finalized = false;
   for (const event of events) {
     if (event.type === "pipeline.completed" || event.type === "pipeline.cancelled") return false;
+    if (run.status === "interrupted" && event.type === "pipeline.failed" && event.error.code !== "WORKFLOW_FAILED" && event.error.code !== "TASK_INTERRUPTED") return false;
     if (event.type === "pipeline.started" || event.type === "pipeline.resumed") {
       matchingPipeline = event.pipeline_id === run.pipeline_id && event.pipeline_version === run.pipeline_version;
       if (!matchingPipeline || event.type === "pipeline.started") finalized = false;
-    } else if (matchingPipeline && event.type === "stage.completed" && event.stage === "finalize") {
-      finalized = true;
+    } else if (matchingPipeline && (event.type === "stage.completed" || event.type === "stage.started" && run.status === "interrupted")) {
+      // The runner saves finalize -> null before emitting stage.completed. A process can exit between these writes.
+      finalized = event.stage === "finalize";
     }
   }
-  const captured = finalized ? capturedComposition(bundle) : undefined;
+  const captured = finalized && matchingPipeline ? capturedComposition(bundle) : undefined;
   return captured !== undefined && compositionArtifact(bundle, captured) !== undefined;
 }
 
@@ -166,7 +170,7 @@ export function projectHistoryBundle(
     persistence_warning: persistenceWarning,
     pipeline_id: bundle.run.pipeline_id,
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
-    resumable: bundle.run.status === "interrupted" || failedSeries || hasFailedCompositionCheckpoint(bundle),
+    resumable: bundle.run.status === "interrupted" || failedSeries || hasStoppedCompositionOutput(bundle),
     ...(seriesRecoveryAvailable ? { series_recovery_available: true } : {}),
     ...(context.series_supplement_available ? { series_supplement_available: true } : {}),
     schema_version: 1,

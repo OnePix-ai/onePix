@@ -523,15 +523,24 @@ it("uses durable generation operations and preserves pipeline dispatch as runnin
   await s.store.save(restored, tampered.revision);
   expect((await s.run()).status).toBe("unknown"); expect(s.counts().submits).toBe(1); expect(s.turns).toHaveLength(1);
 });
-it.each([undefined,{category:"permission" as const,http_status:403}])("retains a finite original kernel failure in the next model observation after restart without resubmitting (%j)",async provider_rejection=>{
+it.each([
+ [undefined,"provider_rejected"],
+ [{category:"permission",http_status:403},"provider_permission_denied"],
+ [{category:"quota",http_status:403},"provider_quota_exceeded"],
+ [{category:"unknown",http_status:403},"provider_rejected"],
+] as const)("retains a finite original kernel failure in the next model observation after restart without resubmitting (%j)",async (provider_rejection,disposition)=>{
  const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool,input:{query:"film"}},reply()]);
  s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Original pipeline",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("must not redispatch");}}]);
  expect((await s.run()).status).toBe("running");
  const state=(await s.sessions.get(id))!,operation=state.operations[0]!,outcome={status:"failed" as const,provider_receipt:operation.provider_receipt!,error:{code:"PROVIDER_REJECTED" as const,retryable:false,...(provider_rejection?{provider_rejection}:{})}};
  await s.dependencies.operations.recordOutcome({task_session_id:id,operation_id:operation.id,expected_revision:state.revision,outcome});
  const restarted=new runnerModule.CreationRunner({...s.dependencies,journal:new FileCreationJournalStore(s.root),sessions:new CreationSessionService({store:new FileCreationSessionStore(s.root),clock})});
- expect(await restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).toMatchObject({status:"yielded",reason:"reply"});
- expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:outcome}));
+ const resume=()=>restarted.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+ expect(await resume()).toMatchObject({status:"blocked",reason:"recovery_not_allowed"});
+ expect(s.turns).toHaveLength(1);
+ await restarted.message({task_session_id:id,event_id:"ask_about_saved_progress",text:"Which parts of the film are already saved?"});
+ expect(await resume()).toMatchObject({status:"yielded",reason:"reply"});
+ expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:outcome,disposition}));
  const rows=(await new FileCreationJournalStore(s.root).page(id,{limit:100})).items;
  expect(rows).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:outcome})}));
  expect(s.counts().submits).toBe(1);
@@ -1946,4 +1955,15 @@ it('hashes the current work reference with the same JSON semantics as the native
  vi.spyOn(s.dependencies.sessions,'get').mockImplementation(async task=>{const state=await read(task);if(state?.document.work_kind==='video')state.document.shots[0]!.caption_timing=undefined;return state;});
  expect(await s.run()).toMatchObject({reason:'reply'});const turn=s.turns[0]!;
  expect(turn.current_work_ref?.digest).toBe(createHash('sha256').update(canonicalCreationValue(turn.document)).digest('hex'));
+});
+
+it("passes the observed search disposition to the next decision without silently retrying the original search",async()=>{
+ const search={id:"web.search",version:"1.0.0"};
+ const execute=vi.fn(async()=>{throw Error("research_search_result_unavailable");});
+ const definition:AgentCommandDefinition<unknown,unknown>={...search,description:"Read public references",approval:"never",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({}),outputSchema:z.object({}),execute};
+ const command:CreationDecisionV2={schema_version:2,type:"command",assistant_message:"Find a source",tool:search,input:{}};
+ const s=await setup([command,reply()],undefined,undefined,[definition]);
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ expect(s.turns.at(-1)?.observations.at(-1)).toMatchObject({tool:search,status:"failed",disposition:"search_result_unavailable"});
+ expect(execute).toHaveBeenCalledOnce();
 });

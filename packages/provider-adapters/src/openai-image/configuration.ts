@@ -37,7 +37,8 @@ for (const modelId of ["chatgpt-image-latest", "gpt-image-1.5", "gpt-image-1-min
 for (const modelId of rangeModelIds) {
   reviewedConfigurations.set(modelId, parseConfiguration({
     schema_version: 1,
-    id: `openai-image.${modelId}`,
+    // Keep the catalog identifier safe for Agent history when the model version contains a dot.
+    id: `openai-image.${modelId.replaceAll(".", "-")}`,
     version: "1",
     dimensions: {
       kind: "range",

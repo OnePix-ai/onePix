@@ -389,6 +389,19 @@ it.each(["current-styled", "v1-styled", "approved-unstyled", "reused-source"] as
  // publication, current style selection or browser work from terminal verification fails.
  const completed=()=>f.host({resources:{resolve:f.resources.resolve.bind(f.resources),putJson:async()=>forbidden()},artifacts:{get:f.artifacts.get.bind(f.artifacts),list:f.artifacts.list.bind(f.artifacts),put:async()=>forbidden()},
   styles:{get:async()=>forbidden(),readRevision:async()=>forbidden()},catalog:{getDefault:async()=>forbidden()},runtimeResolver:async()=>forbidden(),bridge:{render:async()=>forbidden()}}).completed;
+ if (policy === "approved-unstyled") {
+   await f.tasks.saveRun({ ...run, status: "failed", error: { code: "WORKFLOW_FAILED", message: "Final event rejected", retryable: false } });
+   await completed().verifyStoppedPublication(parent.admission, output, signal());
+   await expect(completed().verifyStoppedPublication(parent.admission, { ...output, final_video: { ...output.final_video, digest: "0".repeat(64) } }, signal())).rejects.toThrow();
+   await expect(completed().verify(parent.admission, output, signal())).rejects.toThrow();
+   await f.tasks.saveRun({ ...run, status: "running" });
+   const observed = (await f.tasks.observeRunForRecovery(run.task_id))!;
+   await f.tasks.interruptObservedRun(observed, run.updated_at, async () => {}, () => {});
+   expect((await f.tasks.loadRun(run.task_id))?.status).toBe("interrupted");
+   await completed().verifyStoppedPublication(parent.admission, output, signal());
+   await expect(completed().verify(parent.admission, output, signal())).rejects.toThrow();
+   await f.tasks.saveRun(run);
+ }
  expect(await completed().verify(parent.admission,output,signal())).toEqual(output);
  if (policy === "v1-styled") {
    const { historicalScenePolicy } = await import("../../src/utility/composition/historical-scene-policy.js");

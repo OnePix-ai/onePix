@@ -130,10 +130,13 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       const constraints = openAiImageConfigurationFor(this.#model.model_id);
       const size = { width: request.width, height: request.height };
       selectImageGenerationSize(size, constraints, size);
-      if (
-        request.dimension_constraints !== undefined &&
-        canonicalProviderJson(request.dimension_constraints) !== canonicalProviderJson(constraints)
-      ) throw new TypeError();
+      if (request.dimension_constraints !== undefined) {
+        const supplied = request.dimension_constraints;
+        const normalized = constraints.dimensions.kind === "range" && supplied.id === `openai-image.${this.#model.model_id}`
+          ? { ...supplied, id: constraints.id }
+          : supplied;
+        if (canonicalProviderJson(normalized) !== canonicalProviderJson(constraints)) throw new TypeError();
+      }
       assertParameterCombination(parameters);
     } catch {
       throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);

@@ -1,4 +1,4 @@
-import {summarizeCreationProcess} from "./creation-process-summary.js";
+import {originalProcessAction,summarizeCreationProcess} from "./creation-process-summary.js";
 import {
   creationCurrentWorkViewSchema,
   creationJournalCardPageSchema,
@@ -421,7 +421,7 @@ function projectJournalEvent(
       return processCard(event, "Creation continued", "running");
     case "continuation.yield":
       if(payload.reason==="repeated_success_no_progress")return processCard(event,"Creation paused: repeated successful operations made no work progress","yielded");
-      return processCard(event, payload.reason==="recovery_exhausted"?"Automatic recovery paused after no progress":payload.reason==="recovery_not_allowed"?"Creation paused: permission, configuration or budget requires attention":"Creation paused", "yielded");
+      return processCard(event, payload.reason==="recovery_exhausted"?"Automatic recovery paused after no progress":payload.reason==="recovery_not_allowed"?"Creation paused: original operation requires attention":"Creation paused", "yielded");
     case "continuation.finish":
       return payload.reason === "failed"
         ? processCard(event, "Creation failed", "failed")
@@ -451,6 +451,7 @@ function projectJournalEvent(
       };
     case "action.intent":
       return processCard(event, "Action started", "running");
+    case "action.reconciliation":
     case "action.observation": {
       const output=payload.output;
       const rejected=output!==null&&typeof output==="object"&&!Array.isArray(output)&&output.applied===false&&output.rejection!==null&&typeof output.rejection==="object";
@@ -499,8 +500,10 @@ export function projectCreationJournalPage(
     items: events.flatMap((event) => {
       const card = projectJournalEvent(event, options);
       if(card===undefined)return [];
-      const summary=card.kind==="process"?summarizeCreationProcess(event,originals,card.status==="completed"):undefined;
-      return [{...card,...(summary?{summary}:{})}];
+      const linked=card.kind==="process"?originalProcessAction(event,originals):undefined;
+      if(event.payload.type==="action.reconciliation"&&!linked)return [];
+      const summary=card.kind==="process"?summarizeCreationProcess(event,originals,card.status==="completed",linked):undefined;
+      return [{...card,...(linked?{action_event_id:linked.action.event_id}:{}),...(summary?{summary}:{})}];
     }),
     ...(page.next_cursor === undefined ? {} : { next_cursor: page.next_cursor }),
     schema_version: 2,

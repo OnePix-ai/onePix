@@ -9,6 +9,8 @@ import { FileTaskSessionStore } from "@onepix/persistence";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import { creationFixture } from "../../../../packages/domain/test/creation-fixture.js";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
+import { openAiImageConfigurationFor } from "../../../../packages/provider-adapters/src/openai-image/configuration.js";
+import { openAiImageProductionCapabilityFor } from "../../../../packages/provider-adapters/src/openai-image/production-capability.js";
 import { createProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import { createProfileFromTemplate, modelCapabilityFingerprint, parseTokenPlanOpenAiModelCatalog } from "@onepix/provider-adapters";
 import type { ModelDescriptor, ProviderConfigSnapshot, ProviderRegistryLease, TextGenerationPort } from "@onepix/model-ports";
@@ -45,13 +47,13 @@ function fixture(models: ReadonlyArray<{ id: string; state?: "supported" | "unsu
   return snapshotFixture(proven);
 }
 
-function snapshotFixture(snapshot: ProviderConfigSnapshot) {
+function snapshotFixture(snapshot: ProviderConfigSnapshot, media: Pick<ProviderRegistryLease, "imageConfiguration" | "productionCapabilities"> = {}) {
   const state = { retained: 0, released: 0, restored: 0, resolved: [] as string[], generated: 0 };
   const unused = (): never => { throw Error("unrelated_provider_capability"); };
   let transform = (model: ModelDescriptor) => model;
   let transport: TextGenerationPort["generate"] = async () => { throw Error("unexpected_model_dispatch"); };
   const lease = (source: ProviderConfigSnapshot): ProviderRegistryLease => ({
-    snapshot: source, snapshot_id: source.snapshot_id, defaults: source.defaults, workflow_catalog: [],
+    ...media, snapshot: source, snapshot_id: source.snapshot_id, defaults: source.defaults, workflow_catalog: [],
     catalog: source.profiles.flatMap(profile => profile.models.map(model => ({ alias: profile.alias, profile_id: profile.profile_id, model: transform(model) }))),
     retain: unused, release: () => { state.released++; }, resolveText: selected => {
       state.resolved.push(selected.model_id);
@@ -66,6 +68,22 @@ function snapshotFixture(snapshot: ProviderConfigSnapshot) {
   } });
   return { factory, snapshot, state, transformCatalog(next: typeof transform) { transform = next; }, respond(next: typeof transport) { transport = next; } };
 }
+
+it("keeps Agent planning available with all reviewed default OpenAI Image models enabled", async () => {
+  const text = fixture([{ id: "entry-model", state: "supported" }], "entry-model").snapshot;
+  const visual = createProfileFromTemplate({ alias: "Controlled image", profile_id: `provider_profile_${"c".repeat(26)}`, template_id: "openai-image" });
+  const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, defaults: text.defaults, agent_defaults: text.agent_defaults,
+    profiles: [...text.profiles, { ...visual, enabled: true, credential_ref: `credential_${"d".repeat(26)}` }] });
+  const { factory } = snapshotFixture(snapshot, {
+    imageConfiguration: selected => openAiImageConfigurationFor(selected.model_id),
+    productionCapabilities: selected => openAiImageProductionCapabilityFor(selected.model_id),
+  });
+  const availability = await factory.availability();
+  expect(availability).toMatchObject({ available: true, planning_default: selection("entry-model") });
+  if (!availability.available) throw Error("planning_unavailable");
+  expect(availability.capability_catalog.filter(row => row.provider_id === visual.provider_id).map(row => row.model_id).sort())
+    .toEqual(visual.models.map(model => model.model_id).sort());
+});
 
 it.each(["discovered", "stored"] as const)("admits a %s DeepSeek planning default for an actual request while retaining unknown evidence", async source => {
   const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({

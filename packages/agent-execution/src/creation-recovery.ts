@@ -1,3 +1,4 @@
+import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import type {CreationJournalEventV2} from "@onepix/agent-contracts";
 import {CreationSuccessRepetition} from "./creation-success-repetition.js";
 
@@ -5,7 +6,7 @@ type Chain={stage:string;revision:number;tool:string;attempts:number;retryable:b
 const record=(value:unknown):Record<string,unknown>|undefined=>value!==null&&typeof value==="object"&&!Array.isArray(value)?value as Record<string,unknown>:undefined;
 const cannotRecover=/AUTHORIZATION_DENIED|BUDGET_EXCEEDED|AUTHENTICATION_FAILED|PERMISSION_DENIED|QUOTA_EXCEEDED|CONFIG_INVALID|not_authorized|scope_denied|action_not_owned|cancelled|invalid_credentials|protected_resource|operation_conflict/iu;
 function retryable(output:unknown,tool:string):boolean{
- const value=record(output),rejection=record(value?.rejection);return !(tool.startsWith("workspace.")&&value?.status==="denied")&&value?.retryable!==false&&!cannotRecover.test(`${value?.code??""} ${value?.reason??""} ${value?.status??""} ${record(value?.error)?.code??""} ${record(value?.failure)?.code??""} ${rejection?.code??""} ${rejection?.reason??""}`);
+ const value=record(output),rejection=record(value?.rejection);return !(tool.startsWith("workspace.")&&value?.status==="denied")&&!creationOperationOutcome("failed",output,tool).deniesRetry&&!cannotRecover.test(`${value?.code??""} ${value?.reason??""} ${value?.status??""} ${record(value?.error)?.code??""} ${record(value?.failure)?.code??""} ${rejection?.code??""} ${rejection?.reason??""}`);
 }
 function unapplied(output:unknown):boolean{const value=record(output);return value?.applied===false||value?.saved===false||value?.rejection!==undefined;}
 function downloadedMedia(output:unknown):boolean{

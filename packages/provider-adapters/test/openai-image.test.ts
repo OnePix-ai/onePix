@@ -1,4 +1,4 @@
-import {openAiImageConfiguration} from "../src/openai-image/configuration.js";
+import {openAiImageConfiguration, openAiImageConfigurationFor} from "../src/openai-image/configuration.js";
 import { createHash } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
@@ -1047,6 +1047,24 @@ describe("OpenAI Image input validation", () => {
 
     await expectFailure(adapter.generate(request, new AbortController().signal), "CONFIG_INVALID", false);
     expect(http.requests).toHaveLength(0);
+  });
+
+  it("validates the exact retained dimension configuration for a versioned image model", async () => {
+    const model = { ...MODEL, model_id: "gpt-image-2.6-sunburst" };
+    const http = new ScriptedMediaHttp(imageReply(), imageReply());
+    const { adapter } = adapterFor(http, { model, profile: { ...PROFILE, models: [model] }, protocol: binding(model) });
+    const current = openAiImageConfigurationFor(model.model_id);
+    const retained = { ...current, id: "openai-image.gpt-image-2.6-sunburst" };
+    const request = { ...REQUEST, selection: { ...REQUEST.selection, model_id: model.model_id } };
+    const signal = new AbortController().signal;
+    for (const invalid of [{ ...retained, version: "foreign" }, { ...retained, id: "openai-image.gpt-image-2.6-flare" }]) {
+      await expectFailure(adapter.generate({ ...request, dimension_constraints: invalid }, signal), "CONFIG_INVALID", false);
+    }
+    expect(http.requests).toHaveLength(0);
+    for (const configuration of [current, retained]) {
+      await adapter.generate({ ...request, dimension_constraints: configuration }, signal);
+    }
+    expect(http.requests).toHaveLength(2);
   });
 
   it("binds only the actual adapter dimension declaration before dispatch",async()=>{
