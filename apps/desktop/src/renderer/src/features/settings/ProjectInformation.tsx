@@ -43,8 +43,6 @@ export function ProjectInformation({
         <h2 id="project-information-heading">
           {t("projectInformation.heading")}
         </h2>
-        <UpdateStatus api={updateApi} />
-        {cliSkillApi === undefined ? null : <CliSkillSettings api={cliSkillApi} />}
         <dl className="project-information__details">
           {PROJECT_DETAILS.map((detail) => (
             <div className="project-information__detail" key={detail.label}>
@@ -67,6 +65,8 @@ export function ProjectInformation({
             </div>
           ))}
         </dl>
+        <UpdateStatus api={updateApi} />
+        {cliSkillApi === undefined ? null : <CliSkillSettings api={cliSkillApi} />}
       </div>
     </section>
   );

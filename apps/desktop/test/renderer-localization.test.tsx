@@ -274,8 +274,7 @@ describe("Renderer task localization", () => {
     const projectInformation = await screen.findByRole("region", {
       name: "关于 onePix",
     });
-    expect(within(projectInformation).getByRole("heading", { name: "更新" }))
-      .toBeDefined();
+    const updates = within(projectInformation).getByRole("heading", { name: "更新" });
     expect(within(projectInformation).getByRole("button", { name: "检查更新" }))
       .toBeDefined();
     expect(within(projectInformation).getByText("当前版本 0.1.0")).toBeDefined();
@@ -290,6 +289,10 @@ describe("Renderer task localization", () => {
     const repositoryLink = within(projectInformation).getByRole("link", {
       name: "https://github.com/OnePix-ai/onePix",
     });
+    expect(repositoryLink.compareDocumentPosition(updates) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(updates.compareDocumentPosition(cliSkill) &
+      Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(repositoryLink).toHaveProperty(
       "href",
       "https://github.com/OnePix-ai/onePix",
