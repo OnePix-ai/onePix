@@ -131,7 +131,9 @@ function InstallCliSkillDialog({
     let active = true;
     void api.status().then((status) => {
       if (!active) return;
-      setDiscovery(status);
+      const agents = status.agents.filter((agent) => agent.can_install !== false);
+      setDiscovery({ ...status, agents });
+      setSelected((current) => current.filter((id) => agents.some((agent) => agent.id === id)));
       onDetectMode(status.mode);
     }, () => {
       if (active) setDiscovery("error");
@@ -201,10 +203,7 @@ function InstallCliSkillDialog({
         <fieldset className="cli-skill-dialog__agents" disabled={installing}>
           <legend>{t("settings.cliSkill.detectedAgents")}</legend>
           {agents.map((agent) => {
-            const manualImport = agent.can_install === false;
-            const status = manualImport
-              ? t("settings.cliSkill.manualImport")
-              : agent.installed ? t("settings.cliSkill.installed") : undefined;
+            const status = agent.installed ? t("settings.cliSkill.installed") : undefined;
             const statusId = status === undefined ? undefined : `${headingId}-${agent.id}`;
             return (
               <div className="cli-skill-dialog__agent" key={agent.id}>
@@ -212,7 +211,6 @@ function InstallCliSkillDialog({
                   <input
                     aria-describedby={statusId}
                     checked={selected.includes(agent.id)}
-                    disabled={manualImport}
                     onChange={(event) => {
                       const checked = event.currentTarget.checked;
                       setSelected((current) => checked
@@ -247,7 +245,7 @@ function InstallCliSkillDialog({
           >
             {t("common.retry")}
           </button>
-        ) : (
+        ) : agents.length === 0 ? null : (
           <button
             className="action-button"
             disabled={installing || selected.length === 0}
