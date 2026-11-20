@@ -211,7 +211,7 @@ const MAC_FRAMEWORK_LINKS = new Map([
   ["Squirrel.framework/Versions/Current", "A"],
 ]);
 const EXPECTED_API_KEYS = [
-  "agent", "app", "batch", "health", "history", "project", "providers",
+  "agent", "app", "batch", "cliSkill", "health", "history", "project", "providers",
   "resource", "searchConnectors", "settings", "storage", "task",
   "taskResources", "taskSession", "templates", "updates",
 ];

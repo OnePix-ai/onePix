@@ -4509,12 +4509,14 @@ describe("Standard Quick Create", () => {
   });
 
   it("keeps the surface path-free, single-document, compact, and icon-backed", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
     const workbench = renderWorkbench();
     await readyForm();
     expect(Object.keys(window.onePix).sort()).toEqual([
       "agent",
       "app",
       "batch",
+      "cliSkill",
       "health",
       "history",
       "project",

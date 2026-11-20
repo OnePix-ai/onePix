@@ -465,6 +465,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       "agent",
       "app",
       "batch",
+      "cliSkill",
       "health",
       "history",
       "project",
