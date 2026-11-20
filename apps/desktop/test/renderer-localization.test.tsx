@@ -83,6 +83,11 @@ function localizedApi(settings: OnePixApi["settings"] = {
     },
     taskSession: { list: async () => ({ schema_version: 1, items: [] }) } as unknown as OnePixApi["taskSession"],
     app,
+    cliSkill: {
+      status: async () => ({ mode: "packaged", agents: [] }),
+      install: async (agentIds) => ({ installed: agentIds }),
+      download: async () => ({ saved: false }),
+    },
     batch: {
       cancel: async (batchId) => ({ batch_id: batchId }),
       start: async () => ({ batch_id: "batch_localized" }),
@@ -274,6 +279,10 @@ describe("Renderer task localization", () => {
     expect(within(projectInformation).getByRole("button", { name: "检查更新" }))
       .toBeDefined();
     expect(within(projectInformation).getByText("当前版本 0.1.0")).toBeDefined();
+    const cliSkill = within(projectInformation).getByRole("region", { name: "CLI Skill" });
+    expect(await within(cliSkill).findByText("正式 Skill 调用本机 onePix CLI。")).toBeDefined();
+    expect(within(cliSkill).getByRole("button", { name: "安装" })).toBeDefined();
+    expect(within(cliSkill).getByRole("button", { name: "下载" })).toBeDefined();
     expect(within(projectInformation).getByRole("img", {
       name: "onePix / 一素 项目图标",
     })).toBeDefined();

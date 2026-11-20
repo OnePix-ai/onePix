@@ -1,4 +1,5 @@
 import {documentRuntimeAssets} from "./src/build/document-runtime.js";
+import {agentCliRuntimeAssets} from "./src/build/agent-cli-runtime.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -165,6 +166,10 @@ export default defineConfig({
     resolve: {
       alias: [
         {
+          find: /^playwright-core$/u,
+          replacement: desktopPath("src/main/agent-cli-chromium.ts"),
+        },
+        {
           find: /^bufferutil$/u,
           replacement: desktopPath("src/build/ws-optional-peer-shim.ts"),
         },
@@ -211,8 +216,14 @@ export default defineConfig({
         input: {
           index: desktopPath("src/main/index.ts"),
           utility: desktopPath("src/utility/index.ts"),
+          "agent-cli-chromium": desktopPath("src/main/agent-cli-chromium.ts"),
         },
-        plugins: [mainBuildInputs(), mainEsmShim(), documentRuntimeAssets(repositoryRoot,desktopPath("out/document-runtime"))],
+        plugins: [
+          mainBuildInputs(),
+          mainEsmShim(),
+          documentRuntimeAssets(repositoryRoot, desktopPath("out/document-runtime")),
+          agentCliRuntimeAssets(repositoryRoot, desktopPath("out/agent-cli-runtime")),
+        ],
       },
     },
   },

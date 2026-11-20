@@ -855,6 +855,7 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api)).toEqual([
       "agent",
       "taskSession",
+      "cliSkill",
       "app",
       "batch",
       "health",
@@ -871,6 +872,7 @@ describe("createOnePixApi", () => {
       "updates",
     ]);
     expect(Object.keys(api.batch)).toEqual(["start", "cancel", "subscribe"]);
+    expect(Object.keys(api.cliSkill ?? {})).toEqual(["status", "install", "download"]);
     expect(Object.keys(api.health)).toEqual(["get"]);
     expect(Object.keys(api.history).sort()).toEqual([
       "deleteTask",

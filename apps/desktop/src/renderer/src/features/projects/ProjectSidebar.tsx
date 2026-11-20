@@ -8,6 +8,7 @@ import type { ProjectId, TaskSessionId } from "@onepix/domain";
 import {
   FolderPlus,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
 } from "lucide-react";
@@ -69,7 +70,7 @@ export function ProjectSidebar({
   const [searchFailed, setSearchFailed] = useState(false);
   const [searchNext, setSearchNext] = useState<string>();
   const [searchPageBusy, setSearchPageBusy] = useState(false);
-  const [projectHistoryRevision, setProjectHistoryRevision] = useState(0);
+  const [sidebarHistoryRevision, setSidebarHistoryRevision] = useState(0);
   const listGeneration = useRef(0);
   const pickGeneration = useRef(0);
   const projectsRef = useRef<readonly RendererProjectSummaryV1[] | undefined>(
@@ -111,7 +112,7 @@ export function ProjectSidebar({
       clearTimeout(timer);
       if (searchGeneration.current === generation) searchGeneration.current += 1;
     };
-  }, [api.taskSession, historyRefreshRevision, observeSummaries, search]);
+  }, [api.taskSession, historyRefreshRevision, observeSummaries, search, sidebarHistoryRevision]);
 
   const loadMoreSearch = async (): Promise<void> => {
     if (!searchNext || searchPageBusy) return;
@@ -164,6 +165,11 @@ export function ProjectSidebar({
     };
   }, [loadProjects]);
 
+  const refreshProjectsAndTasks = (): void => {
+    loadProjects();
+    setSidebarHistoryRevision((revision) => revision + 1);
+  };
+
   const pickFolder = async (): Promise<void> => {
     if (picking) return;
     const generation = ++pickGeneration.current;
@@ -212,15 +218,17 @@ export function ProjectSidebar({
         ? nextProject
         : project
     );
+    listGeneration.current += 1;
     commitProjects(next);
   };
 
   const removeProject = (projectId: ProjectId): void => {
     const current = projectsRef.current;
     if (current !== undefined) {
+      listGeneration.current += 1;
       commitProjects(current.filter(({ project_id }) => project_id !== projectId));
     }
-    setProjectHistoryRevision((revision) => revision + 1);
+    setSidebarHistoryRevision((revision) => revision + 1);
     onProjectRemoved(projectId);
   };
   const searchRows = sidebarTaskRows(
@@ -258,16 +266,27 @@ export function ProjectSidebar({
       </label>
       <div className="project-section-heading">
         <span>{t("workspace.projects")}</span>
-        <button
-          aria-label={t("workspace.project.create")}
-          className="icon-button"
-          disabled={picking}
-          onClick={() => void pickFolder()}
-          title={t("workspace.project.create")}
-          type="button"
-        >
-          <FolderPlus aria-hidden="true" size={16} />
-        </button>
+        <div className="project-section-actions">
+          <button
+            aria-label={t("workspace.project.refresh")}
+            className="icon-button"
+            onClick={refreshProjectsAndTasks}
+            title={t("workspace.project.refresh")}
+            type="button"
+          >
+            <RefreshCw aria-hidden="true" size={16} />
+          </button>
+          <button
+            aria-label={t("workspace.project.create")}
+            className="icon-button"
+            disabled={picking}
+            onClick={() => void pickFolder()}
+            title={t("workspace.project.create")}
+            type="button"
+          >
+            <FolderPlus aria-hidden="true" size={16} />
+          </button>
+        </div>
       </div>
       <div
         className="project-scroll-region"
@@ -341,7 +360,7 @@ export function ProjectSidebar({
           kindForTask={kindForTask}
           api={api}
           destination={destination}
-          historyRefreshKey={`${historyRefreshRevision}:${projectHistoryRevision}:${refreshRevision}`}
+          historyRefreshKey={`${historyRefreshRevision}:${sidebarHistoryRevision}:${refreshRevision}`}
           newTaskDisabled={newTaskDisabled}
           onNavigate={onNavigate}
           {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}

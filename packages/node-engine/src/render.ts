@@ -11,6 +11,7 @@ import {assertRenderGrantMatchesRequest} from "./internal/main/render-window/boo
 import {createStandaloneFileRenderHost,standaloneRenderOrigin} from "./internal/main/render-window/standalone-host-assets.js";
 import {createScopedProtocolHandlers,RenderGrantRegistry,type ActiveRenderGrant,type VerifiedContentPort,type VerifiedTemplateBundleLoader} from "./internal/main/protocols/index.js";
 const origin=standaloneRenderOrigin;
+export type StandaloneChromiumLaunchPort=Pick<typeof chromium,"launch">;
 export function logicalRenderUrl(raw:string):string{
  const url=new URL(raw);
  if(url.origin!==origin||url.username||url.password||url.search||url.hash||!raw.startsWith(`${origin}/`)||raw.includes("\\"))throw Error("render_url_denied");

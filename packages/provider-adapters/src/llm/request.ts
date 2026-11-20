@@ -1,6 +1,7 @@
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import { encodeProviderTextBody } from "../http/text-request-body.js";
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
+import { chatCompletionBody, usesOfficialOpenAiChat } from "./chat-completion-body.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
 import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import type {
@@ -84,18 +85,17 @@ function buildLlmChatRequestWithMode(
     );
     const deadline = snapshotDeadline(deadlineValue);
     const common = buildRequestCommon(authority.binding, authority.profile, deadline);
-    const body = encodeProviderTextBody({
-      ...resolveTextReasoning(authority.model, authority.request.reasoning, "chat-completions", authority.request.response_format, authority.request.max_output_tokens).parameters,
-      max_tokens: authority.request.max_output_tokens,
-      messages: [{ content: authority.request.prompt, role: "user" }],
-      model: authority.request.selection.model_id,
-      n: 1,
-      ...(authority.request.response_format === "json"
-        ? { response_format: { type: "json_object" } }
-        : {}),
+    const { model, profile, request } = authority;
+    const body = encodeProviderTextBody(chatCompletionBody({
+      contract: usesOfficialOpenAiChat(profile) ? "openai" : "chat-completions",
+      modelId: model.model_id,
+      prompt: request.prompt,
+      json: request.response_format === "json",
       stream,
-      temperature: authority.request.temperature,
-    });
+      reasoning: resolveTextReasoning(model, request.reasoning, "chat-completions", request.response_format, request.max_output_tokens, profile).parameters,
+      maxTokens: request.max_output_tokens,
+      temperature: request.temperature,
+    }));
     return Object.freeze({
       ...common,
       body,
@@ -386,10 +386,14 @@ export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding,
   const profile = pinLlmProfile(profileValue);
   assertBindingMatchesProfile(binding, profile);
   const models = profile.models.filter((model) => model.model_id === modelId);
-  if (models.length !== 1 || models[0]!.provider_id !== profile.provider_id || models[0]!.adapter.id !== profile.adapter.id || models[0]!.adapter.version !== profile.adapter.version) throw invalidChatRequest();
+  const model = models[0];
+  if (!model || models.length !== 1 || model.provider_id !== profile.provider_id || model.adapter.id !== profile.adapter.id || model.adapter.version !== profile.adapter.version) throw invalidChatRequest();
+  const reasoning = resolveTextReasoning(model, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768, profile);
+  const contract = usesOfficialOpenAiChat(profile) ? "openai" : "chat-completions";
   return Object.freeze({
     ...buildRequestCommon(binding, profile, snapshotDeadline(deadlineValue)),
-    body: jsonObjectProbeBody(modelId, nonce, false, executionConfig, resolveTextReasoning(models[0]!, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768).parameters), headers: Object.freeze({ accept: "application/json", "content-type": "application/json" }),
+    body: jsonObjectProbeBody(modelId, nonce, contract, executionConfig, reasoning.parameters),
+    headers: Object.freeze({ accept: "application/json", "content-type": "application/json" }),
     method: "POST" as const, operation: "non-idempotent-submit" as const, redirectPolicy: "reject" as const,
     target: codecFor(binding).chatTarget(profile),
   });

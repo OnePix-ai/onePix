@@ -18,7 +18,7 @@
   ],
   "model_id": "openai-fixture-model",
   "protocol_source": { "reviewed_at": "2026-08-15", "url": "https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create" },
-  "request": { "body": "{\"max_tokens\":64,\"messages\":[{\"content\":\"Return one quiet city.\",\"role\":\"user\"}],\"model\":\"openai-fixture-model\",\"n\":1,\"stream\":false,\"temperature\":0.25}", "credential_placement": { "kind": "bearer" }, "headers": { "accept": "application/json", "content-type": "application/json" }, "method": "POST", "target": "https://api.openai.com/v1/chat/completions" },
+  "request": { "body": "{\"max_completion_tokens\":64,\"messages\":[{\"content\":\"Return one quiet city.\",\"role\":\"user\"}],\"model\":\"openai-fixture-model\",\"stream\":false}", "credential_placement": { "kind": "bearer" }, "headers": { "accept": "application/json", "content-type": "application/json" }, "method": "POST", "target": "https://api.openai.com/v1/chat/completions" },
   "response": { "body": "{\"choices\":[{\"finish_reason\":\"stop\",\"index\":0,\"message\":{\"content\":\"Quiet city\",\"role\":\"assistant\"}}],\"model\":\"openai-fixture-model\",\"usage\":{\"completion_tokens\":2,\"prompt_tokens\":4,\"total_tokens\":6}}", "expected": { "adapter": { "id": "llm-text", "version": "1.0.0" }, "diagnostics": [], "response": "Quiet city", "response_format": "text", "usage": { "input_tokens": 4, "output_tokens": 2, "total_tokens": 6 } }, "headers": {}, "status": 200 },
   "template_id": "openai",
   "template_version": 1

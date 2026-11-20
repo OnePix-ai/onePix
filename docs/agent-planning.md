@@ -223,6 +223,45 @@ to redispatch the original operation. See the
 [current CLI schemas](../packages/agent-execution/src/cli.ts) and
 [standalone installation contract](../packages/node-engine/src/standalone.ts).
 
+## Third-party Agent Skill
+
+In **Settings → CLI Skill**, install to selected Agents detected on the machine or
+save a ZIP for manual installation. A packaged app exports `onepix-cli` and the
+development app exports `onepix-cli-dev`. The Skill uses the local app's compiled
+CLI and the same `.onepix` data root as that app. The ZIP contains a standard
+`SKILL.md` folder and a binding to the local app. Re-export it on the destination
+machine if the app path has changed.
+
+The installer targets user-level Skills for [Codex](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills),
+[Claude Code](https://code.claude.com/docs/en/skills), [Cursor](https://cursor.com/docs/skills),
+[Gemini CLI](https://geminicli.com/docs/cli/using-agent-skills/), existing Windsurf installations,
+[千问办公](https://docs.qwenwork.cn/features/skills), [Qwen Code](https://platform.qianwenai.com/docs/developer-guides/clients-and-developer-tools/qwen-code),
+[WorkBuddy](https://lbs.qq.com/article?id=1274), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md),
+and [OpenCode](https://opencode.ai/docs/skills/#discovery). For [豆包工作](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills),
+extract the ZIP and import the Skill folder from the Agent's Skills panel.
+The Agent needs local shell access and Node.js for the launcher.
+
+You can also run the [source-only launcher](../skills/onepix-cli-dev/SKILL.md) from
+the checkout. On a fresh checkout, follow the [source development requirements](../README.md#源码开发环境)
+and run the following commands.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm native-fs-guard:build -- --host
+pnpm ffmpeg:provision -- --target "$(node -p 'process.platform + "-" + process.arch')"
+node scripts/build-node-render-host.mjs
+node skills/onepix-cli-dev/scripts/onepix.mjs capabilities
+node skills/onepix-cli-dev/scripts/onepix.mjs models video
+```
+
+`models` reads the saved model catalog and returns a onePix Settings hint when
+there are no matching candidates. When another requested setting is uncertain,
+the Skill directs the user to the relevant onePix setup or task workspace. For
+authenticated production, set `ONEPIX_CREDENTIALS_FILE` to a local version 1
+credential envelope or provide an inherited descriptor with `--credential-fd`.
+The launcher forwards the descriptor to the local CLI. The project sidebar's
+refresh button reloads projects, open task groups, and task search from disk.
+
 ## Verification
 
 To compare task cohorts, use the [offline journey report](../scripts/quality/agent-creation/journey.md).

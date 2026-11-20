@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { type SafeProviderProfileV4, type TextExecutionConfigV1 } from "@onepix/model-ports";
+import { ProviderOperationError, type SafeProviderProfileV4, type TextExecutionConfigV1 } from "@onepix/model-ports";
 import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, modelCapabilityFingerprint, resolveModelCapability, ProviderConcurrencyRegistry, verifyModelJsonObjectCapability, type ProviderSemaphoreClock } from "@onepix/provider-adapters";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "@onepix/provider-adapters/node";
 
@@ -48,13 +48,82 @@ describe("explicit bounded JSON Object verification", () => {
     expect(observation).toMatchObject({ schema_version: 1, state: "supported", source: "probe", feature: "json_object", execution_fingerprint: modelCapabilityFingerprint(profile, profile.models[0]!), reason: "verified-json-object" });
     expect(calls).toHaveLength(1);
     const body = JSON.parse(new TextDecoder().decode(calls[0]!.body)) as Record<string, unknown>;
-    expect(body).toMatchObject({ response_format: { type: "json_object" }, model: "arbitrary-image-id", stream: false, n: 1, temperature: 0 });
-    expect(body.max_tokens ?? body.max_completion_tokens).toBe(256);
+    expect(body).toMatchObject({ response_format: { type: "json_object" }, model: "arbitrary-image-id", stream: false, ...(templateId === "openai" ? {} : { n: 1, temperature: 0 }) });
+    expect(body.max_tokens ?? body.max_completion_tokens).toBe(templateId === "openai" ? 2048 : 256);
     expect(body).not.toHaveProperty("tools");
     expect(calls[0]!.redirectPolicy).toBe("reject");
     expect(calls[0]!.limits.total_timeout_ms).toBeLessThanOrEqual(30000);
     expect(calls[0]!.credential?.credential_ref).toBe(profile.credential_ref);
     expect(profile).toEqual(original);
+  });
+  it.each(["openai", "openai-compatible"])("probes GPT-6.2 Sol at OpenAI through the saved proxy with a reasoning output allowance (%s)", async (templateId) => {
+    const original = profileFor(templateId);
+    const proxy = { origin: "http://127.0.0.1:10808" };
+    const model = { ...original.models[0]!, model_id: "gpt-6.2-sol" };
+    const profile: SafeProviderProfileV4 = {
+      ...original,
+      endpoint: { kind: "https", origin: "https://api.openai.com", proxy },
+      models: [model],
+    };
+    const { calls, run } = harness(profile, async input => {
+      const wire = JSON.parse(new TextDecoder().decode(input.body)) as Record<string, unknown>;
+      if ("temperature" in wire || "max_tokens" in wire || "n" in wire) {
+        return response({ error: { code: "unsupported_parameter", param: "temperature" } }, 400);
+      }
+      return completion(input);
+    });
+
+    expect(await run()).toMatchObject({ state: "supported", reason: "verified-json-object" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.proxy).toEqual(proxy);
+    expect("target" in calls[0]! ? calls[0]!.target.href : undefined).toBe("https://api.openai.com/v1/chat/completions");
+    const body = JSON.parse(new TextDecoder().decode(calls[0]!.body));
+    expect(body).toMatchObject({
+      model: "gpt-6.2-sol", max_completion_tokens: 2048, response_format: { type: "json_object" }, stream: false,
+    });
+    expect(body).not.toHaveProperty("reasoning_effort");
+    expect(body).not.toHaveProperty("n");
+  });
+  it.each(["gpt-6.1-sol", "gpt-6.1-terra", "gpt-5.6-sol", "chat-latest", "o3-mini"])(
+    "verifies %s with a single compatible OpenAI request", async modelId => {
+      const original = profileFor("openai");
+      const profile = { ...original, models: [{ ...original.models[0]!, model_id: modelId }] };
+      const { calls, run } = harness(profile, async input => {
+        const wire = JSON.parse(new TextDecoder().decode(input.body));
+        if (wire.max_completion_tokens === undefined || "max_tokens" in wire || "n" in wire || "temperature" in wire) {
+          return response({ error: { code: "unsupported_parameter", message: "unsupported parameter" } }, 400);
+        }
+        return completion(input);
+      });
+      expect((await run()).state).toBe("supported");
+      expect(calls).toHaveLength(1);
+    },
+  );
+  it("preserves the requested GPT-6.2 probe allowance when low replaces unsupported reasoning effort", async () => {
+    const original = profileFor("openai");
+    const profile: SafeProviderProfileV4 = {
+      ...original,
+      models: [{
+        ...original.models[0]!, model_id: "gpt-6.2-astra",
+        reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["none", "high"] },
+      }],
+    };
+    const { calls, run } = harness(profile, async input => completion(input));
+    const config: TextExecutionConfigV1 = {
+      schema_version: 1, protocol: "chat-completions", response_format: "json", max_output_tokens: 2048,
+      reasoning: { schema_version: 1, mode: "fast" },
+    };
+    expect(await run(new AbortController().signal, config)).toMatchObject({ state: "supported", execution_config: config });
+    expect(JSON.parse(new TextDecoder().decode(calls[0]!.body))).toMatchObject({ max_completion_tokens: 2048, reasoning_effort: "low" });
+  });
+  it("keeps the compatible gateway request contract for the same model ID outside OpenAI", async () => {
+    const original = profileFor("openai-compatible");
+    const profile = { ...original, models: [{ ...original.models[0]!, model_id: "gpt-6.2-sol" }] };
+    const { calls, run } = harness(profile, async input => completion(input));
+    expect((await run()).state).toBe("supported");
+    expect(JSON.parse(new TextDecoder().decode(calls[0]!.body))).toMatchObject({
+      model: "gpt-6.2-sol", max_tokens: 256, temperature: 0, n: 1,
+    });
   });
   it.each([
     ["OpenAI canonical alias", "openai", "gpt-4.1-mini", "gpt-4.1-mini-2025-04-14"],
@@ -121,7 +190,7 @@ describe("explicit bounded JSON Object verification", () => {
 });
 
 it.each([8192, 16384])("bounds thinking verification to the %s-token model window", async context_window_tokens => {
-  const original = profileFor("openai");
+  const original = profileFor("openai-compatible");
   const model = { ...original.models[0]!, context_window_tokens, reasoning_capability: { schema_version: 1 as const, dialect: "thinking-budget" as const, json_mode: "supported" as const, minimum_budget_tokens: 1024, maximum_budget_tokens: 16000 } };
   const profile = { ...original, models: [model] };
   const { calls, run } = harness(profile, async input => completion(input));
@@ -133,7 +202,7 @@ it.each([8192, 16384])("bounds thinking verification to the %s-token model windo
 });
 
 it("normalizes an explicit oversized probe configuration before fingerprinting the actual small-window request", async () => {
-  const original = profileFor("openai");
+  const original = profileFor("openai-compatible");
   const model = { ...original.models[0]!, context_window_tokens: 8192, reasoning_capability: { schema_version: 1 as const, dialect: "thinking-budget" as const, json_mode: "supported" as const, minimum_budget_tokens: 1024, maximum_budget_tokens: 16000 } };
   const profile = { ...original, models: [model] };
   const raw = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: { schema_version: 1 as const, mode: "auto" as const, effort: "high" as const }, max_output_tokens: 32768 };
@@ -142,4 +211,34 @@ it("normalizes an explicit oversized probe configuration before fingerprinting t
   const actual = { ...raw, max_output_tokens: 2048 };
   expect(observation).toMatchObject({ state: "supported", execution_config: actual, execution_fingerprint: modelCapabilityFingerprint(profile, model, actual) });
   expect(JSON.parse(new TextDecoder().decode(calls[0]!.body))).toMatchObject({ max_tokens: 2048, thinking: { type: "enabled", budget_tokens: 2047 } });
+});
+
+describe("planning verification failure reasons", () => {
+  it.each([
+    [400, "unsupported_parameter", "parameter-rejected"],
+    [422, "unsupported_value", "parameter-rejected"],
+    [404, "model_not_found", "model-unavailable"],
+    [404, "not_found", "request-failed"],
+    [503, "unsupported_parameter", "request-failed"],
+    [403, "model_not_found", "authentication"],
+    [429, "unsupported_parameter", "rate-limited"],
+  ] as const)("classifies HTTP %s with code %s as %s", async (status, code, reason) => {
+    const h = harness(profileFor("openai"), async () => response({ error: { code, message: "private upstream detail" } }, status));
+    const observation = await h.run();
+    expect(observation).toMatchObject({ state: "unknown", reason });
+    expect(JSON.stringify(observation)).not.toContain("private upstream detail");
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("identifies an actual network failure reported by the transport", async () => {
+    const h = harness(profileFor("openai"), async () => {
+      throw new ProviderOperationError({
+        adapter: { id: "provider-core", version: "1.0.0" }, code: "NETWORK_UNAVAILABLE",
+        correlation_id: "correlation_00000000000000000000000000", detail: "Provider operation failed",
+        phase: "connect", provider_id: "provider-core", retryable: true,
+      });
+    });
+    expect(await h.run()).toMatchObject({ state: "unknown", reason: "network-unavailable" });
+    expect(h.calls).toHaveLength(1);
+  });
 });

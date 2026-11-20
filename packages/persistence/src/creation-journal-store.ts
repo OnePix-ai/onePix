@@ -1,14 +1,15 @@
 import { readdir } from "node:fs/promises";
 import { taskSessionIdSchema } from "@onepix/domain";
 import {
-  CreationJournalError, creationJournalEventSchema, creationJournalHeadSchema, reduceCreationJournal,
+  CreationJournalError, creationActivityTurn, creationJournalEventSchema, creationJournalHeadSchema, reduceCreationJournal,
   type CreationJournalEventV2, type CreationJournalHeadV2, type CreationJournalStore,
   type CreationJournalAppendResult, type CreationJournalPage, type CreationJournalPageQuery,
 } from "@onepix/agent-contracts";
 import { DirectoryGuard, MAX_JSON_BYTES } from "./atomic-json.js";
-import { agentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import { AgentStoreError, agentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 
 const namespace = "creation-journals-v2";
+const activityTailLimit = 32;
 const headId = (task: string) => `${task}:head`;
 const eventId = (task: string, sequence: number) => `${task}:event:${sequence}`;
 function assertRecordFits(record: unknown) {
@@ -16,8 +17,11 @@ function assertRecordFits(record: unknown) {
   const envelope = { digest: "0".repeat(64), record, schema_version: 1 };
   if (Buffer.byteLength(canonicalAgentJson(envelope), "utf8") + 1 > MAX_JSON_BYTES) throw new CreationJournalError("journal_event_too_large");
 }
+function readHeadRecord(root: string, task: string) {
+  return readAgentRecord(root, namespace, headId(task), (value) => creationJournalHeadSchema.parse(value), (head) => headId(head.task_session_id));
+}
 async function readHead(root: string, task: string) {
-  const head = await readAgentRecord(root, namespace, headId(task), (value) => creationJournalHeadSchema.parse(value), (head) => headId(head.task_session_id));
+  const head = await readHeadRecord(root, task);
   if (head === undefined) {
     // Shared reads quarantine corruption. Its durable evidence must not turn into a fresh journal.
     const directory = await agentRecordNamespaceReference(root, namespace);
@@ -99,6 +103,29 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
 export class FileCreationJournalStore implements CreationJournalStore {
   readonly root: string;
   constructor(root: string) { this.root = root; }
+  /** Display-only projection. The atomic head names a committed, immutable event prefix. */
+  async readActivityTurn(rawTask: string, signal?: AbortSignal) {
+    const task = taskSessionIdSchema.parse(rawTask);
+    try {
+      signal?.throwIfAborted();
+      const head = await readHeadRecord(this.root, task);
+      if (!head?.continuation) return undefined;
+      const active = creationActivityTurn(head);
+      if (active) return {turn: active};
+      const first = Math.max(0, head.event_count - activityTailLimit);
+      for (let sequence = head.event_count - 1; sequence >= first; sequence--) {
+        signal?.throwIfAborted();
+        const event = await readEvent(this.root, task, sequence);
+        const turn = creationActivityTurn(head, event);
+        if (turn) return {turn, timestamp: event.timestamp};
+      }
+    } catch (error) {
+      signal?.throwIfAborted();
+      // An unavailable optional badge must not prevent listing the task.
+      if (!(error instanceof CreationJournalError || error instanceof AgentStoreError)) throw error;
+    }
+    return undefined;
+  }
   async readHead(rawTask: string): Promise<CreationJournalHeadV2 | undefined> {
     const task = taskSessionIdSchema.parse(rawTask);
     return withAgentRecordLease(this.root, namespace, task, async () => {

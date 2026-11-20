@@ -164,6 +164,7 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  cliSkill?: Pick<import("./cli-skill-service.js").CliSkillService, "status" | "install" | "download">;
   creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture">;
   materialFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/material-files.js").MaterialFileHost,"execute">;
   cacheService?: {
@@ -1156,6 +1157,15 @@ class HandlerRegistration implements Registration {
       case ipcChannels.appOpenRepository:
         await this.#dependencies.projectInformation.openRepository();
         return {};
+      case ipcChannels.cliSkillStatus:
+      case ipcChannels.cliSkillInstall:
+      case ipcChannels.cliSkillDownload: {
+        const cliSkill = this.#dependencies.cliSkill;
+        if (cliSkill === undefined) throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        if (channel === ipcChannels.cliSkillStatus) return cliSkill.status();
+        if (channel === ipcChannels.cliSkillDownload) return cliSkill.download();
+        return cliSkill.install((request as IpcRequest<typeof ipcChannels.cliSkillInstall>).agent_ids);
+      }
       case ipcChannels.healthGet:
         this.#requireUtilityReady();
         return {};

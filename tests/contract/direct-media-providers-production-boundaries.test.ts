@@ -63,14 +63,18 @@ describe("Direct media providers production boundaries", () => {
   it("governs every direct-media provider source included in the desktop build", () => {
     expect(DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS).toEqual(expect.arrayContaining([
       "packages/provider-adapters/src/direct-media/async-runtime.ts",
+      "packages/provider-adapters/src/dashscope/catalog.ts",
       "packages/provider-adapters/src/dashscope/image-adapter.ts",
       "packages/provider-adapters/src/dashscope/video-adapter.ts",
       "packages/provider-adapters/src/dashscope/video-terminal-failure.ts",
       "packages/provider-adapters/src/dashscope/vision-adapter.ts",
       "packages/provider-adapters/src/openai-image/adapter.ts",
+      "packages/provider-adapters/src/openai-image/model-catalog.ts",
+      "packages/provider-adapters/src/openai-image/request.ts",
       "packages/provider-adapters/src/volcengine-ark/image-adapter.ts",
       "packages/provider-adapters/src/volcengine-ark/video-adapter.ts",
       "packages/provider-adapters/src/kling/adapter.ts",
+      "packages/provider-adapters/src/kling/catalog.ts",
       "packages/provider-adapters/src/node/kling-jwt.ts",
       "packages/provider-adapters/src/node/media-http-transport.ts",
     ]));

@@ -252,6 +252,8 @@ export {
   MAX_CREATION_JOURNAL_EVENT_BYTES,
   CreationJournalError,
   creationJournalEventSchema,
+  creationActivityTurn,
+  creationActivityTurnSchema,
   creationContinuationSchema,
   creationJournalHeadSchema,
   reduceCreationJournal,

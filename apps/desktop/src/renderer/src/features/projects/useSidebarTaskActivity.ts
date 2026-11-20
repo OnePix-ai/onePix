@@ -19,6 +19,7 @@ const entrySchema = z.object({
   taskKind: z.enum(["manual", "agent"]).optional(),
   result: z.string().max(320).optional(),
   runId: z.string().max(128).optional(),
+  turnRevision: z.number().int().safe().nonnegative().optional(),
   unread: z.boolean(),
   abnormal: z.boolean(),
   revision: z.number().int().nonnegative(),
@@ -31,14 +32,23 @@ type Observation = Omit<TaskSessionActivityEventV1, "timestamp">;
 
 function statusOf(task: Observation) {
   const run = task.latest_run;
+  const turn = task.activity_turn?.superseded_by_run ? undefined : task.activity_turn;
+  const identity = { runId: run?.task_id, turnRevision: task.activity_turn?.revision, abnormal: task.abnormal === true };
   const active = task.phase === "planning" || task.phase === "running" || run?.status === "running";
+  if (active && !task.abnormal) return { ...identity, kind: "running", result: undefined } as const;
   const runOutcome = run?.status === "completed" || run?.status === "failed" || run?.status === "cancelled" ? run.status : undefined;
-  const terminal = task.abnormal ? "failed" : runOutcome ?? (active ? undefined : task.last_outcome);
+  if (!task.abnormal && turn?.status === "cancelled") return { ...identity, kind: "idle", result: undefined } as const;
+  // A yielded reply belongs to this turn even when a previous media run is still in the session.
+  if (turn && (turn.status === "yielded" || turn.status === "failed" || (turn.status === "finished" && !runOutcome))) {
+    const kind = turn.status === "failed" || task.abnormal ? "failed" : "completed";
+    return { ...identity, kind, result: `turn:${turn.revision}:${turn.id}:${kind}` } as const;
+  }
+  const terminal = task.abnormal ? "failed" : runOutcome ?? task.last_outcome;
   const outcome = terminal === "cancelled" ? undefined : terminal;
   const result = outcome && (run?.status === outcome ? `${run.task_id}:${outcome}` :
+    turn ? `turn:${turn.revision}:${turn.id}:${outcome}` :
     run ? `${run.task_id}:session:${outcome}` : `session:${outcome}`);
-  const kind = active && !task.abnormal ? "running" : outcome ?? "idle";
-  return { kind, result, runId: run?.task_id, abnormal: task.abnormal === true } as const;
+  return { ...identity, kind: outcome ?? "idle", result } as const;
 }
 
 function initialEntries(): Entries {
@@ -49,23 +59,30 @@ function initialEntries(): Entries {
   return new Map();
 }
 
+function compareActivityRevision(task: Observation, previous: Entry): number {
+  return task.revision - previous.revision || (task.activity_turn?.revision ?? 0) - (previous.turnRevision ?? 0);
+}
+
 function observe(entries: Entries, tasks: readonly Observation[], observedAt: number, live: boolean): Entries {
   let next: Map<string, Entry> | undefined;
   for (const task of tasks) {
     const id = task.task_session_id;
     const previous = (next ?? entries).get(id);
-    if (previous && (previous.revision > task.revision ||
-        previous.revision === task.revision && previous.observedAt > observedAt)) continue;
     const status = statusOf(task);
+    if (previous) {
+      const order = compareActivityRevision(task, previous);
+      if (order < 0 || (order === 0 && previous.observedAt > observedAt)) continue;
+    }
     // List summaries omit certain recovery faults carried by the live task detail.
     if (!live && previous?.abnormal && previous.revision === task.revision && previous.runId === status.runId &&
-        (status.kind === "running" || (status.kind === "completed" && previous.result !== `${status.runId}:failed`))) continue;
-    const unread = status.result === previous?.result ? previous?.unread === true :
-      Boolean(status.result && status.kind !== "running" && (previous || live));
-    if (previous && previous.taskKind === task.kind && previous.kind === status.kind && previous.result === status.result && previous.runId === status.runId &&
+        previous.turnRevision === status.turnRevision &&
+        (status.kind === "running" || status.kind === "idle" || (status.kind === "completed" && previous.result !== `${status.runId}:failed`))) continue;
+    const result = status.kind === "running" ? previous?.result : status.result;
+    const unread = result === previous?.result ? previous?.unread === true : Boolean(result && (previous || live));
+    if (previous && previous.taskKind === task.kind && previous.kind === status.kind && previous.result === result && previous.runId === status.runId && previous.turnRevision === status.turnRevision &&
         previous.abnormal === status.abnormal && previous.revision === task.revision && previous.unread === unread) continue;
     next ??= new Map(entries);
-    next.set(id, { ...status, taskKind: task.kind, unread, revision: task.revision, observedAt });
+    next.set(id, { ...status, result, taskKind: task.kind, unread, revision: task.revision, observedAt });
   }
   return next ?? entries;
 }
@@ -76,11 +93,16 @@ function acknowledge(entries: Entries, detail: TaskSessionDetailViewV1 | undefin
     const task = projectTaskSessionActivity(detail, detail.updated_at);
     const previous = entries.get(task.task_session_id);
     const status = statusOf(task);
-    if (status.result && status.kind !== "running" && (!previous ||
-        previous.unread && previous.result === status.result && previous.kind === status.kind)) {
+    const order = previous ? compareActivityRevision(task, previous) : 1;
+    const viewedPending = previous?.unread && previous.result === status.result && previous.kind === status.kind;
+    const viewedRunning = previous?.kind === "running" && previous.runId === status.runId &&
+      status.runId !== undefined && status.result !== previous.result && status.result === `${status.runId}:${status.kind}`;
+    // The selected detail may display a reply before its background notification arrives.
+    if (status.result && (order > 0 || (order === 0 && (viewedPending || viewedRunning)))) {
       next = new Map(entries);
-      next.set(task.task_session_id, previous ? { ...previous, unread: false } : {
-        ...status, taskKind: task.kind, unread: false, revision: task.revision, observedAt: Date.parse(task.updated_at),
+      next.set(task.task_session_id, {
+        ...status, taskKind: task.kind, unread: false, revision: task.revision,
+        observedAt: Math.max(previous?.observedAt ?? 0, Date.parse(task.updated_at)),
       });
     }
   }

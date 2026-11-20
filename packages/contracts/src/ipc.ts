@@ -6,6 +6,7 @@ import {
 } from "./provider-model-capabilities.js";
 import { workspaceGrantGetSchema, workspaceGrantUpdateSchema, workspaceGrantViewSchema, workspaceFilesChangedSchema } from "./workspace-ui.js";
 import { settingsResourceRequestSchema } from "./settings-resources.js";
+import { cliSkillDownloadResultSchema, cliSkillInstallResultSchema, cliSkillInstallSchema, cliSkillStatusSchema } from "./cli-skill.js";
 import { taskResourceListSchema,taskResourceResolveSchema,taskResourceReadSchema,taskResourceImportSchema,taskResourceResultSchema } from "./task-resources.js";
 import { z } from "zod";
 import { capabilitySelectionSchema } from "@onepix/application";
@@ -152,6 +153,9 @@ export const ipcChannels = {
   batchStart: "batch:start",
   batchSubscribe: "batch:subscribe",
   appOpenRepository: "app:open-repository",
+  cliSkillStatus: "cli-skill:status",
+  cliSkillInstall: "cli-skill:install",
+  cliSkillDownload: "cli-skill:download",
   healthGet: "health:get",
   historyDeleteTask: "history:delete-task",
   historyExportTask: "history:export-task",
@@ -1134,6 +1138,9 @@ const coreIpcContract = {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),
   },
+  [ipcChannels.cliSkillStatus]: { request: emptyRequestSchema, response: responseSchema(cliSkillStatusSchema) },
+  [ipcChannels.cliSkillInstall]: { request: cliSkillInstallSchema, response: responseSchema(cliSkillInstallResultSchema) },
+  [ipcChannels.cliSkillDownload]: { request: emptyRequestSchema, response: responseSchema(cliSkillDownloadResultSchema) },
   [ipcChannels.healthGet]: {
     request: emptyRequestSchema,
     response: responseSchema(emptyValueSchema),

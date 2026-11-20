@@ -396,3 +396,4 @@ export {productionWorkViewSchema,type ProductionWorkViewV1} from "./production-w
 export {productionContentSchema,seriesWorkViewSchema} from "./production-work.js";
 
 export * from "./materials.js";
+export type { CliSkillAgentId, CliSkillStatus } from "./cli-skill.js";

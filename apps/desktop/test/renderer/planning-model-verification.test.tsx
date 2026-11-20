@@ -1,11 +1,20 @@
 // @vitest-environment happy-dom
 import { StrictMode } from "react";
-import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, render, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ProviderModelCapabilityProbeResultV1 } from "@onepix/contracts";
 import { usePlanningModelVerification, type PlanningVerificationApi } from "../../src/renderer/src/hooks/usePlanningModelVerification.js";
+import { PlanningVerificationStatus } from "../../src/renderer/src/features/settings/PlanningVerificationStatus.js";
 
 afterEach(cleanup);
+it.each([
+  ["parameter-rejected", "The provider rejected a request parameter for this model."],
+  ["model-unavailable", "Check the model ID and whether this API key has access to it."],
+  ["network-unavailable", "Check the network connection and the provider’s proxy settings, then retry."],
+] as const)("shows a specific verification message for %s", (reason, message) => {
+  const { getByRole } = render(<PlanningVerificationStatus status={{ phase: "failed", reason }} />);
+  expect(getByRole("alert").textContent).toContain(message);
+});
 const selection = { profile_id: `provider_profile_${"a".repeat(26)}`, model_id: "future-model" };
 function response(state: "supported" | "unsupported" | "unknown", model = selection.model_id): ProviderModelCapabilityProbeResultV1 {
   return { schema_version: 1, profile_id: selection.profile_id, model_id: model,

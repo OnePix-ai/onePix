@@ -168,6 +168,7 @@ async function expectSecureLaunch(
       "agent",
       "app",
       "batch",
+      "cliSkill",
       "health",
       "history",
       "project",

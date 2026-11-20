@@ -55,6 +55,7 @@ const REQUIRED_ASAR_ENTRIES = [
   "package.json",
   "out/main/index.js",
   "out/main/utility.js",
+  "out/main/agent-cli-chromium.js",
   "out/main/provider-core-build-inputs.json",
   "out/preload/index.mjs",
   "out/renderer/index.html",
@@ -71,7 +72,7 @@ const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out/renderer/assets",
   "out/renderer/render-window",
 ]);
-const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/provider-core-build-inputs\.json|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
+const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility|agent-cli-chromium)\.js|out\/main\/provider-core-build-inputs\.json|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
 const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js)|render-window\/(?:host\.(?:css|js)|index\.html))$/u;
 const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
@@ -210,7 +211,7 @@ const MAC_FRAMEWORK_LINKS = new Map([
   ["Squirrel.framework/Versions/Current", "A"],
 ]);
 const EXPECTED_API_KEYS = [
-  "agent", "app", "batch", "health", "history", "project", "providers",
+  "agent", "app", "batch", "cliSkill", "health", "history", "project", "providers",
   "resource", "searchConnectors", "settings", "storage", "task",
   "taskResources", "taskSession", "templates", "updates",
 ];
@@ -388,6 +389,8 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
   const allowed = new Set([
     "app.asar",
     "app.asar.unpacked",
+    "agent-cli-runtime",
+    "cli-skill",
     "default_app.asar",
     "electron.icns",
     "elevate.exe",
@@ -405,6 +408,8 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
   ]);
   const required = [
     "app.asar",
+    "agent-cli-runtime",
+    "cli-skill",
     "ffmpeg",
     "fonts",
     "licenses",
@@ -788,6 +793,9 @@ function inspectAsar(archivePath, packageRoot, failures) {
         }
         if (/\.(?:c|m)?js$/u.test(entry)) {
           for (const specifier of runtimeImportsFromSource(contents)) {
+            // The driver needs its original package-relative layout. Only
+            // this loader can reach the separately verified resources tree.
+            if (entry === "out/main/agent-cli-chromium.js" && specifier === "./playwright-core/index.js") continue;
             if (specifier.startsWith("./") || specifier.startsWith("../")) {
               const target = posix.normalize(posix.join(posix.dirname(entry), specifier));
               if (
@@ -5196,6 +5204,16 @@ async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
     packagedResourcesRoot,
   );
   await verifyPackagedDocumentRuntime(packagedResourcesRoot, target);
+  await compareResourceTrees(
+    join(repositoryRoot, "apps/desktop/out/agent-cli-runtime"),
+    join(packagedResourcesRoot, "agent-cli-runtime"),
+    "agent CLI runtime",
+  );
+  await compareResourceTrees(
+    join(repositoryRoot, "skills/onepix-cli-dev"),
+    join(packagedResourcesRoot, "cli-skill"),
+    "agent CLI skill",
+  );
   await verifyPackagedFfmpegFiles(packagedResourcesRoot, target);
   await verifyPackagedTask16Resources(packagedResourcesRoot);
   await verifyPackagedTemplateCatalog(join(packagedResourcesRoot, "templates"));

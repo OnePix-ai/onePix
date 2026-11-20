@@ -34,6 +34,18 @@ it("reports an abandoned planning attempt as abnormal while a new plan can still
   expect(projectTaskSessionActivity(detail({ ...planning, planning_status: "running" }), timestamp))
     .not.toHaveProperty("abnormal");
 });
+it("reports the current Agent reply independently of a previous failed media run", () => {
+  const turn = {id: "followup", revision: 12, status: "yielded"};
+  const history = {last_outcome: "failed", runs: [{ordinal: 1, selected: true, updated_at, status: "failed",
+    artifact_available: false, task_id: "task_earlier_media"}]};
+  const activity = projectTaskSessionActivity(detail({...history, activity_turn: turn}), timestamp);
+  expect(activity).toMatchObject({activity_turn: turn, last_outcome: "failed", latest_run: {status: "failed"}});
+  expect(activity).not.toHaveProperty("abnormal");
+  expect(projectTaskSessionActivity(detail({activity_turn: {...turn, status: "failed"}}), timestamp)).toHaveProperty("abnormal", true);
+  expect(projectTaskSessionActivity(detail({...history, activity_turn: turn, phase: "planning", planning_status: "recovery_required",
+    planning_request: {schema_version: 1, task_session_id, idempotency_key: `task_session_operation_${"e".repeat(26)}`, expected_revision: 5},
+  }), timestamp)).toHaveProperty("abnormal", true);
+});
 
 it("lets intentional cancellation settle without an abnormal status", () => {
   const run = { ordinal: 1, selected: true, updated_at, status: "cancelled", artifact_available: false, task_id: "task_cancelled" };

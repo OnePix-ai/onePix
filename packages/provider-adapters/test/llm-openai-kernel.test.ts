@@ -248,7 +248,7 @@ describe("binding-driven OpenAI chat request", () => {
     expect("target" in built ? built.target.href : undefined)
       .toBe("https://api.openai.com/v1/chat/completions");
     expect(new TextDecoder().decode(built.body)).toBe(
-      '{"max_tokens":128,"messages":[{"content":"Describe a quiet city.","role":"user"}],"model":"gpt-4.1-mini","n":1,"stream":false,"temperature":0.2}',
+      '{"max_completion_tokens":128,"messages":[{"content":"Describe a quiet city.","role":"user"}],"model":"gpt-4.1-mini","stream":false,"temperature":0.2}',
     );
     expect(built.credential).toEqual({
       credential_ref: CREDENTIAL_REF,
@@ -271,7 +271,7 @@ describe("binding-driven OpenAI chat request", () => {
     );
     expect(built.headers.accept).toBe("text/event-stream");
     expect(new TextDecoder().decode(built.body)).toBe(
-      '{"max_tokens":128,"messages":[{"content":"Describe a quiet city.","role":"user"}],"model":"gpt-4.1-mini","n":1,"stream":true,"temperature":0.2}',
+      '{"max_completion_tokens":128,"messages":[{"content":"Describe a quiet city.","role":"user"}],"model":"gpt-4.1-mini","stream":true,"temperature":0.2}',
     );
     const buffered = buildLlmChatRequest(
       OPENAI_BINDING,
@@ -280,6 +280,78 @@ describe("binding-driven OpenAI chat request", () => {
       { deadline_at_ms: 1_000, now_ms: 0 },
     );
     expect(new TextDecoder().decode(buffered.body)).toContain('"stream":false');
+  });
+
+  it.each(["gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-sol-2026-11-14"])(
+    "uses the native reasoning-model parameters in both chat modes for %s",
+    (modelId) => {
+      const profile = profileFor(OPENAI_BINDING, {
+        models: [{
+          ...OPENAI_MODEL,
+          model_id: modelId,
+          reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["minimal", "high"] },
+        }],
+      });
+      const request: TextGenerationRequest = {
+        ...TEXT_REQUEST,
+        selection: { ...TEXT_REQUEST.selection, model_id: modelId },
+        reasoning: { schema_version: 1, mode: "fast" },
+        response_format: "json",
+      };
+      const deadline = { deadline_at_ms: 1_000, now_ms: 0 };
+      for (const stream of [false, true]) {
+        const build = stream ? buildLlmChatStreamRequest : buildLlmChatRequest;
+        const built = build(OPENAI_BINDING, profile, request, deadline);
+        expect(JSON.parse(new TextDecoder().decode(built.body))).toEqual({
+          max_completion_tokens: 128,
+          messages: [{ content: request.prompt, role: "user" }],
+          model: modelId,
+          reasoning_effort: "low",
+          response_format: { type: "json_object" },
+          stream,
+        });
+      }
+      const result = parseLlmChatResponse(OPENAI_BINDING, profile, request, completion('{"city":"quiet"}'));
+      expect(result.response).toEqual({ city: "quiet" });
+      expect(result.reasoning_effective?.effective).toBe("low");
+    },
+  );
+
+  it.each<[string, number | undefined, number]>([
+    ["gpt-5.6-sol", undefined, 32768], ["gpt-6.1-terra", undefined, 32768],
+    ["chat-latest", undefined, 32768], ["o3-mini", undefined, 32768],
+    ["future-chat-alias", undefined, 32768], ["gpt-4o-mini", 0.2, 16384],
+    ["ft:gpt-4o-mini-2024-07-18:org:run:123", 0.2, 16384],
+  ])("uses the official Chat Completions parameters for %s", (modelId, temperature, maxTokens) => {
+    const profile = profileFor(OPENAI_BINDING, { models: [{ ...OPENAI_MODEL, model_id: modelId }] });
+    const request = { ...TEXT_REQUEST, max_output_tokens: 32768, selection: { ...TEXT_REQUEST.selection, model_id: modelId } };
+    for (const build of [buildLlmChatRequest, buildLlmChatStreamRequest]) {
+      const input = build(OPENAI_BINDING, profile, request, { deadline_at_ms: 1000, now_ms: 0 });
+      const body = JSON.parse(new TextDecoder().decode(input.body));
+      expect(body.max_completion_tokens).toBe(maxTokens);
+      expect(body.temperature).toBe(temperature);
+      expect(body).not.toHaveProperty("n");
+      expect(body).not.toHaveProperty("max_tokens");
+    }
+  });
+
+  it.each([
+    ["gpt-6.1-terra", "none", "none", 0.2],
+    ["gpt-6.1-terra", "minimal", "low", undefined],
+    ["gpt-5.6-sol", "minimal", "low", undefined],
+    ["gpt-6.1-sol", "none", "low", undefined],
+    ["gpt-6.2-sol", "none", "low", undefined],
+  ] as const)("applies the model's supported reasoning and sampling modes for %s with %s requested", (modelId, requested, effort, temperature) => {
+    const profile = profileFor(OPENAI_BINDING, { models: [{
+      ...OPENAI_MODEL, model_id: modelId,
+      reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: [requested, "high"] },
+    }] });
+    const input = buildLlmChatRequest(OPENAI_BINDING, profile, {
+      ...TEXT_REQUEST, selection: { ...TEXT_REQUEST.selection, model_id: modelId }, reasoning: { schema_version: 1, mode: "fast" },
+    }, { now_ms: 0, deadline_at_ms: 1000 });
+    const body = JSON.parse(new TextDecoder().decode(input.body));
+    expect(body.reasoning_effort).toBe(effort);
+    expect(body.temperature).toBe(temperature);
   });
 
   it("streams provider deltas in order and seals them with one validated result", async () => {
@@ -784,6 +856,7 @@ describe("shared adapter lifecycle and registration", () => {
       "chatgpt-image-latest", "gpt-image-2.6-sunburst", "gpt-4o-mini-transcribe-2025-12-15",
       "gpt-4o-mini-tts", "gpt-4o-audio-preview", "gpt-4o-realtime-preview", "gpt-audio",
       "text-embedding-3-small", "omni-moderation-latest", "sora-2", "gpt-5.5-pro",
+      "codex-mini-latest", "gpt-5-codex", "gpt-5.1-codex-mini", "gpt-5.1-codex-max", "gpt-5.3-codex",
       "ft:gpt-4o-audio-preview:org::ABCDE", "unrecognized-preview",
     ];
     const http = new ScriptedHttp(response({

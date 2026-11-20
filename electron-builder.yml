@@ -14,12 +14,21 @@ directories:
 files:
   - out/**
   - "!out/document-runtime/**"
+  - "!out/agent-cli-runtime/**"
   - package.json
   - "!node_modules/**"
 
 extraResources:
   - from: out/document-runtime
     to: document-runtime
+  - from: out/agent-cli-runtime
+    to: agent-cli-runtime
+  - from: ../../skills/onepix-cli-dev
+    to: cli-skill
+    filter:
+      - SKILL.md
+      - scripts/onepix.mjs
+      - references/requests.md
   - from: ../../resources/compiled-skills
     to: compiled-skills
   - from: ../../resources/knowledge

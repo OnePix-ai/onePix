@@ -604,6 +604,7 @@ function Workbench(): React.JSX.Element {
       <div className="settings-context">
         <SystemStatus onRetry={() => void refreshHealth()} state={health} />
         <ProjectInformation
+          cliSkillApi={api.cliSkill}
           onOpenRepository={api.app.openRepository}
           updateApi={api.updates}
         />

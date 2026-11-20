@@ -5,6 +5,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "exports": {
+    "./cli": "./src/cli.ts",
     "./host": "./src/host.ts",
     "./standalone": "./src/standalone.ts",
     "./render-host": "./src/render-host/host.ts"

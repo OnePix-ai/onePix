@@ -72,6 +72,7 @@ describe("desktop IPC contract exports", () => {
       | "agent"
       | "app"
       | "batch"
+      | "cliSkill"
       | "health"
       | "history"
       | "taskResources"

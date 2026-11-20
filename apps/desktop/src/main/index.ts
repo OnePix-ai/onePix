@@ -26,6 +26,8 @@ import { lookup as resolveResearchHostname } from "node:dns/promises";
 import { appendFileSync } from "node:fs";
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
+import { CliSkillService } from "./cli-skill-service.js";
+import { desktopAgentCliPaths } from "./agent-cli-paths.js";
 
 import {
   actionTransferInputSchema,
@@ -247,9 +249,6 @@ import {
 
 declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
 
-const deterministicElectronColorProfileReady =
-  applyDeterministicElectronColorProfile(app, process.argv);
-
 const e2eMode = process.env.ONEPIX_E2E_TEST_MODE === "1";
 const utilityCrashKey = Symbol.for("onepix.e2e.crash-utility.v1");
 const desktopDiagnosticsKey = Symbol.for("onepix.e2e.desktop-diagnostics.v1");
@@ -295,11 +294,6 @@ const e2eNavigationState = {
   trustedDocumentGeneration: 0,
 };
 const e2eAgentTaskIds = new Set<string>();
-
-protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
-
-app.setName(productIdentity.name);
-app.setAppUserModelId(productIdentity.appId);
 
 const logger = createLogger(
   (record) => process.stderr.write(`${record}\n`),
@@ -381,23 +375,39 @@ const ownership: DesktopOwnership = {
 let quitFinalized = false;
 let shutdownPromise: Promise<void> | undefined;
 
-app.on("before-quit", (event) => {
-  if (quitFinalized) {
-    return;
-  }
-  event.preventDefault();
-  beginShutdownAndQuit();
-});
+const launchArguments = process.argv.slice(process.defaultApp ? 2 : 1);
+if (launchArguments[0] === "--onepix-agent") {
+  void import("./agent-cli.js")
+    .then(({ runDesktopAgentCli }) => runDesktopAgentCli(launchArguments.slice(1)))
+    .catch(() => {
+      const output = JSON.stringify({ schema_version: 1, status: "unavailable", error: "HOST_UNAVAILABLE" }) + "\n";
+      process.stdout.write(output, () => app.exit(4));
+    });
+} else {
+  startDesktop();
+}
 
-app.on("window-all-closed", () => {
-  app.quit();
-});
+function startDesktop(): void {
+  const deterministicElectronColorProfileReady = applyDeterministicElectronColorProfile(app, process.argv);
+  protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
+  app.setName(productIdentity.name);
+  app.setAppUserModelId(productIdentity.appId);
 
-if (deterministicElectronColorProfileReady) {
-  void bootstrap().catch((error: unknown) => {
-    logger.error("desktop.bootstrap_failed", error);
+  app.on("before-quit", event => {
+    if (quitFinalized) return;
+    event.preventDefault();
     beginShutdownAndQuit();
   });
+  app.on("window-all-closed", () => {
+    app.quit();
+  });
+
+  if (deterministicElectronColorProfileReady) {
+    void bootstrap().catch((error: unknown) => {
+      logger.error("desktop.bootstrap_failed", error);
+      beginShutdownAndQuit();
+    });
+  }
 }
 
 async function bootstrap(): Promise<void> {
@@ -473,6 +483,23 @@ async function bootstrap(): Promise<void> {
       ),
   );
   const layout = await prepareOnePixUserDataLayout(app.getPath("home"));
+  const cliPaths = desktopAgentCliPaths(appRoot, app.isPackaged, process.resourcesPath, nativeFsGuardRuntimeTarget);
+  const cliSkill = new CliSkillService({
+    assets: app.isPackaged ? join(process.resourcesPath, "cli-skill") : join(cliPaths.repositoryRoot, "skills", "onepix-cli-dev"),
+    home: app.getPath("home"),
+    runtime: {
+      schema_version: 1,
+      mode: app.isPackaged ? "packaged" : "development",
+      executable: app.getPath("exe"),
+      arguments: app.isPackaged ? ["--onepix-agent"] : [appRoot, "--onepix-agent"],
+      onePixRoot: layout.root,
+      ...cliPaths,
+    },
+    async pickSavePath(defaultPath) {
+      const selection = await dialog.showSaveDialog({ defaultPath, filters: [{ name: "ZIP archive", extensions: ["zip"] }] });
+      return selection.canceled ? undefined : selection.filePath;
+    },
+  });
   const cacheService = new OnePixCacheService({
     cacheRoot: layout.cacheRoot,
     async confirm(status) {
@@ -1376,6 +1403,7 @@ async function bootstrap(): Promise<void> {
     creationFiles,
     workspace: workspaceAuthority,
     projectInformation,
+    cliSkill,
     providerCatalog,
     ...(standardPipelineE2eFixtures
       ? {

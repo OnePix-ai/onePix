@@ -126,7 +126,7 @@ export function parseLlmChatResponse(
       adapter: authority.profile.adapter,
       ...(parsed.model ? { reported_model_id: parsed.model } : {}),
       diagnostics: [],
-      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
+      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request, "chat-completions", authority.profile) }),
       response: content,
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),

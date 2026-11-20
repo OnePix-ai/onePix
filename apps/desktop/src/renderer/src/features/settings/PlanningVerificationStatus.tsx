@@ -1,5 +1,18 @@
+import type { ModelCapabilityReason } from "@onepix/model-ports";
 import type { PlanningVerificationState } from "../../hooks/usePlanningModelVerification.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import type { MessageKey } from "../../localization/core.js";
+
+const failureMessages: Partial<Record<ModelCapabilityReason, MessageKey>> = {
+  authentication: "providers.planningVerifyAuthentication",
+  timeout: "providers.planningVerifyTimeout",
+  "rate-limited": "providers.planningVerifyRateLimit",
+  "invalid-output": "providers.planningVerifyInvalidOutput",
+  "protocol-unavailable": "providers.capabilityProtocolUnavailable",
+  "parameter-rejected": "providers.planningVerifyParameterRejected",
+  "model-unavailable": "providers.planningVerifyModelUnavailable",
+  "network-unavailable": "providers.planningVerifyNetworkUnavailable",
+};
 
 export function PlanningVerificationStatus({ status, onRetry, disabled = false }: {
   readonly status: PlanningVerificationState | undefined;
@@ -11,12 +24,7 @@ export function PlanningVerificationStatus({ status, onRetry, disabled = false }
   const checking = status.phase === "checking";
   const message = checking ? "providers.verifyingPlanning"
     : status.phase === "unsupported" ? "providers.planningJsonUnsupported"
-    : status.reason === "authentication" ? "providers.planningVerifyAuthentication"
-    : status.reason === "timeout" ? "providers.planningVerifyTimeout"
-    : status.reason === "rate-limited" ? "providers.planningVerifyRateLimit"
-    : status.reason === "invalid-output" ? "providers.planningVerifyInvalidOutput"
-    : status.reason === "protocol-unavailable" ? "providers.capabilityProtocolUnavailable"
-    : "providers.capabilityInconclusive";
+    : failureMessages[status.reason ?? "request-failed"] ?? "providers.capabilityInconclusive";
   return <span className={checking ? "quiet-text" : "error-text"} role={checking ? "status" : "alert"}>
     {t(message)}
     {!checking && onRetry ? <button className="planning-verification__retry" type="button" disabled={disabled} onClick={onRetry}>{t("providers.retryPlanningVerification")}</button> : null}
