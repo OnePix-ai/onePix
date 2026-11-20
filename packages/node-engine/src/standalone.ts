@@ -17,6 +17,7 @@ import {parse as parseWithoutDuplicateKeys} from "json-dup-key-validator";
 export {readCredentialDescriptor} from "./credentials.js";
 import {EphemeralCredentials} from "./credentials.js";
 import {StandaloneRenderHost} from "./render.js";
+export type {StandaloneChromiumLaunchPort} from "./render.js";
 import {prepareOnePixUserDataLayout} from "./internal/main/onepix-user-data-bootstrap.js";
 import {createAtomicFileAdapter} from "./internal/main/atomic-file-adapter.js";
 import {PersistentProviderSettingsService} from "./internal/main/provider-settings-service.js";

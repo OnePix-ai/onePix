@@ -395,6 +395,44 @@ button:disabled {
   width: 100%;
 }
 
+.cli-skill {
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px;
+}
+
+.cli-skill h3,
+.cli-skill p {
+  margin: 0;
+}
+
+.cli-skill p {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.cli-skill code {
+  color: var(--color-text);
+}
+
+.cli-skill__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.cli-skill__actions button {
+  flex: 1 0 auto;
+  justify-content: center;
+  min-height: 34px;
+}
+
 .project-information__details {
   display: grid;
   gap: 8px;
@@ -1398,6 +1436,11 @@ button:disabled {
   padding-left: 8px;
 }
 
+.project-section-actions {
+  display: flex;
+  gap: 2px;
+}
+
 .project-section-heading .icon-button,
 .project-row .icon-button,
 .project-task-row .icon-button,
@@ -1784,6 +1827,52 @@ button:disabled {
   gap: 8px;
   justify-content: flex-end;
   margin-top: 16px;
+}
+
+.cli-skill-dialog__agents {
+  border: 1px solid var(--color-border);
+  border-radius: 7px;
+  margin: 12px 0 0;
+  min-width: 0;
+  padding: 5px 10px;
+}
+
+.cli-skill-dialog__agents legend {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  padding: 0 4px;
+}
+
+.cli-skill-dialog__agent,
+.cli-skill-dialog__agent label {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.cli-skill-dialog__agent {
+  justify-content: space-between;
+}
+
+.cli-skill-dialog__agent label {
+  flex: 1 1 auto;
+  font-size: 13px;
+  min-height: 34px;
+}
+
+.cli-skill-dialog__agent input {
+  accent-color: var(--color-accent);
+  margin: 0;
+}
+
+.cli-skill-dialog__agent > span {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.cli-skill p.inline-error,
+.cli-skill-dialog p.inline-error {
+  color: var(--color-danger);
 }
 
 .new-task-workspace {

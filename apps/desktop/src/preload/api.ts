@@ -79,6 +79,11 @@ interface EventSubscription<Event> {
 export interface OnePixApi {
   agent: AgentApi;
   taskSession: TaskSessionApi;
+  cliSkill?: {
+    status(): Promise<IpcSuccessValue<typeof ipcChannels.cliSkillStatus>>;
+    install(agentIds: IpcRequest<typeof ipcChannels.cliSkillInstall>["agent_ids"]): Promise<IpcSuccessValue<typeof ipcChannels.cliSkillInstall>>;
+    download(): Promise<IpcSuccessValue<typeof ipcChannels.cliSkillDownload>>;
+  };
   app: {
     openRepository(): Promise<void>;
   };
@@ -696,6 +701,11 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
   return Object.freeze({
     agent: createAgentApi(port),
     taskSession: createTaskSessionApi(port),
+    cliSkill: Object.freeze({
+      status: () => invoke(ipcChannels.cliSkillStatus, {}),
+      install: (agentIds: IpcRequest<typeof ipcChannels.cliSkillInstall>["agent_ids"]) => invoke(ipcChannels.cliSkillInstall, { agent_ids: agentIds }),
+      download: () => invoke(ipcChannels.cliSkillDownload, {}),
+    }),
     app: Object.freeze({
       openRepository: async () => {
         await invoke(ipcChannels.appOpenRepository, {});

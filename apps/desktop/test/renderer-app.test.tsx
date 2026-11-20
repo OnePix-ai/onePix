@@ -750,6 +750,11 @@ function createApiHarness(
     app: {
       openRepository: async () => undefined,
     },
+    cliSkill: {
+      status: async () => ({ mode: "development", agents: [] }),
+      install: async (agentIds) => ({ installed: agentIds }),
+      download: async () => ({ saved: false }),
+    },
     batch: {
       cancel: batchCancel,
       start: batchStart,
@@ -1778,6 +1783,100 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
+  it("detects CLI Skill targets from settings and retries only the agents still awaiting installation", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
+    const harness = createApiHarness();
+    const install = vi.fn<NonNullable<OnePixApi["cliSkill"]>["install"]>()
+      .mockResolvedValueOnce({ installed: ["codex"] })
+      .mockResolvedValueOnce({ installed: ["claude"] });
+    const status = vi.fn<NonNullable<OnePixApi["cliSkill"]>["status"]>()
+      .mockResolvedValueOnce({ mode: "development", agents: [] })
+      .mockResolvedValue({
+        mode: "development",
+        agents: [
+          { id: "codex", label: "Codex", installed: true },
+          { id: "claude", label: "Claude Code", installed: false },
+          { id: "cursor", label: "Cursor", installed: false },
+          { id: "doubao", label: "豆包工作", installed: false, can_install: false },
+        ],
+      });
+    harness.api.cliSkill = { status, install, download: async () => ({ saved: false }) };
+    const workbench = renderSettingsWorkbench(harness);
+    const context = screen.getByRole("complementary", { name: "Workspace context" });
+    const card = within(context).getByRole("region", { name: "CLI Skill" });
+    expect(await within(card).findByText("The development Skill uses the onePix CLI built from the current source checkout.")).toBeDefined();
+    expect(within(card).getByText("onepix-cli-dev")).toBeDefined();
+    expect(within(screen.getByRole("main")).queryByRole("region", { name: "CLI Skill" })).toBeNull();
+
+    const user = userEvent.setup();
+    const openInstall = within(card).getByRole("button", { name: "Install" });
+    await user.click(openInstall);
+    const dialog = within(screen.getByRole("dialog", { name: "Install CLI Skill" }));
+    const submit = dialog.getByRole("button", { name: "Install for selected agents" });
+    expect(submit).toHaveProperty("disabled", true);
+    const codex = await dialog.findByRole("checkbox", { name: "Codex" });
+    const claude = dialog.getByRole("checkbox", { name: "Claude Code" });
+    const cursor = dialog.getByRole("checkbox", { name: "Cursor" });
+    const doubao = dialog.getByRole("checkbox", {
+      name: "豆包工作",
+      description: "Import in the Agent",
+    });
+    expect(doubao).toHaveProperty("disabled", true);
+    expect(dialog.getAllByText("Installed")).toHaveLength(1);
+    await user.click(codex);
+    await user.click(claude);
+    await user.click(submit);
+
+    expect(install).toHaveBeenNthCalledWith(1, ["codex", "claude"]);
+    expect((await dialog.findByRole("alert")).textContent).toContain("CLI Skill could not be installed for some agents.");
+    expect(codex).toHaveProperty("checked", false);
+    expect(claude).toHaveProperty("checked", true);
+    expect(cursor).toHaveProperty("checked", false);
+    await user.click(submit);
+
+    expect(install).toHaveBeenNthCalledWith(2, ["claude"]);
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Install CLI Skill" })).toBeNull());
+    expect(document.activeElement).toBe(openInstall);
+    expect(await within(card).findByText("CLI Skill installed.")).toBeDefined();
+    expect(status).toHaveBeenCalledTimes(2);
+    workbench.unmount();
+  });
+
+  it("exports the packaged CLI Skill through the desktop save flow and treats cancellation as idle", async () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1_280 });
+    const harness = createApiHarness();
+    const download = vi.fn<NonNullable<OnePixApi["cliSkill"]>["download"]>()
+      .mockResolvedValueOnce({ saved: false })
+      .mockResolvedValueOnce({ saved: true });
+    harness.api.cliSkill = {
+      status: async () => ({ mode: "packaged", agents: [] }),
+      install: vi.fn(),
+      download,
+    };
+    const workbench = renderSettingsWorkbench(harness);
+    const context = screen.getByRole("complementary", { name: "Workspace context" });
+    const card = within(context).getByRole("region", { name: "CLI Skill" });
+    expect(await within(card).findByText("The release Skill uses the local onePix CLI.")).toBeDefined();
+    expect(within(card).getByText("onepix-cli")).toBeDefined();
+
+    const user = userEvent.setup();
+    const save = within(card).getByRole("button", { name: "Download" });
+    await user.click(save);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(within(card).queryByText("CLI Skill package saved.")).toBeNull();
+    expect(within(card).queryByRole("alert")).toBeNull();
+    await user.click(save);
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(await within(card).findByText("CLI Skill package saved.")).toBeDefined();
+
+    await user.click(within(card).getByRole("button", { name: "Install" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Install CLI Skill" }));
+    expect(await dialog.findByText("No supported agents were detected. Download the Skill to install it manually.")).toBeDefined();
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Install CLI Skill" })).toBeNull();
+    workbench.unmount();
+  });
+
   it("opens and closes the responsive style preview through a named context trigger", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });
     const style = await createSharedStyleHarness();
@@ -1815,7 +1914,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("keeps Updates inside the About drawer at 390px", async () => {
+  it("keeps Updates and CLI Skill inside the About drawer at 390px", async () => {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 900 });
     const workbench = renderWorkbench();
     const user = userEvent.setup();
@@ -1835,6 +1934,15 @@ describe("Standard Quick Create", () => {
     expect(within(about).getByText("Current version 0.1.0")).toBeDefined();
     expect(within(about).getByRole("button", { name: "Check for updates" }))
       .toBeDefined();
+
+    const cliSkill = within(about).getByRole("region", { name: "CLI Skill" });
+    const install = within(cliSkill).getByRole("button", { name: "Install" });
+    await user.click(install);
+    expect(await screen.findByRole("dialog", { name: "Install CLI Skill" })).toBeDefined();
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Install CLI Skill" })).toBeNull();
+    expect(screen.getByRole("dialog", { name: "Utility" })).toBe(drawer);
+    expect(document.activeElement).toBe(install);
 
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Utility" })).toBeNull());

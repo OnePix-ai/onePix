@@ -1022,6 +1022,79 @@ describe("ProjectSidebar", () => {
     expect(api.taskSession.list).toHaveBeenCalledTimes(2);
   });
 
+  it("refreshes projects and open task groups from the project heading", async () => {
+    const { api, taskByGroup } = harness();
+    const newProjectId = `project_${"c".repeat(26)}` as const;
+    const user = userEvent.setup();
+    renderSidebar(api);
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    await screen.findByText("品牌短片 v2");
+    await screen.findByText("临时口播测试");
+
+    vi.mocked(api.project.list).mockResolvedValue([
+      project(PROJECT_A, "春季新品"),
+      project(PROJECT_B, "失联目录", "missing", 4),
+      project(newProjectId, "外部新增项目"),
+    ]);
+    taskByGroup.set(`project:${PROJECT_A}`, [task({
+      project_id: PROJECT_A,
+      title: "外部创建的项目任务",
+    })]);
+    taskByGroup.set("other", [task({ title: "外部创建的全局任务" })]);
+
+    const refresh = screen.getByRole("button", { name: "刷新项目和任务" });
+    expect(refresh.nextElementSibling).toBe(screen.getByRole("button", { name: "新建文件夹项目" }));
+    await user.click(refresh);
+
+    expect(await screen.findByText("外部新增项目")).toBeDefined();
+    expect(await screen.findByText("外部创建的项目任务")).toBeDefined();
+    expect(await screen.findByText("外部创建的全局任务")).toBeDefined();
+    expect(api.taskSession.list).not.toHaveBeenCalledWith(expect.objectContaining({ project_id: newProjectId }));
+  });
+
+  it("refreshes active task search without clearing the query", async () => {
+    const { api } = harness();
+    let title = "口播草稿";
+    vi.mocked(api.taskSession.list).mockImplementation(async (request) =>
+      request.search === "口播" ? liveTaskPage(title) : { schema_version: 1, items: [] }
+    );
+    const user = userEvent.setup();
+    renderSidebar(api);
+    const search = screen.getByRole<HTMLInputElement>("searchbox", { name: "搜索任务" });
+    await user.type(search, "口播");
+    const results = screen.getByRole("region", { name: "任务搜索结果" });
+    await within(results).findByText("口播草稿");
+
+    title = "口播成片";
+    await user.click(screen.getByRole("button", { name: "刷新项目和任务" }));
+
+    expect(await within(results).findByText("口播成片")).toBeDefined();
+    expect(within(results).queryByText("口播草稿")).toBeNull();
+    expect(search.value).toBe("口播");
+  });
+
+  it("keeps a completed project rename when an older refresh finishes", async () => {
+    const { api } = harness({ projects: [project(PROJECT_A, "春季新品")] });
+    const pendingRefresh = deferred<readonly RendererProjectSummaryV1[]>();
+    const user = userEvent.setup();
+    renderSidebar(api);
+    await screen.findByText("春季新品");
+    vi.mocked(api.project.list).mockReturnValueOnce(pendingRefresh.promise);
+    await user.click(screen.getByRole("button", { name: "刷新项目和任务" }));
+
+    await user.click(screen.getByRole("button", { name: "春季新品更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "重命名项目" }));
+    const input = screen.getByRole("textbox", { name: "重命名春季新品" });
+    await user.clear(input);
+    await user.type(input, "新品推广");
+    await user.click(screen.getByRole("button", { name: "保存项目名称" }));
+    await screen.findByText("新品推广");
+
+    await act(async () => pendingRefresh.resolve([project(PROJECT_A, "春季新品")]));
+    expect(screen.getByText("新品推广")).toBeDefined();
+    expect(screen.queryByText("春季新品")).toBeNull();
+  });
+
   it("picker cancellation creates nothing and expired selection returns one inline error", async () => {
     const cancelled = harness();
     vi.mocked(cancelled.api.project.pickFolder).mockResolvedValueOnce(undefined);

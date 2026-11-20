@@ -428,6 +428,7 @@ async function createArchiveFixture(
     writeFile(join(archiveSource, "package.json"), packageJson, "utf8"),
     writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+    writeFile(join(archiveSource, "out", "main", "agent-cli-chromium.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
     writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
     writeRendererEntries(archiveSource),
@@ -572,6 +573,8 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   await cp(join(repositoryRoot, "resources", "knowledge"), join(packagedRoot, "knowledge"), { recursive: true });
   await cp(join(repositoryRoot, "resources", "agent-resource-examples.v1.json"), join(packagedRoot, "agent-resource-examples.v1.json"));
   await cp(join(repositoryRoot, "apps", "desktop", "out", "document-runtime"), join(packagedRoot, "document-runtime"), { recursive: true });
+  await cp(join(repositoryRoot, "apps", "desktop", "out", "agent-cli-runtime"), join(packagedRoot, "agent-cli-runtime"), { recursive: true });
+  await cp(join(repositoryRoot, "skills", "onepix-cli-dev"), join(packagedRoot, "cli-skill"), { recursive: true });
   await cp(
     join(repositoryRoot, "resources", "compiled-skills"),
     join(packagedRoot, "compiled-skills"),
@@ -1439,6 +1442,12 @@ describe("desktop package configuration", () => {
     });
     expect(config.extraResources).toEqual([
       {from: "out/document-runtime", to: "document-runtime"},
+      {from: "out/agent-cli-runtime", to: "agent-cli-runtime"},
+      {
+        from: "../../skills/onepix-cli-dev",
+        to: "cli-skill",
+        filter: ["SKILL.md", "scripts/onepix.mjs", "references/requests.md"],
+      },
       {
         from: "../../resources/compiled-skills",
         to: "compiled-skills",
@@ -1509,7 +1518,9 @@ describe("desktop package configuration", () => {
       },
       { from: "../../resources/templates", to: "templates" },
     ]);
-    expect(config.files).toEqual(["out/**", "!out/document-runtime/**", "package.json", "!node_modules/**"]);
+    expect(config.files).toEqual([
+      "out/**", "!out/document-runtime/**", "!out/agent-cli-runtime/**", "package.json", "!node_modules/**",
+    ]);
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
 
     const rootPackage = JSON.parse(await readFile(rootPackagePath, "utf8")) as RootPackage;
@@ -1644,6 +1655,7 @@ describe("desktop package configuration", () => {
     const entries = [
       ["out", "main", "index.js", "export {};"],
       ["out", "main", "utility.js", "export {};"],
+      ["out", "main", "agent-cli-chromium.js", "export {};"],
       ["out", "main", "provider-core-build-inputs.json", await buildInputManifest()],
       ["out", "preload", "index.mjs", "export {};"],
       ["out", "renderer", "index.html", "<main />"],
@@ -4387,6 +4399,7 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
+      writeFile(join(archiveSource, "out", "main", "agent-cli-chromium.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),

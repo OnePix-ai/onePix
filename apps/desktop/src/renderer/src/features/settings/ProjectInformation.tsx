@@ -2,6 +2,7 @@ import onePixIcon from "../../../../../../../resources/brand/onepix-icon.svg";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { CliSkillSettings } from "./CliSkillSettings.js";
 import { UpdateStatus } from "./UpdateStatus.js";
 
 const PROJECT_DETAILS: readonly {
@@ -15,11 +16,13 @@ const PROJECT_DETAILS: readonly {
 }]);
 
 export interface ProjectInformationProps {
+  readonly cliSkillApi: Window["onePix"]["cliSkill"];
   readonly onOpenRepository: () => Promise<void>;
   readonly updateApi: Window["onePix"]["updates"];
 }
 
 export function ProjectInformation({
+  cliSkillApi,
   onOpenRepository,
   updateApi,
 }: ProjectInformationProps): React.JSX.Element {
@@ -41,6 +44,7 @@ export function ProjectInformation({
           {t("projectInformation.heading")}
         </h2>
         <UpdateStatus api={updateApi} />
+        {cliSkillApi === undefined ? null : <CliSkillSettings api={cliSkillApi} />}
         <dl className="project-information__details">
           {PROJECT_DETAILS.map((detail) => (
             <div className="project-information__detail" key={detail.label}>
