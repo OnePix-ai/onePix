@@ -360,7 +360,7 @@ export class ProviderCredentialBridgeClient implements CredentialResolverPort {
   }
 }
 
-function revocableSingleUseLease(
+export function revocableSingleUseLease(
   secret: Uint8Array,
   onClose: () => void,
 ): { readonly lease: CredentialLease; readonly revoke: () => void } {

@@ -1,7 +1,11 @@
 import { open } from "node:fs/promises";
 import { runAgentCli } from "@onepix/agent-execution";
 import type { EphemeralCredentials } from "./credentials.js";
-import type { createStandaloneCreationHost, StandaloneInstallation } from "./standalone.js";
+import type { createStandaloneCreationHost, StandaloneCreationHostOptions, StandaloneInstallation } from "./standalone.js";
+
+interface NodeCreationCliOptions extends Omit<StandaloneCreationHostOptions, "credentials"> {
+  readonly bindInstallation?: (installation: StandaloneInstallation) => StandaloneInstallation;
+}
 
 async function readText(path: string, maxBytes: number): Promise<string> {
   const handle = await open(path, "r");
@@ -19,8 +23,9 @@ async function readText(path: string, maxBytes: number): Promise<string> {
 export async function runNodeCreationCli(
   input: readonly string[],
   signal: AbortSignal,
-  bindInstallation: (installation: StandaloneInstallation) => StandaloneInstallation = value => value,
+  options: NodeCreationCliOptions = {},
 ): Promise<{ output: string; exitCode: number }> {
+  const { bindInstallation, ...hostOptions } = options;
   let host: Awaited<ReturnType<typeof createStandaloneCreationHost>> | undefined;
   let credentials: EphemeralCredentials | undefined;
   let output = "";
@@ -53,14 +58,26 @@ export async function runNodeCreationCli(
         const {
           createStandaloneCreationHost, parseStandaloneInstallation, readCredentialDescriptor,
         } = await import("./standalone.js");
-        const installation = bindInstallation(parseStandaloneInstallation(await readText(installationPath, 65_536)));
+        const parsed = parseStandaloneInstallation(await readText(installationPath, 65_536));
+        const installation = bindInstallation?.(parsed) ?? parsed;
         if (descriptor !== undefined) {
           credentials = await readCredentialDescriptor(descriptor, {
             signal: operationSignal ?? signal,
             timeoutMs: 60_000,
           });
         }
-        host = await createStandaloneCreationHost(installation, credentials ? { credentials } : {});
+        try {
+          host = await createStandaloneCreationHost(installation, {
+            ...hostOptions,
+            ...(credentials ? { credentials } : {}),
+          });
+        } catch (error) {
+          if (request.command !== "preflight") throw error;
+          const { FfmpegRuntimeError } = await import("@onepix/media/node");
+          if (!(error instanceof FfmpegRuntimeError)) throw error;
+          const { ffmpegUnavailablePreflight } = await import("./cli-production.js");
+          return ffmpegUnavailablePreflight(request.input.input);
+        }
         return host.execute(request, operationSignal);
       },
     } : undefined, signal);

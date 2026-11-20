@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, mkdtemp, open, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { access, mkdtemp, open, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -52,6 +52,37 @@ async function findRepository(explicit) {
   } catch {
     throw new InvocationError("SOURCE_REPOSITORY_REQUIRED", "Set ONEPIX_REPO or pass --repo with the local onePix source checkout.");
   }
+}
+
+async function compiledDesktopExecutable(repo, outputRoot) {
+  try {
+    if (!(await stat(join(outputRoot, "main", "index.js"))).isFile()) return undefined;
+    const electronRoot = join(repo, "node_modules", "electron");
+    // Electron's npm entry can trigger a download. Discover the installed binary directly.
+    const binaryPath = (await readFile(join(electronRoot, "path.txt"), "utf8")).trim();
+    if (!binaryPath || isAbsolute(binaryPath) || binaryPath.split(/[\\/]/u).includes("..")) return undefined;
+    const executable = join(electronRoot, "dist", binaryPath);
+    await access(executable, constants.X_OK);
+    return (await stat(executable)).isFile() ? executable : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function sourceRuntime(repo) {
+  const appRoot = join(repo, "apps", "desktop");
+  const outputRoot = join(appRoot, "out");
+  const desktop = await compiledDesktopExecutable(repo, outputRoot);
+  return {
+    mode: desktop ? "development" : "source",
+    executable: desktop ?? process.execPath,
+    arguments: desktop ? [appRoot, "--onepix-agent"] : ["--experimental-transform-types", "--import", loader, entry],
+    repositoryRoot: repo,
+    resourcesRoot: join(repo, "resources"),
+    nativeFsGuardResourcesRoot: join(repo, ".cache", "native-fs-guard", `${process.platform}-${process.arch}`),
+    documentRuntimeRoot: join(outputRoot, "document-runtime"),
+    renderAssetsRoot: desktop ? join(outputRoot, "agent-cli-runtime", "render-host") : join(repo, "packages", "node-engine", "dist", "render-host"),
+  };
 }
 
 async function installedRuntime() {
@@ -121,8 +152,9 @@ async function listModels(onePixRoot, args) {
   return 0;
 }
 
-async function chromiumPath() {
+async function chromiumPath(discover) {
   const configured = process.env.ONEPIX_CHROMIUM;
+  if (!configured && !discover) return undefined;
   const applications = ["Google Chrome", "Chromium", "Microsoft Edge"];
   const macPaths = applications.map(app => `/Applications/${app}.app/Contents/MacOS/${app}`);
   const windowsPaths = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA]
@@ -177,23 +209,13 @@ async function execute() {
   const installed = await installedRuntime();
   const dataRoot = flags.get("--data-root") ?? installed?.onePixRoot;
   if (args[0] === "models") return listModels(await resolveDataRoot(dataRoot), args.slice(1));
-  const repo = installed?.repositoryRoot ?? await findRepository(flags.get("--repo") ?? process.env.ONEPIX_REPO);
-  const runtime = installed ?? {
-    mode: "source",
-    executable: process.execPath,
-    arguments: ["--experimental-transform-types", "--import", loader, entry],
-    repositoryRoot: repo,
-    resourcesRoot: join(repo, "resources"),
-    nativeFsGuardResourcesRoot: join(repo, ".cache", "native-fs-guard", `${process.platform}-${process.arch}`),
-    documentRuntimeRoot: join(repo, "apps", "desktop", "out", "document-runtime"),
-    renderAssetsRoot: join(repo, "packages", "node-engine", "dist", "render-host"),
-  };
+  const runtime = installed ?? await sourceRuntime(await findRepository(flags.get("--repo") ?? process.env.ONEPIX_REPO));
   const requestIndex = args[0] === "validate" ? 2 : 1;
   if (args[requestIndex]) args[requestIndex] = resolve(args[requestIndex]);
   if (args[0] === "validate") return runCli(runtime, args);
 
   const onePixRoot = await resolveDataRoot(dataRoot);
-  const executablePath = await chromiumPath();
+  const executablePath = await chromiumPath(runtime.mode === "source");
   const installation = {
     schema_version: 1,
     executionMode: runtime.mode === "packaged" ? "packaged" : "development",

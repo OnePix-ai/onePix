@@ -1,0 +1,259 @@
+import { extname, join } from "node:path";
+
+import type { CreationCliHost, CreationCliRequest } from "@onepix/agent-execution";
+import { canonicalCreationValue, type CreationStateV2, type ProductionMediaReaderV1 } from "@onepix/application";
+import type { TaskWorkspaceSelectionV1, WorkspaceFileScopeV1 } from "@onepix/contracts";
+import { previewMediaExtensions, type ArtifactRecord, type ArtifactRef, type TaskId, type TaskSessionId } from "@onepix/domain";
+import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
+
+import type { createNodeCreationHost } from "./host.js";
+import type { NativeCreationFileReferences } from "./internal/main/creation-file-references.js";
+import type { ProjectFileService } from "./internal/main/project-file-service.js";
+import type { ProjectService } from "./internal/main/project-service.js";
+import { GLOBAL_OUTPUT_PROJECT_ID } from "./internal/utility/project-output-publisher.js";
+import { creationPreviewMediaType } from "./internal/utility/task-session/creation-preview.js";
+
+type WorkspaceCommand = Extract<CreationCliRequest, {
+  command: "files" | "file-reference" | "artifacts" | "artifact-preview" | "export";
+}>;
+type WorkspaceResult = Awaited<ReturnType<CreationCliHost["execute"]>>;
+type Host = Awaited<ReturnType<typeof createNodeCreationHost>>;
+
+export interface CliWorkspaceDependencies {
+  readonly files: Pick<ProjectFileService, "listRelativePage" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
+  readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
+  readonly projectService: () => Pick<ProjectService, "createTaskWorkspaces">;
+  readonly host: Pick<Host, "artifactStore" | "creationEntry" | "projectOutputIntentStore" | "publishOutput" | "taskStore" | "taskWorkspaceStore">;
+}
+
+function conflict() {
+  return Object.assign(Error("workspace_reference_conflict"), { code: "REVISION_CONFLICT" });
+}
+
+function unavailable() {
+  return Object.assign(Error("workspace_artifact_unavailable"), { code: "HOST_UNAVAILABLE" });
+}
+
+function workspaceScope(workspace: Pick<TaskWorkspaceSelectionV1, "project_id" | "output_policy">): WorkspaceFileScopeV1 {
+  if (workspace.output_policy === "global") return { kind: "global" };
+  if (!workspace.project_id) throw conflict();
+  return { kind: "project", project_id: workspace.project_id };
+}
+
+function sessionScope(state: CreationStateV2): WorkspaceFileScopeV1 {
+  return workspaceScope({ output_policy: state.session.scope, project_id: state.session.project_id });
+}
+
+function same(left: unknown, right: unknown) {
+  return canonicalCreationValue(left) === canonicalCreationValue(right);
+}
+
+function documentReferences(state: CreationStateV2): ArtifactRef[] {
+  return state.document.artifacts.flatMap(artifact => typeof artifact.content === "string" ? [] : [artifact.content]);
+}
+
+function reviewReferences(state: CreationStateV2): ArtifactRef[] {
+  const phase = state.production_phase;
+  const derivation = phase?.derivations?.at(-1);
+  const phasePreview = derivation === undefined ? phase?.preview : derivation.preview;
+  const stage = state.pipeline_stage_review;
+  return [
+    ...(phase?.review.document_revision === state.document.revision && phasePreview ? [phasePreview] : []),
+    ...(stage?.work.revision === state.document.revision ? stage.artifacts : []),
+  ];
+}
+
+function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef): ArtifactRecord | undefined {
+  const matching = records.filter(record => record.task_id === ref.task_id && record.kind === ref.kind && record.sha256 === ref.digest);
+  return matching.length === 1 ? matching[0] : undefined;
+}
+
+function recordMediaType(record: ArtifactRecord): string | undefined {
+  return Object.entries(previewMediaExtensions).find(([type, extension]) =>
+    type.startsWith(`${record.kind}/`) && `.${extension}` === extname(record.path).toLowerCase()
+  )?.[0];
+}
+
+async function readRange(source: ProductionMediaReaderV1, offset: number, size: number) {
+  const buffer = Buffer.alloc(size);
+  let filled = 0;
+  while (filled < buffer.length) {
+    const length = Math.min(65_536, buffer.length - filled);
+    const { bytesRead } = await source.read(buffer, filled, length, offset + filled);
+    if (bytesRead < 1 || bytesRead > length) throw unavailable();
+    filled += bytesRead;
+  }
+  return buffer;
+}
+
+export function createCliWorkspace({ files, fileReferences, projectService, host }: CliWorkspaceDependencies) {
+  const { artifactStore, creationEntry, taskWorkspaceStore } = host;
+
+  async function prepareTaskWorkspace(taskId: TaskId, workspace: TaskWorkspaceSelectionV1): Promise<void> {
+    const scope = workspaceScope(workspace);
+    if ((await taskWorkspaceStore.load(taskId)) === undefined) {
+      try {
+        await projectService().createTaskWorkspaces([taskId], workspace);
+      } catch (error) {
+        const competing = await taskWorkspaceStore.load(taskId);
+        if (competing === undefined) throw error;
+        if (!same(workspaceScope(competing), scope)) throw conflict();
+        return;
+      }
+    }
+    const prepared = await taskWorkspaceStore.load(taskId);
+    if (!prepared || !same(workspaceScope(prepared), scope)) throw conflict();
+  }
+
+  async function currentWork(id: TaskSessionId, revision?: number) {
+    const state = await creationEntry.sessions.get(id);
+    if (!state) throw unavailable();
+    if (revision !== undefined && state.document.revision !== revision) throw conflict();
+    return state;
+  }
+
+  async function recheckWork(id: TaskSessionId, state: CreationStateV2) {
+    const current = await currentWork(id, state.document.revision);
+    if (current.document.id !== state.document.id || !same(sessionScope(current), sessionScope(state))) throw conflict();
+  }
+
+  async function checkArtifactScope(state: CreationStateV2, artifact: ArtifactRef) {
+    const workspace = await taskWorkspaceStore.load(artifact.task_id);
+    if (!workspace || !same(workspaceScope(workspace), sessionScope(state))) throw conflict();
+  }
+
+  async function referenceFile(input: Extract<WorkspaceCommand, {command: "file-reference"}>["input"], signal: AbortSignal) {
+    if (input.kind === "agent") {
+      const node = await files.resolveRelativeNode(input.scope, input.relative_path);
+      return { file_reference: await fileReferences.capture({ scope: input.scope, node_id: node.node_id, task_session_id: input.task_session_id }, signal) };
+    }
+    if (!same(workspaceScope(input.workspace), input.scope)) throw conflict();
+    const stage = async (active: AbortSignal) => {
+      const existing = await taskWorkspaceStore.load(input.task_id);
+      if (existing && !same(workspaceScope(existing), input.scope)) throw conflict();
+      if (await host.taskStore.loadRun(input.task_id) || await creationEntry.originalAdmission(input.task_id)) throw conflict();
+      const { node, sha256 } = await files.statRelative({
+        scope: input.scope, relative_path: input.relative_path, max_bytes: MAX_TASK_RESOURCE_BYTES, signal: active,
+      });
+      if (node.kind !== "file" || sha256 === null || (input.expected_sha256 !== undefined && sha256 !== input.expected_sha256)) throw conflict();
+      await prepareTaskWorkspace(input.task_id, input.workspace);
+      return files.reference({ scope: input.scope, node_id: node.node_id, task_id: input.task_id }, {
+        expectedSha256: sha256,
+        maxBytes: MAX_TASK_RESOURCE_BYTES,
+        async admit() {
+          active.throwIfAborted();
+          const workspace = await taskWorkspaceStore.loadSnapshot(input.task_id);
+          if (!workspace || !same(workspaceScope(workspace), input.scope)) throw conflict();
+        },
+      }, active);
+    };
+    const owner = creationEntry.dependencies.ownership;
+    return owner ? owner.withTask(input.task_id, signal, stage) : stage(signal);
+  }
+
+  async function listArtifacts(input: Extract<WorkspaceCommand, {command: "artifacts"}>["input"], signal: AbortSignal) {
+    const state = await currentWork(input.task_session_id, input.document_revision);
+    const refs = new Map([...documentReferences(state), ...reviewReferences(state)].map(artifact => [canonicalCreationValue(artifact), artifact]));
+    const manifests = new Map<TaskId, readonly ArtifactRecord[]>();
+    const artifacts = [];
+    for (const artifact of refs.values()) {
+      signal.throwIfAborted();
+      let records = manifests.get(artifact.task_id);
+      if (!records) {
+        await checkArtifactScope(state, artifact);
+        records = await artifactStore.list(artifact.task_id);
+        manifests.set(artifact.task_id, records);
+      }
+      const record = matchingRecord(records, artifact);
+      if (!record) {
+        artifacts.push({ artifact, availability: "unavailable" as const });
+        continue;
+      }
+      const mediaType = recordMediaType(record);
+      const intent = await host.projectOutputIntentStore.load(artifact.task_id);
+      artifacts.push({
+        artifact, availability: "ready" as const, byte_count: record.size, sha256: record.sha256,
+        ...(mediaType ? { media_type: mediaType } : {}),
+        published: intent?.state === "committed",
+        final: artifact.kind === "video" && await creationEntry.verifyOriginalFinalArtifact(artifact),
+      });
+    }
+    await recheckWork(input.task_session_id, state);
+    return { schema_version: 1, task_session_id: input.task_session_id, document_revision: state.document.revision, artifacts };
+  }
+
+  async function previewArtifact(input: Extract<WorkspaceCommand, {command: "artifact-preview"}>["input"], signal: AbortSignal) {
+    const state = await currentWork(input.task_session_id, input.document_revision);
+    const declared = documentReferences(state).some(ref => same(ref, input.artifact));
+    const approvedReview = reviewReferences(state).some(ref => same(ref, input.artifact)) && (
+      await creationEntry.dependencies.phasePreview?.(input.task_session_id, input.document_revision, input.artifact, signal)
+      || await creationEntry.dependencies.productionView?.verifyPreview(input.task_session_id, input.document_revision, input.artifact, signal)
+    );
+    if (!declared && !approvedReview) throw conflict();
+    await checkArtifactScope(state, input.artifact);
+    const record = matchingRecord(await artifactStore.list(input.artifact.task_id), input.artifact);
+    if (!record) throw unavailable();
+    const offset = input.offset ?? 0;
+    if (offset > record.size) throw conflict();
+    const size = Math.min(input.limit ?? 262_144, record.size - offset);
+    const result = await artifactStore.withVerifiedSource(record, async source => {
+      const media_type = creationPreviewMediaType(input.artifact.kind, await readRange(source, 0, Math.min(record.size, 12)));
+      if (!media_type) throw unavailable();
+      const bytes = await readRange(source, offset, size);
+      return {
+        schema_version: 1, artifact: input.artifact, document_revision: input.document_revision,
+        media_type, byte_count: record.size, sha256: record.sha256, offset,
+        data_base64: bytes.toString("base64"), next_offset: offset + size < record.size ? offset + size : null,
+      };
+    }, signal);
+    await recheckWork(input.task_session_id, state);
+    return result;
+  }
+
+  async function exportArtifact(input: Extract<WorkspaceCommand, {command: "export"}>["input"], signal: AbortSignal) {
+    const check = async () => {
+      const state = await currentWork(input.task_session_id, input.document_revision);
+      if (!documentReferences(state).some(ref => same(ref, input.artifact))) throw conflict();
+      return state;
+    };
+    const state = await check();
+    const ref = input.artifact;
+    await checkArtifactScope(state, ref);
+    const record = matchingRecord(await artifactStore.list(ref.task_id), ref);
+    if (!record) throw unavailable();
+    let receipt = await host.projectOutputIntentStore.load(ref.task_id);
+    if (receipt?.state !== "committed") {
+      await host.publishOutput(ref.task_id, signal, async () => { await check(); });
+      receipt = await host.projectOutputIntentStore.load(ref.task_id);
+    }
+    if (!receipt || receipt.state !== "committed" || receipt.task_id !== ref.task_id) throw unavailable();
+    const scope = sessionScope(state);
+    if (receipt.project_id !== (scope.kind === "project" ? scope.project_id : GLOBAL_OUTPUT_PROJECT_ID)) throw conflict();
+    const root = await files.workspaceRoot(scope);
+    if (root.root_identity !== receipt.expected_root_identity || root.revision !== receipt.expected_project_revision) throw conflict();
+    const output_path = `onepix-output/${receipt.output_owner_task_id}/media/${ref.task_id}/${record.path}`;
+    const committed = await files.statRelative({ scope, relative_path: output_path, max_bytes: record.size, signal });
+    if (committed.sha256 !== record.sha256 || committed.node.size !== record.size) throw unavailable();
+    if (!same(root, await files.workspaceRoot(scope))) throw conflict();
+    if (!same(receipt, await host.projectOutputIntentStore.load(ref.task_id))) throw conflict();
+    await recheckWork(input.task_session_id, state);
+    return {
+      artifact: ref, byte_count: record.size, sha256: ref.digest, output_path,
+      output_absolute_path: join(root.canonical, ...output_path.split("/")),
+    };
+  }
+
+  return {
+    prepareTaskWorkspace,
+    async execute(command: WorkspaceCommand, signal: AbortSignal): Promise<WorkspaceResult> {
+      signal.throwIfAborted();
+      switch (command.command) {
+        case "files": return { status: "ready", value: await files.listRelativePage(command.input) };
+        case "file-reference": return { status: "ready", value: await referenceFile(command.input, signal) };
+        case "artifacts": return { status: "ready", value: await listArtifacts(command.input, signal) };
+        case "artifact-preview": return { status: "ready", value: await previewArtifact(command.input, signal) };
+        case "export": return { status: "completed", value: await exportArtifact(command.input, signal) };
+      }
+    },
+  };
+}

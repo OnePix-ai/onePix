@@ -1,0 +1,135 @@
+import { resolve } from "node:path";
+import { expect, it, vi } from "vitest";
+
+import { canonicalCliStartRequest, createCliProductionPorts, type CliProductionOptions } from "../src/cli-production.js";
+
+const taskId = `task_${"1".repeat(26)}`;
+const selection = { model_id: "video-test", profile_id: `provider_profile_${"2".repeat(26)}`, provider_id: "local-test" };
+const credentialRef = `credential_${"3".repeat(26)}`;
+const reference = { schema_version: 1 as const, task_id: taskId, id: `res_${"4".repeat(26)}`, digest: "5".repeat(64) };
+const still = new Uint8Array([1, 2]);
+
+function fixture() {
+  const release = vi.fn();
+  const profile = { profile_id: selection.profile_id, provider_id: selection.provider_id, credential_kind: "bearer", credential_ref: credentialRef, enabled: true, endpoint: { origin: "https://private.invalid" } };
+  const defaults = { video: selection };
+  const lease = {
+    defaults,
+    snapshot_id: "snapshot-test",
+    snapshot: { profiles: [profile], agent_defaults: {}, defaults },
+    catalog: [{ profile_id: profile.profile_id, alias: "Local", model: {
+      model_id: selection.model_id, provider_id: selection.provider_id, verified: true, version: "1", capabilities: ["video"],
+      input_modalities: ["image"], output_modalities: ["video"], parameter_schema: {},
+    } }],
+    workflow_catalog: [],
+    release,
+    resolveVideo: vi.fn(),
+  };
+  const ffmpeg = vi.fn(async () => ({ metadata: { target: "darwin-x64", ffmpegVersion: "8.0.1" } }));
+  const configured = vi.fn(async () => true);
+  async function withStream(_reference: unknown, consume: (source: unknown) => Promise<unknown>) {
+    return consume({ mediaType: "image/png", size: still.length, chunks: (async function* () { yield still; })() });
+  }
+  const stream = vi.fn(withStream);
+  const options = {
+    canRender: vi.fn(async () => false),
+    credentials: { configured },
+    host: {
+      layout: { configRoot: resolve("unused-tests") },
+      providerHost: {
+        retainCurrent: () => lease,
+        listImageToVideoCapabilities: vi.fn(async () => [{ selection, source: "direct" }]),
+      },
+      projectRepository: { get: vi.fn(async () => undefined) },
+      taskWorkspaceStore: { load: vi.fn(async () => undefined) },
+      taskSessions: { get: vi.fn(async () => undefined) },
+      taskResourceStore: { withStream: stream },
+      resolveFfmpegRuntime: ffmpeg,
+    },
+  } as unknown as CliProductionOptions;
+  const api = createCliProductionPorts(options);
+  const request = {
+    input: { schema_version: 1 as const, pipeline_id: "image-to-video", pipeline_version: "1.0.0", input: {
+      schema_version: 2, parameters: {}, images: [reference], prompt: "Subtle motion", selection, height: 720, width: 1280,
+    } },
+    task_id: taskId,
+    workspace: { display_title: "Test task", output_policy: "global" as const },
+  };
+  return { api, configured, ffmpeg, lease, release, request, stream, options };
+}
+
+const page = { schema_version: 1 as const, limit: 20 };
+
+it("records schema defaults before a new Standard admission and preserves the exact original on replay", () => {
+  const draft = {
+    schema_version: 1 as const, pipeline_id: "standard", pipeline_version: "1.0.0",
+    input: {
+      schema_version: 2, mode: "fixed", split_mode: "paragraph", title: "Local production", text: "One shot.",
+      authoring: { schema_version: 1, narration: false, visual_kind: "graphic", shots: [
+        { id: "local-graphic", visual_kind: "graphic", duration_frames: 60 },
+      ] },
+      text_selection: selection,
+      template: { id: "onepix.1080x1920.image-default", version: "1.0.0", digest: "a".repeat(64) },
+      template_params: null, video_fps: 30, bgm: { mode: "none", music: null, volume: 0 },
+      execution: { runninghub_concurrency: 1 },
+      visual: { mode: "none", min_prompt_words: 30, max_prompt_words: 60 }, speech: null,
+    },
+  };
+  const normalized = canonicalCliStartRequest(draft);
+  expect(normalized.input.production_phase).toMatchObject({ schema_version: 1, policy_version: "production-phase-v1" });
+  expect(canonicalCliStartRequest(draft, normalized)).toEqual(normalized);
+  expect(canonicalCliStartRequest(draft, draft)).toEqual(draft);
+});
+
+it("describes actual one-click input schemas and projects safe installed model choices", async () => {
+  const { api, ffmpeg, release } = fixture();
+  const pipelines = await api.catalog({ ...page, section: "pipelines" });
+  expect(pipelines.value.items).toEqual(expect.arrayContaining([expect.objectContaining({
+    pipeline_id: "image-to-video", pipeline_version: "1.0.0", input_schema: expect.objectContaining({
+      required: expect.arrayContaining(["images", "selection", "prompt"]),
+    }),
+  })]));
+  expect(pipelines.value.items).toHaveLength(5);
+  const models = await api.catalog({ ...page, section: "models" });
+  expect(models.value).toMatchObject({ defaults: { execution: { video: selection } }, items: [expect.objectContaining({
+    selection, capabilities: ["video"], credential_available: true,
+  })] });
+  expect(JSON.stringify(models)).not.toMatch(/credential_[a-z0-9]{26}|private\.invalid/u);
+  expect(release).toHaveBeenCalledOnce();
+  expect(ffmpeg).not.toHaveBeenCalled();
+});
+
+it("preflights an exact scoped video request with no provider or render effects", async () => {
+  const { api, ffmpeg, lease, release, request, stream, options } = fixture();
+  expect(await api.preflight(request)).toMatchObject({ status: "ready", value: { ready: true, issues: [] } });
+  expect(stream).toHaveBeenCalledWith(reference, expect.any(Function), expect.any(AbortSignal));
+  expect(ffmpeg).toHaveBeenCalledOnce();
+  expect(lease.resolveVideo).toHaveBeenCalledWith(selection);
+  expect(options.canRender).not.toHaveBeenCalled();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it("rejects a generic envelope with wrong concrete dimensions before reading assets or probing runtimes", async () => {
+  const { api, ffmpeg, request, stream } = fixture();
+  request.input.input.width = 100;
+  expect(await api.preflight(request)).toMatchObject({ status: "failed", value: { ready: false, issues: [
+    expect.objectContaining({ code: "INVALID_PIPELINE_INPUT", path: ["input", "input", "width"] }),
+  ] } });
+  expect(stream).not.toHaveBeenCalled();
+  expect(ffmpeg).not.toHaveBeenCalled();
+});
+
+it("leaves a foreign reference unread and reports safe setup diagnostics", async () => {
+  const { api, configured, ffmpeg, request, stream } = fixture();
+  request.input.input.images = [{ ...reference, task_id: `task_${"9".repeat(26)}` }];
+  configured.mockRejectedValueOnce(new Error("private credential file path"));
+  ffmpeg.mockRejectedValueOnce(new Error("private ffmpeg executable path"));
+  const result = await api.preflight(request);
+  expect(result).toMatchObject({ status: "failed", value: { ready: false, issues: expect.arrayContaining([
+    expect.objectContaining({ code: "ASSET_SCOPE_MISMATCH" }),
+    expect.objectContaining({ code: "CREDENTIAL_UNAVAILABLE" }),
+    expect.objectContaining({ code: "FFMPEG_UNAVAILABLE" }),
+  ]) } });
+  expect(JSON.stringify(result)).not.toContain("private");
+  expect(stream).not.toHaveBeenCalled();
+});

@@ -4,11 +4,44 @@ import type {Readable} from "node:stream";
 import {z} from "zod";
 import {parse as parseWithoutDuplicateKeys} from "json-dup-key-validator";
 import {credentialPurposeSchema,credentialRefSchema,type CredentialPurpose,type CredentialRef,type CredentialResolverPort,type ProviderConfigSnapshot,type ProviderRegistryLease} from "@onepix/model-ports";
+import {createAtomicFileAdapter} from "./internal/main/atomic-file-adapter.js";
+import {CredentialService,type SafeStorageAdapter} from "./internal/main/credential-service.js";
 import {PersistentProviderCredentialService} from "./internal/main/provider-credential-service.js";
+import {revocableSingleUseLease} from "./internal/utility/provider/credential-bridge-client.js";
 const MAX_BYTES=1024*1024;
 const record=z.object({credential_ref:credentialRefSchema,purpose:credentialPurposeSchema,credential_kind:z.enum(["api-key","kling-access-secret","volcengine-access-secret"]).optional(),secret:z.string().min(1).refine(value=>Buffer.byteLength(value)<=65536)}).strict();
 const envelope=z.object({schema_version:z.literal(1),records:z.array(record).max(128)}).strict();
 const fail=(code:string)=>Object.assign(Error(code),{code});
+
+export function createStoredProviderCredentials(
+  configRoot: string,
+  safeStorage: SafeStorageAdapter,
+): CredentialResolverPort & { configured(reference: CredentialRef): Promise<boolean> } {
+  const store = new CredentialService(safeStorage, createAtomicFileAdapter(configRoot, "credentials.bin"));
+  const readOnly = (): never => { throw fail("CREDENTIAL_READ_ONLY"); };
+  const service = new PersistentProviderCredentialService({
+    loadStrict: () => store.loadStrict(),
+    save: async () => readOnly(),
+  }, readOnly);
+
+  return {
+    configured: reference => service.configured(reference),
+    async resolve(reference, purpose, signal) {
+      signal.throwIfAborted();
+      const bytes = await service.resolve(reference, purpose);
+      if (signal.aborted) {
+        bytes.fill(0);
+        signal.throwIfAborted();
+      }
+      const tracked = revocableSingleUseLease(bytes, () => {
+        signal.removeEventListener("abort", tracked.revoke);
+      });
+      signal.addEventListener("abort", tracked.revoke, { once: true });
+      return tracked.lease;
+    },
+  };
+}
+
 /** Explicit ephemeral credential bindings. Never opens or rewrites Electron ciphertext. */
 export class EphemeralCredentials implements CredentialResolverPort {
   #service:PersistentProviderCredentialService|undefined;

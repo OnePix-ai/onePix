@@ -1,34 +1,46 @@
-import {artifactRefSchema,taskSessionIdSchema} from "@onepix/domain";
+import {taskIdSchema,taskSessionIdSchema} from "@onepix/domain";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 import {
   ipcContract,ipcChannels,taskSessionGetRequestSchema, taskSessionCreateAgentRequestSchema,
-  taskSessionCreateManualRequestSchema, taskSessionGenerateRequestSchema,
-  taskSessionApproveRequestSchema, taskSessionSendRequestSchema,
+  taskSessionCreateManualRequestSchema, taskSessionUpdateRequestSchema, taskSessionGenerateRequestSchema,
+  taskSessionApproveRequestSchema, taskSessionListRequestSchema, taskSessionRejectRequestSchema, taskSessionSendRequestSchema,
   taskSessionCreationContinueRequestSchema, taskSessionCreationEditRequestSchema,
+  taskSessionCreationNewIntentRequestSchema,
   taskSessionCreationUndoRequestSchema, taskSessionCreationRedoRequestSchema,
   taskSessionCreationConfirmReviewRequestSchema, taskSessionCreationPolicyRequestSchema,
   taskSessionCancelRequestSchema,taskResourceListSchema,taskResourceReadSchema,taskResourceResolveSchema,
 } from "@onepix/contracts";
+import { creationCliProductionSchemas } from "./cli-production.js";
+import { creationCliWorkspaceSchemas } from "./cli-workspace.js";
 const MAX_BYTES=4*1024*1024;
 const page=z.object({schema_version:z.literal(1),cursor:z.string().min(1).max(512).optional(),limit:z.number().int().min(1).max(100).default(50)}).strict();
+const pathlessCommands = new Set<string>(["capabilities", "projects", "tasks", "production-catalog"]);
 export const creationCliSchemas={
+  ...creationCliProductionSchemas,
+  ...creationCliWorkspaceSchemas,
   capabilities:page,
+  projects:z.object({schema_version:z.literal(1),search:z.string().trim().min(1).max(160).optional()}).strict(),
+  tasks:taskSessionListRequestSchema,
   start:ipcContract[ipcChannels.taskStart].request,
   inspect:taskSessionGetRequestSchema,
+  status:taskSessionGetRequestSchema.pick({schema_version:true,task_session_id:true}),
   create:z.discriminatedUnion("kind",[
     z.object({kind:z.literal("agent"),request:taskSessionCreateAgentRequestSchema}).strict(),
     z.object({kind:z.literal("manual"),request:taskSessionCreateManualRequestSchema}).strict(),
   ]),
+  update:taskSessionUpdateRequestSchema,
   generate:taskSessionGenerateRequestSchema,
   approve:z.object({request:taskSessionApproveRequestSchema,expected_plan_id:z.string().min(1).max(128),expected_bundle_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
+  reject:taskSessionRejectRequestSchema,
   "register-root":z.object({schema_version:z.literal(1),path:z.string().min(1).max(4096),display_name:z.string().min(1).max(128)}).strict(),
   resources:taskResourceListSchema,
   "resource-read":taskResourceReadSchema,
   "resource-resolve":taskResourceResolveSchema,
-  export:z.object({schema_version:z.literal(1),task_session_id:taskSessionIdSchema,document_revision:z.number().int().nonnegative(),artifact:artifactRefSchema}).strict(),
   feedback:taskSessionSendRequestSchema,
+  "new-intent":taskSessionCreationNewIntentRequestSchema,
   continue:taskSessionCreationContinueRequestSchema,
+  resume:z.object({schema_version:z.literal(1),task_id:taskIdSchema,task_session_id:taskSessionIdSchema}).strict(),
   edit:taskSessionCreationEditRequestSchema,
   undo:taskSessionCreationUndoRequestSchema,
   redo:taskSessionCreationRedoRequestSchema,
@@ -57,7 +69,7 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
     const validate=args[0]==="validate",command=args[validate?1:0];
     if(!command||!Object.hasOwn(creationCliSchemas,command))throw Error();
     const path=args[validate?2:1];
-    if(args.length!==(validate?3:path?2:1)||(!path&&command!=="capabilities"))throw Error();
+    if(args.length!==(validate?3:path?2:1)||(!path&&!pathlessCommands.has(command)))throw Error();
     const text=path?await io.readText(path,MAX_BYTES):'{"schema_version":1}';
     if(new TextEncoder().encode(text).byteLength>MAX_BYTES)throw Error();
     const input=creationCliSchemas[command as CreationCliCommand].parse(parseWithoutDuplicateKeys(text,false));

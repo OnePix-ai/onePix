@@ -202,7 +202,7 @@ export class MainRenderBridge {
   }
 }
 
-function registryScope(scope: BridgeGrantScope): RenderGrantScope {
+export function registryScope(scope: BridgeGrantScope): RenderGrantScope {
   const mapContent = (
     content: BridgeGrantScope["resources"][number],
   ) => Object.freeze({

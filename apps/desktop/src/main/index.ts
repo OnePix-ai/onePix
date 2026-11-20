@@ -28,6 +28,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 import { CliSkillService } from "./cli-skill-service.js";
 import { desktopAgentCliPaths } from "./agent-cli-paths.js";
+import { desktopSafeStorage } from "./desktop-safe-storage.js";
 
 import {
   actionTransferInputSchema,
@@ -67,7 +68,6 @@ import {
   ipcMain,
   protocol,
   powerSaveBlocker,
-  safeStorage,
   session,
   shell,
   utilityProcess,
@@ -376,7 +376,13 @@ let quitFinalized = false;
 let shutdownPromise: Promise<void> | undefined;
 
 const launchArguments = process.argv.slice(process.defaultApp ? 2 : 1);
+app.setName(productIdentity.name);
+app.setAppUserModelId(productIdentity.appId);
+protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
 if (launchArguments[0] === "--onepix-agent") {
+  app.commandLine.appendSwitch("force-color-profile", "srgb");
+  // Hidden render windows are per request; only the CLI result ends this process.
+  app.on("window-all-closed", () => undefined);
   void import("./agent-cli.js")
     .then(({ runDesktopAgentCli }) => runDesktopAgentCli(launchArguments.slice(1)))
     .catch(() => {
@@ -389,10 +395,6 @@ if (launchArguments[0] === "--onepix-agent") {
 
 function startDesktop(): void {
   const deterministicElectronColorProfileReady = applyDeterministicElectronColorProfile(app, process.argv);
-  protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
-  app.setName(productIdentity.name);
-  app.setAppUserModelId(productIdentity.appId);
-
   app.on("before-quit", event => {
     if (quitFinalized) return;
     event.preventDefault();
@@ -775,17 +777,10 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  const safeStorageAdapter = {
-    decryptString: (ciphertext: Uint8Array) =>
-      safeStorage.decryptString(Buffer.from(ciphertext)),
-    encryptString: (plaintext: string) =>
-      new Uint8Array(safeStorage.encryptString(plaintext)),
-    isEncryptionAvailable: () => safeStorage.isEncryptionAvailable(),
-  };
   let providerRemovalControl: ProviderUtilityClient | undefined;
   const providerCredentials = new PersistentProviderCredentialService(
     new CredentialService(
-      safeStorageAdapter,
+      desktopSafeStorage,
       createAtomicFileAdapter(layout.configRoot, "credentials.bin"),
     ),
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
@@ -821,7 +816,7 @@ async function bootstrap(): Promise<void> {
   const ordinarySettings = new PersistentSettingsService(settingsFile);
   const searchConnectors = new SearchConnectorSettingsService({
     credentials: new CredentialService(
-      safeStorageAdapter,
+      desktopSafeStorage,
       createAtomicFileAdapter(layout.configRoot, "search-credentials.bin"),
     ),
     settingsFile: createAtomicFileAdapter(layout.configRoot, "search-connectors.json", {

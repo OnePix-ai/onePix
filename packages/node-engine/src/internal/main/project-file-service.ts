@@ -319,6 +319,59 @@ export class ProjectFileService {
     }
   }
 
+  /** Reopen the scoped directory for each CLI invocation; cursors describe a listing, not a process-held grant. */
+  async listRelativePage(request: {
+    readonly scope: WorkspaceFileScopeV1;
+    readonly relative_path?: string | undefined;
+    readonly cursor?: string | null | undefined;
+    readonly limit?: number | undefined;
+  }) {
+    const scope = workspaceFileScopeSchema.parse(request.scope);
+    const limit = request.limit ?? MAX_PAGE_SIZE;
+    if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_PAGE_SIZE) throw invalidNode();
+    const path = request.relative_path === undefined ? undefined : workspaceRelativePathSchema.parse(request.relative_path);
+    const selected = path === undefined ? undefined : await this.#relativeNode(scope, path);
+    if (selected && selected.node.kind !== "directory") throw invalidNode();
+    const root = selected?.root ?? await this.#resolveRoot(scope);
+    this.#synchronizeScope(root);
+    const parent = selected ? {
+      identity: selected.node.identity,
+      nativeIdentity: selected.node.nativeIdentity,
+      relativePath: selected.node.relativePath,
+    } : { identity: root.identity, nativeIdentity: root.nativeIdentity, relativePath: null };
+    const release = this.#directoryScanLimiter.reserve();
+    try {
+      const entries = await this.#scan(root, parent);
+      if (!sameRoot(root, await this.#resolveRoot(scope))) throw unavailable();
+      const fingerprint = createHash("sha256").update(canonicalCreationValue([
+        scope, root.nativeIdentity, root.revision, parent.nativeIdentity, parent.relativePath,
+        entries.map(entry => [entry.relativePath, entry.kind, entry.nativeIdentity, entry.size ?? null]),
+      ])).digest("hex");
+      let offset = 0;
+      if (request.cursor != null) {
+        const cursor = /^([a-f0-9]{64}):([1-9][0-9]{0,3})$/u.exec(request.cursor);
+        offset = Number(cursor?.[2]);
+        if (!cursor || cursor[1] !== fingerprint || offset >= entries.length) {
+          throw Object.assign(Error("project_file_listing_changed"), { code: "REVISION_CONFLICT" });
+        }
+      }
+      const end = offset + limit;
+      const items = entries.slice(offset, end).map(entry => {
+        const { node_id: _nodeId, ...view } = this.#grantNode(root, entry);
+        return view;
+      });
+      return {
+        schema_version: 1 as const,
+        scope,
+        scope_revision: root.revision,
+        items,
+        cursor: end < entries.length ? `${fingerprint}:${end}` : null,
+      };
+    } finally {
+      release();
+    }
+  }
+
   /** Main-only identity binding; this native path never crosses the renderer/Agent boundary. */
   async workspaceRoot(scopeValue: WorkspaceFileScopeV1) {
     try {
@@ -371,6 +424,13 @@ export class ProjectFileService {
   }
 
   /** Relative discovery shares the panel's root, directory and opaque-node grants. */
+  async resolveRelativeNode(scope: WorkspaceFileScopeV1, relativePath: string): Promise<ProjectFileNodeV1> {
+    try {
+      const { node } = await this.#relativeNode(scope, workspaceRelativePathSchema.parse(relativePath));
+      return nodeView(node);
+    } catch (error) { throw closed(error); }
+  }
+
   async statRelative(request: { readonly scope: WorkspaceFileScopeV1; readonly relative_path: string; readonly max_bytes?: number; readonly signal?: AbortSignal }) {
     try {
       request.signal?.throwIfAborted();
@@ -624,7 +684,7 @@ export class ProjectFileService {
     }
   }
 
-  async reference(request: ProjectFileReferenceRequest, boundary?: { readonly expectedSha256: string; readonly maxBytes: number; readonly admit: () => Promise<void> }): Promise<{
+  async reference(request: ProjectFileReferenceRequest, boundary?: { readonly expectedSha256: string; readonly maxBytes: number; readonly admit: () => Promise<void> }, signal?: AbortSignal): Promise<{
     readonly display_name: string;
     readonly resource: ResourceRef;
   }> {
@@ -638,7 +698,7 @@ export class ProjectFileService {
       if (mediaType === undefined) throw unavailable();
       const kind = assetMediaKindForMime(mediaType);
       const maxBytes = boundary ? Math.min(boundary.maxBytes, assetMediaLimits[kind]) : MAX_TASK_RESOURCE_BYTES;
-      const opened = await this.#openNode(node, root, maxBytes);
+      const opened = await this.#openNode(node, root, maxBytes, signal);
       try {
         if (boundary && opened.handle.sha256 !== boundary.expectedSha256) throw unavailable();
         await assertSupportedMedia(
@@ -663,9 +723,9 @@ export class ProjectFileService {
             // Native reads recheck the held path chain. Hash the whole source at admission boundaries.
             source: { read: (...args) => opened.handle.read(...args), stat: () => opened.handle.stat(), verify: () => this.#assertOpenFileBinding(opened, node) },
             admit: async () => { await this.#assertOpenIdentity(opened, node); await boundary.admit(); },
-          });
+          }, signal);
         } else {
-          resource = await this.#resources.import(parsed.task_id, source);
+          resource = await this.#resources.import(parsed.task_id, source, signal);
         }
         await this.#assertOpenIdentity(opened, node);
         if (resource.task_id !== parsed.task_id || (boundary && resource.digest !== boundary.expectedSha256)) throw unavailable();

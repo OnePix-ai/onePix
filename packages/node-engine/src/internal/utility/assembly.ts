@@ -31,7 +31,8 @@ import {NativeSeriesPublicationRecovery} from "./series/publication-recovery.js"
 import {NativeSeriesRecovery} from "./series/recovery-owner.js";
 import {NativeSeriesRecoverySpeech} from "./short-drama/recovery-speech.js";
 import {NativeRetainedExportSuccessor} from "./short-drama/retained-export-successor.js";
-import {shortDramaPipelineInputSchema} from "@onepix/application";
+import { shortDramaPipelineInputSchema, type CapabilitySelection } from "@onepix/application";
+import type { ProviderRegistryLease } from "@onepix/model-ports";
 import {createNativeAssetImageInspector} from "./assets/hydration-owner.js";
 import {NativeRetainedScreenplayReader} from "./short-drama/retained-screenplay.js";
 import {NativePreparedAssetPublication} from "./assets/prepared-publication.js";
@@ -1746,6 +1747,9 @@ const taskResources = new DesktopTaskResourceService({materials:manualMaterials.
 });
 return {
   layout, clock, taskStore, artifactStore, taskWorkspaceStore, projectRepository, taskResourceStore,projectOutputIntentStore,
+  resolveFfmpegRuntime, templateCatalog, bundleLoader,
+  validateDigitalHumanVideo: (lease: ProviderRegistryLease, selection: CapabilitySelection, signal: AbortSignal) =>
+    digitalHumanTaskServices.create(lease).services.capabilities.validateVideo(selection, signal),
   settleOwnedWork:async()=>{await executionOwnership.settle();await coordinator.settle();},
   publishOutput:publishOwnedOutput,
   taskSessions, creationEntry, taskSessionService, taskResources, creationCompositionHost, creationResourceAccess,

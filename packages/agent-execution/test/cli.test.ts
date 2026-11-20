@@ -2,6 +2,17 @@ import { describe, expect, it } from "vitest";
 import { runAgentCli } from "../src/index.js";
 const task=`task_session_${"a".repeat(26)}`;
 const request={schema_version:1,task_session_id:task};
+const operation = `task_session_operation_${"b".repeat(26)}`;
+const model = {
+  provider_id: "openai-compatible",
+  profile_id: `provider_profile_${"c".repeat(26)}`,
+  model_id: "task-model",
+};
+const taskModels = {
+  schema_version: 3,
+  source_selections: { knowledge: [], skills: [] },
+  model_overrides: { schema_version: 2, planning: model, execution: { text: model, video: null } },
+};
 function harness(source=JSON.stringify(request)) {
  const stdout:string[]=[],stderr:string[]=[];
  return {stdout,stderr,io:{async readText(){return source;},stdout:(s:string)=>{stdout.push(s);},stderr:(s:string)=>{stderr.push(s);}}};
@@ -52,4 +63,78 @@ it("requires the exact reviewed plan identity and digest for approval",async()=>
  const {creationCliSchemas}=await import("../src/cli.js");
  const request={schema_version:1,task_session_id:`task_session_${"a".repeat(26)}`,expected_revision:0,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
  expect(creationCliSchemas.approve.safeParse(request).success).toBe(false);
+});
+
+it.each([
+  ["create", {
+    kind: "agent",
+    request: { ...request, idempotency_key: operation, display_title: "Task model", output_policy: "global", agent_composition: taskModels },
+  }],
+  ["update", {
+    ...request, idempotency_key: operation, expected_revision: 2, agent_composition: taskModels,
+  }],
+  ["new-intent", {
+    ...request,
+    operation_id: operation,
+    expected_revision: 3,
+    expected_metadata_revision: 2,
+    document_revision: 1,
+    message: "Continue with the models selected for this task.",
+    agent_composition: taskModels,
+    creation_authorization: {
+      schema_version: 1,
+      execution_policy: { mode: "plan_review" },
+      capabilities: ["standard"],
+      budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" } },
+    },
+  }],
+] as const)("forwards the task's model overrides through %s", async (command, input) => {
+  const h = harness(JSON.stringify(input));
+  const dispatched: unknown[] = [];
+  expect(await runAgentCli([command, "request.json"], h.io, {
+    execute: async (request) => {
+      dispatched.push(request);
+      return { status: "ready", value: null };
+    },
+  })).toBe(0);
+  expect(dispatched).toEqual([{ command, input }]);
+});
+
+it("rejects provider credentials in a task model update", async () => {
+  const h = harness(JSON.stringify({
+    ...request,
+    idempotency_key: operation,
+    expected_revision: 2,
+    agent_composition: {
+      ...taskModels,
+      model_overrides: { schema_version: 2, planning: { ...model, api_key: "fixture-secret" } },
+    },
+  }));
+  expect(await runAgentCli(["validate", "update", "request.json"], h.io)).toBe(2);
+  expect(JSON.parse(h.stdout.join(""))).toEqual({ schema_version: 1, status: "invalid", error: "INVALID_REQUEST" });
+});
+
+it("finds projects and tasks without requiring a request file", async () => {
+  const h = harness();
+  const execute = async (value: unknown) => ({ status: "ready" as const, value });
+  for (const command of ["projects", "tasks"]) {
+    expect(await runAgentCli([command], h.io, { execute })).toBe(0);
+    expect(JSON.parse(h.stdout.at(-1)!)).toMatchObject({
+      command, value: { command, input: { schema_version: 1 } },
+    });
+  }
+  const filtered = harness(JSON.stringify({
+    schema_version: 1, project_id: null, phase: "awaiting_approval", search: "brief", page_size: 2,
+  }));
+  expect(await runAgentCli(["tasks", "request.json"], filtered.io, { execute })).toBe(0);
+  expect(JSON.parse(filtered.stdout.at(-1)!).value.input).toMatchObject({
+    project_id: null, phase: "awaiting_approval", page_size: 2,
+  });
+});
+
+it("requires the original run and task session for CLI recovery", async () => {
+  const { creationCliSchemas } = await import("../src/cli.js");
+  const run = `task_${"d".repeat(26)}`;
+  expect(creationCliSchemas.resume.safeParse({ ...request, task_id: run }).success).toBe(true);
+  expect(creationCliSchemas.resume.safeParse({ schema_version: 1, task_id: run }).success).toBe(false);
 });

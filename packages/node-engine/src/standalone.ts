@@ -6,20 +6,23 @@ import {randomUUID,createHash} from "node:crypto";
 import {dirname,isAbsolute,normalize} from "node:path";
 import {z} from "zod";
 import {creationCliSchemas,type CreationCliHost,type CreationCliRequest} from "@onepix/agent-execution";
-import {creationCliStatus} from "./cli-status.js";
+import {creationCliProgress,creationCliStatus} from "./cli-status.js";
+import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
+import {createCliWorkspace} from "./cli-workspace.js";
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 import {FileDocumentStore,FilePlanningAttachmentStore,FileTaskSessionStore,FileWorkspaceOperationStore,type DocumentCreationReceipt} from "@onepix/persistence";
 import {CreationResourceSourceReader} from "@onepix/library-management";
-import {canonicalCreationValue,unwrapResource} from "@onepix/application";
+import {unwrapResource} from "@onepix/application";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters";
 import {createNodeCreationHost} from "./host.js";
 import {parse as parseWithoutDuplicateKeys} from "json-dup-key-validator";
 export {readCredentialDescriptor} from "./credentials.js";
-import {EphemeralCredentials} from "./credentials.js";
+import {createStoredProviderCredentials,type EphemeralCredentials} from "./credentials.js";
 import {StandaloneRenderHost} from "./render.js";
 export type {StandaloneChromiumLaunchPort} from "./render.js";
 import {prepareOnePixUserDataLayout} from "./internal/main/onepix-user-data-bootstrap.js";
 import {createAtomicFileAdapter} from "./internal/main/atomic-file-adapter.js";
+import type {SafeStorageAdapter} from "./internal/main/credential-service.js";
 import {PersistentProviderSettingsService} from "./internal/main/provider-settings-service.js";
 import {ProjectFileService} from "./internal/main/project-file-service.js";
 import {ProjectPreviewProtocol} from "./internal/main/project-preview-protocol.js";
@@ -35,6 +38,7 @@ import {NativeProjectMutationLease} from "./internal/main/project-mutation-lease
 import {createRenderContentReader} from "./internal/main/render-content-reader.js";
 import {AgentDocumentImportService,AgentDocumentGrantReader} from "./internal/main/agent-document-import-service.js";
 import {resolvePlanningWorkspace} from "./internal/main/planning-workspace-resolution.js";
+import type {VerifiedContentPort,VerifiedTemplateBundleLoader} from "./internal/main/protocols/index.js";
 const absolute=z.string().min(1).max(4096).refine(value=>isAbsolute(value)&&normalize(value)===value&&!value.includes("\0"));
 export const standaloneInstallationSchema=z.object({schema_version:z.literal(1),onePixRoot:absolute.refine(value=>value.endsWith("/.onepix")||value.endsWith("\\.onepix")),resourcesRoot:absolute,nativeFsGuardResourcesRoot:absolute,repositoryRoot:absolute,documentRuntimeRoot:absolute,executionMode:z.enum(["development","packaged"]),render:z.object({executablePath:absolute,assetsRoot:absolute}).strict().optional()}).strict();
 export function parseStandaloneInstallation(text:string){return standaloneInstallationSchema.parse(parseWithoutDuplicateKeys(text,false));}
@@ -42,13 +46,32 @@ export type StandaloneInstallation=z.infer<typeof standaloneInstallationSchema>;
 const id=(prefix:string)=>`${prefix}_${randomUUID().replaceAll("-","").slice(0,26)}`;
 const unavailable=()=>Object.assign(Error("host_unavailable"),{code:"HOST_UNAVAILABLE"});
 const refuse=async():Promise<never>=>{throw unavailable();};
+export interface StandaloneRenderDependencies {
+  readonly templateLoader: VerifiedTemplateBundleLoader;
+  readonly content: VerifiedContentPort;
+}
+
+export type StandaloneRenderPort = Pick<StandaloneRenderHost, "available" | "render" | "close">;
+
+export interface StandaloneCreationHostOptions {
+  readonly credentials?: EphemeralCredentials;
+  readonly desktopCredentialStorage?: (onePixRoot: string) => Promise<SafeStorageAdapter | undefined>;
+  readonly createRenderHost?: (dependencies: StandaloneRenderDependencies) => Promise<StandaloneRenderPort>;
+}
+
 /** Supplies platform adapters to the same current Node assembly used by Desktop. */
-export async function createStandaloneCreationHost(raw:unknown,options:{credentials?:EphemeralCredentials}={}):Promise<CreationCliHost & {close():Promise<void>}>{
+export async function createStandaloneCreationHost(raw:unknown,options:StandaloneCreationHostOptions={}):Promise<CreationCliHost & {close():Promise<void>}>{
  const installation=standaloneInstallationSchema.parse(raw);
  const layout=await prepareOnePixUserDataLayout(dirname(installation.onePixRoot));
  if(layout.root!==installation.onePixRoot)throw unavailable();
- let renderer:StandaloneRenderHost|undefined,files:ProjectFileService|undefined;
- const credentials=options.credentials;
+ let renderer:StandaloneRenderPort|undefined,files:ProjectFileService|undefined;
+ let fileReferences:NativeCreationFileReferences|undefined;
+ const desktopStorage = options.credentials === undefined
+  ? await options.desktopCredentialStorage?.(layout.root)
+  : undefined;
+ const credentials = options.credentials ?? (
+  desktopStorage === undefined ? undefined : createStoredProviderCredentials(layout.configRoot, desktopStorage)
+ );
  const host=await createNodeCreationHost({installation,availableResearch:false,events:{postMessage(){}},async adapters(context){
   const {FsProjectRepository}=await import("@onepix/persistence");
   const projects=new FsProjectRepository(layout.projectsRoot),documents=new FileDocumentStore(layout.agentRoot);
@@ -60,10 +83,19 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
   const assetStorage = new ManagedAssetStorage({root:layout.agentRoot,tasksRoot:layout.tasksRoot,source:nativeSource});
   const native=new NativeWorkspaceClient({leaseRoot:layout.projectLeasesRoot,resolver});
   const authority=new WorkspaceAuthority({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,assetStorage,now:Date.now,observeOriginalMutations:(requests,trash,signal)=>workspace.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspace.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspace.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspace.lookup(request,signal),readOriginalMutationBinding:(request,signal)=>workspace.readOriginalMutationBinding(request,signal)});
-  const fileReferences=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,authority,resources:context.taskResourceStore,artifacts:context.artifactStore});
+  const references=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,authority,resources:context.taskResourceStore,artifacts:context.artifactStore});
+  fileReferences = references;
   const workspace:WorkspaceHost=new WorkspaceHost({authenticate:(request,phase,signal)=>authority.authenticate(request,phase,signal),evidence:new FileWorkspaceOperationStore(layout.agentRoot),files,native,resources:context.taskResourceStore,now:Date.now});
-  if(installation.render)renderer=new StandaloneRenderHost({...installation.render,templateLoader:context.bundleLoader,content:createRenderContentReader({artifacts:context.artifactStore,resources:context.taskResourceStore})});
-  return {render:renderer??{render:refuse},credentials:credentials??{resolve:refuse},workspace:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal),assetDirectoryAdmission:(request,signal)=>authority.assetDirectoryAdmission(request,signal),fileReference:(request,signal)=>fileReferences.materialize(request.session_id,request.reference,signal),describe:session=>authority.describe(session),skillGrant:session=>authority.skillGrant(session),execute:(request,signal)=>workspace.execute(request,signal),lookup:(request,signal)=>workspace.lookup(request,signal),sourceRefresh:(request,signal)=>authority.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)},browser:{open:refuse,read:refuse,find:refuse,follow:refuse,close:refuse,creator:refuse},search:{search:refuse,searchAdmitted:refuse,available:async()=>[]}};
+  if(installation.render || options.createRenderHost) {
+   const render = {
+    templateLoader:context.bundleLoader,
+    content:createRenderContentReader({artifacts:context.artifactStore,resources:context.taskResourceStore}),
+   };
+   renderer = installation.render
+    ? new StandaloneRenderHost({...installation.render,...render})
+    : await options.createRenderHost?.(render);
+  }
+  return {render:renderer??{render:refuse},credentials:credentials??{resolve:refuse},workspace:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal),assetDirectoryAdmission:(request,signal)=>authority.assetDirectoryAdmission(request,signal),fileReference:(request,signal)=>references.materialize(request.session_id,request.reference,signal),describe:session=>authority.describe(session),skillGrant:session=>authority.skillGrant(session),execute:(request,signal)=>workspace.execute(request,signal),lookup:(request,signal)=>workspace.lookup(request,signal),sourceRefresh:(request,signal)=>authority.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)},browser:{open:refuse,read:refuse,find:refuse,follow:refuse,close:refuse,creator:refuse},search:{search:refuse,searchAdmitted:refuse,available:async()=>[]}};
  }});
  const settings=await PersistentProviderSettingsService.create({createSnapshot:createProviderConfigSnapshot,credentials:credentials??{configured:async()=>false},file:createAtomicFileAdapter(layout.configRoot,"providers.json",{previous:{fileName:"providers.json.previous",root:layout.backupsRoot}}),nextPreparedSettingsId:()=>`prepared_provider_settings_${randomUUID()}`,nextProfileId:()=>id("provider_profile")});
  await host.providerHost.applyStartupSnapshot(settings.current());
@@ -73,6 +105,10 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
  await host.taskSessionService.initialize();
  const service=host.taskSessionService;
  const projectService=(path?:string)=>new ProjectService({clock:host.clock,files:files!,projects:host.projectRepository,workspaces:host.taskWorkspaceStore,mutationLease:new NativeProjectMutationLease(new NativeFsGuardClient({executionMode:installation.executionMode,leaseRoot:layout.projectLeasesRoot,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)})),nextProjectId:()=>id("project"),nextSelectionId:()=>id("project_selection"),picker:{showOpenDialog:async()=>{if(!path)throw unavailable();return{canceled:false,filePaths:[path]};}}});
+ const production = () => createCliProductionPorts({
+  host, credentials, canRender: () => renderer?.available() ?? Promise.resolve(false),
+ });
+ const cliWorkspace = createCliWorkspace({files:files!,fileReferences:fileReferences!,projectService,host});
 
  return {
   async execute(command:CreationCliRequest,sourceSignal?:AbortSignal){
@@ -84,10 +120,11 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
     const planning = attempt ? await host.runtimeOptions.agentService.getForTask(attempt) : undefined;
     return { status: creationCliStatus(value, planning), value };
    };
-   const done = async (value: TaskSessionDetailViewV1) => {
+   const settled = async (taskSessionId: string) => {
     await host.settleOwnedWork();
-    return detailResult(await service.get({ schema_version: 1, task_session_id: value.task_session_id }, signal));
+    return detailResult(await service.get({ schema_version: 1, task_session_id: taskSessionId }, signal));
    };
+   const done = (value: TaskSessionDetailViewV1) => settled(value.task_session_id);
    switch(command.command){
     case "capabilities":{
      const renderAvailable=renderer?await renderer.available():false;
@@ -97,7 +134,28 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
      let offset=0;if(command.input.cursor){const match=new RegExp(`^${digest}:([0-9]+)$`).exec(command.input.cursor);if(!match)throw Object.assign(Error("catalog_changed"),{code:"REVISION_CONFLICT"});offset=Number(match[1]);if(!Number.isSafeInteger(offset)||offset>catalog.length)throw Error("catalog_cursor_invalid");}
      const next=offset+command.input.limit;return {status:"ready",value:{items:catalog.slice(offset,next),catalog_digest:digest,...(next<catalog.length?{next_cursor:`${digest}:${next}`}:{})}};
     }
+    case "projects": {
+     const projects = await projectService().list();
+     const search = command.input.search?.normalize("NFKC").toLowerCase();
+     return {status:"ready",value:{projects:search === undefined ? projects : projects.filter(
+      project => project.display_name.normalize("NFKC").toLowerCase().includes(search),
+     )}};
+    }
+    case "tasks": return {status:"ready",value:await service.list(command.input,signal)};
+    case "production-catalog": return production().catalog(command.input,sourceSignal);
+    case "preflight": return production().preflight(command.input,sourceSignal);
+    case "files": case "file-reference": case "artifacts": case "artifact-preview": case "export":
+     return cliWorkspace.execute(command, command.command === "file-reference" || command.command === "export"
+      ? signal : sourceSignal ?? signal);
     case "inspect":return detailResult(await service.get(command.input,signal));
+    case "status": {
+     const { status, value } = await detailResult(await service.get({ ...command.input, conversation_page_size: 1 },signal));
+     const run = value.runs.find(item => item.selected) ?? value.runs.at(-1);
+     const failure = (status === "failed" || status === "unknown") && run?.status === "failed"
+      ? (await host.taskStore.loadRun(run.task_id))?.error?.code
+      : undefined;
+     return {status,value:creationCliProgress(value,status,failure)};
+    }
     case "register-root":{
      const project=projectService(absolute.parse(command.input.path));
      const selected=await project.pickFolder();if(!selected)throw unavailable();return{status:"ready",value:await project.create(selected.selection_id,command.input.display_name)};
@@ -110,12 +168,19 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
      const {describeSelectedResource}=await import("./internal/utility/resources/task-selection.js");return{status:"ready",value:await describeSelectedResource(sources,context,command.input.ref)};
     }
     case "create":return done(command.input.kind==="agent"?await service.createAgent(command.input.request,signal):await service.createManual(command.input.request,signal));
+    case "update":return done(await service.update(command.input,signal));
+    case "new-intent":return done(await service.creationNewIntent(command.input,signal));
     case "start":{
-     const {task_id,input,workspace,task_session_id}=command.input;
+     const {task_id,input,workspace,task_session_id,creation_authorization}=command.input;
      if(task_session_id){const session=await service.get({schema_version:1,task_session_id},signal);if(session.output_policy!==workspace.output_policy||session.project_id!==workspace.project_id)throw Object.assign(Error("workspace_conflict"),{code:"REVISION_CONFLICT"});}
-     await host.creationEntry.start(task_id,input,task_session_id,{signal,prepare:()=>projectService().createTaskWorkspaces([task_id],workspace)});
+     const prior=await host.creationEntry.originalAdmission(task_id);
+     const request=canonicalCliStartRequest(input,prior && !("kind" in prior.request)?prior.request:undefined);
+     await host.creationEntry.start(task_id,request,task_session_id,{
+      signal,prepare:()=>cliWorkspace.prepareTaskWorkspace(task_id,workspace),
+      ...(creation_authorization === undefined ? {} : { creation_authorization }),
+     });
      const admission=await host.creationEntry.originalAdmission(task_id);if(!admission)throw Error("creation_original_operation_unavailable");
-     return done(await service.get({schema_version:1,task_session_id:admission.task_session_id},signal));
+     return settled(admission.task_session_id);
     }
     case "generate":{
      const task=await service.get({schema_version:1,task_session_id:command.input.task_session_id},signal);
@@ -127,24 +192,24 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
      if(task.plan?.plan_id!==command.input.expected_plan_id||task.plan?.bundle_digest!==command.input.expected_bundle_digest)throw Object.assign(Error("plan_conflict"),{code:"REVISION_CONFLICT"});
      return done(await service.approve(command.input.request,signal));
     }
+    case "reject":return done(await service.reject(command.input,signal));
     case "feedback":return done(await service.send(command.input,signal));
     case "continue":return done(await service.creationContinue(command.input,signal));
+    case "resume": {
+     const {task_id,task_session_id} = command.input;
+     const admission = await host.creationEntry.originalAdmission(task_id);
+     if(admission?.task_session_id!==task_session_id)throw Object.assign(Error("admission_owner_mismatch"),{code:"REVISION_CONFLICT"});
+     await host.creationEntry.resume(task_id,task_session_id);
+     return settled(task_session_id);
+    }
     case "edit":return done(await service.creationEdit(command.input,signal));
     case "undo":return done(await service.creationUndo(command.input,signal));
     case "redo":return done(await service.creationRedo(command.input,signal));
     case "confirm-review":return done(await service.creationConfirmReview(command.input,signal));
     case "select-policy":return done(await service.creationPolicy(command.input,signal));
     case "cancel":return done(await service.cancel(command.input,signal));
-    case "export":{
-     const state=await host.creationEntry.sessions.get(command.input.task_session_id),ref=command.input.artifact;
-     if(!state||state.document.revision!==command.input.document_revision||!state.document.artifacts.some(value=>canonicalCreationValue(value.content)===canonicalCreationValue(ref)))throw Object.assign(Error("artifact_conflict"),{code:"REVISION_CONFLICT"});
-     const records=(await host.artifactStore.list(ref.task_id)).filter(value=>value.sha256===ref.digest);if(records.length!==1)throw Error("artifact_unavailable");
-     await host.publishOutput(ref.task_id,signal,async()=>{const current=await host.creationEntry.sessions.get(command.input.task_session_id);if(!current||current.document.revision!==command.input.document_revision||!current.document.artifacts.some(value=>canonicalCreationValue(value.content)===canonicalCreationValue(ref)))throw Object.assign(Error("artifact_conflict"),{code:"REVISION_CONFLICT"});});
-     const receipt=await host.projectOutputIntentStore.load(ref.task_id);if(receipt?.state!=="committed")throw Error("export_not_committed");
-     return{status:"completed",value:{artifact:ref,byte_count:records[0]!.size,sha256:ref.digest,output_path:`onepix-output/${receipt.output_owner_task_id}/media/${ref.task_id}/${records[0]!.path}`}};
-    }
    }
   },
-  async close(){await host.close();host.taskResources.dispose();await renderer?.close();host.providerHost.dispose();credentials?.dispose();}
+  async close(){await host.close();host.taskResources.dispose();await renderer?.close();host.providerHost.dispose();options.credentials?.dispose();}
  };
 }

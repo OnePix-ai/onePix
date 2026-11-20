@@ -1,7 +1,63 @@
 import {expect,it} from "vitest";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 const ref=`credential_${"a".repeat(26)}`,profile=`provider_profile_${"b".repeat(26)}`;
 const purpose={kind:"provider-http" as const,authorization:"api-key" as const,profile_id:profile,provider_id:"openai"};
 const source=()=>new TextEncoder().encode(JSON.stringify({schema_version:1,records:[{credential_ref:ref,purpose,secret:"synthetic-test-token"}]}));
+
+it("uses the desktop credential store through a single-use, profile-bound lease", async () => {
+  const { createStoredProviderCredentials } = await import("../src/credentials.js");
+  const configRoot = await mkdtemp(join(await realpath(tmpdir()), "onepix-stored-credential-"));
+  const file = join(configRoot, "credentials.bin");
+  const ciphertext = new Uint8Array([1, 2, 3, 4]);
+  let decryptions = 0;
+  try {
+    await writeFile(file, ciphertext, { mode: 0o600 });
+    const credentials = createStoredProviderCredentials(configRoot, {
+      isEncryptionAvailable: () => true,
+      encryptString: () => { throw new Error("The CLI must not write desktop credentials"); },
+      decryptString: value => {
+        expect(value).toEqual(ciphertext);
+        decryptions += 1;
+        return JSON.stringify({
+          schema_version: 1,
+          records: {
+            [ref]: {
+              credential_kind: "api-key",
+              profile_id: profile,
+              provider_id: purpose.provider_id,
+              secret: "synthetic-test-token",
+            },
+          },
+        });
+      },
+    });
+    const signal = new AbortController().signal;
+    const lease = await credentials.resolve(ref, purpose, signal);
+    expect(decryptions).toBe(1);
+    let held: Uint8Array | undefined;
+    await expect(lease.use(async bytes => {
+      held = bytes;
+      expect(new TextDecoder().decode(bytes)).toBe("synthetic-test-token");
+      throw new Error("consumer failure");
+    })).rejects.toThrow("consumer failure");
+    expect(held?.every(byte => byte === 0)).toBe(true);
+    await expect(lease.use(async () => undefined)).rejects.toMatchObject({ code: "CREDENTIAL_LEASE_USED" });
+    await expect(credentials.resolve(ref, {
+      ...purpose,
+      profile_id: `provider_profile_${"c".repeat(26)}`,
+    }, signal)).rejects.toMatchObject({ code: "CREDENTIAL_INVALID" });
+    const caller = new AbortController();
+    const cancelled = await credentials.resolve(ref, purpose, caller.signal);
+    caller.abort();
+    await expect(cancelled.use(async () => undefined)).rejects.toMatchObject({ code: "CREDENTIAL_LEASE_REVOKED" });
+    expect(await credentials.configured(ref)).toBe(true);
+    expect(await readFile(file)).toEqual(Buffer.from(ciphertext));
+  } finally {
+    await rm(configRoot, { recursive: true, force: true });
+  }
+});
 it("resolves only the supplied original credential purpose and clears each consumed byte lease",async()=>{
  const {EphemeralCredentials}=await import("../src/credentials.js");
  const credentials=await EphemeralCredentials.parse(source());

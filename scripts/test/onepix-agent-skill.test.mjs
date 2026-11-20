@@ -129,6 +129,40 @@ test("uses the onePix source installation from a separately installed skill", as
   });
 });
 
+test("source Skills prefer the compiled desktop CLI while local Electron is available", { skip: process.platform === "win32" }, async (t) => {
+  const { dataRoot, repo, run } = await fixture(t);
+  const appRoot = join(repo, "apps", "desktop");
+  const electron = join(repo, "node_modules", "electron");
+  const executable = join(electron, "dist", "fixture-cli.mjs");
+  await Promise.all([
+    mkdir(join(appRoot, "out", "main"), { recursive: true }),
+    mkdir(join(electron, "dist"), { recursive: true }),
+  ]);
+  const flags = [appRoot, "--onepix-agent"];
+  await Promise.all([
+    writeFile(join(appRoot, "out", "main", "index.js"), ""),
+    writeFile(join(electron, "package.json"), '{"name":"electron","main":"index.js"}'),
+    writeFile(join(electron, "path.txt"), "fixture-cli.mjs"),
+    writeFile(join(electron, "index.js"), 'throw Error("launcher must use the installed binary without loading Electron npm entry");'),
+    writeFile(executable, `#!/usr/bin/env node\nassert.deepEqual(process.argv.splice(2, ${flags.length}), ${JSON.stringify(flags)});\n${fakeCli}`, { mode: 0o700 }),
+  ]);
+
+  const args = ["--repo", repo, "capabilities"];
+  const options = { env: { ONEPIX_CHROMIUM: process.execPath } };
+  const result = run(args, options);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const { value } = JSON.parse(result.stdout);
+  assert.equal(value.host.onePixRoot, dataRoot);
+  assert.equal(value.host.documentRuntimeRoot, join(appRoot, "out", "document-runtime"));
+  assert.equal(value.host.render.assetsRoot, join(appRoot, "out", "agent-cli-runtime", "render-host"));
+  assert.equal(value.credentialsReceived, false);
+
+  await rm(executable);
+  const fallback = run(args, options);
+  assert.equal(fallback.status, 0, fallback.stderr || fallback.stdout);
+  assert.equal(JSON.parse(fallback.stdout).value.host.render.assetsRoot, join(repo, "packages", "node-engine", "dist", "render-host"));
+});
+
 test("defaults to the same home data root as Desktop", async (t) => {
   const { repo } = await fixture(t);
   const result = spawnSync(process.execPath, [wrapper, "--repo", repo, "capabilities"], {

@@ -2,7 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import type { ArtifactStore } from "@onepix/application";
 import { previewMediaExtensions, previewRefSchema, type ArtifactRef } from "@onepix/domain";
 type PreviewMediaType = keyof typeof previewMediaExtensions;
-function mediaType(kind: ArtifactRef["kind"], bytes: Buffer): PreviewMediaType | undefined {
+export function creationPreviewMediaType(kind: ArtifactRef["kind"], bytes: Buffer): PreviewMediaType | undefined {
   const riff = bytes.toString("ascii", 0, 4) === "RIFF";
   const ftyp = bytes.toString("ascii", 4, 8) === "ftyp";
   if (kind === "image") {
@@ -34,7 +34,7 @@ export async function materializeCreationPreview(dependencies: {
   if (!bytes || bytes.byteLength !== record.size || createHash("sha256").update(bytes).digest("hex") !== ref.digest) {
     throw Error("creation_preview_digest_mismatch");
   }
-  const type = mediaType(ref.kind, Buffer.from(bytes));
+  const type = creationPreviewMediaType(ref.kind, Buffer.from(bytes));
   if (!type) throw Error("creation_preview_format_unavailable");
   await dependencies.artifacts.put({
     task_id: ref.task_id,
