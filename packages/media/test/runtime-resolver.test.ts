@@ -1064,12 +1064,12 @@ describe("Node entrypoint and CLI boundary", () => {
     });
   });
 
-  it("delegates CLI verification through the media Node subpath", async () => {
+  it("delegates CLI verification through the FFmpeg runtime subpath", async () => {
     const source = await readFile(
       join(repositoryRoot, "scripts", "verify-ffmpeg-runtime.mjs"),
       "utf8",
     );
-    expect(source).toContain('import("@onepix/media/node")');
+    expect(source).toContain('import("@onepix/media/node/ffmpeg-runtime")');
     expect(source).toContain("FfmpegRuntimeResolver");
     expect(source).toContain("packagedRoot");
   });

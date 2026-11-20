@@ -3,17 +3,17 @@ import { registerHooks } from "node:module";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const packageSourceRoot = new URL("../packages/", import.meta.url);
+const mediaSourceRoot = new URL("../packages/media/src/", import.meta.url);
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (
-      context.parentURL?.startsWith(packageSourceRoot.href) &&
+      context.parentURL?.startsWith(mediaSourceRoot.href) &&
       (specifier.startsWith("./") || specifier.startsWith("../")) &&
       specifier.endsWith(".js")
     ) {
       const sourceUrl = new URL(specifier.replace(/\.js$/u, ".ts"), context.parentURL);
-      if (sourceUrl.href.startsWith(packageSourceRoot.href) && existsSync(sourceUrl)) {
+      if (sourceUrl.href.startsWith(mediaSourceRoot.href) && existsSync(sourceUrl)) {
         return nextResolve(sourceUrl.href, context);
       }
     }
@@ -24,7 +24,7 @@ registerHooks({
 const {
   FfmpegRuntimeResolver,
   isRuntimeTarget,
-} = await import("@onepix/media/node");
+} = await import("@onepix/media/node/ffmpeg-runtime");
 
 const scriptPath = fileURLToPath(import.meta.url);
 const repositoryRoot = realpathSync(dirname(dirname(scriptPath)));
