@@ -79,7 +79,15 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
    sourceSignal?.throwIfAborted();
    // Observation never becomes authority to cancel an accepted command.
    const signal=new AbortController().signal;
-   const done=async(value:TaskSessionDetailViewV1)=>{await host.settleOwnedWork();const current=await service.get({schema_version:1,task_session_id:value.task_session_id},signal);const attempt=current.agent_attempt_ids?.at(-1);const planning=attempt?await host.runtimeOptions.agentService.getForTask(attempt):undefined;return{status:creationCliStatus(current,planning),value:current};};
+   const detailResult = async (value: TaskSessionDetailViewV1) => {
+    const attempt = value.agent_attempt_ids?.at(-1);
+    const planning = attempt ? await host.runtimeOptions.agentService.getForTask(attempt) : undefined;
+    return { status: creationCliStatus(value, planning), value };
+   };
+   const done = async (value: TaskSessionDetailViewV1) => {
+    await host.settleOwnedWork();
+    return detailResult(await service.get({ schema_version: 1, task_session_id: value.task_session_id }, signal));
+   };
    switch(command.command){
     case "capabilities":{
      const renderAvailable=renderer?await renderer.available():false;
@@ -89,7 +97,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:{credenti
      let offset=0;if(command.input.cursor){const match=new RegExp(`^${digest}:([0-9]+)$`).exec(command.input.cursor);if(!match)throw Object.assign(Error("catalog_changed"),{code:"REVISION_CONFLICT"});offset=Number(match[1]);if(!Number.isSafeInteger(offset)||offset>catalog.length)throw Error("catalog_cursor_invalid");}
      const next=offset+command.input.limit;return {status:"ready",value:{items:catalog.slice(offset,next),catalog_digest:digest,...(next<catalog.length?{next_cursor:`${digest}:${next}`}:{})}};
     }
-    case "inspect":return done(await service.get(command.input,signal));
+    case "inspect":return detailResult(await service.get(command.input,signal));
     case "register-root":{
      const project=projectService(absolute.parse(command.input.path));
      const selected=await project.pickFolder();if(!selected)throw unavailable();return{status:"ready",value:await project.create(selected.selection_id,command.input.display_name)};
