@@ -9,6 +9,7 @@
     ".": "./src/index.ts",
     "./provider-profile-id": "./src/provider/profile-id.ts",
     "./text-reasoning": "./src/generation/reasoning.ts",
+    "./direct-video-configuration": "./src/generation/direct-video-configuration.ts",
     "./speech-configuration": "./src/speech/configuration.ts",
     "./image-configuration": "./src/generation/image-configuration.ts",
     "./provider-snapshot-id": "./src/provider/snapshot-id.ts"

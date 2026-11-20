@@ -1,3 +1,4 @@
+export {directVideoConfigurationSchema, type DirectVideoConfiguration} from "./direct-video-configuration.js";
 export {imageGenerationConstraintsSchema,imageGenerationSizeSchema,selectImageGenerationSize,type ImageGenerationConstraints,type ImageGenerationSize} from "./image-configuration.js";
 export {
   textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1,

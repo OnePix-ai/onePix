@@ -25,12 +25,20 @@ export function reconstructAcceptedStandardVideoRequest(state: CreationStateV2, 
   if (!phase?.checkpoint || !plan || plan.effective.pipeline_id !== "standard" || plan.effective.task_id !== taskId || plan.effective.shots.length !== 1 ||
     plan.document.shots.length !== 1 || plan.document.continuity?.requirements?.length || plan.document.continuity?.visual_pins.length || plan.document.continuity?.voice_pins.length || plan.source_overrides.length) return fail();
   const context = standardContextSchema.parse(phase.checkpoint.context), input = standardInputSchema.parse(context.input), shot = plan.effective.shots[0]!;
-  if (input.mode !== "generate" || input.n_scenes !== 1 || input.authoring?.visual_kind !== "video" || input.authoring.shots || "mode" in input.visual ||
-    "workflow_id" in input.visual && input.visual.workflow_id || context.storyboard?.frames.length !== 1 || !shot.visual_prompt) return fail();
+  if (input.mode !== "generate" || input.n_scenes !== 1 || input.authoring?.visual_kind !== "video" ||
+    context.storyboard?.frames.length !== 1 || !shot.visual_prompt) return fail();
+  const authored = input.authoring.shots?.[0];
+  if (input.authoring.shots && (input.authoring.shots.length !== 1 || !authored?.video_size ||
+    authored.id !== shot.id || authored.visual_kind !== "video" || authored.source || authored.source_artifact || authored.source_work)) return fail();
+  const size = authored?.video_size ?? plan.effective.output;
+  const selection = authored?.selection ?? input.visual;
+  if ("mode" in selection || selection.workflow_id) return fail();
   return videoGenerationRequestSchema.parse({ task_id: taskId, correlation_id: `correlation_${"0".repeat(24)}vi`,
-    height: plan.effective.output.height, width: plan.effective.output.width, inputs: [], parameters: {},
+    height: size.height, width: size.width, inputs: [], parameters: {},
+    ...(input.authoring.output || authored?.duration_frames !== undefined || shot.source_in_frame ? {minimum_duration_seconds: ((shot.source_in_frame ?? 0) + shot.duration_frames) *
+      plan.effective.output.fps.denominator / plan.effective.output.fps.numerator} : {}),
     prompt: compileStylePrompt(shot.visual_prompt, context.resolved_style_plan, shot.id),
-    selection: { provider_id: input.visual.provider_id, profile_id: input.visual.profile_id, model_id: input.visual.model_id } });
+    selection: { provider_id: selection.provider_id, profile_id: selection.profile_id, model_id: selection.model_id } });
 }
 
 /** No new generation, budget grant, or binding mutation is available through this owner. */
@@ -73,7 +81,7 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
     if (!entry.dependencies.productionPhase) return fail();
     const plan = await entry.dependencies.productionPhase.verify(admission, state, mode, signal);
     if (!same(plan, state.production_phase?.production)||plan.effective.pipeline_id!==admission.request.pipeline_id) return fail();
-    const request = isDrama?videoGenerationRequestSchema.parse(await options.drama!.request(admission,state,mode,activeRequest,signal)):stopped ? reconstructAcceptedStandardVideoRequest(state, taskId) : activeRequest;
+    let request = isDrama?videoGenerationRequestSchema.parse(await options.drama!.request(admission,state,mode,activeRequest,signal)):stopped ? reconstructAcceptedStandardVideoRequest(state, taskId) : activeRequest;
     if(!request||request.task_id!==taskId)return fail();
     const billingState=parent?await entry.sessions.get(parent.task_session_id):state,billingOperation=billingState?.operations.find(value=>value.id===billingOwner.operation_id),billingRun=parent?await entry.dependencies.tasks.loadRun(parent.task_id):run;
     if(!billingState||!billingOperation?.dispatched_at||billingOperation.cancel_requested_at||parent&&!["running","dispatched"].includes(billingOperation.status)||!same(billingOperation.authorization,creationAdmissionAuthorization(billingOwner))||billingState.session.phase!=="working"||billingState.session.pending_review||!billingRun||parent&&billingRun.status!=="running"||billingRun.origin?.kind!=="creation"||billingRun.origin.operation_id!==billingOwner.operation_id||billingRun.origin.task_session_id!==billingOwner.task_session_id||billingState.document.id!==billingOwner.document.id||parent&&billingState.parent_allowance?.owner_id!==creationAdmissionAuthorization(billingOwner).parent_allowance.owner_id)return fail();
@@ -81,6 +89,11 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
     const calls = billingState.operations.flatMap(value => value.provider_calls ?? []).filter(call => call.provider_task_id === taskId && call.capability === "video");
     const pending=isDrama?calls.filter(call=>call.status!=="succeeded"&&call.status!=="failed"):calls;
     const call = pending[0], callId = `provider_${hash({ task_id: taskId, capability: "video", correlation_id: request.correlation_id }).slice(0, 48)}`;
+    if (stopped && !isDrama && request.minimum_duration_seconds !== undefined && call?.request_digest !== hash(request)) {
+      // Older accepted Standard jobs predate the duration hint. Only recover the exact persisted request.
+      const {minimum_duration_seconds: _duration, ...prior} = request;
+      if (call?.request_digest === hash(prior)) request = prior;
+    }
     if (pending.length !== 1 || !call || !billingOperation.provider_calls?.some(value => same(value, call)) || call.id !== callId || call.status !== "unknown" ||
       call.request_digest !== hash(request) || call.provider_snapshot_digest !== hash(snapshot) ||
       billingState.operations.flatMap(value => value.provider_calls ?? []).some(value => value.provider_task_id === taskId && value.id !== callId && value.status !== "succeeded" && (!isDrama || value.status !== "failed"))) return fail();

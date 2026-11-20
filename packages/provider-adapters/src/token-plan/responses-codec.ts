@@ -1,10 +1,11 @@
+import { readReportedModelId } from "../core/reported-model.js";
+import { responseTokenUsageSchema } from "../core/token-usage.js";
 import {
   managedTextGenerationRequestSchema,
   managedTextGenerationResultSchema,
   managedToolCitationSchema,
   modelDescriptorSchema,
   strictJsonValueSchema,
-  textTokenUsageSchema,
   type ManagedTextGenerationRequest,
   type ManagedTextGenerationResult,
   type ManagedToolCitation,
@@ -19,21 +20,6 @@ import { canonicalProviderJson } from "../core/canonical-json.js";
 import { parseAssistantJsonText, parseBoundedProviderJson } from "../llm/response.js";
 import { tokenPlanModelBindingForDescriptor } from "./catalog.js";
 import {observeResponsesOutput,outputFailureDiagnostic,completedOutputDiagnostic,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
-
-const safeCount = z.number().int().safe().nonnegative();
-const responseUsageSchema = z.object({
-  input_tokens: safeCount,
-  output_tokens: safeCount,
-  total_tokens: safeCount,
-}).superRefine((usage, context) => {
-  if (usage.total_tokens !== usage.input_tokens + usage.output_tokens) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Responses usage total is invalid",
-      path: ["total_tokens"],
-    });
-  }
-}).transform((usage) => textTokenUsageSchema.parse(usage));
 
 const outputTextSchema = z.object({
   text: z.string().min(1).max(1_000_000),
@@ -93,11 +79,11 @@ const responseItemSchema = z.discriminatedUnion("type", [
   imageSearchItemSchema,
 ]);
 const responsesBodySchema = z.object({
-  model: z.string().min(1).max(128),
+  model: z.unknown().transform(readReportedModelId).optional(),
   object: z.literal("response"),
   output: z.array(responseItemSchema).max(64),
   status: z.literal("completed"),
-  usage: responseUsageSchema.optional(),
+  usage: responseTokenUsageSchema,
 });
 
 export interface AlibabaResponsesRequestBody {
@@ -148,7 +134,6 @@ export function decodeAlibabaResponsesResponse(
     const elapsedMs = z.number().int().safe().nonnegative().max(300_000)
       .parse(elapsedMsValue);
     const response = responsesBodySchema.parse(responseValue);
-    if (response.model !== model.model_id) throw invalidResponse();
     const messages = response.output.filter((item) => item.type === "message");
     if (messages.length !== 1) throw invalidResponse();
     const requested = new Set(request.managed_tools);
@@ -171,6 +156,7 @@ export function decodeAlibabaResponsesResponse(
       ...(request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: model.adapter,
       diagnostics: [],
+      ...(response.model ? { reported_model_id: response.model } : {}),
       ...(request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(model, request, "responses") }),
       managed_tool_trace: toolTrace,
       response: content,

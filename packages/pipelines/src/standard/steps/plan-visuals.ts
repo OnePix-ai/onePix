@@ -84,7 +84,15 @@ export async function planVisuals(
   if (stylePlan?.shots.some(shot => shot.guidance) && !services.composition?.recordStyleExecution) throw Error("Style generation requires its original execution evidence owner");
   const prompts: (string | null)[] = context.narrations.map(() => null);
   for (const category of ["image", "video"] as const) {
-    const indices = plan.shots.flatMap((shot, index) => shot.visual_kind === category && !shot.source && !shot.source_artifact && !shot.source_work ? [index] : []);
+    const indices = plan.shots.flatMap((shot, index) => {
+      if (shot.visual_kind !== category || shot.source || shot.source_artifact || shot.source_work) return [];
+      // The authored video prompt can contain the exact lines performed in its own soundtrack.
+      if (category === "video" && shot.source_audio && shot.source_audio.gain > 0 && shot.visual_intent) {
+        prompts[index] = compileStylePrompt(shot.visual_intent, stylePlan, shot.id);
+        return [];
+      }
+      return [index];
+    });
     if (!indices.length) continue;
     const visualIntents = indices.map(index => ({ shot_id: plan.shots[index]!.id, intent: plan.shots[index]!.visual_intent ?? "" }));
     const generated = standardVisualPromptArraySchema.safeParse(await services.content.visualPrompts({

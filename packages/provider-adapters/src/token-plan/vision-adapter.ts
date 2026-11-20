@@ -189,6 +189,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
           ? strictJsonValueSchema.parse(parseAssistantJsonText(content))
           : content,
         response_format: request.response_format,
+        ...(parsed.reported_model_id ? { reported_model_id: parsed.reported_model_id } : {}),
         ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
       });
     } catch {

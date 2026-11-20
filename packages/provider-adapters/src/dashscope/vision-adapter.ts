@@ -152,6 +152,7 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
         diagnostics: [],
         response: request.response_format === "text" ? text : parseDashScopeJsonText(text),
         response_format: request.response_format,
+        ...(parsed.model ? { reported_model_id: parsed.model } : {}),
         ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
       });
     } catch {

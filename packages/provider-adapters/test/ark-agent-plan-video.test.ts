@@ -23,6 +23,7 @@ import {
   directMediaTaskIdentityKey,
   ProviderConcurrencyRegistry,
   SeedanceVideoAdapter,
+  readArkVideoRateLimitRejection,
   transitionDirectMediaTaskRecovery,
   type DirectMediaMaterializationRequest,
   type DirectMediaMaterializedResult,
@@ -220,6 +221,80 @@ async function fails(promise: Promise<unknown>, code: string, retryable?: boolea
 }
 
 describe("Agent Plan video", () => {
+  const refused = () => ({ ...response({ error: { code: "RateLimitExceeded", message: "private" } }, 429), headers: { "retry-after": "1" } });
+  it("waits for a received submit refusal before retrying the exact video", async () => {
+    const clock = new Clock(), http = new Http([refused(), accepted(), succeeded()]);
+    const {adapter} = adapterFor(http, {clock, profile:{...PROFILE,limits:{...PROFILE.limits,total_timeout_ms:5000}}});
+    await expect(adapter.generate(request(), new AbortController().signal)).resolves.toHaveProperty("artifact");
+    expect(http.requests.map(row => row.method)).toEqual(["POST", "POST", "GET"]);
+    expect(http.requests[0]!.json).toEqual(http.requests[1]!.json);
+    expect(clock.now()).toBe(1000);
+  });
+  it.each([
+    { error:{code:"RateLimitExceeded",param:{argument:"duration"},type:200,message:null}, trace_id:"trace", usage:{quota:60},billing:{tokens:"n/a"} },
+    "", " \n",
+  ])("retries a wire 429 with optional diagnostics or an empty body", async body => {
+    const http=new Http([response(body,429),accepted(),succeeded()]);
+    await expect(adapterFor(http).adapter.generate(request(),new AbortController().signal)).resolves.toHaveProperty("artifact");
+    expect(http.requests.map(row=>row.method)).toEqual(["POST","POST","GET"]);
+  });
+  it.each([
+    {error:{code:"RateLimitExceeded"},metadata:{task:{id:"cgt-1"}}},
+    {error:{code:"RateLimitExceeded",param:{task_id:"cgt-1"}}},
+    {error:{code:"RateLimitExceeded"},data:{task_status:"queued"}},
+    {error:{code:"RateLimitExceeded"},result:{content:{video_url:"https://example.invalid/video.mp4"}}},
+    {error:{code:"RateLimitExceeded"},result:{accepted:true}},
+    '{"error":{"code":"RateLimitExceeded"},"id":"cgt',
+  ])("does not retry or record a contradictory or truncated 429 response",async body=>{
+    const http=new Http([response(body,429)]);
+    const error=await fails(adapterFor(http).adapter.generate(request(),new AbortController().signal),"RATE_LIMITED");
+    expect(readArkVideoRateLimitRejection(error,request())).toBeUndefined();
+    expect(http.requests.map(row=>row.method)).toEqual(["POST"]);
+  });
+  it("retains the exact submit 429 after bounded retries, without provider message text", async () => {
+    const http = new Http([refused(), refused()]), {adapter} = adapterFor(http, {profile:{...PROFILE,limits:{...PROFILE.limits,total_timeout_ms:5000}}});
+    const err = await fails(adapter.generate(request(),new AbortController().signal), "RATE_LIMITED", true);
+    const proof = readArkVideoRateLimitRejection(err,request());
+    expect(proof).toMatchObject({kind:"ark-video-submit-rejection",http_status:429,code:"RATE_LIMITED",phase:"submit"});
+    expect(JSON.stringify(proof)).not.toContain("private");
+    expect(readArkVideoRateLimitRejection(new ProviderOperationError(err.failure),request())).toBeUndefined();
+    expect(readArkVideoRateLimitRejection(err,request({prompt:"changed"}))).toBeUndefined();
+    expect(http.requests).toHaveLength(2);
+  });
+  it.each([
+    ["QuotaExceeded.AgentPlanQuotaExceeded", "plan_quota"],
+    ["AccountQuotaExceeded", "account_quota"],
+    ["ModelAccountTpdRateLimitExceeded", "daily_quota"],
+    ["ModelAccountConcurrentRequestsLimitExceeded", "concurrency"],
+    ["ModelAccountRpmRateLimitExceeded", "request_rate"],
+    ["RequestBurstTooFast", "request_rate"],
+    ["ServerOverloaded", "service_capacity"],
+    ["SetLimitExceeded", "usage_cap"],
+    ["QuotaExceeded", undefined],
+    ["private-account-identifier", undefined],
+    [17, undefined],
+  ])("records only the safe reason for the final submit error code %s", async (code, expected) => {
+    const first = response({error:{code:"ServerOverloaded"}}, 429);
+    const last = response({error:{code, message:"QuotaExceeded.AgentPlanQuotaExceeded private-account-identifier"}}, 429);
+    const http = new Http([first, last]);
+    const error = await fails(adapterFor(http).adapter.generate(request(), new AbortController().signal), "RATE_LIMITED");
+    const proof = readArkVideoRateLimitRejection(error, request());
+    expect(proof).toBeDefined();
+    expect(error.failure.detail).toBe(expected ? `ARK_VIDEO_RATE_LIMIT:${expected}` : "Seedance video operation failed");
+    if (expected) expect(proof).toHaveProperty("limit_reason", expected);
+    else expect(proof).not.toHaveProperty("limit_reason");
+    expect(JSON.stringify(proof)).not.toContain("private-account-identifier");
+  });
+  it.each(["poll","ambiguous-body","transport","timeout-after-refusal"] as const)("never reuses %s as a received submit refusal", async kind => {
+    const noResponse = async ():Promise<never> => { throw Error("No response"); };
+    const http = new Http(kind === "poll" ? [accepted(), refused(), refused()] : kind === "ambiguous-body" ?
+      [response({ error: { code: "RateLimitExceeded" }, id: "cgt-1" },429)] : kind === "transport" ? [noResponse] : [refused(),noResponse]);
+    const {adapter} = adapterFor(http,{profile:{...PROFILE,limits:{...PROFILE.limits,total_timeout_ms:5000}}});
+    const error = await adapter.generate(request(),new AbortController().signal).catch(error=>error);
+    expect(error).toBeInstanceOf(ProviderOperationError);
+    expect(readArkVideoRateLimitRejection(error,request())).toBeUndefined();
+    expect(http.requests.filter(row=>row.method==="POST")).toHaveLength(kind==="timeout-after-refusal"?2:1);
+  });
   it("uses an unfamiliar video ID only through the manually selected Plan contract", async () => {
     const model = arkAgentPlanManualModelDescriptor("custom-plan-video", "video");
     expect(() => adapterFor(new Http(), { model: { ...model, catalog_status: undefined } })).toThrow();
@@ -244,6 +319,36 @@ describe("Agent Plan video", () => {
     expect(http.requests).toHaveLength(0);
     await expect(adapter.generate(request({ selection, parameters: { duration: 30, resolution: "720p" } }), new AbortController().signal)).resolves.toMatchObject({ artifact: { kind: "video" } });
     expect(http.requests[0]).toMatchObject({ path: "/api/plan/v3/contents/generations/tasks", json: { model: modelId, duration: 30, resolution: "720p" } });
+  });
+  it.each([
+    [854, 480, "16:9", "480p"], [480, 854, "9:16", "480p"],
+    [1280, 720, "16:9", "720p"], [720, 1280, "9:16", "720p"],
+  ] as const)("submits the Flash direct canvas %i × %i with reference media and native audio", async (width, height, ratio, resolution) => {
+    const modelId = "doubao-seedance-2.5-flash";
+    const model = { ...MODEL, model_id: modelId, parameter_schema: agentPlanVideoParameterValidator(modelId).parameter_schema };
+    const resolver: DirectMediaResourceResolver = { async resolve(input, signal) {
+      if (input.expected_kind === "image") return resources.resolve(input, signal);
+      expect(input.expected_kind).toBe("audio");
+      const source = { content_type: "audio/mpeg", filename: "voice.mp3" };
+      return { ...source, size: 1, grant: boundary.grantIssuer.issue({
+        ...source, kind: "audio", byte_length: 1, async *open() { yield Uint8Array.of(2); },
+      }) };
+    } };
+    const http = new Http([accepted(), succeeded(undefined, modelId)]);
+    const image = firstFrame().resource;
+    await adapterFor(http, { model, resolver }).adapter.generate(request({
+      width, height, selection: { ...request().selection, model_id: modelId },
+      inputs: [
+        { kind: "reference_image", resource: image },
+        { kind: "reference_audio", resource: { ...image, id: "res_01j0000000000000000000000j" } },
+      ],
+    }), new AbortController().signal);
+    expect(http.requests[0]).toMatchObject({ method: "POST", path: "/api/plan/v3/contents/generations/tasks", json: {
+      model: modelId, resolution, ratio, generate_audio: true,
+      content: [{ type: "text" },
+        { type: "image_url", role: "reference_image", image_url: { url: "data:image/png;base64,AQ==" } },
+        { type: "audio_url", role: "reference_audio", audio_url: { url: "data:audio/mpeg;base64,Ag==" } }],
+    } });
   });
   it.each([1_799_000,1_800_001])("keeps one original thirty-minute video deadline through polling: completion at %ims",async completedAt=>{
     const base=createProfileFromTemplate({alias:"One hour",profile_id:PROFILE.profile_id,template_id:"volcengine-agent-plan"});
@@ -298,6 +403,33 @@ describe("Agent Plan video", () => {
       model: modelId, duration: 4, ratio: "adaptive", resolution, generate_audio: false,
       content: [{ type: "text" }, { type: "image_url", role: "first_frame" }],
     });
+  });
+  it.each([
+    [1920,1080,"16:9",[]], [1080,1920,"9:16",[]],
+    [1920,1080,"16:9",[{...firstFrame(), kind:"reference_image"}]],
+    [1920,1080,"adaptive",[firstFrame()]],
+  ] as const)("derives the wire canvas and trimmed source duration for %i by %i (%s)",async(width,height,ratio,inputs)=>{
+    const http = new Http([accepted(), succeeded()]);
+    await adapterFor(http).adapter.generate(request({width,height,inputs,parameters:{},minimum_duration_seconds:7.2}),new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({resolution:"1080p",ratio,duration:8});
+  });
+  it("preserves explicit wire controls and rejects an explicit clip too short for the timeline",async()=>{
+    const http = new Http([accepted(), succeeded()]);
+    const dimensions = {width:1920,height:1080};
+    const parameters = {duration:10, resolution:"720p", ratio:"adaptive"};
+    await adapterFor(http).adapter.generate(request({...dimensions, minimum_duration_seconds:6, parameters}), new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject(parameters);
+    const refused = new Http();
+    await fails(adapterFor(refused).adapter.generate(request({...dimensions,minimum_duration_seconds:6,parameters:{duration:5}}),new AbortController().signal),"CONFIG_INVALID");
+    expect(refused.requests).toHaveLength(0);
+  });
+  it("refuses an unsupported implied resolution or duration before submitting",async()=>{
+    const model = {...MODEL, model_id:"doubao-seedance-2.0-fast", parameter_schema:agentPlanVideoParameterValidator("doubao-seedance-2.0-fast").parameter_schema};
+    for (const shape of [{width:1920,height:1080},{width:1280,height:720,minimum_duration_seconds:15.1}]) {
+      const http=new Http();
+      await fails(adapterFor(http,{model}).adapter.generate(request({...shape,selection:{...request().selection,model_id:model.model_id},parameters:{}}),new AbortController().signal),"CONFIG_INVALID");
+      expect(http.requests).toHaveLength(0);
+    }
   });
   it("maps web search to official tools wire field", async () => {
     const http = new Http([accepted(),succeeded()]);
@@ -355,8 +487,9 @@ describe("Agent Plan video", () => {
   });
   it("recovers only the original protocol and task identity", async () => {
     const recovery = createDirectMediaTaskRecovery({request_digest:createHash("sha256").update(canonicalProviderJson(request())).digest("hex"),credential_ref:CREDENTIAL_REF,external_task_ref:"cgt-1",model:MODEL,profile:PROFILE,protocol:binding().protocol,snapshot:snapshot(),task_id:TASK_ID});
-    const http = new Http([succeeded()]);
-    await adapterFor(http,{recovery}).adapter.generate(request(),new AbortController().signal);
+    const http = new Http([succeeded(undefined, "serving-backend-02")]);
+    const result = await adapterFor(http,{recovery}).adapter.generate(request(),new AbortController().signal);
+    expect(result.reported_model_id).toBe("serving-backend-02");
     expect(http.requests.map((r)=>r.method)).toEqual(["GET"]);
     await fails(adapterFor(new Http(),{recovery}).adapter.generate(request({task_id:"task_01j00000000000000000000001"}),new AbortController().signal),"CONFIG_INVALID");
   });
@@ -428,7 +561,41 @@ describe("Agent Plan video", () => {
     await fails(pending,"TIMEOUT");
     expect(http.requests).toHaveLength(0);
   });
-  it("rejects wrong response model", async () => {
-    await fails(adapterFor(new Http([accepted(),response({id:"cgt-1",model:"wrong",status:"running"})])).adapter.generate(request(),new AbortController().signal),"OUTPUT_INVALID");
+  it("retains the backend-reported model on the accepted job even when the submitted alias differs", async () => {
+    const http = new Http([accepted(), response({id:"cgt-1", status:"running"}), succeeded(undefined, "doubao-seedance-2-5-261119")]);
+    const result = await adapterFor(http).adapter.generate(request(),new AbortController().signal);
+    expect(result.reported_model_id).toBe("doubao-seedance-2-5-261119");
+    expect(http.requests.filter(row => row.method === "POST")).toHaveLength(1);
   });
+  it.each(["absent","empty","null-url","deadline","foreign-id","explicit-error"] as const)(
+    "polls the same successful job until its video is available (%s)", async mode => {
+      const clock = new Clock();
+      const modelId = "doubao-seedance-2.5-flash";
+      const model = {...MODEL,model_id:modelId,parameter_schema:agentPlanVideoParameterValidator(modelId).parameter_schema};
+      const job = {id:"cgt-1",status:"succeeded",resolution:"720p",model:modelId,
+        generate_audio:true,duration:9,framespersecond:24,usage:{completion_tokens:19242}};
+      const missing = {...job,...(mode==="empty" ? {content:{}} : {}),...(mode==="null-url" ? {content:{video_url:null}} : {}),
+        ...(mode==="foreign-id" ? {id:"cgt-foreign"} : {}),
+        ...(mode==="explicit-error" ? {error:{code:"UpstreamError"}} : {})};
+      const http = new Http([accepted(),async () => {
+        if (mode==="deadline") clock.nowMs=1_800_000;
+        return response(missing);
+      },succeeded(undefined,modelId)]);
+      const h = adapterFor(http,{clock,model});
+      const generated = h.adapter.generate(request({selection:{...request().selection,model_id:modelId}}),new AbortController().signal);
+      if (mode==="absent" || mode==="empty" || mode==="null-url") {
+        await expect(generated).resolves.toMatchObject({artifact:{kind:"video"}});
+        expect(http.requests.map(({method,path})=>[method,path])).toEqual([
+          ["POST","/api/plan/v3/contents/generations/tasks"],
+          ["GET","/api/plan/v3/contents/generations/tasks/cgt-1"],
+          ["GET","/api/plan/v3/contents/generations/tasks/cgt-1"],
+        ]);
+      } else {
+        await fails(generated,mode==="deadline"?"TIMEOUT":"OUTPUT_INVALID",mode==="deadline");
+        expect(http.requests).toHaveLength(2);
+        expect(h.store.current?.state).toBe("polling");
+        expect(h.store.completions).toEqual([]);
+      }
+    },
+  );
 });

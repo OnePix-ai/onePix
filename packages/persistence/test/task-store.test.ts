@@ -379,6 +379,24 @@ async function createDirectorySymlink(target: string, path: string): Promise<boo
 describe("FsTaskStore", () => {
   let tasksRoot = "";
 
+  it("recognizes only the original approved workspace and snapshot before a native run starts", async () => {
+    const store=new FsTaskStore(tasksRoot),dir=join(tasksRoot,TASK_ID);
+    expect(await store.isUnstartedApprovedWorkspace(TASK_ID)).toBe(false);
+    await mkdir(dir);
+    await writeFile(join(dir,"workspace.json"),"{}");
+    expect(await store.isUnstartedApprovedWorkspace(TASK_ID)).toBe(false);
+    await writeFile(join(dir,"provider-snapshot.json"),"{}");
+    expect(await store.isUnstartedApprovedWorkspace(TASK_ID)).toBe(true);
+    for(const extra of ["run.json","run.json.bad","events.ndjson","checkpoint.json","resource-usage.json","media"]) {
+      await writeFile(join(dir,extra),"{}");
+      expect(await store.isUnstartedApprovedWorkspace(TASK_ID)).toBe(false);
+      await unlink(join(dir,extra));
+    }
+    await unlink(join(dir,"workspace.json"));
+    await symlink(join(dir,"provider-snapshot.json"),join(dir,"workspace.json"));
+    expect(await store.isUnstartedApprovedWorkspace(TASK_ID)).toBe(false);
+  });
+
   beforeEach(async () => {
     tasksRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-task-store-")));
     cryptoAudit.nextUuid = undefined;

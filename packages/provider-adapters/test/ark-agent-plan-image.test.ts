@@ -327,15 +327,12 @@ describe("Agent Plan image", () => {
     ["doubao-seedream-5.0-flash", "doubao-seedream-5-0-flash-260915"],
     ["doubao-seedream-5.0-pro", "doubao-seedream-5-0-pro-260628"],
     ["doubao-seedream-5.5", "doubao-seedream-5-5-261028"],
-  ])("accepts only the known backend version for %s", async (modelId, backend) => {
+  ])("accepts the known backend version for %s", async (modelId, backend) => {
     const model = { ...MODEL, model_id: modelId! };
     const http = new ScriptedMediaHttp(reply({ created: 1, model: backend, data: [{ b64_json: PNG_BASE64 }] }));
     const state = adapterFor(http, { model, profile: { ...PROFILE, models: [model] }, protocol: binding(model) });
     await expect(state.adapter.generate({ ...REQUEST, selection: { ...REQUEST.selection, model_id: modelId! } }, new AbortController().signal)).resolves.toMatchObject({ adapter: ADAPTER });
     expect(http.requests[0]?.json).toMatchObject({ model: modelId });
-  });
-  it("rejects a backend belonging to the other image model", async () => {
-    await expectFailure(adapterFor(new ScriptedMediaHttp(reply({ created: 1, model: "doubao-seedream-5-0-flash-260915", data: [{ b64_json: PNG_BASE64 }] }))).adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
   });
   it.each(["doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash"])("pins dedicated request and inline materialization for %s", async (modelId) => {
     const model = { ...MODEL, model_id: modelId };
@@ -349,6 +346,13 @@ describe("Agent Plan image", () => {
     expect(http.requests[0]!.json).not.toHaveProperty("sequential_image_generation");
     expect(http.requests[0]!.json).not.toHaveProperty("stream");
     expect(state.materializerState.calls[0]!.source).toEqual({ kind: "base64", data: PNG_BASE64 });
+  });
+  it("decodes the image independent of optional statistics but rejects an explicit item failure", async () => {
+    const data = { b64_json: PNG_BASE64, size: "adaptive" };
+    const ok = adapterFor(new ScriptedMediaHttp(reply({ usage: {input_images: 0}, data: [data] })));
+    await expect(ok.adapter.generate(REQUEST, new AbortController().signal)).resolves.toMatchObject({artifact: MATERIALIZED.artifact});
+    const failed = adapterFor(new ScriptedMediaHttp(reply({data: [{...data, error: {code: "rejected"}}]})));
+    await expectFailure(failed.adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
   });
   it("rejects legacy parameters before submission", async () => {
     const http = new ScriptedMediaHttp();
@@ -373,11 +377,24 @@ describe("Agent Plan image", () => {
     expect(() => adapterFor(new ScriptedMediaHttp(), { protocol: binding(MODEL, { protocol: "ark-image-v3-sync" }) })).toThrow();
     expect(() => adapterFor(new ScriptedMediaHttp(), { profile: { ...PROFILE, config: { base_path: "/api/v3" } } })).toThrow();
   });
-  it.each([{ created: 1, model: "wrong", data: [{ b64_json: PNG_BASE64 }] }, { created: 1, model: MODEL_ID, data: [{ url: "https://evil.example/a.png" }] }])("rejects invalid output identity/URL without download", async (body) => {
+  it("rejects URL-only output without download", async () => {
+    const body = { created: 1, model: MODEL_ID, data: [{ url: "https://evil.example/a.png" }] };
     const state = adapterFor(new ScriptedMediaHttp(reply(body)));
     await expectFailure(state.adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
     expect(state.materializerState.calls).toHaveLength(0);
   });
+  it.each([
+    ["release", "provider-routed-image-v4", "provider-routed-image-v4"],
+    ["absent", undefined, undefined],
+    ["unusable", { opaque: true }, undefined],
+  ] as const)("accepts valid images with %s reported model metadata", async (_label, model, expected) => {
+    const body = { created: 1, model, data: [{ b64_json: PNG_BASE64 }] };
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply(body)));
+    const result = await adapter.generate(REQUEST, new AbortController().signal);
+    expect(result.artifact.kind).toBe("image");
+    expect(Reflect.get(result, "reported_model_id")).toBe(expected);
+  });
+
   it("honors pre-aborted cancellation", async () => {
     const abort = new AbortController(); abort.abort();
     await expectFailure(adapterFor(new ScriptedMediaHttp()).adapter.generate(REQUEST, abort.signal), "CANCELLED", false);

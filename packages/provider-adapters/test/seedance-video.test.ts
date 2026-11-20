@@ -397,14 +397,21 @@ describe("Seedance Video", () => {
     ["missing accepted id", [{}]],
     ["mismatched id", [{ id: "cgt-1" }, { created_at: 1, id: "other", model: MODEL_ID, status: "queued", updated_at: 2 }]],
     ["success without content", [{ id: "cgt-1" }, { created_at: 1, id: "cgt-1", model: MODEL_ID, status: "succeeded", updated_at: 2 }]],
-    ["unknown success field", [{ id: "cgt-1" }, { content: { video_url: "https://secret.invalid/v", extra: true }, created_at: 1, id: "cgt-1", model: MODEL_ID, status: "succeeded", updated_at: 2 }]],
   ])("rejects malformed %s with redacted OUTPUT_INVALID", async (_label, bodies) => {
     const expectedCode = _label === "missing accepted id" ? "SUBMISSION_UNKNOWN" : "OUTPUT_INVALID";
     const error = await fails(adapterFor(new Http(bodies.map((body) => response(body)))).adapter.generate(request(), new AbortController().signal), expectedCode, false);
     expect(JSON.stringify(error)).not.toContain("secret.invalid");
   });
 
-  it("bounds unknown task states before completing a redacted safe failure", async () => {
+  it("accepts the accepted task's completed video with backend model and optional billing details", async () => {
+    const success = response({ id: "cgt-1", model: "runtime-release-19", status: "succeeded",
+      content: { video_url: "https://result-01.tos-cn-beijing.volces.com/video.mp4", extra: true },
+      frames: 120, duration: 5, usage: { completion_tokens: 25, details: {} } });
+    const result = await adapterFor(new Http([accepted(), success])).adapter.generate(request(), new AbortController().signal);
+    expect(result.reported_model_id).toBe("runtime-release-19");
+  });
+
+  it("bounds unknown task states and retains the original polling identity", async () => {
     const unknown = { created_at: 1, id: "cgt-1", model: MODEL_ID, status: "processing", updated_at: 2 };
     const http = new Http([accepted(), response(unknown), response(unknown)]);
     const result = adapterFor(http);
@@ -416,8 +423,9 @@ describe("Seedance Video", () => {
     );
 
     expect(http.requests.map(({ method }) => method)).toEqual(["POST", "GET", "GET"]);
-    expect(result.store.events).toEqual(["bind", "state:polling", "complete"]);
-    expect(result.observeFailure).toHaveBeenCalledOnce();
+    expect(result.store.events).toEqual(["bind", "state:polling"]);
+    expect(result.store.current?.identity.external_task_ref).toBe("cgt-1");
+    expect(result.observeFailure).not.toHaveBeenCalled();
     expect(JSON.stringify(error)).not.toContain("processing");
   });
 
@@ -446,15 +454,22 @@ describe("Seedance Video", () => {
 
     expect(http.requests.map(({ method }) => method)).toEqual(["GET"]);
     expect(result.materializer.requests).toHaveLength(0);
-    expect(result.observeFailure).toHaveBeenCalledOnce();
-    expect(store.events).toEqual(["require", "state:polling", "complete"]);
+    expect(result.observeFailure).not.toHaveBeenCalled();
+    expect(store.events).toEqual(["require", "state:polling"]);
   });
 
-  it.each([[401, "AUTHENTICATION_FAILED", false], [403, "PERMISSION_DENIED", false], [429, "RATE_LIMITED", true], [500, "SUBMISSION_UNKNOWN", false]] as const)
+  it.each([[401, "AUTHENTICATION_FAILED", false], [403, "PERMISSION_DENIED", false], [500, "SUBMISSION_UNKNOWN", false]] as const)
   ("maps HTTP %i safely without resubmission", async (status, code, retryable) => {
     const http = new Http([response({ message: "provider-secret" }, status)]);
     const error = await fails(adapterFor(http).adapter.generate(request(), new AbortController().signal), code, retryable);
     expect(http.requests).toHaveLength(1); expect(JSON.stringify(error)).not.toContain("provider-secret");
+  });
+
+  it("bounds retries of explicit rate-limit responses and omits provider messages", async () => {
+    const http = new Http(Array.from({length: PROFILE.limits.max_attempts}, () => response({message:"provider-secret"}, 429)));
+    const error = await fails(adapterFor(http).adapter.generate(request(),new AbortController().signal),"RATE_LIMITED",true);
+    expect(http.requests).toHaveLength(PROFILE.limits.max_attempts);
+    expect(JSON.stringify(error)).not.toContain("provider-secret");
   });
 
   it("bounds queued polling by the deadline", async () => {

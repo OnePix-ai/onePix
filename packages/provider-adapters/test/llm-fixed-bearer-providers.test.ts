@@ -631,7 +631,7 @@ describe("fixed-origin common-codec runtime table", () => {
       await expect(adapter.generate(
         requestFor(profile),
         new AbortController().signal,
-      )).resolves.toEqual(fixture.response.expected);
+      )).resolves.toEqual({ ...fixture.response.expected, reported_model_id: JSON.parse(fixture.response.body).model });
       expect(http.requests).toHaveLength(1);
       const sent = http.requests[0]!;
       expect("target" in sent ? sent.target.href : undefined).toBe(fixture.request.target);

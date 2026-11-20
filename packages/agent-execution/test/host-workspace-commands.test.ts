@@ -25,3 +25,11 @@ it.each([['committed','succeeded'],['denied','failed'],['conflict','failed'],['r
  expect(await registry.executeCreation(request,context,false)).toEqual({status:expected,output:receipt});
  expect(await registry.lookupCreation(request,context)).toEqual({status:expected,output:receipt});
 });
+
+it("reconciles the original retained import through its host owner and keeps the lookup observation-only",async()=>{
+ const base={schema_version:1,operation_id:"a".repeat(64),binding_sha256:"b".repeat(64),sha256:null,byte_count:0};
+ let resumes=0;const commands=createHostWorkspaceCommandDefinitions({execute:async()=>{throw Error("fresh operation forbidden");},lookup:async()=>({...base,status:"retained"}),reconcileImport:async()=>{resumes++;return{...base,status:"committed",sha256:"c".repeat(64),byte_count:42};}});
+ const tool=commands.find(tool=>tool.id==="workspace.import")!,input={schema_version:1,root_id:"root_global",operation:"import",path:"clip.mp4",expected_sha256:"c".repeat(64)};
+ expect((await tool.lookup!(input,{} as never))?.status).toBe("unknown");expect(resumes).toBe(0);
+ expect((await tool.reconcile!(input,{} as never)).status).toBe("succeeded");expect(resumes).toBe(1);
+});

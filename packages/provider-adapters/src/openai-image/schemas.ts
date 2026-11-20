@@ -14,21 +14,6 @@ const strictBase64Schema = z.string()
   .max(MAX_BASE64_CHARACTERS)
   .refine(isCanonicalBase64, "Expected canonical Base64");
 
-const tokenCountSchema = z.number().int().safe().nonnegative();
-
-const tokenDetailsSchema = z.object({
-  image_tokens: tokenCountSchema,
-  text_tokens: tokenCountSchema,
-}).strict();
-
-const imageUsageSchema = z.object({
-  input_tokens: tokenCountSchema,
-  input_tokens_details: tokenDetailsSchema,
-  output_tokens: tokenCountSchema,
-  output_tokens_details: tokenDetailsSchema.optional(),
-  total_tokens: tokenCountSchema,
-}).strict();
-
 export const openAiImageParameterValidator = createDirectMediaParameterValidator({
   background: { kind: "enum", values: ["auto", "opaque"] },
   moderation: { kind: "enum", values: ["auto", "low"] },
@@ -38,26 +23,23 @@ export const openAiImageParameterValidator = createDirectMediaParameterValidator
 });
 
 export const openAiImageResponseSchema = z.object({
-  background: z.enum(["transparent", "opaque"]).optional(),
-  created: z.number().int().safe().nonnegative(),
+  model: z.unknown().optional(),
+  error: z.null().optional(),
+  refusal: z.null().optional(),
   data: z.array(z.object({
     b64_json: strictBase64Schema,
-  }).strict()).length(1),
-  output_format: z.enum(["png", "webp", "jpeg"]).optional(),
-  quality: z.enum(["low", "medium", "high", "xhigh", "max"]).optional(),
-  // The adapter sends neither safety_identifier nor its deprecated user alias.
-  safety_identifier: z.null().optional(),
-  size: z.string().regex(/^[1-9][0-9]{0,3}x[1-9][0-9]{0,3}$/u).optional(),
-  usage: imageUsageSchema.optional(),
-}).strict();
+    url: z.never().optional(),
+    text: z.never().optional(),
+    refusal: z.null().optional(),
+    error: z.null().optional(),
+  })).length(1),
+});
 
 export const openAiImageModelResponseSchema = z.object({
-  created: z.number().int().safe().nonnegative().optional(),
   id: directMediaProtocolBindingBodySchema.shape.model_id,
   object: z.literal("model").optional(),
-  owned_by: z.string().min(1).max(256).optional(),
-  shutdown_date: z.iso.date().nullish(),
-}).strict();
+  error: z.null().optional(),
+});
 
 export function parseOpenAiImageProviderJson(body: Uint8Array): unknown {
   try {

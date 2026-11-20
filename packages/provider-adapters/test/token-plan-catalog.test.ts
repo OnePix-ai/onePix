@@ -400,15 +400,19 @@ describe("Token Plan Personal catalog", () => {
     ]);
   });
 
-  it("rejects duplicate OpenAI model IDs", () => {
-    expect(() => parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
-      "qwen3.8-max",
-      "qwen3.8-max",
-    ]))).toThrowError(new TypeError("Duplicate Token Plan model"));
+  it("discovers each ID once and ignores provider display metadata", () => {
+    const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
+      object: "list", data: [
+        { id: "qwen3.8-max", object: "model", owned_by: null, capabilities: ["video"] },
+        { id: "qwen3.8-max", object: "model", owned_by: ["organization"] },
+      ],
+    })));
+    expect(models).toEqual(parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["qwen3.8-max"])));
   });
 
   it.each([
     ["empty data", { data: [], object: "list" }],
+    ["provider error", { data: [{ id: "qwen3.8-max", object: "model" }], object: "list", error: { code: "failed" } }],
     [
       "wrong top-level object",
       { data: [{ id: "qwen3.8-max", object: "model" }], object: "collection" },

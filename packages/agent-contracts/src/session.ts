@@ -1,3 +1,4 @@
+import {directVideoConfigurationSchema, type DirectVideoConfiguration} from "@onepix/model-ports/direct-video-configuration";
 import type { VideoGenerationInput } from "@onepix/model-ports";
 import { speechConfigurationSchema, type SpeechConfiguration } from "@onepix/model-ports/speech-configuration";
 import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports/text-reasoning";
@@ -154,6 +155,7 @@ export interface AgentCapabilityCatalogEntryV1 {
   readonly reasoning_capability?: ModelReasoningCapabilityV1 | undefined;
   readonly image_configuration?:ImageGenerationConstraints|undefined;
   readonly speech_configuration?:SpeechConfiguration|undefined;
+  readonly direct_video?: DirectVideoConfiguration | undefined;
   readonly video_input_roles?:readonly VideoGenerationInput["kind"][]|undefined;
   readonly supports_structured_json?: boolean | undefined;
   readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
@@ -194,6 +196,7 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   reasoning_capability: modelReasoningCapabilityV1Schema.optional(),
   image_configuration:imageGenerationConstraintsSchema.optional(),
   speech_configuration:speechConfigurationSchema.optional(),
+  direct_video: directVideoConfigurationSchema.optional(),
   video_input_roles:z.array(z.enum(["first_frame","last_frame","first_clip","reference_image","reference_video","reference_audio","driving_audio","driving_audio_left","driving_audio_right"])).max(9).refine(roles=>new Set(roles).size===roles.length,"Video input roles must be unique").optional(),
   supports_structured_json: z.boolean().optional(),
   planning_capability: z.enum(["unknown", "supported", "unsupported"]).optional(),
@@ -214,6 +217,11 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
       if(descriptor.model_id!==entry.model_id||!entry.capabilities.includes(descriptor.capability)||seen.has(descriptor.capability)||Boolean(descriptor.workflow_binding)!==Boolean(entry.workflow)||descriptor.workflow_binding?.workflow_id!==entry.workflow?.workflow_id)context.addIssue({code:"custom",path:["production_capabilities"],message:"Production routes must match the exact catalog model, capability and workflow"});
       seen.add(descriptor.capability);
     }
+  }
+  if (entry.direct_video && (!entry.capabilities.includes("video") || entry.workflow ||
+      !entry.video_input_roles || (entry.direct_video.max_reference_images > 0 && !entry.video_input_roles.includes("reference_image")) ||
+      (entry.direct_video.max_reference_audio > 0 && !entry.video_input_roles.includes("reference_audio")))) {
+    context.addIssue({code: "custom", path: ["direct_video"], message: "Direct video configuration must match the retained protocol roles"});
   }
   if(entry.video_input_roles!==undefined&&(!entry.capabilities.includes("video")||entry.workflow!==undefined))context.addIssue({code:"custom",path:["video_input_roles"],message:"Direct video input roles require a direct video catalog entry"});
   if (

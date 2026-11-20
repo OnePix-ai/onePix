@@ -405,7 +405,7 @@ async function clearMatchingPendingArtifact(
   expected: ArtifactRecord,
 ): Promise<void> {
   const pending = await loadPendingArtifact(taskDirectory, expected.task_id);
-  if (pending === undefined) {
+  if (pending === undefined || pending.path.toLowerCase() !== expected.path.toLowerCase()) {
     return;
   }
   if (!artifactRecordsEqual(pending, expected)) {
@@ -601,7 +601,8 @@ async function writeArtifactAtomically(
         const hash=createHash("sha256");let total=0;
         for await(const chunk of bytes.chunks){
           if(!(chunk instanceof Uint8Array)||chunk.length<1||chunk.length>262144||total+chunk.length>bytes.size)throw new StorageFailure();
-          await admit?.();await guard.assertStable();await assertOpenedFile(handle,temporaryPath,identity);
+          // The private staging file is invisible until the guarded link below revalidates admission.
+          await guard.assertStable();await assertOpenedFile(handle,temporaryPath,identity);
           await handle.writeFile(chunk);hash.update(chunk);total+=chunk.length;
         }
         if(total!==bytes.size||hash.digest("hex")!==bytes.sha256)throw new StorageFailure();

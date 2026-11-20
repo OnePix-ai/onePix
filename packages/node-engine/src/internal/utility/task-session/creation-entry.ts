@@ -1,6 +1,6 @@
 import {currentCreationIntent} from "./creation-intent.js";
-import {isTerminalArkImageFailure} from "./creation-terminal-image-failure.js";
-import {isTerminalDashScopeVideoFailure} from "./creation-terminal-video-failure.js";
+import {terminalArkImageSelection} from "./creation-terminal-image-failure.js";
+import {isProvenStandardRateLimit,isTerminalDashScopeVideoFailure} from "./creation-terminal-video-failure.js";
 import {capabilitySelectionSchema,shortDramaPipelineInputSchema} from "@onepix/application";
 import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
 import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
@@ -17,16 +17,17 @@ import { creationStyleBindings, creationStyleBindingsFromIntent, rebindCreationS
 import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import type { DesktopCompletedCompositionPublication } from "../composition/completed-publication.js";
 import { creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
-import {createShortDramaDefinition,shortDramaContextSchema} from "@onepix/pipelines";
-import {verifyCreationProviderLocalUnsent,type CreationLocalUnsentResolver} from "./creation-provider-local-unsent.js";
+import {createShortDramaDefinition,shortDramaContextSchema,standardContextSchema} from "@onepix/pipelines";
+import {verifyCreationProviderLocalUnsent,verifyCreationProviderRetryableRejection,type CreationLocalUnsentResolver} from "./creation-provider-local-unsent.js";
 import { canonicalJson } from "@onepix/agent-planning";
 import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, completedCreationVideo, completedCreationTranscription } from "./creation-output.js";
 import { createHash } from "node:crypto";
 import { CreationController } from "@onepix/agent-execution";
+import { approvedTaskId } from "./creation-plan-entry.js";
 import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort, type CheckpointStore } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
-import { defaultCreationLocalToolPolicy, creationPlanInputSchema, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
+import { defaultCreationLocalToolPolicy, creationPlanInputSchema, matchesCreationAdmissionJournal, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -54,13 +55,14 @@ export interface DesktopCreationEntryDependencies {
   };
   metadata: TaskSessionStore;
   workspaces: Pick<TaskWorkspaceStore, "load"> & Partial<Pick<TaskWorkspaceStore, "create">>;
-  tasks: Pick<TaskStore, "loadRun" | "loadMetadata">;
+  tasks: Pick<TaskStore, "loadRun" | "loadMetadata"> & Partial<Pick<import("@onepix/persistence").FsTaskStore,"isUnstartedApprovedWorkspace">>;
   artifacts: Pick<ArtifactStore, "list" | "get">;
   approved?: {
     submit(admission: CreationAdmissionV2): Promise<unknown>;
     lookup(admission: CreationAdmissionV2): Promise<unknown>;
     cancel(admission: CreationAdmissionV2): Promise<unknown>;
     verifyResume?(admission: CreationAdmissionV2): Promise<void>;
+    revalidateUnstarted?(admission: CreationAdmissionV2,signal:AbortSignal): Promise<void>;
     resume?(admission: CreationAdmissionV2): Promise<void>;
   };
   events?: Pick<EventJournalPort, "read">;
@@ -332,6 +334,16 @@ export class DesktopCreationEntry {
     if(operation&&(operation.provider_id!=="desktop_pipeline"||operation.input_digest!==admission.input_digest||hash(operation.authorization)!==hash(creationAdmissionAuthorization(admission))||admission.source.kind==="stage"&&operation.admission_digest!==admission.identity_digest))throw Error("creation_original_operation_mismatch");
     const run = await this.dependencies.tasks.loadRun(admission.task_id);
     if (run && (run.origin?.kind !== "creation" || run.origin.operation_id !== admission.operation_id || run.origin.task_session_id !== admission.task_session_id)) throw Error("creation_original_origin_mismatch");
+    if (admission.source.kind === "approved_plan" && admission.task_id === run?.task_id && run.pipeline_id === "standard" &&
+        run.status === "failed" && run.error?.code === "PROVIDER_RATE_LIMITED" && run.error.retryable &&
+        operation?.status === "failed" && operation.provider_receipt === run.task_id && operation.outcome?.status === "failed" &&
+        operation.outcome.provider_receipt === run.task_id && operation.outcome.error?.code === run.error.code && operation.outcome.error.retryable) {
+      return operation.outcome;
+    }
+    if (state && run?.error?.code === "PROVIDER_RATE_LIMITED" &&
+        await isProvenStandardRateLimit(this.dependencies, admission, state, run, new AbortController().signal)) {
+      return {status:"failed", provider_receipt:admission.task_id, error:{code:run.error.code,retryable:true}};
+    }
     // A retryable kernel failure retains the original operation for explicit
     // recovery. The failed TaskRun remains visible; it is not a terminal refusal.
     if (!run || run.status === "interrupted" || run.status === "failed" && (this.isLocal(admission) || run.error?.retryable === true)) return {
@@ -440,7 +452,7 @@ export class DesktopCreationEntry {
     if (!record || !(await this.dependencies.artifacts.get(admission.task_id, record.path))) return undefined;
     return output;
   }
-  async bind(taskId: TaskId, workspace: TaskWorkspaceRecordV1, binding?: string) {
+  private async prepareSessionBinding(taskId: TaskId, workspace: TaskWorkspaceRecordV1, binding?: string) {
     const id = taskSessionIdSchema.parse(binding ?? `task_session_${hash(taskId).slice(0, 26)}`);
     let current = await this.dependencies.metadata.get(id);
     if (binding && !current) throw Error("creation_session_binding_missing");
@@ -468,6 +480,10 @@ export class DesktopCreationEntry {
       current = await this.dependencies.metadata.get(id);
     }
     if (!current) throw Error("creation_session_binding_missing");
+    return current;
+  }
+  async bind(taskId: TaskId, workspace: TaskWorkspaceRecordV1, binding?: string) {
+    const current = await this.prepareSessionBinding(taskId, workspace, binding);
     if (!current.run_task_ids.includes(taskId)) {
       const next = taskSessionSchema.parse({
         ...current,
@@ -478,7 +494,7 @@ export class DesktopCreationEntry {
       });
       if (!(await this.dependencies.metadata.save(next, current.revision))) throw Error("creation_session_binding_conflict");
     }
-    return id;
+    return current.task_session_id;
   }
   async planningOriginCurrent(attempt: CreationPlanningAttemptV2): Promise<boolean> {
     const state = await this.sessions.get(attempt.task_session_id);
@@ -502,7 +518,7 @@ export class DesktopCreationEntry {
     }
     const workspace = await this.dependencies.workspaces.load(input.task_id);
     if (!workspace) throw Error("creation_workspace_missing");
-    const id = await this.bind(input.task_id, workspace, input.task_session_id);
+    const {task_session_id: id} = await this.prepareSessionBinding(input.task_id, workspace, input.task_session_id);
     let state = await this.sessions.get(id);
     if (!state) {
       const document = creationDocumentSchema.parse({
@@ -674,6 +690,73 @@ export class DesktopCreationEntry {
     void completion.finally(()=>{if(this.#completion.get(taskId)===completion)this.#completion.delete(taskId);}).catch(()=>undefined);
     return {accepted:operation.accepted,completion};
   }
+  /** An explicit approval replay may finish a local dispatch which never entered the Standard kernel. */
+  async resumeUnstartedApprovedStandard(
+    original: CreationAdmissionV2, signal: AbortSignal, revalidateApproval: () => Promise<void>,
+  ): Promise<boolean> {
+    const { tasks, ownership, approved, savedSnapshots } = this.dependencies;
+    const { source, task_id: taskId, task_session_id: sessionId, operation_id } = original;
+    const isPristine = tasks.isUnstartedApprovedWorkspace?.bind(tasks);
+    if (!ownership || !approved || !isPristine || source.kind !== "approved_plan" ||
+        "kind" in original.request || original.request.pipeline_id !== "standard") return false;
+    return ownership.withSession(sessionId, signal, active => ownership.withTask(taskId, active, async owned => {
+      if (await tasks.loadRun(taskId) || !await isPristine(taskId)) return false;
+      const state = await this.sessions.get(sessionId);
+      const operation = state?.operations.find(row => row.id === operation_id);
+      if (!state || !operation || !["unknown", "dispatched"].includes(operation.status)) return false;
+      const approval = `approve_${originalDigest(operation_id)}`;
+      const verify = async (revision: number, expected: typeof operation) => {
+        owned.throwIfAborted();
+        await revalidateApproval();
+        const current = await this.sessions.get(sessionId);
+        const currentOperation = current?.operations.find(row => row.id === operation_id);
+        if (!current || !currentOperation || current.revision !== revision || originalDigest(currentOperation) !== originalDigest(expected)) {
+          throw Error("creation_original_operation_mismatch");
+        }
+        const admitted = await this.originalAdmission(taskId);
+        if (!admitted || originalDigest(admitted) !== originalDigest(original) ||
+            original.identity_digest !== originalDigest(creationAdmissionIdentity(original)) || original.input_digest !== originalDigest(original.request) ||
+            originalDigest(original.document) !== originalDigest(current.document) || approvedTaskId(source.bundle.bundle_digest) !== taskId ||
+            operation_id !== `plan_${hash(taskId).slice(0, 40)}`) throw Error("creation_original_admission_mismatch");
+        const metadata = await this.dependencies.metadata.get(sessionId), workspace = await this.dependencies.workspaces.load(taskId);
+        if (metadata?.current_agent_session_id !== source.bundle.agent_session_id || !metadata.run_task_ids.includes(taskId) ||
+            metadata.project_id !== original.project_id || workspace?.task_id !== taskId || workspace.project_id !== original.project_id ||
+            workspace.output_policy !== metadata.output_policy || current.session.scope !== original.scope || current.session.project_id !== original.project_id) {
+          throw Error("creation_unstarted_workspace_changed");
+        }
+        const policy = current.session.execution_policy, receipt = current.receipts.find(row => row.operation_id === approval);
+        if (policy.mode !== "plan_review" || policy.approved_plan_revision !== source.plan_revision || !receipt ||
+            receipt.document_revision !== original.document.revision || receipt.command_identity !== originalDigest({
+              kind:"set_policy", task_session_id:sessionId, operation_id:approval, execution_policy:policy,
+            }) || expected.input_digest !== original.input_digest || expected.input_revision !== original.input_revision ||
+            expected.document_revision !== original.document.revision || originalDigest(expected.resource_versions) !== originalDigest(original.document.resource_bindings) ||
+            originalDigest(expected.authorization) !== originalDigest(creationAdmissionAuthorization(original))) throw Error("creation_unstarted_approval_changed");
+        const snapshot = await savedSnapshots?.loadForTask(taskId);
+        if (!snapshot || !original.provider_snapshot || snapshot.snapshot_id !== original.provider_snapshot.id ||
+            originalDigest(snapshot) !== original.provider_snapshot.digest) throw Error("creation_original_provider_snapshot_unavailable");
+        if (!await matchesCreationAdmissionJournal(this.journal, original, await this.journal.readHead(sessionId)) ||
+            await this.cancelled(original) || await tasks.loadRun(taskId) || !await isPristine(taskId)) throw Error("creation_original_run_not_resumable");
+        owned.throwIfAborted();
+      };
+      const service = new CreationOperationService({
+        store:this.sessions.store, clock:this.dependencies.clock, admission:this.recoveryAdmission(),
+        authorization:{resolve:async () => ({scope:original.scope, ...(original.project_id ? {project_id:original.project_id} : {}),
+          capabilities:["standard"], ...creationAdmissionAuthorization(original)})},
+        port:{id:"desktop_pipeline", supports_idempotency_lookup:false, submit:async () => { throw Error("creation_provider_outer_submit_forbidden"); },
+          lookup:async () => ({status:"unknown"})},
+      });
+      const reclaimed = await service.reclaimUnstartedApprovedStandard({task_session_id:sessionId, operation_id, expected_revision:state.revision,
+        provider_task_id:taskId}, () => verify(state.revision, operation));
+      const revision = state.revision + (operation.status === "unknown" ? 1 : 0);
+      await verify(revision, reclaimed);
+      try {
+        await approved.submit(original);
+      } finally {
+        await this.controller.recover(sessionId, operation_id, this.recoveryAdmission());
+      }
+      return true;
+    }));
+  }
   async resumeApprovedKernel(original: CreationAdmissionV2, revalidateApproval:()=>Promise<void>): Promise<void> {
     const admission=await this.originalAdmission(original.task_id);
     if(!admission||admission.source.kind!=="approved_plan"||hash(admission)!==hash(original)||!pipelineRequestSchema.safeParse(admission.request).success)throw Error("creation_approved_recovery_binding_mismatch");
@@ -693,59 +776,107 @@ export class DesktopCreationEntry {
     }
   }
   /** Resume a pristine setup or prepared checkpoint under its original approval. */
-  async resumePreparedDrama(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
+  async resumePreparedPipeline(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
     const { checkpoints, approved, tasks, inputs, productionPhase } = this.dependencies;
     if (!checkpoints || !approved?.resume || !inputs) return false;
     const run = await tasks.loadRun(taskId);
-    if (run?.status !== "failed" || run.pipeline_id !== "short-drama" || !["WORKFLOW_FAILED","PROVIDER_REJECTED"].includes(run.error?.code??"") ||
+    if (run?.status !== "failed" || !["standard","short-drama"].includes(run.pipeline_id) || !["WORKFLOW_FAILED","PROVIDER_REJECTED","PROVIDER_RATE_LIMITED"].includes(run.error?.code??"") ||
         run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId) return false;
     const original = await this.originalAdmission(taskId);
     const checkpoint = await checkpoints.load(taskId);
+    const standardPreparation = run.pipeline_id === "standard" && checkpoint?.completed_stage === "initialize_storyboard" && checkpoint.next_stage === "prepare_production";
     const beforeSetup = checkpoint?.completed_stage === null && checkpoint.next_stage === "setup_environment";
     const beforeDialogue = checkpoint?.completed_stage === "prepare_assets" && checkpoint.next_stage === "synthesize_dialogue";
     const beforeProduction = checkpoint?.completed_stage === "plan_storyboards" && checkpoint.next_stage === "prepare_production";
     const beforeVideo = checkpoint?.completed_stage === "prepare_production" && checkpoint.next_stage === "produce_assets";
+    const standardProduction = run.pipeline_id === "standard" && beforeVideo;
+    if (run.pipeline_id === "standard" && !standardPreparation && !standardProduction) return false;
+    const expectedErrors = standardProduction ? ["WORKFLOW_FAILED", "PROVIDER_RATE_LIMITED"] : [beforeDialogue ? "PROVIDER_REJECTED" : "WORKFLOW_FAILED"];
     if (!original || original.source.kind !== "approved_plan" || original.series_parent || !checkpoint?.original_request ||
-        !beforeSetup && !beforeDialogue && !beforeProduction && !beforeVideo || Object.keys(checkpoint.external_task_refs).length ||
-        run.error?.code !== (beforeDialogue ? "PROVIDER_REJECTED" : "WORKFLOW_FAILED") ||
+        !standardPreparation && !beforeSetup && !beforeDialogue && !beforeProduction && !beforeVideo || Object.keys(checkpoint.external_task_refs).length ||
+        !expectedErrors.includes(run.error?.code ?? "") ||
         checkpoint.request_sha256 !== original.input_digest || hash(checkpoint.original_request) !== hash(original.request)) return false;
     const state = await this.sessions.get(taskSessionId);
     const operation = state?.operations.at(-1);
     const calls = operation?.provider_calls;
     if (!state || !operation || operation.id !== original.operation_id || operation.status !== "failed" ||
-        (beforeSetup || beforeDialogue || beforeProduction ? hash(state.document) !== hash(original.document) : !productionPhase || !state.production_phase?.production) ||
-        (beforeSetup ? Boolean(calls?.length) : !calls?.length || calls.some(call => call.provider_task_id !== taskId || call.provider_snapshot_digest !== original.provider_snapshot?.digest ||
-          !call.result_ref || !["image", "speech"].includes(call.capability) || !(call.status === "succeeded" || beforeDialogue && call.capability === "speech" && call.status === "failed")))) return false;
+        (beforeVideo ? !productionPhase || !state.production_phase?.production : hash(state.document) !== hash(original.document))) return false;
+    if (standardPreparation || beforeSetup) {
+      if (calls?.length) return false;
+    } else {
+      const recoverableCalls = calls?.length && calls.every(call => {
+        if (call.provider_task_id !== taskId || call.provider_snapshot_digest !== original.provider_snapshot?.digest || call.result_ref?.task_id !== taskId) return false;
+        if (standardProduction) return call.status === "succeeded" || call.capability === "video" && call.status === "failed";
+        return ["image", "speech"].includes(call.capability) && (call.status === "succeeded" || beforeDialogue && call.capability === "speech" && call.status === "failed");
+      });
+      if (!recoverableCalls) return false;
+    }
     if(beforeDialogue&&(!inputs.resolve||!calls?.some(call=>call.capability==="speech"&&call.status==="failed")))return false;
-    let verifySetup: (() => Promise<void>) | undefined;
-    if (beforeSetup || beforeDialogue) {
-      if (!approved.verifyResume || !original.provider_snapshot || "kind" in original.request || original.request.pipeline_id !== "short-drama" ||
+    const textOnlyPreflight = run.error?.code === "WORKFLOW_FAILED" && !!calls?.length &&
+      calls.every(call => call.capability === "text" && call.status === "succeeded");
+    if (standardProduction && ((!textOnlyPreflight && (!inputs.resolve || !calls?.some(call => call.status === "failed"))) || !state.production_phase?.checkpoint ||
+        hash(state.production_phase.checkpoint) !== hash(checkpoint))) return false;
+    let verifyPreparation: (() => Promise<void>) | undefined;
+    if (standardPreparation || standardProduction || beforeSetup || beforeDialogue) {
+      if (!approved.verifyResume || !original.provider_snapshot || "kind" in original.request || original.request.pipeline_id !== run.pipeline_id ||
           run.task_id !== taskId || run.origin.operation_id !== operation.id || original.task_id !== taskId || original.task_session_id !== taskSessionId ||
           checkpoint.task_id !== taskId || checkpoint.pipeline_id !== run.pipeline_id || checkpoint.pipeline_version !== run.pipeline_version ||
-          run.pipeline_version !== original.request.pipeline_version || operation.outcome?.status !== "failed" || operation.outcome.error?.code !== (beforeDialogue ? "PROVIDER_REJECTED" : "WORKFLOW_FAILED") ||
+          run.pipeline_version !== original.request.pipeline_version || operation.outcome?.status !== "failed" || operation.outcome.error?.code !== run.error?.code ||
           state.operations.some(row => row.id !== operation.id && (["dispatched", "running", "unknown"].includes(row.status) ||
             row.provider_calls?.some(call => call.provider_task_id === taskId)))) return false;
-      const context = shortDramaContextSchema.safeParse(checkpoint.context);
-      if (!context.success) return false;
-      const initial = await createShortDramaDefinition({provider_snapshot:{provider_snapshot_id:original.provider_snapshot.id,provider_snapshot_sha256:original.provider_snapshot.id.slice("provider_snapshot_".length)}})
-        .createContext(shortDramaPipelineInputSchema.parse(original.request.input), {taskId} as never);
-      if(beforeSetup){if(hash(context.data)!==hash(initial))return false;}
-      else{
-        const {prepared_style:_style,prepared_recipes:_recipes,...remaining}=context.data;
-        if(!remaining.screenplay||!remaining.assets||hash({...remaining,screenplay:null,assets:null})!==hash(initial))return false;
-      }
       const reference = original.provider_snapshot;
-      verifySetup = async () => {
+      let verifyCheckpoint: ((snapshot: ProviderConfigSnapshot) => Promise<void>) | undefined;
+      if (run.pipeline_id === "standard") {
+        const context = standardContextSchema.safeParse(checkpoint.context);
+        if (!context.success) return false;
+        const data = context.data;
+        if (!data.storyboard || data.task_id !== taskId || data.provider_snapshot?.provider_snapshot_id !== reference.id ||
+            hash(data.input) !== hash(original.request.input) || Boolean(data.production_preparation) !== standardProduction || data.composition ||
+            data.inventory.length || data.final_video || data.final_probe) return false;
+        const events = this.dependencies.events;
+        if (!events) return false;
+        verifyCheckpoint = async snapshot => {
+          const records = (await events.read(taskId)).filter(record => record.task_id === taskId && record.kind === "pipeline");
+          const end = records.at(-1);
+          const stage = records.findLast(record => record.kind === "pipeline" && (record.event.type === "stage.started" || record.event.type === "stage.completed"));
+          if (end?.kind !== "pipeline" || end.event.type !== "pipeline.failed" || hash(end.event.error) !== hash(run.error) ||
+              stage?.kind !== "pipeline" || stage.event.type !== "stage.started" || stage.event.stage !== checkpoint.next_stage ||
+              standardPreparation && records.some(record => record.kind === "pipeline" && record.event.type === "stage.started" && record.event.stage === "produce_assets"))
+            throw Error("creation_original_run_not_resumable");
+          if (standardProduction) {
+            for (const call of calls!) {
+              if (call.status === "failed") await verifyCreationProviderRetryableRejection({call,snapshot,resolve:inputs.resolve!}, signal, () => this.dependencies.clock.now().getTime());
+              else await inputs.verify(call.result_ref!);
+            }
+          }
+        };
+      } else {
+        const context = shortDramaContextSchema.safeParse(checkpoint.context);
+        if (!context.success) return false;
+        const initial = await createShortDramaDefinition({provider_snapshot:{provider_snapshot_id:reference.id,provider_snapshot_sha256:reference.id.slice("provider_snapshot_".length)}})
+          .createContext(shortDramaPipelineInputSchema.parse(original.request.input), {taskId} as never);
+        if(beforeSetup){if(hash(context.data)!==hash(initial))return false;}
+        else{
+          const {prepared_style:_style,prepared_recipes:_recipes,...remaining}=context.data;
+          if(!remaining.screenplay||!remaining.assets||hash({...remaining,screenplay:null,assets:null})!==hash(initial))return false;
+          verifyCheckpoint = async snapshot => {
+            for(const call of calls??[])if(call.status==="failed")await verifyCreationProviderLocalUnsent({call,snapshot,resolve:inputs.resolve!},signal);else await inputs.verify(call.result_ref!);
+            await inputs.verify(remaining.screenplay!);await inputs.verify(remaining.assets!);
+          };
+        }
+      }
+      const loadSnapshot = async () => {
         const snapshot = await this.dependencies.savedSnapshots?.loadForTask(taskId);
         if (!snapshot || snapshot.snapshot_id !== reference.id || originalDigest(snapshot) !== reference.digest) throw Error("creation_original_snapshot_unavailable");
-        if(beforeDialogue){
-          for(const call of calls??[])if(call.status==="failed")await verifyCreationProviderLocalUnsent({call,snapshot,resolve:inputs.resolve!},signal);else await inputs.verify(call.result_ref!);
-          await inputs.verify(context.data.screenplay!);await inputs.verify(context.data.assets!);
-        }
+        return snapshot;
+      };
+      verifyPreparation = async () => {
+        const snapshot = await loadSnapshot();
+        await verifyCheckpoint?.(snapshot);
         await approved.verifyResume!(original);
         signal.throwIfAborted();
       };
-      await verifySetup();
+      await verifyPreparation();
     }
     const service = new CreationOperationService({ admission: this.recoveryAdmission(), store: this.sessions.store, clock: this.dependencies.clock,
       ...(beforeVideo && productionPhase ? { verifyProviderPhase: (state: import("@onepix/application").CreationStateV2) => productionPhase.verify(original, state, "recovery", signal) } : {}),
@@ -757,15 +888,15 @@ export class DesktopCreationEntry {
       signal.throwIfAborted();
       if (current.revision !== state.revision || originalDigest(owned) !== originalDigest(operation) || hash(await tasks.loadRun(taskId)) !== hash(run) ||
           hash(await checkpoints.load(taskId)) !== hash(checkpoint) || await this.cancelled(original)) throw Error("creation_original_run_not_resumable");
-      if (beforeSetup || beforeDialogue) {
+      if (verifyPreparation) {
         if (hash(await this.originalAdmission(taskId)) !== hash(original)) throw Error("creation_original_run_not_resumable");
-        await verifySetup!();
+        await verifyPreparation();
       }
-      if(!beforeDialogue)for (const call of calls ?? []) await inputs.verify(call.result_ref!);
+      if(!beforeDialogue && !standardProduction)for (const call of calls ?? []) await inputs.verify(call.result_ref!);
       signal.throwIfAborted();
     });
     await accepted();
-    if(verifySetup)await verifySetup();
+    if(verifyPreparation)await verifyPreparation();
     await approved.resume(original);
     await this.controller.recover(taskSessionId, operation.id, this.recoveryAdmission());
     return true;
@@ -849,12 +980,21 @@ export class DesktopCreationEntry {
     if (!events) return false;
     const run = await tasks.loadRun(taskId);
     if (run?.task_id !== taskId || run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId ||
-        !["short-drama", "standard"].includes(run.pipeline_id) || run.status !== "failed") return false;
-    const isImage = run.pipeline_id === "short-drama";
+        !["asset-preparation", "short-drama", "standard"].includes(run.pipeline_id) || run.status !== "failed") return false;
+    const isImage = run.pipeline_id !== "standard";
     const operationId = run.origin.operation_id;
     const original = await this.originalAdmission(taskId);
     const state = await this.sessions.get(taskSessionId);
     const operation = state?.operations.find(row => row.id === operationId);
+    if (original?.task_session_id === taskSessionId && original.task_id === taskId && original.operation_id === operationId &&
+        run.error?.code === "PROVIDER_RATE_LIMITED" && operation?.status === "unknown" &&
+        operation.outcome?.status === "unknown" && operation.provider_receipt === taskId) {
+      const owner = this.recoveryAdmission();
+      const admission = {signal:owner ? AbortSignal.any([signal,owner.signal]) : signal,
+        verify:async()=>{signal.throwIfAborted();await owner?.verify();signal.throwIfAborted();}, ...(owner?.assertActive ? {assertActive:owner.assertActive} : {})};
+      const observed = await this.controller.reconcileSubmitted(original.task_session_id,operationId,admission);
+      return observed.status === "failed";
+    }
     if (!original || "kind" in original.request || original.task_session_id !== taskSessionId || original.operation_id !== operationId ||
         original.request.pipeline_id !== run.pipeline_id || original.request.pipeline_version !== run.pipeline_version ||
         original.series_parent || original.batch_parent ||
@@ -868,11 +1008,9 @@ export class DesktopCreationEntry {
     if (isImage) {
       const snapshot = await savedSnapshots?.loadForTask(taskId);
       if (!snapshot || snapshot.snapshot_id !== original.provider_snapshot?.id || originalDigest(snapshot) !== call.provider_snapshot_digest) return false;
-      const input = shortDramaPipelineInputSchema.parse(original.request.input);
-      const selection = input.asset_preparation.image?.selection;
-      if (selection?.provider_id !== "volcengine-agent-plan" || input.storyboard.selection.provider_id !== selection.provider_id ||
-          !snapshot.profiles.some(profile => profile.profile_id === selection.profile_id && profile.provider_id === selection.provider_id && profile.adapter.id === selection.provider_id) ||
-          !isTerminalArkImageFailure(run, await events.read(taskId))) return false;
+      const selection = terminalArkImageSelection(run, await events.read(taskId), original.request.input);
+      if (!selection || !snapshot.profiles.some(profile => profile.profile_id === selection.profile_id &&
+          profile.provider_id === selection.provider_id && profile.adapter.id === selection.provider_id)) return false;
     } else {
       const visual = original.request.input.visual;
       const rejection = run.error && safeVideoProviderRejection(run.error);
@@ -986,6 +1124,8 @@ export class DesktopCreationEntry {
       if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
     }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
+    const revalidate=this.dependencies.approved?.revalidateUnstarted;
+    if(!waiting&&revalidate&&await this.resumeUnstartedApprovedStandard(admission,signal,()=>revalidate(admission,signal)))return;
     if (waiting?.status === "completed" && await this.dependencies.series?.resumeSupplement?.(admission, signal)) return;
     if (waiting?.status === "failed" && this.dependencies.seriesRecovery) {
       const signal = new AbortController().signal;

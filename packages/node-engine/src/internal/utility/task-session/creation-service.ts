@@ -1,3 +1,4 @@
+import { approvedTaskId } from "./creation-plan-entry.js";
 import { isStoppedCompositionRun } from "../composition/pipeline.js";
 import { recoverFinalizedComposition } from "./finalized-composition-recovery.js";
 import {taskOwnershipScope} from "@onepix/domain";
@@ -204,7 +205,33 @@ export class CreationTaskSessionService {
     if (!result) throw Object.assign(Error("task_session_missing"), {
       code: "NOT_FOUND"
     });
-    return result;
+    return this.reviewableSession(result);
+  }
+  /** Older approvals eagerly linked the future run before validation. Only
+   * project it away when its exact plan is still pending and no owner started. */
+  private async reviewableSession(metadata: TaskSessionV1): Promise<TaskSessionV1> {
+    const agentId = metadata.current_agent_session_id;
+    if (!agentId || metadata.phase !== "awaiting_approval" && metadata.phase !== "running") return metadata;
+    const {entry} = this.dependencies;
+    const pending = metadata.phase === "awaiting_approval";
+    const initial = pending ? await this.dependencies.planner.get(agentId) : undefined;
+    const isStale = (review: typeof initial) => review?.status === "failed" && review.error?.code === "stale_context" && review.error.diagnostic?.stage === "plan_validation";
+    if (pending && !isStale(initial)) return metadata;
+    const bound = await entry.planning.getBinding(agentId);
+    if (!bound || bound.attempt.task_session_id !== metadata.task_session_id) return metadata;
+    const taskId = approvedTaskId(bound.bundle_digest), linked = metadata.run_task_ids.at(-1) === taskId;
+    if (!pending && !linked) return metadata;
+    const operationId = `plan_${hash(taskId).slice(0,40)}`;
+    if (await entry.dependencies.tasks.loadRun(taskId) || await entry.admissions.get(operationId)) return metadata;
+    const review = initial ?? await this.dependencies.planner.get(agentId);
+    if (review?.agent_session_id !== agentId || review.status !== "awaiting_approval" && !isStale(review) ||
+        review.plan?.bundle_digest !== bound.bundle_digest || review.plan.plan_id !== bound.plan_id || review.plan.context_digest !== bound.context_digest) return metadata;
+    if (await entry.originalAdmission(taskId) || this.#batchActivities.has(taskId) || await this.dependencies.batches?.load(taskId)) return metadata;
+    const state = await entry.sessions.get(metadata.task_session_id);
+    if (state?.operations.some(op => op.id === operationId || op.outcome?.provider_receipt === taskId)) return metadata;
+    const runs = linked ? metadata.run_task_ids.slice(0,-1) : metadata.run_task_ids;
+    if (isStale(review)) return {...metadata,phase:"conversing",current_agent_session_id:undefined,run_task_ids:runs};
+    return {...metadata,phase:"awaiting_approval",run_task_ids:runs};
   }
   private async requireCurrentCreationIntent(task: TaskSessionV1) {
     const authority = (await currentCreationIntent(this.dependencies.entry, task.task_session_id))?.grant ??
@@ -1537,7 +1564,7 @@ export class CreationTaskSessionService {
       await this.creationDocumentCommand(request);
       const current = await this.required(request.task_session_id);
       const lastRun = current.run_task_ids.at(-1);
-      if (lastRun && await this.dependencies.entry.resumePreparedDrama(request.task_session_id, lastRun,
+      if (lastRun && await this.dependencies.entry.resumePreparedPipeline(request.task_session_id, lastRun,
         signal ?? new AbortController().signal, () => this.acceptCreationProgress(request.task_session_id, accept))) {
         await this.finishNativeCompletion(request.task_session_id, signal);
         return this.publish(request.task_session_id);
@@ -1837,8 +1864,9 @@ export class CreationTaskSessionService {
     return undefined;
   }
 
-  private async readSummary(metadata: TaskSessionV1, signal?: AbortSignal): Promise<TaskSessionSummary> {
+  private async readSummary(stored: TaskSessionV1, signal?: AbortSignal): Promise<TaskSessionSummary> {
     signal?.throwIfAborted();
+    const metadata = await this.reviewableSession(stored);
     const { state } = await this.readSessionState(metadata);
     const latestRun = metadata.run_task_ids.length ? await this.readRunSummary(metadata, metadata.run_task_ids.length - 1) : undefined;
     const seriesChild = await this.readSeriesChildSummary(metadata);
@@ -1882,8 +1910,10 @@ export class CreationTaskSessionService {
       state = await this.dependencies.entry.sessions.get(request.task_session_id);
     }
     const lastRun = metadata.run_task_ids.at(-1);
-    if (mode === "read" && lastRun && state?.operations.some(operation => operation.status === "failed" &&
-      operation.outcome?.status === "failed" && operation.outcome.error?.provider_rejection &&
+    if (mode === "read" && lastRun && state?.operations.some(operation =>
+      operation.status === "unknown" && operation.outcome?.status === "unknown" && operation.provider_receipt === lastRun &&
+        operation.provider_calls?.some(call => call.provider_task_id === lastRun && call.status === "failed" && call.result_ref) ||
+      operation.status === "failed" && operation.outcome?.status === "failed" && operation.outcome.error?.provider_rejection &&
       operation.provider_calls?.some(call => call.provider_task_id === lastRun && call.capability === "video" && call.status === "unknown"))) {
       const active = signal ?? new AbortController().signal;
       const settle = (ownerSignal: AbortSignal) => this.dependencies.entry.reconcileTerminalProviderFailure(request.task_session_id, lastRun, ownerSignal);

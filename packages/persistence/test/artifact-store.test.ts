@@ -492,7 +492,7 @@ describe("FsArtifactStore", () => {
       .toEqual([]);
   });
 
-  it("requires pending metadata to equal every immutable committed field", async () => {
+  it("requires pending metadata for the same path to equal every immutable committed field", async () => {
     const artifacts = new FsArtifactStore(tasksRoot, clock);
     const request = {
       bytes: new TextEncoder().encode("fixture"),
@@ -505,7 +505,7 @@ describe("FsArtifactStore", () => {
     const mismatches = [
       { ...record, created_at: "2026-07-15T01:02:04.000Z" },
       { ...record, kind: "other-kind" },
-      { ...record, path: "frames/02.txt" },
+      { ...record, path: "frames/01.TXT" },
       { ...record, schema_version: 2 },
       { ...record, sha256: "0".repeat(64) },
       { ...record, size: record.size + 1 },

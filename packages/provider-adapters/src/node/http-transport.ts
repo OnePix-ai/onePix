@@ -1343,7 +1343,7 @@ async function resolveCredentialLease(
     ) {
       throw error;
     }
-    throw configInvalid();
+    throw operationError("CONFIG_INVALID", "configure", false, "provider_credential_unavailable");
   }
 }
 
@@ -1428,12 +1428,13 @@ function operationError(
     | "UPSTREAM_REJECTED",
   phase: "cancel" | "configure" | "connect",
   retryable: boolean,
+  detail = "Provider operation failed",
 ): ProviderOperationError {
   return new ProviderOperationError(createProviderFailure({
     adapter: { id: "provider-core", version: "1.0.0" },
     code,
     correlation_id: "correlation_00000000000000000000000000",
-    detail: "Provider operation failed",
+    detail,
     phase,
     provider_id: "provider-core",
     retryable,

@@ -34,5 +34,5 @@ it("recognizes an otherwise valid thinking-only Responses output-limit terminati
  expect(observeResponsesOutput(request,undefined,{...wire,status:"completed"})).toMatchObject({classification:"invalid_response",completion_reason:"unknown"});
  expect(observeResponsesOutput(request,undefined,{...wire,object:undefined})).toMatchObject({classification:"invalid_response",completion_reason:"unknown"});
  const selected={...request,selection:{model_id:"different-model"}};
- expect(observeResponsesOutput(selected,undefined,wire)).toMatchObject({classification:"invalid_response",completion_reason:"unknown"});
+ expect(observeResponsesOutput(selected,undefined,wire)).toMatchObject({classification:"truncated",completion_reason:"max_output_tokens"});
 });

@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { createHash } from "node:crypto";
 import { dashScopeVideoTerminalFailureClass, dashScopeVideoSubmitFailureClass, isDashScopeVideoSubmitRefusalBody } from "./video-terminal-failure.js";
 import {
@@ -119,6 +120,7 @@ type DashScopeVideoBuilder = (
 ) => StrictJsonRecord;
 
 type DashScopeVideoProviderResult = {
+  readonly reported_model_id?: string | undefined;
   readonly url: string;
 };
 
@@ -326,6 +328,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     return videoGenerationResultSchema.parse({
       adapter: this.#profile.adapter,
       artifact: materialized.artifact,
+      ...(materialized.reported_model_id ? {reported_model_id: materialized.reported_model_id} : {}),
       diagnostics: [],
       duration_seconds: materialized.duration_seconds,
       height: materialized.height,
@@ -362,7 +365,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       switch (parsed.output.task_status) {
         case "PENDING": return { kind: "pending", status: "queued" };
         case "RUNNING": return { kind: "pending", status: "running" };
-        case "SUCCEEDED": return { kind: "succeeded", result: { url: parsed.output.video_url } };
+        case "SUCCEEDED": return { kind: "succeeded", result: { url: parsed.output.video_url, reported_model_id: readReportedModelId(parsed.output.model) ?? readReportedModelId(parsed.model) } };
         case "CANCELED": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
         case "FAILED": {
           const category = "failure_class" in parsed.output ? parsed.output.failure_class : dashScopeVideoTerminalFailureClass(parsed.output.code);
@@ -478,7 +481,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     }
 
     try {
-      return verifyDirectMediaMaterializedResult(materializationRequest, materialized);
+      return verifyDirectMediaMaterializedResult(materializationRequest, {
+        ...materialized, ...(providerResult.reported_model_id ? {reported_model_id: providerResult.reported_model_id} : {}),
+      });
     } catch {
       throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
     }

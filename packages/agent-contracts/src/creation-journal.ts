@@ -7,6 +7,7 @@ import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchem
 import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
 import { resourceChangesPageSchema, artifactRefSchema, creationProcessSummarySchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { z } from "zod";
+import { providerFailurePhaseSchema, providerLocalConfigurationIssueSchema } from "@onepix/model-ports";
 import {productionAssessmentSchema} from "@onepix/domain";
 import { creationDecisionSchema, creationPlanningObservationSchema } from "./creation.js";
 import { preflightJsonValue, type JsonValue } from "./safety.js";
@@ -57,6 +58,8 @@ const payload = z.discriminatedUnion("type", [
   z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
   z.object({ type: z.literal("model.decision"), ...conversational, request_event_id: id, decision: creationDecisionSchema }).strict(),
   z.object({ type: z.literal("model.failure"), ...conversational, request_event_id: id, message: text,
+    provider_phase: providerFailurePhaseSchema.optional(),
+    configuration_issue: providerLocalConfigurationIssueSchema.optional(),
     output_validation: creationOutputDiagnosticSchema.optional(),
     context_retry_stop: z.enum(["provider_context_limit", "model_request_failed"]).optional(),
   }).strict(),

@@ -384,6 +384,21 @@ function withPlan(candidate: Awaited<ReturnType<typeof fixture>>["candidate"], n
 }
 
 describe("Agent PlanValidator", () => {
+  test("reviews only native video sizes proven for the exact selected direct model",async()=>{
+    const low={width:1280,height:720},high={width:1920,height:1080};
+    const catalog = capabilityCatalog.map((entry,index) => index===0 ? {...entry,video_input_roles:["reference_image" as const],
+      direct_video:{max_reference_images:2,max_reference_audio:0,frames_and_references:"separate" as const,
+        last_frame_requires_first:true,audio_reference_requires_image:false,native_audio:true,default_generate_audio:true,
+        output_sizes:[low],min_duration_seconds:4,max_duration_seconds:30}} : entry);
+    const {candidate,validation} = await fixture(catalog);
+    const validator = new PlanValidator();
+    const review = (video_size:typeof low)=>validator.validate({...candidate,execution_request:{kind:"standard",
+      input:{...standardInput,authoring:{schema_version:1,narration:true,visual_kind:"video",shots:[
+        {id:"low",visual_kind:"video",video_size,selection:exactSelection},
+      ]}}}},validation);
+    await expect(review(low)).resolves.toMatchObject({status:"awaiting_approval"});
+    await expect(review(high)).rejects.toThrow(/native video size/i);
+  });
   test("binds a valid candidate into one stable awaiting-approval bundle", async () => {
     const { candidate, validation } = await fixture();
     const validator = new PlanValidator();

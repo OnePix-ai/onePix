@@ -500,6 +500,16 @@ describe("RunningHub metadata refresh", () => {
   });
 
   it.each([
+    {}, { msg: { locale: "en", text: "success" } },
+  ])("uses the successful workflow graph regardless of message metadata %j", async (metadata) => {
+    const http = new FakeHttp();
+    http.responses.push(jsonResponse({ code: 0, data: { prompt: prompt() }, ...metadata }));
+    const bundle = await refreshRunningHubWorkflow(PROFILE, SOURCE, SOURCE_DESCRIPTOR, { http }, new AbortController().signal);
+    expect(bundle.remote_workflow_ref).toBe(SOURCE.source.workflow_id);
+    expect(bundle.inputs).toContainEqual(expect.objectContaining({ source: "resource", media_kind: "image" }));
+  });
+
+  it.each([
     { body: { code: 0, data: { prompt: "not-json" }, msg: "SUCCESS" }, label: "invalid prompt JSON" },
     { body: { code: 0, data: { prompt: "{}", extra: true }, msg: "SUCCESS" }, label: "unknown response field" },
     { body: { code: 0, data: {}, msg: "SUCCESS" }, label: "missing prompt" },
@@ -682,6 +692,33 @@ describe("RunningHub workflow execution", () => {
     expectCredentialPlacement(create);
   });
 
+  it.each([
+    {}, { msg: { locale: "en", text: "success" } },
+  ])("uses the successful upload filename regardless of message metadata %j", async (metadata) => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http);
+    http.responses.push(
+      jsonResponse({ code: 0, data: { fileName: "uploads/character.png", fileType: "input" }, ...metadata }),
+      jsonResponse({ code: 0, data: { taskId: REMOTE_TASK_ID } }),
+    );
+    const { adapter } = await adapterFor(http, { bundle });
+    await expect(adapter.submit(submitRequest(), new AbortController().signal)).resolves.toMatchObject({ external_task_ref: REMOTE_TASK_ID });
+    expect(http.requests.at(-1)?.json).toMatchObject({ nodeInfoList: expect.arrayContaining([expect.objectContaining({ fieldValue: "uploads/character.png" })]) });
+  });
+
+  it.each([
+    { code: 805, data: { fileName: "uploads/character.png", fileType: "input" } },
+    { code: 0, data: { fileType: "input" } },
+    { code: 0, data: { fileName: "uploads/character.png", fileType: "output" } },
+  ])("stops before creating a task for a rejected or invalid upload %j", async (body) => {
+    const http = new FakeHttp();
+    const bundle = await refreshedBundle(http);
+    http.responses.push(jsonResponse(body));
+    const { adapter } = await adapterFor(http, { bundle });
+    await expectFailure(adapter.submit(submitRequest(), new AbortController().signal), "UPSTREAM_REJECTED");
+    expect(http.requests.some(request => request.path === "/task/openapi/create")).toBe(false);
+  });
+
   it("accepts the documented optional create-result fields without treating submission as unknown", async () => {
     const http = new FakeHttp();
     const bundle = await refreshedBundle(http, { includeResource: false });
@@ -693,13 +730,14 @@ describe("RunningHub workflow execution", () => {
         taskId: REMOTE_TASK_ID,
         taskStatus: "SUCCESS",
         usage: {
-          consumeCoins: 1,
+          billingCurrency: "CNY",
+          consumeCoins: {pending:true},
           consumeMoney: "0.01",
           taskCostTime: 100,
           thirdPartyConsumeMoney: null,
         },
       },
-      msg: "success",
+      receipt_revision:3,
     }));
     const { adapter } = await adapterFor(http, { bundle });
 

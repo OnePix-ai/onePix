@@ -1,9 +1,10 @@
+import { chatTokenUsageSchema } from "../core/token-usage.js";
+import { readReportedModelId } from "../core/reported-model.js";
 import { rememberVerifiedTextExecution } from "../capabilities/evidence.js";
 import { textReasoningEffective } from "../capabilities/reasoning.js";
 import {
   strictJsonValueSchema,
   textGenerationResultSchema,
-  textTokenUsageSchema,
   type TextGenerationResult,
 } from "@onepix/model-ports";
 import { z } from "zod";
@@ -39,19 +40,6 @@ export function tokenPlanChatResponseFailureDetail(error: unknown): TokenPlanCha
   return TokenPlanChatResponseError.failureDetail(error);
 }
 
-const safeTokenCount = z.number().int().safe().nonnegative();
-const usageSchema = z.object({
-  completion_tokens: safeTokenCount,
-  prompt_tokens: safeTokenCount,
-  total_tokens: safeTokenCount,
-}).superRefine((usage, context) => {
-  if (usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) {
-    context.addIssue({ code: "custom", message: "Total tokens must equal prompt plus completion tokens", path: ["total_tokens"] });
-  }
-}).transform((usage) => textTokenUsageSchema.parse({
-  input_tokens: usage.prompt_tokens, output_tokens: usage.completion_tokens, total_tokens: usage.total_tokens,
-}));
-
 // Provider metadata is neither canonical output nor authority. Project the requested
 // text only, while rejecting actual tools, refusals, audio and incomplete output.
 const chatWireSchema = z.object({
@@ -65,7 +53,8 @@ const chatWireSchema = z.object({
       tool_calls: z.array(z.never()).max(0).nullish(),
     }),
   })).length(1),
-  usage: usageSchema.nullish(),
+  model: z.unknown().transform(readReportedModelId).optional(),
+  usage: chatTokenUsageSchema,
 });
 // Used only after strict rejection, to recognize explicit termination evidence.
 // All other wire constraints remain required; this schema never produces output.
@@ -95,6 +84,7 @@ export const tokenPlanChatCompletionSchema = z.preprocess((value) => {
     finish_reason: choice.finish_reason, index: choice.index,
     message: { content: choice.message.content, role: choice.message.role },
   })),
+  ...(wire.model ? { reported_model_id: wire.model } : {}),
   ...(wire.usage == null ? {} : { usage: wire.usage }),
 }));
 
@@ -142,6 +132,7 @@ export function parseTokenPlanChatResponse(
       ...(authority.request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: authority.profile.adapter,
       diagnostics: [],
+      ...(parsed.reported_model_id ? { reported_model_id: parsed.reported_model_id } : {}),
       ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
       response: content,
       response_format: authority.request.response_format,

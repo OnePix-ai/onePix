@@ -316,3 +316,38 @@ it("imports canonical JSON through the bounded native facet and replays its orig
  const host=new WorkspaceHost({evidence:records,authenticate:async()=>owner,now:()=>Date.parse("2026-09-12T09:00:00Z"),files:{workspaceRoot:async()=>({canonical:"/actual/global",root_identity:owner.grant.root_identity,revision:0}),statRelative:async()=>({node:{node_id:"canonical_script",kind:"file",size:719},sha256:resource.digest}),reference:async()=>{throw Error("JSON must not use unrestricted media import");},referenceJson:async(_request:unknown,boundary:{expectedSha256:string;maxBytes:number;admit():Promise<void>})=>{expect(boundary.expectedSha256).toBe(resource.digest);expect(boundary.maxBytes).toBe(owner.grant.max_bytes);await boundary.admit();copies++;return{display_name:"episode.json",resource};}} as never,native:{} as never});
  const input={...request,command:{schema_version:1,root_id:"root_global",operation:"import",path:"episode.json",expected_sha256:resource.digest}},signal=new AbortController().signal,first=await host.execute(input,signal);expect(first).toMatchObject({status:"committed",sha256:resource.digest,byte_count:719,resource});expect(await host.lookup(input,signal)).toEqual(first);expect(await host.execute(input,signal)).toEqual(first);expect(copies).toBe(1);
 });
+
+it("recovers only the exact authorized pending import and keeps lookup read-only",async()=>{
+ const owner=original();owner.grant.operations.push("import");
+ const digest="b".repeat(64), resource={schema_version:1,id:`res_${"b".repeat(26)}`,task_id:owner.grant.task_id,digest};
+ const input={...request,command:{schema_version:1,root_id:owner.grant.root_id,operation:"import",path:"voice.wav",expected_sha256:digest}};
+ let pending=false, receipt:WorkspaceMutationReceiptV1|undefined, copies=0, actualDigest=digest, granted=true,failFirst=true;
+ const signal=new AbortController().signal;
+ const records={...evidence(),getImport:async()=>receipt,hasPendingImport:async()=>pending&&!receipt,reserveImport:async()=>{if(pending)return false;pending=true;return true;},finishImport:async(_id:string,value:unknown)=>{receipt=workspaceMutationReceiptSchema.parse(value);}};
+ const host=new WorkspaceHost({evidence:records,authenticate:async(_request,phase)=>{if(!granted && phase!=="lookup")throw Error("revoked");return owner;},now:()=>Date.parse("2026-09-12T09:00:00Z"),native:{} as never,files:{
+  workspaceRoot:async()=>({canonical:"/actual/global",root_identity:owner.grant.root_identity,revision:0}),
+  statRelative:async()=>({node:{node_id:"node_original",kind:"file",size:5},sha256:actualDigest}),
+  reference:async(_request:unknown,boundary:{admit():Promise<void>})=>{await boundary.admit();if(failFirst){failFirst=false;throw Error("local import capacity exceeded");}copies++;return{display_name:"voice.wav",resource};}
+ } as never});
+ await expect(host.execute(input,signal)).rejects.toThrow("local import capacity exceeded");
+ await expect(host.lookup(input,signal)).resolves.toHaveProperty("status","retained");
+ const recovery={...input,reconcile_import:true as const};
+ granted=false;await expect(host.execute(recovery,signal)).rejects.toThrow();granted=true;
+ actualDigest="c".repeat(64);await expect(host.execute(recovery,signal)).rejects.toThrow("workspace_digest_conflict");expect(copies).toBe(0);
+ actualDigest=digest;await expect(host.execute(recovery,signal)).resolves.toMatchObject({status:"committed",resource});
+ await expect(host.lookup(input,signal)).resolves.toEqual(receipt);await expect(host.execute(recovery,signal)).resolves.toEqual(receipt);expect(copies).toBe(1);
+});
+
+it("settles an expired pending import from the original binding without opening or publishing files", async()=>{
+ const owner=original();owner.grant.operations.push("import");
+ let stored:WorkspaceMutationReceiptV1|undefined,now=Date.parse("2026-09-12T09:00:00Z"),pending=false;
+ const host=new WorkspaceHost({authenticate:async()=>owner,now:()=>now,evidence:{...evidence(),getImport:async()=>stored,hasPendingImport:async()=>pending,
+  reserveImport:async()=>{pending=true;return true;},finishImport:async()=>{throw Error("unexpected new publication");},
+  denyPendingImport:async(operation_id:string,binding_sha256:string)=>stored={schema_version:1,operation_id,binding_sha256,status:"denied",sha256:null,byte_count:0}},
+  files:{workspaceRoot:async()=>({canonical:"/actual/global",root_identity:owner.grant.root_identity,revision:0}),statRelative:async()=>({node:{node_id:"n",kind:"file",size:5},sha256:"b".repeat(64)}),reference:async()=>{throw Error("original interruption");}} as never,native:{} as never});
+ const input={...request,command:{schema_version:1,root_id:owner.grant.root_id,operation:"import",path:"voice.wav",expected_sha256:"b".repeat(64)}},signal=new AbortController().signal;
+ await expect(host.execute(input,signal)).rejects.toThrow("original interruption");
+ now=Date.parse(owner.grant.expires_at);
+ await expect(host.execute({...input,reconcile_import:true},signal)).resolves.toHaveProperty("status","denied");
+ await expect(host.lookup(input,signal)).resolves.toEqual(stored);
+});

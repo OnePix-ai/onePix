@@ -97,6 +97,7 @@ export function bindCredentialSnapshot(lease:ProviderRegistryLease,verify:(snaps
   resolveText:checked(lease.resolveText),resolveImage:checked(lease.resolveImage),resolveVideo:checked(lease.resolveVideo),resolveVision:checked(lease.resolveVision),resolveTranscription:checked(lease.resolveTranscription),resolveSpeech:checked(lease.resolveSpeech),resolveWorkflow:checked(lease.resolveWorkflow),
   ...(lease.resolveManagedText?{resolveManagedText:checked(lease.resolveManagedText)}:{}),
   ...(lease.imageConfiguration?{imageConfiguration:checked(lease.imageConfiguration)}:{}),
+  ...(lease.directVideo?{directVideo:checked(lease.directVideo)}:{}),
   retain:()=>bindCredentialSnapshot(lease.retain(),verify),
  });
 }

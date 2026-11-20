@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { strictJsonValueSchema, textTokenUsageSchema } from "@onepix/model-ports";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
@@ -105,27 +106,11 @@ export function dashScopeVideoParameterValidator(
     default: return undefined;
   }
 }
-const inputTokenDetailsSchema = z.object({
-  cached_tokens: tokenCountSchema.optional(),
-  image_tokens: tokenCountSchema.optional(),
-  text_tokens: tokenCountSchema.optional(),
-  video_tokens: tokenCountSchema.optional(),
-}).strict();
-const outputTokenDetailsSchema = z.object({
-  reasoning_tokens: tokenCountSchema.optional(),
-  text_tokens: tokenCountSchema.optional(),
-}).strict();
-
 const usageSchema = z.object({
-  cached_tokens: tokenCountSchema.optional(),
-  image_tokens: tokenCountSchema.optional(),
-  input_tokens: z.number().int().safe().nonnegative(),
-  input_tokens_details: inputTokenDetailsSchema.optional(),
-  output_tokens: z.number().int().safe().nonnegative(),
-  output_tokens_details: outputTokenDetailsSchema.optional(),
+  input_tokens: tokenCountSchema,
+  output_tokens: tokenCountSchema,
   total_tokens: tokenCountSchema.optional(),
-  video_tokens: tokenCountSchema.optional(),
-}).strict().superRefine((usage, context) => {
+}).superRefine((usage, context) => {
   const totalTokens = usage.input_tokens + usage.output_tokens;
   if (!Number.isSafeInteger(totalTokens) ||
     (usage.total_tokens !== undefined && usage.total_tokens !== totalTokens)) {
@@ -149,7 +134,8 @@ export const dashScopeVisionResponseSchema = z.object({
     }).strict()).length(1),
   }).strict(),
   request_id: z.string().min(1).max(256).optional(),
-  usage: usageSchema.optional(),
+  model: z.unknown().transform(readReportedModelId).optional(),
+  usage: usageSchema.optional().catch(undefined),
 }).strict();
 
 const dashScopeImageUrlSchema = z.string().min(1).max(8_192).transform(
@@ -192,205 +178,95 @@ const imageChoiceSchema = z.object({
   }).strict(),
 }).strict();
 
-const imageUsageSchema = z.object({
-  characters: tokenCountSchema.optional(),
-  height: z.number().int().positive().max(16_384).optional(),
-  image_count: z.literal(1),
-  input_tokens: tokenCountSchema.optional(),
-  output_tokens: tokenCountSchema.optional(),
-  size: z.string().regex(/^[1-9][0-9]{0,4}\*[1-9][0-9]{0,4}$/u).optional(),
-  total_tokens: tokenCountSchema.optional(),
-  width: z.number().int().positive().max(16_384).optional(),
-}).strict().superRefine((usage, context) => {
-  if ((usage.width === undefined) !== (usage.height === undefined)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Image usage dimensions are incomplete" });
-  }
-  const tokens = [usage.input_tokens, usage.output_tokens, usage.total_tokens];
-  if (tokens.some((value) => value !== undefined) && tokens.some((value) => value === undefined)) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Image usage tokens are incomplete" });
-  } else if (
-    usage.input_tokens !== undefined &&
-    usage.output_tokens !== undefined &&
-    usage.total_tokens !== usage.input_tokens + usage.output_tokens
-  ) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Image usage total is invalid" });
-  }
-});
-
+// Usage, dimensions and timing reports are optional. Delivery depends on the
+// actual image, provider completion discriminators and original task identity.
+const noImageFailure = {
+  error: z.null().optional(),
+  code: z.union([z.null(), z.literal("")]).optional(),
+};
+const imageEnvelope = {
+  ...noImageFailure,
+  status_code: z.number().int().min(200).max(299).optional(),
+  model: z.unknown().optional(),
+};
 export const dashScopeImageSyncResponseSchema = z.object({
+  ...imageEnvelope,
   output: z.object({
+    ...noImageFailure,
     choices: z.array(imageChoiceSchema).length(1),
     finished: z.literal(true),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-  usage: imageUsageSchema.optional(),
-}).strict();
-
-const qwenImageUsageSchema = z.object({
-  input_image_count: tokenCountSchema,
-  input_image_type: z.enum(["qima_input_1k", "qima_input_2k"]),
-  output_height: z.number().int().positive().max(16_384),
-  output_image_count: z.literal(1),
-  output_image_type: z.enum(["qima_output_1k", "qima_output_2k"]),
-  output_width: z.number().int().positive().max(16_384),
-}).strict();
+  }),
+});
 
 export const dashScopeQwenImageSyncResponseSchema = z.object({
+  ...imageEnvelope,
   output: z.object({
-    choices: z.array(z.object({
-      finish_reason: z.literal("stop"),
-      message: z.object({
-        content: z.array(z.object({
-          image: dashScopeImageUrlSchema,
-          type: z.literal("image").optional(),
-        }).strict()).length(1),
-        role: z.literal("assistant"),
-      }).strict(),
-    }).strict()).length(1),
-    rewrite_status: z.string().min(1).max(256).optional(),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-  usage: qwenImageUsageSchema.optional(),
-}).strict();
-
-export const dashScopeImageAsyncAcceptedResponseSchema = z.object({
-  output: z.object({
-    task_id: z.string().min(1).max(512),
-    task_status: z.literal("PENDING"),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
-
-const pendingImageTaskSchema = z.object({
-  output: z.object({
-    finished: z.literal(false).optional(),
-    scheduled_time: z.string().min(1).max(64).optional(),
-    submit_time: z.string().min(1).max(64).optional(),
-    task_id: z.string().min(1).max(512),
-    task_status: z.enum(["PENDING", "RUNNING"]),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
-
-const successfulImageTaskSchema = z.object({
-  output: z.object({
-    choices: z.array(imageChoiceSchema).length(1),
-    end_time: z.string().min(1).max(64).optional(),
-    finished: z.literal(true),
-    scheduled_time: z.string().min(1).max(64).optional(),
-    submit_time: z.string().min(1).max(64).optional(),
-    task_id: z.string().min(1).max(512),
-    task_status: z.literal("SUCCEEDED"),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-  usage: imageUsageSchema.optional(),
-}).strict();
-
-const failedImageTaskSchema = z.object({
-  output: z.object({
-    code: z.string().min(1).max(256),
-    message: z.string().min(1).max(4_096),
-    task_id: z.string().min(1).max(512),
-    task_status: z.literal("FAILED"),
-  }).strict(),
-  request_id: z.string().min(1).max(256),
-}).strict();
-
-const unsuccessfulImageTaskSchema = z.object({
-  output: z.object({
-    end_time: z.string().min(1).max(64).optional(),
-    finished: z.boolean().optional(),
-    scheduled_time: z.string().min(1).max(64).optional(),
-    submit_time: z.string().min(1).max(64).optional(),
-    task_id: z.string().min(1).max(512),
-    task_status: z.enum(["CANCELED", "UNKNOWN"]),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
-
-export const dashScopeImageAsyncPollResponseSchema = z.union([
-  pendingImageTaskSchema,
-  successfulImageTaskSchema,
-  failedImageTaskSchema,
-  unsuccessfulImageTaskSchema,
-]);
-
-export const dashScopeImageCancelResponseSchema = z.object({
-  request_id: z.string().min(1).max(256),
-}).strict();
-
-export const dashScopeVideoAsyncAcceptedResponseSchema = z.object({
-  output: z.object({
-    task_id: z.string().min(1).max(512),
-    task_status: z.literal("PENDING"),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
-
-const pendingVideoTaskSchema = z.object({
-  output: z.object({
-    scheduled_time: z.string().min(1).max(64).optional(),
-    submit_time: z.string().min(1).max(64).optional(),
-    task_id: z.string().min(1).max(512),
-    task_status: z.enum(["PENDING", "RUNNING"]),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
-
-const videoUsageDurationSchema = z.number().finite().nonnegative();
-const videoUsageSchema = z.object({
-  duration: videoUsageDurationSchema.positive(),
-  input_video_duration: videoUsageDurationSchema,
-  output_video_duration: videoUsageDurationSchema.positive(),
-  ratio: z.enum(VIDEO_RATIOS).optional(),
-  SR: z.union([z.literal(480), z.literal(720), z.literal(1080)]),
-  video_count: z.literal(1),
-}).strict().superRefine((usage, context) => {
-  const measured = usage.input_video_duration + usage.output_video_duration;
-  if (!Number.isFinite(measured) || Math.abs(usage.duration - measured) > 1e-6) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Video usage duration is invalid" });
-  }
+    ...noImageFailure,
+    choices: z.array(imageChoiceSchema.extend({
+      message: imageChoiceSchema.shape.message.extend({
+        content: z.array(imageContentSchema.extend({ type: z.literal("image").optional() })).length(1),
+      }),
+    })).length(1),
+  }),
 });
 
-const successfulVideoTaskSchema = z.object({
-  output: z.object({
-    end_time: z.string().min(1).max(64).optional(),
-    orig_prompt: z.string().min(1).max(5_000),
-    scheduled_time: z.string().min(1).max(64).optional(),
-    submit_time: z.string().min(1).max(64).optional(),
-    task_id: z.string().min(1).max(512),
-    task_status: z.literal("SUCCEEDED"),
-    video_url: z.string().min(1).max(8_192),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-  usage: videoUsageSchema,
-}).strict();
+const imageTaskId = z.string().min(1).max(512);
+export const dashScopeImageAsyncAcceptedResponseSchema = z.object({
+  ...imageEnvelope,
+  output: z.object({ ...noImageFailure, task_id: imageTaskId, task_status: z.literal("PENDING") }),
+});
 
-const failedVideoTaskSchema = z.object({
-  output: z.object({
-    code: z.string().min(1).max(256),
-    message: z.string().min(1).max(4_096),
-    task_id: z.string().min(1).max(512),
-    task_status: z.literal("FAILED"),
-  }).strict(),
+export const dashScopeImageAsyncPollResponseSchema = z.object({
+  ...imageEnvelope,
+  output: z.discriminatedUnion("task_status", [
+    z.object({
+      ...noImageFailure,
+      task_id: imageTaskId, task_status: z.enum(["PENDING", "RUNNING"]), finished: z.literal(false).optional(),
+    }),
+    z.object({
+      ...noImageFailure,
+      choices: z.array(imageChoiceSchema).length(1), finished: z.literal(true),
+      task_id: imageTaskId, task_status: z.literal("SUCCEEDED"),
+    }),
+    z.object({
+      task_id: imageTaskId, task_status: z.literal("FAILED"),
+      code: z.string().min(1).max(256), message: z.string().min(1).max(4096),
+    }),
+    z.object({ task_id: imageTaskId, task_status: z.enum(["CANCELED", "UNKNOWN"]) }),
+  ]),
+});
+
+export const dashScopeImageCancelResponseSchema = z.object({
+  model: z.unknown().optional(),
   request_id: z.string().min(1).max(256),
 }).strict();
 
-const unsuccessfulVideoTaskSchema = z.object({
-  output: z.object({
-    end_time: z.string().min(1).max(64).optional(),
-    task_id: z.string().min(1).max(512),
-    task_status: z.enum(["CANCELED", "UNKNOWN"]),
-  }).strict(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
+const videoEnvelope = {
+  code: z.union([z.null(), z.literal("")]).optional(),
+  status_code: z.number().int().min(200).max(299).optional(),
+  model: z.unknown().optional(),
+};
+const videoTaskId = z.string().min(1).max(512);
+export const dashScopeVideoAsyncAcceptedResponseSchema = z.object({
+  ...videoEnvelope,
+  output: z.object({ task_id: videoTaskId, task_status: z.literal("PENDING") }),
+});
 
-export const dashScopeVideoAsyncPollResponseSchema = z.union([
-  pendingVideoTaskSchema,
-  successfulVideoTaskSchema,
-  failedVideoTaskSchema,
-  unsuccessfulVideoTaskSchema,
-]);
+export const dashScopeVideoAsyncPollResponseSchema = z.object({
+  ...videoEnvelope,
+  output: z.discriminatedUnion("task_status", [
+    z.object({ task_id: videoTaskId, task_status: z.enum(["PENDING", "RUNNING"]) }),
+    z.object({
+      task_id: videoTaskId,
+      task_status: z.literal("SUCCEEDED"),
+      code: z.union([z.null(), z.literal("")]).optional(),
+      model: z.unknown().optional(),
+      video_url: z.string().min(1).max(8_192),
+    }),
+    z.object({ task_id: videoTaskId, task_status: z.literal("FAILED"), code: z.unknown().optional() }),
+    z.object({ task_id: videoTaskId, task_status: z.enum(["CANCELED", "UNKNOWN"]) }),
+  ]),
+});
 
 export const dashScopeVideoCancelResponseSchema = z.object({
   request_id: z.string().min(1).max(256),

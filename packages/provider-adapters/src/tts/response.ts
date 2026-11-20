@@ -18,10 +18,12 @@ const typedArrayByteLengthGetter = Object.getOwnPropertyDescriptor(
 )?.get;
 
 export type DecodedTtsAudio = Readonly<{
+  readonly reported_model_id?: string;
   readonly kind: "bytes";
   readonly bytes: Uint8Array;
   readonly source_audio_format: "auto" | "pcm-s16le-24000-mono";
 }> | Readonly<{
+  readonly reported_model_id?: string;
   readonly kind: "url";
   readonly source: string;
   readonly source_audio_format: "auto";
@@ -64,6 +66,7 @@ export function decodeTtsResponse(
           parseBoundedTtsJson(snapshot.body),
         );
         return Object.freeze({
+          ...(parsed.model ? { reported_model_id: parsed.model } : {}),
           kind: "url" as const,
           source: parsed.output.audio.url,
           source_audio_format: "auto" as const,
@@ -83,6 +86,7 @@ export function decodeTtsResponse(
         const parsed = geminiTtsResponseSchema.parse(json);
         const audio = parsed.steps[0]!.content[0]!;
         return Object.freeze({
+          ...(parsed.model ? { reported_model_id: parsed.model } : {}),
           bytes: decodeCanonicalBase64(audio.data),
           kind: "bytes" as const,
           source_audio_format: audio.mime_type === "audio/l16" &&
@@ -95,6 +99,7 @@ export function decodeTtsResponse(
       case "json-hex": {
         const parsed = minimaxTtsResponseSchema.parse(json);
         return Object.freeze({
+          ...(parsed.model ? { reported_model_id: parsed.model } : {}),
           bytes: decodeCanonicalHex(parsed.data.audio),
           kind: "bytes" as const,
           source_audio_format: "auto" as const,
@@ -103,6 +108,7 @@ export function decodeTtsResponse(
       case "audio-chat-json": {
         const parsed = mimoTtsResponseSchema.parse(json);
         return Object.freeze({
+          ...(parsed.model ? { reported_model_id: parsed.model } : {}),
           bytes: decodeCanonicalBase64(parsed.choices[0]!.message.audio.data),
           kind: "bytes" as const,
           source_audio_format: "auto" as const,

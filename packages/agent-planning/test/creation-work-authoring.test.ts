@@ -242,3 +242,31 @@ test("requires host-authenticated generic conditioning refs in a short-drama can
   node.source_binding_id = claimedView.id;
   expect(() => assertCreationPlanningWorkNativeContinuity(trusted, input)).toThrow("creation_continuity_native:reference_missing");
 });
+
+test("binds an omitted Standard source to the locked shot's exact selected original before review", async () => {
+  const {normalizeCreationPlanningWorkAuthoring} = await import("../src/creation-work-authoring.js");
+  const document = creationFixture();
+  const shot = document.shots[2]!;
+  shot.locked.visual = true;
+  const work = (await creationPlanningWorkSnapshot(document))!;
+  const proposed = {schema_version:1 as const,narration:false,visual_kind:"video" as const,shots:[
+    {id:shot.id,visual_kind:"video" as const,source_audio:{gain:1,locked:true}},
+  ]};
+  const bound = normalizeCreationPlanningWorkAuthoring(work, proposed, "standard");
+  expect(bound?.shots?.[0]?.source_work).toEqual(shot.selected_visual);
+  expect(bound?.shots?.[0]?.source_audio).toEqual(proposed.shots[0]!.source_audio);
+  expect(proposed.shots[0]).not.toHaveProperty("source_work");
+  expect(()=>assertCreationPlanningWorkAuthoring(work, proposed, "standard")).toThrow("locked visual source");
+  expect(()=>assertCreationPlanningWorkAuthoring(work, bound, "standard")).not.toThrow();
+  const artifact = document.artifacts.find(item=>item.id===shot.selected_visual?.id)!;
+  if (artifact.kind!=="video") throw Error("Expected video");
+  const explicit = {...proposed,shots:[{...proposed.shots[0]!,source_artifact:artifact.content}]};
+  expect(normalizeCreationPlanningWorkAuthoring(work, explicit, "standard")?.shots?.[0]?.source_artifact).toEqual(artifact.content);
+  for (const alternate of [{source_work:{id:"other",revision:0}}, {selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"model"}}, {visual_kind:"image" as const}, {video_size:{width:854,height:480}}]) {
+    expect(()=>normalizeCreationPlanningWorkAuthoring(work, {...proposed,shots:[{id:shot.id, visual_kind:"video", ...alternate}]}, "standard")).toThrow("locked visual source");
+  }
+  expect(()=>normalizeCreationPlanningWorkAuthoring(work, proposed, "asset-based")).toThrow("locked visual source");
+  artifact.placeholder={schema_version:1,kind:"storyboard",phase_id:"draft"};
+  const pending = (await creationPlanningWorkSnapshot(document))!;
+  expect(()=>normalizeCreationPlanningWorkAuthoring(pending, proposed, "standard")).toThrow("locked visual source");
+});

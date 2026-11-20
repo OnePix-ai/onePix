@@ -418,13 +418,14 @@ const tokenPlanHarnessTools = new Set<TokenPlanHarnessTool>([
 const tokenPlanOpenAiModelSchema = z.object({
   id: modelIdSchema,
   object: z.literal("model"),
-  owned_by: z.string().min(1).max(256).optional(),
-}).passthrough();
+  error: z.null().optional(),
+});
 
 const tokenPlanOpenAiCatalogSchema = z.object({
   data: z.array(tokenPlanOpenAiModelSchema).min(1).max(10_000),
   object: z.literal("list"),
-}).passthrough();
+  error: z.null().optional(),
+});
 
 const nativeOnlyReviewedModelIds = Object.freeze([
   "deepseek-v4-pro-0813",
@@ -444,13 +445,10 @@ export function parseTokenPlanOpenAiModelCatalog(
   );
   const byId = new Map<string, ModelDescriptor>();
   const configuredById = new Map(configuredModels.map(model => [model.model_id, model]));
-  const seenModelIds = new Set<string>();
   for (const source of parsed.data) {
-    if (seenModelIds.has(source.id)) throw new TypeError("Duplicate Token Plan model");
-    seenModelIds.add(source.id);
     // The provider may list model families that onePix does not integrate.
     // Omit them before generic inference can make them selectable as text.
-    if (isUnsupportedModelCatalogId(source.id)) continue;
+    if (byId.has(source.id) || isUnsupportedModelCatalogId(source.id)) continue;
     byId.set(source.id, descriptorForDiscoveredModel(source.id, configuredById.get(source.id)));
   }
   for (const modelId of nativeOnlyReviewedModelIds) {

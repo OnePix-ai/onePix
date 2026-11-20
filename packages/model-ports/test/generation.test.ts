@@ -268,6 +268,14 @@ describe("provider-neutral generation contracts", () => {
     })).toMatchObject({ response: "Generation complete" });
   });
 
+  it("keeps the reported model as optional metadata for model responses", () => {
+    const reported = { ...validTextResult, reported_model_id: "studio/revision-2" };
+    expect(textGenerationResultSchema.parse(reported)).toEqual(reported);
+    expect(visionAnalysisResultSchema.parse(reported)).toEqual(reported);
+    expect(managedTextGenerationResultSchema.parse({ ...reported, managed_tool_trace: [] }).reported_model_id)
+      .toBe(reported.reported_model_id);
+  });
+
   it("requires strictly-shaped ordered task-owned image inputs with distinct resources", () => {
     const firstReference = {
       kind: "reference_image" as const,
@@ -621,15 +629,15 @@ describe("provider-neutral generation contracts", () => {
     }).prompt).toBe("p");
     expect(textGenerationRequestSchema.parse({
       ...validTextRequest,
-      prompt: "p".repeat(512 * 1_024),
-    }).prompt).toHaveLength(512 * 1_024);
+      prompt: "p".repeat(1_024 * 1_024),
+    }).prompt).toHaveLength(1_024 * 1_024);
     expect(() => textGenerationRequestSchema.parse({
       ...validTextRequest,
       prompt: "",
     })).toThrow();
     expect(() => textGenerationRequestSchema.parse({
       ...validTextRequest,
-      prompt: "p".repeat(512 * 1_024 + 1),
+      prompt: "p".repeat(1_024 * 1_024 + 1),
     })).toThrow();
 
     expect(textGenerationRequestSchema.parse({

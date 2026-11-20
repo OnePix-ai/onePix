@@ -1,5 +1,5 @@
 import {creationStyleBindingsCoverIntent} from "../task-session/creation-resources.js";
-import {creationAdmissionAuthorization,creationAdmissionIdentity,creationInitializationSchema,creationAdmissionSchema,creationIntentGrantSchema} from "@onepix/agent-contracts";
+import {creationAdmissionAuthorization,creationAdmissionIdentity,creationInitializationSchema,creationAdmissionSchema,creationIntentGrantSchema,matchesCreationAdmissionJournal} from "@onepix/agent-contracts";
 import {currentTaskComposition,isCreationResourceMaintenance,type TaskSessionV1} from "@onepix/domain";
 import {FileCreationIntentStore} from "@onepix/persistence";
 import type {TaskSessionStore} from "@onepix/application";
@@ -60,7 +60,9 @@ export async function authenticateCreationPreparationOwner(creationEntry:Desktop
       if(!saved||intentDigest(saved)!==bytes||!latest||intentDigest(latest)!==metadataDigest||pinned.task_session_id!==task.task_session_id||pinned.project_id!==task.project_id||current?.session.scope!==pinned.scope||current.session.project_id!==pinned.project_id||current.document.id!==pinned.document.id||intentDigest(current.document)!==stateDocumentDigest)throw Error("creation_resource_preparation_owner_changed");
       await validateIdentity(saved);
       if(inherited&&intentDigest(await readInherited())!==intentDigest(adoptionSource))throw Error("creation_resource_readiness_source_changed");
-      if(kind==="admission"&&((await creationEntry.journal.readHead(task.task_session_id))?.revision??null)!==("intent_journal_revision" in pinned?pinned.intent_journal_revision:null))throw Error("creation_resource_preparation_intent_changed");
+      if(kind==="admission"&&(!("intent_journal_revision" in pinned)||!await matchesCreationAdmissionJournal(
+        creationEntry.journal,pinned,await creationEntry.journal.readHead(task.task_session_id)
+      )))throw Error("creation_resource_preparation_intent_changed");
       if(kind!=="admission"&&intentDigest(latest.agent_composition??null)!==intentDigest(("agent_composition" in pinned?pinned.agent_composition:undefined)??null))throw Error("creation_resource_preparation_selection_changed");
       if(current.operations.some(operation=>operation.cancel_requested_at&&["prepared","running","unknown","dispatched"].includes(operation.status)))throw Error("creation_resource_preparation_cancelled");
       signal.throwIfAborted();

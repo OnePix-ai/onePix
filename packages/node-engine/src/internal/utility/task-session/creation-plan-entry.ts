@@ -2,7 +2,7 @@ import {originalCreationAnalysisScope} from "./creation-analysis-authority.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { agentApprovalDecisionV1Schema, type AgentApprovalDecisionV1, type AgentSessionV1, type AgentPlanBundleV1, type CreationPlanInput, type CreationPlanningAttemptV2, type CreationAdmissionV2 } from "@onepix/agent-contracts";
-import { canonicalJson, parseAgentExecutionRequest, reduceAgentSession } from "@onepix/agent-planning";
+import { MissingPlanningLockedSourceEvidence, canonicalJson, parseAgentExecutionRequest, reduceAgentSession } from "@onepix/agent-planning";
 import { pipelineRequestSchema, taskSessionSchema, type TaskId, type TaskSessionId } from "@onepix/domain";
 import type { AgentUtilitySessionRepository } from "../agent/service.js";
 import type { DesktopAgentExecutionStartPort } from "../agent/execution-start-port.js";
@@ -62,15 +62,7 @@ export class DesktopCreationPlanEntry {
         };
       }
     };
-    const verifyResume = async (admission: CreationAdmissionV2) => {
-      if(admission.source.kind!=="approved_plan")throw Error("creation_approved_recovery_binding_mismatch");
-      const original=admission.source,current=await dependencies.sessions.get(original.bundle.agent_session_id);
-      if(!current||current.status!=="started"||current.pipeline_task_id!==admission.task_id||current.approval_id!==original.approval_id||canonicalJson(current.bundle)!==canonicalJson(original.bundle)||approvedTaskId(original.bundle.bundle_digest)!==admission.task_id)throw Error("creation_approved_recovery_binding_mismatch");
-      const request=parseAgentExecutionRequest(original.bundle.execution_request);
-      if(request.kind==="batch")throw Error("creation_approved_batch_resume_unavailable");
-      const pipeline=pipelineRequestSchema.parse({schema_version:1,pipeline_id:request.kind,pipeline_version:"1.0.0",input:request.input});
-      if(canonicalJson(pipeline)!==canonicalJson(admission.request))throw Error("creation_approved_recovery_binding_mismatch");
-    };
+    const verifyResume = async (admission: CreationAdmissionV2) => { await this.originalStartedSession(admission); };
     entry.dependencies.approved = {
       submit: async admission => {
         if (admission.source.kind !== "approved_plan") throw Error("creation_plan_evidence_required");
@@ -96,6 +88,7 @@ export class DesktopCreationPlanEntry {
       },
       lookup: admission => "kind" in admission.request ? dependencies.batch.lookup(admission) : entry.lookup(admission),
       verifyResume,
+      revalidateUnstarted: (admission,signal) => this.restoreUnstarted(admission,signal),
       resume: async admission => {
         await verifyResume(admission);
         await entry.resumeApprovedKernel(admission,()=>verifyResume(admission));
@@ -106,6 +99,21 @@ export class DesktopCreationPlanEntry {
         return entry.lookup(admission);
       }
     };
+  }
+  private async originalStartedSession(admission: CreationAdmissionV2) {
+    if(admission.source.kind!=="approved_plan")throw Error("creation_approved_recovery_binding_mismatch");
+    const original=admission.source,current=await this.dependencies.sessions.get(original.bundle.agent_session_id);
+    if(!current||current.status!=="started"||current.pipeline_task_id!==admission.task_id||current.approval_id!==original.approval_id||canonicalJson(current.bundle)!==canonicalJson(original.bundle)||approvedTaskId(original.bundle.bundle_digest)!==admission.task_id)throw Error("creation_approved_recovery_binding_mismatch");
+    const request=parseAgentExecutionRequest(original.bundle.execution_request);
+    if(request.kind==="batch")throw Error("creation_approved_batch_resume_unavailable");
+    const pipeline=pipelineRequestSchema.parse({schema_version:1,pipeline_id:request.kind,pipeline_version:"1.0.0",input:request.input});
+    if(canonicalJson(pipeline)!==canonicalJson(admission.request))throw Error("creation_approved_recovery_binding_mismatch");
+    return current;
+  }
+  private async restoreUnstarted(admission: CreationAdmissionV2, signal: AbortSignal) {
+    const current=await this.originalStartedSession(admission);
+    await this.dependencies.restore?.(current,signal);
+    signal.throwIfAborted();
   }
   async hasApproval(agentSessionId: string) {
     const session = await this.dependencies.sessions.get(agentSessionId);
@@ -127,7 +135,8 @@ export class DesktopCreationPlanEntry {
       const current=await this.dependencies.sessions.get(original.agent_session_id);
       if(canonicalJson(current)!==canonicalJson(original))throw Error("creation_plan_changed");
       signal.throwIfAborted();
-      return this.approveOwned(decision,sessionId,signal);
+      try { return await this.approveOwned(decision,sessionId,signal); }
+      finally { await this.dependencies.entry.releaseUnusedApprovalPin(taskId); }
     };
     if(!owner)return run(new AbortController().signal);
     return owner.untilAccepted<AgentSessionV1>(accept=>owner.withSession(sessionId,new AbortController().signal,signal=>owner.withTask(taskId,signal,async active=>{const result=await run(active);active.throwIfAborted();accept(result);})));
@@ -148,7 +157,18 @@ export class DesktopCreationPlanEntry {
       if (previous.source.kind !== "approved_plan" || previous.source.approval_id !== decision.approval_id || canonicalJson(previous.source.bundle) !== canonicalJson(bundle)) throw Error("creation_approval_identity_conflict");
       task_session_id = previous.task_session_id;
       if(task_session_id!==ownedSessionId)throw Error("creation_plan_identity_conflict");
-      expected_revision = (await this.dependencies.entry.sessions.get(task_session_id))!.revision;
+      const state=await this.dependencies.entry.sessions.get(task_session_id);
+      if(!state)throw Error("creation_session_missing");
+      const operation=state.operations.find(item=>item.id===operation_id);
+      if(!operation || operation.status==="prepared"){
+        // The immutable approval survives restart; the delegate's verified workspace and usage bindings are process-local.
+        await this.dependencies.restore?.(session,signal);
+        signal.throwIfAborted();
+      } else if(session.status==="started" && (operation.status==="unknown" || operation.status==="dispatched") &&
+          !("kind" in previous.request) && previous.request.pipeline_id==="standard"){
+        await this.dependencies.entry.resumeUnstartedApprovedStandard(previous,signal,()=>this.restoreUnstarted(previous,signal));
+      }
+      expected_revision = state.revision;
       plan_revision = previous.source.plan_revision;
     } else {
       if (session.status !== "awaiting_approval") throw Error("creation_plan_not_reviewable");
@@ -220,14 +240,32 @@ export class DesktopCreationPlanEntry {
     }
     try {
       signal.throwIfAborted();
-      await this.dependencies.entry.controller.approvePlan({
-        task_session_id,
-        operation_id,
-        expected_revision,
-        plan_id: bundle.plan_id,
-        plan_revision,
-        approval_id: decision.approval_id
-      });
+      try {
+        await this.dependencies.entry.controller.approvePlan({
+          task_session_id, operation_id, expected_revision,
+          plan_id: bundle.plan_id, plan_revision, approval_id: decision.approval_id
+        });
+      } catch (error) {
+        if (!(error instanceof MissingPlanningLockedSourceEvidence) || previous || session.status !== "awaiting_approval" ||
+            await this.dependencies.entry.admissions.get(operation_id) || await this.dependencies.entry.dependencies.tasks.loadRun(task_id)) throw error;
+        const failed = reduceAgentSession(session, {
+          type:"session.failed", timestamp:this.dependencies.entry.dependencies.clock.now().toISOString(),
+          error:{code:"stale_context",retryable:false,diagnostic:{schema_version:1,reason:"stale_context",stage:"plan_validation"}},
+        });
+        if (!await this.dependencies.sessions.save(failed,session.revision)) throw Error("creation_plan_changed");
+        return failed;
+      } finally {
+        // A submission can fail after dispatch. The durable admission still
+        // owns that run and must remain discoverable for its original replay.
+        const admission = await this.dependencies.entry.admissions.get(operation_id);
+        if (admission?.source.kind === "approved_plan" && admission.task_id === task_id &&
+            admission.task_session_id === task_session_id && admission.source.approval_id === decision.approval_id &&
+            admission.source.bundle.bundle_digest === bundle.bundle_digest) {
+          const workspace = await this.dependencies.entry.dependencies.workspaces.load(task_id);
+          if (!workspace) throw Error("creation_workspace_missing");
+          await this.dependencies.entry.bind(task_id, workspace, task_session_id);
+        }
+      }
       let current = await this.dependencies.sessions.get(session.agent_session_id);
       if (!current) throw Error("creation_plan_missing");
       if (current.status === "awaiting_approval") {
@@ -261,7 +299,6 @@ export class DesktopCreationPlanEntry {
       return current;
     } finally {
       this.#prepared.delete(operation_id);
-      await this.dependencies.entry.releaseUnusedApprovalPin(task_id);
     }
   }
 }

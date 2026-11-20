@@ -103,6 +103,11 @@ export class FileWorkspaceOperationStore {
     const value = await readSourceAgentRecord(this.root, "workspace-imports-v2", id, value => importEvidenceSchema.parse(value), value => value.operation_id);
     return value?.receipt ?? undefined;
   }
+  async hasPendingImport(operationId: string): Promise<boolean> {
+    const id = z.string().regex(/^[a-f0-9]{64}$/u).parse(operationId);
+    const record = await readSourceAgentRecord(this.root, "workspace-imports-v2", id, value => importEvidenceSchema.parse(value), value => value.operation_id);
+    return record?.receipt === null;
+  }
   async reserveImport(operationId: string): Promise<boolean> {
     const id = z.string().regex(/^[a-f0-9]{64}$/u).parse(operationId);
     return withAgentRecordLease(this.root, "workspace-imports-v2", id, async () => {
@@ -111,6 +116,21 @@ export class FileWorkspaceOperationStore {
       if (!await this.get(id)) throw Error("workspace_operation_missing");
       await writeAgentRecord(this.root, "workspace-imports-v2", id, { operation_id: id, receipt: null });
       return true;
+    });
+  }
+  /** Close the exact expired reservation. A completion that won the race remains authoritative. */
+  async denyPendingImport(operationId: string, bindingDigest: string) {
+    const id = historyDigest.parse(operationId), binding = historyDigest.parse(bindingDigest);
+    return withAgentRecordLease(this.root, "workspace-imports-v2", id, async () => {
+      const original = await this.get(id);
+      const slot = await readAgentRecord(this.root, "workspace-imports-v2", id, value => importEvidenceSchema.parse(value), value => value.operation_id);
+      if (!slot || original?.binding_sha256 !== binding) throw Error("workspace_import_conflict");
+      if (slot.receipt) return slot.receipt;
+      const receipt = workspaceMutationReceiptSchema.parse({
+        schema_version: 1, operation_id: id, binding_sha256: binding, status: "denied", sha256: null, byte_count: 0,
+      });
+      await writeAgentRecord(this.root, "workspace-imports-v2", id, { operation_id: id, receipt });
+      return receipt;
     });
   }
   async finishImport(operationId: string, raw: unknown): Promise<void> {

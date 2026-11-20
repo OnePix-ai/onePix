@@ -219,6 +219,11 @@ async function resolveCapabilities(context: StandardInitializedContext, services
     if (shot.source || shot.source_artifact || shot.source_work || shot.visual_kind === "graphic") { visuals.push(undefined); continue; }
     const selection = shot.selection ?? visualSelection(context);
     const descriptor = await resolveCapability({ media_kind: shot.visual_kind, registry_identity: selection?.workflow_id ?? null, selection }, services, signal);
+    const size = shot.video_size;
+    if (size && (descriptor.execution !== "direct" ||
+        !descriptor.direct_video?.output_sizes.some(candidate => candidate.width === size.width && candidate.height === size.height))) {
+      throw new TypeError("standard_video_size_unsupported");
+    }
     if (descriptor.execution === "direct" && descriptor.media_kind === "video" &&
         descriptor.input_roles?.some(role => role === "driving_audio_left" || role === "driving_audio_right")) {
       throw new TypeError("standard_dual_driving_requires_short_drama");
@@ -368,7 +373,8 @@ async function visualForFrame(
   if (kind === null || frame.image_prompt === null) {
     throw standardPlanningStateFailure;
   }
-  const shot=standardAuthoringPlan(context).shots[frame.index]!;
+  const plan = standardAuthoringPlan(context);
+  const shot = plan.shots[frame.index]!;
   const stylePlan = context.resolved_style_plan;
   // Apply shared invariants after model prompt rewriting, to every real provider route.
   const invariants=context.production_plan?creationContinuityInvariantGuidance(context.production_plan.document,shot.id):"";
@@ -393,10 +399,10 @@ async function visualForFrame(
       correlation_id: correlationId(frame.index, kind),
       parameters: {
         ...parameters,
-        height: standardAuthoringPlan(context).output.height,
+        height: plan.output.height,
         operation: kind,
         prompt: mediaPrompt,
-        width: standardAuthoringPlan(context).output.width,
+        width: plan.output.width,
       },
       resources: workflowContinuity!.resources,
       selection: descriptor.selection,
@@ -415,13 +421,13 @@ async function visualForFrame(
   if (descriptor.selection === null) throw frameProductionFailure;
   const requestValue = {
     correlation_id: correlationId(frame.index, kind),
-    height: standardAuthoringPlan(context).output.height,
+    height: plan.output.height,
     inputs: continuity.inputs,
     parameters: {},
     prompt: mediaPrompt,
     selection: descriptor.selection,
     task_id: context.task_id,
-    width: standardAuthoringPlan(context).output.width,
+    width: plan.output.width,
   };
   if (kind === "image") {
     const request: Parameters<StandardAssetPort["generateImage"]>[0] =
@@ -433,7 +439,13 @@ async function visualForFrame(
     ), "image", request);
   }
   const request: Parameters<StandardAssetPort["generateVideo"]>[0] =
-    Object.freeze(requestValue);
+    Object.freeze({
+      ...requestValue,
+      ...shot.video_size,
+      ...(context.input.authoring?.output || context.input.authoring?.shots?.[frame.index]?.duration_frames !== undefined ||
+          shot.source_in_frame ? { minimum_duration_seconds: ((shot.source_in_frame ?? 0) + shot.duration_frames) *
+            plan.output.fps.denominator / plan.output.fps.numerator } : {}),
+    });
   return finish(parseMeasured(
     await services.assets.generateVideo(request, signal),
     context.task_id,

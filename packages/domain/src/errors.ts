@@ -5,6 +5,7 @@ import { historyTextSchema } from "./history.js";
 export const onePixErrorCodeSchema = z.enum([
   "INPUT_INVALID",
   "CONFIG_MISSING",
+  "CONFIG_INVALID",
   "AUTH_FAILED",
   "PROVIDER_RATE_LIMITED",
   "PROVIDER_TRANSIENT",

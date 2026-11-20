@@ -1,3 +1,4 @@
+export { MissingPlanningLockedSourceEvidence } from "./creation-work-authoring.js";
 export {
   agentExecutionRequestSchema,
   agentExecutionRequestInputJsonSchema,

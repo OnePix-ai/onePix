@@ -37,7 +37,7 @@ import { FfmpegMediaExecutor } from "@onepix/media/node";
 import { FileStyleRenderAttemptStore, FileCompositionExecutionStore, FilePipelineRunCompositionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import type { FullPipelineCompositionPort, FullPipelineCompositionRequest, FullPipelineCompositionPublication } from "@onepix/pipelines";
 import { assetBasedArtifactInventoryItemSchema, standardArtifactInventoryItemSchema,shortDramaSourceInventoryItemSchema } from "@onepix/pipelines/composition-sources";
-import { assertInventoryArtifactIdentity, compositionDigest, verifiedCompositionBytes, type DesktopCreationCompositionAuthority } from "../media/creation-composition-authority.js";
+import { assertInventoryArtifactIdentity, compositionDigest, retainedStoryboardFailure, verifiedCompositionBytes, type DesktopCreationCompositionAuthority } from "../media/creation-composition-authority.js";
 import { CompositionExecutionService, type CompositionExecutionServiceOptions, type AuthorizedCompositionExecution, type VerifiedCompositionPublication } from "../media/composition-execution-service.js";
 
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
@@ -285,7 +285,8 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     if (workspaceRead.status === "rejected") throw workspaceRead.reason;
     if (creationRead.status === "rejected") throw creationRead.reason;
     const existing = ownerRead.value, workspace = workspaceRead.value, originalCreation = creationRead.value;
-    if (run.origin.kind === "creation" && (!originalCreation || originalCreation.parent.task_session_id !== run.origin.task_session_id)) throw Error("pipeline_composition_original_creation_mismatch");
+    if (run.origin.kind === "creation" && (!originalCreation || originalCreation.parent.task_session_id !== run.origin.task_session_id ||
+        retainedRead && !same(originalCreation.run,run))) throw Error("pipeline_composition_original_creation_mismatch");
     const creation = originalCreation ? { operation_id: originalCreation.parent.operation_id, task_session_id: originalCreation.parent.task_session_id,
       admission_digest: compositionDigest(originalCreation.parent), identity_digest: originalCreation.parent.identity_digest,
       input_digest: originalCreation.parent.input_digest, source_kind: originalCreation.parent.source.kind } : undefined;
@@ -509,9 +510,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const origin = run.origin;
     const operations = state.operations.filter(operation => operation.id === origin.operation_id);
     const [operation] = operations;
-    const failedRead = run.status === "failed" && operation?.status === "failed" && operation.outcome?.status === "failed" &&
-      operation.outcome.provider_receipt === run.task_id && operation.outcome.error?.retryable === false && run.error?.retryable === false &&
-      operation.outcome.error.code === run.error.code && !operation.provider_calls?.some(call => call.status !== "succeeded" && call.status !== "failed");
+    const failedRead = !!retainedStoryboardFailure(run,operation);
     if (operations.length !== 1 || !operation || operation.cancel_requested_at ||
         (run.status === "failed" ? !failedRead : !["dispatched", "running", "succeeded"].includes(operation.status) || run.status === "completed" && operation.status !== "succeeded")) throw Error("pipeline_retained_storyboard_operation_mismatch");
     const identity = pipelineRunCompositionIdentitySchema.parse({task_id: run.task_id, created_at: run.created_at, pipeline_id: run.pipeline_id,

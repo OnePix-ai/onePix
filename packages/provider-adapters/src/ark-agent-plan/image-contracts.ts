@@ -2,7 +2,6 @@ import { z } from "zod";
 
 import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
 import { createDirectMediaParameterValidator } from "../direct-media/parameters.js";
-import { seedreamImageResponseSchema } from "../volcengine-ark/schemas.js";
 
 // Agent Plan image contract v1, verified against the official image API on 2026-10-27.
 export const agentPlanImageParameterValidator = createDirectMediaParameterValidator({
@@ -10,13 +9,9 @@ export const agentPlanImageParameterValidator = createDirectMediaParameterValida
   watermark: { default: false, kind: "boolean" },
 });
 
-const imageModelBackends = {
-  "doubao-seedream-5-0-pro": "doubao-seedream-5-0-pro-260628",
-  "doubao-seedream-5.0-flash": "doubao-seedream-5-0-flash-260915",
-  "doubao-seedream-5.0-pro": "doubao-seedream-5-0-pro-260628",
-  "doubao-seedream-5.5": "doubao-seedream-5-5-261028",
-} as const;
-export const agentPlanImageModelIds = Object.freeze(Object.keys(imageModelBackends) as Array<keyof typeof imageModelBackends>);
+export const agentPlanImageModelIds = Object.freeze([
+  "doubao-seedream-5-0-pro", "doubao-seedream-5.0-flash", "doubao-seedream-5.0-pro", "doubao-seedream-5.5",
+] as const);
 export const agentPlanImageInputLimit = 10;
 export const agentPlanManualImageInputLimit = 1;
 export const agentPlanImageDimensions = Object.freeze({
@@ -38,18 +33,3 @@ export const agentPlanManualImageRequestSchema = imageRequest.extend({
   image: imageRequest.shape.image.unwrap().max(agentPlanManualImageInputLimit).optional(),
   model: directMediaProtocolBindingBodySchema.shape.model_id,
 });
-
-export function parseAgentPlanImageResponse(value: unknown, modelId: string, manual = false): string {
-  const response = seedreamImageResponseSchema.extend({
-    data: z.array(seedreamImageResponseSchema.shape.data.element.extend({
-      output_format: z.enum(["png", "jpeg"]).optional(),
-    }).passthrough()).length(1),
-    model: z.string(),
-    usage: seedreamImageResponseSchema.shape.usage.unwrap().extend({
-      input_images: z.number().int().safe().nonnegative().optional(),
-    }).passthrough().optional(),
-  }).passthrough().parse(value);
-  const backend = manual ? undefined : imageModelBackends[agentPlanImageRequestSchema.shape.model.parse(modelId)];
-  if (response.model !== modelId && response.model !== backend) throw new TypeError("Image response model mismatch");
-  return response.data[0]!.b64_json;
-}

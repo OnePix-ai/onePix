@@ -361,7 +361,8 @@ export class PipelineRunner {
     }>();
     let context = state.context;
     let activeStageIndex: number | undefined;
-    let lastStageProgress = 0;
+    let lastAttemptProgress: number | undefined;
+    let replayThrough: number | undefined;
     const definitionStages = definition.steps.map(({ id }) => id);
     const completedStages = [...definitionStages.slice(0, state.startIndex)];
     const trace = new TraceWriter(this.#clock, this.#traceSink);
@@ -488,14 +489,15 @@ export class PipelineRunner {
       if (!Number.isFinite(progress) || progress < 0 || progress > 1) {
         return Promise.reject(workflowFailure("Pipeline progress must be finite and between 0 and 1"));
       }
-      if (progress < lastStageProgress) {
+      if (lastAttemptProgress !== undefined && progress < lastAttemptProgress) {
         return Promise.reject(workflowFailure("Pipeline progress must be monotonic within a stage"));
       }
       const sanitizedDetail = detail === undefined ? undefined : sanitizeJsonValue(detail);
       if (sanitizedDetail !== undefined && typeof sanitizedDetail !== "string") {
         return Promise.reject(workflowFailure("Pipeline progress detail must be a string"));
       }
-      lastStageProgress = progress;
+      lastAttemptProgress = progress;
+      if (replayThrough !== undefined && progress <= replayThrough) return Promise.resolve();
       return emit({
         ...(sanitizedDetail === undefined ? {} : { detail: sanitizedDetail }),
         progress,
@@ -560,7 +562,8 @@ export class PipelineRunner {
           throw new Error(`Pipeline step ${index} is missing`);
         }
         throwIfCancelled(signal);
-        lastStageProgress = 0;
+        lastAttemptProgress = undefined;
+        replayThrough = undefined;
         await emit({ stage: step.id, type: "stage.started" });
 
         let attempt = 0;let continuations=0;
@@ -616,6 +619,9 @@ export class PipelineRunner {
             throw error;
           }
           throwIfCancelled(signal);
+          // A retried step can recount completed units from its original checkpoint.
+          if (lastAttemptProgress !== undefined) replayThrough = Math.max(replayThrough ?? 0, lastAttemptProgress);
+          lastAttemptProgress = undefined;
         }
 
         await drainCheckpointQueue();

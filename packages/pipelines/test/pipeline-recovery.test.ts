@@ -457,6 +457,47 @@ describe("PipelineRunner recovery lifecycle", () => {
     expect(checkpoints.saves).toEqual([]);
   });
 
+  it("replays completed units across stage retries without publishing backwards progress", async () => {
+    const { events, runner, delays } = createHarness();
+    const definition = createDefinition(async (stage, attempt, context, _services, _signal, runtime) => {
+      if (stage === "produce_assets") {
+        const completed = attempt === 1 ? 6 : attempt === 2 ? 2 : 18;
+        for (let unit = 1; unit <= completed; unit++) {
+          await runtime.emitProgress(unit / 18, `attempt ${attempt}, unit ${unit}`);
+        }
+        if (attempt < 3) throw {code:"PROVIDER_RATE_LIMITED", retryable:true, message:"Rate limited"};
+      }
+      return {value: context.value + 1};
+    });
+
+    await run(runner, definition, createServices());
+
+    expect(delays).toHaveLength(2);
+    expect(events.filter(event => event.type === "stage.progress")).toMatchObject(
+      Array.from({length:18}, (_, i) => ({progress:(i+1)/18,detail:`attempt ${i<6?1:3}, unit ${i+1}`})),
+    );
+  });
+
+  it("rejects decreasing progress within a retry even below the previously published progress", async () => {
+    const { events, runner } = createHarness();
+    let replayedProgress = false;
+    const definition = createDefinition(async (stage, attempt, context, _services, _signal, runtime) => {
+      if (stage === "produce_assets") {
+        if (attempt === 1) {
+          await runtime.emitProgress(0.6);
+          throw transientError;
+        }
+        await runtime.emitProgress(0.2);
+        replayedProgress = true;
+        await runtime.emitProgress(0.1);
+      }
+      return {value: context.value + 1};
+    });
+    await expect(run(runner, definition, createServices())).rejects.toMatchObject({code:"WORKFLOW_FAILED",retryable:false});
+    expect(replayedProgress).toBe(true);
+    expect(events.filter(event => event.type === "stage.progress")).toMatchObject([{progress:0.6}]);
+  });
+
   it("rejects a regressing stage progress update without emitting it", async () => {
     const { events, runner } = createHarness();
     const definition = createDefinition(async (

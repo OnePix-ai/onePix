@@ -123,9 +123,6 @@ const responsesItemTypes = [
 export function observeResponsesOutput(request: ResponsesRequest, responseBytes: number | undefined, wire: unknown): Diagnostic {
   const diagnostic = base(request, responseBytes);
   if (!safeTree(wire) || field(wire, "object") !== "response") return diagnostic;
-  const model = field(wire, "model");
-  if (typeof model !== "string" || model.length === 0 || model.length > 128 ||
-      (request.selection !== undefined && model !== request.selection.model_id)) return diagnostic;
   const output = array(field(wire, "output"));
   if (!output || output.some(item => !responsesItemTypes.some(type => type === field(item, "type")))) return diagnostic;
   const status = field(wire, "status");

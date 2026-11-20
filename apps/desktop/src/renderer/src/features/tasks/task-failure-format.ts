@@ -7,7 +7,11 @@ const reasons: Readonly<Record<string, MessageKey>> = {
   model_output_invalid_json: "taskSession.failure.reason.modelOutputInvalid",
   model_output_incomplete: "taskSession.failure.reason.modelOutputIncomplete",
   model_output_rejected: "taskSession.failure.reason.modelOutputRejected",
+  provider_credential_unavailable: "taskSession.failure.reason.credentialUnavailable",
+  provider_endpoint_rejected: "taskSession.failure.reason.endpointRejected",
+  provider_connection_configuration_invalid: "taskSession.failure.reason.connectionConfigurationInvalid",
   provider_configuration_invalid: "taskSession.failure.reason.configurationInvalid",
+  planning_model_unavailable: "agent.failure.reason.planningModelUnavailable",
   execution_model_unavailable: "taskSession.failure.reason.modelUnavailable",
   provider_authentication_failed: "taskSession.failure.reason.authenticationFailed",
   provider_permission_denied: "taskSession.failure.reason.permissionDenied",
@@ -28,7 +32,10 @@ export function formatTaskConversationFailure(
     case "model_output_schema_mismatch": case "model_output_invalid_json":
     case "model_output_rejected": case "execution_model_unavailable": case "provider_request_rejected":
       action = "taskSession.failure.action.changeModel"; break;
-    case "provider_configuration_invalid": case "provider_authentication_failed": case "provider_permission_denied":
+    case "planning_model_unavailable": action = "agent.failure.action.changeModel"; break;
+    case "provider_configuration_invalid": action = "taskSession.failure.action.checkModelSettings"; break;
+    case "provider_endpoint_rejected": case "provider_connection_configuration_invalid": action = "taskSession.failure.action.checkConnectionSettings"; break;
+    case "provider_credential_unavailable": case "provider_authentication_failed": case "provider_permission_denied":
       action = "taskSession.failure.action.checkProvider"; break;
     case "provider_rate_limited": action = "taskSession.failure.action.waitRetry"; break;
     case "provider_quota_exceeded": action = "taskSession.failure.action.checkQuota"; break;

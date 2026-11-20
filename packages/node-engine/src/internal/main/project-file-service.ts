@@ -1,4 +1,4 @@
-import {canonicalCreationValue,type ProductionMediaImportInputV1} from "@onepix/application";
+import {assetMediaKindForMime, assetMediaLimits, canonicalCreationValue, type ProductionMediaImportInputV1} from "@onepix/application";
 import {summarizeAssetManifest} from "@onepix/contracts";
 import type { NativeSourceClient, NativeSourceReader } from "../native-fs-guard/source-client.js";
 import { nativeFileIdentitySchema, type NativeFileIdentity } from "@onepix/domain";
@@ -31,6 +31,7 @@ import type {
   ProjectRepository,
   TaskResourceImportSource,
 } from "@onepix/persistence";
+import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 
 import {
   ProjectPreviewProtocol,
@@ -635,8 +636,11 @@ export class ProjectFileService {
       if (node.kind !== "file") throw unavailable();
       const mediaType = resourceMediaType(extname(node.label).toLowerCase());
       if (mediaType === undefined) throw unavailable();
-      const opened = await this.#openNode(node, root, boundary?.maxBytes ?? Number.MAX_SAFE_INTEGER);
+      const kind = assetMediaKindForMime(mediaType);
+      const maxBytes = boundary ? Math.min(boundary.maxBytes, assetMediaLimits[kind]) : MAX_TASK_RESOURCE_BYTES;
+      const opened = await this.#openNode(node, root, maxBytes);
       try {
+        if (boundary && opened.handle.sha256 !== boundary.expectedSha256) throw unavailable();
         await assertSupportedMedia(
           opened.handle,
           opened.identity.size,
@@ -650,9 +654,21 @@ export class ProjectFileService {
           handle: opened.handle,
           mediaType,
         };
-        const resource = await this.#resources.import(parsed.task_id, source);
+        let resource: ResourceRef;
+        if (opened.identity.size > MAX_TASK_RESOURCE_BYTES) {
+          if (!boundary || (kind !== "video" && kind !== "audio") || !this.#resources.importProductionMedia) throw unavailable();
+          resource = await this.#resources.importProductionMedia({
+            task_id: parsed.task_id, kind, media_type: mediaType, byte_count: opened.identity.size,
+            expected_digest: boundary.expectedSha256, display_name: node.label, purpose: "storage",
+            // Native reads recheck the held path chain. Hash the whole source at admission boundaries.
+            source: { read: (...args) => opened.handle.read(...args), stat: () => opened.handle.stat(), verify: () => this.#assertOpenFileBinding(opened, node) },
+            admit: async () => { await this.#assertOpenIdentity(opened, node); await boundary.admit(); },
+          });
+        } else {
+          resource = await this.#resources.import(parsed.task_id, source);
+        }
         await this.#assertOpenIdentity(opened, node);
-        if (resource.task_id !== parsed.task_id) throw unavailable();
+        if (resource.task_id !== parsed.task_id || (boundary && resource.digest !== boundary.expectedSha256)) throw unavailable();
         return projectResourceValueSchema.parse({
           display_name: node.label,
           resource,
@@ -1231,6 +1247,10 @@ export class ProjectFileService {
 
   async #assertOpenIdentity(opened: OpenedAuthorizedFile, node: NodeGrant): Promise<void> {
     await opened.handle.verify();
+    await this.#assertOpenFileBinding(opened, node);
+  }
+
+  async #assertOpenFileBinding(opened: OpenedAuthorizedFile, node: NodeGrant): Promise<void> {
     const [handleMetadata, pathMetadata, currentRoot] = await Promise.all([
       opened.original.stat(),
       lstat(opened.path),

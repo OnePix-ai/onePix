@@ -23,7 +23,7 @@ it.each(["count", "clock", "scene"])("finishes an admitted two-minute source whe
       const stdout = stage === "count" ? JSON.stringify({
         format: { duration: "120", format_name: "mov,mp4" },
         streams: [{ index: 0, codec_type: "video", codec_name: "h264", width: 160, height: 90, pix_fmt: "yuv420p", r_frame_rate: "30/1", time_base: "1/30", start_pts: 0, duration_ts: 3600, nb_read_frames: "3600" }],
-      }) : stage === "clock" ? Array.from({ length: 3600 }, (_, i) => `best_effort_timestamp=${i}|duration=1`).join("\n") : "";
+      }) : stage === "clock" ? Array.from({ length: 3600 }, (_, i) => `${i}|1`).join("\n") : "";
       return { ok: true, exitCode: 0, stdout, stderr: stage === "scene" ? "config in time_base: 1/30" : "" };
     } };
     const video = resourceRefSchema.parse({ schema_version: 1, task_id: taskId, id: `res_${"a".repeat(26)}`, digest: "a".repeat(64) });

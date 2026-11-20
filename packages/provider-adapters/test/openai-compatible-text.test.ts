@@ -242,6 +242,7 @@ describe("OpenAI-compatible Text mapping", () => {
     await expect(adapter.generate(TEXT_REQUEST, new AbortController().signal)).resolves.toEqual({
       adapter: ADAPTER,
       diagnostics: [],
+      reported_model_id: MODEL.model_id,
       response: "Quiet city",
       response_format: "text",
       usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
@@ -304,6 +305,13 @@ describe("OpenAI-compatible Text mapping", () => {
     expect(result).not.toHaveProperty("usage");
   });
 
+  it.each(["provider_endpoint_rejected", "provider_credential_unavailable", "private transport detail"])("retains only safe configuration reasons from the transport: %s", async detail => {
+    const failure = new ProviderOperationError({adapter: {id: "provider-core", version: "1.0.0"}, code: "CONFIG_INVALID",
+      correlation_id: "correlation_00000000000000000000000000", detail, phase: "configure", provider_id: "provider-core", retryable: false});
+    const {adapter} = adapterFor(new ScriptedHttp(failure));
+    const error = await expectFailure(adapter.generate(TEXT_REQUEST, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(error.failure.detail).toBe(detail === "private transport detail" ? "Provider operation failed" : detail);
+  });
   it("preserves a credential resolver authentication failure safely", async () => {
     const transportFailure = new ProviderOperationError({
       adapter: { id: "provider-core", version: "1.0.0" },
@@ -443,7 +451,7 @@ describe("strict Chat Completions output", () => {
     const http=new ScriptedHttp(response(body));const {adapter}=adapterFor(http);
     const result=await adapter.generate(TEXT_REQUEST,new AbortController().signal);
     expect(result).toMatchObject({response:"Quiet city",response_format:"text",diagnostics:[]});
-    expect(Object.keys(result).sort()).toEqual(["adapter","diagnostics","response","response_format"]);
+    expect(Object.keys(result).sort()).toEqual(["adapter","diagnostics","reported_model_id","response","response_format"]);
     expect(JSON.parse(new TextDecoder().decode(http.requests[0]!.body)).model).toBe(MODEL.model_id);
   });
 
@@ -501,13 +509,12 @@ describe("strict Chat Completions output", () => {
       model: MODEL.model_id,
       usage: { completion_tokens: 1, prompt_tokens: 1, total_tokens: 3 },
     })],
-  ])("rejects %s usage", async (_name, body) => {
+  ])("keeps valid text independently of %s usage", async (_name, body) => {
     const { adapter } = adapterFor(new ScriptedHttp(rawResponse(body)));
-    await expectFailure(
-      adapter.generate(TEXT_REQUEST, new AbortController().signal),
-      "OUTPUT_INVALID",
-      false,
-    );
+    const result = await adapter.generate(TEXT_REQUEST, new AbortController().signal);
+    expect(result.response).toBe(_name === "non-finite" ? "ok" : "Quiet city");
+    expect(result.reported_model_id).toBe(MODEL.model_id);
+    expect(result).not.toHaveProperty("usage");
   });
 
   it("does not expose duplicate keys, prompt, body, URL, path, or parser text", async () => {

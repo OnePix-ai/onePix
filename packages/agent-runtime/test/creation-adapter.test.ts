@@ -1051,13 +1051,29 @@ it("preserves and fully measures the exact host-bound approved execution request
 it("sends retained production routes and the voiceover contract through an actual creation model turn",async()=>{
  const noDispatch=async():Promise<never>=>{throw Error("Context inspection cannot execute");},registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:noDispatch})]),current=turn();current.tools=registry.creationDescriptors(registry.snapshot());
  const selected={model_id:"retained-video",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider"},production={schema_version:1 as const,mapping_version:"production-routes-1" as const,adapter:{id:"fixture-video",version:"1.0.0"},model_id:selected.model_id,model_version:"retained-version",capability:"video" as const,routes:[{id:"first-frame",subjects:["human","animal"] as ("human"|"animal")[],inputs:[{role:"first_frame" as const,min:1,max:1,media_types:["image/png"],max_bytes:16777216,streaming:false}],max_total_bytes:16777216,reference_derivation:false,lip_sync:"none" as const,duration_parameter:"duration",duration_seconds:[2,3,4,5]}]};
- current.execution_inputs={schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_defaults:{video:selected},capability_catalog:[{...selected,alias:"Retained video",capabilities:["video"],model_display_name:"Retained video",provider_display_name:"Fixture",production_capabilities:[production]}]};
- const port=new CountingPort();expect(await adapter(port).decide(current,options())).toEqual(reply);const request=payload(port.calls[0]!.prompt),instructions=port.calls[0]!.prompt.split("[USER]\n")[0]!;
+ const directVideo={max_reference_images:2,max_reference_audio:0,frames_and_references:"separate" as const,last_frame_requires_first:true,audio_reference_requires_image:false,native_audio:true,default_generate_audio:true,output_sizes:[{width:1920,height:1080}],min_duration_seconds:4,max_duration_seconds:30};
+ current.execution_inputs={schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_defaults:{video:selected},capability_catalog:[{...selected,alias:"Retained video",capabilities:["video"],model_display_name:"Retained video",provider_display_name:"Fixture",video_input_roles:["first_frame","reference_image"],direct_video:directVideo,production_capabilities:[production]}]};
+ const port=new CountingPort([reply,reply,reply]);expect(await adapter(port).decide(current,options())).toEqual(reply);const request=payload(port.calls[0]!.prompt),instructions=port.calls[0]!.prompt.split("[USER]\n")[0]!;
  expect(request.execution_inputs.capability_catalog[0].production_capabilities).toEqual([production]);expect(JSON.stringify(request.available_tools)).toContain('"voiceover"');
+ expect(request.execution_inputs.capability_catalog[0].direct_video).toEqual(directVideo);
+ expect(instructions).toContain("For Standard direct video, use the selected capability_catalog entry's direct_video");
+ expect(instructions).toContain("max_reference_images");expect(instructions).toContain("default_generate_audio");
+ expect(instructions).toContain("Missing direct_video evidence leaves the Standard capability unknown");
+ expect(instructions).toContain("authoring.shots[].video_size");
+ expect(instructions).toContain("final canvas in authoring.output");
  expect(instructions).toContain("video.dialogue_route=voiceover");expect(instructions).toContain("dialogue_cues");expect(instructions).toContain("speaker_targets");expect(instructions).toContain("driving_audio_left");expect(instructions).toContain("UNKNOWN");expect(instructions).not.toContain("one utterance per shot");expect(instructions).not.toContain("Split alternating dialogue");expect(instructions).toContain("never silently downgrade");expect(instructions).toContain("complete invariant string verbatim");expect(instructions).toContain("do not split or paraphrase");expect(instructions).toContain("failed_command_proposal");
  expect(instructions).toContain("For short-drama input.template");expect(instructions).toContain("A null selected component is explicitly disabled");
  expect(instructions).toContain("Technical asset definitions describe only their own subject");
  expect(instructions).toContain("input.shots[i].views");expect(instructions).toContain("copy the exact object");expect(instructions).toContain("it does not accept a tool selector");
+ const approved = {agent_session_id:`agt_${"a".repeat(32)}`,plan_id:`pln_${"a".repeat(32)}`,plan_revision:1,bundle_digest:"b".repeat(64),input_digest:"c".repeat(64),request:{kind:"standard",input:{}}};
+ const locked = parseCreationTurn({...current,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:1},execution_inputs:{...current.execution_inputs,approved_execution_request:approved}});
+ await adapter(port).decide(locked,options());
+ const standardInstructions = port.calls[1]!.prompt.split("[USER]\n")[0]!;
+ expect(standardInstructions).toContain("For Standard direct video");expect(standardInstructions).not.toContain("video.dialogue_route=voiceover");
+ const drama = parseCreationTurn({...locked,execution_inputs:{...locked.execution_inputs,approved_execution_request:{...approved,request:{kind:"short-drama",input:{}}}}});
+ await adapter(port).decide(drama,options());
+ const dramaInstructions = port.calls[2]!.prompt.split("[USER]\n")[0]!;
+ expect(dramaInstructions).not.toContain("For Standard direct video");expect(dramaInstructions).toContain("video.dialogue_route=voiceover");
 });
 
 it('provides the trusted current work reference separately from resource and style digests',async()=>{

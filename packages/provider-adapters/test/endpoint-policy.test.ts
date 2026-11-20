@@ -90,7 +90,7 @@ describe("provider endpoint policy", () => {
     await expect(
       policy.authorize("https://provider.example", signal),
     ).rejects.toMatchObject({
-      failure: { code: "CONFIG_INVALID" },
+      failure: { code: "CONFIG_INVALID", detail: "provider_endpoint_rejected" },
     });
   });
 

@@ -266,7 +266,7 @@ implements DirectMediaTaskBindingStore {
         model: { digest: digestModel(input.model), value: input.model },
         registry_snapshot: { snapshot_id: snapshot.snapshot_id, digest: snapshotDigest(snapshot.snapshot_id) },
         ...(owner ? { output_owner: owner } : {}), state: "completed",
-        output: {artifact:{digest:"f".repeat(64),id:`art_${"x".repeat(26)}`,kind:"video",schema_version:1,task_id:input.task_id},task_id:input.task_id,width:16384,height:16384,kind:"video",mime_type:`video/${"x".repeat(122)}`,duration_seconds:Number.MAX_VALUE},
+        output: {reported_model_id:"x".repeat(128),artifact:{digest:"f".repeat(64),id:`art_${"x".repeat(26)}`,kind:"video",schema_version:1,task_id:input.task_id},task_id:input.task_id,width:16384,height:16384,kind:"video",mime_type:`video/${"x".repeat(122)}`,duration_seconds:Number.MAX_VALUE},
       };
       const inputDigest = digestCanonical("onepix-direct-media-submission-input-v1", {input,owner:owner??null});
       const reservation = submissionReservationObjectSchema.parse({ schema_version: 1, token: inputDigest, input_digest: inputDigest, task_id: input.task_id, request_digest: input.request_digest,

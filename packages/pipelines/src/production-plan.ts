@@ -33,7 +33,7 @@ export function effectiveAuthoringPlan(original:ReturnType<typeof resolvePipelin
  if(!override)return projected;
  const selected=plan.document.artifacts.find(value=>same({id:value.id,revision:value.revision},override.artifact));
  if(!selected||selected.kind!=="image"&&selected.kind!=="video"||selected.placeholder)throw Error("production_plan_selected_source_invalid");
- const {source:_source,source_artifact:_artifact,source_work:_work,selection:_selection,...local}=projected;
+ const {source:_source,source_artifact:_artifact,source_work:_work,selection:_selection,video_size:_videoSize,...local}=projected;
  return {...local,visual_kind:selected.kind,source_work:override.artifact};})};
 }
 

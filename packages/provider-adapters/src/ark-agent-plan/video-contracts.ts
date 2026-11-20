@@ -1,4 +1,4 @@
-import { z } from "zod";
+import type { DirectVideoConfiguration } from "@onepix/model-ports";
 import { createDirectMediaParameterValidator } from "../direct-media/parameters.js";
 
 const seedance2 = { modern: false, maxImages: 9, maxAudio: 3, maxDuration: 15 };
@@ -10,7 +10,6 @@ const definitions = {
   "doubao-seedance-2.5": { ...seedance25, resolutions: hdResolutions },
   "doubao-seedance-2.5-flash": {
     ...seedance25, maxImages: 10, maxAudio: 5, resolutions: standardResolutions,
-    backendModelId: "doubao-seedance-2-5-flash-261115",
   },
   "doubao-seedance-2.0": { ...seedance2, resolutions: [...hdResolutions, "4k"] },
   "doubao-seedance-2.0-fast": seedance2Compact,
@@ -30,11 +29,6 @@ export function agentPlanVideoDurations(modelId: string, manual = false) {
   return Array.from({ length: agentPlanVideoModelDefinition(modelId, manual).maxDuration - 3 }, (_, index) => index + 4);
 }
 
-export function isAgentPlanVideoResponseModel(modelId: string, responseId: string, manual = false): boolean {
-  const model = agentPlanVideoModelDefinition(modelId, manual);
-  return responseId === modelId || ("backendModelId" in model && responseId === model.backendModelId);
-}
-
 export function agentPlanVideoInputRoles(manual = false): readonly ("first_frame" | "last_frame" | "reference_image" | "reference_audio")[] {
   return manual ? ["first_frame"] : ["first_frame", "last_frame", "reference_image", "reference_audio"];
 }
@@ -46,6 +40,36 @@ export const agentPlanVideoProductionOutputs = [
   { id: "video-720p-portrait", resolution: "720p", width: 720, height: 1280 },
   { id: "video-720p-landscape", resolution: "720p", width: 1280, height: 720 },
 ] as const;
+
+const flashDirectCanvases = [
+  ...agentPlanVideoProductionOutputs,
+  { resolution: "480p", width: 854, height: 480 },
+  { resolution: "480p", width: 480, height: 854 },
+] as const;
+
+/** The 2.5 Flash direct route also accepts native 480p landscape and portrait. */
+export function agentPlanDirectVideoCanvases(modelId?: string) {
+  return modelId === "doubao-seedance-2.5-flash" ? flashDirectCanvases : agentPlanVideoProductionOutputs;
+}
+
+export function agentPlanDirectVideoConfiguration(modelId: string, manual: boolean): DirectVideoConfiguration {
+  const model = agentPlanVideoModelDefinition(modelId, manual);
+  const resolutions = new Set<string>(model.resolutions);
+  const durations = agentPlanVideoDurations(modelId, manual);
+  return {
+    max_reference_images: model.maxImages,
+    max_reference_audio: model.maxAudio,
+    frames_and_references: "separate",
+    last_frame_requires_first: true,
+    audio_reference_requires_image: !model.modern,
+    native_audio: !manual,
+    default_generate_audio: agentPlanVideoParameterValidator(modelId, manual).parse({}).generate_audio === true,
+    output_sizes: agentPlanDirectVideoCanvases(manual ? undefined : modelId)
+      .filter(output => resolutions.has(output.resolution)).map(({width,height}) => ({width,height})),
+    min_duration_seconds: durations[0]!,
+    max_duration_seconds: model.maxDuration,
+  };
+}
 
 const validators = new Map<string, ReturnType<typeof createDirectMediaParameterValidator>>();
 const manualValidator = createDirectMediaParameterValidator({
@@ -74,11 +98,3 @@ export function agentPlanVideoParameterValidator(modelId: string, manual = false
   validators.set(modelId, validator);
   return validator;
 }
-
-// Preserve officially extensible response fields while pinning the task and model in the adapter.
-export const agentPlanVideoPollResponseSchema = z.object({
-  id: z.string().min(1).max(256),
-  model: z.string().min(1).max(256),
-  status: z.string().min(1).max(256),
-  content: z.object({ video_url: z.string().url() }).passthrough().optional(),
-}).passthrough();

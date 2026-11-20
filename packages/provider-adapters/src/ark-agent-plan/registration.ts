@@ -12,7 +12,7 @@ import { SeedreamImageAdapter, type SeedreamImageAdapterDependencies } from "../
 import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../volcengine-ark/video-adapter.js";
 import { ARK_AGENT_PLAN_ID } from "./catalog.js";
 import { agentPlanImageParameterValidator } from "./image-contracts.js";
-import { agentPlanVideoInputRoles, agentPlanVideoParameterValidator } from "./video-contracts.js";
+import { agentPlanDirectVideoConfiguration, agentPlanVideoInputRoles, agentPlanVideoParameterValidator } from "./video-contracts.js";
 import { arkAgentPlanProductionModel } from "./production-capability.js";
 import { ArkAgentPlanSpeechAdapter, type ArkAgentPlanSpeechAdapterDependencies } from "./speech-adapter.js";
 import { arkAgentPlanSpeechConfiguration } from "./speech-contracts.js";
@@ -42,6 +42,7 @@ export function createArkAgentPlanBindings(value: SafeProviderProfileV4): readon
     const manual = model.catalog_status === "available";
     return [createDirectMediaModelBinding({
       model, profile_id: profile.profile_id,
+      ...(!image ? {directVideo:agentPlanDirectVideoConfiguration(model.model_id, manual)} : {}),
       parameters: image ? agentPlanImageParameterValidator : agentPlanVideoParameterValidator(model.model_id, manual),
       protocol: createDirectMediaProtocolBinding({
         adapter: profile.adapter, capability, input_roles: image ? ["reference_image"] : agentPlanVideoInputRoles(manual),
@@ -70,7 +71,8 @@ export function createArkAgentPlanRegistration(
   // Rebuild from authority; caller-provided bindings cannot swap validators or protocols.
   if (bindings.length !== bindingValues.length || bindings.some((expected, i) => {
     const supplied = bindingValues[i];
-    return supplied === undefined || directMediaModelBindingKey(expected) !== directMediaModelBindingKey(supplied) || expected.parameters !== supplied.parameters || canonicalProviderJson(expected.protocol) !== canonicalProviderJson(supplied.protocol);
+    return supplied === undefined || directMediaModelBindingKey(expected) !== directMediaModelBindingKey(supplied) || expected.parameters !== supplied.parameters ||
+      canonicalProviderJson(expected.directVideo ?? null) !== canonicalProviderJson(supplied.directVideo ?? null) || canonicalProviderJson(expected.protocol) !== canonicalProviderJson(supplied.protocol);
   })) throw invalidRegistration();
   const binding = llmProtocolBindingForProfile(profile);
   const textModel = profile.models.find(model => model.capabilities.includes("text"))!;

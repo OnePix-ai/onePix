@@ -329,6 +329,7 @@ describe("binding-driven OpenAI chat request", () => {
       result: {
         adapter: OPENAI_PROFILE.adapter,
         diagnostics: [],
+        reported_model_id: OPENAI_MODEL.model_id,
         response: "Quiet city",
         response_format: "text",
         usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
@@ -541,6 +542,7 @@ describe("strict OpenAI chat response", () => {
     )).toEqual({
       adapter: ADAPTER,
       diagnostics: [],
+      reported_model_id: OPENAI_MODEL.model_id,
       response: "Quiet city",
       response_format: "text",
       usage: { input_tokens: 4, output_tokens: 2, total_tokens: 6 },
@@ -554,6 +556,7 @@ describe("strict OpenAI chat response", () => {
   } as const;
 
   it.each([
+    ["error envelope with a stop choice", response({error:{message:"provider failure"},choices:[choice],model:"x"})],
     ["duplicate key", rawResponse('{"choices":[],"choices":[],"model":"x"}')],
     ["refusal", response({ choices: [{...choice,message:{...choice.message,refusal:"Unable to comply"}}], model:"x" })],
     ["tool result", response({ choices: [{...choice,message:{...choice.message,tool_calls:[{id:"call",type:"function",function:{name:"execute",arguments:"{}"}}]}}], model:"x" })],
@@ -564,7 +567,6 @@ describe("strict OpenAI chat response", () => {
     ["multiple choices", response({ choices: [choice, { ...choice, index: 1 }], model: "x" })],
     ["non-stop", response({ choices: [{ ...choice, finish_reason: "length" }], model: "x" })],
     ["non-string content", response({ choices: [{ ...choice, message: { content: null, role: "assistant" } }], model: "x" })],
-    ["inconsistent usage", response({ choices: [choice], model: "x", usage: { completion_tokens: 1, prompt_tokens: 1, total_tokens: 3 } })],
     ["malformed UTF-8", rawResponse(new Uint8Array([0xc3, 0x28]))],
     ["over 1 MiB", rawResponse(new Uint8Array(1024 * 1024 + 1))],
     ["depth 65", rawResponse(`${"[".repeat(65)}0${"]".repeat(65)}`)],
@@ -606,6 +608,7 @@ describe("strict OpenAI chat response", () => {
   it.each([
     ["invalid JSON", "{\"city\":"],
     ["JSON string", "\"quiet\""],
+    ["overflowing business value", '{"amount":1e400}'],
     ["duplicate JSON keys", '{"city":"quiet","city":"loud"}'],
     ["nested prototype key", '{"scene":[{"__proto__":{"trusted":true}}]}'],
     ["nested constructor key", '{"scene":{"constructor":{}}}'],
@@ -871,13 +874,21 @@ describe("shared adapter lifecycle and registration", () => {
     ["shutdown datetime", { shutdown_date: "2026-10-23T00:00:00Z" }],
     ["unknown metadata", { context_window: 4096 }],
     ["capability assertion", { capabilities: ["text", "image"] }],
-  ])("rejects invalid or unreviewed model catalog metadata: %s", async (_name, metadata) => {
-    const http = new ScriptedHttp(response({ object: "list", data: [{
-      id: "entry-model", object: "model", ...metadata,
+  ])("discovers the model without importing catalog display metadata: %s", async (_name, metadata) => {
+    const http = new ScriptedHttp(response({ object: "list", extension: true, data: [{
+      id: OPENAI_MODEL.model_id, object: "model", ...metadata,
     }] }));
     const { adapter } = adapterFor(http);
-    await expectFailure(adapter.refreshModels(new AbortController().signal), "OUTPUT_INVALID");
+    const models = await adapter.refreshModels(new AbortController().signal);
+    expect(models.map(model => model.model_id)).toEqual([OPENAI_MODEL.model_id]);
+    expect(models[0]!.capabilities).toEqual(OPENAI_MODEL.capabilities);
+    expect(models[0]!.capability_observations).toBeUndefined();
     expect(http.requests).toHaveLength(1);
+  });
+
+  it("rejects an explicit catalog error even with a data array", async () => {
+    const http = new ScriptedHttp(response({ object: "list", error: { code: "failed" }, data: [{ id: OPENAI_MODEL.model_id, object: "model" }] }));
+    await expectFailure(adapterFor(http).adapter.refreshModels(new AbortController().signal), "OUTPUT_INVALID");
   });
 
   it("uses exact models_path for a bounded read probe and fails closed when it is null", async () => {

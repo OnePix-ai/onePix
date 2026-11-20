@@ -1,4 +1,6 @@
 import {
+  directVideoConfigurationSchema,
+  type DirectVideoConfiguration,
   modelDescriptorSchema,
   providerProfileIdSchema,
   type ModelDescriptor,
@@ -17,6 +19,7 @@ import {
 } from "./parameters.js";
 
 export interface DirectMediaModelBinding {
+  readonly directVideo?: DirectVideoConfiguration;
   readonly parameters: DirectMediaParameterValidator;
   readonly profile_id: ProviderProfileId;
   readonly protocol: DirectMediaProtocolBinding;
@@ -24,6 +27,7 @@ export interface DirectMediaModelBinding {
 
 export interface CreateDirectMediaModelBindingInput {
   readonly model: ModelDescriptor;
+  readonly directVideo?: DirectVideoConfiguration;
   readonly parameters: DirectMediaParameterValidator;
   readonly profile_id: ProviderProfileId;
   readonly protocol: DirectMediaProtocolBinding;
@@ -33,6 +37,7 @@ export function createDirectMediaModelBinding(
   input: CreateDirectMediaModelBindingInput,
 ): DirectMediaModelBinding {
   const binding = verifyDirectMediaModelBinding({
+    ...(input.directVideo === undefined ? {} : {directVideo:input.directVideo}),
     parameters: input.parameters,
     profile_id: input.profile_id,
     protocol: input.protocol,
@@ -47,7 +52,7 @@ export function verifyDirectMediaModelBinding(value: unknown): DirectMediaModelB
   if (
     value === null ||
     typeof value !== "object" ||
-    !hasExactKeys(value, ["parameters", "profile_id", "protocol"])
+    !hasExactKeys(value, Object.hasOwn(value,"directVideo") ? ["parameters", "profile_id", "protocol", "directVideo"] : ["parameters", "profile_id", "protocol"])
   ) {
     throw new TypeError("Direct media model binding is invalid");
   }
@@ -55,14 +60,26 @@ export function verifyDirectMediaModelBinding(value: unknown): DirectMediaModelB
     readonly parameters?: unknown;
     readonly profile_id?: unknown;
     readonly protocol?: unknown;
+    readonly directVideo?: unknown;
   };
   if (!isDirectMediaParameterValidator(candidate.parameters)) {
     throw new TypeError("Direct media model binding is invalid");
   }
+  const protocol = verifyDirectMediaProtocolBinding(candidate.protocol);
+  const directVideo = Object.hasOwn(candidate, "directVideo") ? directVideoConfigurationSchema.parse(candidate.directVideo) : undefined;
+  if (directVideo) {
+    if (protocol.capability !== "video" ||
+        directVideo.max_reference_images > 0 && !protocol.input_roles.includes("reference_image") ||
+        directVideo.max_reference_audio > 0 && !protocol.input_roles.includes("reference_audio")) throw new TypeError("Invalid direct video configuration for protocol");
+    for (const size of directVideo.output_sizes) Object.freeze(size);
+    Object.freeze(directVideo.output_sizes);
+    Object.freeze(directVideo);
+  }
   return Object.freeze({
+    ...(directVideo === undefined ? {} : {directVideo}),
     parameters: candidate.parameters,
     profile_id: providerProfileIdSchema.parse(candidate.profile_id),
-    protocol: verifyDirectMediaProtocolBinding(candidate.protocol),
+    protocol,
   });
 }
 

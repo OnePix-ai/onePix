@@ -1,4 +1,5 @@
 import { safeDashScopeVideoTerminalFailureClass, safeDashScopeVideoSubmitRejection, videoProviderFailureReasons } from "../provider/dashscope-video-failure.js";
+import { arkVideoRateLimitReasonSchema } from "@onepix/provider-adapters";
 import {
   type CapabilitySelection,
 } from "@onepix/application";
@@ -236,11 +237,27 @@ const arkImageRejectionReasons = Object.freeze({
   unknown: "unknown provider reason",
 } as const);
 
+const arkVideoLimitMessages = {
+  plan_quota: "The video provider reports that the Agent Plan quota is exhausted",
+  account_quota: "The video provider reports that the account quota is exhausted",
+  daily_quota: "The video provider reports that the daily token quota for this model is exhausted",
+  concurrency: "The video provider's concurrent request limit was reached",
+  request_rate: "The video provider's request or token rate limit was reached",
+  service_capacity: "The video provider is temporarily overloaded",
+  usage_cap: "The video provider's configured usage limit was reached",
+} satisfies Record<keyof typeof arkVideoRateLimitReasonSchema.enum, string>;
+
 export function mapProviderFailure(
   failure: ProviderFailure,
   capability: "Speech" | "Text" | "Transcription" | "Video" | "Vision" = "Text",
 ): OnePixErrorRecord {
   const code = providerCodeMap[failure.code];
+  const limitPrefix = "ARK_VIDEO_RATE_LIMIT:";
+  const arkVideoLimit = capability === "Video" && failure.code === "RATE_LIMITED" && failure.phase === "submit" &&
+    failure.adapter.version === "1.0.0" && failure.detail.startsWith(limitPrefix) &&
+    ((failure.provider_id === "volcengine-agent-plan" && failure.adapter.id === "volcengine-agent-plan") ||
+     (failure.provider_id === "volcengine-ark" && failure.adapter.id === "volcengine-ark-media"))
+    ? arkVideoRateLimitReasonSchema.safeParse(failure.detail.slice(limitPrefix.length)) : undefined;
   const videoTerminalClass = capability === "Video" ? safeDashScopeVideoTerminalFailureClass(failure) : undefined;
   const videoSubmitRejection=capability==="Video"?safeDashScopeVideoSubmitRejection(failure):undefined;
   // Display-only finite diagnostics. Provider-call settlement independently
@@ -271,7 +288,9 @@ export function mapProviderFailure(
   const visualPhase = capability === "Video" || capability === "Vision"
     ? failure.phase
     : undefined;
-  const baseMessage = videoSubmitRejection!==undefined
+  const baseMessage = arkVideoLimit?.success
+    ? arkVideoLimitMessages[arkVideoLimit.data]
+    : videoSubmitRejection!==undefined
     ? `Video provider rejected the request (HTTP ${videoSubmitRejection.status}; reason: ${videoTerminalReasons[videoSubmitRejection.failure_class]})`
     : arkImageRejection!==null
     ? `Vision provider rejected the request (HTTP ${arkImageRejection[1]}; reason: ${videoTerminalReasons[arkImageRejection[2] as keyof typeof videoTerminalReasons]}; diagnosis: ${arkImageRejectionReasons[arkImageRejection[3] as keyof typeof arkImageRejectionReasons]})`

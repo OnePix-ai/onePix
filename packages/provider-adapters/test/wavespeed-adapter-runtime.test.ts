@@ -296,6 +296,16 @@ describe("WaveSpeed avatar deterministic async integration", () => {
     expect(h.document().bindings[0].state).toBe("completed");
     expect(h.document().reservations ?? []).toHaveLength(0);
   });
+  it("delivers and persists the actual model when the backend aliases its submit and poll receipts", async () => {
+    const h = harness({
+      submit: state("created", [], {model: "backend-submit"}),
+      states: [state("completed", undefined, {model: "backend-poll", timings: {queue_ms: 56}})],
+    });
+    const result = await h.build().generate(h.request, h.controller.signal);
+    expect(result).toMatchObject({ reported_model_id: "backend-poll" });
+    expect(h.document().bindings[0].output.reported_model_id).toBe("backend-poll");
+    expect(h.mediaRequests.filter(req => req.path === `/api/v3/${modelId}`)).toHaveLength(1);
+  });
   it.each(["missing-right", "single-track", "overlong", "invalid-wav", "unequal-tracks", "oversize"])("rejects %s before upload or paid submit", async mode => {
     const h = harness({
       invalidWav: mode === "invalid-wav",

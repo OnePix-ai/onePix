@@ -41,13 +41,14 @@ export function fitFilter(job: CompositionJob, shotId: string): string {
 
 export function compositionGraph(job: CompositionJob, inputs: Map<string, CompositionInput>, rasters: Map<string, string>) {
   const argv: string[] = [];
+  const audioArgv: string[] = [];
   const sourceIndexes = new Map<string, number>(); const audioIndexes = new Map<string, number>(); const rasterIndexes = new Map<string, number>(); let index = 0;
   for (const [key, source] of inputs) {
     if (job.clips.some(clip => clip.source_id === key)) { sourceIndexes.set(key, index++); argv.push("-i", source.visual_path ?? source.path); }
-    if (source.audio_path && job.audio.some(clip => clip.source_id === key)) { audioIndexes.set(key, index++); argv.push("-f", "f32le", "-ar", "48000", "-ac", "2", "-i", source.audio_path); }
+    if (source.audio_path && job.audio.some(clip => clip.source_id === key)) { audioIndexes.set(key, audioIndexes.size); audioArgv.push("-f", "f32le", "-ar", "48000", "-ac", "2", "-i", source.audio_path); }
   }
   for (const [id, path] of rasters) { rasterIndexes.set(id, index++); argv.push("-i", path); }
-  if (argv.length > compositionLimits.maxInputArguments) throw new CompositionError("LIMIT", job.clips.map(clip => clip.id), "Composition input count exceeds supervised argument capacity");
+  if (Math.max(argv.length, audioArgv.length) > compositionLimits.maxInputArguments) throw new CompositionError("LIMIT", job.clips.map(clip => clip.id), "Composition input count exceeds supervised argument capacity");
   const graph: string[] = []; const { width, height, duration_frames } = job.output_spec;
   const fps = rate(job); let serial = 0; const label = () => `c${serial++}`;
   const sceneLabels = new Map<string, string>();
@@ -140,7 +141,7 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
   graph.push(`[${current}]format=yuv420p[vout]`);
   const audioGraph: string[] = [];
   if (job.audio.length) appendAudioGraph(job, audioIndexes, audioGraph);
-  return { argv, inputCount: index, graph: graph.join(";\n"), audioGraph: audioGraph.join(";\n") };
+  return { argv, audioArgv, inputCount: index, graph: graph.join(";\n"), audioGraph: audioGraph.join(";\n") };
 }
 
 function envelope(points: { frame: number; gain: number }[], clock: string): string {

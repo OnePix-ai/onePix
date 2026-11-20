@@ -1,3 +1,4 @@
+import { creationModelNotDispatchedMessage } from "@onepix/agent-contracts";
 import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import {creationProcessSummarySchema,type CreationProcessSummary} from "@onepix/domain";
 import type {CreationJournalEventV2} from "@onepix/agent-contracts";
@@ -60,7 +61,7 @@ export function summarizeCreationProcess(event:Event,events:ReadonlyMap<string,E
   const contextBudget=request?.type==="model.request"?request.context_budget:undefined;
   const facts:Fact[]=request?[{kind:"resources",value:new Set(request.applied_resources.map(page=>JSON.stringify(page.ref))).size},...numeric("input_tokens",measurement?.input_tokens_estimate)]:[];
   facts.push(...elapsed(prior));
-  const notSent=payload.type==="model.failure"&&payload.message==="Model request was not sent: execution ownership lost";
+  const notSent=payload.type==="model.failure"&&payload.message===creationModelNotDispatchedMessage;
   return facts.length||notSent?{operation:"model",...(notSent?{disposition:"not_sent"}:{}),facts:facts.slice(0,3),...(contextBudget?{context_budget:contextBudget}:{})}:undefined;
  }
  if(payload.type==="continuation.start"){

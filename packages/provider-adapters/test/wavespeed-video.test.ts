@@ -38,6 +38,12 @@ describe("WaveSpeed official multi protocol", () => {
       }
     })).toThrow();
   });
+  it("accepts a job whose reported backend and optional timing fields differ from the catalog", () => {
+    expect(api.waveSpeedPollResponseSchema.parse({ code: 200, data: {
+      id: "original-job", model: "runtime-backend-09", status: "completed",
+      timings: { queue: 1 }, outputs: ["https://static.wavespeed.ai/video.mp4"]
+    }}).data.id).toBe("original-job");
+  });
   it("validates local duration but exposes no fictional fps or unsupported wire fields", () => {
     expect(typeof api.waveSpeedParameterValidator).toBe("function");
     const v = api.waveSpeedParameterValidator(modelId);

@@ -1,3 +1,4 @@
+import { AuthoredCompositionPlanError } from "../../authoring-plan.js";
 import {explicitSilentNarrations} from "../silence.js";
 import {standardAuthoringPlan} from "../authoring-plan.js";
 import { standardContextSchema, type StandardContextV1 } from "../contracts.js";
@@ -23,7 +24,10 @@ export async function generateContent(
   if(silence){
     const parsed=standardContextSchema.safeParse({...context,narrations:silence,visual_prompts:silence.map(()=>null)});
     if(!parsed.success)throw narrationFailure;
-    try{standardAuthoringPlan(parsed.data);}catch{throw narrationFailure;}
+    try { standardAuthoringPlan(parsed.data); }
+    catch (error) {
+      throw { code: "WORKFLOW_FAILED", message: error instanceof AuthoredCompositionPlanError ? error.message : "Invalid authored composition", retryable: false };
+    }
     return parsed.data;
   }
   if (input.mode === "fixed") {

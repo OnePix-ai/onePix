@@ -11,6 +11,7 @@ export interface WorkspaceHostRequest {
   readonly session_id: string;
   readonly action_id: string;
   readonly command: unknown;
+  readonly reconcile_import?: true | undefined;
 }
 /** Loaded from original app-owned session/action/task/grant JSON, never Utility-authored. */
 export interface WorkspaceHostBinding {
@@ -73,9 +74,9 @@ export interface NativeWorkspacePort {
   digest(input: NativeWorkspaceBinding & { path: string; source_kind: "directory"; max_bytes: number }, signal: AbortSignal): Promise<{ sha256: string; byte_count: number }>;
 }
 interface Dependencies {
-  readonly authenticate: (request: WorkspaceHostRequest, phase: "execute" | "commit" | "lookup", signal: AbortSignal) => Promise<WorkspaceHostBinding>;
+  readonly authenticate: (request: WorkspaceHostRequest, phase: "execute" | "commit" | "lookup" | "resume-import", signal: AbortSignal) => Promise<WorkspaceHostBinding>;
   readonly resources?: Pick<TaskResourceStore, "withStream">;
-  readonly evidence: Pick<FileWorkspaceOperationStore, "get" | "create" | "getCompletion" | "finishCompletion"> & Partial<Pick<FileWorkspaceOperationStore, "getImport" | "reserveImport" | "finishImport" | "getCompletionRecord">>;
+  readonly evidence: Pick<FileWorkspaceOperationStore, "get" | "create" | "getCompletion" | "finishCompletion"> & Partial<Pick<FileWorkspaceOperationStore, "getImport" | "denyPendingImport" | "hasPendingImport" | "reserveImport" | "finishImport" | "getCompletionRecord">>;
   readonly files: ProjectFileService;
   readonly native: NativeWorkspacePort;
   readonly changed?: (scope: WorkspaceFileScopeV1, paths: readonly string[]) => void;
@@ -86,7 +87,7 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalCreationVa
 export class WorkspaceHost {
   constructor(private readonly dependencies: Dependencies) {}
 
-  async #binding(request: WorkspaceHostRequest, phase: "execute" | "commit" | "lookup", signal: AbortSignal) {
+  async #binding(request: WorkspaceHostRequest, phase: "execute" | "commit" | "lookup" | "resume-import", signal: AbortSignal) {
     signal.throwIfAborted();
     const command = workspaceCommandSchema.parse(request.command);
     const original = await this.dependencies.authenticate({ ...request, command }, phase, signal);
@@ -106,6 +107,7 @@ export class WorkspaceHost {
     const evidence = phase === "execute" ? await this.dependencies.evidence.create(proposed) : await this.dependencies.evidence.get(original.operation_id);
     if (!evidence) throw Error("workspace_operation_missing");
     const { binding_sha256, ...saved } = evidence;
+    if (phase === "resume-import" && (command.operation !== "import" || admission_sha256 !== binding_sha256)) throw Error("workspace_authority_changed");
     const { binding_sha256: _candidate, ...candidate } = proposed;
     if (canonicalCreationValue(saved) !== canonicalCreationValue(candidate)) throw Error("workspace_operation_conflict");
     const native: NativeWorkspaceBinding = { project_root: root.canonical, root_identity: root.root_identity,
@@ -180,12 +182,24 @@ export class WorkspaceHost {
   }
 
   async execute(request: WorkspaceHostRequest, signal: AbortSignal): Promise<unknown> {
-    const { command, original, native, admission_sha256 } = await this.#binding(request, "execute", signal);
+    const recoveringImport = request.reconcile_import === true;
+    if (recoveringImport) {
+      const prior = await this.#binding(request, "lookup", signal);
+      if (prior.command.operation !== "import") throw Error("workspace_operation_conflict");
+      const saved = await this.dependencies.evidence.getImport?.(prior.native.operation_id);
+      if (saved) return this.#receipt(saved, prior.native);
+      if (!await this.dependencies.evidence.hasPendingImport?.(prior.native.operation_id)) return this.#retained(prior.native);
+      if (this.dependencies.now() >= Date.parse(prior.original.grant.expires_at)) {
+        const denied = await this.dependencies.evidence.denyPendingImport?.(prior.native.operation_id, prior.native.binding_sha256);
+        return denied ? this.#receipt(denied, prior.native) : this.#retained(prior.native);
+      }
+    }
+    const { command, original, native, admission_sha256 } = await this.#binding(request, recoveringImport ? "resume-import" : "execute", signal);
     const files = this.dependencies.files;
     const scoped = { scope: original.scope, relative_path: command.path, max_bytes: original.grant.max_bytes, signal };
     const revalidate = async () => {
       try {
-        const current = await this.#binding(request, "commit", signal);
+        const current = await this.#binding(request, recoveringImport ? "resume-import" : "commit", signal);
         if (current.admission_sha256 !== admission_sha256 || canonicalCreationValue(current.native) !== canonicalCreationValue(native)) throw Error("changed");
       } catch { throw Error("workspace_authority_changed"); }
     };
@@ -228,7 +242,7 @@ export class WorkspaceHost {
         if (stat.sha256 !== command.expected_sha256 || stat.node.kind !== "file") throw Error("workspace_digest_conflict");
         if (stat.node.size === undefined || stat.node.size > original.grant.max_bytes) throw Error("workspace_byte_budget_exhausted");
         await revalidate();
-        if (!await evidence.reserveImport(native.operation_id)) return this.#retained(native);
+        if (!recoveringImport && !await evidence.reserveImport(native.operation_id)) return this.#retained(native);
         const reference=/\.(json|txt|md|srt)$/iu.test(command.path)?files.referenceJson.bind(files):/\.(pdf|docx)$/iu.test(command.path)?files.referenceDocument.bind(files):files.reference.bind(files);
         const value = await reference({ scope: original.scope, node_id: stat.node.node_id, task_id: original.grant.task_id }, { expectedSha256: command.expected_sha256, maxBytes: original.grant.max_bytes, admit: revalidate });
         if (value.resource.digest !== command.expected_sha256 || value.resource.task_id !== original.grant.task_id) throw Error("workspace_digest_conflict");

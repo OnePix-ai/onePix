@@ -1,6 +1,6 @@
 import {expect,it,vi} from "vitest";
 import {createHash} from "node:crypto";
-import {mkdtemp,realpath} from "node:fs/promises";
+import {mkdtemp,readFile,realpath} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {assertAssetMediaRoute,assetMediaLimits} from "@onepix/application";
@@ -18,19 +18,35 @@ it("imports admitted audio above the generic limit in bounded chunks and keeps g
  const store=new TaskResourceStore(tasks),size=16*1024*1024+1,hash=createHash("sha256");let maximum=0;
  for(let position=0;position<size;position+=65536)hash.update(new Uint8Array(Math.min(65536,size-position)));
  const digest=hash.digest("hex"),source={read:async(buffer:Uint8Array,offset:number,length:number,position:number)=>{maximum=Math.max(maximum,length);const count=Math.min(length,size-position);buffer.fill(0,offset,offset+count);return{bytesRead:count};},stat:async()=>({identity:`nfi1:darwin:${"1".repeat(16)}:${"2".repeat(16)}:${"3".repeat(32)}`,nlink:1 as const,size,isFile:()=>true as const}),verify:async()=>undefined};
- const admit=vi.fn(async()=>undefined),ref=await store.importProductionMedia({task_id,kind:"audio",media_type:"audio/wav",byte_count:size,expected_digest:digest,display_name:"speech.wav",purpose:"adoption",source,admit},new AbortController().signal);
+ const admit=vi.fn(async()=>undefined),request={task_id,kind:"audio" as const,media_type:"audio/wav",byte_count:size,expected_digest:digest,display_name:"speech.wav",purpose:"adoption" as const,source,admit};
+ const ref=await store.importProductionMedia(request);
  expect(ref.task_id).toBe(task_id);expect(ref.digest).toBe(digest);expect(maximum).toBeLessThanOrEqual(65536);
  let actual=0;await store.withStream(ref,async stream=>{for await(const chunk of stream.chunks)actual+=chunk.length;});expect(actual).toBe(size);expect(admit).toHaveBeenCalled();
  await expect(store.import(task_id,{mediaType:"audio/wav",displayName:"generic.wav",handle:source,assertIdentity:source.verify,admit})).rejects.toThrow();
+ const concat=vi.spyOn(Buffer,"concat");
+ try {
+  expect(await store.importProductionMedia(request)).toEqual(ref);
+  expect(concat.mock.calls.some(([parts]) => parts.reduce((sum,part) => sum + part.length, 0) >= size)).toBe(false);
+ } finally { concat.mockRestore(); }
 });
 
 it("streams immutable publication payloads without buffering and recovers the same committed output",async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-asset-stream-"))),store=new FsArtifactStore(join(root,"tasks"),{now:()=>new Date("2026-10-20T00:00:00.000Z")});
  const size=16*1024*1024+1,hash=createHash("sha256");for(let p=0;p<size;p+=65536)hash.update(new Uint8Array(Math.min(65536,size-p)));
  let reads=0;async function* chunks(){for(let p=0;p<size;p+=65536){reads++;yield new Uint8Array(Math.min(65536,size-p));}}
- const request={task_id:"task_streamed_publication",path:"audio.wav",kind:"audio",size,sha256:hash.digest("hex"),chunks:chunks(),admit:async()=>undefined};
+ const request={task_id:"task_streamed_publication",path:"audio.wav",kind:"audio",size,sha256:hash.digest("hex"),chunks:chunks(),admit:vi.fn(async()=>{})};
  const first=await store.putStream(request);expect(first.size).toBe(size);expect(reads).toBeGreaterThan(1);
+ // Admission may revalidate the entire external source and must scale with publications, not chunks.
+ expect(request.admit.mock.calls.length).toBeLessThan(25);
+ let allowed=true;
+ const interrupted={...request,path:"revoked.wav",chunks:(async function*(){for await(const chunk of chunks()){yield chunk;allowed=false;}})(),admit:async()=>{if(!allowed)throw Error("revoked");}};
+ await expect(store.putStream(interrupted)).rejects.toThrow();
+ expect((await store.list(request.task_id)).map(record=>record.path)).toEqual(["audio.wav"]);
+ const pendingFile=join(root,"tasks",request.task_id,"artifact-pending.json"), pending=await readFile(pendingFile);
  const second=await store.putStream({...request,chunks:(async function*(){throw Error("must_not_recopy");})()});expect(second).toEqual(first);
+ expect(await readFile(pendingFile)).toEqual(pending);
+ const recovered=await store.putStream({...request,path:"revoked.wav",chunks:chunks()});
+ expect(recovered.sha256).toBe(first.sha256);
 });
 
 it("preserves original UTF-8 screenplay text bytes through admitted import and rejects malformed text",async()=>{

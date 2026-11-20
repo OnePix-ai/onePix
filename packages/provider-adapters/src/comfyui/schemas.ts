@@ -31,7 +31,7 @@ export const comfyUiOutputFileSchema = z.object({
   filename: fileNameSchema,
   subfolder: subfolderSchema,
   type: z.enum(["output", "temp"]),
-}).strict();
+});
 
 export type ComfyUiOutputFile = z.infer<typeof comfyUiOutputFileSchema>;
 
@@ -43,7 +43,7 @@ export const comfyUiUploadResponseSchema = z.object({
 
 export const comfyUiPromptResponseSchema = z.object({
   node_errors: z.record(z.string().max(128), z.unknown()).optional(),
-  number: z.number().int().safe().nonnegative().optional(),
+  number: z.unknown().optional(),
   prompt_id: comfyUiPromptIdSchema,
 }).strict().superRefine((value, context) => {
   if (value.node_errors !== undefined && Object.keys(value.node_errors).length !== 0) {
@@ -57,6 +57,7 @@ const outputGroupSchema = z.record(
 );
 
 const historyRecordSchema = z.object({
+  meta: z.unknown().optional(),
   outputs: z.record(z.string().min(1).max(128), outputGroupSchema),
   prompt: z.array(z.unknown()).max(8).optional(),
   status: z.object({

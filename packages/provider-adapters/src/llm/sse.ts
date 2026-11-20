@@ -1,4 +1,6 @@
-import { textTokenUsageSchema, type TextTokenUsage } from "@onepix/model-ports";
+import { chatTokenUsageSchema } from "../core/token-usage.js";
+import { readReportedModelId } from "../core/reported-model.js";
+import { type TextTokenUsage } from "@onepix/model-ports";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
@@ -6,38 +8,26 @@ const MAX_SSE_FRAME_BYTES = 256 * 1_024;
 const MAX_SSE_STREAM_BYTES = 8 * 1_024 * 1_024;
 const MAX_SSE_EVENTS = 100_000;
 
-const providerUsageSchema = z.object({
-  completion_tokens: z.number().int().safe().nonnegative(),
-  prompt_tokens: z.number().int().safe().nonnegative(),
-  total_tokens: z.number().int().safe().nonnegative(),
-}).passthrough().superRefine((usage, context) => {
-  if (usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Total tokens must equal prompt plus completion tokens",
-      path: ["total_tokens"],
-    });
-  }
-}).transform((usage) => textTokenUsageSchema.parse({
-  input_tokens: usage.prompt_tokens,
-  output_tokens: usage.completion_tokens,
-  total_tokens: usage.total_tokens,
-}));
-
 const openAiChatChunkSchema = z.object({
+  error: z.null().optional(),
   choices: z.array(z.object({
     delta: z.object({
       content: z.string().nullable().optional(),
+      refusal: z.union([z.null(), z.literal("")]).optional(),
+      tool_calls: z.array(z.never()).max(0).nullish(),
+      function_call: z.null().optional(),
+      audio: z.null().optional(),
     }).passthrough(),
     finish_reason: z.string().nullable().optional(),
     index: z.literal(0),
   }).passthrough()).max(1),
-  usage: providerUsageSchema.nullable().optional(),
+  model: z.unknown().transform(readReportedModelId).optional(),
+  usage: chatTokenUsageSchema,
 }).passthrough();
 
 export type OpenAiChatSseEvent =
   | Readonly<{ content: string; type: "content.delta" }>
-  | Readonly<{ type: "response.completed"; usage?: TextTokenUsage }>;
+  | Readonly<{ type: "response.completed"; usage?: TextTokenUsage; reported_model_id?: string }>;
 
 export async function* decodeOpenAiChatCompletionSse(
   source: AsyncIterable<Uint8Array>,
@@ -47,8 +37,9 @@ export async function* decodeOpenAiChatCompletionSse(
   let buffer = "";
   let bytes = 0;
   let eventCount = 0;
-  let finished = false;
+  let sawDone = false;
   let sawStop = false;
+  let reportedModel: string | undefined;
   let usage: TextTokenUsage | undefined;
 
   try {
@@ -68,16 +59,15 @@ export async function* decodeOpenAiChatCompletionSse(
         if (eventCount > MAX_SSE_EVENTS) throw invalidSse();
         const data = frameData(frame);
         if (data === undefined) continue;
+        if (sawDone) throw invalidSse();
         if (data === "[DONE]") {
           if (!sawStop) throw invalidSse();
-          finished = true;
-          yield Object.freeze({
-            type: "response.completed" as const,
-            ...(usage === undefined ? {} : { usage }),
-          });
-          break;
+          sawDone = true;
+          continue;
         }
         const parsed = parseChunk(data);
+        if (sawStop && parsed.choices.length > 0) throw invalidSse();
+        if (parsed.model) reportedModel = parsed.model;
         if (parsed.usage !== null && parsed.usage !== undefined) usage = parsed.usage;
         const choice = parsed.choices[0];
         if (choice?.finish_reason !== null && choice?.finish_reason !== undefined) {
@@ -89,7 +79,7 @@ export async function* decodeOpenAiChatCompletionSse(
           yield Object.freeze({ content, type: "content.delta" as const });
         }
       }
-      if (finished) return;
+      if (sawDone) break;
       if (new TextEncoder().encode(buffer).byteLength > MAX_SSE_FRAME_BYTES) {
         throw invalidSse();
       }
@@ -101,7 +91,12 @@ export async function* decodeOpenAiChatCompletionSse(
     if (value instanceof TypeError && value.message === "Provider SSE was invalid") throw value;
     throw invalidSse();
   }
-  if (!finished || buffer.length > 0) throw invalidSse();
+  if (!sawStop || buffer.trim().length > 0) throw invalidSse();
+  yield Object.freeze({
+    type: "response.completed" as const,
+    ...(reportedModel ? { reported_model_id: reportedModel } : {}),
+    ...(usage === undefined ? {} : { usage }),
+  });
 }
 
 function frameBoundary(value: string): { index: number; length: number } | undefined {
@@ -113,6 +108,7 @@ function frameData(frame: string): string | undefined {
   const lines = frame.split(/\r\n|\n|\r/u);
   const values: string[] = [];
   for (const line of lines) {
+    if (/^event: ?error$/u.test(line)) throw invalidSse();
     if (line === "" || line.startsWith(":")) continue;
     if (line === "data") {
       values.push("");

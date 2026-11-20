@@ -31,6 +31,11 @@ export const providerFailureCodeSchema = z.enum([
 ]);
 export type ProviderFailureCode = z.infer<typeof providerFailureCodeSchema>;
 
+export const providerLocalConfigurationIssueSchema = z.enum([
+  "provider_credential_unavailable",
+  "provider_endpoint_rejected",
+]);
+
 export const providerFailurePhaseSchema = z.enum([
   "configure",
   "connect",

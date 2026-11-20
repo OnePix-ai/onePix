@@ -14,6 +14,17 @@ import {DesktopPipelineRunCompositionPort} from "../../../../packages/node-engin
 import {verifyFinalProductionTiming} from "../../../../packages/node-engine/src/internal/utility/composition/final-production-timing.js";
 import {finalTimingFixture,digest} from "./final-production-timing-fixture.js";
 const signal=()=>new AbortController().signal;
+it("authenticates the original native video size separately from the final timing canvas", async () => {
+ const f = await finalTimingFixture({videoSize:{width:720,height:1280}});
+ try {
+  const timing = await new DesktopPipelineRunCompositionPort(f.options).resolveFinalTiming({
+   task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context,
+  },signal());
+  expect(timing).toBeDefined();
+  expect(standardAuthoredWork(standardContextSchema.parse({...f.checkpoint.context,final_timing:timing})).brief.output)
+    .toMatchObject({width:1080,height:1920});
+ } finally { await f.close(); }
+});
 it.each(["approved","existing","locked","source-audio","reviewed-clock"] as const)("keeps short narration on the existing %s clock path",async kind=>{const f=await finalTimingFixture();try{
  const context=standardContextSchema.parse(f.checkpoint.context);
  if(kind==="approved")f.admission.source={kind:"approved_plan",plan_revision:1} as never;

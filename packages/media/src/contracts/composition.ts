@@ -1,8 +1,10 @@
+import { compositionPlanningLimits, compositionClockFits } from "@onepix/application";
 import { z } from "zod";
 import { artifactRefSchema, videoCreationDocumentSchema, resourceRefSchema, resourceRevisionRefSchema, sha256Schema } from "@onepix/domain";
 import { mediaLimits } from "./policy.js";
 
-export const compositionLimits = Object.freeze({ maxFrames: 3_600, maxDurationSeconds: 120, maxClips: 64, maxSources: 48, maxRasterPlanes: 64, maxAudioClips: 128, maxEnvelopePoints: 64, maxDuckingRanges: 64, maxInputArguments: 180, maxSourceFrames: 4_096, maxSourceBytes: 128 * 1024 * 1024, maxAggregateInputBytes: 256 * 1024 * 1024, maxGraphBytes: 1024 * 1024 });
+export const compositionLimits = Object.freeze({ ...compositionPlanningLimits, maxClips: 64, maxRasterPlanes: 64, maxEnvelopePoints: 64, maxDuckingRanges: 64, maxSourceFrames: 4_096, maxSourceBytes: 128 * 1024 * 1024, maxAggregateInputBytes: 256 * 1024 * 1024, maxGraphBytes: 1024 * 1024 });
+export { compositionInputsFit } from "@onepix/application";
 const integer = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positive = integer.min(1);
 const id = z.string().min(1).max(160);
@@ -99,7 +101,7 @@ export const compositionJobFields = {
   document: videoCreationDocumentSchema,
   work: z.object({ id, revision: integer }).strict(),
   output_spec: z.object({ width: positive.max(4096), height: positive.max(4096), fps: rational.refine(value => value.numerator <= 2147483647 && value.denominator <= 2147483647 && value.numerator >= value.denominator && value.numerator / value.denominator <= 120), duration_frames: positive.max(compositionLimits.maxFrames) }).strict()
-    .refine(value => value.width % 2 === 0 && value.height % 2 === 0 && value.width * value.height <= mediaLimits.maxCanvasPixels && BigInt(value.duration_frames) * BigInt(value.fps.denominator) <= BigInt(compositionLimits.maxDurationSeconds) * BigInt(value.fps.numerator)),
+    .refine(value => value.width % 2 === 0 && value.height % 2 === 0 && value.width * value.height <= mediaLimits.maxCanvasPixels && compositionClockFits(value.duration_frames, value.fps)),
   gap_policy: z.literal("reject"),
   sources: z.array(compositionSourceBindingSchema).max(compositionLimits.maxSources),
   scenes: z.array(compositionSceneSchema).max(compositionLimits.maxClips),

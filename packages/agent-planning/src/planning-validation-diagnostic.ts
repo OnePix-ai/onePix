@@ -24,6 +24,7 @@ const guards = {
   "Shared resource citation text does not match its owner proof": "resource_citation_proof_mismatch",
   "Shared section citation is absent from retained source guidance": "section_citation_missing",
   "Candidate citation is absent from the assembled context": "candidate_citation_missing",
+  "Planning must preserve the original locked visual source": "locked_visual_source_mismatch",
   "Planning must preserve original locked stable shot identities": "locked_shot_identity_mismatch",
   "Planning must preserve the original locked shot frame clock": "locked_shot_clock_mismatch",
   "Planning must use short-drama to realize required continuity preparation": "required_continuity_pipeline_mismatch",

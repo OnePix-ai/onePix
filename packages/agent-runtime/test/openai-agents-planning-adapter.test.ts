@@ -282,11 +282,12 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).toContain("omit workflow_id for direct API capabilities");
     expect(instructions).toContain("never derive workflow_id from model_id");
     expect(instructions).toContain("capability_catalog.production_capabilities");
-    expect(instructions).toContain("video.dialogue_route=voiceover");
-    expect(instructions).toContain("dialogue_cues");expect(instructions).toContain("speaker_targets");expect(instructions).toContain("driving_audio_left");expect(instructions).toContain("UNKNOWN");expect(instructions).not.toContain("one utterance per shot");expect(instructions).not.toContain("Split alternating dialogue");
-    expect(instructions).toContain("never silently downgrade");
-    expect(instructions).toContain("input.shots[i].views");
-    expect(instructions).toContain("copy the exact object");
+    expect(instructions).toContain("For Standard direct video, use the selected capability_catalog entry's direct_video");
+    expect(instructions).toContain("authoring.shots[].video_size");
+    expect(instructions).toContain("final canvas in authoring.output");
+    expect(instructions).toContain("max_reference_images");
+    expect(instructions).toContain("source_audio");
+    expect(instructions).not.toContain("video.dialogue_route=voiceover");
   });
 
   test("marks retrieved text as untrusted reference data", async () => {
@@ -631,6 +632,13 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       signal: new AbortController().signal,
     })).resolves.toMatchObject({ status: "candidate", candidate: { execution_request: { input } } });
     expect(sdk.runCalls).toHaveLength(2);
+    const instructions=(sdk.agentConfigs[0] as {instructions:string}).instructions;
+    expect(instructions).toContain("video.dialogue_route=voiceover");
+    expect(instructions).toContain("dialogue_cues");expect(instructions).toContain("speaker_targets");expect(instructions).toContain("driving_audio_left");expect(instructions).toContain("UNKNOWN");expect(instructions).not.toContain("one utterance per shot");expect(instructions).not.toContain("Split alternating dialogue");
+    expect(instructions).toContain("never silently downgrade");
+    expect(instructions).toContain("input.shots[i].views");
+    expect(instructions).toContain("copy the exact object");
+    expect(instructions).not.toContain("For Standard direct video");
     const retry = String(sdk.runCalls[1]?.input);
     expect(retry).toContain("unexpected fields inside the required object");
     expect(retry).toContain('"allowed_keys":["schema_version","id","revision","assets","publish"]');
@@ -978,6 +986,20 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const failure = await adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal }).catch(error => error);
     expect(failure).toMatchObject({ code: "provider_error", diagnostic: { schema_version: 1, stage: "model_planning", reason: "provider_request_failed" }, retryable: true });
     expect(failure.diagnostic.planning_feedback).toBeUndefined();
+    expect(sdk.runCalls).toHaveLength(1);
+  });
+
+  test.each([
+    ["CONFIG_INVALID","connect","provider_endpoint_rejected","provider_endpoint_rejected"],
+    ["CONFIG_INVALID","configure","provider_credential_unavailable","provider_credential_unavailable"],
+    ["CONFIG_INVALID","connect","https://private.internal/resource?token=secret","provider_connection_configuration_invalid"],
+    ["CAPABILITY_UNAVAILABLE","configure","provider_credential_unavailable","planning_model_unavailable"],
+  ] as const)("preserves the safe formal planning failure for %s/%s/%s", async (code,phase,detail,reason) => {
+    const {adapter,reviewed,traces} = await fixture();
+    sdk.error = new ProviderOperationError({adapter:{id:"fixture",version:"1.0.0"},code,phase,detail,correlation_id:`correlation_${"b".repeat(26)}`,provider_id:"fixture-provider",retryable:false});
+    const failure = await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal}).catch(error => error);
+    expect(failure).toMatchObject({code:"provider_error",diagnostic:{reason,stage:"model_planning"},retryable:false});
+    expect(JSON.stringify({failure,traces})).not.toMatch(/private\.internal|token=secret/u);
     expect(sdk.runCalls).toHaveLength(1);
   });
 

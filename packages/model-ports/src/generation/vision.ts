@@ -1,3 +1,4 @@
+import { reportedModelIdSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import {
@@ -50,6 +51,7 @@ export const visionAnalysisRequestSchema = z.object({
 export type VisionAnalysisRequest = z.infer<typeof visionAnalysisRequestSchema>;
 
 const visionAnalysisResultShape = {
+  reported_model_id: reportedModelIdSchema,
   adapter: adapterIdentitySchema,
   diagnostics: z.array(generationDiagnosticSchema),
   usage: textTokenUsageSchema.optional(),

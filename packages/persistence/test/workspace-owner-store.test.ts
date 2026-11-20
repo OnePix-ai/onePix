@@ -50,6 +50,16 @@ it("retains import intent across restart and binds the resource result to its or
     await restarted.finishImport(operation_id, receipt);
     expect(await new FileWorkspaceOperationStore(root).getImport(operation_id)).toEqual(receipt);
     await expect(restarted.finishImport(operation_id, { ...receipt, binding_sha256: "e".repeat(64) })).rejects.toThrow("workspace_import_conflict");
+    expect(await restarted.denyPendingImport(operation_id,binding_sha256)).toEqual(receipt);
+    const id="e".repeat(64);
+    await restarted.create({...((await restarted.get(operation_id))!),operation_id:id});
+    await expect(restarted.denyPendingImport(id,binding_sha256)).rejects.toThrow("workspace_import_conflict");
+    await restarted.reserveImport(id);
+    await expect(restarted.denyPendingImport(id,"e".repeat(64))).rejects.toThrow("workspace_import_conflict");
+    const deny=await restarted.denyPendingImport(id,binding_sha256);
+    expect(deny).toMatchObject({operation_id:id,status:"denied",sha256:null,byte_count:0});
+    expect(await new FileWorkspaceOperationStore(root).getImport(id)).toEqual(deny);
+    await expect(restarted.finishImport(id,{...receipt,operation_id:id})).rejects.toThrow("workspace_import_conflict");
   } finally { /* Original fixtures remain in the trial output. */ }
 });
 

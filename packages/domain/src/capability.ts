@@ -2,6 +2,12 @@ import { z } from "zod";
 
 import { providerProfileIdSchema,contractVersionSchema } from "./ids.js";
 
+/** Optional telemetry from a provider. Unusable metadata must never invalidate its media or text. */
+export const reportedModelIdSchema = z.string().min(1).max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:@/+~-]*$/u)
+  .refine(id => !id.includes("://") && !/[\r\n]/u.test(id))
+  .optional().catch(undefined);
+
 export const capabilitySelectionSchema = z.object({
   model_id: z.string().min(1).max(128),
   profile_id: providerProfileIdSchema,

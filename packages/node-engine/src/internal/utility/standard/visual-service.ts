@@ -242,6 +242,7 @@ export class StandardVisualService {
       result.adapter.version !== registration.descriptor.adapter.version ||
       result.task_id !== boundRequest.task_id ||
       (!retainProviderDimensions && (result.width !== boundRequest.width || result.height !== boundRequest.height)) ||
+      (boundRequest.minimum_duration_seconds !== undefined && result.duration_seconds < boundRequest.minimum_duration_seconds) ||
       result.diagnostics.length !== 0
     ) {
       throw generationFailure;

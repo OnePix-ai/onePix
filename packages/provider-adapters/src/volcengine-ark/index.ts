@@ -6,6 +6,8 @@ export {
 } from "./image-adapter.js";
 export {
   SeedanceVideoAdapter,
+  arkVideoRateLimitReasonSchema,
+  readArkVideoRateLimitRejection,
   type SeedanceVideoAdapterDependencies,
   type SeedanceVideoHttpTransport,
 } from "./video-adapter.js";

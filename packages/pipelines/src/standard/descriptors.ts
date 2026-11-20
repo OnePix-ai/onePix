@@ -1,4 +1,4 @@
-import {imageGenerationConstraintsSchema} from "@onepix/model-ports";
+import {directVideoConfigurationSchema, imageGenerationConstraintsSchema} from "@onepix/model-ports";
 import {workflowReferenceInputsSchema} from "@onepix/model-ports";
 import {speechConfigurationSchema} from "@onepix/model-ports";
 import {
@@ -62,6 +62,7 @@ const standardCapabilitySelectionSchema = capabilitySelectionSchema.extend({
 
 const standardDirectCapabilityDescriptorSchema = z.object({
   image_configuration:imageGenerationConstraintsSchema.optional(),
+  direct_video:directVideoConfigurationSchema.optional(),
   speech_configuration:speechConfigurationSchema.optional(),
   input_roles:z.array(z.enum(["reference_image","first_frame","last_frame","reference_audio","first_clip","reference_video","driving_audio","driving_audio_left","driving_audio_right"])).max(16).optional(),
   adapter: adapterIdentitySchema,

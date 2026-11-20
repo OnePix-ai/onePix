@@ -3,7 +3,7 @@ import {CreationOperationService} from '@onepix/application';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
 import {videoGenerationRequestSchema,ProviderOperationError,type ModelDescriptor,type SafeProviderProfileV4} from '@onepix/model-ports';
-import {canonicalProviderJson,createProviderConfigSnapshot,createDirectMediaModelBinding,createDirectMediaProtocolBinding,DashScopeVideoAdapter,ProviderConcurrencyRegistry,tokenPlanVideoParameterValidator} from '@onepix/provider-adapters';
+import {canonicalProviderJson,createArkAgentPlanBindings,createProfileFromTemplate,SeedanceVideoAdapter,createProviderConfigSnapshot,createDirectMediaModelBinding,createDirectMediaProtocolBinding,DashScopeVideoAdapter,ProviderConcurrencyRegistry,tokenPlanVideoParameterValidator} from '@onepix/provider-adapters';
 import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore} from '@onepix/persistence';
 import {pipelineRequestSchema,taskEventRecordSchema} from '@onepix/domain';
 import {CreationTaskSessionService} from '../../src/utility/task-session/creation-service.js';
@@ -11,25 +11,49 @@ import {createCreationProviderAccounting} from '../../src/utility/task-session/c
 import {DesktopCreationEntry} from '../../src/utility/task-session/creation-entry.js';
 import {installCleanupNativeEvidence,runCleanupOwnerOperation} from '../../../../tests/support/configuration-cleanup-native-evidence.js';
 const clock={now:()=>new Date('2026-10-26T00:00:00Z')};
-async function fixture(root:string,contradictory=false){
+async function fixture(root:string,contradictory=false,ark=false){
  const taskId='task_submit_rejection_accounting',tasksRoot=join(root,'tasks'),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
  const adapterIdentity={id:'aliyun-token-plan',version:'1.0.0'},profileId='provider_profile_01jv0000000000000000000000',modelId='happyhorse-1.1-t2v',parameters=tokenPlanVideoParameterValidator(modelId);
  const model:ModelDescriptor={adapter:adapterIdentity,capabilities:['video'],input_modalities:['text'],output_modalities:['video'],model_id:modelId,provider_id:'aliyun-token-plan',version:'2026-08-23',verified:true,parameter_schema:parameters.parameters.parameter_schema};
- const profile:SafeProviderProfileV4={adapter:adapterIdentity,alias:'Token Plan',config:{},credential_kind:'bearer',credential_ref:'credential_01jv0000000000000000000000',display_name:'Token Plan',enabled:true,endpoint:{kind:'https',origin:'https://token-plan.cn-beijing.maas.aliyuncs.com',proxy:null},limits:{concurrency:1,connect_timeout_ms:100,first_byte_timeout_ms:100,idle_timeout_ms:100,max_attempts:1,retry_base_delay_ms:1,retry_max_delay_ms:1,total_timeout_ms:1000},models:[model],profile_id:profileId,provider_id:'aliyun-token-plan',result_origins:['https://dashscope-result.oss-cn-hangzhou.aliyuncs.com'],template_id:'aliyun-token-plan-personal',template_version:1};
- const selection={profile_id:profileId,provider_id:profile.provider_id,model_id:modelId},snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[profile],defaults:{video:selection},agent_defaults:{}}),at=clock.now().toISOString();
+ const tokenProfile:SafeProviderProfileV4={adapter:adapterIdentity,alias:'Token Plan',config:{},credential_kind:'bearer',credential_ref:'credential_01jv0000000000000000000000',display_name:'Token Plan',enabled:true,endpoint:{kind:'https',origin:'https://token-plan.cn-beijing.maas.aliyuncs.com',proxy:null},limits:{concurrency:1,connect_timeout_ms:100,first_byte_timeout_ms:100,idle_timeout_ms:100,max_attempts:1,retry_base_delay_ms:1,retry_max_delay_ms:1,total_timeout_ms:1000},models:[model],profile_id:profileId,provider_id:'aliyun-token-plan',result_origins:['https://dashscope-result.oss-cn-hangzhou.aliyuncs.com'],template_id:'aliyun-token-plan-personal',template_version:1};
+ const arkTemplate=ark?createProfileFromTemplate({template_id:'volcengine-agent-plan',profile_id:profileId,alias:'Ark'}):undefined;
+ const profile=arkTemplate?{...arkTemplate,credential_ref:tokenProfile.credential_ref!,enabled:true,limits:{...arkTemplate.limits,max_attempts:1}}:tokenProfile;
+ const selection={profile_id:profileId,provider_id:profile.provider_id,model_id:ark?'doubao-seedance-2.5':modelId},snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[profile],defaults:{video:selection},agent_defaults:{}}),at=clock.now().toISOString();
  await workspaces.create({schema_version:1,task_id:taskId,display_title:'Original video',output_policy:'global',created_at:at,updated_at:at});
  const entry=new DesktopCreationEntry({root,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:'running' as const,origin:options?.origin,provider_invocation_scope:'direct' as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:'global'}});})();return{accepted,completion:accepted};}}});
  await entry.start(taskId,pipelineRequestSchema.parse({schema_version:1,pipeline_id:'standard',pipeline_version:'1.0.0',input:{selection,visual:selection}}));
  let requests=0,now=0;const semaphoreClock={now:()=>now,setTimeout:(callback:()=>void,delay:number)=>setTimeout(callback,delay),clearTimeout:(handle:unknown)=>clearTimeout(handle as ReturnType<typeof setTimeout>)};
  const forbidden=async():Promise<never>=>{throw Error('No accepted task, media, or network effect');};
  const http={request:async()=>{requests++;return{status:400,headers:{},body:new TextEncoder().encode(JSON.stringify({code:'InvalidParameter',message:'sk-private-response https://private.example/prompt',request_id:'private-id',...(contradictory?{output:{task_id:'unconfirmed-provider-task',task_status:'PENDING'}}:{})}))};}};
- const binding=createDirectMediaModelBinding({model,parameters:parameters.parameters,profile_id:profileId,protocol:createDirectMediaProtocolBinding({adapter:adapterIdentity,capability:'video',input_roles:parameters.input_roles,model_id:modelId,model_version:model.version,operation:'token-plan-video',output_policy:'dashscope-managed',protocol:'token-plan-video-text',provider_id:profile.provider_id,submission:'async-task',supports_cancel:true,version:'1.0.0'})});
- const adapter=new DashScopeVideoAdapter(profile,model,binding,{clock:semaphoreClock,concurrency:new ProviderConcurrencyRegistry(semaphoreClock),control:http,media:http,materializer:{materialize:forbidden},observe_failure:forbidden,poll_interval_ms:1,resources:{resolve:forbidden},sleeper:{sleep:async(ms:number)=>{now+=ms;}},snapshot,store:{bind:forbidden,require:forbidden,transition:forbidden,complete:forbidden}});
+ const binding=createDirectMediaModelBinding({model,parameters:parameters.parameters,profile_id:profileId,protocol:createDirectMediaProtocolBinding({adapter:adapterIdentity,capability:'video',input_roles:parameters.input_roles,model_id:modelId,model_version:model.version,operation:'token-plan-video',output_policy:'dashscope-managed',protocol:'token-plan-video-text',provider_id:tokenProfile.provider_id,submission:'async-task',supports_cancel:true,version:'1.0.0'})});
+ const dependencies={clock:semaphoreClock,concurrency:new ProviderConcurrencyRegistry(semaphoreClock),control:http,media:http,materializer:{materialize:forbidden},observe_failure:forbidden,poll_interval_ms:1,resources:{resolve:forbidden},sleeper:{sleep:async(ms:number)=>{now+=ms;}},snapshot,store:{bind:forbidden,require:forbidden,transition:forbidden,complete:forbidden}};
+ const adapter=ark?new SeedanceVideoAdapter(profile,profile.models.find(row=>row.model_id===selection.model_id)!,createArkAgentPlanBindings(arkTemplate!).find(row=>row.protocol.model_id===selection.model_id)!,{...dependencies,media:{request:async()=>{requests++;return{status:429,headers:{},body:new TextEncoder().encode(JSON.stringify({error:{code:"QuotaExceeded.AgentPlanQuotaExceeded",message:"private"}}))};}}}):new DashScopeVideoAdapter(profile,model,binding,dependencies);
  const request=videoGenerationRequestSchema.parse({task_id:taskId,correlation_id:`correlation_${'a'.repeat(26)}`,selection,prompt:'private prompt',parameters:{},inputs:[],width:720,height:1280});
  const input={capability:'video',snapshot,request},admission=(await entry.originalAdmission(taskId))!;
  const state=()=>entry.sessions.get(admission.task_session_id);
  return{entry,resources,adapter,request,input,admission,state,tasks,metadata,requests:()=>requests};
 }
+
+it("replays completed shots and redispatches only the exact Ark refusal under the original allowance",async()=>{
+ const evidence=await installCleanupNativeEvidence("ark-rate-limited-video-replay");
+ await runCleanupOwnerOperation(evidence,async signal=>{
+  const f=await fixture(evidence.path,false,true), accounting=createCreationProviderAccounting({entry:()=>f.entry,resources:f.resources});
+  const first={...f.input,request:{...f.request,correlation_id:`correlation_${"b".repeat(26)}`}};
+  const completed=vi.fn(async()=>({shot:1})), next=vi.fn(async()=>({shot:2}));
+  await accounting.run(first,signal,completed);
+  await expect(accounting.run(f.input,signal,()=>f.adapter.generate(f.request,signal))).rejects.toMatchObject({failure:{code:"RATE_LIMITED"}});
+  const calls=(await f.state())!.operations[0]!.provider_calls!, refusal=calls[1]!;
+  expect(calls.map(call=>call.status)).toEqual(["succeeded","failed"]);
+  const receipt=JSON.parse(new TextDecoder().decode((await f.resources.resolve(refusal.result_ref!,signal)).bytes));
+  expect(receipt).toMatchObject({kind:"creation-provider-submit-failure",call_id:refusal.id,rejection:{kind:"ark-video-submit-rejection",http_status:429,limit_reason:"plan_quota"}});
+  expect(JSON.stringify(receipt)).not.toContain("private");
+  await expect(accounting.run(first,signal,completed)).resolves.toEqual({shot:1});
+  await expect(accounting.run(f.input,signal,next)).resolves.toEqual({shot:2});
+  await expect(accounting.run(f.input,signal,next)).resolves.toEqual({shot:2});
+  expect(completed).toHaveBeenCalledOnce();expect(next).toHaveBeenCalledOnce();expect(f.requests()).toBe(1);
+  expect((await f.state())!.operations[0]!.provider_calls!.map(call=>call.status)).toEqual(["succeeded","succeeded"]);
+ },{deadline_ms:90000});
+},110000);
 
 it("settles a retained terminal video refusal when reopening the original task without resubmitting it", async () => {
  const evidence=await installCleanupNativeEvidence("video-terminal-refusal-reopen");

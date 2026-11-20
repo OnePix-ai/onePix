@@ -2,6 +2,7 @@ import { z } from "zod";
 import { samplesToFramesCeil, artifactRefSchema, videoCreationDocumentSchema, exactMediaTimingSchema, exactSourceRangeFits, outputSpecSchema, resourceRefSchema, sha256Schema, taskIdSchema, type VideoCreationDocumentV2, type OutputSpecV1 } from "@onepix/domain";
 import { canonicalCreationValue } from "./contracts.js";
 import type { JsonObject } from "../ports.js";
+import { compositionClockFits } from "./composition-capacity.js";
 import { pipelineAuthoringSchema, type PipelineAuthoring } from "./pipeline-authoring.js";
 import { productionPlanSchema, type ProductionPlan } from "./production-plan.js";
 
@@ -78,6 +79,6 @@ export function deriveFinalProductionClock(raw: {
     return { id: shot.id, duration_frames, ...(speech_frames !== undefined ? { speech_frames } : {}), visual_ranges };
   });
   const duration_frames = shots.reduce((sum, shot) => sum + shot.duration_frames, 0);
-  if (duration_frames > 3600 || BigInt(duration_frames) * BigInt(fps.denominator) > 120n * BigInt(fps.numerator)) fail("capacity");
+  if (!compositionClockFits(duration_frames, fps)) fail("capacity");
   return { output: outputSpecSchema.parse({ ...plan.effective.output, duration_frames }), shots };
 }

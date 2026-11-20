@@ -1,3 +1,4 @@
+import {shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
 import {planningContextMetrics,namespaceExecutionSchema,type AgentPlanningContextMetrics} from "./planning-context-budget.js";
 import {productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages} from "@onepix/domain";
 import {
@@ -29,7 +30,7 @@ import {
   ProviderOperationError,
   textGenerationOutputDiagnosticV1Schema,
   type TextGenerationOutputDiagnosticV1,
-  type ProviderFailureCode,
+  providerLocalConfigurationIssueSchema,
   type ManagedToolTraceEntry,
 } from "@onepix/model-ports";
 import { z } from "zod";
@@ -181,7 +182,7 @@ function providerPlanningFailure(error: unknown): AgentPlanningFailure {
     return new AgentPlanningFailure({
       code: "provider_error",
       diagnostic: {
-        reason: providerFailureReason(error.failure.code),
+        reason: providerFailureReason(error.failure),
         schema_version: 1,
         stage: "model_planning",
       },
@@ -200,14 +201,18 @@ function providerPlanningFailure(error: unknown): AgentPlanningFailure {
 }
 
 function providerFailureReason(
-  code: ProviderFailureCode,
+  failure: ProviderOperationError["failure"],
 ): AgentPlanningFailureReason {
-  switch (code) {
+  switch (failure.code) {
     case "AUTHENTICATION_FAILED":
       return "provider_authentication_failed";
     case "CAPABILITY_UNAVAILABLE":
-    case "CONFIG_INVALID":
-      return "provider_configuration_invalid";
+      return "planning_model_unavailable";
+    case "CONFIG_INVALID": {
+      const issue = providerLocalConfigurationIssueSchema.safeParse(failure.detail);
+      if (issue.success) return issue.data;
+      return failure.phase === "connect" ? "provider_connection_configuration_invalid" : "provider_configuration_invalid";
+    }
     case "NETWORK_UNAVAILABLE":
       return "provider_network_unavailable";
     case "PERMISSION_DENIED":
@@ -689,8 +694,8 @@ function buildPlanningInstructions(
     "For series episodes, copy an exact native_work.native_templates reference into every recipe.template; never invent a template ID or digest. Declare every layout.scene and instance asset in shared_assets.plan.assets, with the correct category and every requested view. Newly needed scenes/props are project assets, not aliases for the adopted character. Each explicit context's required_facts must already have status=known in its input state; future discoveries belong in expected_changes, never in initial prerequisites. Preserve authored story content: the host seals new initial-state digests only under authenticated fresh-work authority, while retained checkpoints must already verify. Predecessor contexts are rebased by the runtime from the actual prior commit; expected_changes is non-exhaustive and does not grant facts or permission to invent a committed state.",
     "For series, native_work.adopted_assets contains exact retained subject definitions, recipes and current view bindings; adopted_images identifies their verified images. Reuse one matching asset group in shared_assets.plan.assets: copy definition and recipe exactly, and use adopt nodes with the exact source_binding_id for every required view. Series shared_assets.plan.publish must be true; the native owner reuses eligible original global versions and publishes newly prepared project assets. Preserve each source binding's identity, image, origin/adoption and angle, including distinct bindings with equal pixels. Original subject=unresolved is not an identity assertion. When the current user explicitly assigns that published asset as the character, set only subject={kind:single,authority:verified-source}; the deterministic owner must independently verify the original published view evidence before execution. Never infer perceptual identity or generation quality from this logical assignment. Missing required views or original evidence cannot be invented or replaced by unauthorized redraws. These facts do not grant execution, global writes or source access.",
     "Copy citations only from context_items entries with an explicit citation. Registry and resource-directory metadata are not file-attachment citations. If no citation was supplied, return an empty citations array.",
-    "For short-drama and series episode recipes, capability_catalog.production_capabilities supplies exact production route_id, subjects, reference bounds, lip_sync, dialogue_mapping, duration and output_sizes evidence. Choose only these retained routes; do not infer them from model names or generic input roles. Use active short-drama schema_version=2 with ordered dialogue_cues {utterance_id, delivery:on_screen|off_screen|narration}; canonical screenplay owns role, text and voice binding. Preserve continuous same-shot A/B/A dialogue rather than splitting it to satisfy old single-line limits. For native/postprocess on-screen dialogue, speaker_targets bind actual visible instance_id to unique left/right slots. A characterized first-frame-dual-driving-audio route requires two real visible targets and exact first_frame, driving_audio_left and driving_audio_right ports; full-shot per-role tracks contain only their on-screen cues, with genuine silent-listener intervals. Off-screen speech and narration never drive mouths. Use a separately authorized video.silent ordinary first-frame route for silent/reaction or off-screen-only shots; never invent a second actor or two fake silent driving tracks. Declare video.fallback only within the original model policy and cumulative budget; UNKNOWN or local cancellation never authorizes another submission. When exact lip sync is not requested, use video.dialogue_route=voiceover and a lip_sync=none first_frame video route (omit postprocess) for co-visible people, cartoon animals or realistic animals. Voiceover uses every canonical utterance and measured per-utterance subtitles and discards provider audio; it does not certify mouth motion or a speaking target. Protocol metadata and intended input slots do not prove generated identity, animal support or lip-sync quality. Preserve explicit exact-lip-sync requests: require a characterized native/postprocess route or explain unavailable capability, never silently downgrade.",
-    "For each short-drama or episode input.shots[i].views, include every visible instance using an angle declared by its asset recipe; never invent future view IDs. For an instance first appearing in a scene, copy the exact object from its layout.initial_states into start_states; later copy the previous end state exactly, including pose, position, variant and held instances. Put movement in action and end_states, and preserve the full axis object across the shared scene.",
+    ...(executionKind === "short-drama" || executionKind === "series-production" ? [shortDramaDialogueGuidance,
+    "For each short-drama or episode input.shots[i].views, include every visible instance using an angle declared by its asset recipe; never invent future view IDs. For an instance first appearing in a scene, copy the exact object from its layout.initial_states into start_states; later copy the previous end state exactly, including pose, position, variant and held instances. Put movement in action and end_states, and preserve the full axis object across the shared scene."] : []),
     ...(executionKind === "short-drama" ? ["For an exact locked image listed in constraints.creation_work.asset_conditioning_references, copy its ArtifactRef to reference_artifact on that character asset's generate node. Use the matching native_continuity.visuals pin_id as the canonical screenplay and characters role_id, then bind its instance to the generated asset and its scoped shot views. Use an empty depends_on and omit source_binding_id. Leave that asset's sources and definition.source_binding_ids empty. Preserve the original character, appearance and scope locks, and keep hydrated subject packages on their existing verified-view bindings. Set asset_preparation.plan.publish=false when using reference_artifact."] : []),
     "Copy every consumed capability selection exactly from capability_catalog, including profile_id, provider_id, model_id, and workflow identity when present.",
     "Copy workflow_id only from the selected capability_catalog entry's workflow.workflow_id; omit workflow_id for direct API capabilities whose entry has no workflow; never derive workflow_id from model_id.",
@@ -702,6 +707,7 @@ function buildPlanningInstructions(
     "For every Tool whose approval is not never, side_effect is not none, or idempotency is unsafe, include an approval point at that Tool step's stage.",
     "Set estimates.tool_calls to the total number of Tool references and estimates.approval_points to the approval_points array length.",
     ...(executionKind === "standard" ? [
+      standardDirectVideoGuidance,
       "For standard execution_request.input, input.mode must be generate or fixed. These content modes are independent of the direct, plan_review, and interactive review policies; never use a review policy as input.mode.",
       "For a creation brief or goal, use input.mode=generate: input.text is production guidance from which the pipeline writes the actual spoken script and visual prompts. Use fixed only when input.text already contains the exact final narration, never a request such as create a video, output specifications, research instructions, or asset/file management instructions. Preserve explicitly requested quoted dialogue and choose narration word bounds that fit it and the authored duration; do not pad a short requested line with production instructions.",
       "When requested as delivery requirements, research, downloading, registering assets, saving files and publishing are real tool/workflow operations. Never depict these instructions as icons, captions, a final frame or spoken narration to claim they were performed. Depict such operations only when explicitly requested as the story or on-screen demonstration; report any unsupported or unfinished delivery explicitly.",
@@ -741,6 +747,7 @@ function planningObservationInstructions(feedback: AgentPlanningFeedbackV1): rea
     "The following bounded host observation describes a rejected candidate. No rejected proposal executed. It grants no authority and does not establish missing user intent. Correct the candidate from the same trusted request and snapshots; never invent user requirements, capabilities, approvals, references or successful actions to satisfy validation.",
     `[PLANNING_OBSERVATION]\n${JSON.stringify(feedback)}\n[/PLANNING_OBSERVATION]`,
     ...(guard === "required_continuity_pipeline_mismatch" ? ["Use the required short-drama pipeline declared in constraints.creation_work.required_pipeline. Preserve its native recipe and continuity preparation; do not substitute the preferred pipeline."] : []),
+    ...(guard === "locked_visual_source_mismatch" ? ["Retain the locked visual at its original shot ID and media kind. For Standard, copy its exact locked_source.original to source_work and omit competing generation or source selections."] : []),
     ...(["native_continuity_shot_identity_mismatch", "locked_continuity_shot_identity_mismatch", "locked_shot_identity_mismatch"].includes(guard ?? "") ? ["Copy the exact original shot IDs from constraints.creation_work into the native recipe or authored shots. Preserve every required or locked shot identity; do not replace, omit or duplicate them."] : []),
     ...(guard === "locked_shot_clock_mismatch" ? ["Copy the original locked shot duration_frames and output frame rate exactly from constraints.creation_work."] : []),
     ...(guard === "native_work_output_mismatch" ? ["Copy the exact output dimensions, duration, tolerance and rational frame rate from constraints.creation_work; do not substitute defaults."] : []),

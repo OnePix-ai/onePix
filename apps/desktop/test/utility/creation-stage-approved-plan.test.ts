@@ -1,6 +1,9 @@
 import {afterEach,expect,it,vi} from "vitest";
 import {FileCreationIntentStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
-import {creationAdmissionSchema,creationAdmissionIdentity,creationAdmissionAuthorization,creationInitializationSchema,creationPlanningBindingSchema} from "@onepix/agent-contracts";
+import {creationAdmissionSchema,creationAdmissionIdentity,creationAdmissionAuthorization,creationInitializationSchema,creationPlanningBindingSchema,reduceCreationJournal,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
+import {catalogFixture} from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
+import {authenticateCreationPreparationOwner} from "../../src/utility/resources/creation-preparation-owner.js";
+import {assertProductionPhaseIntent} from "../../src/utility/composition/production-phase-intent.js";
 import {createStandardInput} from "@onepix/application";
 import {templateBundleRefSchema} from "@onepix/domain";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
@@ -48,4 +51,50 @@ it("executes the original approved project plan with a global output destination
  expect(result.original?.scope).toBe("project");
  expect(result.original?.project_id).toBe(`project_${"p".repeat(26)}`);
  expect((await h.stage.approvedExecutionRequest(h.state))?.request).toEqual({kind:"standard",input:h.current.admission.request.input});
+});
+
+function approvedHandoffFixture() {
+ const {current,state,metadata}=fixture("",true);
+ const admission={...current.admission,intent_journal_revision:5};
+ const continuation_id="original_creator",events:CreationJournalEventV2[]=[];
+ let head:CreationJournalHeadV2|undefined;
+ function append(event_id:string,payload:CreationJournalEventV2["payload"]) {
+  const event:CreationJournalEventV2={schema_version:2,task_session_id:admission.task_session_id,document_revision:admission.document.revision,
+   stage:"brief",timestamp:admission.admitted_at,sequence:events.length,event_id,payload};
+  head=reduceCreationJournal(head,event);events.push(event);return event;
+ }
+ append("start",{type:"continuation.start",continuation_id,model_call_limit:2,tool_call_limit:2,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
+ append("request",{type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
+ append("reserve",{type:"execution.time.reserve",continuation_id,call_event_id:"request",kind:"model",reserved_ms:5000});
+ append("settle",{type:"execution.time.settle",continuation_id,call_event_id:"request",elapsed_ms:0});
+ append("failure",{type:"model.failure",continuation_id,request_event_id:"request",message:"Model request was not sent: execution ownership lost"});
+ const handoff=()=>append(`approval_handoff_${admission.identity_digest}`,{type:"continuation.yield",continuation_id,reason:"approved_plan_after_unsent_model"});
+ const entry={
+  sessions:{get:async()=>state,store:{getDocument:async()=>admission.document}},admissions:{get:async()=>admission},
+  journal:{readHead:async()=>head,visit:async(_id:string,visit:(event:CreationJournalEventV2)=>void)=>events.forEach(visit),
+   page:async(_id:string,query?:{after_sequence?:number;limit?:number})=>({items:events.filter(event=>event.sequence>(query?.after_sequence??-1)).slice(0,query?.limit??events.length)})},
+ };
+ return {handoff,append,events,
+  prepare:()=>authenticateCreationPreparationOwner(entry as never,{get:async()=>metadata as never},metadata as never,new AbortController().signal,admission.operation_id),
+  verify:(rows:CreationJournalEventV2[]=events)=>assertProductionPhaseIntent(admission,state,rows,head)};
+}
+
+it("rechecks an approved preparation owner through its own unsent-model handoff until a new intent arrives",async()=>{
+ const f=approvedHandoffFixture(),owner=await f.prepare();
+ f.handoff();
+ await owner.check();
+ await expect(f.prepare()).resolves.toMatchObject({owner:owner.owner});
+ f.append("new_brief",{type:"user.message",text:"Change the boat"});
+ await expect(owner.check()).rejects.toThrow("creation_resource_preparation_intent_changed");
+});
+
+it("admits only the original approval handoff at the production intent boundary",()=>{
+ const f=approvedHandoffFixture(),handoff=f.handoff();
+ expect(()=>f.verify()).not.toThrow();
+ const previous=f.events.slice(0,-1);
+ expect(()=>f.verify([...previous,{...handoff,event_id:"other_approval"}])).toThrow("production_phase_unconsumed_intent");
+ expect(()=>f.verify([...previous,{...handoff,document_revision:handoff.document_revision+1}])).toThrow("production_phase_unconsumed_intent");
+ f.append("new_brief",{type:"user.message",text:"Change the boat"});
+ expect(()=>f.verify()).toThrow("production_phase_unconsumed_intent");
+ expect(()=>f.verify([...previous,handoff,{...handoff,sequence:handoff.sequence+1}])).toThrow("production_phase_unconsumed_intent");
 });

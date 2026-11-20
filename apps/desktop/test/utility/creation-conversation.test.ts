@@ -51,7 +51,7 @@ it("shows a durable model failure as an actionable conversation failure while pr
 it.each([
  ["OUTPUT_INVALID", "WORKFLOW_FAILED", "model_output_schema_mismatch", false],
  ["OUTPUT_REJECTED", "PROVIDER_REJECTED", "model_output_rejected", false],
- ["CONFIG_INVALID", "CONFIG_MISSING", "provider_configuration_invalid", false],
+ ["CONFIG_INVALID", "CONFIG_INVALID", "provider_configuration_invalid", false],
  ["CAPABILITY_UNAVAILABLE", "CONFIG_MISSING", "execution_model_unavailable", false],
  ["AUTHENTICATION_FAILED", "AUTH_FAILED", "provider_authentication_failed", false],
  ["PERMISSION_DENIED", "PROVIDER_REJECTED", "provider_permission_denied", false],
@@ -60,6 +60,14 @@ it.each([
 ])("preserves actionable safe model failure classification for %s", (failure,code,reason,retryable) => {
  const row=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:`Model request failed: ${failure}`}));
  expect(row?.payload).toEqual({type:"assistant.failure",stage:"conversation",code,reason,retryable});
+});
+it.each(["provider_credential_unavailable", "provider_endpoint_rejected"])("projects the local cause %s", configuration_issue => {
+ const row = projectCreationConversationEvent(event(2, {type: "model.failure", continuation_id: "run:1", request_event_id: "request:1", message: "Model request failed: CONFIG_INVALID", provider_phase: "connect", configuration_issue}));
+ expect(row?.payload).toMatchObject({code: "CONFIG_INVALID", reason: configuration_issue});
+});
+it("distinguishes transport configuration from missing credentials", () => {
+ const row = projectCreationConversationEvent(event(2, {type: "model.failure", continuation_id: "run:1", request_event_id: "request:1", message: "Model request failed: CONFIG_INVALID", provider_phase: "connect"}));
+ expect(row?.payload).toMatchObject({type: "assistant.failure", code: "CONFIG_INVALID", reason: "provider_connection_configuration_invalid", retryable: false});
 });
 it.each([
  ["provider_output_incomplete","WORKFLOW_FAILED","model_output_incomplete"],

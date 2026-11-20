@@ -1237,13 +1237,16 @@ describe("Kling Video protocol", () => {
     const http = new ScriptedHttp(accepted(), reply({
       code: 0,
       data: {
-        task_result: { videos: [{ url: first }, { url: second }] },
+        task_result: { videos: [{ url: first, duration: 5 }, { url: second }] },
+        model_name: "runtime-kling-19",
+        usage: { units: 4 },
         task_status: "succeed",
       },
     }));
     const harness = adapterFor(selectedModel, http);
 
-    await harness.adapter.generate(request(selectedModel), new AbortController().signal);
+    const result = await harness.adapter.generate(request(selectedModel), new AbortController().signal);
+    expect(result.reported_model_id).toBe("runtime-kling-19");
 
     expect(harness.materializer.requests).toHaveLength(1);
     expect(harness.materializer.requests[0]!.source).toEqual({

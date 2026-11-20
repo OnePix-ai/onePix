@@ -40,9 +40,9 @@ describe("bounded direct TTS response codecs", () => {
         binding: bindingFor("google-gemini-tts"),
         expectedFormat: "pcm-s16le-24000-mono",
         response: response(JSON.stringify({
-          created: "2026-08-19T00:00:00Z",
-          id: "interaction-safe",
-          model: "gemini-3.1-flash-tts-preview",
+          created: 1787100000,
+          model: "gemini-tts-backend-20261012",
+          usage: {future_counter:"unavailable"},
           object: "interaction",
           status: "completed",
           steps: [{
@@ -55,14 +55,14 @@ describe("bounded direct TTS response codecs", () => {
             }],
             type: "model_output",
           }],
-          updated: "2026-08-19T00:00:01Z",
+
         })),
       },
       {
         binding: bindingFor("minimax-tts"),
         expectedFormat: "auto",
         response: response(JSON.stringify({
-          base_resp: { status_code: 0, status_msg: "success" },
+          base_resp: { status_code: 0 },
           data: { audio: "01020304", status: 2 },
           extra_info: {
             audio_channel: 1,
@@ -87,18 +87,15 @@ describe("bounded direct TTS response codecs", () => {
             message: {
               audio: {
                 data: "AQIDBA==",
-                expires_at: null,
-                id: "audio-safe",
-                transcript: null,
+                expires_at: 1_787_078_400,
               },
               content: "",
               role: "assistant",
               tool_calls: null,
             },
           }],
-          created: 1_787_078_400,
-          id: "completion-safe",
-          model: "mimo-v2.5-tts",
+
+          model: "mimo-tts-release",
           object: "chat.completion",
           usage: {
             completion_tokens: 4,
@@ -114,6 +111,8 @@ describe("bounded direct TTS response codecs", () => {
     for (const fixture of fixtures) {
       const original = fixture.response.body;
       const decoded = decodeTtsResponse(fixture.binding, fixture.response);
+      const wire = fixture.response.headers["content-type"] === "application/json" ? JSON.parse(new TextDecoder().decode(original)) : {};
+      if (wire.model) expect(decoded).toHaveProperty("reported_model_id",wire.model);
       expect(decoded.kind).toBe("bytes");
       if (decoded.kind !== "bytes") throw new TypeError("Expected inline TTS audio");
       expect([...decoded.bytes]).toEqual([1, 2, 3, 4]);
@@ -123,6 +122,14 @@ describe("bounded direct TTS response codecs", () => {
       original.fill(9);
       expect([...decoded.bytes]).toEqual([1, 2, 3, 4]);
     }
+  });
+
+  it("decodes MiMo audio with null accompanying text", () => {
+    const wire = {
+      object: "chat.completion",
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: null, audio: { data: "AQIDBA==" } } }],
+    };
+    expect(decodeTtsResponse(bindingFor("xiaomi-mimo-tts"), response(JSON.stringify(wire)))).toMatchObject({ kind: "bytes", bytes: Uint8Array.of(1, 2, 3, 4) });
   });
 
   it.each([
@@ -158,14 +165,18 @@ describe("bounded direct TTS response codecs", () => {
     ["duplicate JSON key", "xiaomi-mimo-tts", response(
       '{"choices":[],"choices":[]}',
     )],
-    ["extra Gemini output", "google-gemini-tts", response(JSON.stringify({
+    ["invalid MiMo audio with null text", "xiaomi-mimo-tts", response(JSON.stringify({
+      object: "chat.completion",
+      choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: null, audio: { data: "invalid" } } }],
+    }))],
+    ["additional Gemini failure", "google-gemini-tts", response(JSON.stringify({
       created: "2026-08-19T00:00:00Z",
       id: "interaction-safe",
       model: "gemini-3.1-flash-tts-preview",
       object: "interaction",
       status: "completed",
       steps: [{ content: [{ data: "AQ==", mime_type: "audio/l16", type: "audio" }], type: "model_output" }],
-      unexpected: true,
+      error: {code:"failed"},
       updated: "2026-08-19T00:00:01Z",
     }))],
   ])("rejects %s", (_name, providerId, input) => {

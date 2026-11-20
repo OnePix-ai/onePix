@@ -1,3 +1,4 @@
+import { reportedModelIdSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import {
@@ -52,6 +53,8 @@ const singularInputKinds = new Set([
 ]);
 
 export const videoGenerationRequestSchema = z.object({
+  // Minimum source needed to cover an authored cut, including its trim-in.
+  minimum_duration_seconds: z.number().finite().positive().optional(),
   correlation_id: correlationIdSchema,
   height: dimensionSchema,
   inputs: z.array(videoGenerationInputSchema).max(50),
@@ -102,6 +105,7 @@ export const videoGenerationRequestSchema = z.object({
 export type VideoGenerationRequest = z.infer<typeof videoGenerationRequestSchema>;
 
 export const videoGenerationResultSchema = z.object({
+  reported_model_id: reportedModelIdSchema,
   adapter: adapterIdentitySchema,
   artifact: videoArtifactSchema,
   diagnostics: z.array(generationDiagnosticSchema),

@@ -76,12 +76,12 @@ describe("explicit bounded JSON Object verification", () => {
     expect(resolveModelCapability(profile, provenModel, "json_object")).toBe("supported");
     expect(resolveModelCapability(profile, { ...provenModel, model_id: responseModel }, "json_object")).toBe("unknown");
   });
-  it.each([undefined, "", "a".repeat(257)])("retains unknown for invalid response model metadata %s", async (responseModel) => {
+  it.each([undefined, "", "a".repeat(257)])("verifies the returned nonce regardless of model telemetry %s", async (responseModel) => {
     const h = harness(profileFor("openai"), async (input) => {
       const wire = JSON.parse(new TextDecoder().decode(completion(input).body)) as Record<string, unknown>;
       return response({ ...wire, model: responseModel });
     });
-    expect(await h.run()).toMatchObject({ state: "unknown", reason: "invalid-output" });
+    expect(await h.run()).toMatchObject({ state: "supported", reason: "verified-json-object" });
   });
   it.each([
     ["wrong nonce", (value: Record<string, unknown>) => ({ ...value, nonce: "wrong" })],

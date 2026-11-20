@@ -292,26 +292,37 @@ export class TaskResourceStore {
   async withStream<T>(referenceValue: ResourceRef, consume: (source: { readonly size: number; readonly sha256: string; readonly mediaType:string;readonly displayName:string; readonly chunks: AsyncIterable<Uint8Array> }) => Promise<T>, signal: AbortSignal = new AbortController().signal): Promise<T> {
     const reference = resourceRefSchema.parse(referenceValue);
     return withProcessTaskLock(this.#tasksRoot, reference.task_id, async () => {
-      throwIfAborted(signal);
-      const task = await getExistingTaskDirectory(this.#tasksRoot, reference.task_id);
-      if (!task) throw new StorageFailure();
-      const manifest = await loadManifest(task, reference.task_id);
-      const matches = manifest.resources.filter(record => record.task_id === reference.task_id && record.id === reference.id && record.digest === reference.digest && record.schema_version === reference.schema_version);
-      if (matches.length !== 1) throw new StorageFailure();
-      const record = matches[0]!, directory = await getResourceDirectory(task);
-      if (!directory) throw new StorageFailure();
+      const source = await this.#openStream(reference, signal);
       let completed = false;
       async function* chunks() {
-        for await (const chunk of resourceChunks(directory!, record, signal)) yield chunk;
+        yield* source.chunks;
         completed = true;
       }
       const stream = chunks();
       try {
-        const result = await consume({ size: record.size, sha256: record.digest, mediaType:record.media_type,displayName:record.display_name,chunks: stream });
+        const result = await consume({ ...source, chunks: stream });
         if (!completed) throw new StorageFailure();
         return result;
       } finally { await stream.return(undefined); }
     });
+  }
+
+  /** Immutable, digest-checked chunks for a destination that takes the same task lock. */
+  async snapshotStream(referenceValue: ResourceRef, signal: AbortSignal) {
+    const reference = resourceRefSchema.parse(referenceValue);
+    return withProcessTaskLock(this.#tasksRoot, reference.task_id, () => this.#openStream(reference, signal));
+  }
+
+  async #openStream(reference: ResourceRef, signal: AbortSignal) {
+    throwIfAborted(signal);
+    const task = await getExistingTaskDirectory(this.#tasksRoot, reference.task_id);
+    if (!task) throw new StorageFailure();
+    const manifest = await loadManifest(task, reference.task_id);
+    const matches = manifest.resources.filter(record => record.task_id === reference.task_id && record.id === reference.id && record.digest === reference.digest && record.schema_version === reference.schema_version);
+    if (matches.length !== 1) throw new StorageFailure();
+    const record = matches[0]!, directory = await getResourceDirectory(task);
+    if (!directory) throw new StorageFailure();
+    return {size: record.size, sha256: record.digest, mediaType: record.media_type, displayName: record.display_name, chunks: resourceChunks(directory, record, signal)};
   }
 
   async resolve(
@@ -477,7 +488,12 @@ async function importResource(
       await unlink(temporaryPath);
       temporaryCreated = false;
       const record = existing[0]!;
-      await readResource(resourceDirectory, record, signal);
+      if (MEDIA_TYPES.has(record.media_type) && record.size > MAX_TASK_RESOURCE_BYTES) {
+        // Drain the verified stream to check the existing immutable file without buffering a second copy.
+        for await (const _chunk of resourceChunks(resourceDirectory, record, signal)) { /* verified at EOF */ }
+      } else {
+        await readResource(resourceDirectory, record, signal);
+      }
       return resourceRefSchema.parse({
         digest: record.digest,
         id: record.id,

@@ -34,6 +34,7 @@ import {
   type ProviderSemaphoreClock,
   type ResolvedWorkflowResource,
 } from "@onepix/provider-adapters";
+import { comfyUiPromptResponseSchema, parseComfyUiHistory } from "../src/comfyui/schemas.js";
 import { ComfyUiLocalTransport } from "@onepix/provider-adapters/node";
 import {
   createLocalServiceCapability,
@@ -51,6 +52,22 @@ const OTHER_TASK_ID = "task_01j00000000000000000000001" as const;
 const CORRELATION_ID = "correlation_01j00000000000000000000000" as const;
 const PROMPT_ID = "prompt_01";
 const CLIENT_ID = "client_01j00000000000000000000000";
+
+it("accepts an acknowledged prompt and its validated output independently of optional scheduler metadata", () => {
+  expect(comfyUiPromptResponseSchema.parse({prompt_id:PROMPT_ID,number:-0.5,node_errors:{}})).toEqual({prompt_id:PROMPT_ID});
+  const history = { [PROMPT_ID]: {outputs:{},status:{completed:true,status_str:"success"},meta:{execution_ms:9}} };
+  expect(parseComfyUiHistory(new TextEncoder().encode(JSON.stringify(history)),PROMPT_ID)).toMatchObject({completed:true});
+});
+
+it("extracts only the bound media file fields from a video node's preview descriptor", () => {
+  const file = { filename: "shot.mp4", subfolder: "", type: "output" };
+  const history = { [PROMPT_ID]: {
+    outputs: { "3": { gifs: [{ ...file, format: "video/h264-mp4", frame_rate: 24 }] } },
+    status: { completed: true, status_str: "success" },
+  } };
+  const body = new TextEncoder().encode(JSON.stringify(history));
+  expect(parseComfyUiHistory(body, PROMPT_ID)?.outputs["3"]?.gifs).toEqual([file]);
+});
 
 const MODEL: ModelDescriptor = {
   adapter: ADAPTER,

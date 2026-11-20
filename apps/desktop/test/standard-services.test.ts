@@ -334,6 +334,15 @@ describe("Utility Standard service assembly", () => {
     }
   });
 
+  it("reports only recognized Ark video submit limits while keeping them retryable", () => {
+    const failure = createProviderFailure({adapter:{id:"volcengine-agent-plan",version:"1.0.0"},provider_id:"volcengine-agent-plan",
+      phase:"submit",code:"RATE_LIMITED",retryable:true,correlation_id:"correlation_01k00000000000000000000000",detail:"ARK_VIDEO_RATE_LIMIT:plan_quota"});
+    expect(mapProviderFailure(failure,"Video")).toEqual({code:"PROVIDER_RATE_LIMITED",retryable:true,message:"The video provider reports that the Agent Plan quota is exhausted"});
+    for (const change of [{phase:"poll" as const},{detail:"ARK_VIDEO_RATE_LIMIT:plan_quota\nprivate"},{adapter:{id:"another",version:"1.0.0"}},{provider_id:"another"}]) {
+      expect(mapProviderFailure({...failure,...change},"Video").message).toBe("Video provider rate limit exceeded");
+    }
+  });
+
   it("shows a safe HTTP status for a rejected Provider request", () => {
     expect(mapProviderFailure(createProviderFailure({
       adapter: { id: "fixture-image", version: "1.0.0" },
@@ -1873,7 +1882,10 @@ it("rejects conflicting records occupying one canonical Speech identity",async()
  await expect(fixture.taskServices.create(lease.lease).services.assets.synthesizeSpeech(speechRequest("Conflicting metadata",lease.speechSelection),new AbortController().signal)).rejects.toThrow("Artifact manifest correlation failed");
 });
 
-it.each([[false, true], [true, true], [true, false]] as const)("keeps requested video dimensions strict unless source dimensions are explicitly retained (%s, first-frame=%s)", async (retain, firstFrame) => {
+it.each([
+  [false, true, undefined], [true, true, undefined], [true, false, undefined],
+  [true, true, 5], [true, true, 5.2],
+] as const)("checks required video duration and honors source dimension policy (%s, first-frame=%s, minimum=%s)", async (retain, firstFrame, minimum) => {
   const store = memoryArtifacts({ now: () => new Date("2026-10-27T00:00:00Z") });
   const adapter = { id: "fixture-direct", version: "1.0.0" };
   const selection = { model_id: "source-video", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "fixture-direct" };
@@ -1889,9 +1901,10 @@ it.each([[false, true], [true, true], [true, false]] as const)("keeps requested 
     }]),
   });
   const result = visual.generateVideo({ correlation_id: `correlation_${"a".repeat(26)}`, task_id: taskId, width: 1280, height: 720,
+    ...(minimum === undefined ? {} : { minimum_duration_seconds: minimum }),
     prompt: "First-frame motion", selection, parameters: {}, inputs: firstFrame ? [{ kind: "first_frame", resource: resourceRefSchema.parse({ schema_version: 1, task_id: taskId, id: `res_${"a".repeat(26)}`, digest: "a".repeat(64) }) }] : [] },
     new AbortController().signal, retain ? { dimensions: "provider" } : undefined);
-  if (retain && firstFrame) await expect(result).resolves.toMatchObject({ artifact: { kind: "video" } });
+  if (retain && firstFrame && (minimum === undefined || minimum <= 5)) await expect(result).resolves.toMatchObject({ artifact: { kind: "video" } });
   else await expect(result).rejects.toMatchObject({ code: firstFrame ? "WORKFLOW_FAILED" : "CONFIG_MISSING" });
   if (!firstFrame) expect(await store.list(taskId)).toEqual([]);
 });

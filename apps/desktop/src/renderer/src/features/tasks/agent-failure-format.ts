@@ -56,6 +56,7 @@ export function agentDiagnosticFailureLabel(
     readonly reason: unknown;
     readonly stage: unknown;
   };
+  if (diagnostic.reason === "stale_context" && diagnostic.stage === "plan_validation") return t("agent.failure.staleReviewedPlan");
   if (diagnostic.reason === "model_output_schema_mismatch") {
     const correction = planningCorrection(error.diagnostic.planning_feedback, t);
     if (correction) return correction;
@@ -65,7 +66,7 @@ export function agentDiagnosticFailureLabel(
   return t("agent.failure.message", {
     action: t(action ?? "agent.failure.action.update"),
     code: safeDiagnosticCode(diagnostic.reason),
-    reason: t(reason ?? "agent.failure.reason.unknown"),
+    reason: t(reason ?? "agent.failure.reason.unknown").replace(/[.。]$/u, ""),
     stage: agentFailureStageLabel(diagnostic.stage, t),
   });
 }
@@ -100,6 +101,10 @@ function agentFailureReasonKey(reason: unknown): MessageKey | undefined {
     case "prompt_too_large": return "agent.failure.reason.promptTooLarge";
     case "provider_authentication_failed": return "agent.failure.reason.providerAuthenticationFailed";
     case "provider_configuration_invalid": return "agent.failure.reason.providerConfigurationInvalid";
+    case "provider_endpoint_rejected": return "taskSession.failure.reason.endpointRejected";
+    case "provider_credential_unavailable": return "taskSession.failure.reason.credentialUnavailable";
+    case "provider_connection_configuration_invalid": return "taskSession.failure.reason.connectionConfigurationInvalid";
+    case "planning_model_unavailable": return "agent.failure.reason.planningModelUnavailable";
     case "provider_network_unavailable": return "agent.failure.reason.providerNetworkUnavailable";
     case "provider_permission_denied": return "agent.failure.reason.providerPermissionDenied";
     case "provider_quota_exceeded": return "agent.failure.reason.providerQuotaExceeded";
@@ -123,6 +128,10 @@ function agentFailureActionKey(
     case "invalid_planning_input": return "agent.failure.action.checkSettings";
     case "prompt_too_large": return "agent.failure.action.reduceContext";
     case "provider_configuration_invalid": return "agent.failure.action.reconfigureProvider";
+    case "provider_endpoint_rejected":
+    case "provider_connection_configuration_invalid": return "taskSession.failure.action.checkConnectionSettings";
+    case "provider_credential_unavailable": return "taskSession.failure.action.checkProvider";
+    case "planning_model_unavailable": return "agent.failure.action.changeModel";
     case "provider_authentication_failed":
     case "provider_permission_denied":
       return "agent.failure.action.checkSettings";

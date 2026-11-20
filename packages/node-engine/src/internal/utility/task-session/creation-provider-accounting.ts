@@ -1,6 +1,6 @@
 import {taskOwnershipScope} from "@onepix/domain";
 import {workflowSubmitRequestSchema,workflowSubmissionSchema,providerFailureSchema,providerProfileIdSchema} from "@onepix/model-ports";
-import {readArkImageSubmitRejection,readDashScopeImageLocalRejection,readDashScopeVideoSubmitRejection,readWaveSpeedVideoSubmitRejection} from "@onepix/provider-adapters";
+import {readArkImageSubmitRejection,readArkVideoRateLimitRejection,readDashScopeImageLocalRejection,readDashScopeVideoSubmitRejection,readWaveSpeedVideoSubmitRejection} from "@onepix/provider-adapters";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
 import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
 import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
@@ -19,7 +19,7 @@ import type {AcceptedVideoRecovery} from "../provider/host.js";
 import type {ArtifactStore} from "@onepix/application";
 import type {StandardArtifactManifestRegistry} from "../standard/media-service.js";
 import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
-import {verifyCreationProviderLocalUnsent} from "./creation-provider-local-unsent.js";
+import {arkVideoRateLimitReceiptSchema,verifyCreationProviderRetryableRejection} from "./creation-provider-local-unsent.js";
 export interface CreationProductionRequestAuthority {verifyRequest(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;}
 export interface CreationProviderAccountingOptions {outputHandoff?:{run<T>(owner:import("@onepix/provider-adapters").DirectMediaTaskOutputOwner,dispatch:()=>Promise<T>):Promise<T>};revisions?:{resolve:import("../short-drama/voice-revision.js").NativeVoiceRevisions["accounting"]};series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall"|"acknowledgeResult">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -45,13 +45,24 @@ const waveSpeedSubmitRejectionSchema=waveSpeedRejectionSchema.extend({
  http_status:z.union([z.literal(200),z.literal(400),z.literal(401),z.literal(402),z.literal(403),z.literal(404),z.literal(405),z.literal(413),z.literal(415),z.literal(422),z.literal(429)]),
 }).strict();
 const waveSpeedFallbackRejectionSchema=waveSpeedSubmitRejectionSchema.refine(row=>row.fallback_reason===undefined||row.http_status===405&&row.failure_class==="invalid_request"&&row.code==="UPSTREAM_REJECTED"&&row.adapter.id==="wavespeed-avatar"&&row.adapter.version==="1.0.0");
-const submitFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-submit-failure"),rejection:z.discriminatedUnion("kind",[submitRejectionSchema,arkImageRejectionSchema,waveSpeedFallbackRejectionSchema])}).strict();
+const submitFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-submit-failure"),rejection:z.discriminatedUnion("kind",[submitRejectionSchema,arkImageRejectionSchema,arkVideoRateLimitReceiptSchema.shape.rejection,waveSpeedFallbackRejectionSchema])}).strict();
 const localImageRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_ms:true}).extend({
  schema_version:z.literal(1),kind:z.literal("dashscope-image-local-rejection"),
  code:z.literal("CONFIG_INVALID"),phase:z.literal("configure"),retryable:z.literal(false),
  request_digest:z.string().regex(/^[a-f0-9]{64}$/u),task_id:taskIdSchema,profile_id:providerProfileIdSchema,model_id:z.string().min(1).max(128),
 }).strict();
 const localFailureReceiptSchema=resultSchema.omit({output:true,kind:true}).extend({kind:z.literal("creation-provider-local-failure"),rejection:z.discriminatedUnion("kind",[localImageRejectionSchema,waveSpeedLocalRejectionSchema])}).strict();
+/** Observe the original call's returned media without re-opening the provider or reading the media bytes. */
+export async function observeCreationMediaResult(call:NonNullable<import("@onepix/application").CreationStateV2["operations"][number]["provider_calls"]>[number],
+ resolve:import("./creation-provider-local-unsent.js").CreationLocalUnsentResolver,signal:AbortSignal):Promise<boolean>{
+ if(call.status!=="succeeded"||call.result_ref?.task_id!==call.provider_task_id)return false;
+ const saved=await resolve(call.result_ref,signal);
+ const proof=resultSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(saved.bytes)));
+ if(proof.call_id!==call.id||proof.request_digest!==call.request_digest||proof.provider_task_id!==call.provider_task_id||proof.provider_snapshot_digest!==call.provider_snapshot_digest)return false;
+ const schema=call.capability==="video"?videoGenerationResultSchema:call.capability==="image"?imageGenerationResultSchema:call.capability==="speech"?speechSynthesisResultSchema:undefined;
+ const output=schema?.safeParse(proof.output);
+ return output?.success===true && output.data.artifact.task_id===call.provider_task_id && output.data.diagnostics.length===0;
+}
 async function verifiedOriginalArtifact(store:NonNullable<CreationProviderAccountingOptions["originalArtifacts"]>["store"],capability:string,raw:unknown,taskId:string,before?:readonly import("@onepix/domain").ArtifactRecord[]){
  const speech=capability==="speech"?speechSynthesisResultSchema.parse(raw):undefined;
  const output=speech??(capability==="image"?imageGenerationResultSchema.parse(raw):videoGenerationResultSchema.parse(raw)),artifact=artifactRefSchema.parse(output.artifact);
@@ -201,7 +212,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   }
   let reservation:Awaited<ReturnType<typeof service.reserveProviderCall>>|undefined;
   for(let attempt=0;attempt<8;attempt++)try{reservation=revision?await service.reserveProductionRevisionCall(callInput,async()=>{await revision.verify();await authority(true);}):await service.reserveProviderCall(callInput,async(_state,_operation,prior)=>{
-   await verifyCreationProviderLocalUnsent({call:prior,snapshot:input.snapshot,request:input.request,resolve:(ref,active)=>options.resources.resolve(ref,active)},signal);
+   await verifyCreationProviderRetryableRejection({call:prior,snapshot:input.snapshot,request:input.request,resolve:(ref,active)=>options.resources.resolve(ref,active)},signal,()=>entry.dependencies.clock.now().getTime());
    await authority(true);
   });break;}catch(error){if(!(error instanceof CreationSessionError)||error.code!=="REVISION_CONFLICT"||attempt===7)throw error;}
   if(!reservation)throw Error("creation_provider_reservation_conflict");
@@ -245,7 +256,7 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
     }
    }catch{/* Missing durable original refusal evidence must retain uncertainty. */}
    if(input.capability==="video"&&!recovered)try{
-    const rejection=hash(input.request)===identity.request_digest?(readDashScopeVideoSubmitRejection(error,input.request)??readWaveSpeedVideoSubmitRejection(error,input.request)):undefined;
+    const rejection=hash(input.request)===identity.request_digest?(readDashScopeVideoSubmitRejection(error,input.request)??readWaveSpeedVideoSubmitRejection(error,input.request)??readArkVideoRateLimitRejection(error,input.request)):undefined;
     if(rejection){
      const local=rejection.kind==="wavespeed-video-submit-rejection"&&rejection.disposition==="local-unsent";
      const receipt=(local?localFailureReceiptSchema:submitFailureReceiptSchema).parse({schema_version:1,kind:local?"creation-provider-local-failure":"creation-provider-submit-failure",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,rejection});

@@ -57,6 +57,7 @@ export {
 export {
   providerFailureCodeSchema,
   providerFailurePhaseSchema,
+  providerLocalConfigurationIssueSchema,
   providerFailureSchema,
   ProviderOperationError,
   type ProviderFailure,

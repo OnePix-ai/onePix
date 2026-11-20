@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { createHash } from "node:crypto";
 import {
   imageGenerationRequestSchema,
@@ -113,6 +114,7 @@ type DashScopeImageParameters = {
 };
 
 type DashScopeImageProviderResult = {
+  readonly reportedModelId?: string | undefined;
   readonly url: string;
 };
 
@@ -260,7 +262,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
               ? dashScopeQwenImageSyncResponseSchema
               : dashScopeImageSyncResponseSchema
           ).parse(parseDashScopeProviderJson(response.body));
-          return { url: parsed.output.choices[0]!.message.content[0]!.image };
+          return { url: parsed.output.choices[0]!.message.content[0]!.image, reportedModelId: readReportedModelId(parsed.model) };
         } catch {
           throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
         }
@@ -377,6 +379,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     }
     return imageGenerationResultSchema.parse({
+      ...(materialized.reported_model_id === undefined ? {} : { reported_model_id: materialized.reported_model_id }),
       adapter: this.#profile.adapter,
       artifact: materialized.artifact,
       diagnostics: [],
@@ -417,7 +420,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
         case "SUCCEEDED":
           return {
             kind: "succeeded",
-            result: { url: parsed.output.choices[0]!.message.content[0]!.image },
+            result: { url: parsed.output.choices[0]!.message.content[0]!.image, reportedModelId: readReportedModelId(parsed.model) },
           };
         case "CANCELED":
           return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
@@ -547,6 +550,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     );
     if (materialized.kind !== "image") throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     return imageGenerationResultSchema.parse({
+      ...(materialized.reported_model_id === undefined ? {} : { reported_model_id: materialized.reported_model_id }),
       adapter: this.#profile.adapter,
       artifact: materialized.artifact,
       diagnostics: [],
@@ -605,7 +609,8 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     }
 
     try {
-      return verifyDirectMediaMaterializedResult(materializationRequest, materialized);
+      const verified = verifyDirectMediaMaterializedResult(materializationRequest, materialized);
+      return providerResult.reportedModelId === undefined ? verified : { ...verified, reported_model_id: providerResult.reportedModelId };
     } catch {
       throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
     }

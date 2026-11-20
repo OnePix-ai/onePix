@@ -181,6 +181,12 @@ export function assertExecutionSelectionsMatchPolicy(
   context: ExecutionPolicyContext,
 ): void {
   const uses = projectAgentExecutionCapabilities(execution);
+  for (const {selection,video_size} of uses) {
+    if (video_size && !context.capability_catalog.some(entry =>
+      selectionMatchesCatalogEntry(selection,entry) &&
+      entry.direct_video?.output_sizes.some(size => size.width === video_size.width && size.height === video_size.height)
+    )) throw new Error(`Native video size ${video_size.width}×${video_size.height} is unavailable for the selected direct video model`);
+  }
   if (context.resolved_model_policy === undefined) {
     for (const use of uses) {
       if (!context.capability_catalog.some((entry) =>
@@ -301,7 +307,7 @@ export class PlanValidator {
     if(validation.request.constraints.creation_work!==undefined)assertCreationPlanningWorkPipeline(validation.request.constraints.creation_work,execution.kind,execution.kind==="short-drama"?execution.input:undefined,execution.kind==="short-drama"||execution.kind==="asset-preparation"||execution.kind==="series-production"?execution.input.work:undefined);
     if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama")assertCreationPlanningWorkNativeContinuity(validation.request.constraints.creation_work,execution.input);
     if (validation.request.constraints.creation_work !== undefined && (execution.kind === "standard" || execution.kind === "asset-based")) {
-      assertCreationPlanningWorkAuthoring(validation.request.constraints.creation_work, execution.input.authoring);
+      assertCreationPlanningWorkAuthoring(validation.request.constraints.creation_work, execution.input.authoring, execution.kind);
     }
     assertExecutionSelectionsMatchPolicy(execution, validation.context);
     const expectedPipelineId = pipelineForExecution(execution);

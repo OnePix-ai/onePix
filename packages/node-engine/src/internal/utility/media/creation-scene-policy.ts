@@ -1,7 +1,7 @@
 import type { CreationCompositionAdmission } from "@onepix/application";
 import { authoredSceneText, type VideoCreationDocumentV2 } from "@onepix/domain";
 import { styleRenderBudgetSchema } from "@onepix/library-management";
-import { compositionLimits, mediaLimits } from "@onepix/media";
+import { compositionInputsFit, compositionLimits, mediaLimits } from "@onepix/media";
 import { compositionDigest } from "./creation-composition-authority.js";
 
 // Visible titles come from an explicit verified recipe; brief titles remain metadata.
@@ -38,5 +38,5 @@ export function assertCreationSceneCapacity(document: VideoCreationDocumentV2): 
  const sources=new Set([...visualSources,...audioSources]);
  const rasters=rows.reduce((n,text)=>n+text.length,0);
  const output=document.brief.output;
- if(rows.some(text=>text.length+1>16)||rasters>compositionLimits.maxRasterPlanes||visualSources.size*2+audioSources.size*8+rasters*2>compositionLimits.maxInputArguments||sources.size>compositionLimits.maxSources||document.timeline.clips.length>compositionLimits.maxClips||document.audio_tracks.reduce((n,track)=>n+track.clips.length,0)>compositionLimits.maxAudioClips||output.duration_frames>compositionLimits.maxFrames||BigInt(output.duration_frames)*BigInt(output.fps.denominator)>BigInt(compositionLimits.maxDurationSeconds)*BigInt(output.fps.numerator))throw Error("Creation scene exceeds finite composition capacity");
+ if(rows.some(text=>text.length+1>16)||rasters>compositionLimits.maxRasterPlanes||!compositionInputsFit(visualSources.size,audioSources.size,rasters)||sources.size>compositionLimits.maxSources||document.timeline.clips.length>compositionLimits.maxClips||document.audio_tracks.reduce((n,track)=>n+track.clips.length,0)>compositionLimits.maxAudioClips||output.duration_frames>compositionLimits.maxFrames||BigInt(output.duration_frames)*BigInt(output.fps.denominator)>BigInt(compositionLimits.maxDurationSeconds)*BigInt(output.fps.numerator))throw Error("Creation scene exceeds finite composition capacity");
 }

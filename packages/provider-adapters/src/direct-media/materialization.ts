@@ -1,3 +1,4 @@
+import { reportedModelIdSchema } from "@onepix/domain";
 import { isCanonicalBase64 } from "../core/base64.js";
 import {assertAssetMediaRoute} from "@onepix/application";
 import {
@@ -123,6 +124,7 @@ export interface DirectMediaResourceResolver {
 
 const dimensionSchema = z.number().int().positive().max(16_384);
 const imageMaterializedResultSchema = z.object({
+  reported_model_id: reportedModelIdSchema,
   artifact: generationArtifactRefSchema,
   height: dimensionSchema,
   kind: z.literal("image"),
@@ -139,6 +141,7 @@ const imageMaterializedResultSchema = z.object({
 });
 
 const videoMaterializedResultSchema = z.object({
+  reported_model_id: reportedModelIdSchema,
   artifact: generationArtifactRefSchema,
   duration_seconds: z.number().finite().positive(),
   height: dimensionSchema,

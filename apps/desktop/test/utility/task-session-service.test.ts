@@ -641,7 +641,7 @@ describe("UtilityTaskSessionService", () => {
       .resolves.toMatchObject({ phase: "awaiting_approval" });
   });
 
-  it("keeps a failed planning attempt retryable and exposes its safe diagnostic", async () => {
+  it("preserves the safe diagnostic and retryability of a failed planning attempt", async () => {
     const { conversations, decide, plan, service } = harness();
     decide.mockResolvedValueOnce({
       assistant_message: "方案已准备好，请确认后执行。",
@@ -651,7 +651,8 @@ describe("UtilityTaskSessionService", () => {
     });
     plan.mockResolvedValueOnce({
       agent_session_id: `agt_${"d".repeat(32)}`,
-      failure_code: "provider_configuration_invalid",
+      failure_code: "provider_endpoint_rejected",
+      error:{code:"provider_error",retryable:false,diagnostic:{schema_version:1,stage:"model_planning",reason:"provider_endpoint_rejected"}},
       status: "failed",
     });
     await service.createAgent(createRequest());
@@ -668,8 +669,8 @@ describe("UtilityTaskSessionService", () => {
     expect(result.plan).toBeUndefined();
     expect(conversations.values.get(taskSessionId)?.at(-1)?.payload).toEqual({
       code: "WORKFLOW_FAILED",
-      reason: "provider_configuration_invalid",
-      retryable: true,
+      reason: "provider_endpoint_rejected",
+      retryable: false,
       stage: "planning",
       type: "assistant.failure",
     });

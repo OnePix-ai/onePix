@@ -27,8 +27,8 @@ it("does not expose an unused vector-model setting or invoke a model when saving
 it("keeps a pending configured planning default selected and saves it without replacing it", async () => {
   const template = providerTemplateById("aliyun-token-plan-personal");
   const profile = createProfileFromTemplate({ alias: "Studio", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });
-  const renderer = sanitizeProviderProfileForRenderer({ ...profile, enabled: true, credential_ref: `credential_${"b".repeat(26)}`, models: parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({ object: "list", data: [{ object: "model", id: "arbitrary-model" }] }))) }, template);
-  const model = renderer.models[0]!;
+  const renderer = sanitizeProviderProfileForRenderer({ ...profile, enabled: true, credential_ref: `credential_${"b".repeat(26)}`, models: parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({ object: "list", data: [{ object: "model", id: "arbitrary-text-model" }] }))) }, template);
+  const model = renderer.models.find(candidate => candidate.model_id === "arbitrary-text-model")!;
   const selection = { model_id: model.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id };
   const settings = { defaults: {}, agent_defaults: { planning: selection } };
   const saved = vi.fn(async command => command);
@@ -47,21 +47,22 @@ it("keeps a pending configured planning default selected and saves it without re
 it("automatically verifies only the newly selected planning model and displays a red failure beside it",async()=>{
  const template=providerTemplateById("aliyun-token-plan-personal");
  const base=createProfileFromTemplate({alias:"Studio",profile_id:`provider_profile_${"a".repeat(26)}`,template_id:template.template_id});
- const renderer=sanitizeProviderProfileForRenderer({...base,enabled:true,credential_ref:`credential_${"b".repeat(26)}`,models:parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({object:"list",data:[{object:"model",id:"future-a"},{object:"model",id:"future-b"}]})))},template);
+ const renderer=sanitizeProviderProfileForRenderer({...base,enabled:true,credential_ref:`credential_${"b".repeat(26)}`,models:parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({object:"list",data:[{object:"model",id:"future-text-a"},{object:"model",id:"future-text-b"}]})))},template);
  let complete!:(value:unknown)=>void;
  const probe=vi.fn(()=>new Promise(resolve=>{complete=resolve;}));
  const api={providers:{probeModelCapabilities:probe,setGlobalModelSettings:vi.fn(async value=>value),settings:vi.fn(async()=>({profiles:[renderer]}))}} as unknown as Window["onePix"];
  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} settings={{defaults:{},agent_defaults:{}}} templates={[template]}/>);
  expect(probe).not.toHaveBeenCalled();
- const selection={model_id:"future-b",profile_id:base.profile_id,provider_id:base.provider_id};
+ const selection={model_id:"future-text-b",profile_id:base.profile_id,provider_id:base.provider_id};
  await userEvent.selectOptions(screen.getByRole("combobox",{name:"Agent planning model"}),globalModelSelectionKey(selection));
  await vi.waitFor(()=>expect(probe).toHaveBeenCalledOnce());
- expect(probe).toHaveBeenCalledWith({schema_version:1,profile_id:base.profile_id,model_id:"future-b",reuse_verified:true,probe_authorization:{max_calls:1,allow_unknown_cost:true}});
+ expect(probe).toHaveBeenCalledWith({schema_version:1,profile_id:base.profile_id,model_id:"future-text-b",reuse_verified:true,probe_authorization:{max_calls:1,allow_unknown_cost:true}});
  expect(screen.getByRole("status").textContent).toMatch(/verifying/i);
- complete({schema_version:1,profile_id:base.profile_id,model_id:"future-b",snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1,feature:"json_object",state:"unsupported",source:"probe",execution_fingerprint:renderer.models.find(entry=>entry.model_id==="future-b")!.planning_verification_key!,observed_at:"2026-10-23T00:00:00.000Z",reason:"unsupported-response-format"}});
+ complete({schema_version:1,profile_id:base.profile_id,model_id:"future-text-b",snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1,feature:"json_object",state:"unsupported",source:"probe",execution_fingerprint:renderer.models.find(entry=>entry.model_id==="future-text-b")!.planning_verification_key!,observed_at:"2026-10-23T00:00:00.000Z",reason:"unsupported-response-format"}});
  await vi.waitFor(()=>expect(screen.getByRole("alert").className).toContain("error-text"));
  expect(screen.getByRole("alert").textContent).toMatch(/JSON/);
  expect(probe).toHaveBeenCalledOnce();
+ expect(api.providers.setGlobalModelSettings).not.toHaveBeenCalled();
 });
 
 it("removes the last managed tool while preserving thinking intent", async () => {

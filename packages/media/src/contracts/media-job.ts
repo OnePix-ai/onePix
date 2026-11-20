@@ -4,7 +4,7 @@ import { artifactRefSchema, resourceRefSchema, taskIdSchema } from "@onepix/doma
 
 import { normalizedProbeSchema, type NormalizedProbe } from "./probe.js";
 import { matchesFrameRate } from "./frame-rate.js";
-import { compositionJobFields } from "./composition.js";
+import { compositionJobFields, compositionLimits } from "./composition.js";
 
 const mediaRefSchema = z.union([artifactRefSchema, resourceRefSchema]);
 const audioArtifactRefSchema = artifactRefSchema.refine((ref) => ref.kind === "audio", {
@@ -432,8 +432,8 @@ const downloadJobSchema = z
 
 const compositionThumbnailJobSchema = z.object({
   kind: z.literal("compositionThumbnail"), operation: z.literal("extract_verified_frame"),
-  video: videoArtifactRefSchema, parent_frames: z.number().int().positive().max(3600),
-  frame: z.number().int().nonnegative().max(3599), width: mediaDimensionSchema, height: mediaDimensionSchema,
+  video: videoArtifactRefSchema, parent_frames: z.number().int().positive().max(compositionLimits.maxFrames),
+  frame: z.number().int().nonnegative().max(compositionLimits.maxFrames - 1), width: mediaDimensionSchema, height: mediaDimensionSchema,
   fit: z.enum(["contain", "cover"]), output: imageIntendedArtifactSchema,
 }).strict().superRefine((job, context) => {
   if (job.frame >= job.parent_frames || job.video.task_id !== job.output.task_id || job.width * job.height > 1920 * 1920)

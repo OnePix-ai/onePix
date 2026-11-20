@@ -44,7 +44,7 @@ it("admits a locked absence of captions for a silent draft shot", () => {
 });
 it("rejects known layer or argument capacity before any provider/media preparation",()=>{
  expect(()=>{const f=fixture(16);assertDramaAuthoringCapacity(f.document,f.input,f.script);}).toThrow("drama_authoring_composition_capacity");
- const f=fixture(21);f.input.shots[1]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(0,11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));f.input.shots[2]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));
+ const f=fixture(23);f.input.shots[1]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(0,11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));f.input.shots[2]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));
  expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_composition_capacity");
 });
 it("refuses to discard an ordinary authored caption or removed custom cue before media effects",()=>{

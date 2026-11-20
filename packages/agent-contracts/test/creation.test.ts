@@ -14,6 +14,14 @@ it("retains finite exact video input roles without granting reference counts or 
   expect(agentCapabilityCatalogEntrySchema.safeParse({ ...entry, video_input_roles: ["reference_image", "reference_image"] }).success).toBe(false);
   expect(agentCapabilityCatalogEntrySchema.safeParse({ ...entry, capabilities: ["text"], video_input_roles: ["reference_image"] }).success).toBe(false);
 });
+it("binds Standard video limits only to the retained direct roles and their own pipeline", () => {
+  const entry = { alias: "Saved", capabilities: ["video"], model_display_name: "Video", model_id: "fixture", profile_id: `provider_profile_${"a".repeat(26)}`, provider_display_name: "Studio", provider_id: "studio", video_input_roles: ["first_frame","reference_image"] };
+  const direct_video = {max_reference_images: 2, max_reference_audio: 0, frames_and_references: "separate", last_frame_requires_first: true, audio_reference_requires_image: false, native_audio: true, default_generate_audio: true, output_sizes: [{width:1920,height:1080}], min_duration_seconds:4,max_duration_seconds:15};
+  expect(agentCapabilityCatalogEntrySchema.parse({...entry, direct_video}).direct_video).toEqual(direct_video);
+  expect(agentCapabilityCatalogEntrySchema.safeParse({...entry, video_input_roles: ["first_frame"], direct_video}).success).toBe(false);
+  expect(agentCapabilityCatalogEntrySchema.safeParse({...entry, direct_video, workflow: {display_name:"Workflow",workflow_id:"flow"}}).success).toBe(false);
+  expect(agentCapabilityCatalogEntrySchema.safeParse({...entry, direct_video: {...direct_video, native_audio: false}}).success).toBe(false);
+});
 function document() {
   return videoCreationDocumentSchema.parse({
     schema_version: 2, work_kind: "video", id: "work-demo", revision: 0,

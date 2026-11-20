@@ -731,6 +731,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     const materialized = directMediaMaterializedResultSchema.parse({
       artifact: output.artifact, task_id: output.task_id, width: output.width, height: output.height,
       mime_type: output.mime_type, kind,
+      ...(output.reported_model_id === undefined ? {} : { reported_model_id: output.reported_model_id }),
       ...(kind === "video" ? { duration_seconds: output.duration_seconds } : {}),
     });
     if (request.task_id !== materialized.task_id) throw new UtilityProviderHostError("CONFIG_INVALID");

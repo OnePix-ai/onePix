@@ -331,6 +331,7 @@ export class DirectTtsAdapter implements SpeechSynthesisPort {
       const result = speechSynthesisResultSchema.safeParse({
         adapter: this.#profile.adapter,
         ...finalized,
+        ...(decoded.reported_model_id ? { reported_model_id: decoded.reported_model_id } : {}),
         diagnostics: [],
       });
       if (!result.success) {

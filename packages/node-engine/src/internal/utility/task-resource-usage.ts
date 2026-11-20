@@ -52,6 +52,7 @@ interface GenerationStart {
 }
 
 interface GenerationResponse {
+  readonly reported_model_id?: string | undefined;
   readonly idempotency_key: string;
   readonly request_key: string;
   readonly task_id: TaskId;
@@ -123,6 +124,7 @@ export class TaskResourceUsageRecorder {
       kind: "generation-response",
       monotonic_ms: this.#now(),
       request_key: input.request_key,
+      ...(input.reported_model_id === undefined ? {} : { reported_model_id: input.reported_model_id }),
       ...(input.usage === undefined ? {} : { usage: input.usage }),
     });
   }
@@ -301,6 +303,7 @@ export class AgentTaskResourceUsageRecorder {
           kind: "generation-response",
           monotonic_ms: this.#now(),
           request_key: keys.request_key,
+          ...(result.reported_model_id === undefined ? {} : { reported_model_id: result.reported_model_id }),
           ...(result.usage === undefined ? {} : {
             usage: {
               input_tokens: result.usage.input_tokens,
@@ -349,6 +352,7 @@ export class AgentTaskResourceUsageRecorder {
           kind: "generation-response",
           monotonic_ms: this.#now(),
           request_key: keys.request_key,
+          ...(result.reported_model_id === undefined ? {} : { reported_model_id: result.reported_model_id }),
           ...(result.usage === undefined ? {} : {
             usage: {
               input_tokens: result.usage.input_tokens,
@@ -539,6 +543,9 @@ function wrapLease(
     snapshot: lease.snapshot,
     snapshot_id: lease.snapshot_id,
     videoInputRoles: (selection) => lease.videoInputRoles(selection),
+    ...(lease.directVideo === undefined ? {} : {
+      directVideo: (selection: CapabilitySelection) => lease.directVideo!(selection),
+    }),
     ...(lease.productionCapabilities === undefined ? {} : {
       productionCapabilities: (selection, capability) => lease.productionCapabilities!(selection, capability),
     }),
@@ -569,6 +576,7 @@ function wrapText(
       const keys = generationKeys("text", request.task_id, request.correlation_id);
       const result = await account("text",request,signal,()=>port.generate(request,signal),value=>textGenerationResultSchema.parse(value));
       await recorder.validateGeneration({
+        reported_model_id: result.reported_model_id,
         idempotency_key: keys.response_key,
         request_key: keys.request_key,
         task_id: request.task_id,
@@ -595,6 +603,7 @@ function wrapVision(
       const keys = generationKeys("vision", request.task_id, request.correlation_id);
       const result = await account("vision",request,signal,()=>port.analyze(request,signal),value=>visionAnalysisResultSchema.parse(value));
       await recorder.validateGeneration({
+        reported_model_id: result.reported_model_id,
         idempotency_key: keys.response_key,
         request_key: keys.request_key,
         task_id: request.task_id,
@@ -621,6 +630,7 @@ function wrapImage(
       const keys = generationKeys("image", request.task_id, request.correlation_id);
       const result = await account("image",request,signal,()=>port.generate(request,signal),value=>imageGenerationResultSchema.parse(value));
       await recorder.validateGeneration({
+        reported_model_id: result.reported_model_id,
         idempotency_key: keys.response_key,
         request_key: keys.request_key,
         task_id: request.task_id,
@@ -641,6 +651,7 @@ function wrapVideo(
       const keys = generationKeys("video", request.task_id, request.correlation_id);
       const result = await account("video",request,signal,()=>port.generate(request,signal),value=>videoGenerationResultSchema.parse(value));
       await recorder.validateGeneration({
+        reported_model_id: result.reported_model_id,
         idempotency_key: keys.response_key,
         request_key: keys.request_key,
         task_id: request.task_id,
@@ -662,6 +673,7 @@ function wrapSpeech(
       const keys = generationKeys("speech", request.task_id, request.correlation_id);
       const result = await account("speech",{...request, selection},signal,()=>port.synthesize(request,signal),value=>speechSynthesisResultSchema.parse(value));
       await recorder.validateGeneration({
+        reported_model_id: result.reported_model_id,
         idempotency_key: keys.response_key,
         request_key: keys.request_key,
         task_id: request.task_id,
@@ -686,6 +698,7 @@ function wrapTranscription(
       );
       const result = await account("transcription",request,signal,()=>port.transcribe(request,signal),value=>audioTranscriptionResultSchema.parse(value));
       await recorder.validateGeneration({
+        reported_model_id: result.reported_model_id,
         idempotency_key: keys.response_key,
         request_key: keys.request_key,
         task_id: request.task_id,

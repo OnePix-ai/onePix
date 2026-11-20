@@ -40,6 +40,23 @@ it("advertises only the supported semantic shot recipe without disabling automat
   expect(pipelineRecipeAvailable({ id: "onepix.1080x1920.video-default", version: "2.0.0" })).toBe(false);
 });
 
+it("binds native video size to a newly generated direct Standard shot", () => {
+  const video_size = {width:854,height:480}, source_work = {id:"adopted",revision:2};
+  const shot = {id:"wide",visual_kind:"video",selection,video_size};
+  const authoring = {schema_version:1,narration:false,visual_kind:"video",shots:[
+    {id:"original",visual_kind:"video",source_work},shot,
+  ]};
+  expect(createStandardInput({...draft,speech:null,authoring},{defaultTemplate:template}).authoring).toEqual(authoring);
+  for (const invalid of [
+    {...shot,selection:undefined,source_work}, {...shot,visual_kind:"image"}, {...shot,visual_kind:"graphic"},
+    {...shot,selection:{...selection,workflow_id:"workflow.video"}}, {...shot,video_size:{width:0,height:480}},
+  ]) expect(pipelineAuthoringSchema.safeParse({...authoring,shots:[invalid]}).success).toBe(false);
+  const inherited = {...authoring,shots:[{...shot,selection:undefined}]};
+  expect(()=>createStandardInput({...draft,speech:null,visual:{...selection,workflow_id:"workflow.video"},authoring:inherited},
+    {defaultTemplate:template})).toThrow(/direct video/i);
+  expect(()=>createAssetBasedInput({...assetDraft,speech:null,authoring},{defaultTemplate:template})).toThrow(/direct video/i);
+});
+
 it("accepts explicit local image animation and independent effect timing without conflating model and source",()=>{
  const source=resourceRefSchema.parse({schema_version:1,task_id:"task_local",id:`res_${"a".repeat(26)}`,digest:"b".repeat(64)});
  const authoring={schema_version:1,narration:false,visual_kind:"image",shots:[{id:"still",visual_kind:"image",source,duration_frames:30},{id:"motion",visual_kind:"video",source,duration_frames:30,animation:{mode:"provider",selection,parameters:{use_narration_audio_as_driving_audio:false},reference:"source"}}],effect_tracks:[{id:"effect_one",locked:true,clips:[{id:"effect_hit",source,start_frame:15,duration_frames:12,source_in_frame:3,gain:0.4}]}]};

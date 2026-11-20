@@ -9,6 +9,9 @@ afterEach(()=>vi.restoreAllMocks());
 // reach the independent immutable-owner read, where it still fails closed.
 it.each([
  {name:"known failed producer",run:"failed",operation:"failed",allow:true},
+ {name:"settled Standard video rate limit requires original evidence",run:"failed",operation:"failed",rateLimit:true,allow:true},
+ {name:"charge recorded for refused video",run:"failed",operation:"failed",rateLimit:true,charge:true,allow:false},
+ {name:"a successful submission in the refused operation",run:"failed",operation:"failed",rateLimit:true,accepted:true,allow:false},
  {name:"completed producer",run:"completed",operation:"succeeded",allow:true},
  {name:"running operation under failed run",run:"failed",operation:"running",allow:false},
  {name:"unknown operation",run:"failed",operation:"unknown",allow:false},
@@ -29,11 +32,11 @@ it.each([
  if(artifact.kind!=="image")throw Error("Missing image fixture");
  artifact.content={...artifact.content,task_id:h.owner.run.task_id};
  artifact.placeholder={schema_version:1,kind:"storyboard",phase_id:"phase_original"};
- const run={...h.owner.run,status:scenario.run,error:{code:"WORKFLOW_FAILED",message:"Original failed production",retryable:false}};
- const operation={id:h.parent.operation_id,status:scenario.operation,
+ const run={...h.owner.run,status:scenario.run,error:{code:scenario.rateLimit?"PROVIDER_RATE_LIMITED":"WORKFLOW_FAILED",message:"Original failed production",retryable:!!scenario.rateLimit}};
+ const operation={id:h.parent.operation_id,status:scenario.operation,provider_receipt:run.task_id,
   ...(scenario.cancel?{cancel_requested_at:"2026-10-01T00:00:00Z"}:{}),
-  ...(!scenario.missing?{outcome:{status:"failed",provider_receipt:scenario.receipt??run.task_id,error:{code:scenario.code??"WORKFLOW_FAILED",retryable:scenario.retryable??false}}}:{}),
-  provider_calls:[{status:scenario.provider??"succeeded"}]};
+  ...(!scenario.missing?{outcome:{status:"failed",provider_receipt:scenario.receipt??run.task_id,error:{code:scenario.code??run.error.code,retryable:scenario.retryable??run.error.retryable}}}:{}),
+  provider_calls:scenario.rateLimit?[{status:scenario.accepted?"succeeded":"failed",capability:"video",provider_task_id:run.task_id,result_ref:{task_id:run.task_id},...(scenario.charge?{actual_cost_microunits:1}:{})}]:[{status:scenario.provider??"succeeded"}]};
  const state={document:{...h.owner.document,artifacts:[artifact]},session:{task_session_id:h.parent.task_session_id},operations:[operation]};
  const ownerRead=vi.spyOn(FilePipelineRunCompositionStore.prototype,"get").mockResolvedValue(undefined);
  const authority=vi.fn(async()=>{throw Error("No authority fixture");});

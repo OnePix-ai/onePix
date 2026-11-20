@@ -4,6 +4,7 @@ import { lstat, open, unlink, type FileHandle } from "node:fs/promises";
 import { join } from "node:path";
 
 import {
+  reportedModelIdSchema,
   taskIdSchema,
   taskResourceUsageSchema,
   type TaskId,
@@ -54,6 +55,7 @@ export type TaskResourceUsageMutationV1 =
   | MutationBase & {
       readonly epoch_id: string;
       readonly kind: "generation-response";
+      readonly reported_model_id?: string;
       readonly monotonic_ms: number;
       readonly request_key: string;
       readonly usage?: UsageTokenObservation;
@@ -97,6 +99,7 @@ interface FirstRequest {
 }
 
 interface GenerationRequestState extends FirstRequest {
+  readonly reported_model_id?: string;
   readonly request_key: string;
   readonly response_epoch_id: string | null;
   readonly response_monotonic_ms: number | null;
@@ -297,6 +300,7 @@ function applyMutation(
       }
       requests[index] = Object.freeze({
         ...request,
+        ...(mutation.reported_model_id === undefined ? {} : { reported_model_id: mutation.reported_model_id }),
         response_epoch_id: mutation.epoch_id,
         response_monotonic_ms: mutation.monotonic_ms,
         usage_recorded: usageRecorded,
@@ -586,8 +590,10 @@ function parseMutation(value: unknown): TaskResourceUsageMutationV1 {
       });
     case "generation-response": {
       const hasUsage = Object.prototype.hasOwnProperty.call(value, "usage");
+      const reportedModel = reportedModelIdSchema.parse(value.reported_model_id);
       if (!hasExactKeys(value, [
         "epoch_id", "idempotency_key", "kind", "monotonic_ms", "request_key",
+        ...("reported_model_id" in value ? ["reported_model_id"] : []),
         ...(hasUsage ? ["usage"] : []),
       ])) throw new StorageFailure();
       return Object.freeze({
@@ -596,6 +602,7 @@ function parseMutation(value: unknown): TaskResourceUsageMutationV1 {
         kind: "generation-response",
         monotonic_ms: parseCounter(value.monotonic_ms),
         request_key: parsePattern(value.request_key, REQUEST_KEY),
+        ...(reportedModel === undefined ? {} : { reported_model_id: reportedModel }),
         ...(hasUsage ? { usage: parseUsage(value.usage) } : {}),
       });
     }
@@ -682,6 +689,7 @@ function parseRequest(value: unknown): GenerationRequestState {
   if (!isPlainObject(value) || !hasExactKeys(value, [
     "epoch_id", "monotonic_ms", "request_key", "response_epoch_id",
     "response_monotonic_ms", "token_applicable", "usage_recorded", "validated",
+    ...("reported_model_id" in value ? ["reported_model_id"] : []),
   ]) ||
     typeof value.token_applicable !== "boolean" ||
     typeof value.usage_recorded !== "boolean" ||
@@ -689,6 +697,7 @@ function parseRequest(value: unknown): GenerationRequestState {
   ) throw new StorageFailure();
   const epochId = parsePattern(value.epoch_id, EPOCH_ID);
   const monotonicMs = parseCounter(value.monotonic_ms);
+  const reportedModel = reportedModelIdSchema.parse(value.reported_model_id);
   const responseEpochId = value.response_epoch_id === null
     ? null
     : parsePattern(value.response_epoch_id, EPOCH_ID);
@@ -708,6 +717,7 @@ function parseRequest(value: unknown): GenerationRequestState {
     epoch_id: epochId,
     monotonic_ms: monotonicMs,
     request_key: parsePattern(value.request_key, REQUEST_KEY),
+    ...(reportedModel === undefined ? {} : { reported_model_id: reportedModel }),
     response_epoch_id: responseEpochId,
     response_monotonic_ms: responseMonotonicMs,
     token_applicable: value.token_applicable,

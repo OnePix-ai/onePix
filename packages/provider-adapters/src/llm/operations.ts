@@ -1,5 +1,6 @@
 import {
   providerSnapshotIdSchema,
+  providerLocalConfigurationIssueSchema,
   ProviderOperationError,
   type ProviderFailureCode,
   type ProviderSnapshotId,
@@ -96,14 +97,7 @@ export class LlmProviderOperations {
         throw this.failure("CANCELLED", correlationId, modelId, "cancel", false);
       }
       if (value instanceof ProviderOperationError) {
-        const code = transportFailureCode(value.failure.code);
-        throw this.failure(
-          code,
-          correlationId,
-          modelId,
-          code === "CANCELLED" ? "cancel" : "connect",
-          value.failure.retryable,
-        );
+        throw this.transportFailure(value, correlationId, modelId);
       }
       throw this.failure(
         "UPSTREAM_UNAVAILABLE",
@@ -113,6 +107,13 @@ export class LlmProviderOperations {
         true,
       );
     }
+  }
+
+  transportFailure(error: ProviderOperationError, correlationId: string, modelId: string | undefined): ProviderOperationError {
+    const code = transportFailureCode(error.failure.code);
+    const issue = code === "CONFIG_INVALID" ? providerLocalConfigurationIssueSchema.safeParse(error.failure.detail) : undefined;
+    return this.failure(code, correlationId, modelId, code === "CANCELLED" ? "cancel" : "connect",
+      error.failure.retryable, undefined, issue?.success ? issue.data : undefined);
   }
 
   throwForStatus(
@@ -165,12 +166,13 @@ export class LlmProviderOperations {
     phase: "cancel" | "configure" | "connect" | "submit",
     retryable: boolean,
     retryAfterMs?: number,
+    detail = "Provider operation failed",
   ): ProviderOperationError {
     return new ProviderOperationError(createProviderFailure({
       adapter: this.#profile.adapter,
       code,
       correlation_id: correlationId,
-      detail: "Provider operation failed",
+      detail,
       ...(modelId === undefined ? {} : { model_id: modelId }),
       phase,
       provider_id: this.#profile.provider_id,
@@ -305,7 +307,7 @@ function parseRetryAfter(value: string | undefined, nowMs: number): number | und
   return Number.isSafeInteger(delayMs) ? Math.max(0, delayMs) : undefined;
 }
 
-export function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
+function transportFailureCode(code: ProviderFailureCode): ProviderFailureCode {
   switch (code) {
     case "AUTHENTICATION_FAILED":
     case "CANCELLED":

@@ -1306,6 +1306,7 @@ const systemStylePreparation = new DesktopSystemStylePreparation({
 });
 const systemKnowledgePreparation = new DesktopSystemKnowledgePreparation({root:agentRoot,sources:compositionSources,clock});
 const creationCompositionHost = createDesktopCompositionHost({revision:{prepare:(...args)=>voiceRevisions.prepare(...args)},
+  retainedRateLimit:{events:eventJournal,savedSnapshots:providerSnapshotStore},
   retainedImageConfiguration: createRetainedImageConfigurationReader({snapshots:providerSnapshotStore,tasks:taskStore,providers:providerHost}),
   dramaPreparation:dramaEvidence.preparation,dramaFinal:dramaEvidence.final,
   manualMetadata:taskSessions,localProductionFence,nativeAdmission:()=>creationEntry.recoveryAdmission(),stylePreparation: systemStylePreparation, recipeBundles: bundleLoader,
@@ -1649,6 +1650,10 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
       async execute(input, context) {
         const owned = await binding.resolve(context, "execute"); await owned.revalidate();
         return creatorWorkspace.execute({ session_id: owned.task_session_id, action_id: owned.action.event_id, command: input }, context.signal);
+      },
+      async reconcileImport(input, context) {
+        const owned = await binding.resolve(context, "lookup");
+        return creatorWorkspace.execute({session_id:owned.task_session_id,action_id:owned.action.event_id,command:input,reconcile_import:true},context.signal);
       },
       async lookup(input, context) {
         const owned = await binding.resolve(context, "lookup");

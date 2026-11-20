@@ -5,6 +5,7 @@ import type { AgentCommandDefinition, AgentCommandExecutionContext, AgentCommand
 export interface HostWorkspaceCommandPort {
   execute(input: unknown, context: AgentCommandExecutionContext): Promise<unknown>;
   lookup(input: unknown, context: AgentCommandExecutionContext): Promise<unknown>;
+  reconcileImport?(input: unknown, context: AgentCommandExecutionContext): Promise<unknown>;
 }
 const readOperations = new Set(["list", "stat", "search", "read"]);
 const mutations = new Set(["write", "patch", "mkdir", "copy", "move", "trash", "restore", "import", "export"]);
@@ -13,10 +14,13 @@ export function createHostWorkspaceCommandDefinitions(port: HostWorkspaceCommand
   return workspaceCommandSchema.options.map(schema => {
     const operation = schema.shape.operation.value;
     const mutation = mutations.has(operation);
-    const reconcile = async (input: unknown, context: AgentCommandExecutionContext): Promise<AgentCommandReconciliation> => {
-      const receipt = workspaceMutationReceiptSchema.parse(await port.lookup(schema.parse(input), context));
+    const observe = (result: unknown): AgentCommandReconciliation => {
+      const receipt = workspaceMutationReceiptSchema.parse(result);
       return { status: receipt.status === "committed" ? "succeeded" : receipt.status === "conflict" || receipt.status === "denied" ? "failed" : "unknown", output: receipt };
     };
+    const lookup = async (input: unknown, context: AgentCommandExecutionContext) => observe(await port.lookup(schema.parse(input), context));
+    const reconcile = operation === "import" && port.reconcileImport
+      ? async (input: unknown, context: AgentCommandExecutionContext) => observe(await port.reconcileImport!(schema.parse(input), context)) : lookup;
     return {
       id: `workspace.${operation}`, version: "1.0.0" as const,
       description: `Perform ${operation} in the authentic task workspace using a root ID and relative path. Read stat to obtain an expected digest before changing existing sources.`,
@@ -29,7 +33,7 @@ export function createHostWorkspaceCommandDefinitions(port: HostWorkspaceCommand
         const receipt=workspaceMutationReceiptSchema.parse(output);
         return receipt.status==="committed"?"succeeded" as const:receipt.status==="denied"||receipt.status==="conflict"?"failed" as const:"unknown" as const;
       }}:{}),
-      ...(mutation ? { lookup: reconcile, reconcile } : {}),
+      ...(mutation ? { lookup, reconcile } : {}),
     };
   });
 }

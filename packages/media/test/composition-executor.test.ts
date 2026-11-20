@@ -988,3 +988,14 @@ it("places exact canonical dialogue between sample boundaries without frame padd
  expect(rms(pcm,85100,85600)).toBeGreaterThan(0.01);
  expect(pcm.subarray(85601*8).every(byte=>byte===0)).toBe(true);
 },60000);
+
+it("inspects every output frame within the supervisor log budget and retains the shorter source limit", async () => {
+  const clock = Array.from({length:7200}, (_, i) => ({pts:String(i*3003),duration:"3003"}));
+  const io = {context,workspace:{work:"work"},runner:{run:async (request:{argv:string[];logBudgetBytes:number})=>{
+    const compact=request.argv.includes("compact=p=0:nk=1");
+    const rows=clock.map(frame=>compact ? `${frame.pts}|${frame.duration}` : `best_effort_timestamp=${frame.pts}|duration=${frame.duration}`);
+    return {ok:true,stdout:rows.join("\n").slice(-request.logBudgetBytes)};
+  }}} as unknown as CompositionIO;
+  await expect(compositionInspection.inspectFrameClock(io,"master","v:0",7200)).resolves.toEqual(clock);
+  await expect(compositionInspection.inspectFrameClock(io,"source","v:0")).rejects.toMatchObject({code:"SOURCE_TIMING"});
+});

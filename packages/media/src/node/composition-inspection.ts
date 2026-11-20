@@ -11,11 +11,11 @@ export interface CompositionIO {
   workspace: MediaWorkspace; runner: MediaProcessRunner; context: MediaExecutionContext;
   snapshot(reference: ArtifactRef | ResourceRef): Promise<{ path: string; bytes: Uint8Array }>;
 }
-export async function compositionProcess(io: CompositionIO, argv: readonly string[], extension: string) {
+export async function compositionProcess(io: CompositionIO, argv: readonly string[], extension: string, timeoutMs = 120_000) {
   const candidate = await io.workspace.createCandidate(extension);
   const result = await io.runner.run({ executable: "ffmpeg", argv: ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", ...argv, candidate.path],
     cwd: io.workspace.work, candidatePaths: [candidate.path], candidateRoot: candidate.root,
-    correlationId: io.context.correlationId, signal: io.context.signal, timeoutMs: 120_000, logBudgetBytes: mediaLimits.ffmpegLogBytes });
+    correlationId: io.context.correlationId, signal: io.context.signal, timeoutMs, logBudgetBytes: mediaLimits.ffmpegLogBytes });
   if (!result.ok) {
     const { MediaExecutionError } = await import("./media-executor.js");
     throw new MediaExecutionError(result.diagnostic);
@@ -26,18 +26,18 @@ export async function boundedCompositionBytes(path: string, maxBytes = compositi
   if ((await stat(path)).size > maxBytes) throw new CompositionError("LIMIT", [], "Decoded media exceeds composition byte capacity");
   return readFile(path);
 }
-export async function inspectFrameClock(io: CompositionIO, path: string, selector: "v:0" | "a:0") {
-  const result = await io.runner.run({ executable: "ffprobe", argv: ["-v", "error", "-select_streams", selector, "-show_frames", "-show_entries", "frame=best_effort_timestamp,duration", "-of", "compact=p=0", path],
+export async function inspectFrameClock(io: CompositionIO, path: string, selector: "v:0" | "a:0", maxFrames: number = compositionLimits.maxSourceFrames) {
+  const result = await io.runner.run({ executable: "ffprobe", argv: ["-v", "error", "-select_streams", selector, "-show_frames", "-show_entries", "frame=best_effort_timestamp,duration:frame_side_data=", "-of", "compact=p=0:nk=1", path],
     cwd: io.workspace.work, correlationId: io.context.correlationId, signal: io.context.signal, timeoutMs: 120_000, logBudgetBytes: 262144 });
   if (!result.ok) { const { MediaExecutionError } = await import("./media-executor.js"); throw new MediaExecutionError(result.diagnostic); }
   const frames: { pts: string; duration: string }[] = [];
   for (const line of result.stdout.split(/\r?\n/u)) {
-    if (!line.includes("best_effort_timestamp=")) continue;
-    const fields = Object.fromEntries(line.split("|").map(field => { const at = field.indexOf("="); return [field.slice(0, at), field.slice(at + 1)]; }));
-    if (!/^-?\d+$/u.test(fields.best_effort_timestamp ?? "") || !/^[1-9]\d*$/u.test(fields.duration ?? "")) throw new CompositionError("SOURCE_TIMING", [], "Decoded frame timing is unavailable");
-    frames.push({ pts: fields.best_effort_timestamp!, duration: fields.duration! });
+    if (!line) continue;
+    const [pts, duration] = line.split("|");
+    if (!pts || !duration || !/^-?\d+$/.test(pts) || !/^[1-9]\d*$/.test(duration)) throw new CompositionError("SOURCE_TIMING", [], "Decoded frame timing is unavailable");
+    frames.push({ pts, duration });
   }
-  if (!frames.length || frames.length > compositionLimits.maxSourceFrames) throw new CompositionError("SOURCE_TIMING", [], "Decoded frame clock exceeds inspection capacity");
+  if (!frames.length || frames.length > maxFrames) throw new CompositionError("SOURCE_TIMING", [], "Decoded frame clock exceeds inspection capacity");
   return frames;
 }
 export async function inspectCompositionMedia(io: CompositionIO, path: string, bytes: Uint8Array): Promise<{ evidence: CompositionSourceEvidence; audio_path?: string; visual_path?: string }> {

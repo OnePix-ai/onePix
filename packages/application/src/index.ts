@@ -290,6 +290,7 @@ export { systemResourceBindingSchema, systemResourceContextSchema, systemResourc
 export { resourceRevisionPublicationSchema, type ResourceRevisionPublication, type ResourceRevisionPublicationPort } from "./resources/publication.js";
 export { pipelineRunCompositionPublicationSchema, type PipelineRunCompositionPublication, pipelineRunCompositionRecordSchema, pipelineRunCompositionIdentitySchema, pipelineRunCompositionSourceSchema, type PipelineRunCompositionRecord, type PipelineRunCompositionIdentity, type PipelineRunCompositionStore } from "./creation/pipeline-run-composition.js";
 
+export { compositionPlanningLimits, compositionClockFits, compositionInputsFit, pipelineAuthoredInputsFit } from "./creation/composition-capacity.js";
 export { pipelineRecipeAvailable, pipelineAuthoringSchema, pipelineAuthoredShotSchema, pipelineShotRecipeSchema, type PipelineAuthoring, type PipelineAuthoredShot } from "./creation/pipeline-authoring.js";
 
 export { pipelineTerminalCaptureSchema, pipelineOriginalRunIdentitySchema, pipelineTerminalRecordSchema, type PipelineTerminalCapture, type PipelineTerminalCapturePort, type PipelineTerminalRecord } from "./pipeline-terminal.js";

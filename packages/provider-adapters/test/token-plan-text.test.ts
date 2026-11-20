@@ -256,15 +256,14 @@ describe("Token Plan Text adapter", () => {
     expect(http.requests).toEqual([]);
   });
 
-  it("rejects duplicate OpenAI catalog IDs instead of persisting an ambiguous list", async () => {
+  it("accepts a model catalog that repeats the same ID", async () => {
     const { registration } = adapterFor(openAiCatalog([
       "catalog-alpha",
       "catalog-alpha",
     ]));
     if (registration.connection.mode !== "remote-safe") throw new TypeError();
 
-    await expect(registration.connection.probe(new AbortController().signal))
-      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID" } });
+    await expect(registration.connection.probe(new AbortController().signal)).resolves.toBeUndefined();
   });
 
   it("rejects the unrelated DashScope paged schema on the Token Plan host", async () => {
@@ -319,6 +318,7 @@ describe("Token Plan Text adapter", () => {
       .resolves.toEqual({
         adapter: { id: "aliyun-token-plan", version: "1.0.0" },
         diagnostics: [],
+        reported_model_id: MODEL.model_id,
         response: "Token Plan ready.",
         response_format: "text",
         usage: { input_tokens: 6, output_tokens: 4, total_tokens: 10 },
@@ -428,6 +428,7 @@ describe("Token Plan Text adapter", () => {
     await expect(adapter.generate({ ...REQUEST, response_format }, new AbortController().signal))
       .resolves.toEqual({
         adapter: { id: "aliyun-token-plan", version: "1.0.0" }, diagnostics: [], response_format,
+        reported_model_id: response.model,
         response: response_format === "json" ? { ready: true } : "Token Plan ready.",
         ...(response_format === "json" ? {output_diagnostic:{schema_version:1,boundary:"json",classification:"complete",completion_reason:"stop",requested_output_tokens:128,content_bytes:14,response_bytes:new TextEncoder().encode(JSON.stringify(response)).byteLength,reported_tokens:{input_tokens:6,output_tokens:4,total_tokens:10}}} : {}),
         usage: { input_tokens: 6, output_tokens: 4, total_tokens: 10 },
@@ -464,13 +465,19 @@ describe("Token Plan Text adapter", () => {
     const { adapter } = adapterFor(response);
     const result = await adapter.generate({ ...REQUEST, response_format: "json" }, new AbortController().signal);
     expect(result.response).toEqual({ ready: true });
-    expect(Object.keys(result).sort()).toEqual((response.usage == null ? ["adapter", "diagnostics", "output_diagnostic", "response", "response_format"] : ["adapter", "diagnostics", "output_diagnostic", "response", "response_format", "usage"]).sort());
+    expect(Object.keys(result).sort()).toEqual((response.usage == null ? ["adapter", "diagnostics", "output_diagnostic", "reported_model_id", "response", "response_format"] : ["adapter", "diagnostics", "output_diagnostic", "reported_model_id", "response", "response_format", "usage"]).sort());
+  });
+
+  it("retains the receipt model while omitting unusable usage",async()=>{
+    const response=structuredClone(fixture.standard) as Record<string, any>;response.model="chat-serving-release";response.usage.total_tokens=100;
+    const result=await adapterFor(response).adapter.generate(REQUEST,new AbortController().signal);
+    expect(result).toHaveProperty("reported_model_id","chat-serving-release");
+    expect(result).not.toHaveProperty("usage");
   });
 
   it.each([
     ["refusal", (response: Record<string, any>) => { response.choices[0].message.refusal = "Cannot comply"; }],
     ["truncated", (response: Record<string, any>) => { response.choices[0].finish_reason = "length"; }],
-    ["inconsistent usage", (response: Record<string, any>) => { response.usage.total_tokens = 100; }],
     ["prototype metadata", (response: Record<string, any>) => { response.vendor_metadata = JSON.parse('{"__proto__":{"polluted":true}}'); }],
   ])("continues to reject %s when projecting external metadata", async (_label, change) => {
     const response = structuredClone(fixture.standard) as Record<string, any>; change(response);
@@ -485,7 +492,6 @@ describe("Token Plan Text adapter", () => {
     ["content filter", "provider_output_rejected", (response: Record<string, any>) => { response.choices[0].finish_reason = "content_filter"; response.choices[0].message.content = null; }],
     ["invalid message contract", "provider_response_contract_invalid", (response: Record<string, any>) => { response.choices[0].message.role = "user"; }],
     ["unknown finish reason", "provider_response_contract_invalid", (response: Record<string, any>) => { response.choices[0].finish_reason = "private-provider-output"; }],
-    ["inconsistent usage", "provider_response_contract_invalid", (response: Record<string, any>) => { response.usage.total_tokens = 100; }],
     ["invalid JSON content", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = '{"private-provider-output":'; }],
     ["prose before JSON fence", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = 'private-provider-output\n```json\n{}\n```'; }],
     ["nested prototype JSON", "provider_json_content_invalid", (response: Record<string, any>) => { response.choices[0].message.content = '```json\n{"private-provider-output":{"constructor":{}}}\n```'; }],

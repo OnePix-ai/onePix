@@ -18,6 +18,7 @@ import {
   createImageToVideoInput,
   createStandardInput,
   standardDraftInputSchema,
+  compositionClockFits, pipelineAuthoredInputsFit,
   type CapabilitySelection,
 } from "@onepix/application";
 import { desktopBatchCreateInputSchema } from "@onepix/contracts/batch";
@@ -189,8 +190,17 @@ export class DeterministicAgentExecutionRequestNormalizer
        execution={kind:"short-drama",input:normalizeCreationPlanningWorkNativeReference(validation.request.constraints.creation_work,execution.input)};
       }
       if(validation.request.constraints.creation_work!==undefined&&(execution.kind==="standard"||execution.kind==="asset-based")){
-       const authoring=normalizeCreationPlanningWorkAuthoring(validation.request.constraints.creation_work,execution.input.authoring);
+       const authoring=normalizeCreationPlanningWorkAuthoring(validation.request.constraints.creation_work,execution.input.authoring,execution.kind);
        if(authoring)execution=execution.kind==="standard"?{kind:"standard",input:{...execution.input,authoring}}:{kind:"asset-based",input:{...execution.input,authoring}};
+      }
+      if (execution.kind === "standard" && execution.input.authoring?.shots) {
+        const { authoring, video_fps, title } = execution.input;
+        const shots = authoring.shots!;
+        const fps = authoring.output?.fps ?? {numerator:video_fps,denominator:1};
+        const frames = authoring.output?.duration_frames ?? shots.reduce((sum, shot) => sum + (shot.duration_frames ?? Math.round(5 * fps.numerator / fps.denominator)), 0);
+        const path = !compositionClockFits(frames,fps) ? "output" :
+          !pipelineAuthoredInputsFit(shots,authoring.narration,authoring.effect_tracks,title ? 1 : 0) ? "shots" : undefined;
+        if (path) throw new z.ZodError([{code:"custom",path:["execution_request","input","authoring",path],message:"Authored composition exceeds capacity"}]);
       }
       return agentPlanCandidateV2Schema.parse({...candidate,execution_request:execution});
     } catch(error) {

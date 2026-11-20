@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { mkdtemp, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -5,7 +6,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { videoCreationDocumentSchema,resourceRefSchema } from "@onepix/domain";
 import { CreationSessionService } from "../src/creation/session-service.js";
 import { CreationOperationService, type CreationOperationAuthorization, type CreationOperationPort } from "../src/creation/operation-service.js";
-import type {CreationStateV2,CreationOperationV1,CreationProviderCallV1} from "../src/creation/contracts.js";
+import { canonicalCreationValue,type CreationStateV2,type CreationOperationV1,type CreationProviderCallV1 } from "../src/creation/contracts.js";
+import { productionPlanSchema } from "../src/creation/production-plan.js";
 import { FileCreationSessionStore } from "../../persistence/src/creation-session-store.js";
 import { creationFixture } from "./creation-fixture.js";
 const id = `task_session_${"a".repeat(26)}`;
@@ -183,6 +185,77 @@ it("reconciles only a host-proved stopped native pipeline without changing its o
  const before=(await f.store.get(id))!,input={task_session_id:id,operation_id:f.request.operation_id,provider_task_id:"task_original_video"};await expect(f.operations.beginNativePipelineRecovery(input,async()=>{throw Error("original_native_run_not_stopped");})).rejects.toThrow("original_native_run_not_stopped");expect(await f.store.get(id)).toEqual(before);const resumed=await f.operations.beginNativePipelineRecovery(input,async()=>{});expect(resumed).toMatchObject({status:"running",observed_cost_microunits:20,provider_receipt:"task_original_video"});expect(resumed.provider_calls).toEqual(before.operations[0]!.provider_calls);expect((await f.store.get(id))!.parent_allowance).toEqual(before.parent_allowance);
 });
 
+async function failedStandardProduction(hasCompletedOutput=true) {
+  const task = "task_standard_production";
+  const f = await setup({id:"desktop_pipeline",submit:async()=>({status:"running",provider_receipt:task})});
+  f.request.capability="standard";
+  f.setGrant({scope:"global",capabilities:["standard"],input_revision:0,approved_plan_revision:null,max_calls:10,max_cost_microunits:100});
+  await f.operations.prepare(f.request);
+  await f.operations.execute(await f.command());
+  const command={task_session_id:id,operation_id:f.request.operation_id,provider_task_id:task};
+  for (const [status,token] of [["succeeded","a"],["failed","b"]] as const) {
+    if(status==="succeeded" && !hasCompletedOutput)continue;
+    const call = {...command,call_id:`video_${token}`,capability:"video",provider_snapshot_digest:"e".repeat(64),
+      request_digest:token.repeat(64),estimated_cost:{kind:"known" as const,microunits:5}};
+    await f.operations.reserveProviderCall(call);
+    await f.operations.settleProviderCall({task_session_id:id,operation_id:command.operation_id,call_id:call.call_id,request_digest:call.request_digest,status,
+      result_ref:resourceRefSchema.parse({schema_version:1,task_id:task,id:`res_${token.repeat(26)}`,digest:token.repeat(64)})});
+  }
+  await f.operations.recordOutcome({...await f.command(),outcome:{status:"failed",provider_receipt:task,actual_cost_microunits:20}});
+  const state=(await f.store.get(id))!,original=videoCreationDocumentSchema.parse(state.document),document={...original,revision:original.revision+1};
+  const digest=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),proofDigest="d".repeat(64);
+  const plan=productionPlanSchema.parse({schema_version:1,phase_id:"phase_test",request_digest:f.request.input_digest,checkpoint_digest:proofDigest,policy_digest:proofDigest,
+    target_seal_digest:proofDigest,parent_allowance_digest:proofDigest,prepared_document_digest:digest(document),work:{id:document.id,revision:document.revision,digest:digest(document)},
+    feedback_event_ids:[],source_overrides:[],document,effective:{schema_version:1,task_id:task,pipeline_id:"standard",context:{},title:document.brief.title,objective:document.brief.objective,
+      output:document.brief.output,narration_requested:false,shots:document.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames}))}});
+  await f.sessions.reviseDocument({task_session_id:id,expected_revision:state.revision,operation_id:"prepared_storyboard",document});
+  const prepared=(await f.store.get(id))!,revision=prepared.revision;
+  prepared.production_phase={proof:{schema_version:1,pipeline_operation_id:command.operation_id,task_id:task,phase_id:plan.phase_id,request_digest:plan.request_digest,
+    checkpoint_digest:plan.checkpoint_digest,original_document_revision:original.revision,prepared_document_revision:document.revision,prepared_document_digest:digest(document),
+    owner_id:"storyboard",owner_digest:proofDigest},publication_digest:proofDigest,review:{id:"review_original",stage:"storyboard",document_revision:document.revision,artifacts:[],summary:"Original storyboard"},production:plan};
+  prepared.revision++;await f.store.save(prepared,revision);
+  const verifyProviderPhase=vi.fn(async()=>plan);
+  const service=new CreationOperationService({store:f.store,clock,port:f.port,authorization:f.authorization,verifyProviderPhase});
+  return {...f,service,verifyProviderPhase,recovery:command};
+}
+
+it.each([true,false])("reopens sealed Standard production after native verification with prior completed output %s",async hasCompletedOutput=>{
+  const f=await failedStandardProduction(hasCompletedOutput);
+  if(!hasCompletedOutput){
+    const state=(await f.store.get(id))!,revision=state.revision;
+    delete state.operations[0]!.outcome!.provider_receipt;
+    state.revision++;await f.store.save(state,revision);
+  }
+  const before=(await f.store.get(id))!;
+  const verify=vi.fn(async(state:CreationStateV2,op:CreationOperationV1)=>{expect(state.production_phase?.proof.task_id).toBe(f.recovery.provider_task_id);expect(op.provider_calls).toEqual(before.operations[0]!.provider_calls);});
+  await expect(f.service.beginNativePipelineRecovery(f.recovery,async()=>{throw Error("unproved_submit_refusal");})).rejects.toThrow("unproved_submit_refusal");
+  expect(await f.store.get(id)).toEqual(before);
+  const result=await f.service.beginNativePipelineRecovery(f.recovery,verify);
+  expect(result).toMatchObject({status:"running",outcome:{provider_receipt:f.recovery.provider_task_id,actual_cost_microunits:20}});
+  expect(result.provider_calls).toEqual(before.operations[0]!.provider_calls);
+  expect((await f.store.get(id))!.parent_allowance).toEqual(before.parent_allowance);
+  expect(f.verifyProviderPhase).toHaveBeenCalled();expect(verify).toHaveBeenCalledOnce();
+});
+
+it.each(["unsettled","dispatched","missing-refusal","no-failure","foreign-task","other-owner","conflicting-receipt","cancel","unsealed","drifted-seal","revoked"] as const)("denies sealed Standard production recovery with %s",async defect=>{
+  const f=await failedStandardProduction(),state=(await f.store.get(id))!,revision=state.revision,op=state.operations[0]!,calls=op.provider_calls!,prior=calls[1]!;
+  if(defect==="unsettled")prior.status="unknown";
+  if(defect==="dispatched")prior.status="dispatched";
+  if(defect==="missing-refusal")delete prior.result_ref;
+  if(defect==="no-failure")prior.status="succeeded";
+  if(defect==="foreign-task"){prior.provider_task_id="task_other_production";prior.result_ref={...prior.result_ref!,task_id:prior.provider_task_id};}
+  if(defect==="other-owner")state.operations.unshift({...structuredClone(op),id:"other_operation"});
+  if(defect==="conflicting-receipt")op.outcome!.provider_receipt="task_other_production";
+  if(defect==="cancel")op.cancel_requested_at=clock.now().toISOString();
+  if(defect==="unsealed")delete state.production_phase;
+  if(defect==="drifted-seal")f.verifyProviderPhase.mockResolvedValue({...state.production_phase!.production!,request_digest:"f".repeat(64)});
+  if(defect==="revoked")f.setGrant(undefined);
+  state.revision++;await f.store.save(state,revision);
+  const verify=vi.fn(async()=>{}),before=await f.store.get(id);
+  await expect(f.service.beginNativePipelineRecovery(f.recovery,verify)).rejects.toBeDefined();
+  expect(verify).not.toHaveBeenCalled();expect(await f.store.get(id)).toEqual(before);
+});
+
 async function setup(options: Partial<CreationOperationPort> = {}) {
   const root = await mkdtemp(join(tmpdir(), "creation-operations-"));
   roots.push(root);
@@ -269,6 +342,25 @@ async function setup(options: Partial<CreationOperationPort> = {}) {
     }
   };
 }
+it.each(["pristine","changed-proof","provider-call","known-cost","later-revision","foreign-receipt"] as const)("reclaims only an unstarted approved Standard dispatch: %s",async defect=>{
+ const task_id="task_pristine",x=await setup({id:"desktop_pipeline",submit:async()=>({status:"unknown"})});
+ await x.sessions.setPolicy({task_session_id:id,operation_id:"approval",expected_revision:0,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:2}});
+ x.setGrant({scope:"global",capabilities:["standard"],input_revision:0,approved_plan_revision:2,max_calls:5,max_cost_microunits:100});
+ await x.operations.prepare({...x.request,capability:"standard",expected_revision:(await x.command()).expected_revision});
+ await x.operations.execute(await x.command());
+ if(defect==="known-cost"||defect==="foreign-receipt")await x.operations.recordOutcome({...await x.command(),outcome:{status:"unknown",...(defect==="known-cost"?{actual_cost_microunits:3}:{provider_receipt:"foreign"})}});
+ if(defect==="provider-call"){
+  const state=(await x.store.get(id))!,revision=state.revision;
+  state.operations[0]!.provider_calls=[{id:"paid",capability:"video",provider_task_id:task_id,request_digest:"a".repeat(64),provider_snapshot_digest:"b".repeat(64),status:"dispatched",estimated_cost:{kind:"known",microunits:0},created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()}];
+  state.revision++;await x.store.save(state,revision);
+ }
+ const before=(await x.store.get(id))!,verify=vi.fn(async()=>{if(defect==="changed-proof")throw Error("workspace_changed");});
+ const reclaim=()=>x.operations.reclaimUnstartedApprovedStandard({task_session_id:id,operation_id:x.request.operation_id,expected_revision:before.revision-(defect==="later-revision"?1:0),provider_task_id:task_id},verify);
+ if(defect!=="pristine"){await expect(reclaim()).rejects.toThrow();expect(await x.store.get(id)).toEqual(before);return;}
+ const op=await reclaim();
+ expect(op.status).toBe("dispatched");expect(op.dispatched_at).toBe(before.operations[0]!.dispatched_at);expect(op.outcome).toBeUndefined();expect(op.provider_receipt).toBeUndefined();
+ expect((await x.store.get(id))!.parent_allowance).toEqual(before.parent_allowance);expect(verify).toHaveBeenCalledOnce();expect(x.submissions()).toBe(0);
+});
 it("durably prepares, dispatches once and preserves the first terminal artifacts and charge", async () => {
   const x = await setup();
   const prepared = await x.operations.prepare(x.request);

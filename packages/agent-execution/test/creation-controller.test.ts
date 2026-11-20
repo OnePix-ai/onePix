@@ -319,7 +319,7 @@ it("replaying a delivered message cannot invalidate a later review", async () =>
   await controller.send(input);
   expect((await sessions.get(id))?.session.pending_review?.id).toBe("new_review");
 });
-it("executes the exact stored displayed plan with one approval and no replan or stage gate", async () => {
+it.each(["idle","not-sent","ordinary-failure","unknown","later-intent","interleaved-edit","charged-time","concurrent","superseded-approval"] as const)("executes the exact stored displayed plan only after a settled, unchanged creator (%s)", async situation => {
   const root = await mkdtemp(join(tmpdir(), "creation-plan-"));
   roots.push(root);
   const sessions = new CreationSessionService({
@@ -402,11 +402,25 @@ it("executes the exact stored displayed plan with one approval and no replan or 
   let resolves = 0;
   let submits = 0;
   const admissions = new persistence.FileCreationAdmissionStore(root);
+  const journal = new persistence.FileCreationJournalStore(root);
+  const continuation_id = "original_creator";
+  const write = async (event_id:string,payload:import("@onepix/agent-contracts").CreationJournalEventV2["payload"]) => {
+    const head = await journal.readHead(id);
+    return journal.append({schema_version:2,task_session_id:id,document_revision:document.revision,stage:"brief",event_id,
+      sequence:head?.event_count??0,timestamp:clock.now().toISOString(),payload},head?.revision??null);
+  };
+  if (situation !== "idle") {
+    await write("start",{type:"continuation.start",continuation_id,model_call_limit:2,tool_call_limit:2,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
+    await write("req",{type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
+    await write("reserve",{type:"execution.time.reserve",continuation_id,call_event_id:"req",kind:"model",reserved_ms:5000});
+    if(situation==="interleaved-edit") await write("edit",{type:"control.notice",text:"Stop the current step"});
+    await write("settle",{type:"execution.time.settle",continuation_id,call_event_id:"req",elapsed_ms:situation==="charged-time"?1:0});
+    await write("fail",{type:situation==="unknown"?"model.unknown":"model.failure",continuation_id,request_event_id:"req",
+      message:situation==="ordinary-failure"?"Provider unavailable":"Model request was not sent: execution ownership lost"});
+    if(situation==="later-intent") await write("edit",{type:"user.message",text:"Changed the scene"});
+  }
   const controller = new execution.CreationController({
-    sessions,
-    clock,
-    admissions,
-    journal: new persistence.FileCreationJournalStore(root),
+    sessions,clock,admissions,journal,
     plans: {
       async resolve() {
         resolves++;
@@ -477,8 +491,38 @@ it("executes the exact stored displayed plan with one approval and no replan or 
     ...request,
     plan_revision: 4
   })).rejects.toThrow("plan_approval_mismatch");
+  if (situation === "ordinary-failure" || situation === "unknown" || situation === "later-intent" || situation === "interleaved-edit" || situation === "charged-time") {
+    await expect(controller.approvePlan(request)).rejects.toThrow("creation_continuation_active");
+    expect(submits).toBe(0);
+    return;
+  }
+  if (situation === "not-sent" || situation === "concurrent" || situation === "superseded-approval") {
+    // Simulate a host stopped after committing the original approval, prior to dispatch.
+    const setPolicy = sessions.setPolicy.bind(sessions);
+    sessions.setPolicy = async () => { throw Error("host_stopped"); };
+    await expect(controller.approvePlan(request)).rejects.toThrow("host_stopped");
+    sessions.setPolicy = setPolicy;
+    expect((await journal.readHead(id))?.continuation?.status).toBe("active");
+    expect((await admissions.get("plan_1"))?.intent_journal_revision).toBe(5);
+    if (situation === "superseded-approval") {
+      await write("new_edit",{type:"user.message",text:"New artwork instructions"});
+      await expect(controller.approvePlan(request)).rejects.toThrow("admission_intent_changed");
+      expect((await journal.readHead(id))?.continuation?.status).toBe("active");
+      expect(submits).toBe(0);
+      return;
+    }
+  }
+  if (situation === "concurrent") {
+    const restart = new execution.CreationController(controller.dependencies);
+    const results=await Promise.allSettled([controller.approvePlan(request),restart.approvePlan(request)]);
+    expect(results.some(result=>result.status==="fulfilled")).toBe(true);
+  } else await controller.approvePlan(request);
   await controller.approvePlan(request);
-  await controller.approvePlan(request);
+  if (situation === "not-sent" || situation === "concurrent") {
+    const events=(await journal.page(id)).items;
+    expect(events.at(-1)?.payload).toMatchObject({type:"continuation.yield",continuation_id,reason:"approved_plan_after_unsent_model"});
+    expect(events).toHaveLength(6);
+  }
   expect(submits).toBe(1);
   expect(resolves).toBe(2);
   expect((await sessions.get(id))?.session.confirmations).toEqual([]);

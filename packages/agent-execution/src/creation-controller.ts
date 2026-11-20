@@ -1,4 +1,4 @@
-import { creationAdmissionAuthorization, creationAdmissionIdentity } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationApprovalHandoffEvent, matchesCreationAdmissionJournal, settledUnsentCreationRequest } from "@onepix/agent-contracts";
 import type { CreationRunner, CreationRunInput } from "./creation-runner.js";
 import { creationPlanInputSchema, type CreationPlanInput, creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationInput, type CreationInitializationStore, agentPlanBundleSchema, creationJournalEventSchema, creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationDirectInput, type CreationJournalStore, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { checkCreationCommitAdmission, type CreationCommitAdmission, CreationOperationService, type CreationSessionService, type CreationOperationLookup, type CreationOperationV1, type CreationStateV2, type ProductionPlan } from "@onepix/application";
@@ -200,7 +200,7 @@ export class CreationController {
     if (previous) {
       if (previous.task_session_id !== intent.task_session_id || previous.source.kind !== "approved_plan" || previous.source.plan_revision !== intent.plan_revision || previous.source.bundle.plan_id !== intent.plan_id || previous.source.approval_id !== intent.approval_id) throw Error("admission_identity_conflict");
       let state = await this.state(intent.task_session_id);
-      if (!state.operations.some(op => op.id === intent.operation_id) && canonicalCreationValue(state.document) === canonicalCreationValue(previous.document) && (await this.dependencies.journal.readHead(intent.task_session_id))?.revision === (previous.intent_journal_revision ?? undefined)) {
+      if (!state.operations.some(op => op.id === intent.operation_id) && canonicalCreationValue(state.document) === canonicalCreationValue(previous.document) && await matchesCreationAdmissionJournal(this.dependencies.journal, previous, await this.dependencies.journal.readHead(intent.task_session_id))) {
         await this.dependencies.sessions.setPolicy({
           task_session_id: intent.task_session_id,
           expected_revision: state.revision,
@@ -254,11 +254,32 @@ export class CreationController {
     });
     return this.dispatch(admission, await this.state(intent.task_session_id));
   }
+  private async yieldUnsentCreator(admission: CreationAdmissionV2, state: CreationStateV2) {
+    if (admission.source.kind !== "approved_plan" || state.session.execution_policy.mode !== "plan_review" ||
+        state.session.execution_policy.approved_plan_revision !== admission.source.plan_revision || state.session.phase !== "working" ||
+        state.session.pending_review || state.pending_continuity_analysis || state.pipeline_stage_review || state.production_phase ||
+        canonicalCreationValue(state.document) !== canonicalCreationValue(admission.document)) return;
+    const journal = this.dependencies.journal;
+    const head = await journal.readHead(admission.task_session_id);
+    if (head?.continuation?.status !== "active" || head.revision !== admission.intent_journal_revision) return;
+    const pending = state.operations.some(operation => {
+      const outcome = operation.late_outcome ?? operation.outcome;
+      return ["prepared","dispatched","running","unknown"].includes(operation.status) ||
+        operation.status === "cancelled" && operation.dispatched_at !== undefined && !["succeeded","failed","cancelled"].includes(outcome?.status ?? "") ||
+        operation.provider_calls?.some(call => call.status === "dispatched" || call.status === "unknown");
+    });
+    if (pending) return;
+    const failure = await settledUnsentCreationRequest(journal, head);
+    if (!failure || failure.document_revision !== admission.document.revision || failure.stage !== state.session.current_stage) return;
+    if ((await this.state(admission.task_session_id)).revision !== state.revision) throw Error("admission_preparation_owner_changed");
+    await journal.append(creationApprovalHandoffEvent(admission, failure), head.revision);
+  }
   private async dispatch(admission: CreationAdmissionV2, state: CreationStateV2, recovery?: CreationCommitAdmission) {
     await checkCreationCommitAdmission(recovery);
     const operations = this.operations(admission, recovery);
     const task_session_id = admission.task_session_id;
     const existing = state.operations.find(o => o.id === admission.operation_id);
+    if (!existing) await this.yieldUnsentCreator(admission, state);
     let preparationCheck:(()=>Promise<void>)|undefined;
     if(!existing&&admission.resource_selection_intent){
       if(!this.dependencies.preparation)throw Error("admission_preparation_unavailable");
@@ -272,7 +293,7 @@ export class CreationController {
     }), recovery);
     if (canonicalCreationValue(state.document) !== canonicalCreationValue(admission.document)) throw Error("admission_document_changed");
     const head = await this.dependencies.journal.readHead(task_session_id);
-    if ((head?.revision ?? null) !== admission.intent_journal_revision) throw Error("admission_intent_changed");
+    if (!await matchesCreationAdmissionJournal(this.dependencies.journal, admission, head)) throw Error("admission_intent_changed");
     if (head?.continuation?.status === "active") throw Error("creation_continuation_active");
     if(!existing&&(state.session.phase==="completed"||state.production_phase&&state.production_phase.proof.pipeline_operation_id!==admission.operation_id||state.pipeline_stage_review&&state.pipeline_stage_review.operation_id!==admission.operation_id)&&["direct","approved_plan"].includes(admission.source.kind)){
       await this.dependencies.sessions.beginExecution({task_session_id,expected_revision:state.revision,operation_id:`execution_start_${await digest(admission.operation_id)}`,document_revision:admission.document.revision,pipeline_operation_id:admission.operation_id},recovery);
@@ -305,7 +326,7 @@ export class CreationController {
   }
   private async adoptionIntentCurrent(admission: CreationAdmissionV2) {
     const head=await this.dependencies.journal.readHead(admission.task_session_id);
-    if(admission.source.kind!=="stage")return (head?.revision??null)===admission.intent_journal_revision;
+    if(admission.source.kind!=="stage")return matchesCreationAdmissionJournal(this.dependencies.journal,admission,head);
     let actionSequence=-1,latestIntent=-1;
     const source=admission.source;
     const visit=(event: import("@onepix/agent-contracts").CreationJournalEventV2)=>{if(event.event_id===source.action_event_id)actionSequence=event.sequence;if(event.payload.type==="user.message"||event.payload.type==="control.notice")latestIntent=event.sequence;};

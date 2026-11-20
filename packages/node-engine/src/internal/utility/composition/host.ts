@@ -34,6 +34,7 @@ import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
 export interface DesktopCompositionHostOptions {
+  readonly retainedRateLimit?: Pick<NonNullable<DesktopCreationCompositionAuthorityOptions["retainedRateLimit"]>,"events"|"savedSnapshots">;
   readonly retainedImageConfiguration?: import("./full-pipeline-port.js").DesktopPipelineRunCompositionPortOptions["retainedImageConfiguration"];
   readonly revision?:import("./pipeline-port.js").DesktopCreationCompositionPipelinePortOptions["revision"];
   readonly dramaFinal?:Pick<import("../short-drama/final-sources.js").NativeDramaFinalSources,"read">;
@@ -99,6 +100,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const store = new FileCreationCompositionStore(options.root);
   const preparation = new DesktopCompositionPreparation(new FileCompositionPreparationStore(options.root));
   const sourceAuthority = new DesktopCreationCompositionAuthority({
+    ...(options.retainedRateLimit?{retainedRateLimit:{...options.retainedRateLimit,inputs:{resolve:options.resources.resolve.bind(options.resources)}}}:{}),
     retainedAudioSource:(input,signal)=>fullPipeline.readCompletedRetainedAudio(input,signal),
     assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage(options,sessionId,ref,signal),
     fileSource:(sessionId,ref,signal)=>resolveCreationFileArtifact(options,sessionId,ref,signal),

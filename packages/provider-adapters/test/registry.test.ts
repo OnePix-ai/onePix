@@ -802,6 +802,8 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const configuredSelection = selection(configured);
 
     const roles = registry.videoInputRoles(configuredSelection);
+    // Bindings without an advertised Standard contract keep their existing exact roles.
+    expect(registry.directVideo(configuredSelection)).toBeUndefined();
 
     expect(roles).toEqual(["first_frame", "last_frame", "driving_audio"]);
     expect(Object.isFrozen(roles)).toBe(true);

@@ -118,7 +118,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   if (job.audio.length) {
     const audioGraphPath = join(io.workspace.work, "composition-audio.ffgraph");
     await writeFile(audioGraphPath, built.audioGraph, { flag: "wx", mode: 0o600 });
-    const path = await compositionProcess(io, [...built.argv, "-filter_complex_script", audioGraphPath, "-map", "[aout]", "-vn", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", "-f", "f32le"], "f32");
+    const path = await compositionProcess(io, [...built.audioArgv, "-filter_complex_script", audioGraphPath, "-map", "[aout]", "-vn", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", "-f", "f32le"], "f32");
     const pcm = await boundedCompositionBytes(path);
     const samples = compositionSampleBoundary(job.output_spec.duration_frames, job.output_spec.fps);
     if (pcm.length !== samples * 8) throw new CompositionError("OUTPUT_INVALID", job.audio.map(clip => clip.id), "Controlled pre-encode PCM count differs from the authored sample interval");
@@ -129,12 +129,15 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   // output limit can stop the transcode before the final AAC packet is drained.
   const argv = [...built.argv, ...(controlledAudio ? ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", controlledAudio.path] : []), "-filter_complex_script", graphPath, "-map", "[vout]", ...(controlledAudio ? ["-map", `${built.inputCount}:a:0`, "-c:a", "aac", "-ar", "48000", "-ac", "2"] : ["-an"]),
     "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-video_track_timescale", String(job.output_spec.fps.numerator), "-movie_timescale", movieClock, "-movflags", "+faststart"];
-  const path = await compositionProcess(io, argv, "mp4");
+  // The published owner still caps the whole operation. Give the final encode
+  // time proportional to this verified timeline on slower desktop machines.
+  const seconds = job.output_spec.duration_frames * job.output_spec.fps.denominator / job.output_spec.fps.numerator;
+  const path = await compositionProcess(io, argv, "mp4", Math.max(120_000, Math.ceil(seconds * 2_000)));
   const inspection = await new FfmpegProbeAdapter(io.runner).inspect(path, { correlationId: io.context.correlationId, cwd: io.workspace.work, signal: io.context.signal, countFrames: true });
   const video = inspection.probe.streams.find(stream => stream.codec_type === "video"); const audioStreams = inspection.probe.streams.filter(stream => stream.codec_type === "audio");
   const fps = job.output_spec.fps;
   const rate = video?.r_frame_rate?.match(/^(\d+)\/(\d+)$/u);
-  const frameClock = await inspectFrameClock(io, path, "v:0"); const tb = inspection.timing.videoExact?.time_base;
+  const frameClock = await inspectFrameClock(io, path, "v:0", compositionLimits.maxFrames); const tb = inspection.timing.videoExact?.time_base;
   const exactClock = tb && frameClock.every((frame, i) => BigInt(frame.pts) * BigInt(tb.numerator) * BigInt(fps.numerator) === BigInt(i) * BigInt(fps.denominator) * BigInt(tb.denominator) && BigInt(frame.duration) * BigInt(tb.numerator) * BigInt(fps.numerator) === BigInt(fps.denominator) * BigInt(tb.denominator));
   if (!video || video.width !== job.output_spec.width || video.height !== job.output_spec.height || video.codec_name !== "h264" || video.pixel_format !== "yuv420p" || !rate || BigInt(rate[1]!) * BigInt(fps.denominator) !== BigInt(rate[2]!) * BigInt(fps.numerator) || frameClock.length !== job.output_spec.duration_frames || Number(inspection.timing.videoExact?.decoded_frames) !== job.output_spec.duration_frames || !exactClock || audioStreams.length !== (job.audio.length ? 1 : 0) || inspection.probe.streams.length !== 1 + audioStreams.length) throw new CompositionError("OUTPUT_INVALID", [job.work.id], `Encoded composition profile mismatch (frames ${frameClock.length}/${job.output_spec.duration_frames}, rate ${video?.r_frame_rate}, exact clock ${Boolean(exactClock)}, audio streams ${audioStreams.length})`);
   let audio: CompositionEvidence["audio"] = null;
@@ -153,7 +156,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   }
   const bytes = await boundedCompositionBytes(path, 512 * 1024 * 1024);
   const grayPath = await compositionProcess(io, ["-i", path, "-map", "0:v:0", "-an", "-vf", "scale=64:64:flags=area,format=gray", "-fps_mode", "passthrough", "-c:v", "rawvideo", "-pix_fmt", "gray", "-f", "rawvideo"], "gray");
-  const grayBytes = await boundedCompositionBytes(grayPath, 3600 * 64 * 64);
+  const grayBytes = await boundedCompositionBytes(grayPath, job.output_spec.duration_frames * 64 * 64);
   const decoded_visual = inspectDecodedLuminance({ bytes: grayBytes, clock: frameClock, time_base: tb!, output_digest: hash(bytes), expected_frames: job.output_spec.duration_frames, width: 64, height: 64 });
   const evidence = Object.freeze(compositionEvidenceSchema.parse({ decoded_visual, schema_version: 1, work: job.work, video: { width: video.width, height: video.height, frames: frameClock.length, fps }, audio, motion, sources: freshSources, rasters: rasterEvidence }));
   if (io.context.signal.aborted) { const { MediaExecutionError, mediaDiagnostic } = await import("./media-executor.js"); throw new MediaExecutionError(mediaDiagnostic(io.context.correlationId, "MEDIA_CANCELLED", "Media process cancelled")); }

@@ -62,6 +62,20 @@ export class FsTaskStore implements TaskStore {
     return this.#loadRun(parsedTaskId);
   }
 
+  /** Only the two files captured by plan approval may precede this recovery.
+   * Quarantined runs, interrupted publications, links and all execution outputs are evidence against it. */
+  async isUnstartedApprovedWorkspace(taskId: TaskId): Promise<boolean> {
+    const directory = await getExistingTaskDirectory(this.#tasksRoot, validateTaskId(taskId));
+    if (!directory) return false;
+    return withDirectoryGuard(directory.path, async guard => {
+      await guard.assertStable();
+      const entries = await readdir(directory.path, {withFileTypes:true});
+      await guard.assertStable();
+      return entries.length === 2 && entries.every(entry => entry.isFile() &&
+        (entry.name === "workspace.json" || entry.name === "provider-snapshot.json"));
+    }, directory.identity);
+  }
+
   async observeRunForRecovery(taskId: TaskId): Promise<TaskRunRecoveryObservation | undefined> {
     const id = validateTaskId(taskId);
     const directory = await getExistingTaskDirectory(this.#tasksRoot, id);

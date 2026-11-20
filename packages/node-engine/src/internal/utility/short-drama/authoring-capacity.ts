@@ -1,6 +1,6 @@
 import {fitInheritedOverlayCopy,overlayTitleSchema,screenplaySchema,shotOverlayCopyLimits,videoCreationDocumentSchema,type ScreenplayV1,type VideoCreationDocumentV2} from "@onepix/domain";
 import {shortDramaPipelineInputSchema,validateShortDramaScreenplay,projectDraftDialogueCaption} from "@onepix/application";
-import {compositionLimits} from "@onepix/media";
+import { compositionInputsFit, compositionLimits} from "@onepix/media";
 
 /** Authoring-known minima; actual measured clocks and resolved decoration counts are checked later. */
 export function assertDramaAuthoringCapacity(document:VideoCreationDocumentV2,raw:unknown,screenplay:ScreenplayV1):void {
@@ -27,5 +27,5 @@ export function assertDramaAuthoringCapacity(document:VideoCreationDocumentV2,ra
    return (projected?.text??custom?.text??lines.find(row=>row.utterance_id===cue.utterance_id)!.text).length>0;
   }).length;
  }),visuals=input.shots.length,audio=lines.length,rasters=counts.reduce((n,count)=>n+count,0),output=input.output;
- if(counts.some(count=>count+1>16)||rasters>compositionLimits.maxRasterPlanes||visuals+audio>compositionLimits.maxSources||audio>compositionLimits.maxAudioClips||visuals>compositionLimits.maxClips||visuals*2+audio*8+rasters*2>compositionLimits.maxInputArguments||output.duration_frames>compositionLimits.maxFrames||BigInt(output.duration_frames)*BigInt(output.fps.denominator)>BigInt(compositionLimits.maxDurationSeconds)*BigInt(output.fps.numerator))throw Error("drama_authoring_composition_capacity");
+ if(counts.some(count=>count+1>16)||rasters>compositionLimits.maxRasterPlanes||visuals+audio>compositionLimits.maxSources||audio>compositionLimits.maxAudioClips||visuals>compositionLimits.maxClips||!compositionInputsFit(visuals,audio,rasters)||output.duration_frames>compositionLimits.maxFrames||BigInt(output.duration_frames)*BigInt(output.fps.denominator)>BigInt(compositionLimits.maxDurationSeconds)*BigInt(output.fps.numerator))throw Error("drama_authoring_composition_capacity");
 }

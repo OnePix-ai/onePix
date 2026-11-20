@@ -2,7 +2,7 @@ import { videoCreationDocumentSchema } from "@onepix/domain";
 import { createOnePixUserDataLayoutFromRoot, onePixPathFlavorForPlatform } from "../../../../packages/node-engine/src/internal/shared/onepix-user-data-layout.js";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
@@ -406,7 +406,7 @@ it.each(["pipeline", "batch", "invalid_batch"])("admits the stored %s approval t
     });
   }
 });
-it.each(["before", "during", "interrupted_stale", "interrupted_current"])("preserves task plan ownership across %s approval validation", async when => {
+it.each(["before", "during", "interrupted_stale", "interrupted_current", "pre_admission_retry", "legacy_prebinding", "stale_source_projection"])("preserves task plan ownership across %s approval validation", async when => {
   const {
     CreationTaskSessionService
   } = await import("../../src/utility/task-session/creation-service.js");
@@ -471,6 +471,7 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
       }
     });
     let calls = 0;
+    let rejectPreparation = when === "pre_admission_retry";
     const bundle = session.bundle!;
     const result = {
       agent_session_id: session.agent_session_id,
@@ -506,6 +507,8 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
           return result;
         },
         async get() {
+          const saved = await sessions.get(session.agent_session_id);
+          if (saved?.status === "failed" && saved.error) return {...result,status:saved.status,error:saved.error,original_generate:originalGenerate};
           return result;
         },
         async approve() {
@@ -586,6 +589,12 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
       entry,
       sessions,
       async revalidate(value) {
+        if (rejectPreparation) throw Error("original_preparation_unavailable");
+        if (when === "stale_source_projection") {
+          const {assertCreationPlanningWorkAuthoring} = await import("../../../../packages/agent-planning/src/creation-work-authoring.js");
+          assertCreationPlanningWorkAuthoring({schema_version:1,id:"work",revision:2,output:{schema_version:1,width:1920,height:1080,fps:{numerator:30,denominator:1},duration_frames:150,duration_tolerance_frames:0},shots:[{id:"river",duration_frames:150,locked:{visual:true,caption:false,duration:false}}]},
+            {schema_version:1,narration:false,visual_kind:"video",shots:[{id:"river",visual_kind:"video",source_work:{id:"footage",revision:1}}]});
+        }
         if (when === "during") await invalidate();
         return value.bundle!;
       },
@@ -613,7 +622,7 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
         }
       }
     });
-    const approving = adapter.approve({
+    const decision = {
       schema_version: 1,
       decision: "approved",
       agent_session_id: session.agent_session_id,
@@ -622,8 +631,42 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
       bundle_digest: bundle.bundle_digest,
       context_digest: bundle.context_digest,
       plan_id: bundle.plan_id
-    });
-    if (when === "interrupted_current") {
+    } as const;
+    const taskId = planEntry.approvedTaskId(bundle.bundle_digest);
+    if (when === "legacy_prebinding") {
+      const review = (await metadata.get(id))!;
+      await metadata.save({...review,phase:"running",run_task_ids:[taskId],revision:review.revision+1},review.revision);
+      const detail = await service.get({schema_version:1,task_session_id:id});
+      expect(detail).toMatchObject({phase:"awaiting_approval",runs:[],plan:{plan_id:bundle.plan_id}});
+      const list = await service.list({schema_version:1,page_size:10});
+      expect(list.items[0]).toMatchObject({phase:"awaiting_approval",run_count:0});
+      const realRun = vi.spyOn(entry.dependencies.tasks,"loadRun").mockResolvedValue({
+        schema_version:1,task_id:taskId,pipeline_id:"standard",pipeline_version:"1.0.0",status:"running",provider_invocation_scope:"agent-interactive",created_at:NOW,updated_at:NOW
+      });
+      try {
+        expect((await service.get({schema_version:1,task_session_id:id})).runs).toMatchObject([{task_id:taskId,status:"running"}]);
+      } finally { realRun.mockRestore(); }
+    }
+    if (when === "pre_admission_retry") {
+      const review = await metadata.get(id);
+      await expect(adapter.approve(decision)).rejects.toThrow("original_preparation_unavailable");
+      expect(await metadata.get(id)).toEqual(review);
+      expect(starts).toBe(0);
+      expect(await entry.originalAdmission(taskId)).toBeUndefined();
+      rejectPreparation = false;
+    }
+    if (when === "stale_source_projection") {
+      const result = await adapter.approve(decision);
+      expect(result).toMatchObject({status:"failed",error:{code:"stale_context",diagnostic:{stage:"plan_validation"}}});
+      const detail = await service.get({schema_version:1,task_session_id:id});
+      expect(detail).not.toHaveProperty("plan");
+      expect(detail).toMatchObject({phase:"conversing",runs:[],planning_failure:{error:{code:"stale_context"}}});
+      expect(starts).toBe(0);
+      expect(await entry.originalAdmission(taskId)).toBeUndefined();
+      return;
+    }
+    const approving = adapter.approve(decision);
+    if (["interrupted_current","pre_admission_retry","legacy_prebinding"].includes(when)) {
       await expect(approving).resolves.toMatchObject({ status: "started" });
       expect(starts).toBe(1);
       const state = (await entry.sessions.get(id))!;
@@ -639,7 +682,7 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current"])("prese
     expect(await entry.planning.getResult(`task_session_operation_${"b".repeat(26)}`)).toEqual(originalResult);
     expect((await metadata.list({ limit: 10 })).items.map(item => item.task_session_id)).toEqual([id]);
     expect((await sessions.get(session.agent_session_id))?.bundle).toEqual(bundle);
-    expect((await entry.sessions.get(id))?.document.revision).toBe(when === "interrupted_current" ? 0 : 1);
+    expect((await entry.sessions.get(id))?.document.revision).toBe(["interrupted_current","pre_admission_retry","legacy_prebinding"].includes(when) ? 0 : 1);
   } finally {
     vi.restoreAllMocks();
     await rm(root, {
@@ -668,7 +711,7 @@ it("prepares fresh approved work through actual Access only after the original a
  }finally{await f.close(passed);}
 },60000);
 
-it.each(["exact", "missing", "changed_goal", "foreign_selection"])("restores %s durable approval binding through original attachment authority", async mode => {
+it.each(["exact", "cold_admission", "cold_unknown", "missing", "changed_goal", "foreign_selection"])("restores %s durable approval binding through original attachment authority", async mode => {
  const {canonicalJson}=await import("@onepix/agent-planning");
  const {FilePlanningAttachmentStore,FileDocumentStore}=await import("@onepix/persistence");
  const {AgentWorkspaceBindingStore}=await import("../../src/utility/agent/service.js");
@@ -689,9 +732,12 @@ it.each(["exact", "missing", "changed_goal", "foreign_selection"])("restores %s 
   if(mode==="foreign_selection")session=agentSessionSchema.parse({...session,goal_request:{...goal,source_guidance_context:{...goal.source_guidance_context,attachment_selection:{...goal.source_guidance_context.attachment_selection,owner_id:"foreign_owner"}}}});
   await sessions.save(session,null);
   const guidance=new DesktopPlanningGuidance({attachments,documents,sessions,tasks:{async get(){return undefined;}},projectExists:async()=>false,signal:new AbortController().signal,sources(){throw Error("No source access required");}});
-  const saved:unknown[]=[];
-  const binding=new AgentWorkspaceBindingStore({sessions,clock:{now:()=>NOW},workspaces:{async createOwned(record){saved.push(record);return {status:"created"} as never;},async deleteIfOwned(){throw Error("no rollback authority");}}});
-  if(mode!=="exact"){
+  const {FsTaskWorkspaceStore,FsTaskStore,FsProviderSnapshotStore}=await import("@onepix/persistence");
+  const workspaces=new FsTaskWorkspaceStore(root);
+  const saved:import("@onepix/domain").TaskWorkspaceRecordV1[]=[];
+  const openWorkspace=()=>new AgentWorkspaceBindingStore({sessions,clock:{now:()=>NOW},workspaces:{load:id=>workspaces.load(id),async createOwned(record){saved.push(record);return workspaces.createOwned(record);},deleteIfOwned:proof=>workspaces.deleteIfOwned(proof)}});
+  const binding=openWorkspace();
+  if(!["exact","cold_admission","cold_unknown"].includes(mode)){
    await expect(binding.restorePlan(session,guidance)).rejects.toThrow();expect(saved).toEqual([]);
    await expect(binding.bindBeforeStart(session.bundle!.bundle_digest,planEntry.approvedTaskId(session.bundle!.bundle_digest))).rejects.toThrow("agent_workspace_binding_missing");return;
   }
@@ -705,24 +751,69 @@ it.each(["exact", "missing", "changed_goal", "foreign_selection"])("restores %s 
   await mkdir(createOnePixUserDataLayoutFromRoot(join(root, ".onepix"), onePixPathFlavorForPlatform(process.platform)).dataRoot,{recursive:true});
   const options={onePixRoot:join(root,".onepix"),executionMode:"development" as const,nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard",`${process.platform}-${process.arch}`)},executionOwner=new NativeExecutionOwnership(options),other=new NativeExecutionOwnership(options);
   const finish=Promise.withResolvers<void>();let starts=0,restorations=0;
-  const entry=new DesktopCreationEntry({root,ownership:executionOwner,clock:{now:()=>new Date(NOW)},metadata:new FileTaskSessionStore(root),
-   workspaces:{async load(taskId){return saved.find((row:any)=>row.task_id===taskId) as never;}},tasks:{async loadRun(){return undefined;},async loadMetadata(){return undefined;}},artifacts:{async list(){return [];},async get(){return undefined;}},
-   snapshots:{async retainForTasks(){return {async activate(){},async release(){}};}},
-   kernel:{async cancel(){finish.resolve();},startWithAcceptance(){starts++;return {accepted:Promise.resolve(),completion:finish.promise};}}
+  const snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[],defaults:{},agent_defaults:{}});
+  const {verifyProviderConfigSnapshot}=await import("@onepix/provider-adapters");
+  const tasks=new FsTaskStore(root),snapshots=new FsProviderSnapshotStore(root,{verify:verifyProviderConfigSnapshot});
+  let entry=new DesktopCreationEntry({root,ownership:executionOwner,sourceTasksRoot:root,clock:{now:()=>new Date(NOW)},metadata:new FileTaskSessionStore(root),
+   workspaces,tasks,artifacts:{async list(){return [];},async get(){return undefined;}},
+   savedSnapshots:snapshots,
+   snapshots:{async retainForTasks(ids){return {snapshot,async activate(){await Promise.all(ids.map(id=>snapshots.saveForTask(id,snapshot)));},async release(){}};}},
+   kernel:{async cancel(){finish.resolve();},startWithAcceptance(task_id,request,options){starts++;return {accepted:tasks.saveRun({schema_version:1,task_id,created_at:NOW,updated_at:NOW,
+    status:"running",pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,provider_invocation_scope:options!.provider_invocation_scope!,origin:options!.origin!}),completion:finish.promise};}}
   });
-  const delegate=new DesktopAgentExecutionStartPort({workspace:binding,tasks:{async cancel(){finish.resolve();},start:(...args)=>entry.startApprovedKernel(...args)},batches:{start(){throw Error("No batch");}}});
-  const adapter=new planEntry.DesktopCreationPlanEntry({entry,sessions,workspace:binding,delegate,revalidate:async current=>current.bundle!,restore:async(current,signal)=>{restorations++;await binding.restorePlan(current,guidance,signal);},batch:{async lookup(){throw Error("No batch");},async cancel(){throw Error("No batch");}}});
+  const {AgentTaskResourceUsageRecorder}=await import("../../../../packages/node-engine/src/internal/utility/task-resource-usage.js");
+  const {FsTaskResourceUsageStore}=await import("@onepix/persistence");
+  const usage=new FsTaskResourceUsageStore(root);
+  const openPlan=(workspace:InstanceType<typeof AgentWorkspaceBindingStore>,dropBinding=false)=>{
+   const recorder=new AgentTaskResourceUsageRecorder({clock:{now:()=>0},epoch_id:`task_usage_epoch_${"a".repeat(26)}`,store:usage});
+   const delegate=new DesktopAgentExecutionStartPort({workspace:dropBinding?openWorkspace():workspace,resourceUsage:recorder,tasks:{async cancel(){finish.resolve();},start:(...args)=>entry.startApprovedKernel(...args)},batches:{start(){throw Error("No batch");}}});
+   return new planEntry.DesktopCreationPlanEntry({entry,sessions,workspace,delegate,revalidate:async current=>current.bundle!,restore:async(current,signal)=>{
+    restorations++;await workspace.restorePlan(current,guidance,signal);recorder.restoreAuthenticatedPlan(current.agent_session_id,current.bundle!.bundle_digest);
+   },batch:{async lookup(){throw Error("No batch");},async cancel(){throw Error("No batch");}}});
+  };
+  let adapter=openPlan(binding,mode==="cold_unknown");
   const decision={schema_version:1 as const,decision:"approved" as const,agent_session_id:session.agent_session_id,approval_id:"approval_saved",budget:BUDGET,bundle_digest:session.bundle!.bundle_digest,context_digest:session.bundle!.context_digest,plan_id:session.bundle!.plan_id};
   const taskId=planEntry.approvedTaskId(decision.bundle_digest),held=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
   const foreign=other.withTask(taskId,new AbortController().signal,async()=>{held.resolve();await release.promise;});void foreign.catch(held.reject);await held.promise;
   try{await expect(adapter.approve(decision)).rejects.toMatchObject({code:"EXECUTION_BUSY"});expect(restorations).toBe(0);expect(starts).toBe(0);}finally{release.resolve();await foreign;}
   try{
-   const accepted=await adapter.approve(decision);expect(accepted.status).toBe("started");expect(starts).toBe(1);expect(restorations).toBe(1);
+   if(mode==="cold_admission"){
+    const stop=vi.spyOn(entry.sessions,"setPolicy").mockRejectedValueOnce(Error("host_stopped_after_admission"));
+    await expect(adapter.approve(decision)).rejects.toThrow("host_stopped_after_admission");stop.mockRestore();
+    expect(await entry.originalAdmission(taskId)).toBeDefined();expect(starts).toBe(0);expect(await usage.load(taskId)).toBeUndefined();
+    entry=new DesktopCreationEntry(entry.dependencies);
+    adapter=openPlan(openWorkspace());
+    await expect(adapter.approve({...decision,approval_id:"different_approval"})).rejects.toThrow("creation_approval_identity_conflict");
+    expect(restorations).toBe(1);
+   }
+   if(mode==="cold_unknown"){
+    const stopped=await adapter.approve(decision);expect(stopped.status).toBe("started");expect(starts).toBe(0);
+    const frozen=(await entry.originalAdmission(taskId))!;
+    expect((await entry.sessions.get(frozen.task_session_id))?.operations[0]).toMatchObject({status:"unknown",outcome:{status:"unknown"}});
+    expect(await tasks.loadRun(taskId)).toBeUndefined();expect(await usage.load(taskId)).toBeUndefined();
+    entry=new DesktopCreationEntry(entry.dependencies);adapter=openPlan(openWorkspace());
+    expect(await entry.lookup(frozen)).toMatchObject({status:"unknown"});expect(starts).toBe(0);
+    const trace=join(root,taskId,"run.json.bad");
+    await writeFile(trace,"unverified prior run");
+    try{
+      await adapter.approve(decision);
+      expect(starts).toBe(0);expect(await usage.load(taskId)).toBeUndefined();
+      expect((await entry.sessions.get(frozen.task_session_id))?.operations[0]?.status).toBe("unknown");
+    }finally{await rm(trace);}
+   }
+   const accepted=await adapter.approve(decision);expect(accepted.status).toBe("started");expect(starts).toBe(1);
+   expect(restorations).toBeGreaterThanOrEqual(mode==="exact"?1:2);
+   expect(await usage.load(taskId)).toBeDefined();expect(saved).toHaveLength(1);
    const metadata=(await entry.dependencies.metadata.list({limit:10})).items[0]!;
    await expect(other.withTask(taskId,new AbortController().signal,async()=>{})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
    await expect(other.withSession(metadata.task_session_id,new AbortController().signal,async()=>{})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
   }finally{finish.resolve();await executionOwner.settle();}
   await expect(other.withTask(taskId,new AbortController().signal,async()=>"released")).resolves.toBe("released");
+  if(mode==="cold_unknown"){
+    entry=new DesktopCreationEntry(entry.dependencies);adapter=openPlan(openWorkspace());
+    expect((await adapter.approve(decision)).pipeline_task_id).toBe(taskId);
+    expect(starts).toBe(1);
+  }
 
  }finally{await rm(root,{recursive:true,force:true});}
 });

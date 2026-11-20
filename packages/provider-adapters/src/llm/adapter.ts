@@ -40,7 +40,6 @@ import {
   LlmProviderOperations,
   PROBE_CORRELATION_ID,
   snapshotLlmAdapterDependencies,
-  transportFailureCode,
   type LlmAdapterDependencies,
 } from "./operations.js";
 import { decodeOpenAiChatCompletionSse } from "./sse.js";
@@ -364,6 +363,7 @@ export class LlmTextAdapter implements TextGenerationPort {
           throw this.#operations.outputInvalid(request.correlation_id, request.selection.model_id);
         }
         this.#operations.throwForStatus(metadata, request.correlation_id, request.selection.model_id);
+        let reportedModel: string | undefined;
         let usage: TextGenerationResult["usage"];
         let completed = false;
         try {
@@ -378,6 +378,7 @@ export class LlmTextAdapter implements TextGenerationPort {
             } else {
               completed = true;
               usage = event.usage;
+              reportedModel = event.reported_model_id;
             }
           }
           if (!completed) throw new TypeError("Missing stream completion");
@@ -392,7 +393,7 @@ export class LlmTextAdapter implements TextGenerationPort {
                   index: 0,
                   message: { content, role: "assistant" },
                 }],
-                model: this.#model.model_id,
+                model: reportedModel,
                 ...(usage === undefined ? {} : {
                   usage: {
                     completion_tokens: usage.output_tokens,
@@ -447,14 +448,7 @@ export class LlmTextAdapter implements TextGenerationPort {
         throw this.#operations.failure("CANCELLED", correlationId, modelId, "cancel", false);
       }
       if (value instanceof ProviderOperationError) {
-        const code = transportFailureCode(value.failure.code);
-        throw this.#operations.failure(
-          code,
-          correlationId,
-          modelId,
-          code === "CANCELLED" ? "cancel" : "connect",
-          value.failure.retryable,
-        );
+        throw this.#operations.transportFailure(value, correlationId, modelId);
       }
       throw this.#operations.failure(
         "UPSTREAM_UNAVAILABLE",

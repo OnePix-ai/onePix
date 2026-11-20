@@ -1,3 +1,5 @@
+import { chatTokenUsageSchema } from "../core/token-usage.js";
+import { readReportedModelId } from "../core/reported-model.js";
 import { rememberVerifiedTextExecution } from "../capabilities/evidence.js";
 import { textReasoningEffective } from "../capabilities/reasoning.js";
 import {
@@ -32,25 +34,6 @@ function isSafeProviderHeaderName(name: string): boolean {
   ].includes(name.replace(/[^A-Za-z0-9]/gu, "").toLowerCase());
 }
 
-const providerUsageCountsSchema = z.object({
-  completion_tokens: z.number().int().safe().nonnegative(),
-  prompt_tokens: z.number().int().safe().nonnegative(),
-  total_tokens: z.number().int().safe().nonnegative(),
-});
-const providerUsageSchema = providerUsageCountsSchema.strict().superRefine((usage, context) => {
-  if (usage.total_tokens !== usage.prompt_tokens + usage.completion_tokens) {
-    context.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "Total tokens must equal prompt plus completion tokens",
-      path: ["total_tokens"],
-    });
-  }
-}).transform((usage) => textTokenUsageSchema.parse({
-  input_tokens: usage.prompt_tokens,
-  output_tokens: usage.completion_tokens,
-  total_tokens: usage.total_tokens,
-}));
-
 export const openAiChatCompletionSchema = z.object({
   choices: z.array(z.object({
     finish_reason: z.literal("stop"),
@@ -60,13 +43,14 @@ export const openAiChatCompletionSchema = z.object({
       role: z.literal("assistant"),
     }).strict(),
   }).strict()).length(1),
-  model: z.string().min(1).max(256),
-  usage: providerUsageSchema.optional(),
+  model: z.unknown().transform(readReportedModelId).optional(),
+  usage: textTokenUsageSchema.optional(),
 }).strict();
 
 // External metadata is not part of the canonical response or an authority source.
 // Explicit unsupported outputs must be rejected before projecting the text fields.
 const chatCompletionWireSchema = z.object({
+  error: z.null().optional(),
   choices: z.array(z.object({
     finish_reason: z.literal("stop"),
     index: z.literal(0),
@@ -79,8 +63,8 @@ const chatCompletionWireSchema = z.object({
       audio: z.null().optional(),
     }),
   })).length(1),
-  model: z.string().min(1).max(256),
-  usage: providerUsageCountsSchema.nullish(),
+  model: z.unknown().transform(readReportedModelId).optional(),
+  usage: chatTokenUsageSchema,
 });
 
 function decodeChatCompletionWire(value: unknown) {
@@ -109,12 +93,11 @@ export const openAiModelsListSchema = z.object({
   data: z.array(z.object({
     id: z.string().min(1).max(256),
     object: z.literal("model"),
-    created: z.number().int().safe().nonnegative().optional(),
-    owned_by: z.string().min(1).max(256).optional(),
-    shutdown_date: z.iso.date().nullable().optional(),
-  }).strict()).max(10_000),
+    error: z.null().optional(),
+  })).max(10_000),
   object: z.literal("list"),
-}).strict();
+  error: z.null().optional(),
+});
 
 export function parseLlmChatResponse(
   binding: LlmProtocolBinding,
@@ -141,6 +124,7 @@ export function parseLlmChatResponse(
     const result = {
       ...(authority.request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: authority.profile.adapter,
+      ...(parsed.model ? { reported_model_id: parsed.model } : {}),
       diagnostics: [],
       ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request) }),
       response: content,

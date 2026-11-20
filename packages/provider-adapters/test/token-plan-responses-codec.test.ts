@@ -148,6 +148,7 @@ describe("Alibaba Token Plan Responses codec", () => {
     }, 37);
 
     expect(result).toEqual({
+      reported_model_id: "qwen3.8-max",
       adapter: { id: "aliyun-token-plan", version: "1.0.0" },
       diagnostics: [],
       output_diagnostic: {schema_version:1,boundary:"json",classification:"complete",completion_reason:"completed",requested_output_tokens:512,content_bytes:21,reported_tokens:{input_tokens:21,output_tokens:9,total_tokens:30}},
@@ -217,7 +218,7 @@ describe("Alibaba Token Plan Responses codec", () => {
     ["credential value", '```json\n{"authorization":"Bearer reflected-secret"}\n```'],
   ])("rejects %s in managed assistant JSON", (_name, text) => {
     expect(() => decodeAlibabaResponsesResponse(model(), request(), {
-      model: "qwen3.8-max", object: "response", status: "completed",
+      model: "qwen-serving-snapshot", usage:{input_tokens:10}, object: "response", status: "completed",
       output: [{ content: [{ text, type: "output_text" }], role: "assistant", status: "completed", type: "message" }],
     }, 37)).toThrowError(new TypeError("Alibaba Responses response is invalid"));
   });
@@ -232,9 +233,9 @@ describe("Alibaba Token Plan Responses codec", () => {
   it("preserves JSON presentation verbatim in managed text mode", () => {
     const text = '\uFEFF```json\n{"answer":"verified"}\n```';
     expect(decodeAlibabaResponsesResponse(model(), { ...request(), response_format: "text" }, {
-      model: "qwen3.8-max", object: "response", status: "completed",
+      model: "qwen-serving-snapshot", usage:{input_tokens:10}, object: "response", status: "completed",
       output: [{ content: [{ text, type: "output_text" }], role: "assistant", status: "completed", type: "message" }],
-    }, 37)).toMatchObject({ response: text, response_format: "text" });
+    }, 37)).toMatchObject({ response: text, response_format: "text",reported_model_id:"qwen-serving-snapshot" });
   });
 
   it("sanitizes image-search results and rejects unrequested or malformed output", () => {

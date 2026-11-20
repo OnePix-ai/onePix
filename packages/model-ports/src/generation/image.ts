@@ -1,3 +1,4 @@
+import { reportedModelIdSchema } from "@onepix/domain";
 import {imageGenerationConstraintsSchema} from "./image-configuration.js";
 import { z } from "zod";
 
@@ -64,6 +65,7 @@ export const imageGenerationRequestSchema = z.object({
 export type ImageGenerationRequest = z.infer<typeof imageGenerationRequestSchema>;
 
 export const imageGenerationResultSchema = z.object({
+  reported_model_id: reportedModelIdSchema,
   adapter: adapterIdentitySchema,
   artifact: imageArtifactSchema,
   diagnostics: z.array(generationDiagnosticSchema),

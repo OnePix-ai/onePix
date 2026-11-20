@@ -21,6 +21,7 @@ export interface AgentExecutionCapabilityProjection {
   readonly candidate_capabilities: readonly AgentExecutionModelCapability[];
   readonly purpose: AgentExecutionCapabilityPurpose;
   readonly selection: AgentExactModelSelectionV1;
+  readonly video_size?: Readonly<{width:number;height:number}>;
 }
 
 function projection(
@@ -53,7 +54,8 @@ function authoredCapabilities(input: { readonly authoring?: PipelineAuthoring | 
     if (shot.visual_kind === "graphic" || "source" in shot && shot.source || "source_artifact" in shot && shot.source_artifact || "source_work" in shot && shot.source_work) continue;
     const selected = "selection" in shot && shot.selection ? shot.selection : "mode" in input.visual ? undefined : input.visual;
     if (!selected) throw Error("Generated shot requires original capability selection");
-    result.push(projection("visual", [shot.visual_kind], selected));
+    const use = projection("visual", [shot.visual_kind], selected);
+    result.push("video_size" in shot && shot.video_size ? {...use,video_size:shot.video_size} : use);
   }
   return result;
 }

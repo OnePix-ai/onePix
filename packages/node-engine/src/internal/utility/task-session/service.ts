@@ -788,7 +788,10 @@ export class UtilityTaskSessionService {
           initialSession.task_session_id,
           request.idempotency_key,
           "planning",
-          normalizeFailure(planned.failure_code),
+          normalizeFailure(planned.error ? {
+            code: planned.error.diagnostic?.reason ?? planned.error.code,
+            retryable: planned.error.retryable,
+          } : planned.failure_code),
           events,
         );
         const retryable = taskSessionSchema.parse({
@@ -1440,7 +1443,7 @@ function normalizeFailure(error: unknown): {
       "retryable" in error && typeof error.retryable === "boolean"
     ? error.retryable
     : parsedCode.success
-    ? !["AUTH_FAILED", "CONFIG_MISSING", "INPUT_INVALID", "PROVIDER_REJECTED",
+    ? !["AUTH_FAILED", "CONFIG_INVALID", "CONFIG_MISSING", "INPUT_INVALID", "PROVIDER_REJECTED",
         "TEMPLATE_INVALID"].includes(parsedCode.data)
     : true;
   const safeReason = rawCode !== undefined && !parsedCode.success &&

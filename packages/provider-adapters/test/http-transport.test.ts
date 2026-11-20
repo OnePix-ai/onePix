@@ -1803,7 +1803,7 @@ describe("provider HTTP transport", () => {
     expect(error).toMatchObject({
       failure: {
         code: "CONFIG_INVALID",
-        detail: "Provider operation failed",
+        detail: "provider_credential_unavailable",
         phase: "configure",
         retryable: false,
       },

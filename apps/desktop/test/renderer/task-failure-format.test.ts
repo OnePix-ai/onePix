@@ -1,3 +1,4 @@
+import { agentDiagnosticFailureLabel } from "../../src/renderer/src/features/tasks/agent-failure-format.js";
 import { expect, it } from "vitest";
 import { createTranslate } from "../../src/renderer/src/localization/core.js";
 import { formatTaskConversationFailure } from "../../src/renderer/src/features/tasks/task-failure-format.js";
@@ -8,6 +9,15 @@ it.each(["model_output_schema_mismatch", "model_output_invalid_json"])("explains
   expect(label.action).toBe("重试或选择其他兼容的创作模型。");
 });
 
+it.each([
+  ["provider_credential_unavailable", "应用未能读取此服务商的已保存凭证。", "请检查服务商设置和已保存的 API 凭证。"],
+  ["provider_endpoint_rejected", "服务地址或代理未通过本地连接策略校验。", "核对服务地址、代理和网络设置，再继续任务。"],
+  ["provider_configuration_invalid", "模型请求的服务商配置校验失败。", "核对已保存的服务商和模型设置，再继续任务。"],
+  ["provider_connection_configuration_invalid", "连接服务商时配置校验失败。", "核对服务地址、代理和网络设置，再继续任务。"],
+])("gives configuration advice for %s", (reason, message, action) => {
+  expect(formatTaskConversationFailure({code: "CONFIG_INVALID", stage: "conversation", reason, retryable: false}, createTranslate("zh-CN")))
+    .toEqual({reason: message, action});
+});
 it("distinguishes provider authentication from rate limiting with actionable localized advice", () => {
   const t = createTranslate("en-US");
   expect(formatTaskConversationFailure({ code: "AUTH_FAILED", stage: "conversation", reason: "provider_authentication_failed", retryable: false }, t)).toEqual({ reason: "The provider rejected the API credential.", action: "Check the provider settings and saved API credential." });
@@ -38,4 +48,26 @@ it("identifies the original shot and exact authoring field to correct before pro
   expect(agentDiagnosticFailureLabel({...common, diagnostic:{...common.diagnostic, planning_feedback:guard}},t)).toContain("第 3 个镜头缺少连续性参考图");
   const feedback = {boundary:"execution_input",schema_version:1,kind:"validation",issues:[{code:"invalid_type",path:["execution_request","input","episodes",1,"recipe","template"]}]} as const;
   expect(agentDiagnosticFailureLabel({...common,diagnostic:{...common.diagnostic,planning_feedback:structuredClone({...feedback,issues:[{code:"invalid_type",path:[...feedback.issues[0].path]}]})}},t)).toContain("分集 2 · 制作模板");
+});
+
+
+it("directs a stale frozen plan back to planning from the current work", () => {
+  const label=agentDiagnosticFailureLabel({code:"stale_context",retryable:false,diagnostic:{schema_version:1,stage:"plan_validation",reason:"stale_context"}},createTranslate("zh-CN"));
+  expect(label).toContain("重新生成计划");
+});
+
+
+it.each([
+ ["provider_endpoint_rejected","服务地址或代理未通过本地连接策略校验","核对服务地址、代理和网络设置"],
+ ["provider_connection_configuration_invalid","连接服务商时配置校验失败","核对服务地址、代理和网络设置"],
+ ["provider_credential_unavailable","未能读取此服务商的已保存凭证","已保存的 API 凭证"],
+ ["planning_model_unavailable","所选模型缺少此次规划需要的能力","兼容模型"],
+] as const)("shows the precise formal planning reason and next action for %s", (reason,explanation,next) => {
+  const label=agentDiagnosticFailureLabel({code:"provider_error",retryable:false,diagnostic:{schema_version:1,stage:"model_planning",reason}},createTranslate("zh-CN"));
+  expect(label).toContain(explanation);
+  expect(label).toContain(next);
+  expect(label).not.toContain("。。");
+  const turn= formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"planning",reason,retryable:false},createTranslate("zh-CN"));
+  expect(turn.reason).toContain(explanation);
+  expect(turn.action).toContain(next);
 });

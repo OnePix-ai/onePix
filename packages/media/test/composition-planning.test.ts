@@ -81,11 +81,11 @@ describe("composition planning", () => {
     const raw = input();
     raw.document.timeline.clips = raw.document.timeline.clips.slice(0, 1);
     raw.document.shots = raw.document.shots.slice(0, 1);
-    raw.document.shots[0]!.duration_frames = 3601;
-    raw.document.timeline.clips[0]!.duration_frames = 3601;
-    raw.document.brief.output.duration_frames = 3601;
+    raw.document.shots[0]!.duration_frames = 7201;
+    raw.document.timeline.clips[0]!.duration_frames = 7201;
+    raw.document.brief.output.duration_frames = 7201;
     expect(() => media.planComposition(raw)).toThrow(expect.objectContaining({ code: "LIMIT" }));
-    expect(raw.document.brief.output.duration_frames).toBe(3601);
+    expect(raw.document.brief.output.duration_frames).toBe(7201);
   });
 
   it("bounds envelope compilation before building filter expressions", () => {
@@ -193,4 +193,15 @@ it("accepts exact canonical audio ending at a rounded fractional frame boundary"
  Object.assign(clip,{start_frame:1,duration_frames:5,dialogue_binding:{schema_version:1,utterance_id:"A",role_id:"A",binding_digest:"b".repeat(64)},sample_timing:{sample_rate:48000,start_sample:1602,duration_samples:8008,source_in_sample:0}});
  const source=raw.sources.at(-1)!;if(source.evidence.kind!=="audio")throw Error("Expected audio");source.evidence.audio.samples=8008;
  expect(media.planComposition(raw).audio[0]).toMatchObject({start_sample:1602,duration_samples:8008});
+});
+
+it("allows a thumbnail of the last authored frame of a long master, through both host and kernel", async () => {
+  const {compositionThumbnailPolicySchema} = await import("@onepix/application");
+  const raw = input();
+  const policy = {output:{...raw.output,kind:"image"},frame:5579,width:160,height:90,fit:"contain"};
+  expect(compositionThumbnailPolicySchema.safeParse(policy).success).toBe(true);
+  const job={...policy,kind:"compositionThumbnail",operation:"extract_verified_frame",parent_frames:5580,
+    video:{...raw.output,id:`art_${"v".repeat(26)}`,digest:"a".repeat(64)}};
+  expect(media.mediaJobSchema.safeParse(job).success).toBe(true);
+  expect(media.mediaJobSchema.safeParse({...job,frame:5580}).success).toBe(false);
 });

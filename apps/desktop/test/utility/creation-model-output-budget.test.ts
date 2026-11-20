@@ -8,6 +8,7 @@ import { provenEvaluationProfile } from "./evaluation-model-capability-fixture.j
 
 const adapter = { id: "openai-compatible", version: "1.0.0" };
 const selection = { model_id: "declared-creator-model", provider_id: "openai-compatible", profile_id: `provider_profile_${"a".repeat(26)}` };
+const directVideo = {max_reference_images: 2, max_reference_audio: 0, frames_and_references: "separate" as const, last_frame_requires_first: true, audio_reference_requires_image: false, native_audio: true, default_generate_audio: true, output_sizes: [{width: 1920, height: 1080}], min_duration_seconds: 4, max_duration_seconds: 30};
 const reply = { schema_version: 2 as const, type: "reply" as const, assistant_message: "Ready", rolling_summary: "Prepared" };
 
 function snapshot(contextWindow?: number): ProviderConfigSnapshot {
@@ -33,6 +34,7 @@ function fixture(contextWindow?: number) {
       return { adapter, diagnostics: [], response_format: "json", response: reply };
     } }),
     resolveManagedText: unused, resolveTranscription: unused, resolveVision: unused, resolveImage: unused,
+    directVideo: selected => selected.model_id === "saved-video" && state.videoRoles.get(source.snapshot_id)?.includes("reference_image") ? directVideo : undefined,
     videoInputRoles: selected => {
       if (selected.model_id !== "saved-video" || selected.profile_id !== selection.profile_id || selected.provider_id !== selection.provider_id) throw Error("unrelated_video_selection");
       return state.videoRoles.get(source.snapshot_id) ?? [];
@@ -83,7 +85,7 @@ it("exposes only exact retained video input roles across creator restoration wit
   }] })) });
   f.state.videoRoles.set(f.state.current.snapshot_id, ["reference_image", "reference_video"]);
   const original = (await f.factory.beginCreation())!;
-  expect(original.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"] });
+  expect(original.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"], direct_video: directVideo });
   expect(original.executionInputs().capability_catalog.find(row => row.model_id === selection.model_id)).not.toHaveProperty("video_input_roles");
   original.release();
   const { snapshot_id: _currentId, ...currentBody } = f.state.current;
@@ -91,9 +93,10 @@ it("exposes only exact retained video input roles across creator restoration wit
   f.state.videoRoles.set(f.state.current.snapshot_id, ["first_frame"]);
   const current = (await f.factory.beginCreation())!;
   expect(current.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["first_frame"] });
+  expect(current.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).not.toHaveProperty("direct_video");
   current.release();
   const restored = await f.factory.restoreCreation(original.identity);
-  expect(restored.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"] });
+  expect(restored.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"], direct_video: directVideo });
   expect(f.state.calls).toHaveLength(0);
   restored.release();
 });

@@ -718,3 +718,18 @@ test("keeps unexpected native normalization failures internal instead of claimin
   const execution=parseAgentExecutionRequest(result.execution_request);
   expect(execution).toMatchObject({kind:"standard",input:{text:"风车轻轻转。",authoring:{shots:[{id:"windmill",visual_intent:visual,visual_requirement:{motion:"required",description:visual}}]}}});
  });
+
+test("rejects an authored film above composition duration capacity before plan approval", async () => {
+  const input = {schema_version:2,mode:"generate",text:"River dialogue",text_selection:selection,visual:selection,speech:null,
+    authoring:{schema_version:1,narration:false,visual_kind:"video",shots:[0,1,2].map(i=>({id:`river_${i}`,visual_kind:"video",duration_frames:2410})),output:{schema_version:1,width:1920,height:1080,fps:{numerator:30,denominator:1},duration_frames:7230,duration_tolerance_frames:0}}};
+  const failure = await captureFailure(normalizer().normalize(candidateWith({kind:"standard",input}),validationFor("standard")));
+  expect(failure).toMatchObject({code:"invalid_model_output"});
+});
+
+test("checks distinct authored native audio sources before approval and admits shared trims", async () => {
+  const input = (reuse: boolean) => ({schema_version:2,mode:"generate",text:"River dialogue",text_selection:selection,visual:selection,speech:null,
+    authoring:{schema_version:1,narration:false,visual_kind:"video",shots:Array.from({length:23},(_,i)=>({id:`stage_${i}`,visual_kind:"video",duration_frames:60,source_audio:{gain:1,locked:true},...(reuse?{source:resource(1)}:{})}))}});
+  await expect(normalizer().normalize(candidateWith({kind:"standard",input:input(true)}),validationFor("standard"))).resolves.toBeDefined();
+  const failure=await captureFailure(normalizer().normalize(candidateWith({kind:"standard",input:input(false)}),validationFor("standard")));
+  expect(failure).toMatchObject({code:"invalid_model_output"});
+});

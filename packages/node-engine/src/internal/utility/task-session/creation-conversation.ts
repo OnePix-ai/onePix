@@ -7,7 +7,7 @@ import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationS
 
 type ConversationFailure = Extract<TaskConversationEventV1["payload"], { type: "assistant.failure" }>;
 const modelFailures: Readonly<Record<string, Pick<ConversationFailure, "code" | "reason" | "retryable">>> = Object.freeze({
-  CONFIG_INVALID: { code: "CONFIG_MISSING", reason: "provider_configuration_invalid", retryable: false },
+  CONFIG_INVALID: { code: "CONFIG_INVALID", reason: "provider_configuration_invalid", retryable: false },
   CAPABILITY_UNAVAILABLE: { code: "CONFIG_MISSING", reason: "execution_model_unavailable", retryable: false },
   AUTHENTICATION_FAILED: { code: "AUTH_FAILED", reason: "provider_authentication_failed", retryable: false },
   PERMISSION_DENIED: { code: "PROVIDER_REJECTED", reason: "provider_permission_denied", retryable: false },
@@ -25,8 +25,11 @@ const outputFailures: Readonly<Record<string, Pick<ConversationFailure, "code" |
   provider_response_contract_invalid: { code: "WORKFLOW_FAILED", reason: "model_output_schema_mismatch", retryable: false },
   provider_json_content_invalid: { code: "WORKFLOW_FAILED", reason: "model_output_invalid_json", retryable: false },
 });
-function modelFailure(message: string): ConversationFailure {
-  const [,code,diagnostic] = modelFailurePattern.exec(message)!;
+function modelFailure(payload: Extract<CreationJournalEventV2["payload"], { type: "model.failure" }>): ConversationFailure {
+  const [,code,diagnostic] = modelFailurePattern.exec(payload.message)!;
+  if (code === "CONFIG_INVALID" && (payload.configuration_issue || payload.provider_phase === "connect")) {
+    return { type: "assistant.failure", stage: "conversation", code, reason: payload.configuration_issue ?? "provider_connection_configuration_invalid", retryable: false };
+  }
   return { type: "assistant.failure", stage: "conversation",
     ...(code === "OUTPUT_INVALID" && diagnostic ? outputFailures[diagnostic]! : Object.hasOwn(modelFailures, code!) ? modelFailures[code!]! : { code: "WORKFLOW_FAILED", reason: "model_request_failed", retryable: false }) };
 }
@@ -58,7 +61,7 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
     : payload.type === "planning.observation" ? {type:"system.notice",notice:"planning_failed"}
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: originalPlanningReadiness(event, originalDecision) ? "plan" : "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
     : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: payload.text==="Creation capability unavailable: repeated_success_no_progress"?"creation_no_progress":"process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
-    : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload.message)
+    : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,...(card.summary?{summary:card.summary}:{})}
     : undefined);
   if (!visible) return undefined;

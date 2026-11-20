@@ -1,4 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { arkAgentPlanManualModelDescriptor } from "../src/ark-agent-plan/catalog.js";
+import { ProviderHttpTransport } from "../src/node/http-transport.js";
+import { ProviderEndpointPolicy } from "../src/http/endpoint-policy.js";
+import { verifyDirectMediaModelBinding } from "../src/direct-media/model-binding.js";
+import { ImmutableProviderRegistrySnapshot } from "../src/core/registry.js";
 import type { ProviderAdapterContext } from "../src/index.js";
 import { assertProfileMatchesTemplate, buildLlmChatRequest, createProfileFromTemplate, llmProtocolBindingForProfile, providerTemplateById, createArkAgentPlanRegistration, createArkAgentPlanBindings, createProviderConfigSnapshot, ProviderConcurrencyRegistry } from "../src/index.js";
 
@@ -37,6 +42,46 @@ describe("Ark Agent Plan catalog authority", () => {
     expect(JSON.parse(new TextDecoder().decode(req.body))).toMatchObject({ model: modelId });
     expect(() => assertProfileMatchesTemplate({ ...p, config: { ...p.config, base_path: "/api/v3" } })).toThrow();
     expect(() => assertProfileMatchesTemplate({ ...p, endpoint: { kind: "https", proxy: null, origin: "https://example.com" } })).toThrow();
+  });
+
+  it("retains the Standard video input and native audio capabilities of the exact Agent Plan binding", () => {
+    const base = profile();
+    const manual = arkAgentPlanManualModelDescriptor("manually-configured-video", "video");
+    const p = {...base, enabled:true, credential_ref:"credential_01j00000000000000000000000", models:[...base.models, manual]};
+    const snapshot = createProviderConfigSnapshot({schema_version:6,profiles:[p],defaults:{},agent_defaults:{},revision:1});
+    const clock = { now: () => 0, setTimeout: () => 1, clearTimeout() {} };
+    const unexpected = async (): Promise<never> => { throw Error("unexpected provider request"); };
+    const http = new ProviderHttpTransport({clock,credentialResolver:{resolve:unexpected},endpointPolicy:new ProviderEndpointPolicy({lookup:unexpected})});
+    const deps = {clock, concurrency:new ProviderConcurrencyRegistry(clock), http, snapshot_id:snapshot.snapshot_id};
+    const bindings = createArkAgentPlanBindings(p);
+    const registration = createArkAgentPlanRegistration(p,bindings,deps);
+    const registry = new ImmutableProviderRegistrySnapshot({concurrency:deps.concurrency,http,snapshot,registrations:[registration],invocation_scopes_by_profile:{[p.profile_id]:["agent-interactive","direct"]}});
+    const lease = registry.retain();
+    const selection = (model_id:string) => ({profile_id:p.profile_id,provider_id:p.provider_id,model_id});
+    const current = lease.directVideo!(selection("doubao-seedance-2.5"))!;
+    expect(current).toMatchObject({max_reference_images:30,max_reference_audio:10,frames_and_references:"separate",native_audio:true,default_generate_audio:true,
+      min_duration_seconds:4,max_duration_seconds:30,last_frame_requires_first:true,audio_reference_requires_image:false});
+    expect(current.output_sizes).toContainEqual({width:1920,height:1080});
+    expect(Object.isFrozen(current.output_sizes[0])).toBe(true);
+    expect(lease.directVideo!(selection("doubao-seedance-2.0"))).toMatchObject({max_reference_images:9,max_reference_audio:3,audio_reference_requires_image:true,max_duration_seconds:15});
+    const flashSizes = lease.directVideo!(selection("doubao-seedance-2.5-flash"))!.output_sizes;
+    expect(flashSizes).toHaveLength(4);
+    expect(flashSizes).toEqual(expect.arrayContaining([
+      { width: 1280, height: 720 }, { width: 720, height: 1280 },
+      { width: 854, height: 480 }, { width: 480, height: 854 },
+    ]));
+    for (const modelId of ["doubao-seedance-2.5", "doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", manual.model_id]) {
+      expect(lease.directVideo!(selection(modelId))!.output_sizes).not.toContainEqual({ width: 854, height: 480 });
+    }
+    expect(lease.directVideo!(selection(manual.model_id))).toMatchObject({max_reference_images:0,max_reference_audio:0,native_audio:false,default_generate_audio:false,max_duration_seconds:12});
+    expect(lease.videoInputRoles(selection(manual.model_id))).toEqual(["first_frame"]);
+    expect(()=>verifyDirectMediaModelBinding({...bindings.find(binding=>binding.protocol.model_id===manual.model_id)!,directVideo:current})).toThrow();
+    expect(()=>verifyDirectMediaModelBinding({...bindings.find(binding=>binding.protocol.capability==="image")!,directVideo:current})).toThrow();
+    expect(()=>lease.directVideo!(selection("missing-model"))).toThrow();
+    expect(()=>lease.directVideo!({...selection("doubao-seedance-2.5"),workflow_id:"test-flow"})).toThrow();
+    expect(()=>createArkAgentPlanRegistration(p,bindings.map(binding=>binding.protocol.model_id==="doubao-seedance-2.5"?{...binding,directVideo:{...current,max_reference_images:31}}:binding),deps)).toThrow();
+    lease.release();
+    expect(()=>lease.directVideo!(selection("doubao-seedance-2.5"))).toThrow();
   });
 
   it("registers verified production routes for the models in the provider profile", () => {

@@ -34,24 +34,15 @@ export function waveSpeedParameterValidator(modelId: string) {
 const opaqueId = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u);
 const task = z.object({
   id: opaqueId,
-  model: z.enum(WAVE_SPEED_MODEL_IDS),
+  model: z.unknown().optional(),
   status: z.string().min(1).max(256),
   code: z.number().int().optional(),
   outputs: z.array(z.unknown()).max(16).optional(),
-  error: z.string().max(20_000).nullable().optional(),
-  urls: z.object({
-    get: z.string().max(8_192)
-  }).strict().optional(),
-  created_at: z.string().max(128).optional(),
-  timings: z.object({
-    inference: z.number().finite().nonnegative().optional()
-  }).strict().optional()
-}).strict();
+});
 export const waveSpeedPollResponseSchema = z.object({
   code: z.literal(200),
-  message: z.string().max(20_000).optional(),
-  data: task
-}).strict();
+  data: task,
+});
 export const waveSpeedAcceptedResponseSchema = waveSpeedPollResponseSchema;
 export const waveSpeedBalanceResponseSchema = z.object({
   code: z.literal(200),

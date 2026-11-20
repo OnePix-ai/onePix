@@ -340,7 +340,7 @@ it("uses a fresh guarded exact-record read for composition and checks cancellati
   } finally { await rm(h.root, { recursive: true, force: true }); }
 });
 
-it.each([{shots:33,audio:0,late:false},{shots:27,audio:10,late:false},{shots:2,audio:0,late:true}])('resolves every caption and logo layout before aggregate overflow effects: $shots shots, $audio audio sources',async({shots,audio,late})=>{
+it.each([{shots:33,audio:0,late:false},{shots:27,audio:23,late:false},{shots:2,audio:0,late:true}])('resolves every caption and logo layout before aggregate overflow effects: $shots shots, $audio audio sources',async({shots,audio,late})=>{
  const h=await harness();try{
   const {defaultStyleBrand,defaultStyleLayout,shotPerformanceSchema}=await import('@onepix/domain'),{resourceContentDigest}=await import('@onepix/persistence'),clock={now:()=>new Date('2026-09-12T00:00:00Z')},tasksRoot=join(h.root,'tasks'),artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot),bytes=imageBytes([10,20,30]),plan=imagePlan([bytes]);
   const file={schema_version:1 as const,owner:{id:'brand_logo',kind:'style' as const,scope:{kind:'global' as const}},id:`resource_file_${'a'.repeat(64)}`,manifest_digest:'a'.repeat(64),digest:compositionDigest('unused'),byte_length:bytes.length,media_type:'image/png' as const};

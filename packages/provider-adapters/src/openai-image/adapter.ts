@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
@@ -181,11 +182,13 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
     const response = await this.#request(transportRequest, signal, deadlineAtMs, request.correlation_id);
     this.#throwForStatus(response, request.correlation_id);
 
+    let reportedModelId: string | undefined;
     let base64: string;
     try {
       const parsed = openAiImageResponseSchema.parse(
         parseOpenAiImageProviderJson(response.body),
       );
+      reportedModelId = readReportedModelId(parsed.model);
       base64 = parsed.data[0]!.b64_json;
     } catch {
       throw this.#failure(
@@ -216,6 +219,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       );
       if (materialized.kind !== "image") throw new TypeError();
       return imageGenerationResultSchema.parse({
+        ...(reportedModelId === undefined ? {} : { reported_model_id: reportedModelId }),
         adapter: ADAPTER,
         artifact: materialized.artifact,
         diagnostics: [],

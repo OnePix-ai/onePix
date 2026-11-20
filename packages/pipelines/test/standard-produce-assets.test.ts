@@ -1306,6 +1306,32 @@ it.each(["resource","artifact"])("projects actual workflow continuity into its e
  const output=await produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime);expect(submit.mock.calls[0]![0].resources).toEqual(mode==="resource"?[ref]:[]);expect(submit.mock.calls[0]![0].artifacts).toEqual(mode==="artifact"?[artifact]:[]);expect(output.continuity_results).toContainEqual({shot_id:"shot_1",pin_id:"hero",role:"reference_image",status:"applied",resource:ref});
 });
 
+it.each(["supported","unsupported","unknown"] as const)("preflights mixed native video sizes before generation (%s)", async mode => {
+  const h = createHarness(), base = contextFixture({category:"video",frameCount:3});
+  const hd = {width:1920,height:1080}, medium = {width:1280,height:720}, small = {width:854,height:480};
+  const sizes = [undefined,medium,small];
+  const output = {schema_version:1,...hd,fps:{numerator:30,denominator:1},duration_frames:450,duration_tolerance_frames:0};
+  const input = {...base.input,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"video",output,
+    shots:sizes.map((size,index)=>({id:`shot_${index}`,visual_kind:"video",duration_frames:150,...(size && {video_size:size})}))}};
+  const context = await initializeStoryboard(standardContextSchema.parse({...base,input}),{clock:h.services.clock,taskId});
+  const configuration = {max_reference_images:10,max_reference_audio:5,frames_and_references:"separate" as const,
+    last_frame_requires_first:true,audio_reference_requires_image:false,native_audio:true,default_generate_audio:true,
+    min_duration_seconds:4,max_duration_seconds:30,output_sizes:mode==="unsupported"?[hd,medium]:[hd,medium,small]};
+  const generateVideo = vi.fn(h.services.assets.generateVideo);
+  const services = {...h.services,assets:{...h.services.assets,generateVideo},capabilities:{
+    resolve:async()=>({...directVisualDescriptor("video"),...(mode!=="unknown" && {direct_video:configuration})})}};
+  if (mode!=="supported") {
+    await expect(produceAssets(context,services,new AbortController().signal,h.runtime)).rejects.toThrow("standard_video_size_unsupported");
+    expect(generateVideo).not.toHaveBeenCalled();
+    return;
+  }
+  const produced = await produceAssets(context,services,new AbortController().signal,h.runtime);
+  expect(generateVideo.mock.calls.map(([{width,height,minimum_duration_seconds}])=>[width,height,minimum_duration_seconds])).toEqual([
+    [1920,1080,5],[1280,720,5],[854,480,5],
+  ]);
+  expect(standardAuthoredWork(produced).brief.output).toEqual(output);
+});
+
 it.each([false,true])("keeps portrait output while binding legal declared material size; explicit invalid=%s",async explicit=>{
  const h=createHarness(),base=contextFixture({frameCount:1});
  const context=standardContextSchema.parse({...base,input:{...base.input,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:"portrait",visual_kind:"image",...(explicit?{image_size:{width:1080,height:1920}}:{})}]}}});
@@ -1359,6 +1385,40 @@ it.each(["photographic","watercolor","ink"] as const)("accepts a two-person thre
  expect(applyResolvedStylePlan(document,style).audio_tracks).toEqual(document.audio_tracks);
 });
 
+it("preserves verbatim native video dialogue through planning and the provider request", async () => {
+  const h = createHarness();
+  const base = contextFixture({ frameCount: 2, category: "video" });
+  const dialogue = "客在船头转身，镜头向上方缓缓拉远。".repeat(5) + "客亲口说：「寄蜉蝣于天地，渺沧海之一粟。」";
+  const cutaway = "The moon reflects on the river.";
+  const context = standardContextSchema.parse({ ...base, input: { ...base.input, speech: null, authoring: {
+    schema_version: 1, narration: false, visual_kind: "video", shots: [
+      { id: "dialogue", visual_kind: "video", visual_motion: { kind: "native_video" }, visual_intent: dialogue, source_audio: { gain: 1, locked: true } },
+      { id: "cutaway", visual_kind: "video", visual_motion: { kind: "native_video" }, visual_intent: cutaway },
+    ],
+  } }, narrations: ["", ""], storyboard: null, visual_prompts: [null, null] });
+  const visualPrompts = vi.fn(async (request: Parameters<StandardServices["content"]["visualPrompts"]>[0]) =>
+    request.narrations.map(() => "river ".repeat(40).trim()));
+  const generateVideo = vi.fn<StandardServices["assets"]["generateVideo"]>(async (request) => {
+    const index = Number.parseInt(request.correlation_id.slice("correlation_".length, -2), 36);
+    return { artifact: artifact(20 + index, "video"), path: `frames/${index}/visual.mp4`, probe: segmentProbe(5), size: 200 };
+  });
+  const style = buildResolvedStylePlan({ ...stylePlanInputFixture(), task_id: taskId,
+    shots: [{ id: "dialogue", kind: "video", existing: false, locked: false }],
+  }, stylePlanDigest);
+  const services = { ...h.services, content: { ...h.services.content, visualPrompts }, assets: { ...h.services.assets, generateVideo },
+    composition: { ...h.services.composition!, resolveStylePlan: async () => style,
+      recordStyleExecution: async () => resourceRefSchema.parse({ schema_version: 1, id: `res_${"r".repeat(26)}`, task_id: taskId, digest: "c".repeat(64) }) },
+  };
+  const signal = new AbortController().signal;
+  const planned = await planVisuals(context, services, signal);
+  const initialized = await initializeStoryboard(planned, { clock: services.clock, taskId });
+  await produceAssets(initialized, services, signal, h.runtime);
+  expect(visualPrompts.mock.calls.map(([r]) => r.visual_intents)).toEqual([[{ shot_id: "cutaway", intent: cutaway }]]);
+  expect(generateVideo.mock.calls[0]![0].prompt).toContain(dialogue);
+  expect(generateVideo.mock.calls[0]![0].prompt).toContain("watercolor");
+  expect(generateVideo.mock.calls[1]![0].prompt).toBe("river ".repeat(40).trim());
+});
+
 it("carries authenticated windmill visual intent to the actual Video request while the only spoken words stay fixed",async()=>{
  const {inheritPipelineVisualIntent}=await import("@onepix/application"),h=createHarness(),base=contextFixture({frameCount:1,category:"video"}),spoken="风车轻轻转。";
  const intent="单镜头定格卡通：蓝色小风车立在春日草地上，叶片在微风中缓慢转动，镜头轻轻向前推进；无可见文字。";
@@ -1370,6 +1430,6 @@ it("carries authenticated windmill visual intent to the actual Video request whi
  const services={...h.services,content:{...h.services.content,visualPrompts},assets:{...h.services.assets,generateVideo:video,synthesizeSpeech:speech}};
  const planned=await planVisuals(context,services,new AbortController().signal),initialized=await initializeStoryboard(planned,{clock:services.clock,taskId});
  const result=await produceAssets(initialized,services,new AbortController().signal,h.runtime);
- expect(video).toHaveBeenCalledOnce();expect(video.mock.calls[0]?.[0]).toMatchObject({prompt:plannedText,width:720,height:1280});
+ expect(video).toHaveBeenCalledOnce();expect(video.mock.calls[0]?.[0]).toMatchObject({prompt:plannedText,width:720,height:1280,minimum_duration_seconds:5});
  expect(speech).toHaveBeenCalledOnce();expect(speech.mock.calls[0]?.[0].text).toBe(spoken);expect(result.input.text).toBe(spoken);expect(result.storyboard!.frames[0]!.narration).toBe(spoken);
 });

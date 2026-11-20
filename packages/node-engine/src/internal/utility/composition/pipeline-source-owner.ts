@@ -230,6 +230,7 @@ export class DesktopPipelineSourceOwner {
     const intended = { artifact, path: relativeArtifactPathSchema.parse(`assets/${artifact.id}.${extension}`) };
     const owner = pipelineSourceMaterializationSchema.parse({ schema_version: 1, id, phase, run, request, request_digest: checkpoint.request_sha256, checkpoint, checkpoint_digest: compositionDigest(checkpoint), ...(sealed?{production_plan:sealed.plan}:{}), ...(raw.feedback_derivation?{feedback_derivation:raw.feedback_derivation}:{}), workspace, workspace_root_digest, selection, ...(logical_selection?{logical_selection}:{}), source, intended, ...(creation_proof ? { creation_proof } : {}) });
     await revalidate();
+    if (mode === "read" && (!previous || !await this.#store.publication(id))) throw Error("pipeline_source_materialization_unknown");
     const admitted = await this.#store.admit(owner), published = await this.#store.publication(id);
     if (published) {
       if (published.owner_digest !== compositionDigest(owner)) throw Error("pipeline_source_publication_owner_mismatch");
@@ -240,9 +241,17 @@ export class DesktopPipelineSourceOwner {
       }
       return { artifact, path: published.record.path, size: published.record.size, source_receipt: published.source_receipt, ...(published.generation_resource?{generation_resource:published.generation_resource}:{}), probe: published.probe === null ? null : normalizedProbeSchema.parse(published.probe) };
     }
-    if (!admitted.created) throw Error("pipeline_source_materialization_unknown");
+    let copied;
+    if (!admitted.created) {
+      copied = (await this.options.artifacts.list(run.task_id)).find(record => record.path === intended.path);
+      if (!copied) throw Error("pipeline_source_materialization_unknown");
+      if (copied.size !== bytes.byteLength || createHash("sha256").update(bytes).digest("hex") !== artifact.digest) throw Error("pipeline_source_original_proof_changed");
+      await verifiedCompositionBytes(this.options.artifacts, artifact, copied, signal);
+    }
     await revalidate();
+    // An existing immutable artifact is verified in place and only its matching pending marker is settled.
     const record = await this.options.artifacts.put({ task_id: run.task_id, kind: raw.kind, path: intended.path, bytes });
+    if (copied && !same(record, copied)) throw Error("pipeline_source_publication_owner_mismatch");
     await verifiedCompositionBytes(this.options.artifacts, artifact, record, signal);
     const executor = new FfmpegMediaExecutor({ artifactStore: this.options.artifacts, runtime: this.options.runtime, utilityRoot: this.options.utilityRoot, inputBytes: { resolve: async ref => same(ref, artifact) ? verifiedCompositionBytes(this.options.artifacts, artifact, record, signal) : undefined } });
     const result = await executor.execute({ kind: "probe", operation: "collect_stable_probe", ...(raw.kind === "image" ? { inspection: "composition" as const } : {}), media: artifact }, { taskId: run.task_id, correlationId: `correlation_${compositionDigest(id).slice(0, 26)}`, signal });

@@ -1,4 +1,4 @@
-import { open, writeFile, rm } from "node:fs/promises";
+import { open, writeFile, rm, stat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { createStandardInput } from "@onepix/application";
@@ -6,6 +6,7 @@ import { templateBundleRefSchema, pipelineCheckpointSchema } from "@onepix/domai
 import { FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore } from "@onepix/persistence";
 import { harness, imageBytes, imagePlan, taskId } from "../../../../packages/media/test/composition-fixture.js";
 import { compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
+import { DesktopPipelineSourceOwner } from "../../../../packages/node-engine/src/internal/utility/composition/pipeline-source-owner.js";
 import * as host from "../../src/utility/composition/full-pipeline-port.js";
 it.each(["normal", "lost-put-response"])("materializes an exact admitted task resource once (%s)", async mode => {
   const h = await harness();
@@ -21,15 +22,45 @@ it.each(["normal", "lost-put-response"])("materializes an exact admitted task re
     const context = { task_id: taskId, input, inventory: [], provider_snapshot: { provider_snapshot_id: `provider_snapshot_${"a".repeat(64)}`, provider_snapshot_sha256: "a".repeat(64) } };
     await checkpoints.save(pipelineCheckpointSchema.parse({ schema_version: 1, task_id: taskId, pipeline_id: "standard", pipeline_version: "1.0.0", original_request: original, request_sha256: compositionDigest(original), completed_stage: "prepare_production", next_stage: "produce_assets", context, updated_at: run.created_at, external_task_refs: {} }));
     let writes = 0;
-    const options = { root, tasksRoot, tasks, workspaces, checkpoints, resources, runtime: h.runtime, utilityRoot: h.root, artifacts: { get: artifacts.get.bind(artifacts), list: artifacts.list.bind(artifacts), put: async (value: Parameters<typeof artifacts.put>[0]) => { writes++; const result = await artifacts.put(value); if (mode === "lost-put-response") throw Error("fixture_put_response_lost"); return result; } } };
+    const options = { root, tasksRoot, tasks, workspaces, checkpoints, resources, runtime: h.runtime, utilityRoot: h.root, artifacts: { get: artifacts.get.bind(artifacts), list: artifacts.list.bind(artifacts), put: async (value: Parameters<typeof artifacts.put>[0]) => { writes++; const result = await artifacts.put(value); if (mode === "lost-put-response" && writes === 1) throw Error("fixture_put_response_lost"); return result; } } };
     const port = new host.DesktopPipelineRunCompositionPort(options);
     expect(port).toHaveProperty("materialize");
     const request = { task_id: taskId, pipeline_id: "standard" as const, context, kind: "image" as const, source: { kind: "task-resource" as const, ref: resource } };
     if (mode === "lost-put-response") {
       await expect(port.materialize(request, new AbortController().signal)).rejects.toThrow("fixture_put_response_lost");
       expect(writes).toBe(1); expect(await artifacts.list(taskId)).toHaveLength(1);
-      await expect(new host.DesktopPipelineRunCompositionPort(options).materialize(request, new AbortController().signal)).rejects.toThrow("pipeline_source_materialization_unknown");
-      expect(writes).toBe(1); expect((await resources.resolve(resource)).bytes).toEqual(new Uint8Array(png)); return;
+      const [record] = await artifacts.list(taskId);
+      const target = join(tasksRoot, taskId, record!.path), recovery = new host.DesktopPipelineRunCompositionPort(options);
+      await expect(new DesktopPipelineSourceOwner(options).materialize(request,new AbortController().signal,"read")).rejects.toThrow("pipeline_source_materialization_unknown");
+      expect(writes).toBe(1);
+      const withoutCopy = new host.DesktopPipelineRunCompositionPort({...options,artifacts:{...options.artifacts,list:async()=>[]}});
+      await expect(withoutCopy.materialize(request, new AbortController().signal)).rejects.toThrow("pipeline_source_materialization_unknown");
+      const wrongKind = new host.DesktopPipelineRunCompositionPort({...options,artifacts:{...options.artifacts,list:async()=>[{...record!,kind:"video" as const}]}});
+      await expect(wrongKind.materialize(request,new AbortController().signal)).rejects.toThrow();
+      await tasks.saveRun({...run,status:"failed"});
+      await expect(recovery.materialize(request,new AbortController().signal)).rejects.toThrow("pipeline_source_original_run_missing");
+      await tasks.saveRun(run);
+      await writeFile(target, new Uint8Array(png.length));
+      await expect(recovery.materialize(request, new AbortController().signal)).rejects.toThrow();
+      expect(writes).toBe(1);
+      await writeFile(target,png);
+      const originalFile = await stat(target);
+      const [recovered, concurrent] = await Promise.all([
+        recovery.materialize(request,new AbortController().signal),
+        new host.DesktopPipelineRunCompositionPort(options).materialize(request,new AbortController().signal),
+      ]);
+      expect(concurrent).toEqual(recovered);
+      expect(recovered.artifact.digest).toBe(resource.digest);
+      expect(recovered.path).toBe(record!.path);
+      expect(await artifacts.list(taskId)).toEqual([record]);
+      const after = await stat(target);
+      expect([after.ino, after.mtimeMs]).toEqual([originalFile.ino, originalFile.mtimeMs]);
+      expect(await readFile(target)).toEqual(png);
+      expect((await resources.resolve(resource)).bytes).toEqual(new Uint8Array(png));
+      const attempts = writes;
+      expect(await recovery.materialize(request,new AbortController().signal)).toEqual(recovered);
+      expect(writes).toBe(attempts);
+      return;
     }
     const published = await port.materialize(request, new AbortController().signal);
     expect(published.artifact.digest).toBe(resource.digest); expect(published.source_receipt.task_id).toBe(taskId); expect(writes).toBe(1);

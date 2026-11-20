@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../../core/reported-model.js";
 import type {
   ModelDescriptor,
   SpeechSynthesisRequest,
@@ -32,6 +33,7 @@ const tokenPlanTtsAudioUrlSchema = z.string().min(1).max(65_536).transform((valu
 });
 
 export const dashScopeTokenPlanTtsResponseSchema = z.object({
+  model: z.unknown().transform(readReportedModelId).optional(),
   output: z.object({
     audio: z.object({
       url: tokenPlanTtsAudioUrlSchema,

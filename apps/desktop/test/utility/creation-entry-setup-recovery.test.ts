@@ -4,12 +4,13 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {z} from "zod";
-import {canonicalCreationValue,shortDramaPipelineInputSchema} from "@onepix/application";
+import {buildProductionPlan,canonicalCreationValue,createStandardInput,defaultProductionPhasePolicy,productionPhaseTargets,shortDramaPipelineInputSchema} from "@onepix/application";
 import {agentGoalRequestSchema,agentPlanBundleSchema,agentSessionSchema,defaultCreationLocalToolPolicy} from "@onepix/agent-contracts";
-import {pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,videoCreationDocumentSchema,type PipelineCheckpointV1,type TaskRunV1} from "@onepix/domain";
-import {FileAgentSessionStore,FileTaskSessionStore} from "@onepix/persistence";
-import {createProviderConfigSnapshot} from "@onepix/provider-adapters";
-import {createShortDramaDefinition} from "@onepix/pipelines";
+import {pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storyboardSchema,taskEventRecordSchema,templateBundleRefSchema,videoCreationDocumentSchema,type PipelineCheckpointV1,type TaskRunV1} from "@onepix/domain";
+import {FileAgentSessionStore,FileCreationIntentStore,FilePipelineRunCompositionStore,FileTaskSessionStore} from "@onepix/persistence";
+import {DesktopCreationCompositionAuthority} from "../../src/utility/media/creation-composition-authority.js";
+import {createProfileFromTemplate,createProviderConfigSnapshot} from "@onepix/provider-adapters";
+import {createShortDramaDefinition,standardContextSchema} from "@onepix/pipelines";
 import {DesktopCreationEntry,type DesktopCreationEntryDependencies} from "../../src/utility/task-session/creation-entry.js";
 import {DesktopCreationPlanEntry,approvedTaskId} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-plan-entry.js";
 import {productionFixture} from "../../../../packages/application/test/production-snapshot-fixture.js";
@@ -22,11 +23,44 @@ afterEach(async()=>{vi.restoreAllMocks();await Promise.all(roots.splice(0).map(r
 const speechSelection={profile_id:"provider_profile_01jv0000000000000000000000",provider_id:"volcengine-ark",model_id:"speech-original"};
 const speechAdapter={id:"ark-speech",version:"1.0.0"};
 function speechProfile(){return{profile_id:speechSelection.profile_id,provider_id:speechSelection.provider_id,adapter:speechAdapter,alias:"Speech",display_name:"Speech",enabled:true,config:{},credential_kind:"bearer" as const,credential_ref:"credential_01jv0000000000000000000000",endpoint:{kind:"https" as const,origin:"https://speech.example",proxy:null},limits:{concurrency:1,connect_timeout_ms:100,first_byte_timeout_ms:100,idle_timeout_ms:100,max_attempts:1,retry_base_delay_ms:1,retry_max_delay_ms:1,total_timeout_ms:1000},models:[{adapter:speechAdapter,provider_id:speechSelection.provider_id,model_id:speechSelection.model_id,version:"1",verified:true,capabilities:["speech" as const],input_modalities:["text" as const],output_modalities:["audio" as const],parameter_schema:{}}],result_origins:[],template_id:"speech-original",template_version:1};}
-async function fixture(withSpeech=false){
+const videoSelection = {profile_id:speechSelection.profile_id, provider_id:"volcengine-agent-plan", model_id:"doubao-seedance-2.5"};
+function videoProfile() {
+ const profile = createProfileFromTemplate({profile_id:videoSelection.profile_id,template_id:"volcengine-agent-plan",alias:"Original video"});
+ return {...profile,enabled:true,credential_ref:"credential_01jv0000000000000000000000",models:profile.models.filter(model=>model.model_id===videoSelection.model_id)};
+}
+function standardInput(visual = speechSelection) {
+ const template = templateBundleRefSchema.parse({ id: "onepix.1080x1920.original", version: "1.0.0", digest: "a".repeat(64) });
+ return createStandardInput({schema_version:2, mode:"generate", text:"Original film", title:"Original film", n_scenes:1,
+  text_selection:speechSelection, visual, speech:null,
+  authoring:{schema_version:1,narration:false,visual_kind:"video",shots:[{id:"first",visual_kind:"video",duration_frames:150}]},
+ }, {defaultTemplate:template});
+}
+function retainedStandardStoryboard(taskId:string, providerSnapshotId:string, visual = speechSelection) {
+ const input = standardInput(visual), title = input.title!, prompt = "Original shot";
+ return standardContextSchema.parse({schema_version:1,task_id:taskId,input,final_probe:null,final_video:null,inventory:[],
+  narrations:[""],visual_prompts:[prompt],progress:{completed_work:0,total_work:1},warnings:[],workspace_path:`workspaces/${taskId}`,
+  provider_snapshot:{provider_snapshot_id:providerSnapshotId,provider_snapshot_sha256:providerSnapshotId.slice("provider_snapshot_".length)},
+  template:{bundle:input.template,canvas:{width:1080,height:1920},category:"video",compatible_resource_fields:[],default_parameters:{},frame_template:input.template.id,
+    media_workflow:"workflow.video.original",visual_prompt_prefix:""},template_category:"video",title,
+  storyboard:storyboardSchema.parse({title,config:{media_width:1080,media_height:1920,media_workflow:null,task_id:taskId},frames:[{index:0,narration:"",image_prompt:prompt,media_type:"video"}]}),
+ });
+}
+function failedPreparationEvents(taskId:string) {
+ const events:unknown[] = [{type:"pipeline.started",pipeline_id:"standard",pipeline_version:"1.0.0"}];
+ for (const stage of ["setup_environment","generate_content","determine_title","plan_visuals","initialize_storyboard"] as const) {
+  events.push({type:"stage.started",stage},{type:"stage.completed",stage});
+ }
+ events.push({type:"stage.started",stage:"prepare_production"},{type:"pipeline.failed",error:{code:"WORKFLOW_FAILED",message:"Local setup rejected",retryable:false}});
+ return events.map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,kind:"pipeline",task_id:taskId,journal_sequence:sequence,
+  event:{...(event as object),schema_version:1,sequence,timestamp:now}}));
+}
+async function fixture(withSpeech:boolean|"video"=false,pipeline:"short-drama"|"standard"="short-drama"){
  const root=await mkdtemp(join(tmpdir(),"onepix-setup-recovery-"));roots.push(root);
- const sessions=new FileAgentSessionStore(root),metadata=new FileTaskSessionStore(root),runs=new Map<string,TaskRunV1>(),snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:withSpeech?[speechProfile()]:[],defaults:{},agent_defaults:{}}),pins:unknown[]=[],resume=vi.fn(async(task:string)=>{runs.set(task,{...runs.get(task)!,status:"running"});}),accepted=vi.fn(async()=>{}),verifyInput=vi.fn(async()=>{throw Error("No produced media to verify at setup");});let starts=0;
- const document=videoCreationDocumentSchema.parse({...productionFixture().document,revision:2}),input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());input.work={id:document.id,revision:document.revision,digest:hash(document)};
- const budget={max_approval_points:0,max_cost_microunits:0,max_time_ms:300000,max_tool_calls:8},bundle=agentPlanBundleSchema.parse({schema_version:1,agent_session_id:`agt_${"a".repeat(32)}`,bundle_digest:"b".repeat(64),context_digest:"c".repeat(64),model_digest:"d".repeat(64),prompt_digest:"e".repeat(64),registry_digest:"f".repeat(64),skill_set_digest:"a".repeat(64),plan_id:`pln_${"a".repeat(32)}`,status:"awaiting_approval",citations:[],skill:{id:"short-drama",version:"1.0.0"},execution_request:{kind:"short-drama",input},plan:{schema_version:1,pipeline:{id:"short-drama",version:"1.0.0"},budget,capability_requirements:["short-drama"],constraints:{},approval_points:[],max_steps:1,estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:0},steps:[{id:"produce",version:"1.0.0",stage:"setup_environment",description:"Produce the approved film",tools:[]}],target_artifacts:[{kind:"video",path:"agent/film.mp4"}]}}),taskId=approvedTaskId(bundle.bundle_digest);
+ const sessions=new FileAgentSessionStore(root),metadata=new FileTaskSessionStore(root),runs=new Map<string,TaskRunV1>(),snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:withSpeech==="video"?[videoProfile()]:withSpeech?[speechProfile()]:[],defaults:{},agent_defaults:{}}),pins:unknown[]=[],resume=vi.fn(async(task:string)=>{runs.set(task,{...runs.get(task)!,status:"running"});}),accepted=vi.fn(async()=>{}),verifyInput=vi.fn(async()=>{throw Error("No produced media to verify at setup");});let starts=0;
+ const document=videoCreationDocumentSchema.parse({...productionFixture().document,revision:2}),dramaInput=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());dramaInput.work={id:document.id,revision:document.revision,digest:hash(document)};
+ const visual=withSpeech==="video"?videoSelection:speechSelection;
+ const input=pipeline==="standard"?standardInput(visual):dramaInput;
+ const budget={max_approval_points:0,max_cost_microunits:0,max_time_ms:300000,max_tool_calls:8},bundle=agentPlanBundleSchema.parse({schema_version:1,agent_session_id:`agt_${"a".repeat(32)}`,bundle_digest:"b".repeat(64),context_digest:"c".repeat(64),model_digest:"d".repeat(64),prompt_digest:"e".repeat(64),registry_digest:"f".repeat(64),skill_set_digest:"a".repeat(64),plan_id:`pln_${"a".repeat(32)}`,status:"awaiting_approval",citations:[],skill:{id:pipeline,version:"1.0.0"},execution_request:{kind:pipeline,input},plan:{schema_version:1,pipeline:{id:pipeline,version:"1.0.0"},budget,capability_requirements:[pipeline],constraints:{},approval_points:[],max_steps:1,estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:pipeline==="standard"?1:0},steps:[{id:"produce",version:"1.0.0",stage:pipeline==="standard"?"produce_assets":"setup_environment",description:"Produce the approved film",tools:pipeline==="standard"?[{id:"media.process",version:"1.0.0"}]:[]}],target_artifacts:[{kind:"video",path:"agent/film.mp4"}]}}),taskId=approvedTaskId(bundle.bundle_digest);
  let checkpoint:PipelineCheckpointV1|undefined;
  const dependencies:DesktopCreationEntryDependencies={root,clock,metadata,
   workspaces:{load:async task_id=>({schema_version:1,task_id,display_title:"Approved film",output_policy:"global",created_at:now,updated_at:now})},
@@ -38,12 +72,13 @@ async function fixture(withSpeech=false){
  const entry=new DesktopCreationEntry(dependencies),workspace=(await dependencies.workspaces.load(taskId))!,id=await entry.bind(taskId,workspace);
  await entry.controller.create({operation_id:"initialize",task_session_id:id,kind:"agent",display_title:"Approved film",output_policy:"global",scope:"global",document:{...document,revision:0},execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null},resource_catalog_revision:0,resources:[],models:[],local_tool_policy:defaultCreationLocalToolPolicy,budget:{max_calls:8,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}});
  for(const revision of [1,2])await entry.sessions.reviseDocument({task_session_id:id,expected_revision:(await entry.sessions.get(id))!.revision,operation_id:`author_revision_${revision}`,document:{...document,revision}});
- const goal=agentGoalRequestSchema.parse({schema_version:1,goal:"Create the approved film",budget,desired_artifact_kinds:["video"],preferred_pipeline:{id:"short-drama",version:"1.0.0"},capability_requirements:["short-drama"],constraints:{},context_scopes:[],prompt_version:"1.0.0",skill_set_version:"1.0.0"}),reviewed=agentSessionSchema.parse({schema_version:1,agent_session_id:bundle.agent_session_id,goal_request:goal,bundle,revision:0,status:"awaiting_approval",created_at:now,updated_at:now});await sessions.save(reviewed,null);
+ const goal=agentGoalRequestSchema.parse({schema_version:1,goal:"Create the approved film",budget,desired_artifact_kinds:["video"],preferred_pipeline:{id:pipeline,version:"1.0.0"},capability_requirements:[pipeline],constraints:{},context_scopes:[],prompt_version:"1.0.0",skill_set_version:"1.0.0"}),reviewed=agentSessionSchema.parse({schema_version:1,agent_session_id:bundle.agent_session_id,goal_request:goal,bundle,revision:0,status:"awaiting_approval",created_at:now,updated_at:now});await sessions.save(reviewed,null);
  const owner=new DesktopCreationPlanEntry({entry,sessions,revalidate:async current=>current.bundle!,workspace:{bindBeforeStart:async()=>{}},delegate:{start:async(request,options)=>{const task=approvedTaskId(options.idempotency_key),started=entry.startApprovedKernel(task,pipelineRequestSchema.parse({schema_version:1,pipeline_id:request.kind,pipeline_version:"1.0.0",input:request.input}),{provider_invocation_scope:"agent-interactive"});await started.accepted;await started.completion;return{pipeline_task_id:task};}},batch:{lookup:async()=>undefined,cancel:async()=>undefined}});
  await owner.approve({schema_version:1,decision:"approved",agent_session_id:bundle.agent_session_id,approval_id:"original_approval",budget,bundle_digest:bundle.bundle_digest,context_digest:bundle.context_digest,plan_id:bundle.plan_id});
  const admission=(await entry.originalAdmission(taskId))!;
- const context=await createShortDramaDefinition({provider_snapshot:{provider_snapshot_id:snapshot.snapshot_id,provider_snapshot_sha256:snapshot.snapshot_id.slice("provider_snapshot_".length)}}).createContext(input,{taskId} as never);
- checkpoint=pipelineCheckpointSchema.parse({schema_version:1,task_id:taskId,pipeline_id:"short-drama",pipeline_version:"1.0.0",completed_stage:null,next_stage:"setup_environment",context:z.record(z.string(),z.json()).parse(context),external_task_refs:{},original_request:admission.request,request_sha256:admission.input_digest,updated_at:now});
+ const context=pipeline==="standard"?retainedStandardStoryboard(taskId,snapshot.snapshot_id,visual):await createShortDramaDefinition({provider_snapshot:{provider_snapshot_id:snapshot.snapshot_id,provider_snapshot_sha256:snapshot.snapshot_id.slice("provider_snapshot_".length)}}).createContext(dramaInput,{taskId} as never);
+ checkpoint=pipelineCheckpointSchema.parse({schema_version:1,task_id:taskId,pipeline_id:pipeline,pipeline_version:"1.0.0",completed_stage:pipeline==="standard"?"initialize_storyboard":null,next_stage:pipeline==="standard"?"prepare_production":"setup_environment",context:z.record(z.string(),z.json()).parse(context),external_task_refs:{},original_request:admission.request,request_sha256:admission.input_digest,updated_at:now});
+ if(pipeline==="standard")dependencies.events={read:async()=>failedPreparationEvents(taskId)};
  runs.set(taskId,{...runs.get(taskId)!,status:"failed",error:{code:"WORKFLOW_FAILED",message:"Local setup rejected",retryable:false}});await entry.controller.recover(id,admission.operation_id);
  expect((await entry.sessions.get(id))!.operations.at(-1)).toMatchObject({status:"failed",provider_receipt:taskId});
  return{root,entry,id,taskId,admission,sessions,snapshot,pins,resume,accepted,verifyInput,dependencies,runs,starts:()=>starts,checkpoint:()=>checkpoint!,setCheckpoint:(value:PipelineCheckpointV1)=>{checkpoint=value;}};
@@ -61,14 +96,14 @@ it.each(["exact","unknown","forged","drift"] as const)("resumes prepared assets 
  operation.outcome={status:"failed",error:{code:"PROVIDER_REJECTED",retryable:false}};state.revision++;await f.entry.sessions.store.save(state,revision);
  f.runs.set(f.taskId,{...f.runs.get(f.taskId)!,error:{code:"PROVIDER_REJECTED",message:"Local preflight",retryable:false}});
  f.setCheckpoint({...f.checkpoint(),completed_stage:"prepare_assets",next_stage:"synthesize_dialogue",context:{...f.checkpoint().context,screenplay:result,assets:result}});
- const before=(await f.entry.sessions.get(f.id))!,checkpoint=structuredClone(f.checkpoint()),resumed=await f.entry.resumePreparedDrama(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
+ const before=(await f.entry.sessions.get(f.id))!,checkpoint=structuredClone(f.checkpoint()),resumed=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
  if(mode==="exact"){expect(resumed).toBe(true);expect(f.resume).toHaveBeenCalledExactlyOnceWith(f.taskId);const after=(await f.entry.sessions.get(f.id))!;expect(after.operations.at(-1)!.provider_calls).toEqual(before.operations.at(-1)!.provider_calls);expect(after.parent_allowance).toEqual(before.parent_allowance);expect(after.document).toEqual(before.document);expect(f.checkpoint()).toEqual(checkpoint);expect(f.starts()).toBe(1);}
  else{expect(resumed).not.toBe(true);expect(f.resume).not.toHaveBeenCalled();expect(await f.entry.sessions.get(f.id)).toEqual(before);}
 });
 
 it("resumes the same approved native setup checkpoint without provider effects or replacement authority",async()=>{
  const f=await fixture(),before=(await f.entry.sessions.get(f.id))!,originalCheckpoint=structuredClone(f.checkpoint());
- expect(await f.entry.resumePreparedDrama(f.id,f.taskId,signal(),f.accepted)).toBe(true);
+ expect(await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted)).toBe(true);
  expect(f.resume).toHaveBeenCalledExactlyOnceWith(f.taskId);expect(f.accepted).toHaveBeenCalledOnce();expect(f.starts()).toBe(1);expect(f.verifyInput).not.toHaveBeenCalled();
  const after=(await f.entry.sessions.get(f.id))!;
  expect(after.document).toEqual(before.document);expect(after.session.execution_policy).toEqual(before.session.execution_policy);expect(after.parent_allowance).toEqual(before.parent_allowance);
@@ -85,7 +120,7 @@ it.each(["cancel","provider-call","context","approval","missing-verifier"] as co
  if(defect==="provider-call"){
   const state=(await f.entry.sessions.get(f.id))!,revision=state.revision;state.operations.at(-1)!.provider_calls=[{id:"uncertain_image",provider_task_id:f.taskId,capability:"image",request_digest:"c".repeat(64),provider_snapshot_digest:f.admission.provider_snapshot!.digest,estimated_cost:{kind:"unknown"},status:"unknown",created_at:now,updated_at:now}];state.revision++;await f.entry.sessions.store.save(state,revision);
  }
- const before=(await f.entry.sessions.get(f.id))!,result=await f.entry.resumePreparedDrama(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
+ const before=(await f.entry.sessions.get(f.id))!,result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
  expect(result).not.toBe(true);expect(f.resume).not.toHaveBeenCalled();expect(f.accepted).not.toHaveBeenCalled();expect(await f.entry.sessions.get(f.id)).toEqual(before);
 });
 
@@ -94,7 +129,7 @@ it("rejects every recorded provider outcome at the original setup checkpoint",as
  for(const status of ["dispatched","failed","unknown","succeeded"] as const){
   const state=(await f.entry.sessions.get(f.id))!,revision=state.revision;
   state.operations.at(-1)!.provider_calls=[{id:"original_image",provider_task_id:f.taskId,capability:"image",request_digest:"c".repeat(64),provider_snapshot_digest:f.admission.provider_snapshot!.digest,estimated_cost:{kind:"unknown"},status,created_at:now,updated_at:now,...(status==="succeeded"?{result_ref:resourceRefSchema.parse({schema_version:1,task_id:f.taskId,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)})}:{})}];state.revision++;await f.entry.sessions.store.save(state,revision);
-  const before=(await f.entry.sessions.get(f.id))!,result=await f.entry.resumePreparedDrama(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
+  const before=(await f.entry.sessions.get(f.id))!,result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
   expect(result,status).not.toBe(true);expect(f.resume,status).not.toHaveBeenCalled();expect(f.accepted,status).not.toHaveBeenCalled();expect(await f.entry.sessions.get(f.id),status).toEqual(before);
  }
 });
@@ -102,14 +137,14 @@ it("rejects every recorded provider outcome at the original setup checkpoint",as
 it("rejects a same-task provider receipt retained under another stopped operation",async()=>{
  const f=await fixture(),state=(await f.entry.sessions.get(f.id))!,revision=state.revision;
  state.operations.unshift({...structuredClone(state.operations.at(-1)!),id:"another_stopped_operation",provider_calls:[{id:"other_owner_image",provider_task_id:f.taskId,capability:"image",request_digest:"c".repeat(64),provider_snapshot_digest:f.admission.provider_snapshot!.digest,estimated_cost:{kind:"unknown"},status:"unknown",created_at:now,updated_at:now}]});state.revision++;await f.entry.sessions.store.save(state,revision);
- const before=(await f.entry.sessions.get(f.id))!,result=await f.entry.resumePreparedDrama(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
+ const before=(await f.entry.sessions.get(f.id))!,result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
  expect(result).not.toBe(true);expect(f.resume).not.toHaveBeenCalled();expect(f.accepted).not.toHaveBeenCalled();expect(await f.entry.sessions.get(f.id)).toEqual(before);
 });
 
 it.each(["missing","changed"] as const)("rejects a %s original snapshot before reopening setup",async defect=>{
  const f=await fixture(),before=(await f.entry.sessions.get(f.id))!;
  f.dependencies.savedSnapshots!.loadForTask=async()=>defect==="missing"?undefined:{...f.snapshot,revision:f.snapshot.revision+1};
- const result=await f.entry.resumePreparedDrama(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
+ const result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
  expect(result).not.toBe(true);expect(f.resume).not.toHaveBeenCalled();expect(f.accepted).not.toHaveBeenCalled();expect(await f.entry.sessions.get(f.id)).toEqual(before);
 });
 
@@ -135,7 +170,7 @@ it("requires the exact original run and pristine native checkpoint rather than a
   if(defect==="prepared-style")checkpoint.context.prepared_style={};
   if(defect==="unknown-context-field")checkpoint.context.unrecognized_result=true;
   f.runs.set(f.taskId,run);f.setCheckpoint(checkpoint);
-  const result=await f.entry.resumePreparedDrama(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
+  const result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
   expect(result,defect).not.toBe(true);expect(f.resume,defect).not.toHaveBeenCalled();expect(f.accepted,defect).not.toHaveBeenCalled();expect(await f.entry.sessions.get(f.id),defect).toEqual(before);
  }
 });
@@ -157,6 +192,207 @@ it.each(["checkpoint","run","revision","provider-call","approval","snapshot","ca
   if(defect==="cancel")await f.entry.cancel(f.taskId);
   if(defect==="signal")active.abort(Error("explicit stop"));
  });
- const result=await f.entry.resumePreparedDrama(f.id,f.taskId,active.signal,f.accepted).catch((error:unknown)=>error);
+ const result=await f.entry.resumePreparedPipeline(f.id,f.taskId,active.signal,f.accepted).catch((error:unknown)=>error);
  expect(result).not.toBe(true);expect(f.resume).not.toHaveBeenCalled();expect(f.accepted).not.toHaveBeenCalled();expect((await f.entry.sessions.get(f.id))!.operations.at(-1)?.status).not.toBe("running");
+});
+
+
+async function sealedProductionFixture(scenario: "refused"|"rate-limited"|"unknown"|"different receipt"|"changed checkpoint"|"unverified phase"|"before-video", projection=false){
+  const f = await fixture("video", "standard");
+  const state = (await f.entry.sessions.get(f.id))!, op = state.operations.at(-1)!;
+  const snapshotDigest = f.admission.provider_snapshot!.digest;
+  const document = videoCreationDocumentSchema.parse({...state.document, revision:state.document.revision+1});
+  const phaseId = "original_production", requestDigest = f.admission.input_digest;
+  const correlation = "correlation_" + "v".repeat(26), callId = "provider_" + hash({task_id:f.taskId,capability:"video",correlation_id:correlation}).slice(0,48);
+  const mediaRequest = hash("approved video request");
+  const refusal = {schema_version:1,kind:"creation-provider-submit-failure",call_id:callId,request_digest:mediaRequest,
+   provider_task_id:f.taskId,provider_snapshot_digest:snapshotDigest,rejection:{schema_version:1,kind:"ark-video-submit-rejection",http_status:429,
+    failure_class:"quota",phase:"submit",code:"RATE_LIMITED",retryable:true,...(projection?{retry_after_ms:86_400_000}:{}),...videoSelection,adapter:f.snapshot.profiles[0]!.adapter,correlation_id:correlation,
+    request_digest:scenario==="different receipt"?hash("another shot"):mediaRequest,task_id:f.taskId}};
+  const ref = resourceRefSchema.parse({schema_version:1,task_id:f.taskId,id:"res_"+"a".repeat(26),digest:hash(refusal)});
+  const proxy = {schema_version:1,task_id:f.taskId,id:"art_"+"v".repeat(26),kind:"video",digest:hash("preview")};
+  const preparation = {schema_version:1,status:"ready",phase_id:phaseId,request_digest:requestDigest,draft:document,draft_ref:ref,assessment_ref:ref,receipt_ref:ref,owner_id:"phase_owner",proxy};
+  const checkpoint = pipelineCheckpointSchema.parse({...f.checkpoint(),completed_stage:"prepare_production",next_stage:"produce_assets",context:{...f.checkpoint().context,production_preparation:preparation}});
+  const policy = defaultProductionPhasePolicy();
+  const proof = {schema_version:1 as const,task_id:f.taskId,pipeline_operation_id:op.id,phase_id:phaseId,request_digest:requestDigest,checkpoint_digest:hash(checkpoint),
+   owner_id:"phase_owner",owner_digest:hash("phase owner"),original_document_revision:state.document.revision,prepared_document_revision:document.revision,prepared_document_digest:hash(document)};
+  const plan = buildProductionPlan({phase_id:phaseId,request_digest:requestDigest,checkpoint_digest:proof.checkpoint_digest,
+   canonical:{schema_version:1,task_id:f.taskId,pipeline_id:"standard",context:{},title:document.brief.title,objective:document.brief.objective,output:document.brief.output,narration_requested:false,
+    shots:document.shots.map(shot=>({id:shot.id,text:shot.intent,duration_frames:shot.duration_frames,...(scenario==="before-video"?{visual_motion:{kind:"native_video" as const}}:{})}))},prepared:document,current:document,policy,
+   target_seal:{schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:requestDigest,policy_digest:hash(policy),draft_digest:hash(document),targets:productionPhaseTargets(document)},
+   parent_allowance_digest:hash(state.parent_allowance),feedback_event_ids:[]},hash);
+  state.document=document;
+  state.production_phase={proof,production:plan,checkpoint,publication_digest:hash("publication"),review:{id:phaseId,stage:"rough_cut",document_revision:document.revision,artifacts:[],summary:"Preview ready"}};
+  op.provider_calls=[{id:callId,capability:"video",provider_task_id:f.taskId,provider_snapshot_digest:snapshotDigest,request_digest:mediaRequest,result_ref:ref,
+   estimated_cost:{kind:"unknown"},status:scenario==="unknown"?"unknown":"failed",created_at:now,updated_at:now}];
+  if(scenario==="before-video")op.provider_calls=[{...op.provider_calls[0]!,id:"text_plan",capability:"text",status:"succeeded"}];
+  const error={...f.runs.get(f.taskId)!.error!,...(projection||scenario==="rate-limited"?{code:"PROVIDER_RATE_LIMITED" as const,retryable:true}:{})};
+  op.outcome={status:"failed",error:{code:error.code,retryable:error.retryable}};
+  f.runs.set(f.taskId,{...f.runs.get(f.taskId)!,error});
+  await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision);
+  f.setCheckpoint(scenario==="changed checkpoint"?{...checkpoint,context:{...checkpoint.context,title:"Edited"}}:checkpoint);
+  const records=failedPreparationEvents(f.taskId);
+  const stage=records.at(-2)!, end=records.at(-1)!;
+  f.dependencies.events={read:async()=>[...records.slice(0,-2),taskEventRecordSchema.parse({...stage,event:{...stage.event,stage:"produce_assets"}}),taskEventRecordSchema.parse({...end,event:{...end.event,error}})]};
+  f.dependencies.inputs={verify:async value=>{expect(value).toEqual(ref);},resolve:async value=>{expect(value).toEqual(ref);return{bytes:new TextEncoder().encode(JSON.stringify(refusal))};}};
+  const verify=vi.fn(async()=>{if(scenario==="unverified phase")throw Error("Phase was not authenticated");return plan;});
+  f.dependencies.productionPhase={verify};
+  return {f,verify};
+}
+
+it.each(["refused", "rate-limited", "unknown", "different receipt", "changed checkpoint", "unverified phase", "before-video"] as const)(
+ "continues sealed Standard production only with proven unaccepted calls (%s)", async scenario => {
+  const {f,verify}=await sealedProductionFixture(scenario);
+  const before=(await f.entry.sessions.get(f.id))!;
+  let result:unknown;
+  try { result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted); } catch(error) { result=error; }
+  if(scenario==="refused"||scenario==="rate-limited"||scenario==="before-video"){
+   if(result instanceof Error)throw result;
+   expect(result).toBe(true);expect(verify).toHaveBeenCalled();expect(f.resume).toHaveBeenCalledExactlyOnceWith(f.taskId);
+   expect((await f.entry.sessions.get(f.id))!.operations.at(-1)!.provider_calls).toEqual(before.operations.at(-1)!.provider_calls);
+  }else{
+   expect(result).not.toBe(true);expect(f.accepted).not.toHaveBeenCalled();expect(f.resume).not.toHaveBeenCalled();
+   expect(await f.entry.sessions.get(f.id)).toEqual(before);
+  }
+ });
+
+it.each(["media receipt","unsettled text","missing target","missing text receipt"] as const)(
+ "keeps a Standard video preflight stopped with %s",async defect=>{
+  const {f}=await sealedProductionFixture("before-video");
+  const state=(await f.entry.sessions.get(f.id))!,op=state.operations.at(-1)!,call=op.provider_calls![0]!;
+  if(defect==="media receipt")call.capability="video";
+  if(defect==="unsettled text")call.status="unknown";
+  if(defect==="missing target")for(const shot of state.production_phase!.production!.effective.shots)delete shot.visual_motion;
+  if(defect==="missing text receipt")f.dependencies.inputs!.verify=async()=>{throw Error("resource_missing");};
+  await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision);
+  const before=await f.entry.sessions.get(f.id);
+  const resumed=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch(()=>false);
+  expect(resumed).toBe(false);expect(f.resume).not.toHaveBeenCalled();expect(f.accepted).not.toHaveBeenCalled();
+  expect(await f.entry.sessions.get(f.id)).toEqual(before);
+ });
+
+it.each(["refused","unknown","different receipt","changed checkpoint","unverified phase"] as const)(
+ "projects an original terminal rate limit from its receipt without dispatch or backoff (%s)", async scenario=>{
+  const {f}=await sealedProductionFixture(scenario,true);
+  const state=(await f.entry.sessions.get(f.id))!, op=state.operations.at(-1)!;
+  op.status="unknown";
+  op.outcome={status:"unknown",provider_receipt:f.taskId};
+  await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision);
+  const before=(await f.entry.sessions.get(f.id))!;
+  const expected=scenario==="refused"?"failed":"unknown";
+  expect(await f.entry.lookup(f.admission)).toMatchObject({status:expected,provider_receipt:f.taskId,...(expected==="failed"?{error:{code:"PROVIDER_RATE_LIMITED",retryable:true}}:{})});
+  expect(await f.entry.reconcileTerminalProviderFailure(f.id,f.taskId,signal())).toBe(expected==="failed");
+  const after=(await f.entry.sessions.get(f.id))!;
+  expect(after.operations.at(-1)!).toMatchObject({status:expected,provider_calls:op.provider_calls,outcome:{status:expected,provider_receipt:f.taskId}});
+  expect(after.revision).toBe(before.revision+(expected==="failed"?1:0));
+  expect(await f.entry.reconcileTerminalProviderFailure(f.id,f.taskId,signal())).toBe(false);
+  expect((await f.entry.sessions.get(f.id))!.revision).toBe(after.revision);
+  if(expected==="failed"){
+   const reads=vi.spyOn(f.dependencies.inputs!,"resolve");
+   expect(await f.entry.lookup(f.admission)).toMatchObject({status:"failed",provider_receipt:f.taskId,error:{code:"PROVIDER_RATE_LIMITED",retryable:true}});
+   expect(reads).not.toHaveBeenCalled();
+  }
+  expect(f.resume).not.toHaveBeenCalled();expect(f.starts()).toBe(1);
+ });
+
+it.each(["settled","new prepared plan","new dispatched plan","shared task","missing seal","different receipt","missing snapshot","accepted job","unsettled","wrong receipt","other live call"] as const)(
+ "reads a retained storyboard after a settled Standard 429 only with original evidence (%s)", async scenario=>{
+  const {f}=await sealedProductionFixture(scenario==="different receipt"?scenario:"rate-limited");
+  const state=(await f.entry.sessions.get(f.id))!, operation=state.operations.at(-1)!;
+  operation.outcome={status:"failed",provider_receipt:scenario==="wrong receipt"?"other":f.taskId,error:{code:"PROVIDER_RATE_LIMITED",retryable:true}};
+  if(scenario==="unsettled")operation.status="unknown";
+  if(scenario==="other live call")operation.provider_calls!.push({...operation.provider_calls![0]!,id:"another_submission",status:"dispatched"});
+  const originalPhase=structuredClone(state.production_phase!);
+  vi.spyOn(FilePipelineRunCompositionStore.prototype,"getProduction").mockResolvedValue(scenario==="missing seal"?undefined:{
+   checkpoint:originalPhase.checkpoint,creation_seal:{phase:originalPhase}} as never);
+  if(scenario==="new prepared plan"||scenario==="new dispatched plan"||scenario==="shared task"){
+    const newer=structuredClone(operation);newer.id="new_plan";newer.status=scenario==="new prepared plan"?"prepared":"dispatched";
+    delete newer.outcome;delete newer.provider_calls;delete newer.provider_receipt;delete state.production_phase;
+    if(scenario==="shared task")newer.provider_receipt=f.taskId;
+    state.operations.push(newer);
+  }
+  if(scenario==="missing snapshot")f.dependencies.savedSnapshots!.loadForTask=async()=>undefined;
+  if(scenario==="accepted job")f.setCheckpoint({...f.checkpoint(),external_task_refs:{video:"accepted_job"}});
+  const base={operation_id:"retained_intent",task_session_id:f.id,scope:"global",document:state.document,initial_message:"Revise the existing storyboard only",user_event_id:"director",
+    original_owner:{source:"admission",operation_id:operation.id,identity_digest:f.admission.identity_digest}};
+  const grant={...base,schema_version:2,created_at:now,identity_digest:hash(base)};
+  vi.spyOn(FileCreationIntentStore.prototype,"get").mockResolvedValue(grant as never);
+  const events=[{sequence:0,event_id:"cancel",document_revision:state.document.revision,payload:{type:"control.notice",text:"The user cancelled future progression."}},
+   {sequence:1,event_id:"director",document_revision:state.document.revision,payload:{type:"user.message",text:base.initial_message}},
+   {sequence:2,event_id:"intent",document_revision:state.document.revision,payload:{type:"control.notice",text:`Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`}}];
+  const authority=new DesktopCreationCompositionAuthority({admissions:f.entry.admissions,sessions:{get:async()=>state,getDocument:f.entry.sessions.store.getDocument.bind(f.entry.sessions.store)},
+   checkpoints:f.dependencies.checkpoints,retainedRateLimit:f.dependencies,retainedIntent:{root:f.root,initializations:f.entry.initializations},
+   journal:{readHead:async()=>({revision:3}),visit:async(_id:string,visit:(event:unknown)=>void)=>events.forEach(visit)},tasks:f.dependencies.tasks,workspaces:f.dependencies.workspaces} as never);
+  const original=structuredClone(state);
+  const observed=authority.resolveRetainedStoryboardOwner(operation.id,signal());
+  if(scenario==="settled"||scenario==="new prepared plan"||scenario==="new dispatched plan")await expect(observed).resolves.toMatchObject({parent:{identity_digest:f.admission.identity_digest}});
+  else await expect(observed).rejects.toThrow();
+  expect(state).toEqual(original);expect(f.resume).not.toHaveBeenCalled();expect(f.accepted).not.toHaveBeenCalled();expect(f.starts()).toBe(1);
+ });
+
+it.each(["complete","foreign receipt","pending submission"] as const)("checks prior accepted results before projecting a refusal (%s)",async scenario=>{
+ const {f}=await sealedProductionFixture("rate-limited",true);
+ const state=(await f.entry.sessions.get(f.id))!,op=state.operations.at(-1)!;
+ op.status="unknown";
+ op.outcome={status:"unknown",provider_receipt:f.taskId};
+ const call={...op.provider_calls![0]!,id:"prior_video",status:"succeeded" as const,request_digest:hash("prior request")};
+ const output={adapter:f.snapshot.profiles[0]!.adapter,artifact:{schema_version:1,id:"art_"+"v".repeat(26),task_id:f.taskId,kind:"video",digest:hash("original video")},
+  diagnostics:[],duration_seconds:5,height:1080,mime_type:"video/mp4",task_id:f.taskId,width:1920};
+ const result={schema_version:1,kind:"creation-provider-result",call_id:scenario==="foreign receipt"?"different_call":call.id,request_digest:call.request_digest,
+  provider_task_id:f.taskId,provider_snapshot_digest:call.provider_snapshot_digest,output:scenario==="pending submission"?{external_task_ref:"not-complete"}:output};
+ call.result_ref=resourceRefSchema.parse({schema_version:1,task_id:f.taskId,id:"res_"+"b".repeat(26),digest:hash(result)});
+ const previousResolve=f.dependencies.inputs!.resolve!;
+ f.dependencies.inputs!.resolve=async(ref,active)=>ref.id===call.result_ref!.id?{bytes:new TextEncoder().encode(JSON.stringify(result))}:previousResolve(ref,active);
+ op.provider_calls!.unshift(call);
+ await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision);
+ expect((await f.entry.lookup(f.admission)).status).toBe(scenario==="complete"?"failed":"unknown");
+ expect(f.resume).not.toHaveBeenCalled();
+});
+
+it("continues the approved Standard storyboard under its original task before any provider dispatch",async()=>{
+ const f=await fixture(false,"standard"),before=(await f.entry.sessions.get(f.id))!;
+ const resumed=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted);
+ expect(resumed).toBe(true);
+ expect(f.starts()).toBe(1);
+ expect(f.accepted).toHaveBeenCalledOnce();
+ expect(f.resume.mock.calls).toEqual([[f.taskId]]);
+ const after=(await f.entry.sessions.get(f.id))!;
+ expect(after.document).toEqual(before.document);
+ expect(after.operations.map(row=>row.id)).toEqual(before.operations.map(row=>row.id));
+});
+
+it.each(["provider-call","external-reference","cancel","production-started","missing-events","foreign-events","checkpoint","context-snapshot","snapshot","approval","changed-work"] as const)("keeps an approved Standard run stopped on %s",async defect=>{
+ const f=await fixture(false,"standard");
+ if(defect==="provider-call"||defect==="cancel"){
+  const state=(await f.entry.sessions.get(f.id))!,revision=state.revision,operation=state.operations.at(-1)!;
+  if(defect==="provider-call")operation.provider_calls=[{id:"registered_video",provider_task_id:f.taskId,capability:"video",request_digest:"c".repeat(64),
+   provider_snapshot_digest:f.admission.provider_snapshot!.digest,estimated_cost:{kind:"unknown"},status:"unknown",created_at:now,updated_at:now}];
+  if(defect==="cancel")operation.cancel_requested_at=now;
+  state.revision++;await f.entry.sessions.store.save(state,revision);
+ }
+ if(defect==="changed-work"){
+  const state=(await f.entry.sessions.get(f.id))!,document=videoCreationDocumentSchema.parse(state.document);
+  await f.entry.sessions.reviseDocument({task_session_id:f.id,expected_revision:state.revision,operation_id:"edit_after_failed_run",
+   document:{...document,revision:document.revision+1,brief:{...document.brief,objective:"A changed work"}}});
+ }
+ if(defect==="external-reference")f.setCheckpoint({...f.checkpoint(),external_task_refs:{video:"upstream_job"}});
+ if(defect==="checkpoint")f.setCheckpoint({...f.checkpoint(),request_sha256:"e".repeat(64)});
+ if(defect==="snapshot")f.dependencies.savedSnapshots!.loadForTask=async()=>undefined;
+ if(defect==="context-snapshot")f.setCheckpoint({...f.checkpoint(),context:{...f.checkpoint().context,
+  provider_snapshot:{provider_snapshot_id:f.snapshot.snapshot_id,provider_snapshot_sha256:"e".repeat(64)}}});
+ if(defect==="missing-events")delete f.dependencies.events;
+ if(defect==="foreign-events")f.dependencies.events={read:async()=>failedPreparationEvents("task_another_run")};
+ if(defect==="production-started"){
+  const events=failedPreparationEvents(f.taskId),started=events.at(-2)!;
+  events[events.length-2]=taskEventRecordSchema.parse({...started,event:{...started.event,stage:"produce_assets"}});
+  f.dependencies.events={read:async()=>events};
+ }
+ if(defect==="approval"&&f.admission.source.kind==="approved_plan"){
+  const reviewed=(await f.sessions.get(f.admission.source.bundle.agent_session_id))!;
+  await f.sessions.save({...reviewed,revision:reviewed.revision+1,approval_id:"another_approval"},reviewed.revision);
+ }
+ const before=(await f.entry.sessions.get(f.id))!;
+ const result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
+ expect(result).not.toBe(true);expect(f.resume).not.toHaveBeenCalled();expect(f.accepted).not.toHaveBeenCalled();
+ expect(await f.entry.sessions.get(f.id)).toEqual(before);
 });

@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { z } from "zod";
 
 import {
@@ -39,7 +40,7 @@ const sentenceSchema=z.object({
 }).strict().refine(value=>value.end_time>=value.begin_time,"ASR sentence time range is invalid");
 export const tokenPlanAsrResponseSchema=z.object({
  output:z.object({sentence:sentenceSchema,text:z.string().min(1).max(100_000),request_id:z.string().min(1).max(256).optional()}).strict(),
- request_id:z.string().min(1).max(256),usage:z.object({duration:z.number().int().safe().nonnegative()}).strict(),
+ request_id:z.string().min(1).max(256), model: z.unknown().transform(readReportedModelId).optional(), usage:z.unknown().optional(),
  // Current Token Plan may mirror its output envelope at the top level.
  sentence:sentenceSchema.optional(),text:z.string().min(1).max(100_000).optional(),
 }).strict().superRefine((value,context)=>{
@@ -98,6 +99,7 @@ export function parseTokenPlanAsrResponse(
     adapter: profile.adapter,
     diagnostics: [],
     transcript: parsed.output.text,
+    ...(parsed.model ? { reported_model_id: parsed.model } : {}),
   });
 }
 

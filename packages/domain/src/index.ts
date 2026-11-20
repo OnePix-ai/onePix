@@ -336,7 +336,7 @@ export {assetPreparationPipelineStages} from "./pipeline.js";
 
 export {samplesToFramesCeil,framesToSamplesCeil} from "./measured-speech-clock.js";
 
-export {capabilitySelectionSchema,exactCapabilitySelectionSchema,adapterIdentitySchema,type CapabilitySelection,type ExactCapabilitySelection,type AdapterIdentity} from "./capability.js";
+export {reportedModelIdSchema,capabilitySelectionSchema,exactCapabilitySelectionSchema,adapterIdentitySchema,type CapabilitySelection,type ExactCapabilitySelection,type AdapterIdentity} from "./capability.js";
 export {productionCapabilitySchema,type ProductionCapabilityV1} from "./production-capability.js";
 
 export {productionReferenceProjectionSchema,productionReferenceProjectionV3ArchiveSchema,type ProductionReferenceProjectionV1,type ProductionReferenceProjectionV3Archive} from "./production-references.js";

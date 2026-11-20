@@ -699,7 +699,7 @@ describe("DashScope Video adapter", () => {
     ["invalid video count", { usage: { video_count: 2 } }],
     ["invalid resolution tier", { usage: { SR: 721 } }],
     ["invalid ratio", { usage: { ratio: "2:1" } }],
-  ] as const)("rejects an official success shape with %s", (_label, patch) => {
+  ] as const)("ignores non-authoritative receipt metadata with %s", (_label, patch) => {
     const official = {
       output: {
         orig_prompt: "motion",
@@ -723,38 +723,14 @@ describe("DashScope Video adapter", () => {
       ...official,
       output: { ...official.output, ...outputPatch },
       usage: { ...official.usage, ...usagePatch },
-    })).toThrow();
+    })).not.toThrow();
   });
 
-  it("keeps pending, failed, and successful poll envelopes disjoint", () => {
-    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
-      output: { task_id: "task-video-1", task_status: "PENDING" },
-      usage: {
-        duration: 5,
-        input_video_duration: 0,
-        output_video_duration: 5,
-        SR: 720,
-        video_count: 1,
-      },
-    })).toThrow();
-    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
-      output: {
-        code: "InvalidParameter",
-        message: "failed",
-        orig_prompt: "motion",
-        task_id: "task-video-1",
-        task_status: "FAILED",
-      },
-      request_id: "request-video-1",
-    })).toThrow();
-    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({
-      output: {
-        task_id: "task-video-1",
-        task_status: "SUCCEEDED",
-        video_url: "https://dashscope-result.example/video.mp4",
-      },
-      request_id: "request-video-1",
-    })).toThrow();
+  it("accepts success without usage but still requires the video URL and task ID", () => {
+    const original = {task_id: "task-video-1", task_status: "SUCCEEDED"};
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({output: {...original, video_url: "https://cdn.example/video.mp4"}})).not.toThrow();
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({output: original})).toThrow();
+    expect(() => dashScopeVideoAsyncPollResponseSchema.parse({output: {task_status: "SUCCEEDED", video_url: "https://cdn.example/video.mp4"}})).toThrow();
   });
 
   it("registers the exact immutable wan2.7-t2v async video binding", () => {

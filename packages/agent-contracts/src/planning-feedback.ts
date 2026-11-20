@@ -7,7 +7,7 @@ export const agentPlanningGuardSchema = z.enum([
   "candidate_artifacts_mismatch", "candidate_budget_mismatch", "candidate_constraints_mismatch",
   "candidate_capabilities_mismatch", "tool_estimate_mismatch", "approval_estimate_mismatch",
   "resource_citation_context_mismatch", "resource_citation_proof_mismatch", "section_citation_missing",
-  "candidate_citation_missing", "locked_shot_identity_mismatch", "locked_shot_clock_mismatch",
+  "candidate_citation_missing", "locked_shot_identity_mismatch", "locked_visual_source_mismatch", "locked_shot_clock_mismatch",
   "required_continuity_pipeline_mismatch", "native_continuity_shot_identity_mismatch",
   "native_work_output_mismatch", "native_work_identity_mismatch",
   "native_continuity_recipe_invalid", "native_continuity_subject_missing", "native_continuity_invariants_missing",

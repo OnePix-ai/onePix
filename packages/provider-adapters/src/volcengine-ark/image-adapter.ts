@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { createHash } from "node:crypto";
 import {
   imageGenerationRequestSchema,
@@ -24,7 +25,6 @@ import {
   agentPlanImageRequestSchema,
   agentPlanManualImageInputLimit,
   agentPlanManualImageRequestSchema,
-  parseAgentPlanImageResponse,
 } from "../ark-agent-plan/image-contracts.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
@@ -294,12 +294,13 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
     }, signal, deadlineAtMs, request.correlation_id);
     this.#throwForStatus(response, request, receiveRejection);
 
+    let reportedModelId: string | undefined;
     let base64: string;
     try {
       const value = parseSeedreamProviderJson(response.body);
-      base64 = this.#isAgentPlan()
-        ? parseAgentPlanImageResponse(value, this.#model.model_id, this.#model.catalog_status === "available")
-        : seedreamImageResponseSchema.parse(value).data[0]!.b64_json;
+      const parsed = seedreamImageResponseSchema.parse(value);
+      reportedModelId = readReportedModelId(parsed.model);
+      base64 = parsed.data[0]!.b64_json;
     } catch {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false, "ARK_IMAGE_OUTPUT_INVALID:response");
     }
@@ -320,6 +321,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
       );
       if (materialized.kind !== "image") throw new TypeError();
       return imageGenerationResultSchema.parse({
+        ...(reportedModelId === undefined ? {} : { reported_model_id: reportedModelId }),
         adapter: this.#profile.adapter,
         artifact: materialized.artifact,
         diagnostics: [],

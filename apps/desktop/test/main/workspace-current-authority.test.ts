@@ -461,3 +461,26 @@ it("historical lookup does not turn an expired current reservation into execute 
  for(const phase of ["execute","commit"] as const)await expect(f.authority().authenticate(request,phase,new AbortController().signal)).rejects.toThrow("workspace_time_expired");
  expect(f.head()).toEqual(before);
 });
+
+it("allows only the original pending import to finish inside its retained time reservation",async()=>{
+ const f=await fixture("working",false,false,false),signal=new AbortController().signal;
+ const command={schema_version:1,root_id:f.owner.root_id,operation:"import",path:"film.mp4",expected_sha256:"d".repeat(64)};
+ const action=f.commandAction("workspace.import",command);
+ if(action.payload.type!=="action.intent")throw Error("Missing original action");
+ const request={session_id:id,action_id:action.event_id,command};
+ f.append({type:"execution.time.reserve",continuation_id:"current",call_event_id:action.event_id,kind:"tool",reserved_ms:60000});
+ const initial=await f.authority().authenticate(request,"execute",signal);
+ await expect(f.authority().authenticate(request,"resume-import",signal)).rejects.toThrow();
+ f.append({type:"action.observation",continuation_id:"current",action_event_id:action.event_id,operation_id:action.payload.operation_id,status:"unknown",output:{reason:"Original local receipt unavailable"}});
+ await expect(f.authority().authenticate(request,"execute",signal)).rejects.toThrow("workspace_time_reservation_unavailable");
+ await expect(f.authority().authenticate(request,"resume-import",signal)).resolves.toEqual(initial);
+ const control={schema_version:1,task_session_id:id,operation_id:`task_session_operation_${"e".repeat(26)}`,expected_revision:0,document_revision:action.document_revision};
+ f.append({type:"control.notice",restart_recovery:true,text:`Continue creation: ${canonicalCreationValue(control)}`},f.now(),`control_${hash(control.operation_id)}`);
+ await expect(f.authority().authenticate(request,"resume-import",signal)).resolves.toEqual(initial);
+ f.setNow(Date.parse(initialTime)+60000);
+ await expect(f.authority().authenticate(request,"resume-import",signal)).rejects.toThrow("workspace_time_expired");
+ await expect(f.authority().authenticate(request,"lookup",signal)).resolves.toEqual(initial);
+ f.setNow(Date.parse(initialTime)+500);
+ f.append({type:"control.notice",restart_recovery:true,text:"Continue with a different source"});
+ await expect(f.authority().authenticate(request,"resume-import",signal)).rejects.toThrow("workspace_action_stale");
+});

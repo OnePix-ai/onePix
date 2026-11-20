@@ -1,3 +1,4 @@
+import { reportedModelIdSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import { voiceIdSchema } from "./voice.js";
@@ -87,6 +88,7 @@ export type SpeechDiagnostic = z.infer<typeof speechDiagnosticSchema>;
 
 export const speechSynthesisResultSchema = z
   .object({
+    reported_model_id: reportedModelIdSchema,
     adapter: z.object({ id: z.string().min(1), version: z.string().min(1) }).strict(),
     artifact: artifactRefSchema,
     channels: z.number().int().positive(),

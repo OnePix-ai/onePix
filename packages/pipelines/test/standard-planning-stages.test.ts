@@ -946,7 +946,7 @@ it("keeps fixed-mode authored silence separate from the visual source text",asyn
 it("rejects silent generation beyond compositor capacity before any narration model call",async()=>{
  const fixture=planningFixture({n_scenes:100});let called=false;fixture.services.content.narrations=async()=>{called=true;return ["fake"]};
  const input=createStandardInput({...fixture.input,mode:"generate",n_scenes:100,speech:null,authoring:{schema_version:1,narration:false,visual_kind:"image"}},{defaultTemplate:template});
- await expect(generateContent(await setupEnvironment(input,fixture.services,signal,fixture.runtime),fixture.services,signal)).rejects.toMatchObject({code:"WORKFLOW_FAILED",message:"Narration planning failed"});expect(called).toBe(false);
+ await expect(generateContent(await setupEnvironment(input,fixture.services,signal,fixture.runtime),fixture.services,signal)).rejects.toMatchObject({code:"WORKFLOW_FAILED",message:"Authored shot count must match planned content"});expect(called).toBe(false);
 });
 
 it("uses three authoritative silent shots when narration scene metadata defaults to five and the title is omitted",async()=>{
@@ -958,4 +958,13 @@ it("uses three authoritative silent shots when narration scene metadata defaults
  context=await determineTitle(context,fixture.services,signal);context=await planVisuals(context,fixture.services,signal);context=await initializeStoryboard(context,fixture.runtime);
  const {pipelineProductionDraft}=await import("../src/production-phase.js"),draft=pipelineProductionDraft("standard",context);
  expect(fixture.calls.title).toHaveLength(1);expect(fixture.calls.narrations).toEqual([]);expect(context.storyboard!.frames).toHaveLength(3);expect(draft.output.duration_frames).toBe(144);expect(draft.shots.map(row=>[row.id,row.duration_frames,row.visual_intent,row.narration?.parts])).toEqual(ids.map((id,index)=>[id,48,intents[index],[]]));expect(input).toEqual(original);
+});
+
+it("admits an authored 186 second film with 18 native dialogue tracks before media calls", async () => {
+  const fixture = planningFixture({n_scenes: 18});
+  const shots = Array.from({length:18}, (_,index) => ({id:`river_${index}`, visual_kind:"video" as const, duration_frames:310, source_audio:{gain:1,locked:true}}));
+  const input=createStandardInput({...fixture.input,mode:"generate",speech:null,authoring:{schema_version:1,narration:false,visual_kind:"video",shots,output:{schema_version:1,width:1920,height:1080,fps:{numerator:30,denominator:1},duration_frames:5580,duration_tolerance_frames:0}}},{defaultTemplate:template});
+  const result=await generateContent(await setupEnvironment(input,fixture.services,signal,fixture.runtime),fixture.services,signal);
+  expect(result.narrations).toEqual(shots.map(()=>""));
+  expect(fixture.calls.narrations).toEqual([]);
 });

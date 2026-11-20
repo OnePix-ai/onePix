@@ -54,7 +54,7 @@ export async function executeAsyncDirectMedia<Result>(
     } catch (value) {
       if (signal.aborted) return detachAndThrowCancelled(request, polling);
       if (request.preserve_accepted_observation_failures) throw new ProviderOperationError(asFailure(request, value, "poll"));
-      return throwOrCompleteFailure(request, polling, asFailure(request, value, "poll"));
+      return throwPollFailure(request, polling, asFailure(request, value, "poll"));
     }
 
     if (status.kind === "pending") {
@@ -68,7 +68,7 @@ export async function executeAsyncDirectMedia<Result>(
       continue;
     }
     if (status.kind === "failed") {
-      return throwOrCompleteFailure(request, polling, status.failure);
+      return throwPollFailure(request, polling, status.failure);
     }
     return completeOutput(request, polling, status.result, signal);
   }
@@ -270,12 +270,15 @@ function pendingPollInterval<Result>(request: AsyncDirectMediaRequest<Result>): 
   return Math.min(value, maxDelayMs);
 }
 
-function throwOrCompleteFailure<Result>(
+function throwPollFailure<Result>(
   request: AsyncDirectMediaRequest<Result>,
   recovery: DirectMediaTaskRecovery,
   providerFailure: ProviderFailure,
 ): Promise<never> {
-  if (providerFailure.retryable) throw new ProviderOperationError(providerFailure);
+  // An unreadable poll cannot establish the accepted job's terminal state.
+  if (providerFailure.retryable || providerFailure.phase === "decode") {
+    throw new ProviderOperationError(providerFailure);
+  }
   return completeFailureAndThrow(request, recovery, providerFailure);
 }
 

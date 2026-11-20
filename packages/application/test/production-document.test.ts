@@ -116,3 +116,38 @@ it("keeps a locked absent caption and timing JSON-persistable through production
  expect(Object.hasOwn(result.shots[0]!,"caption_timing")).toBe(false);
  expect(result.shots[0]!.locked.caption).toBe(true);
 });
+
+it("preserves authored clip identities and transition endpoints for a locked visual", () => {
+ const original = creationFixture();
+ original.shots[0]!.locked.visual = true;
+ original.timeline.clips[0]!.id = "opening-on-river";
+ original.timeline.clips[1]!.id = "guest-reply";
+ original.timeline.transitions = [{id:"river-fade",kind:"crossfade",left_clip_id:"opening-on-river",right_clip_id:"guest-reply",duration_frames:4}];
+ const generated = structuredClone(original);
+ generated.timeline.clips[0]!.id = "render-0";
+ generated.timeline.clips[1]!.id = "render-1";
+ generated.timeline.clips[2]!.id = "opening-on-river";
+ generated.timeline.transitions![0]!.left_clip_id = "render-0";
+ generated.timeline.transitions![0]!.right_clip_id = "render-1";
+ const result = app.deriveProductionDocument(original,generated,"phase_copy");
+ expect(result.timeline.clips.slice(0,2)).toEqual(original.timeline.clips.slice(0,2));
+ expect(new Set(result.timeline.clips.map(clip=>clip.id)).size).toBe(3);
+ expect(result.timeline.transitions).toEqual(original.timeline.transitions);
+ generated.timeline.transitions![0]!.duration_frames++;
+ expect(()=>app.deriveProductionDocument(original,generated,"phase_copy")).toThrow();
+});
+
+it("preserves each locked segment and rejects changed source ranges after production renames clips", () => {
+ const original = creationFixture();
+ original.shots[0]!.locked.visual = true;
+ const opening=original.timeline.clips[0]!;
+ opening.duration_frames=100;
+ original.timeline.clips.splice(1,0,{...opening,id:"opening-b",start_frame:100,source_in_frame:100});
+ const generated = structuredClone(original);
+ generated.timeline.clips[0]!.id="part-a";
+ generated.timeline.clips[1]!.id="part-b";
+ const result=app.deriveProductionDocument(original,generated,"phase_split");
+ expect(result.timeline).toEqual(original.timeline);
+ generated.timeline.clips[1]!.source_in_frame++;
+ expect(()=>app.deriveProductionDocument(original,generated,"phase_split")).toThrow();
+});

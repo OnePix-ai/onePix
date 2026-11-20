@@ -14,7 +14,7 @@ export const workspaceBridgeRequestSchema = z.discriminatedUnion("kind", [
   z.object({ ...envelope, kind: z.literal("source-admission"), session_id: taskSessionIdSchema, action_id: id, import_operation_id: z.string().regex(/^[a-f0-9]{64}$/u) }).strict(),
   z.object({ ...envelope, kind: z.literal("describe"), session_id: taskSessionIdSchema }).strict(),
   z.object({ ...envelope, kind: z.literal("skill-grant"), session_id: taskSessionIdSchema }).strict(),
-  z.object({ ...envelope, kind: z.literal("execute"), session_id: taskSessionIdSchema, action_id: id, command: workspaceCommandSchema }).strict(),
+  z.object({ ...envelope, kind: z.literal("execute"), reconcile_import:z.literal(true).optional(), session_id: taskSessionIdSchema, action_id: id, command: workspaceCommandSchema }).strict(),
   z.object({ ...envelope, kind: z.literal("lookup"), session_id: taskSessionIdSchema, action_id: id, command: workspaceCommandSchema }).strict(),
   z.object({ ...envelope, kind: z.literal("cancel") }).strict(),
 ]);

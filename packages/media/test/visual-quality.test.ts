@@ -17,5 +17,5 @@ it("does not flag a bounded high-information frame and refuses truncated decode 
 });
 it("refuses unordered native clock and unbounded decoded frame allocation",()=>{
  expect(()=>inspect()({...args(new Uint8Array(12)),clock:[clock[1],clock[0],clock[2]]})).toThrow("Decoded visual clock is invalid");
- expect(()=>inspect()({...args(new Uint8Array(12)),expected_frames:3601})).toThrow("Decoded visual inspection exceeds capacity");
+ expect(()=>inspect()({...args(new Uint8Array(12)),expected_frames:7201})).toThrow("Decoded visual inspection exceeds capacity");
 });

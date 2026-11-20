@@ -477,7 +477,7 @@ describe("local/proxy LLM fixture authority", () => {
     await expect(adapter.generate(
       requestFor(profile),
       new AbortController().signal,
-    )).resolves.toEqual(fixture.response.expected);
+    )).resolves.toEqual({ ...fixture.response.expected, reported_model_id: JSON.parse(fixture.response.body).model });
     expect(http.requests).toHaveLength(1);
   });
 });

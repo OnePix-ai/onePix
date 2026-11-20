@@ -403,10 +403,18 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     return this.#videoInputRoles("direct", selection);
   }
 
-  #videoInputRoles(
+  directVideo(selection: CapabilitySelection) {
+    return this.#videoBinding("direct",selection).directVideo;
+  }
+
+  #videoInputRoles(scope: ProviderInvocationScope, selection: CapabilitySelection): readonly VideoGenerationInput["kind"][] {
+    return Object.freeze([...this.#videoBinding(scope,selection).protocol.input_roles]);
+  }
+
+  #videoBinding(
     scope: ProviderInvocationScope,
     selection: CapabilitySelection,
-  ): readonly VideoGenerationInput["kind"][] {
+  ): DirectMediaModelBinding {
     this.#assertUsable();
     const resolved = this.#resolve(scope, selection);
     const factory = resolved?.registration.createVideo;
@@ -424,7 +432,7 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       )
     ];
     if (binding === undefined) throw unavailable(selection, resolved);
-    return Object.freeze([...binding.protocol.input_roles]);
+    return binding;
   }
 
   speechConfiguration(selection:CapabilitySelection){return this.#speechConfiguration("direct",selection);}
@@ -526,6 +534,10 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
       productionCapabilities:(selection:CapabilitySelection,capability:"image"|"video"|"speech")=>{assertLeaseUsable();return this.#productionCapabilities(scope,selection,capability);},
       imageConfiguration:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#imageConfiguration(scope,selection);},
       imageInputRoles:(selection:CapabilitySelection)=>{assertLeaseUsable();return this.#imageInputRoles(scope,selection);},
+      directVideo: (selection: CapabilitySelection) => {
+        assertLeaseUsable();
+        return this.#videoBinding(scope, selection).directVideo;
+      },
       videoInputRoles: (selection: CapabilitySelection) => {
         assertLeaseUsable();
         return this.#videoInputRoles(scope, selection);

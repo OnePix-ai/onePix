@@ -4,11 +4,11 @@ import {CreationRecoveryTracker} from "./creation-recovery.js";
 import {CreationContextReads} from "./creation-context-reads.js";
 import { creationContextCompactionInputSchema, creationContextCheckpointSchema, creationContextSummarySchema, type CreationContextCheckpointV1, type CreationJournalHeadV2 } from "@onepix/agent-contracts";
 import {CreationPhaseFeedbackRunner,type CreationPhaseFeedbackPort} from "./creation-phase-feedback.js";
-import { ProviderOperationError } from "@onepix/model-ports";
+import { ProviderOperationError, providerLocalConfigurationIssueSchema } from "@onepix/model-ports";
 import { CreationDecisionOutputFailure } from "@onepix/agent-contracts/creation-output-failure";
 import { creationAppliedResourceProof, type CreationResourceContextIssue } from "@onepix/agent-contracts";
 import {
-  type CreationOutputRepair,
+  creationModelNotDispatchedMessage, settledUnsentCreationRequest, type CreationOutputRepair,
   preflightSafeJsonValue, parseCreationAppliedResources, parseCreationDecision, parseCreationTurn,
   creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore,
   type CreationDecisionPort, type CreationDecisionV2, type CreationTurnV2,
@@ -385,6 +385,10 @@ export class CreationRunner {
           task_id: context.task.id, command: decision.tool, input: decision.input, idempotency_key };
         const originalContext={ ...context, signal: AbortSignal.any([context.signal, input.signal]) };
         const receipt = await this.#d.registry.lookupCreation(originalRequest,originalContext);
+        if (receipt?.status === "unknown" && ["workspace.import", "creation.source.adopt"].includes(decision.tool.id)) {
+          // Local source owners may finish the exact reserved, digest-keyed snapshot under the original grant.
+          return this.#d.registry.executeCreation(originalRequest, originalContext, true);
+        }
         if (receipt !== undefined) return receipt;
         // This restricted hook can only seal a no-effect failure, not renew a
         // dispatch/time grant or invoke the general repairing reconciliation path.
@@ -609,7 +613,16 @@ export class CreationRunner {
           await scan(this.#d.journal,id,event=>{const p=event.payload;if(p.type==="continuation.yield"&&p.continuation_id===input.continuation_id)yielded=event;if(p.type==="user.message"||p.type==="control.notice")latestIntent=event.sequence;if(p.type==="user.message"){latestUserId=event.event_id;planningObservation=undefined;}if(p.type==="planning.observation"&&p.user_message_event_id===latestUserId)planningObservation=event;});
           const confirmed=yielded&&state.session.current_stage!==yielded.stage&&state.session.confirmations.some(item=>item.stage===yielded!.stage&&item.document_revision===yielded!.document_revision);
           const planningRecovery=yielded&&planningObservation&&planningObservation.sequence>yielded.sequence&&planningObservation.document_revision===state.document.revision&&planningObservation.stage===state.session.current_stage&&state.session.execution_policy.mode==="plan_review"&&state.session.execution_policy.approved_plan_revision===null;
-          if(!yielded||latestIntent<=yielded.sequence&&!confirmed&&!planningRecovery){
+          const grant=input.context_retry;
+          const unsent=yielded?.payload.type==="continuation.yield" && yielded.payload.reason==="model_not_dispatched" ? yielded : undefined;
+          // The same host continuation can reacquire its proven-unsent call within its original quota.
+          // A newly approved pipeline owns subsequent progress even when the old sender retries.
+          const retryUnsent=unsent && latestIntent<unsent.sequence && unsent.stage===state.session.current_stage &&
+            unsent.document_revision===state.document.revision && !state.session.pending_review &&
+            !(state.session.execution_policy.mode==="plan_review" && state.session.execution_policy.approved_plan_revision!==null) &&
+            (!grant || !!await findEvent(this.#d.journal,id,e=>e.sequence===latestIntent && e.event_id===grant.event_id &&
+              e.payload.type===grant.type && e.payload.text===grant.text && e.stage===unsent.stage && e.document_revision===unsent.document_revision));
+          if(!yielded||latestIntent<=yielded.sequence&&!confirmed&&!planningRecovery&&!retryUnsent){
             if(yielded?.payload.type==="continuation.yield"&&["context_compaction_unknown","context_compaction_failed","provider_context_limit","context_limit"].includes(yielded.payload.reason))return {status:"blocked",reason:yielded.payload.reason};
             return {status:"yielded",reason:"continuation_finished"};
           }
@@ -904,9 +917,12 @@ export class CreationRunner {
           if(error instanceof CreationModelNotDispatchedError){
             try{this.#d.recordFailure?.(error,"model",{caller_aborted:input.signal.aborted,dispatch_aborted:timing?.signal.aborted??false});}catch{/* Observation only. */}
             await timing?.settle(0);
-            await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:"Model request was not sent: execution ownership lost"},request.event);
-            // Keep the same continuation: its accepted user message has not
-            // reached the adapter, so a fresh host owner may finish that request.
+            const failure=await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:creationModelNotDispatchedMessage},request.event);
+            if(!conversationId && await settledUnsentCreationRequest(this.#d.journal,failure.head)){
+              // CAS against the settled request: a later edit or control event owns its own continuation.
+              await this.#d.journal.append({...failure.event,event_id:crypto.randomUUID(),sequence:failure.head.event_count,
+                payload:{type:"continuation.yield",...run,reason:"model_not_dispatched"}},failure.head.revision);
+            }
             return {status:"blocked",reason:"model_not_dispatched",cause:error};
           }
           if(error instanceof CreationSessionError&&error.code==="BUDGET_EXCEEDED"){
@@ -951,10 +967,13 @@ export class CreationRunner {
                 continue;
               }
             }
+            const configurationIssue = error.failure.code === "CONFIG_INVALID" ? providerLocalConfigurationIssueSchema.safeParse(error.failure.detail) : undefined;
             const decodeReason = error.failure.code === "OUTPUT_INVALID" &&
               ["provider_output_incomplete", "provider_output_rejected", "provider_response_contract_invalid", "provider_json_content_invalid"].includes(error.failure.detail ?? "")
               ? ` (${error.failure.detail})` : "";
             await append(id, {type:"model.failure",...run,request_event_id:request.event.event_id,message:`Model request failed: ${error.failure.code}${decodeReason}`,
+              provider_phase: error.failure.phase,
+              ...(configurationIssue?.success ? {configuration_issue: configurationIssue.data} : {}),
               ...(retryingContext ? {context_retry_stop:"model_request_failed"} : {}),
               ...(error instanceof CreationDecisionOutputFailure ? { output_validation: error.diagnostic } : {})},request.event);
             if (!conversationId) await append(id,{type:"continuation.yield",...run,reason:"model_request_failed"});

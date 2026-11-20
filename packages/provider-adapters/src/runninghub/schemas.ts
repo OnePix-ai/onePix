@@ -69,14 +69,12 @@ export const runningHubWorkflowBundleSchema = z.object({
   source_workflow_digest: digestSchema,
 }).strict();
 
-const messageSchema = z.string().max(512);
-
 export const runningHubMetadataResponseSchema = z.object({
   code: z.literal(0),
   data: z.object({
     prompt: z.string().min(2).max(MAX_RUNNINGHUB_RESPONSE_BYTES),
   }).strict(),
-  msg: messageSchema,
+  msg: z.unknown().optional(),
 }).strict();
 
 export const runningHubUploadResponseSchema = z.object({
@@ -85,58 +83,29 @@ export const runningHubUploadResponseSchema = z.object({
     fileName: z.string().min(1).max(1_024),
     fileType: z.literal("input"),
   }).strict(),
-  msg: messageSchema,
+  msg: z.unknown().optional(),
 }).strict();
 
-const nullableMoneySchema = z.union([z.string().max(128), z.number().finite(), z.null()]);
-
+// Submission is authoritative for the task ID. Polling confirms successful
+// completion and validates the actual files independently of accounting data.
 export const runningHubCreateResponseSchema = z.object({
   code: z.literal(0),
-  data: z.object({
-    clientId: z.string().max(256).nullable().optional(),
-    errorCode: z.string().max(256).nullable().optional(),
-    errorMessage: z.string().max(512).nullable().optional(),
-    failedReason: z.string().max(512).nullable().optional(),
-    netWssUrl: z.string().max(2_048).nullable().optional(),
-    promptTips: z.string().max(65_536).nullable().optional(),
-    results: z.array(z.object({
-      outputType: z.string().min(1).max(64),
-      url: z.string().min(1).max(4_096),
-    }).strict()).max(64).optional(),
-    status: z.string().max(64).optional(),
-    taskId: runningHubTaskIdSchema,
-    taskStatus: z.string().max(64).optional(),
-    usage: z.object({
-      consumeCoins: nullableMoneySchema.optional(),
-      consumeMoney: nullableMoneySchema.optional(),
-      taskCostTime: nullableMoneySchema.optional(),
-      thirdPartyConsumeMoney: nullableMoneySchema.optional(),
-    }).strict().optional(),
-  }).strict(),
-  msg: messageSchema,
-}).strict();
+  data: z.object({ taskId: runningHubTaskIdSchema }),
+});
 
 export const runningHubOutputFileSchema = z.object({
-  consumeCoins: nullableMoneySchema.optional(),
-  consumeMoney: nullableMoneySchema.optional(),
   fileType: z.string().min(1).max(32),
   fileUrl: z.string().min(1).max(4_096),
-  nodeId: z.string().max(128).optional(),
-  taskCostTime: nullableMoneySchema.optional(),
-  thirdPartyConsumeMoney: nullableMoneySchema.optional(),
-}).strict();
+});
 
 const runningHubPendingOutputSchema = z.object({
   code: z.union([z.literal(804), z.literal(813)]),
-  data: z.unknown(),
-  msg: messageSchema,
-}).strict();
+});
 
 const runningHubSuccessfulOutputSchema = z.object({
   code: z.literal(0),
   data: z.array(runningHubOutputFileSchema).min(1).max(64),
-  msg: messageSchema,
-}).strict();
+});
 
 export const runningHubOutputResponseSchema = z.union([
   runningHubPendingOutputSchema,
@@ -153,9 +122,7 @@ const documentedTerminalCodes = [
 
 export const runningHubTerminalResponseSchema = z.object({
   code: z.union(documentedTerminalCodes.map((code) => z.literal(code))),
-  data: z.unknown(),
-  msg: messageSchema,
-}).strict();
+});
 
 export type RunningHubTerminalResponse = z.infer<typeof runningHubTerminalResponseSchema>;
 

@@ -26,7 +26,7 @@ const tool = { id: "test.research", version: "1.0.0" };
 const clock = { now: () => new Date("2026-09-07T00:00:00Z") };
 const roots: string[] = [];
 it("settles a host-proven unsent model request without poisoning it as an unknown result", async () => {
-  const s = await setup([async () => { throw new CreationModelNotDispatchedError(); }]);
+  const s = await setup([async () => { throw new CreationModelNotDispatchedError(); }, reply()]);
   const runner = new runnerModule.CreationRunner({...s.dependencies, executionTimePolicy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
   const result=await runner.run({task_session_id:id,continuation_id:"unsent",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
   expect(result).toMatchObject({ status: "blocked", reason: "model_not_dispatched" });
@@ -36,6 +36,11 @@ it("settles a host-proven unsent model request without poisoning it as an unknow
   expect(events.some(event => event.payload.type === "model.unknown")).toBe(false);
   expect(events.find(event => event.payload.type === "model.failure")?.payload).toMatchObject({ message: "Model request was not sent: execution ownership lost" });
   expect(events.find(event => event.payload.type === "execution.time.settle")?.payload).toMatchObject({elapsed_ms:0});
+  expect((await s.journal.readHead(id))?.continuation?.status).toBe("yielded");
+  const input = {task_session_id:id, continuation_id:"unsent", model_call_limit:10, tool_call_limit:10, signal:new AbortController().signal};
+  expect(await runner.run({...input,context_retry:{event_id:"unaccepted",type:"user.message",text:"Retry"}})).toMatchObject({reason:"continuation_finished"});
+  expect(await runner.run({...input, context_retry:{event_id:"user_1",type:"user.message",text:"Research and prepare a film; keep the chosen visuals"}})).toMatchObject({reason:"reply"});
+  expect(s.turns).toHaveLength(2);
 });
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const reply = (): Extract<CreationDecisionV2, { type: "reply" }> => ({ schema_version: 2, type: "reply", assistant_message: "Need your feedback", rolling_summary: "" });
@@ -367,6 +372,17 @@ it.each(["maintenance","working"] as const)("keeps failed maintenance recovery f
  const after=(await s.journal.readHead(id))!.continuation!;
  expect(after.model_calls).toBe(before.model_calls+2);expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_calls).toBe(before.tool_calls+1);expect(s.counts().submits).toBe(0);
 });
+it.each(["connect", "configure"] as const)("retains the provider phase for a configuration failure during %s", async phase => {
+  const s = await setup([async () => {
+    throw new ProviderOperationError({adapter: {id: "onepix.llm", version: "1.0.0"}, code: "CONFIG_INVALID",
+      correlation_id: `correlation_${"a".repeat(26)}`, detail: phase === "connect" ? "provider_credential_unavailable" : "private diagnostic", phase, provider_id: "openai", retryable: false});
+  }]);
+  expect(await s.run()).toMatchObject({status: "blocked", reason: "model_request_failed"});
+  const failure = (await s.journal.page(id)).items.find(row => row.payload.type === "model.failure");
+  expect(failure?.payload).toMatchObject({message: "Model request failed: CONFIG_INVALID", provider_phase: phase});
+  if (phase === "connect") expect(failure?.payload).toHaveProperty("configuration_issue", "provider_credential_unavailable");
+  expect(JSON.stringify(failure)).not.toContain("private diagnostic");
+});
 it("recovery backs off an explicit temporary model rejection using a new budgeted request",async()=>{
  const s=await setup([async()=>{throw new ProviderOperationError({adapter:{id:"onepix.llm",version:"1.0.0"},code:"RATE_LIMITED",correlation_id:`correlation_${"a".repeat(26)}`,detail:"Temporarily rate limited",phase:"submit",provider_id:"ollama",retryable:true});},reply()]);
  const sleepForRecovery=vi.fn(async()=>{}),runner=new runnerModule.CreationRunner({...s.dependencies,sleepForRecovery});
@@ -501,6 +517,22 @@ it("retains keyed local write uncertainty and reconciles on restart without resu
   expect((await restarted.run({ task_session_id: id, continuation_id: "run_1", model_call_limit: 10, tool_call_limit: 10, signal: new AbortController().signal })).status).toBe("yielded");
   expect(writes).toBe(1); expect(lookups).toBe(1);
   expect(s.turns[1]!.observations[0]).toMatchObject({ status: "succeeded", output: { revision: 1 } });
+});
+it("reconciles an incomplete local workspace import under the same operation before continuing",async()=>{
+ const selected={id:"workspace.import",version:"1.0.0" as const};
+ const input={schema_version:1 as const,root_id:"root_global",operation:"import" as const,path:"video.mp4",expected_sha256:"d".repeat(64)};
+ const retained={schema_version:1,operation_id:"a".repeat(64),binding_sha256:"b".repeat(64),status:"retained",byte_count:0,sha256:null};
+ const calls:string[]=[],lookups:string[]=[],resumes:string[]=[];
+ const command:AgentCommandDefinition<unknown,unknown>={...selected,description:"Import a project file",approval:"conditional",idempotency:"keyed",sideEffect:"local-write",inputSchema:z.object({}).passthrough(),outputSchema:z.json(),
+  execute:async(_request,context)=>{calls.push(context.request.idempotency_key!);throw Error("Interrupted local import");},
+  lookup:async(_request,context)=>{lookups.push(context.request.idempotency_key!);return{status:"unknown",output:retained};},
+  reconcile:async(_request,context)=>{resumes.push(context.request.idempotency_key!);return{status:"succeeded",output:{...retained,status:"committed",sha256:input.expected_sha256,byte_count:19_000_000}};}};
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Import the approved film source",tool:selected,input},reply()],undefined,undefined,[command]);
+ expect((await s.run()).status).toBe("unknown");
+ const resumed=new runnerModule.CreationRunner(s.dependencies);
+ expect((await resumed.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal})).status).toBe("yielded");
+ expect(calls).toHaveLength(1);expect(lookups).toEqual([calls[0],calls[0]]);expect(resumes).toEqual(calls);
+ expect(s.turns[1]!.observations[0]).toMatchObject({status:"succeeded",output:{status:"committed"}});
 });
 it("refuses a local mutation with only in-memory keyed caching", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Save", tool, input: {} }, reply()]);

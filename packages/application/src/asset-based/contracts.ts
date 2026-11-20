@@ -139,6 +139,11 @@ const normalizedExecutionSchema = z.object({
   runninghub_concurrency: z.number().int().min(1).max(8),
 }).strict();
 
+const assetBasedAuthoringSchema = pipelineAuthoringSchema.refine(
+  authoring => !authoring.shots?.some(shot => shot.video_size),
+  "Native video size is available for Standard direct video generation",
+);
+
 export const assetBasedDraftInputSchema = z.object({
   analysis_selection: analysisSelectionSchema,
   animation: draftAnimationSchema.optional(),
@@ -147,7 +152,7 @@ export const assetBasedDraftInputSchema = z.object({
   execution: draftExecutionSchema.optional(),
   intent: boundedText(maxIntentCodePoints).optional(),
   schema_version: z.literal(2),
-  authoring: pipelineAuthoringSchema.optional(),
+  authoring: assetBasedAuthoringSchema.optional(),
   production_phase: productionPhasePolicySchema.optional(),
   speech: draftSpeechSchema.nullable().optional(),
   target_duration_seconds: z.number().int().min(15).max(120).optional(),
@@ -166,7 +171,7 @@ const rawAssetBasedInputSchema = z.object({
   execution: normalizedExecutionSchema,
   intent: boundedText(maxIntentCodePoints),
   schema_version: z.literal(2),
-  authoring: pipelineAuthoringSchema.optional(),
+  authoring: assetBasedAuthoringSchema.optional(),
   production_phase: productionPhasePolicySchema.default(defaultProductionPhasePolicy),
   speech: normalizedSpeechSchema.nullable(),
   target_duration_seconds: z.number().int().min(15).max(120),

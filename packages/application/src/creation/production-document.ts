@@ -5,6 +5,45 @@ import { assertCreationProposal } from "./session-service.js";
 import { resolvedStyleResourceBindings, type ResolvedStylePlanV1 } from "./resolved-style-plan.js";
 import { projectDraftDialogueCaption } from "./dialogue-caption.js";
 const key=(ref:CreationArtifactRevisionRef)=>`${ref.id}:${ref.revision}`;
+
+function deriveTimeline(before:VideoCreationDocumentV2, generated:VideoCreationDocumentV2, mapArtifact:(ref:CreationArtifactRevisionRef)=>CreationArtifactRevisionRef):VideoCreationDocumentV2["timeline"] {
+ const timeline=generated.timeline;
+ const lockedShots=new Set(before.shots.filter(shot=>shot.locked.visual).map(shot=>shot.id));
+ const lockedClips=new Set(before.timeline.clips.filter(clip=>lockedShots.has(clip.shot_id)).map(clip=>clip.id));
+ const protectedIds=new Set(lockedClips);
+ for(const transition of before.timeline.transitions??[]){
+  if(lockedClips.has(transition.left_clip_id)||lockedClips.has(transition.right_clip_id)){
+   protectedIds.add(transition.left_clip_id);
+   protectedIds.add(transition.right_clip_id);
+  }
+ }
+ // The producer assigns temporary clip IDs. Recover the authored identity by shot
+ // and segment position. The proposal check still validates the actual locked edit.
+ const aliases=new Map<string,string>();
+ for(const shot of before.shots){
+  const previous=before.timeline.clips.filter(clip=>clip.shot_id===shot.id);
+  if(!previous.some(clip=>protectedIds.has(clip.id)))continue;
+  const next=timeline.clips.filter(clip=>clip.shot_id===shot.id);
+  if(previous.length!==next.length)continue;
+  previous.forEach((clip,index)=>{if(protectedIds.has(clip.id))aliases.set(next[index]!.id,clip.id);});
+ }
+ const retained=new Set(aliases.values());
+ const used=new Set([...retained,...timeline.clips.map(clip=>clip.id)]);
+ let ordinal=0;
+ for(const clip of timeline.clips){
+  if(aliases.has(clip.id)||!retained.has(clip.id))continue;
+  let id:string;
+  do{id=`clip_${ordinal++}`;}while(used.has(id));
+  aliases.set(clip.id,id);
+  used.add(id);
+ }
+ const clipId=(id:string)=>aliases.get(id)??id;
+ return {
+  ...timeline,
+  clips:timeline.clips.map(clip=>({...clip,id:clipId(clip.id),artifact:mapArtifact(clip.artifact)})),
+  ...(timeline.transitions?{transitions:timeline.transitions.map(transition=>({...transition,left_clip_id:clipId(transition.left_clip_id),right_clip_id:clipId(transition.right_clip_id)}))}:{}),
+ };
+}
 /** Keep one work identity and immutable alternatives across actual kernel phases. */
 export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:VideoCreationDocumentV2,namespace:string,copies:readonly {generated:CreationArtifactRevisionRef;original:CreationArtifactRevisionRef}[]=[],finalNarration?:FinalNarrationJoin,stylePlan?:ResolvedStylePlanV1,automaticCaptionTiming:readonly string[]=[]):VideoCreationDocumentV2{
  const generated=videoCreationDocumentSchema.parse(raw),refs=new Map<string,CreationArtifactRevisionRef>();
@@ -69,7 +108,7 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
    if(derived.caption_timing===undefined||draftCaption)delete derived.caption_timing;
    return derived;
   }),
-  timeline:{...generated.timeline,clips:generated.timeline.clips.map(clip=>({...clip,artifact:map(clip.artifact)}))},
+  timeline:deriveTimeline(before,generated,map),
   audio_tracks:finalNarration?mergeFinalNarration(before.audio_tracks,audio,finalNarration,namespace):[...before.audio_tracks.map(track=>audio.find(value=>value.id===track.id)??track),...audio.filter(track=>!before.audio_tracks.some(value=>value.id===track.id))],
  });
  assertCreationProposal(before,result);return result;

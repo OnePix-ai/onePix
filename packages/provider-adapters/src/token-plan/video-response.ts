@@ -6,6 +6,7 @@ import { directMediaResultSourceSchema } from "../direct-media/materialization.j
 
 const taskIdSchema = z.string().min(1).max(512);
 const envelopeMetadata = {
+  model: z.unknown().optional(),
   code: z.union([z.null(), z.literal("")]).optional(),
   message: z.string().max(4_096).optional(),
   request_id: z.string().min(1).max(256).optional(),
@@ -35,6 +36,7 @@ const pollResponseSchema = z.object({
     z.object({
       task_id: taskIdSchema,
       task_status: z.literal("SUCCEEDED"),
+      model: z.unknown().optional(),
       video_url: resultUrlSchema,
     }).strip(),
     z.object({

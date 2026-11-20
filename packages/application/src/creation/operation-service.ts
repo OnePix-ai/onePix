@@ -299,9 +299,11 @@ export class CreationOperationService {
       const proofState=structuredClone(state),proofOperation=this.operation(proofState,op.id);
       await verifyLocalUnsent!(proofState,proofOperation,proofOperation.provider_calls!.find(call=>call.id===prior.id)!);
       if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
-      prior.status="dispatched";prior.updated_at=this.clock.now().toISOString();
       const retryGrant=await this.recoveryAuthority(state,op);
       if(input.estimated_cost.kind==="unknown"&&(retryGrant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
+      // The phase verifier authenticates the exact persisted state before the reservation changes.
+      prior.status="dispatched";prior.updated_at=this.clock.now().toISOString();
+      await assertBudget(state,retryGrant);
       await this.commit(state,op);return{dispatch:true,call:prior};
     }
     const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};
@@ -333,11 +335,62 @@ export class CreationOperationService {
     operation.outcome={status:"running",...(operation.provider_receipt?{provider_receipt:operation.provider_receipt}:{}),...(previous?.actual_cost_microunits===undefined?{}:{actual_cost_microunits:previous.actual_cost_microunits})};
     return this.commit(state,operation);
   }
+  /** Explicit recovery of the same approved dispatch after the host proves the kernel never started. */
+  async reclaimUnstartedApprovedStandard(raw: CreationOperationCommand & {provider_task_id:string}, verify: (state:CreationStateV2, operation:CreationOperationV1)=>Promise<void>): Promise<CreationOperationV1> {
+    const input = parse(creationOperationCommandSchema.extend({provider_task_id:creationProviderCallInputSchema.shape.provider_task_id}), raw);
+    const state = await this.state(input.task_session_id), op = this.operation(state, input.operation_id);
+    this.revision(state,input.expected_revision);
+    const policy = state.session.execution_policy;
+    if (op.provider_id !== "desktop_pipeline" || op.capability !== "standard" || !op.dispatched_at || op.cancel_requested_at ||
+        !["unknown","dispatched"].includes(op.status) || op.outcome && op.outcome.status !== "unknown" || op.late_outcome ||
+        op.provider_calls?.length || op.observed_cost_microunits !== undefined || op.outcome?.actual_cost_microunits !== undefined ||
+        op.provider_receipt && op.provider_receipt !== input.provider_task_id || op.outcome?.provider_receipt && op.outcome.provider_receipt !== input.provider_task_id ||
+        policy.mode !== "plan_review" || policy.approved_plan_revision === null || policy.approved_plan_revision !== op.authorization.approved_plan_revision ||
+        state.production_phase || state.pipeline_stage_review || state.pending_continuity_analysis ||
+        state.operations.some(other=>other.id!==op.id && (["prepared","dispatched","running","unknown"].includes(other.status) ||
+          other.provider_receipt===input.provider_task_id || other.provider_calls?.some(call=>call.provider_task_id===input.provider_task_id)))) {
+      throw new CreationSessionError("AUTHORIZATION_DENIED");
+    }
+    await this.recoveryAuthority(state,op);
+    await verify(state,op);
+    await checkCreationCommitAdmission(this.admission);
+    if (op.status==="dispatched") return op;
+    op.status="dispatched";
+    delete op.outcome;
+    return this.commit(state,op);
+  }
   /** Host-only recovery of the same stopped native pipeline, including delegated Root billing.
    * The native verifier must prove the original stopped run/child journal; this grants no submit. */
   async beginNativePipelineRecovery(raw:{task_session_id:string;operation_id:string;provider_task_id:string},verify:(state:CreationStateV2,operation:CreationOperationV1)=>Promise<void>):Promise<CreationOperationV1>{
     const input=parse(creationProviderCallInputSchema.pick({task_session_id:true,operation_id:true,provider_task_id:true}),raw),state=await this.state(input.task_session_id),operation=this.operation(state,input.operation_id);
-    if(operation.provider_id!=="desktop_pipeline"||!["series-production","short-drama","asset-preparation"].includes(operation.capability)||!operation.dispatched_at||operation.cancel_requested_at||operation.provider_receipt!==input.provider_task_id||!["failed","unknown","running","dispatched"].includes(operation.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    if(operation.provider_id!=="desktop_pipeline"||!operation.dispatched_at||operation.cancel_requested_at||operation.provider_receipt!==input.provider_task_id||!["failed","unknown","running","dispatched"].includes(operation.status))throw new CreationSessionError("AUTHORIZATION_DENIED");
+    if (operation.capability === "standard") {
+      const taskId = input.provider_task_id;
+      const contested = state.operations.some(other => other.id !== operation.id &&
+        (other.provider_receipt === taskId || other.provider_calls?.some(call => call.provider_task_id === taskId)));
+      if (operation.status !== "failed" || contested) throw new CreationSessionError("AUTHORIZATION_DENIED");
+      const calls = operation.provider_calls ?? [];
+      if (calls.length) {
+        const phase = state.production_phase;
+        // A local video preflight can stop after text planning and before the first media reservation.
+        const checkpoint = phase?.checkpoint;
+        const beforeFirstVideo = operation.outcome?.status === "failed" && operation.outcome.error?.code === "WORKFLOW_FAILED" &&
+          operation.authorization.approved_plan_revision !== null && calls.every(call => call.capability === "text" && call.status === "succeeded") &&
+          checkpoint?.task_id === taskId && checkpoint.pipeline_id === "standard" && checkpoint.completed_stage === "prepare_production" &&
+          checkpoint.next_stage === "produce_assets" && !Object.keys(checkpoint.external_task_refs).length &&
+          phase?.proof.original_document_revision === operation.document_revision && phase.proof.prepared_document_revision > operation.document_revision &&
+          phase.production?.effective.shots.some(shot => shot.visual_motion?.kind === "native_video" && !shot.source);
+        if (operation.outcome?.status !== "failed" || (operation.outcome.provider_receipt !== undefined && operation.outcome.provider_receipt !== taskId) ||
+            !phase?.production || phase.proof.pipeline_operation_id !== operation.id || phase.proof.task_id !== taskId ||
+            phase.production.effective.task_id !== taskId || phase.production.effective.pipeline_id !== "standard" ||
+            (!beforeFirstVideo && !calls.some(call => call.status === "failed")) || calls.some(call => call.provider_task_id !== taskId ||
+              call.result_ref?.task_id !== taskId || (call.status !== "succeeded" && call.status !== "failed"))) {
+          throw new CreationSessionError("AUTHORIZATION_DENIED");
+        }
+      }
+    } else if (!["series-production","short-drama","asset-preparation"].includes(operation.capability)) {
+      throw new CreationSessionError("AUTHORIZATION_DENIED");
+    }
     await this.recoveryAuthority(state,operation);await verify(state,operation);await checkCreationCommitAdmission(this.admission);
     if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
     if(["running","dispatched"].includes(operation.status))return operation;

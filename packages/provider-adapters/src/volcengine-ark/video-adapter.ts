@@ -1,6 +1,8 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { prepareDirectMediaDataUrls, DirectMediaDataUrlStopError } from "../direct-media/data-url.js";
 import { createHash } from "node:crypto";
-import { agentPlanVideoInputRoles, agentPlanVideoModelDefinition, agentPlanVideoParameterValidator, agentPlanVideoPollResponseSchema, isAgentPlanVideoResponseModel } from "../ark-agent-plan/video-contracts.js";
+import { z } from "zod";
+import { agentPlanDirectVideoCanvases, agentPlanVideoInputRoles, agentPlanVideoModelDefinition, agentPlanVideoParameterValidator } from "../ark-agent-plan/video-contracts.js";
 import {
   modelDescriptorSchema,
   ProviderOperationError,
@@ -64,12 +66,80 @@ const MODEL_VERSION = "260128";
 const PROTOCOL = "ark-video-v3-async";
 const SUBMIT_PATH = "/api/v3/contents/generations/tasks";
 
+export const arkVideoRateLimitReasonSchema = z.enum(["plan_quota", "account_quota", "daily_quota", "concurrency", "request_rate", "service_capacity", "usage_cap"]);
+type ArkVideoLimitReason = z.infer<typeof arkVideoRateLimitReasonSchema>;
+// Public Ark error codes. QuotaExceeded alone describes several different conditions.
+const limitReasons = new Map<string, ArkVideoLimitReason>([
+  ["QuotaExceeded.AgentPlanQuotaExceeded", "plan_quota"],
+  ["AccountQuotaExceeded", "account_quota"],
+  ["ModelAccountTpdRateLimitExceeded", "daily_quota"],
+  ["ModelAccountConcurrentRequestsLimitExceeded", "concurrency"],
+  ["InflightBatchsizeExceeded", "concurrency"],
+  ["ModelAccountRpmRateLimitExceeded", "request_rate"],
+  ["ModelAccountTpmRateLimitExceeded", "request_rate"],
+  ["RateLimitExceeded.EndpointRPMExceeded", "request_rate"],
+  ["RateLimitExceeded.EndpointTPMExceeded", "request_rate"],
+  ["APIAccountRpmRateLimitExceeded", "request_rate"],
+  ["AccountRateLimitExceeded", "request_rate"],
+  ["RequestBurstTooFast", "request_rate"],
+  ["ServerOverloaded", "service_capacity"],
+  ["SetLimitExceeded", "usage_cap"],
+]);
+type ReceivedLimit = { readonly limit_reason?: ArkVideoLimitReason };
+type SubmitRefusal = ReceivedLimit & { readonly failure: ProviderFailure };
+type ArkVideoRateLimitRejection = {
+  readonly schema_version: 1; readonly kind: "ark-video-submit-rejection"; readonly http_status: 429;
+  readonly failure_class: "quota"; readonly retry_after_ms?: number; readonly request_digest: string; readonly task_id: VideoGenerationRequest["task_id"];
+  readonly profile_id: string; readonly provider_id: string; readonly model_id: string; readonly correlation_id: string;
+  readonly adapter: ProviderFailure["adapter"]; readonly code: "RATE_LIMITED"; readonly phase: "submit"; readonly retryable: true;
+} & ReceivedLimit;
+const submitRejections = new WeakMap<ProviderOperationError, Readonly<ArkVideoRateLimitRejection>>();
+const taskResultFields = new Set(["data", "task", "job", "result", "output", "content"]);
+const taskIdFields = new Set(["taskid", "jobid", "generationid", "externaltaskref"]);
+const acceptedStates = new Set(["accepted", "submitted", "queued", "pending", "running", "in_progress", "processing", "succeeded", "completed"]);
+
+function indicatesAcceptedVideo(value: unknown, taskEnvelope: boolean): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(entry => indicatesAcceptedVideo(entry, taskEnvelope));
+  return Object.entries(value).some(([key, child]) => {
+    const field = key.toLowerCase().replace(/[_-]/gu, "");
+    if (typeof child === "string" && child.trim()) {
+      if (taskIdFields.has(field) || field === "id" && (taskEnvelope || child.startsWith("cgt-"))) return true;
+      if (field === "videourl" || field === "taskstatus" || field === "status" && acceptedStates.has(child.toLowerCase())) return true;
+    }
+    if (child === true && ["accepted", "success", "succeeded"].includes(field)) return true;
+    return indicatesAcceptedVideo(child, taskResultFields.has(field));
+  });
+}
+
+function readSubmitLimit(response: ProviderHttpResponse): ReceivedLimit | undefined {
+  if (response.status !== 429) return;
+  if (response.body.every(byte => byte === 32 || byte === 9 || byte === 10 || byte === 13)) return {};
+  try {
+    const body = parseSeedanceProviderJson(response.body);
+    if (indicatesAcceptedVideo(body, true)) return;
+    const error = body && typeof body === "object" && "error" in body ? body.error : undefined;
+    const code = error && typeof error === "object" && "code" in error ? error.code : undefined;
+    const reason = typeof code === "string" ? limitReasons.get(code) : undefined;
+    return reason ? {limit_reason: reason} : {};
+  } catch { return; }
+}
+
+export function readArkVideoRateLimitRejection(error: unknown, original: unknown): Readonly<ArkVideoRateLimitRejection> | undefined {
+  if (!(error instanceof ProviderOperationError)) return;
+  const proof = submitRejections.get(error);
+  if (!proof) return;
+  const request = videoGenerationRequestSchema.safeParse(original);
+  if (request.success && createHash("sha256").update(canonicalProviderJson(request.data)).digest("hex") === proof.request_digest) return proof;
+}
+
 type PreparedVideoInput = {
   readonly kind: VideoGenerationRequest["inputs"][number]["kind"];
   readonly url: string;
 };
 
 type SeedanceVideoProviderResult = {
+  readonly reported_model_id?: string | undefined;
   readonly url: string;
 };
 
@@ -142,15 +212,27 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     }
     if (signal.aborted) throw this.#failure("CANCELLED", request.correlation_id, "cancel", false);
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
+    let refusal: SubmitRefusal | undefined;
     try {
       return await this.#dependencies.concurrency.run(
         `${this.#snapshot.snapshot_id}:${this.#profile.profile_id}:video`,
         this.#profile.limits.concurrency,
         { deadline_at_ms: deadlineAtMs, signal },
-        () => this.#generate(request, parameters, signal, deadlineAtMs),
+        () => this.#generate(request, parameters, signal, deadlineAtMs, failure => { refusal = failure; }),
       );
     } catch (value) {
-      throw this.#remapFailure(value, request.correlation_id);
+      const error = this.#remapFailure(value, request.correlation_id);
+      if (refusal && !signal.aborted && canonicalProviderJson(refusal.failure) === canonicalProviderJson(error.failure)) {
+        submitRejections.set(error, Object.freeze({
+          schema_version: 1, kind: "ark-video-submit-rejection", http_status: 429, failure_class: "quota",
+          request_digest: createHash("sha256").update(canonicalProviderJson(request)).digest("hex"),
+          task_id: request.task_id, profile_id: request.selection.profile_id, provider_id: request.selection.provider_id, model_id: request.selection.model_id, correlation_id: request.correlation_id,
+          ...(refusal.failure.retry_after_ms === undefined ? {} : {retry_after_ms:refusal.failure.retry_after_ms}),
+          ...(refusal.limit_reason ? {limit_reason:refusal.limit_reason} : {}),
+          adapter: Object.freeze({...error.failure.adapter}), code: "RATE_LIMITED", phase: "submit", retryable: true,
+        }));
+      }
+      throw error;
     }
   }
 
@@ -159,6 +241,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     parameters: StrictJsonRecord,
     signal: AbortSignal,
     deadlineAtMs: number,
+    receiveRefusal: (refusal: SubmitRefusal) => void,
   ): Promise<VideoGenerationResult> {
     const recovery = this.#dependencies.recovery;
     const recoverableFresh = this.#dependencies.recoverable_fresh_submission === true;
@@ -223,19 +306,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
           if (submitBody === undefined) {
             throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
           }
-          const response = await this.#request(
-            this.#dependencies.media,
-            this.#httpRequest({
-              headers: { accept: "application/json" },
-              json: submitBody,
-              method: "POST",
-              operation: "non-idempotent-submit",
-              path: this.#submitPath(),
-            }, deadlineAtMs, request.correlation_id),
-            operationSignal,
-            request.correlation_id,
-            "submit",
-          );
+          const response = await this.#submitWithBackoff(submitBody, request.correlation_id, deadlineAtMs, operationSignal, receiveRefusal);
           this.#throwForStatus(response, request.correlation_id, "submit");
           try {
             const parsed = seedanceVideoAcceptedResponseSchema.parse(parseSeedanceProviderJson(response.body));
@@ -272,6 +343,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     return videoGenerationResultSchema.parse({
       adapter: this.#model.adapter,
       artifact: materialized.artifact,
+      ...(materialized.reported_model_id ? {reported_model_id: materialized.reported_model_id} : {}),
       diagnostics: [],
       duration_seconds: materialized.duration_seconds,
       height: materialized.height,
@@ -279,6 +351,29 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       task_id: materialized.task_id,
       width: materialized.width,
     });
+  }
+
+  async #submitWithBackoff(body: StrictJsonRecord, correlationId: string, deadline: number, signal: AbortSignal, receiveRefusal: (refusal: SubmitRefusal) => void) {
+    const policy = this.#retryPolicy(deadline);
+    for (let attempt = 1; ; attempt++) {
+      if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
+      const response = await this.#request(this.#dependencies.media, this.#httpRequest({
+        headers: {accept:"application/json"}, json: body, method: "POST", operation: "non-idempotent-submit", path: this.#submitPath(),
+      }, deadline, correlationId), signal, correlationId, "submit");
+      const limit = readSubmitLimit(response);
+      if (!limit) return response;
+      const retryAfterMs = retryAfter(response.headers["retry-after"]);
+      const delay = Math.max(retryAfterMs ?? 0, Math.min(policy.max_delay_ms, policy.initial_delay_ms * 2 ** (attempt - 1)));
+      if (attempt >= policy.max_attempts || delay >= deadline - this.#dependencies.clock.now()) {
+        const error = new ProviderOperationError({
+          ...this.#failureValue("RATE_LIMITED", correlationId, "submit", true, retryAfterMs),
+          ...(limit.limit_reason ? {detail: `ARK_VIDEO_RATE_LIMIT:${limit.limit_reason}`} : {}),
+        });
+        receiveRefusal({failure: error.failure, ...limit});
+        throw error;
+      }
+      await this.#dependencies.sleeper.sleep(delay, signal);
+    }
   }
 
   async #poll(
@@ -302,15 +397,18 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     );
     this.#throwForStatus(response, correlationId, "poll");
     try {
-      const parsed = (this.#plan ? agentPlanVideoPollResponseSchema : seedanceVideoPollResponseSchema).parse(parseSeedanceProviderJson(response.body));
-      if (this.#plan && !isAgentPlanVideoResponseModel(this.#model.model_id, parsed.model, this.#model.catalog_status === "available")) throw new TypeError();
+      const parsed = seedanceVideoPollResponseSchema.parse(parseSeedanceProviderJson(response.body));
       if (parsed.id !== externalTaskRef) throw new TypeError();
       switch (parsed.status) {
         case "queued": return { kind: "pending", status: "queued" };
         case "running": return { kind: "pending", status: "running" };
-        case "succeeded":
-          if (!("content" in parsed) || parsed.content === undefined) throw new TypeError();
-          return { kind: "succeeded", result: { url: parsed.content.video_url } };
+        case "succeeded": {
+          const url = "content" in parsed ? parsed.content?.video_url : undefined;
+          if (url) return { kind: "succeeded", result: { url, reported_model_id: readReportedModelId(parsed.model) } };
+          // Agent Plan may publish the job's terminal statistics before exposing its media.
+          if (this.#plan) return {kind:"pending",status:"running"};
+          throw new TypeError();
+        }
         case "cancelled": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
         case "expired": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
         case "failed": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
@@ -457,7 +555,9 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     }
 
     try {
-      return verifyDirectMediaMaterializedResult(materializationRequest, materialized);
+      return verifyDirectMediaMaterializedResult(materializationRequest, {
+        ...materialized, ...(providerResult.reported_model_id ? {reported_model_id: providerResult.reported_model_id} : {}),
+      });
     } catch {
       throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
     }
@@ -631,7 +731,22 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
-    const parsed = this.#binding.parameters.parse(request.parameters);
+    const given = request.parameters;
+    const planModelId = this.#plan && this.#model.catalog_status !== "available" ? this.#model.model_id : undefined;
+    const canvas = agentPlanDirectVideoCanvases(planModelId).find(size => size.width === request.width && size.height === request.height);
+    const adaptive = (this.#plan && this.#model.catalog_status === "available") ||
+      request.inputs.some(input => input.kind === "first_frame" || input.kind === "last_frame");
+    const minimum = request.minimum_duration_seconds;
+    if (minimum !== undefined && typeof given.duration === "number" && given.duration >= 0 && given.duration < minimum) {
+      throw new TypeError("Video duration cannot cover the requested source interval");
+    }
+    const parsed = this.#binding.parameters.parse({
+      ...given,
+      ...(canvas && given.resolution === undefined ? {resolution: canvas.resolution} : {}),
+      ...(canvas && !adaptive && given.ratio === undefined ? {ratio: request.width > request.height ? "16:9" : "9:16"} : {}),
+      ...(minimum !== undefined && given.duration === undefined && given.frames === undefined
+        ? {duration: Math.max(4, Math.ceil(minimum))} : {}),
+    });
     if (parsed.frames !== undefined && (!Number.isSafeInteger(parsed.frames) || (Number(parsed.frames) - 1) % 4 !== 0)) throw new TypeError();
     return parsed;
   }

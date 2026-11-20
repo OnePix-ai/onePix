@@ -4,8 +4,28 @@ import {canonicalCreationValue} from "@onepix/application";
 import {creationAdmissionAuthorization,creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {fixture} from "./creation-provider-recovery-fixture.js";
 import {reconstructAcceptedStandardVideoRequest} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.js";
-import {requireVideoCreationDocument} from "@onepix/domain";
+import {pipelineCheckpointSchema,requireVideoCreationDocument} from "@onepix/domain";
+import {standardContextSchema} from "@onepix/pipelines";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+
+it("reconstructs a single explicit native video size without accepting another source or shot",()=>{
+ const f=fixture(true),phase=f.state.production_phase!,checkpoint=phase.checkpoint!;
+ const context=standardContextSchema.parse(checkpoint.context),shot=phase.production!.effective.shots[0]!;
+ const original={id:shot.id,visual_kind:"video" as const,video_size:{width:1280,height:720},selection:f.request.selection};
+ const bind=(value:unknown,visual=context.input.visual)=>{
+   checkpoint.context=pipelineCheckpointSchema.shape.context.parse({
+     ...checkpoint.context,input:{...context.input,visual,authoring:{...context.input.authoring,shots:[value]}},
+   });
+ };
+ bind(original);
+ expect(reconstructAcceptedStandardVideoRequest(f.state,f.admission.task_id)).toEqual({...f.request,width:1280,height:720});
+ bind(original,{mode:"none",min_prompt_words:1,max_prompt_words:60});
+ expect(reconstructAcceptedStandardVideoRequest(f.state,f.admission.task_id)).toEqual({...f.request,width:1280,height:720});
+ bind({...original,id:"wrong"});
+ expect(()=>reconstructAcceptedStandardVideoRequest(f.state,f.admission.task_id)).toThrow("creation_accepted_video_recovery_denied");
+ bind({id:shot.id,visual_kind:"video",source_work:{id:"retained",revision:0}});
+ expect(()=>reconstructAcceptedStandardVideoRequest(f.state,f.admission.task_id)).toThrow("creation_accepted_video_recovery_denied");
+});
 
 it("prepares a running Agent-owned original call with its active continuation",async()=>{
  const f=fixture();const prepared=await f.recovery.prepareCall({snapshot:f.snapshot,request:f.request,task_session_id:f.admission.task_session_id,operation_id:f.admission.operation_id},new AbortController().signal);

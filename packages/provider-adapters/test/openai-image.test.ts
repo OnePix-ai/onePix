@@ -366,7 +366,7 @@ describe("OpenAI Image registration", () => {
   it("probes a configured model ID as one encoded path segment", async () => {
     const modelId = "example/custom-image";
     const profile = { ...PROFILE, models: [MODEL, { ...MODEL, model_id: modelId }] };
-    const control = new ScriptedControlHttp(reply({ id: modelId, object: "model", shutdown_date: "2027-04-01" }));
+    const control = new ScriptedControlHttp(reply({ id: modelId, object: "model", shutdown_date: "2027-04-01T00:00:00Z", owned_by: null, capabilities: ["video"] }));
 
     await expect(probeOpenAiImageModel(profile, modelId, {
       clock: new ManualClock(), control,
@@ -388,6 +388,13 @@ describe("OpenAI Image registration", () => {
       clock: new ManualClock(), control,
     }, new AbortController().signal), "CONFIG_INVALID", false);
     expect(control.requests).toHaveLength(0);
+  });
+
+  it("rejects explicit model lookup failure even if an ID is returned", async () => {
+    const control = new ScriptedControlHttp(reply({ id: MODEL.model_id, error: { code: "unavailable" } }));
+    await expectFailure(probeOpenAiImageModel(PROFILE, MODEL.model_id, {
+      clock: new ManualClock(), control,
+    }, new AbortController().signal), "OUTPUT_INVALID", false);
   });
 
   it("keeps the model probe on the ordinary eight MiB control boundary", async () => {
@@ -1188,6 +1195,18 @@ describe("OpenAI Image output and failure boundaries", () => {
     }]);
   });
 
+  it.each([
+    ["release", "provider-routed-image-v4", "provider-routed-image-v4"],
+    ["absent", undefined, undefined],
+    ["unusable", { opaque: true }, undefined],
+  ] as const)("accepts valid images with %s reported model metadata", async (_label, model, expected) => {
+    const body = { created: 1, model, data: [{ b64_json: PNG_BASE64 }] };
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply(body)));
+    const result = await adapter.generate(REQUEST, new AbortController().signal);
+    expect(result.artifact.kind).toBe("image");
+    expect(Reflect.get(result, "reported_model_id")).toBe(expected);
+  });
+
   it.each(["xhigh", "max"])("accepts a valid raster response with quality %s", async (quality) => {
     const model = { ...MODEL, model_id: "gpt-image-2.6-sunburst" };
     const profile = { ...PROFILE, models: [MODEL, model] };
@@ -1204,6 +1223,11 @@ describe("OpenAI Image output and failure boundaries", () => {
     }, new AbortController().signal)).resolves.toMatchObject({ artifact: MATERIALIZED.artifact });
   });
 
+  it("decodes the image independent of timestamps, optional billing statistics and dimensions in the receipt", async () => {
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply({ usage: {foo: 1}, data: [{b64_json: PNG_BASE64, width: "auto"}] })));
+    const result = await adapter.generate(REQUEST, new AbortController().signal);
+    expect(result.artifact).toEqual(MATERIALIZED.artifact);
+  });
   it("accepts a null safety identifier without surfacing provider metadata", async () => {
     const http = new ScriptedMediaHttp(reply({
       created: 1_775_000_000,
@@ -1218,7 +1242,10 @@ describe("OpenAI Image output and failure boundaries", () => {
   });
 
   it.each([
-    ["missing created", { data: [{ b64_json: PNG_BASE64 }] }],
+    ["refusal with image", { data: [{ b64_json: PNG_BASE64, refusal: "request denied" }] }],
+    ["alternate content with image", { data: [{ b64_json: PNG_BASE64, text: "different content" }] }],
+    ["error with image", { error: { code: "refused" }, data: [{ b64_json: PNG_BASE64 }] }],
+    ["item error with image", { data: [{ error: { code: "refused" }, b64_json: PNG_BASE64 }] }],
     ["empty data", { created: 1_775_000_000, data: [] }],
     ["multiple data", { created: 1_775_000_000, data: [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }] }],
     ["URL output", { created: 1_775_000_000, data: [{ url: "https://secret.invalid/output.png" }] }],
@@ -1226,8 +1253,6 @@ describe("OpenAI Image output and failure boundaries", () => {
     ["empty base64", { created: 1_775_000_000, data: [{ b64_json: "" }] }],
     ["malformed base64", { created: 1_775_000_000, data: [{ b64_json: "not-base64" }] }],
     ["non-canonical base64", { created: 1_775_000_000, data: [{ b64_json: "AB==" }] }],
-    ["provider metadata", { created: 1_775_000_000, data: [{ b64_json: PNG_BASE64, width: 1 }] }],
-    ["unknown response field", { created: 1_775_000_000, data: [{ b64_json: PNG_BASE64 }], secret: "nope" }],
   ])("rejects %s as redacted OUTPUT_INVALID", async (_name, body) => {
     const http = new ScriptedMediaHttp(reply(body));
     const { adapter } = adapterFor(http);

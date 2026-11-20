@@ -185,7 +185,7 @@ function operationError(
     adapter: { id: "provider-core", version: "1.0.0" },
     code,
     correlation_id: "correlation_00000000000000000000000000",
-    detail: "Provider operation failed",
+    detail: code === "CONFIG_INVALID" ? "provider_endpoint_rejected" : "Provider operation failed",
     phase,
     provider_id: "provider-core",
     retryable,

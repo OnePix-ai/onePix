@@ -17,7 +17,7 @@ import { buildTokenPlanJsonObjectProbeRequest } from "../token-plan/chat-request
 import { modelCapabilityFingerprint } from "./evidence.js";
 
 const probeWireSchema = z.object({
-  model: z.string().min(1).max(256), choices: z.array(z.object({ index: z.literal(0), finish_reason: z.literal("stop"),
+  choices: z.array(z.object({ index: z.literal(0), finish_reason: z.literal("stop"),
     message: z.object({ role: z.literal("assistant"), content: z.string().max(4096), refusal: z.union([z.null(), z.literal("")]).optional(),
       tool_calls: z.array(z.never()).max(0).nullish(), function_call: z.null().optional(), audio: z.null().optional() }),
   })).length(1),

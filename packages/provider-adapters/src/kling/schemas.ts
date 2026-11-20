@@ -28,39 +28,24 @@ export const klingVideoParameterValidator = createDirectMediaParameterValidator(
   sound: { default: "on", kind: "enum", values: ["on", "off"] },
 });
 
-export const klingVideoAcceptedResponseSchema = z.object({
+const klingTaskReceiptSchema = z.object({
   code: z.number().int(),
-  data: z.object({ task_id: taskRefSchema }).strict(),
-  message: z.string().max(4_096).optional(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
-
-const klingVideoResultSchema = z.object({
-  duration: z.string().max(32).optional(),
-  id: z.string().min(1).max(256).optional(),
-  url: resultUrlSchema,
-}).strict();
+  data: z.object({ task_id: taskRefSchema }),
+});
+export const klingVideoAcceptedResponseSchema = klingTaskReceiptSchema;
+export const klingVideoReconcileResponseSchema = klingTaskReceiptSchema;
 
 export const klingVideoPollResponseSchema = z.object({
   code: z.number().int(),
   data: z.object({
     task_id: taskRefSchema.optional(),
+    model_name: z.unknown().optional(),
     task_result: z.object({
-      videos: z.array(klingVideoResultSchema).min(1).max(16),
-    }).strict().optional(),
+      videos: z.array(z.object({ url: resultUrlSchema })).min(1).max(16),
+    }).optional(),
     task_status: z.enum(["submitted", "processing", "succeed", "failed"]),
-    task_status_msg: z.string().max(4_096).optional(),
-  }).strict(),
-  message: z.string().max(4_096).optional(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
-
-export const klingVideoReconcileResponseSchema = z.object({
-  code: z.number().int(),
-  data: z.object({ task_id: taskRefSchema }).strict(),
-  message: z.string().max(4_096).optional(),
-  request_id: z.string().min(1).max(256).optional(),
-}).strict();
+  }),
+});
 
 const externalTaskInputSchema = z.object({
   correlation_id: z.string().regex(/^correlation_[a-z0-9]{26}$/u),

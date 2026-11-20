@@ -28,6 +28,7 @@ import {
   type WorkspaceFileScopeV1,
 } from "@onepix/contracts";
 import { resourceRefSchema, type ResourceRef } from "@onepix/domain";
+import { MAX_TASK_RESOURCE_BYTES, TaskResourceStore } from "@onepix/persistence";
 import type {
   ProjectRepository,
   StoredProjectV1,
@@ -231,6 +232,45 @@ describe("ProjectFileService", () => {
     } as ConstructorParameters<typeof ProjectFileService>[0]);
     return { previewProtocol, service };
   }
+
+  it("imports a workspace-authorized video above the ordinary attachment limit with its original digest and byte grant", async () => {
+    const resources = new TaskResourceStore(join(temporaryRoot, "tasks"));
+    const { service } = harness({resources});
+    const bytes = Buffer.alloc(MAX_TASK_RESOURCE_BYTES + 1024);
+    bytes.write("ftypisom", 4, "ascii");
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    await writeFile(join(projectRoot, "scene.mp4"), bytes);
+    const scope = {kind:"project", project_id:PROJECT_ID} as const;
+    const node = (await service.list({scope, parent_node_id:null, cursor:null})).items.find(row => row.relative_path === "scene.mp4")!;
+    const request = {scope, node_id:node.node_id, task_id:TASK_ID};
+    const admit = vi.fn(async () => {});
+    const boundary = {expectedSha256:digest, maxBytes:bytes.length, admit};
+
+    // Native verify hashes the whole file. Reads already recheck the held path chain for every chunk.
+    const openFile = nativeSource.openFile.bind(nativeSource);
+    vi.spyOn(nativeSource, "openFile").mockImplementation(async request => {
+      const file = await openFile(request);
+      let fullChecks = 0;
+      return {...file, verify: async () => {
+        if (++fullChecks > 20) throw Error("rehashing the entire video for each chunk");
+        await file.verify();
+      }};
+    });
+
+    await expect(service.reference(request)).rejects.toThrow();
+    await expect(service.reference(request, {...boundary, maxBytes:bytes.length-1})).rejects.toThrow();
+    await expect(service.reference(request, {...boundary, expectedSha256:"a".repeat(64)})).rejects.toThrow();
+    const result = await service.reference(request, boundary);
+    expect(result).toMatchObject({display_name:"scene.mp4",resource:{task_id:TASK_ID,digest}});
+    expect(admit).toHaveBeenCalled();
+    await resources.withStream(result.resource, async file => {
+      expect(file.mediaType).toBe("video/mp4");
+      expect(file.size).toBe(bytes.length);
+      const hash = createHash("sha256");
+      for await (const chunk of file.chunks) hash.update(chunk);
+      expect(hash.digest("hex")).toBe(digest);
+    });
+  }, 60_000);
 
   it("keeps private onePix storage outside both new and previously registered project grants", async () => {
     const appRoot = join(temporaryRoot, ".onepix");

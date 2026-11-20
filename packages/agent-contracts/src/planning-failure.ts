@@ -1,5 +1,5 @@
 import { z } from "zod";
-import {textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "@onepix/model-ports";
+import {providerLocalConfigurationIssueSchema,textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "@onepix/model-ports";
 import { agentPlanningFeedbackV1Schema,type AgentPlanningFeedbackV1 } from "./planning-feedback.js";
 
 export const agentPlanningFailureStageSchema = z.enum([
@@ -23,6 +23,9 @@ export const agentPlanningFailureReasonSchema = z.enum([
   "prompt_too_large",
   "provider_authentication_failed",
   "provider_configuration_invalid",
+  ...providerLocalConfigurationIssueSchema.options,
+  "provider_connection_configuration_invalid",
+  "planning_model_unavailable",
   "provider_network_unavailable",
   "provider_permission_denied",
   "provider_quota_exceeded",

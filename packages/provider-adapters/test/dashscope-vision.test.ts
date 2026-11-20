@@ -417,12 +417,14 @@ describe("DashScope Vision", () => {
     });
   });
 
-  it("rejects a supplied multimodal total that does not equal input plus output", async () => {
+  it("keeps the vision result and drops inconsistent optional accounting", async () => {
     const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
       output: { choices: [{ finish_reason: "stop", message: { content: [{ text: "scene" }], role: "assistant" } }] },
-      usage: { input_tokens: 4, output_tokens: 2, total_tokens: 7 },
+      model: "vision-serving-release", usage: { input_tokens: 4, output_tokens: 2, total_tokens: 7 },
     })));
-    await expectFailure(adapter.analyze(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
+    const result=await adapter.analyze(REQUEST, new AbortController().signal);
+    expect(result).toMatchObject({response:"scene",reported_model_id:"vision-serving-release"});
+    expect(result).not.toHaveProperty("usage");
   });
 
   it("rejects an exact selection or binding mismatch before resolving resources or networking", async () => {

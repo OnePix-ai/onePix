@@ -2,7 +2,7 @@ import {compositionTextIdentity} from "../contracts/composition.js";
 import {authoredSceneText,creationVisibleTitle} from "@onepix/domain";
 import { z } from "zod";
 import { sameResourceRevision, creationClipHandles, videoCreationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
-import { compositionJobFields, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
+import { compositionJobFields, compositionInputsFit, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
 import { intendedArtifactSchema, mediaJobSchema, type MediaJob } from "../contracts/media-job.js";
 import { exactSourceRangeFits } from "../contracts/exact-timing.js";
 
@@ -150,7 +150,7 @@ export function planComposition(raw: unknown, options?:{readonly historicalTitle
   if (!titleMeasured) fail("TEXT_EVIDENCE", [document.id], "Title needs an actual measured raster");
   if (planeIds.size > compositionLimits.maxRasterPlanes) fail("LIMIT", [...planeIds], "Composition exceeds raster plane capacity");
   const visualSources = new Set(clips.map(clip => clip.source_id)); const audioSources = new Set(audio.map(clip => clip.source_id));
-  if (visualSources.size * 2 + audioSources.size * 8 + planeIds.size * 2 > compositionLimits.maxInputArguments) fail("LIMIT", [...clips.map(clip => clip.id), ...audio.map(clip => clip.id)], "Composition inputs exceed supervised argument capacity");
+  if (!compositionInputsFit(visualSources.size, audioSources.size, planeIds.size)) fail("LIMIT", [...clips.map(clip => clip.id), ...audio.map(clip => clip.id)], "Composition inputs exceed supervised argument capacity");
   const transitions = (document.timeline.transitions ?? []).map(transition => {
     const right = clips.find(clip => clip.id === transition.right_clip_id)!;
     const window = creationTransitionWindow(transition, right.start_frame);

@@ -1,5 +1,5 @@
 import {taskSessionCreationContinueRequestSchema} from "@onepix/contracts";
-import type {CreationAdmissionV2,CreationJournalEventV2,CreationJournalHeadV2} from "@onepix/agent-contracts";
+import {isCreationApprovalHandoffEvent,type CreationAdmissionV2,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
 import {canonicalCreationValue,ProductionProjectionViolation,type CreationStateV2} from "@onepix/application";
 import {compositionDigest} from "../media/creation-composition-authority.js";
 /** Only the exact host command at the original phase confirmation is consumed.
@@ -110,7 +110,7 @@ export function assertProductionPhaseIntent(parent:CreationAdmissionV2,state:Cre
   if((head?.revision??null)!==parent.intent_journal_revision){
    const boundary=parent.intent_journal_revision??0,remaining=events.filter(event=>event.sequence>=boundary),terminal=state.operations.some(operation=>operation.id===parent.operation_id&&operation.status==="succeeded");
    if(!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||
-     !(approvedDramaCheckpointContinue(parent,state,event)||terminal&&["user.production_assessment","user.series_assessment"].includes(event.payload.type))))throw Error("production_phase_unconsumed_intent");
+     !(index===0&&isCreationApprovalHandoffEvent(parent,event)||approvedDramaCheckpointContinue(parent,state,event)||terminal&&["user.production_assessment","user.series_assessment"].includes(event.payload.type))))throw Error("production_phase_unconsumed_intent");
   }
   return;
  }

@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { ProviderOperationError, videoGenerationRequestSchema, videoGenerationResultSchema, type ModelDescriptor, type ProviderFailure, type ProviderFailureCode, type ProviderFailurePhase, type StrictJsonRecord, type SafeProviderProfileV4, type VideoGenerationPort, type VideoGenerationRequest, type ProviderConfigSnapshot } from "@onepix/model-ports";
@@ -213,6 +214,7 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
     try {
       result = await executeAsyncDirectMedia<{
         url: string;
+        reported_model_id?: string | undefined;
       }>({
         local_cancel_only: true,
         preserve_accepted_observation_failures: true,
@@ -257,7 +259,6 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
             if (response.status < 200 || response.status >= 300) throw this.#failure("SUBMISSION_UNKNOWN", request.correlation_id, "submit", false);
             try {
               const accepted = waveSpeedAcceptedResponseSchema.parse(parseWaveSpeedProviderJson(response.body)).data;
-              if (accepted.model !== this.#model.model_id) throw new TypeError();
               return {
                 external_task_ref: accepted.id
               };
@@ -277,7 +278,8 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
             task_id: persisted.identity.task_id
           };
           try {
-            return verifyDirectMediaMaterializedResult(input, await this.#deps.materializer.materialize(input, active));
+            const media = await this.#deps.materializer.materialize(input, active);
+            return verifyDirectMediaMaterializedResult(input, { ...media, ...(output.reported_model_id ? {reported_model_id: output.reported_model_id} : {}) });
           } catch (error) {
             if (error instanceof ProviderOperationError) throw error;
             throw this.#failure(active.aborted ? "CANCELLED" : "DOWNLOAD_FAILED", request.correlation_id, "download", true);
@@ -303,6 +305,7 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
     return videoGenerationResultSchema.parse({
       adapter: this.#model.adapter,
       artifact: result.artifact,
+      ...(result.reported_model_id ? {reported_model_id: result.reported_model_id} : {}),
       diagnostics: [],
       duration_seconds: result.duration_seconds,
       height: result.height,
@@ -406,12 +409,13 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
   }
   async #poll(id: string, correlation: string, deadline: number, signal: AbortSignal): Promise<AsyncDirectMediaPollResult<{
     url: string;
+    reported_model_id?: string | undefined;
   }>> {
     const response = await this.#http(this.#request("GET", `/api/v3/predictions/${encodeURIComponent(id)}/result`, deadline, correlation), signal, correlation, "poll");
     this.#status(response, correlation, "poll");
     try {
       const task = waveSpeedPollResponseSchema.parse(parseWaveSpeedProviderJson(response.body)).data;
-      if (task.id !== id || task.model !== this.#model.model_id) throw new TypeError();
+      if (task.id !== id) throw new TypeError();
       if (["failed", "cancelled", "timeout", "deleted"].includes(task.status)) return {
         kind: "failed",
         failure: this.#failure(task.status === "cancelled" ? "CANCELLED" : "UPSTREAM_REJECTED", correlation, "poll", false).failure
@@ -425,7 +429,8 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
       return {
         kind: "succeeded",
         result: {
-          url: task.outputs[0]
+          url: task.outputs[0],
+          reported_model_id: readReportedModelId(task.model)
         }
       };
     } catch {

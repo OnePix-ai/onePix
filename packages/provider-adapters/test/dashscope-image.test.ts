@@ -650,6 +650,26 @@ describe("DashScope binding catalog", () => {
 });
 
 describe("DashScope Image adapter", () => {
+  it.each(["sync", "async"] as const)("retains the %s result's reported model as telemetry", async (mode) => {
+    const modelId = mode === "sync" ? "wan2.6-t2i" : "wan2.7-image-pro";
+    const selected = model(modelId);
+    const operations = mode === "sync"
+      ? [reply({ ...syncSuccessBody(), model: "actual-revision" })]
+      : [accepted(), reply({ ...pollBody("SUCCEEDED"), model: "actual-revision" })];
+    const { adapter } = adapterFor(selected, new ScriptedHttp(...operations));
+    const result = await adapter.generate(request(selected), new AbortController().signal);
+    expect(result).toMatchObject({ reported_model_id: "actual-revision" });
+  });
+  it.each(["sync", "async"] as const)("decodes the %s image independent of optional usage while honoring explicit failures", async mode => {
+    const selected = model(mode === "sync" ? "wan2.6-t2i" : "wan2.7-image-pro");
+    const body = mode === "sync" ? syncSuccessBody(undefined, {extra: true}) : pollBody("SUCCEEDED", undefined, {extra: true});
+    const run = (data: unknown) => {
+      const http = new ScriptedHttp(...(mode === "sync" ? [] : [accepted()]), reply(data));
+      return adapterFor(selected, http).adapter.generate(request(selected), new AbortController().signal);
+    };
+    await expect(run({...body, usage: {total_tokens: 6, future_count: 2}})).resolves.toMatchObject({artifact: {kind:"image"}});
+    await failure(run({...body, error: {code: "rejected"}}), "OUTPUT_INVALID");
+  });
   it("routes wan2.6-t2i through its exact synchronous binding and maps one output", async () => {
     const selectedModel = model("wan2.6-t2i");
     const http = new ScriptedHttp(reply({
@@ -925,7 +945,7 @@ describe("DashScope Image adapter", () => {
     expect(asyncHttp.requests).toHaveLength(1);
   });
 
-  it("records a safe terminal failure for malformed asynchronous success output", async () => {
+  it("retains the accepted job when asynchronous success output is malformed", async () => {
     const selectedModel = model("wan2.7-image-pro");
     const malformed = reply({
       output: {
@@ -941,8 +961,9 @@ describe("DashScope Image adapter", () => {
     const { adapter, store } = adapterFor(selectedModel, http);
 
     await failure(adapter.generate(request(selectedModel), new AbortController().signal), "OUTPUT_INVALID");
-    expect(store.events).toEqual(["bind", "state:polling", "complete"]);
-    expect(store.completions[0]!.observation).toMatchObject({ kind: "safe-failure", task_id: TASK_ID });
+    expect(store.events).toEqual(["bind", "state:polling"]);
+    expect(store.current).toMatchObject({ state: "polling", identity: { external_task_ref: "task-image-1" } });
+    expect(store.completions).toHaveLength(0);
   });
 
   it("maps the official asynchronous FAILED body to a confirmed rejection", async () => {
@@ -967,8 +988,8 @@ describe("DashScope Image adapter", () => {
 
     await failure(adapter.generate(request(selectedModel), new AbortController().signal), "OUTPUT_INVALID");
 
-    expect(store.current).toBeUndefined();
-    expect(store.completions).toHaveLength(1);
+    expect(store.current).toMatchObject({ state: "polling", identity: { external_task_ref: "task-image-1" } });
+    expect(store.completions).toHaveLength(0);
   });
 
   it.each([
@@ -978,7 +999,6 @@ describe("DashScope Image adapter", () => {
     ["wrong finish reason", { finish: "wrong" }],
     ["missing finished flag", { finished: "missing" }],
     ["false finished flag", { finished: "false" }],
-    ["an extra output field", { extra: true }],
   ] as const)("rejects synchronous success with %s", async (_label, discriminators) => {
     const selectedModel = model("wan2.7-image");
     const materializer = new RecordingMaterializer();
@@ -998,7 +1018,6 @@ describe("DashScope Image adapter", () => {
     ["wrong finish reason", { finish: "wrong" }],
     ["missing finished flag", { finished: "missing" }],
     ["false finished flag", { finished: "false" }],
-    ["an extra output field", { extra: true }],
   ] as const)("rejects asynchronous success with %s", async (_label, discriminators) => {
     const selectedModel = model("wan2.7-image-pro");
     const materializer = new RecordingMaterializer();
@@ -1009,7 +1028,8 @@ describe("DashScope Image adapter", () => {
 
     await failure(adapter.generate(request(selectedModel), new AbortController().signal), "OUTPUT_INVALID");
     expect(materializer.requests).toHaveLength(0);
-    expect(store.current).toBeUndefined();
+    expect(store.current).toMatchObject({ state: "polling", identity: { external_task_ref: "task-image-1" } });
+    expect(store.completions).toHaveLength(0);
   });
 
   it("retains an accepted binding when async materialization is cancelled and resumes without submit", async () => {

@@ -3,15 +3,16 @@ import {resolveActivatedCreationIntent} from "../../creation-intent-authority.js
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {assertProductionPhaseIntent} from "../composition/production-phase-intent.js";
+import {observeStandardRateLimitEvidence, type StandardRateLimitEvidence} from "../task-session/creation-terminal-video-failure.js";
 import { assertCreationAdmissionNotCancelled } from "../task-session/creation-cancellation.js";
 import { creationAdmissionIdentity, creationAdmissionAuthorization, type CreationJournalStore } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
-import { creationArtifactSourceSelectionSchema, type CreationArtifactSourceSelection, canonicalCreationValue, compositionAdmissionSchema, compositionRequestSchema, selectedCompositionArtifacts, type CreationSourceAdoption, type ProducerCheckpointCaptureStore, type ArtifactStore, type CheckpointStore, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionAuthority, type CreationSessionStore, type ResourceOwnerRepository, type ResourceCatalogPort, type TaskStore } from "@onepix/application";
+import { pipelineRunCompositionIdentitySchema, creationArtifactSourceSelectionSchema, type CreationArtifactSourceSelection, canonicalCreationValue, compositionAdmissionSchema, compositionRequestSchema, selectedCompositionArtifacts, type CreationSourceAdoption, type ProducerCheckpointCaptureStore, type ArtifactStore, type CheckpointStore, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionAuthority, type CreationSessionStore, type ResourceOwnerRepository, type ResourceCatalogPort, type TaskStore } from "@onepix/application";
 import { creationAdmissionSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationResearchImportV1 } from "@onepix/agent-contracts";
 import { sameResourceScope, type ArtifactRecord, type ArtifactRef, type PipelineCheckpointV1, type ResourceScope, type TaskRunV1, type VideoCreationDocumentV2 } from "@onepix/domain";
 import { compositionLimits } from "@onepix/media";
-import type { FileCreationInitializationStore, TaskWorkspaceStore } from "@onepix/persistence";
+import { FilePipelineRunCompositionStore, type FileCreationInitializationStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { assetBasedArtifactInventoryItemSchema, standardArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
 
 export const compositionDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -30,6 +31,7 @@ export function assertInventoryArtifactIdentity(entries: readonly { artifact: Ar
   }
 }
 export interface DesktopCreationCompositionAuthorityOptions {
+  readonly retainedRateLimit?: Omit<StandardRateLimitEvidence,"checkpoints">;
   readonly retainedAudioSource?:(input:CompletedRetainedAudioRequest,signal:AbortSignal)=>Promise<ArtifactRecord>;
   readonly fileSource?:(sessionId:string,ref:ArtifactRef,signal:AbortSignal)=>Promise<import("@onepix/application").CreationFileMaterialization|undefined>;
   readonly assetSource?:(sessionId:string,ref:ArtifactRef,signal:AbortSignal)=>Promise<AdoptedImageSource|undefined>;
@@ -46,6 +48,20 @@ export interface DesktopCreationCompositionAuthorityOptions {
   readonly artifacts: ArtifactStore;
   readonly styles?: Pick<ResourceOwnerRepository<unknown>, "readRevision" | "get">;
   readonly catalog?: Pick<ResourceCatalogPort, "getDefault">;
+}
+
+/** Status gate only. A rate limit still requires the original provider and production receipts. */
+export function retainedStoryboardFailure(run:TaskRunV1, operation:import("@onepix/application").CreationStateV2["operations"][number] | undefined) {
+  if(run.status!=="failed" || !run.error || operation?.status!=="failed" || operation.cancel_requested_at ||
+     operation.outcome?.status!=="failed" || operation.outcome.provider_receipt!==run.task_id ||
+     operation.outcome.error?.code!==run.error.code || operation.outcome.error.retryable!==run.error.retryable ||
+     operation.provider_calls?.some(call=>call.status!=="failed" && call.status!=="succeeded")) return undefined;
+  if(!run.error.retryable) return "nonretryable";
+  const calls=operation.provider_calls;
+  if(run.pipeline_id==="standard" && run.error.code==="PROVIDER_RATE_LIMITED" && operation.provider_receipt===run.task_id &&
+     calls?.length && calls.every(call=>call.status==="failed" && call.capability==="video" && call.provider_task_id===run.task_id &&
+       call.result_ref?.task_id===run.task_id && !call.actual_cost_microunits) && !operation.outcome.actual_cost_microunits) return "rate_limit";
+  return undefined;
 }
 export interface CompletedRetainedAudioRequest {
  readonly parent:CreationAdmissionV2;readonly producer:CreationAdmissionV2;readonly run:TaskRunV1;
@@ -81,7 +97,19 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     if (run.origin?.kind !== "creation" || run.origin.operation_id !== parent.operation_id || run.origin.task_session_id !== parent.task_session_id) return fail("composition_original_origin_mismatch");
     if (parent.source.kind === "stage" && !this.options.journal) return fail("composition_original_journal_missing");
     if(retainedRead){
-      if(run.status!=="failed"||operation.status!=="failed"||operation.outcome?.status!=="failed"||operation.outcome.provider_receipt!==run.task_id||operation.outcome.error?.retryable!==false||run.error?.retryable!==false||operation.outcome.error.code!==run.error.code||operation.provider_calls?.some(call=>call.status!=="succeeded"&&call.status!=="failed"))return fail("composition_retained_source_not_terminal");
+      const failure=retainedStoryboardFailure(run,operation);
+      if(!failure)return fail("composition_retained_source_not_terminal");
+      if(failure==="rate_limit"){
+        const evidence=this.options.retainedRateLimit, root=this.options.retainedIntent?.root;
+        if(!evidence||!root)return fail("composition_retained_rate_limit_unproven");
+        const identity=pipelineRunCompositionIdentitySchema.parse({task_id:run.task_id,created_at:run.created_at,pipeline_id:run.pipeline_id,
+          pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin});
+        const seal=await new FilePipelineRunCompositionStore(root).getProduction(`pipeline_${compositionDigest(identity)}_storyboard`);
+        const proof=seal?.creation_seal?.phase.proof;
+        if(!seal||proof?.pipeline_operation_id!==operation.id||proof.task_id!==run.task_id||proof.request_digest!==input_digest||
+           !await observeStandardRateLimitEvidence({...evidence,checkpoints:this.options.checkpoints},parent,state,run,seal.checkpoint,signal))
+          return fail("composition_retained_rate_limit_unproven");
+      }
       await this.#verifyRetainedIntent(parent,state,signal);
     }else if (!(historicalSource && run.status === "completed" && operation.status === "succeeded")) {
       await assertCreationAdmissionNotCancelled(parent,this.options.journal);

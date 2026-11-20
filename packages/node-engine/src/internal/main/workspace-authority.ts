@@ -1,3 +1,4 @@
+import {taskSessionCreationContinueRequestSchema} from "@onepix/contracts";
 import {AssetManagementAdmissions,assetManagementSourceTarget} from "../utility/assets/management-admission.js";
 import {requireAssetManagementIntent,assetManagementReadScopes} from "../utility/assets/management-authority.js";
 import {creationManagementEvidence} from "../utility/resources/resource-management-intent.js";
@@ -17,12 +18,12 @@ import type { WorkspaceHostBinding, WorkspaceHostRequest, NativeWorkspaceHistory
 import type { ManagedAssetStorage } from "../shared/managed-asset-storage.js";
 
 const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
-type Phase = "execute" | "commit" | "lookup";
+type Phase = "execute" | "commit" | "lookup" | "resume-import";
 type Action = CreationJournalEventV2 & { payload: Extract<CreationJournalEventV2["payload"], { type: "action.intent" }> };
 type AssetAdmissionRequest={session_id:string;action_id:string;preflight_only?:true;command:AssetWorkspaceCommandV1;read_version?:AssetVersionRefV1|undefined};
 interface AssetAdmissionMemory {admission:AssetWorkspaceAdmissionV1;head_digest:string;state_digest:string;owner_digest:string;expires_at:number;execution:CreationInitializationV2|CreationAdmissionV2|CreationIntentGrantV2;pin:{key:{task_session_id:TaskSessionId;continuation_id:string;original_owner_digest:string};digest:string}|null;}
 /** A v2 grant uses the already charged original dispatch; lookup never renews it. */
-export function workspaceActionExpiresAt(original: CreationInitializationV2 | CreationAdmissionV2 | CreationIntentGrantV2, start: CreationJournalEventV2, action: Action, events: readonly CreationJournalEventV2[], head: CreationJournalHeadV2 | undefined, phase: Phase, now: number): string {
+export function workspaceActionExpiresAt(original: CreationInitializationV2 | CreationAdmissionV2 | CreationIntentGrantV2, start: CreationJournalEventV2, action: Action, events: readonly CreationJournalEventV2[], head: CreationJournalHeadV2 | undefined, phase: Phase | "resume-adoption", now: number): string {
   const policy = original.local_tool_policy;
   if (policy?.schema_version !== 2) return new Date(Date.parse(start.timestamp) + (policy?.max_time_ms ?? 300000)).toISOString();
   let continuation = head?.continuation;
@@ -63,10 +64,21 @@ export function workspaceActionExpiresAt(original: CreationInitializationV2 | Cr
       policy.active_time.max_active_ms!==null&&time.charged_ms > policy.active_time.max_active_ms || time.charged_ms !== time.reservations.reduce((total, item) => total + (item.elapsed_ms ?? item.reserved_ms), 0)) throw Error("workspace_time_binding_mismatch");
   const expires = Date.parse(reserve.timestamp) + reservation.reserved_ms;
   if (phase !== "lookup") {
-    if (reservation.elapsed_ms !== undefined || reservation.retained) throw Error("workspace_time_reservation_unavailable");
+    if (reservation.elapsed_ms !== undefined || (phase === "resume-import" || phase === "resume-adoption" ? reservation.retained !== true : reservation.retained === true)) throw Error("workspace_time_reservation_unavailable");
     if (!Number.isFinite(now) || now >= expires) throw Error("workspace_time_expired");
   }
   return new Date(expires).toISOString();
+}
+function continuesOriginalWork(event:CreationJournalEventV2, action:CreationJournalEventV2):boolean {
+  if(event.payload.type!=="control.notice" || event.payload.restart_recovery!==true || event.sequence<=action.sequence ||
+      event.stage!==action.stage || event.document_revision!==action.document_revision) return false;
+  const prefix="Continue creation: ";
+  if (!event.payload.text.startsWith(prefix)) return false;
+  try {
+    const request=taskSessionCreationContinueRequestSchema.parse(JSON.parse(event.payload.text.slice(prefix.length)));
+    return request.task_session_id===action.task_session_id && request.document_revision===action.document_revision &&
+      event.event_id===`control_${hash(request.operation_id)}` && event.payload.text===prefix+canonicalCreationValue(request);
+  } catch { return false; }
 }
 export function assertWorkspaceJournalAction(request: Pick<WorkspaceHostRequest, "action_id" | "command">, events: readonly CreationJournalEventV2[], state: CreationStateV2, head: CreationJournalHeadV2 | undefined, phase: Phase): Action {
   const action = events.find(event => event.event_id === request.action_id);
@@ -84,7 +96,7 @@ export function assertWorkspaceJournalAction(request: Pick<WorkspaceHostRequest,
   if (phase !== "lookup" && !nested) {
     const active = head?.continuation;
     if (active?.status !== "active" || active.active_action?.event_id !== action.event_id || active.active_action.operation_id !== action.payload.operation_id || active.active_decision?.event_id !== decision.event_id ||
-        events.some(event => (event.payload.type === "user.message" || event.payload.type === "control.notice") && event.sequence > start.sequence) ||
+        events.some(event => event.sequence > start.sequence && (event.payload.type === "user.message" || event.payload.type === "control.notice" && !(phase === "resume-import" && continuesOriginalWork(event,action)))) ||
         state.document.revision !== action.document_revision || state.session.current_stage !== action.stage || state.session.phase !== "working") throw Error("workspace_action_stale");
   }
   return action as Action;
@@ -217,6 +229,12 @@ export class WorkspaceAuthority {
     const action = assertWorkspaceJournalAction(request, events, state, head, phase);
     const execution=await this.#executionOriginal(id,action,events,original);
     const decision = events.find(event => action.payload.type === "action.intent" && event.event_id === action.payload.decision_event_id);
+    if (phase === "resume-import") {
+      if (decision?.payload.type !== "model.decision" || decision.payload.decision.type !== "command" || decision.payload.decision.tool.id !== "workspace.import") throw Error("workspace_action_mismatch");
+      const observation = events.findLast(e => e.payload.type === "action.observation" && e.payload.action_event_id === action.event_id);
+      if (observation?.payload.type !== "action.observation" || observation.payload.operation_id !== action.payload.operation_id ||
+          observation.payload.status !== "unknown" || observation.sequence <= action.sequence) throw Error("workspace_action_mismatch");
+    }
     const requestId=decision?.payload.type === "model.decision" ? decision.payload.request_event_id : undefined;
     const requestEvent = events.find(event => event.event_id === requestId);
     if (requestEvent?.payload.type !== "model.request") throw Error("workspace_action_mismatch");
@@ -426,10 +444,19 @@ export class WorkspaceAuthority {
     const input=creationSourceAdoptInputSchema.parse({schema_version:1,import_operation_id:request.import_operation_id});
     if(decision?.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.source.adopt"||decision.payload.decision.tool.version!=="1.0.0"||hash(decision.payload.decision.input)!==hash(input))throw Error("source_adoption_action_mismatch");
     const decisionPayload=decision.payload,start=events.find(e=>e.payload.type==="continuation.start"&&e.payload.continuation_id===actionPayload.continuation_id),modelRequest=events.find(e=>e.event_id===decisionPayload.request_event_id);
-    if(!start||!modelRequest||head?.continuation?.status!=="active"||head.continuation.active_action?.event_id!==action.event_id||head.continuation.active_decision?.event_id!==decision.event_id||state.session.phase!=="working"||action.document_revision!==state.document.revision||action.stage!==state.session.current_stage||events.some(e=>(e.payload.type==="user.message"||e.payload.type==="control.notice")&&e.sequence>modelRequest.sequence))throw Error("source_adoption_action_stale");
+    const observation = events.findLast(event => event.payload.type === "action.observation" && event.payload.action_event_id === action.event_id);
+    let pending: Awaited<ReturnType<FileCreationSourceAdoptionStore["get"]>>;
+    if (observation?.payload.type === "action.observation" && observation.payload.status === "unknown" &&
+        observation.payload.operation_id === actionPayload.operation_id && observation.sequence > action.sequence) {
+      const adoptionId = `adoption_${hash({import_operation_id: input.import_operation_id, work_id: state.document.id, task_session_id: id}).slice(0,26)}`;
+      pending = await new FileCreationSourceAdoptionStore(this.options.root).get(adoptionId, signal);
+      if (!pending || pending.receipt || pending.source.action_digest !== hash(action)) throw Error("source_adoption_original_conflict");
+    }
+    const phase = pending ? "resume-adoption" : "execute";
+    if(!start||!modelRequest||head?.continuation?.status!=="active"||head.continuation.active_action?.event_id!==action.event_id||head.continuation.active_decision?.event_id!==decision.event_id||state.session.phase!=="working"||action.document_revision!==state.document.revision||action.stage!==state.session.current_stage||events.some(e=>e.sequence>modelRequest.sequence && (e.payload.type==="user.message" || e.payload.type==="control.notice" && !(pending && continuesOriginalWork(e,action)))))throw Error("source_adoption_action_stale");
     const execution=await this.#executionOriginal(id,action as Action,events,original);
     if(start.payload.type!=="continuation.start")throw Error("source_adoption_action_mismatch");
-    if(this.options.now()>=Date.parse(workspaceActionExpiresAt(execution,start,action as Action,events,head,"execute",this.options.now())))throw Error("source_adoption_action_stale");
+    if(this.options.now()>=Date.parse(workspaceActionExpiresAt(execution,start,action as Action,events,head,phase,this.options.now())))throw Error("source_adoption_action_stale");
     if(original.local_tool_policy.max_tool_calls!==null&&events.filter(e=>e.payload.type==="action.intent"&&e.payload.continuation_id===actionPayload.continuation_id).length>original.local_tool_policy.max_tool_calls)throw Error("workspace_not_authorized");
     const imports=new FileWorkspaceOperationStore(this.options.root),operation=await imports.get(input.import_operation_id),receipt=await imports.getImport(input.import_operation_id);
     const importAction=events.find(e=>e.event_id===operation?.action_id),importDecision=importAction?.payload.type==="action.intent"?events.find(e=>e.event_id===(importAction.payload as typeof actionPayload).decision_event_id):undefined;
@@ -442,8 +469,10 @@ export class WorkspaceAuthority {
     const current=await this.#sourceOwner(id),latest=await this.#journal.readHead(id),currentWork=await this.#sessions.get(id);
     signal.throwIfAborted();
     if(hash(current)!==hash(owner)||latest?.revision!==head.revision||currentWork?.revision!==state.revision)throw Error("source_adoption_authority_changed");
-    if(this.options.now()>=Date.parse(workspaceActionExpiresAt(execution,start,action as Action,events,head,"execute",this.options.now())))throw Error("source_adoption_action_stale");
-    return creationSourceAdmissionSchema.parse({schema_version:1,task_session_id:id,work_id:state.document.id,scope:owner.scope,task_id:owner.task_id,original_owner_digest:owner.original_sha256,action_id:action.event_id,action_digest:hash(action),request_digest:hash(input),grant_revision:owner.revision,import_operation_id:operation.operation_id,import_action_id:operation.action_id,import_command_digest:operation.command_sha256,import_binding_digest:operation.binding_sha256,root_id:owner.root_id,root_identity:owner.root_identity,root_revision:owner.root_revision,relative_path:command.path,resource:receipt.resource,byte_count:receipt.byte_count,source_identity:stat.identity});
+    if(this.options.now()>=Date.parse(workspaceActionExpiresAt(execution,start,action as Action,events,head,phase,this.options.now())))throw Error("source_adoption_action_stale");
+    const proof = creationSourceAdmissionSchema.parse({schema_version:1,task_session_id:id,work_id:state.document.id,scope:owner.scope,task_id:owner.task_id,original_owner_digest:owner.original_sha256,action_id:action.event_id,action_digest:hash(action),request_digest:hash(input),grant_revision:owner.revision,import_operation_id:operation.operation_id,import_action_id:operation.action_id,import_command_digest:operation.command_sha256,import_binding_digest:operation.binding_sha256,root_id:owner.root_id,root_identity:owner.root_identity,root_revision:owner.root_revision,relative_path:command.path,resource:receipt.resource,byte_count:receipt.byte_count,source_identity:stat.identity});
+    if (pending && hash(proof) !== hash(pending.source)) throw Error("source_adoption_authority_changed");
+    return proof;
   }
   /** A new current action inspects only the exact original source; no imported snapshot is replaced. */
   async sourceRefresh(request:{session_id:string;action_id:string;adoption_id:string;expected_revision:number},signal:AbortSignal){

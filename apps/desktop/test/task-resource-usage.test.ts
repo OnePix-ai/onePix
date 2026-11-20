@@ -15,6 +15,7 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rm,
 } from "node:fs/promises";
@@ -57,6 +58,16 @@ describe("TaskResourceUsageRecorder", () => {
 
   afterEach(async () => {
     await rm(tasksRoot, { force: true, recursive: true });
+  });
+
+  it("keeps the observed model with a settled request without using it for replay identity", async () => {
+    await recorder.startGeneration({ idempotency_key: OBSERVATION_A, request_key: REQUEST_A, task_id: TASK_ID, token_applicable: false });
+    const response = { idempotency_key: OBSERVATION_B, request_key: REQUEST_A, task_id: TASK_ID };
+    await recorder.validateGeneration({ ...response, reported_model_id: "studio/revision-2" });
+    await recorder.validateGeneration(response);
+    const record = JSON.parse(await readFile(join(tasksRoot, TASK_ID, "resource-usage.json"), "utf8"));
+    expect(record.requests).toContainEqual(expect.objectContaining({ request_key: REQUEST_A, validated: true, reported_model_id: "studio/revision-2" }));
+    expect((await recorder.load(TASK_ID))?.generation_requests).toBe(1);
   });
 
   it("aggregates complete, partial, and not-applicable token reporting", async () => {
@@ -266,12 +277,15 @@ describe("TaskResourceUsageRecorder", () => {
       },
     };
     let imageReleased=false;
+    const directVideo={output_sizes:[{width:1280,height:720}],max_reference_images:10,native_audio:true};
     const imageConfiguration={schema_version:1 as const,id:"original.image",version:"1",dimensions:{kind:"range" as const,multiple:16,min_edge:16,max_edge:3840,min_pixels:655360,max_pixels:8294400,max_aspect_ratio:3}};
     const accounted:unknown[]=[];
     const lease = {
       catalog: [],
       defaults: {},
       release() {imageReleased=true;},
+      retain(){return this;},
+      directVideo(selection:{model_id:string}){if(imageReleased||selection.model_id!=="fixture-model")throw Error("original_video_selection_unavailable");return directVideo;},
       imageConfiguration(selection:{model_id:string}){if(imageReleased||selection.model_id!=="fixture-model")throw Error("original_image_selection_unavailable");return imageConfiguration;},
       resolveImage:()=>({generate:async(request:import("@onepix/model-ports").ImageGenerationRequest)=>({adapter:{id:"fixture",version:"1.0.0"},artifact:artifactRefSchema.parse({schema_version:1,task_id:request.task_id,id:`art_${"a".repeat(26)}`,kind:"image",digest:"a".repeat(64)}),diagnostics:[],width:request.width,height:request.height,mime_type:"image/png",task_id:request.task_id})}),
       resolveText: () => text,
@@ -339,6 +353,9 @@ describe("TaskResourceUsageRecorder", () => {
     }, new AbortController().signal);
 
     const imageSelection={model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider"};
+    const restoredVideo=(await host.restore(lease.snapshot,TASK_ID,"agent-interactive")).retain();
+    expect(restoredVideo.directVideo?.(imageSelection)).toEqual(directVideo);
+    expect(()=>restoredVideo.directVideo!({...imageSelection,model_id:"foreign"})).toThrow("original_video_selection_unavailable");
     const output={width:1080,height:1920};
     expect(wrapped.imageConfiguration!(imageSelection)).toEqual(imageConfiguration);
     expect(()=>wrapped.imageConfiguration!({...imageSelection,model_id:"foreign"})).toThrow("original_image_selection_unavailable");

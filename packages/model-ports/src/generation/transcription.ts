@@ -1,3 +1,4 @@
+import { reportedModelIdSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import {
@@ -44,6 +45,7 @@ export type AudioTranscriptionRequest = z.infer<
 >;
 
 export const audioTranscriptionResultSchema = z.object({
+  reported_model_id: reportedModelIdSchema,
   adapter: adapterIdentitySchema,
   diagnostics: z.array(generationDiagnosticSchema),
   transcript: z.string().min(1).max(100_000),

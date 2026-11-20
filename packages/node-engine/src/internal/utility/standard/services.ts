@@ -417,11 +417,13 @@ function directMediaRegistrations(
         provider_id: model.provider_id,
       };
       try {
+        const directVideo = mediaKind === "video" ? lease.directVideo?.(selection) : undefined;
         const descriptor: StandardCapabilityDescriptor = {
           adapter: model.adapter,
           execution: "direct",
           media_kind: mediaKind,
           ...(mediaKind==="image"&&lease.imageConfiguration?.(selection)?{image_configuration:lease.imageConfiguration!(selection)!}:{}),
+          ...(directVideo ? {direct_video:directVideo} : {}),
           input_roles:mediaKind==="image"?[...(lease.imageInputRoles?.(selection)??[])]:[...lease.videoInputRoles(selection)],
           registry_identity: null,
           runninghub_eligible: false,

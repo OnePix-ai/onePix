@@ -1,3 +1,4 @@
+import { readReportedModelId } from "../core/reported-model.js";
 import { createHash } from "node:crypto";
 import {
   modelDescriptorSchema,
@@ -76,7 +77,7 @@ type KlingVideoParameters = {
   readonly negative_prompt: string;
   readonly sound: "on" | "off";
 };
-type KlingVideoProviderResult = { readonly url: string };
+type KlingVideoProviderResult = { readonly url: string; readonly reported_model_id?: string | undefined };
 
 export interface KlingVideoHttpTransport {
   request(
@@ -319,6 +320,7 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     return videoGenerationResultSchema.parse({
       adapter: ADAPTER,
       artifact: materialized.artifact,
+      ...(materialized.reported_model_id ? {reported_model_id: materialized.reported_model_id} : {}),
       diagnostics: [],
       duration_seconds: materialized.duration_seconds,
       height: materialized.height,
@@ -439,7 +441,7 @@ export class KlingVideoAdapter implements VideoGenerationPort {
         case "succeed": {
           const url = parsed.data.task_result?.videos[0]?.url;
           if (url === undefined) throw new TypeError();
-          return { kind: "succeeded", result: { url } };
+          return { kind: "succeeded", result: { url, reported_model_id: readReportedModelId(parsed.data.model_name) } };
         }
       }
     } catch (value) {
@@ -512,7 +514,9 @@ export class KlingVideoAdapter implements VideoGenerationPort {
       throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "download", true);
     }
     try {
-      return verifyDirectMediaMaterializedResult(request, materialized);
+      return verifyDirectMediaMaterializedResult(request, {
+        ...materialized, ...(providerResult.reported_model_id ? {reported_model_id: providerResult.reported_model_id} : {}),
+      });
     } catch {
       throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
     }

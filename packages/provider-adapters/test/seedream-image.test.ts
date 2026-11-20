@@ -421,6 +421,7 @@ describe("Seedream Image request mapping", () => {
     const { adapter, materializerState } = adapterFor(http);
     await expect(adapter.generate(REQUEST, new AbortController().signal)).resolves.toEqual({
       adapter: ADAPTER,
+      reported_model_id: MODEL_ID,
       artifact: MATERIALIZED.artifact,
       diagnostics: [],
       height: MATERIALIZED.height,
@@ -619,6 +620,7 @@ describe("Seedream Image output and failure boundaries", () => {
 
     await expect(adapter.generate(REQUEST, new AbortController().signal)).resolves.toEqual({
       adapter: ADAPTER,
+      reported_model_id: MODEL_ID,
       artifact: MATERIALIZED.artifact,
       diagnostics: [],
       height: MATERIALIZED.height,
@@ -644,14 +646,13 @@ describe("Seedream Image output and failure boundaries", () => {
     ["non-integer output_tokens", { generated_images: 1, output_tokens: 4096.5, total_tokens: 4096 }],
     ["non-integer total_tokens", { generated_images: 1, output_tokens: 4096, total_tokens: 4096.5 }],
     ["unknown nested field", { generated_images: 1, output_tokens: 4096, secret_tokens: 1, total_tokens: 4096 }],
-  ])("rejects usage with %s", async (_label, usage) => {
+  ])("decodes the image independent of optional usage with %s", async (_label, usage) => {
     const { adapter } = adapterFor(new ScriptedMediaHttp(reply({
-      created: 1_775_000_000,
       data: [{ b64_json: PNG_BASE64 }],
       model: MODEL_ID,
       usage,
     })));
-    await expectFailure(adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);
+    await expect(adapter.generate(REQUEST, new AbortController().signal)).resolves.toMatchObject({ artifact: MATERIALIZED.artifact });
   });
 
   it("accepts only the strict single Base64 result and ignores provider size metadata", async () => {
@@ -667,14 +668,27 @@ describe("Seedream Image output and failure boundaries", () => {
   });
 
   it.each([
+    ["release", "provider-routed-image-v4", "provider-routed-image-v4"],
+    ["absent", undefined, undefined],
+    ["unusable", { opaque: true }, undefined],
+  ] as const)("accepts valid images with %s reported model metadata", async (_label, model, expected) => {
+    const body = { created: 1, model, data: [{ b64_json: PNG_BASE64 }] };
+    const { adapter } = adapterFor(new ScriptedMediaHttp(reply(body)));
+    const result = await adapter.generate(REQUEST, new AbortController().signal);
+    expect(result.artifact.kind).toBe("image");
+    expect(Reflect.get(result, "reported_model_id")).toBe(expected);
+  });
+
+  it.each([
     ["empty data", { created: 1, data: [], model: MODEL_ID }],
     ["multiple data", { created: 1, data: [{ b64_json: PNG_BASE64 }, { b64_json: PNG_BASE64 }], model: MODEL_ID }],
     ["URL output", { created: 1, data: [{ url: "https://secret.invalid/output.png" }], model: MODEL_ID }],
     ["mixed URL and Base64", { created: 1, data: [{ b64_json: PNG_BASE64, url: "https://secret.invalid/output.png" }], model: MODEL_ID }],
+    ["refusal with image", { data: [{ b64_json: PNG_BASE64, refusal: "request denied" }] }],
+    ["alternate content with image", { data: [{ b64_json: PNG_BASE64, text: "different content" }] }],
+    ["error with image", { error: { code: "refused" }, data: [{ b64_json: PNG_BASE64 }] }],
+    ["item error with image", { data: [{ error: { code: "refused" }, b64_json: PNG_BASE64 }] }],
     ["malformed Base64", { created: 1, data: [{ b64_json: "not-base64" }], model: MODEL_ID }],
-    ["wrong model", { created: 1, data: [{ b64_json: PNG_BASE64 }], model: "doubao-seedream-5-0" }],
-    ["missing created", { data: [{ b64_json: PNG_BASE64 }], model: MODEL_ID }],
-    ["unknown field", { created: 1, data: [{ b64_json: PNG_BASE64 }], model: MODEL_ID, secret: "nope" }],
   ])("rejects %s as redacted OUTPUT_INVALID", async (_label, body) => {
     const { adapter } = adapterFor(new ScriptedMediaHttp(reply(body)));
     const error = await expectFailure(adapter.generate(REQUEST, new AbortController().signal), "OUTPUT_INVALID", false);

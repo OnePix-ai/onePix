@@ -1,4 +1,4 @@
-import { canonicalCreationValue } from "@onepix/application";
+import { assetPreparationPipelineInputSchema, canonicalCreationValue, shortDramaPipelineInputSchema } from "@onepix/application";
 import type { TaskEventRecordV1, TaskRunV1 } from "@onepix/domain";
 
 const imageDecodeMessages = new Set([
@@ -15,5 +15,21 @@ export function isTerminalArkImageFailure(run: TaskRunV1, records: readonly Task
   const last = events.at(-1);
   const stage = events.findLast(event => event.type === "stage.started" || event.type === "stage.completed");
   return last?.type === "pipeline.failed" && canonicalCreationValue(last.error) === canonicalCreationValue(run.error) &&
-    stage?.type === "stage.started" && (stage.stage === "prepare_assets" || stage.stage === "plan_storyboards");
+    stage?.type === "stage.started" && (stage.stage === "prepare_assets" || (run.pipeline_id === "short-drama" && stage.stage === "plan_storyboards"));
+}
+
+export function terminalArkImageSelection(run: TaskRunV1, records: readonly TaskEventRecordV1[], originalInput: unknown) {
+  if (!isTerminalArkImageFailure(run, records)) return undefined;
+  if (run.pipeline_id === "asset-preparation") {
+    const input = assetPreparationPipelineInputSchema.safeParse(originalInput);
+    const selection = input.data?.image?.selection;
+    return selection?.provider_id === "volcengine-agent-plan" ? selection : undefined;
+  }
+  if (run.pipeline_id === "short-drama") {
+    const input = shortDramaPipelineInputSchema.safeParse(originalInput);
+    const selection = input.data?.asset_preparation.image?.selection;
+    return selection?.provider_id === "volcengine-agent-plan" && input.data?.storyboard.selection.provider_id === selection.provider_id
+      ? selection : undefined;
+  }
+  return undefined;
 }

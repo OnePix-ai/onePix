@@ -23,11 +23,12 @@ it("binds dispatch to a restored original snapshot even after live profiles are 
  const {EphemeralCredentials,bindCredentialSnapshot}=await import("../src/credentials.js");
  const credentials=await EphemeralCredentials.parse(source());
  const original={profiles:[{profile_id:profile,provider_id:"openai",credential_ref:ref}]} as never;
- let calls=0;const lease={snapshot:original,resolveText(){calls++;return{};},imageConfiguration(){return undefined;}};
+ let calls=0;const lease={snapshot:original,resolveText(){calls++;return{};},imageConfiguration(){return undefined;},directVideo(){return undefined;}};
  const restored=bindCredentialSnapshot(lease as never,snapshot=>credentials.assertSnapshot(snapshot));
  expect(()=>restored.resolveText({} as never)).not.toThrow();expect(calls).toBe(1);
  const current=bindCredentialSnapshot({...lease,snapshot:{profiles:[]}} as never,snapshot=>credentials.assertSnapshot(snapshot));
- expect(()=>current.resolveText({} as never)).toThrow();expect(calls).toBe(1);expect(()=>current.imageConfiguration!({profile_id:profile,provider_id:"openai",model_id:"original"})).toThrow();credentials.dispose();
+ expect(()=>current.resolveText({} as never)).toThrow();expect(calls).toBe(1);expect(()=>current.imageConfiguration!({profile_id:profile,provider_id:"openai",model_id:"original"})).toThrow();
+ expect(()=>current.directVideo!({profile_id:profile,provider_id:"openai",model_id:"original"})).toThrow();credentials.dispose();
 });
 it("binds separate Ark catalog signing keys to their catalog slot and narrows the speech reuse exception",async()=>{
  const {EphemeralCredentials}=await import("../src/credentials.js");

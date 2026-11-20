@@ -18,13 +18,6 @@ const imageDataUrlSchema = z.string()
   .max(MAX_PROVIDER_JSON_BYTES)
   .regex(/^data:image\/(?:gif|jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/u);
 
-const usageCountSchema = z.number().int().safe().nonnegative();
-const seedreamImageUsageSchema = z.object({
-  generated_images: usageCountSchema,
-  output_tokens: usageCountSchema,
-  total_tokens: usageCountSchema,
-}).strict();
-
 export const seedreamImageParameterValidator = createDirectMediaParameterValidator({
   guidance_scale: { kind: "number", minimum: 1, maximum: 10 },
   seed: { kind: "integer", minimum: -2_147_483_648, maximum: 2_147_483_647 },
@@ -45,14 +38,17 @@ export const seedreamImageRequestSchema = z.object({
 }).strict();
 
 export const seedreamImageResponseSchema = z.object({
-  created: z.number().int().safe().nonnegative(),
+  model: z.unknown().optional(),
+  error: z.null().optional(),
+  refusal: z.null().optional(),
   data: z.array(z.object({
     b64_json: strictBase64Schema,
-    size: z.string().regex(/^[1-9][0-9]{0,4}x[1-9][0-9]{0,4}$/u).optional(),
-  }).strict()).length(1),
-  model: z.literal(MODEL_ID),
-  usage: seedreamImageUsageSchema.optional(),
-}).strict();
+    url: z.never().optional(),
+    text: z.never().optional(),
+    refusal: z.null().optional(),
+    error: z.null().optional(),
+  })).length(1),
+});
 
 export const seedanceVideoParameterValidator = createDirectMediaParameterValidator({
   duration: { kind: "integer", minimum: 4, maximum: 15 },
@@ -101,90 +97,21 @@ export const seedanceVideoRequestSchema = z.object({
 
 export const seedanceVideoAcceptedResponseSchema = z.object({
   id: z.string().min(1).max(512),
-}).strict();
-
-const seedanceTaskBase = {
-  created_at: z.number().int().safe().nonnegative(),
-  id: z.string().min(1).max(512),
-  model: z.literal(SEEDANCE_MODEL_ID),
-  updated_at: z.number().int().safe().nonnegative(),
-};
-
-const seedancePendingTaskSchema = z.union([
-  z.object({ ...seedanceTaskBase, status: z.literal("queued") }).strict(),
-  z.object({ ...seedanceTaskBase, status: z.literal("running") }).strict(),
-]);
-
-const seedanceCancelledTaskSchema = z.object({
-  ...seedanceTaskBase,
-  status: z.literal("cancelled"),
-}).strict();
-
-const seedanceFailedTaskSchema = z.object({
-  ...seedanceTaskBase,
-  error: z.object({
-    code: z.string().min(1).max(256),
-    message: z.string().min(1).max(4_096),
-  }).strict(),
-  status: z.literal("failed"),
-}).strict();
-
-const seedanceExpiredTaskSchema = z.object({
-  ...seedanceTaskBase,
-  error: z.object({
-    code: z.string().min(1).max(256).optional(),
-    message: z.string().min(1).max(4_096),
-  }).strict(),
-  status: z.literal("expired"),
-}).strict();
-
-const seedanceSucceededTaskSchema = z.object({
-  ...seedanceTaskBase,
-  content: z.object({
-    last_frame_url: z.string().min(1).max(8_192).optional(),
-    video_url: z.string().min(1).max(8_192),
-  }).strict(),
-  duration: z.number().int().min(4).max(15).optional(),
-  frames: z.number().int().min(29).max(289).optional(),
-  framespersecond: z.number().int().positive().max(120).optional(),
-  generate_audio: z.boolean().optional(),
-  ratio: z.enum(["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]).optional(),
-  resolution: z.enum(["480p", "720p"]).optional(),
-  seed: z.number().int().min(-1).max(4_294_967_295).optional(),
-  status: z.literal("succeeded"),
-  usage: z.object({
-    completion_tokens: usageCountSchema,
-    total_tokens: usageCountSchema,
-  }).strict().optional(),
-}).strict().superRefine((task, context) => {
-  if (task.duration !== undefined && task.frames !== undefined) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Task returned both duration and frames" });
-  }
+  error: z.null().optional(),
 });
 
-const seedanceKnownStatuses = new Set([
-  "cancelled",
-  "expired",
-  "failed",
-  "queued",
-  "running",
-  "succeeded",
-]);
-const seedanceUnknownTaskSchema = z.object({
-  ...seedanceTaskBase,
-  status: z.string().min(1).max(256).refine(
-    (status) => !seedanceKnownStatuses.has(status),
-    "Expected an unrecognized task status",
-  ),
-}).strict();
-
+// Only fields used to identify the job, its state and the deliverable are authoritative.
+const seedanceJob = z.object({
+  id: z.string().min(1).max(512),
+  model: z.unknown().optional(),
+});
 export const seedanceVideoPollResponseSchema = z.union([
-  seedancePendingTaskSchema,
-  seedanceCancelledTaskSchema,
-  seedanceSucceededTaskSchema,
-  seedanceFailedTaskSchema,
-  seedanceExpiredTaskSchema,
-  seedanceUnknownTaskSchema,
+  seedanceJob.extend({
+    status: z.literal("succeeded"),
+    error: z.null().optional(),
+    content: z.object({ video_url: z.string().min(1).max(8_192).nullish() }).nullish(),
+  }),
+  seedanceJob.extend({ status: z.string().min(1).max(256).refine(status => status !== "succeeded") }),
 ]);
 
 export const seedanceVideoCancelResponseSchema = z.object({}).strict();

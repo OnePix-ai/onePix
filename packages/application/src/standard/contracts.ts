@@ -1,5 +1,5 @@
 import { defaultProductionPhasePolicy, productionPhasePolicySchema } from "../creation/production-phase-policy.js";
-import { pipelineAuthoringSchema } from "../creation/pipeline-authoring.js";
+import { pipelineAuthoringSchema, type PipelineAuthoring } from "../creation/pipeline-authoring.js";
 import {
   resourceRefSchema,
   templateBundleRefSchema,
@@ -168,7 +168,17 @@ const standardDraftShape = z.discriminatedUnion("mode", [
   }).strict(),
 ]);
 
+function validateNativeVideoSize(value: {
+  authoring?: PipelineAuthoring | undefined;
+  visual: z.infer<typeof visualUseSchema>;
+}, context: z.RefinementCtx): void {
+  if (value.authoring?.shots?.some(shot => shot.video_size && !shot.selection && ("mode" in value.visual || value.visual.workflow_id))) {
+    context.addIssue({code:"custom",path:["authoring","shots"],message:"Native video size requires a direct video selection"});
+  }
+}
+
 export const standardDraftInputSchema = standardDraftShape.superRefine((value, context) => {
+  validateNativeVideoSize(value, context);
   if (value.authoring?.shots?.some(shot => shot.animation !== undefined)) context.addIssue({ code: "custom", path: ["authoring", "shots"], message: "Image animation strategies require the asset-based pipeline" });
   if (value.authoring?.narration !== false && !value.speech) context.addIssue({ code: "custom", path: ["authoring", "narration"], message: "Narration requires an exact speech selection" });
 });
@@ -194,6 +204,7 @@ const standardInputShape = z.discriminatedUnion("mode", [
 ]);
 
 export const standardInputSchema = standardInputShape.superRefine((value, context) => {
+  validateNativeVideoSize(value, context);
   if (value.authoring?.shots?.some(shot => shot.animation !== undefined)) context.addIssue({ code: "custom", path: ["authoring", "shots"], message: "Image animation strategies require the asset-based pipeline" });
   if ((value.authoring?.narration !== false) !== (value.speech !== null)) context.addIssue({ code: "custom", message: "Speech presence must match authored narration" });
 });

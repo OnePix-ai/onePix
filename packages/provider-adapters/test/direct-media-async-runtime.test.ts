@@ -1109,6 +1109,47 @@ describe("async direct media runtime", () => {
     await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), preserve_accepted_observation_failures: true, protocol: protocol({ poll: async () => { throw providerError("AUTHENTICATION_FAILED", false); } }) }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "AUTHENTICATION_FAILED", retryable: false } });
     expect(store.current?.state).toBe("polling");expect(store.completions).toHaveLength(0);
   });
+  it.each(["malformed response", "unrecognized status"] as const)(
+    "recovers the original accepted task after a %s without a second submission or a terminal failure receipt",
+    async (reason) => {
+      let document: unknown;
+      const persistence = {
+        load: async () => document,
+        update: async (transform: (previous: unknown) => unknown) => { document = structuredClone(transform(document)); },
+      };
+      const store = ownedStore(persistence, { isDurable: async () => true });
+      let submissions = 0;
+      let failures = 0;
+      const submit = async () => { submissions++; return { external_task_ref: "original-paid-job" }; };
+      const request = newExecution(store);
+      await expect(executeAsyncDirectMedia({
+        ...request,
+        observe_failure: async () => { failures++; return request.observe_failure(); },
+        protocol: protocol({ submit, poll: async (id) => {
+          expect(id).toBe("original-paid-job");
+          const error = providerError("OUTPUT_INVALID", false, "decode");
+          if (reason === "malformed response") throw error;
+          return { kind: "failed", failure: error.failure };
+        } }),
+      }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode" } });
+
+      const restarted = ownedStore(persistence, { isDurable: async () => true });
+      const retained = await restarted.findRecoverableByTaskSnapshot({ snapshot: snapshot(), task_id: TASK_ID });
+      expect(retained).toMatchObject([{ state: "polling", identity: { external_task_ref: "original-paid-job" } }]);
+      expect(failures).toBe(0);
+      await expect(executeAsyncDirectMedia({ ...newExecution(restarted), protocol: protocol({ submit }) },
+        new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+      const result = await executeAsyncDirectMedia({
+        ...recoveryExecution(restarted, retained[0]!),
+        protocol: protocol({ submit, poll: async (id) => {
+          expect(id).toBe("original-paid-job");
+          return { kind: "succeeded", result: "result" };
+        } }),
+      }, new AbortController().signal);
+      expect(result).toEqual(materialized());
+      expect(submissions).toBe(1);
+    },
+  );
   it("retains accepted identity on opted-in local download cancellation", async () => {
     const persisted = recovery(), store = new MemoryStore(persisted), controller = new AbortController();
     await expect(executeAsyncDirectMedia({ ...recoveryExecution(store, persisted), local_cancel_only: true, preserve_accepted_observation_failures: true, materialize: async () => { controller.abort();throw providerError("CANCELLED", false, "download"); }, protocol: protocol({ poll: async () => ({ kind: "succeeded", result: "result" }) }) }, controller.signal)).rejects.toMatchObject({ failure: { code: "CANCELLED", retryable: false } });

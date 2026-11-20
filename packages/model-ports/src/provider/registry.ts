@@ -39,6 +39,7 @@ export interface ProviderRegistrySnapshot {
   productionCapabilities?(selection:CapabilitySelection,capability:"image"|"video"|"speech"):import("../generation/production-capability.js").ProductionCapabilityV1|undefined;
   imageConfiguration?(selection:CapabilitySelection):import("../generation/image-configuration.js").ImageGenerationConstraints|undefined;
   imageInputRoles?(selection:CapabilitySelection):readonly "reference_image"[];
+  directVideo?(selection: CapabilitySelection): import("../generation/direct-video-configuration.js").DirectVideoConfiguration | undefined;
   videoInputRoles(
     selection: CapabilitySelection,
   ): readonly VideoGenerationInput["kind"][];

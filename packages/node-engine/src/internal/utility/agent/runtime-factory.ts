@@ -1062,8 +1062,13 @@ function capabilityCatalogFromLease(
       if (planningConfigurations[mode].execution_fingerprint !== leasedConfigurations[mode].execution_fingerprint || planningConfigurations[mode].state !== leasedConfigurations[mode].state) planningConfigurations[mode] = { ...planningConfigurations[mode], state: "unknown" };
     }
     let videoInputRoles:ReturnType<ProviderRegistryLease["videoInputRoles"]>|undefined;
+    let directVideo: AgentCapabilityCatalogV1[number]["direct_video"];
     if(capabilities.includes("video")){
-      try{videoInputRoles=lease.videoInputRoles({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id});}
+      const selection = {profile_id:profileId, provider_id:model.provider_id, model_id:model.model_id};
+      try{
+        videoInputRoles = lease.videoInputRoles(selection);
+        directVideo = lease.directVideo?.(selection);
+      }
       catch{ /* Missing retained protocol evidence stays unknown; never infer roles from a model name. */ }
     }
     entries.push({
@@ -1084,6 +1089,7 @@ function capabilityCatalogFromLease(
       ...(capabilities.includes("image")&&lease.imageConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{image_configuration:lease.imageConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
       ...(capabilities.includes("speech")&&lease.speechConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{speech_configuration:lease.speechConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
       ...(videoInputRoles===undefined?{}:{video_input_roles:[...videoInputRoles]}),
+      ...(directVideo ? {direct_video: directVideo} : {}),
       model_display_name: model.model_id,
       model_id: model.model_id,
       profile_id: profile.profile_id,
