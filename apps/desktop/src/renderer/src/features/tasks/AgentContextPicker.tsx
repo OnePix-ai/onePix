@@ -16,7 +16,6 @@ export interface AgentFileContextControls {
  readonly permissions?:readonly WorkspacePathPermissionV1[]|undefined;
  readonly references:readonly TaskAgentFileReference[];
  readonly onAdd:(reference:TaskAgentFileReference)=>void|Promise<void>;
- readonly onRemove:(id:string)=>void;
 }
 
 /** Select only native-indexed workspace nodes. External file import keeps its existing custody path. */

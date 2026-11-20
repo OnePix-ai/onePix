@@ -603,7 +603,9 @@ describe("TaskSessionRoute", () => {
     if(target?.kind!=="creation")throw Error("Missing live reference receiver");
     const receiver=target;
     await import("@testing-library/react").then(({act})=>act(async()=>{await receiver.receive(reference);}));
-    expect(await screen.findByText("剧本.md")).toBeDefined();
+    const attachments=await screen.findByRole("group",{name:"已添加的内容"});
+    expect(within(attachments).getByText("剧本.md")).toBeDefined();
+    expect(attachments.closest(".agent-composer-toolbar")).toBeNull();
     expect(h.api.taskSession.update).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,agent_composition:expect.objectContaining({file_references:[reference]})}));
     await userEvent.click(screen.getByRole("button",{name:"添加技能"}));
     await userEvent.click(await screen.findByRole("checkbox",{name:/Brand tone/}));

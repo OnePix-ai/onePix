@@ -11,6 +11,7 @@ import {
   useState,
 } from "react";
 import {TaskSourcePopover} from "./TaskSourcePopover.js";
+import type { TaskSourceLabelListener } from "./task-source-attachments.js";
 
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -25,8 +26,7 @@ export interface AgentSkillPickerProps {
   readonly onChange: (selected: readonly ResourceRevisionRef[]) => void;
   readonly onValidityChange?: (valid: boolean) => void;
   readonly selected: readonly ResourceRevisionRef[];
-  readonly tagsOnly?:boolean;
-  readonly hiddenTags?:readonly ResourceRevisionRef[];
+  readonly onResourceLabels?: TaskSourceLabelListener | undefined;
 }
 
 type LoadState = "error" | "idle" | "loading" | "ready";
@@ -38,7 +38,7 @@ export function AgentSkillPicker({
   onChange,
   onValidityChange,
   selected,
-  tagsOnly=false,hiddenTags=[],
+  onResourceLabels,
 }: AgentSkillPickerProps): React.JSX.Element {
   const { t } = useI18n();
   const copyPrefix = kind === "knowledge" ? "agent.knowledgePicker" : kind === "style" ? "agent.stylePicker" : "agent.skillPicker";
@@ -83,6 +83,18 @@ export function AgentSkillPicker({
     () => new Map(records.map((record) => [skillIdentity(record.ref), record])),
     [records],
   );
+  useEffect(() => {
+    if (!onResourceLabels || state !== "ready") return;
+    const descriptors: ResourceDescriptor[] = [];
+    const unavailable: ResourceRevisionRef[] = [];
+    for (const ref of allSelected) {
+      const descriptor = available.get(skillIdentity(ref));
+      if (descriptor) descriptors.push(descriptor);
+      else unavailable.push(ref);
+    }
+    if (descriptors.length || unavailable.length) onResourceLabels(descriptors, unavailable);
+    // Selection changes already start a load. Wait for its catalog before reporting availability.
+  }, [available, onResourceLabels, state]);
   const selectionValid = allSelected.length === 0 || (
     state === "ready" && allSelected.every((reference) =>
       available.has(skillIdentity(reference))
@@ -100,9 +112,11 @@ export function AgentSkillPicker({
       onChange(selected.filter((candidate) => skillIdentity(candidate) !== identity));
       return;
     }
-    if (kind === "style") onChange([reference]);
-    else if (selected.length < MAX_AGENT_SKILLS) onChange([...selected, reference]);
-  }, [onChange, selected, kind]);
+    if (kind === "style" || selected.length < MAX_AGENT_SKILLS) {
+      onResourceLabels?.([record]);
+      onChange(kind === "style" ? [reference] : [...selected, reference]);
+    }
+  }, [onChange, onResourceLabels, selected, kind]);
 
   const remove = useCallback((reference: ResourceRevisionRef): void => {
     const identity = skillIdentity(reference);
@@ -111,7 +125,7 @@ export function AgentSkillPicker({
 
   return (
     <div className="agent-skill-picker">
-      {tagsOnly?null:<TaskSourcePopover triggerLabel={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)} label={t(`${copyPrefix}.label`)} icon={<ResourceIcon aria-hidden="true" size={16}/>} disabled={disabled} onOpen={()=>void load()}>
+      <TaskSourcePopover triggerLabel={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)} label={t(`${copyPrefix}.label`)} icon={<ResourceIcon aria-hidden="true" size={16}/>} disabled={disabled} onOpen={()=>void load()}>
       {state === "loading" || state === "idle" ? (
         <p className="quiet-text" role="status">{t(`${copyPrefix}.loading`)}</p>
       ) : state === "error" ? (
@@ -145,11 +159,11 @@ export function AgentSkillPicker({
         </div>
       )}
 
-      </TaskSourcePopover>}
+      </TaskSourcePopover>
 
-      {selected.length > 0 ? (
+      {!onResourceLabels && selected.length > 0 ? (
         <div aria-label={t(`${copyPrefix}.selected`)} className="agent-skill-tags">
-          {selected.filter(reference=>!hiddenTags.some(hidden=>sameResourceRevision(hidden,reference))).map((reference) => {
+          {selected.map((reference) => {
             const record = available.get(skillIdentity(reference));
             const unavailable = state === "ready" && record === undefined;
             const label = record?.name ?? reference.id;

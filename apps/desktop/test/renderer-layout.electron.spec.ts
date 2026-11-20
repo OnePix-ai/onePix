@@ -68,13 +68,20 @@ const viewports = [
 // Exercise current resource contracts through the sandboxed preload, without
 // adding Node access to the renderer or reviving the old library editor.
 const styleDescriptor = resourceDescriptor("style.editorial", "style", "Editorial", 0);
+const knowledgeDescriptor = resourceDescriptor("knowledge.language", "knowledge", "Language guidance", 0);
+const contextDescriptor = resourceDescriptor("knowledge.context-notes", "knowledge", "Context notes", 0);
+const skillDescriptor = resourceDescriptor("brand-tone", "skill", "brand-tone", 0);
 const layoutResources = [
   {
-    descriptor: resourceDescriptor("knowledge.language", "knowledge", "Language guidance", 0),
+    descriptor: knowledgeDescriptor,
     body: { schema_version: 1, subtype: "collection", description: "Use the task language" },
   },
   {
-    descriptor: resourceDescriptor("brand-tone", "skill", "brand-tone", 0),
+    descriptor: contextDescriptor,
+    body: { schema_version: 1, subtype: "collection", description: "Use the attached notes" },
+  },
+  {
+    descriptor: skillDescriptor,
     body: skillResourceBodySchema.parse({
       schema_version: 1,
       manifest: { schema_version: 2, id: "brand-tone", version: "1.0.0", description: "Keep the narration consistent", capabilities: ["text"], dependencies: { commands: [], skills: [] }, permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] }, execution: { worker_role: "editor", max_turns: 1, max_retries: 0, completion_artifact_kinds: ["text"] } },
@@ -683,6 +690,123 @@ describe("onePix renderer Electron layout fixture", () => {
       await closeRuntime(runtime);
     }
   }, 20_000);
+
+  it.each([
+    { width: 390, height: 500, theme: "light" },
+    { width: 900, height: 600, theme: "dark" },
+  ] as const)(
+    "keeps conversation controls reachable with overflowing references at $width x $height",
+    async ({ width, height, theme }) => {
+      const detail = conversationLayoutDetail();
+      const references = Array.from({ length: 16 }, (_, index) => ({
+        schema_version: 1,
+        id: `agent_file_${index.toString(16).padStart(32, "0")}`,
+        digest: index.toString(16).padStart(64, "0"),
+        display_name: index === 0
+          ? "Reference directory"
+          : `Project reference ${index + 1} — source footage for the scene reconstruction.mp4`,
+        kind: index === 0 ? "directory" : "video",
+        scope: { kind: "global" },
+      }));
+      const runtime = await launchRuntime(Math.max(width, 800), height, true, {
+        ...detail,
+        agent_composition: {
+          schema_version: 3,
+          source_selections: {
+            knowledge: [knowledgeDescriptor.ref, contextDescriptor.ref],
+            context_attachments: [contextDescriptor.ref],
+            skills: [skillDescriptor.ref],
+            style: { schema_version: 1, preset: styleDescriptor.ref },
+          },
+          file_references: references,
+        },
+      }, true);
+      try {
+        const { page } = runtime;
+        page.setDefaultTimeout(5_000);
+        await page.emulateMedia({ colorScheme: theme });
+        await page.getByRole("button", { exact: true, name: detail.display_title }).click();
+        await page.setViewportSize({ width, height });
+        await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
+        const tray = page.getByRole("group", { name: "Added context" });
+        const files = tray.locator('.agent-composer-attachment[data-kind="file"]');
+        await expect.poll(() => files.count()).toBe(references.length);
+        for (const label of ["Reference directory", "Language guidance", "Context notes", "brand-tone", "Editorial"]) {
+          await tray.getByText(label, { exact: true }).waitFor({ state: "attached" });
+        }
+        await page.locator(".task-session-composer .agent-model-settings").waitFor({ state: "attached" });
+        expect(await page.locator(".agent-composer-toolbar .agent-composer-attachment").count()).toBe(0);
+        const input = page.getByRole("textbox", { name: "Message" });
+        const send = page.getByRole("button", { exact: true, name: "Start" });
+        const geometry = await tray.evaluate(element => {
+          const composer = element.closest(".agent-composer")!;
+          const trayRect = element.getBoundingClientRect();
+          const inputRect = composer.querySelector("textarea")!.getBoundingClientRect();
+          const modelRect = composer.querySelector(".agent-model-settings")!.getBoundingClientRect();
+          const samples = new Map<string | undefined, HTMLElement>();
+          for (const chip of element.querySelectorAll<HTMLElement>(".agent-composer-attachment")) {
+            samples.set(chip.dataset.kind, chip);
+          }
+          const styles = [...samples.values()].map(chip => {
+            const css = getComputedStyle(chip);
+            return {
+              color: `${css.backgroundColor} ${css.borderColor} ${css.color}`,
+              fontSize: css.fontSize,
+              height: chip.getBoundingClientRect().height,
+            };
+          });
+          return {
+            kinds: [...samples.keys()].sort(),
+            placement: inputRect.bottom <= trayRect.top && trayRect.bottom <= modelRect.top,
+            colorCount: new Set(styles.map(style => style.color)).size,
+            fontSizeCount: new Set(styles.map(style => style.fontSize)).size,
+            heightCount: new Set(styles.map(style => style.height)).size,
+            trayHeight: trayRect.height,
+            scrolls: element.scrollHeight > element.clientHeight,
+            horizontalOverflow: element.scrollWidth > element.clientWidth + 1,
+          };
+        });
+        expect(geometry).toMatchObject({
+          kinds: ["context", "file", "knowledge", "skill", "style"],
+          placement: true,
+          colorCount: 5,
+          fontSizeCount: 1,
+          heightCount: 1,
+          scrolls: true,
+          horizontalOverflow: false,
+        });
+        expect(geometry.trayHeight).toBeLessThanOrEqual(53);
+        const reachable = (element: HTMLElement | SVGElement) => {
+          const { left, right, top, bottom } = element.getBoundingClientRect();
+          return top >= 0 && bottom <= innerHeight &&
+            element.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2));
+        };
+        await expect.poll(async () => ({ input: await input.evaluate(reachable), send: await send.evaluate(reachable) }))
+          .toEqual({ input: true, send: true });
+        await input.fill("Keep the original soundtrack.");
+        await send.click({ trial: true });
+
+        await tray.scrollIntoViewIfNeeded();
+        const trayBox = (await tray.boundingBox())!;
+        const lastRemove = tray.getByRole("button", { name: `Remove reference ${references.at(-1)!.display_name}` });
+        expect(await lastRemove.evaluate(reachable)).toBe(false);
+        const scrollBefore = await tray.evaluate(element => element.scrollTop);
+        await page.mouse.move(trayBox.x + trayBox.width / 2, trayBox.y + trayBox.height / 2);
+        await page.mouse.wheel(0, trayBox.height);
+        await expect.poll(() => tray.evaluate(element => element.scrollTop)).toBeGreaterThan(scrollBefore);
+        await lastRemove.scrollIntoViewIfNeeded();
+        await expect.poll(() => lastRemove.evaluate(reachable)).toBe(true);
+        await lastRemove.click();
+        await expect.poll(() => files.count()).toBe(references.length - 1);
+        await input.scrollIntoViewIfNeeded();
+        expect(await input.evaluate(reachable)).toBe(true);
+        expect(await send.evaluate(reachable)).toBe(true);
+      } finally {
+        await closeRuntime(runtime);
+      }
+    },
+    20_000,
+  );
 
   it("keeps an existing manual task's conversation compact when editing", async () => {
     let runtime: LayoutRuntime | undefined;

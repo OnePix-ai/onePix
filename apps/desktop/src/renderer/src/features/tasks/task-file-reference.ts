@@ -1,6 +1,12 @@
 import type { AgentDocumentViewV1, TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import type { ResourceRef, TaskId, TaskAgentFileReference, ResourceScope } from "@onepix/domain";
 
+export function appendAgentFileReference(current: readonly TaskAgentFileReference[], reference: TaskAgentFileReference): TaskAgentFileReference[] {
+  if (current.some(row => row.id === reference.id || row.digest === reference.digest && row.display_name === reference.display_name && row.kind === reference.kind && JSON.stringify(row.scope) === JSON.stringify(reference.scope))) return [...current];
+  if (current.length >= 16) throw Error("agent_file_reference_limit");
+  return [...current, reference];
+}
+
 export interface DirectFileReferenceValue {
   readonly displayName: string;
   readonly mediaType: string;

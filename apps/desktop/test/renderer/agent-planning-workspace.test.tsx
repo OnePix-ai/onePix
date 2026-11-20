@@ -1704,7 +1704,7 @@ describe("inline Agent planning workspace", () => {
     expect(screen.queryByRole("log", { name: "Agent conversation" })).toBeNull();
   });
 
-  it("does not narrate context import while the native file picker is open", async () => {
+  it("keeps selected context controls locked while the native file picker is open", async () => {
     const harness = createWorkspaceApi();
     vi.mocked(harness.api.taskResources.importKnowledge).mockImplementation(() =>
       new Promise(() => undefined)
@@ -1720,11 +1720,46 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    const addContext = await screen.findByRole("button", { name: "Add context" });
+    await user.click(await screen.findByRole("button", { name: "Add skill" }));
+    await user.click(await screen.findByRole("checkbox", { name: /Brand tone/ }));
+    await user.keyboard("{Escape}");
+    const removeSkill = await screen.findByRole("button", { name: /Remove Brand tone/ });
+    const addContext = screen.getByRole("button", { name: "Add context" });
     await user.click(addContext);
 
     await waitFor(() => expect(addContext).toHaveProperty("disabled", true));
+    expect(removeSkill).toHaveProperty("disabled", true);
     expect(screen.queryByText("Adding context")).toBeNull();
+  });
+
+  it("removes a native attachment from planning through the attachment tray", async () => {
+    const harness = createWorkspaceApi();
+    const user = userEvent.setup();
+    render(
+      <AgentPlanningWorkspace
+        api={harness.api.agent}
+        resourceApi={harness.api.taskResources}
+        onExecutionStarted={() => undefined}
+        utilityReady
+        workspace={{ display_title: "New task", output_policy: "global" }}
+      />,
+    );
+
+    const goal = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    await user.type(goal, "Create a concise launch video.");
+    await user.click(screen.getByRole("button", { name: "Attach file" }));
+    const removeAttachment = await screen.findByRole("button", { name: "Remove brief.md" });
+    const modelSettings = screen.getByRole("button", { name: "Model settings" });
+    expect(goal.compareDocumentPosition(removeAttachment) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(removeAttachment.compareDocumentPosition(modelSettings) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+
+    await user.click(removeAttachment);
+    expect(screen.queryByRole("button", { name: "Remove brief.md" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
+      planning: expect.objectContaining({ receipts: [] }),
+      request: expect.objectContaining({ goal: "Create a concise launch video." }),
+    })));
   });
 
   it("shows a localized missing capability without provider or model details", async () => {
@@ -1958,9 +1993,11 @@ describe("inline Agent planning workspace", () => {
     });
     await user.type(goal, "Create a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Add context" }));
-    expect(await screen.findByText("brief.md", { selector: ".agent-skill-tag > span" })).toBeDefined();
+    const attachments = await screen.findByRole("group", { name: "Added context" });
+    expect(within(attachments).getByText("brief.md")).toBeDefined();
     await user.click(screen.getByRole("button", { name: "Add skill" }));
     await user.click(await screen.findByRole("checkbox", { name: /Brand tone/ }));
+    expect(await within(attachments).findByText(/Brand tone/)).toBeDefined();
     expect(container.textContent).not.toContain("/tmp/");
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))

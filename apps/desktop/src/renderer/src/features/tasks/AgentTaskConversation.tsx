@@ -1,5 +1,7 @@
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
 import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
+import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
+import { removeTaskSourceAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
 import {conversationOperations,currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import {CreationStageCard,OperationAttempts} from "./CreationStageCard.js";
@@ -35,8 +37,7 @@ import { AgentModelSettings, areAgentModelSelectionsValid, reconcileAgentModelOv
 import { AssistantMarkdown } from "./AssistantMarkdown.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
 import {buildTaskComposition} from "./task-source-composition.js";
-import {appendAgentFileReference} from "./AgentFileReferences.js";
-import type {TaskFileReferenceTarget} from "./task-file-reference.js";
+import {appendAgentFileReference,type TaskFileReferenceTarget} from "./task-file-reference.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
 import { agentDiagnosticFailureLabel } from "./agent-failure-format.js";
 import { formatTaskConversationFailure } from "./task-failure-format.js";
@@ -109,6 +110,9 @@ export function AgentTaskConversation({
     detail.agent_composition ?? emptyComposition,
   );
   const resolvedComposition=currentTaskComposition(composition);
+  const sourceSelections = resolvedComposition?.source_selections ?? { knowledge: [], skills: [] };
+  const attachments = useTaskSourceAttachments(sourceSelections, resolvedComposition?.file_references);
+  const [importingContext, setImportingContext] = useState(false);
   const [savingComposition,setSavingComposition]=useState(false);
   const intent = useCreationIntentOptions(detail);
   const taskConfiguration=useTaskConfiguration();
@@ -547,6 +551,16 @@ export function AgentTaskConversation({
               value={message}
             />
           </label>
+          <AgentComposerAttachments items={attachments.items} disabled={settingsBusy || importingContext}
+            onRemove={ids => {
+              if (!resolvedComposition) return;
+              const files = resolvedComposition.file_references;
+              void persistComposition({
+                ...resolvedComposition,
+                source_selections: removeTaskSourceAttachments(sourceSelections, ids),
+                ...(files ? { file_references: files.filter(reference => !ids.includes(reference.id)) } : {}),
+              });
+            }} />
           {resolvedComposition ? null : <p className="inline-status" role="status">旧上下文已保留。请重新选择或导入知识与技能参考后继续。</p>}
           {availability === undefined ? null : (
             <AgentModelSettings
@@ -566,7 +580,9 @@ export function AgentTaskConversation({
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
             {detail.creation?<CreationIntentSettings projectApi={api.project} currentProject={detail.project_id} value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
-            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={resolvedComposition?.source_selections??{knowledge:[],skills:[]}} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,storedModelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid} fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");},onRemove:id=>{if(resolvedComposition)void persistComposition({...resolvedComposition,file_references:(resolvedComposition.file_references??[]).filter(reference=>reference.id!==id)});}}:undefined}/>
+            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={sourceSelections} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,storedModelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid}
+              onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
+              fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");}}:undefined}/>
 
           </div>
           <ComposerSendControls shortcut={sendShortcut}><button

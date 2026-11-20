@@ -35,9 +35,11 @@ import {
   AgentModelSettings,
   areAgentModelSelectionsValid,
 } from "./AgentModelSettings.js";
+import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
 import {TaskSourceControls} from "./TaskSourceControls.js";
 import { agentUnavailableLabel } from "./agent-failure-format.js";
 import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
+import { removeTaskSourceAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import {
   appendAgentTurn,
@@ -139,6 +141,14 @@ export function AgentPlanningWorkspace({
   const [sourceSelections,setSourceSelections]=useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef ? {style:{schema_version:1,preset:initialStyleRef}} : {})});
   useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,style:{schema_version:1,preset:initialStyleRef}})); }, [initialStyleRef]);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
+  const [importingSources, setImportingSources] = useState(false);
+  const { items: sourceAttachments, onResourceLabels } = useTaskSourceAttachments(sourceSelections);
+  const documentAttachments = controller.documents.map(document => ({
+    id: `document:${document.document_id}`,
+    label: document.display_label,
+    kind: "context" as const,
+    removeLabel: t("agent.action.removeContext", { name: document.display_label }),
+  }));
   const editedSession = useRef<string | undefined>(undefined);
   const restoredSkillSession = useRef<string | undefined>(undefined);
   const localSubmissionStarted = useRef(false);
@@ -366,6 +376,16 @@ export function AgentPlanningWorkspace({
               </span>
             ) : null}
           </label>
+          <AgentComposerAttachments
+            items={[...sourceAttachments, ...documentAttachments]}
+            disabled={busy || executionActive || showReview || importingSources}
+            onRemove={ids => {
+              setSourceSelections(current => removeTaskSourceAttachments(current, ids));
+              for (const document of controller.documents) {
+                if (ids.includes(`document:${document.document_id}`)) void controller.removeDocument(document.document_id);
+              }
+            }}
+          />
           {unresolvedSources?<p role="status" className="inline-status">原技能选择已保留，请重新选择知识或技能参考。</p>:null}
           {controller.availability?.available === true ? (
             <AgentModelSettings
@@ -381,7 +401,19 @@ export function AgentPlanningWorkspace({
 
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
-            <TaskSourceControls api={resourceApi} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={busy||executionActive||showReview} onChange={selected=>{setSourceSelections(selected);if(selected.knowledge.length||selected.skills.length)setUnresolvedSources(false);}} onValidityChange={setSelectedSkillsValid}/>
+            <TaskSourceControls
+              api={resourceApi}
+              target={{ kind: "workspace", ...(workspace.project_id ? { project_id: workspace.project_id } : {}) }}
+              selected={sourceSelections}
+              disabled={busy || executionActive || showReview}
+              onChange={selected => {
+                setSourceSelections(selected);
+                if (selected.knowledge.length || selected.skills.length) setUnresolvedSources(false);
+              }}
+              onImportingChange={setImportingSources}
+              onResourceLabels={onResourceLabels}
+              onValidityChange={setSelectedSkillsValid}
+            />
             <button type="button" disabled={busy || executionActive || showReview} onClick={() => void controller.importDocument()}>
               {t("agent.action.attachFile")}
             </button>
@@ -397,13 +429,6 @@ export function AgentPlanningWorkspace({
                 ))}
               </select>
             ) : null}
-            {controller.documents.map(document => (
-              <button key={document.document_id} type="button" disabled={busy || executionActive || showReview}
-                aria-label={t("agent.action.removeContext", { name: document.display_label })}
-                onClick={() => void controller.removeDocument(document.document_id)}>
-                {document.display_label} ×
-              </button>
-            ))}
           </div>
           {!showReview ? (
             <>

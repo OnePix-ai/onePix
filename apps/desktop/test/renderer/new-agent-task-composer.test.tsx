@@ -1,7 +1,7 @@
 import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +16,7 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
-  it("selects a workspace directory from Add context and keeps its chip before Add knowledge",async()=>{
+  it("keeps a selected workspace directory between the task input and model settings",async()=>{
     const reference={schema_version:1 as const,id:`agent_file_${"c".repeat(32)}`,digest:"c".repeat(64),display_name:"Sources",kind:"directory" as const,scope:{kind:"global" as const}};
     const node={schema_version:1 as const,node_id:`project_node_${"c".repeat(26)}`,relative_path:"Sources",label:"Sources",kind:"directory" as const,expandable:true};
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),captureFileForCreation=vi.fn(async()=>reference);
@@ -28,11 +28,14 @@ describe("NewAgentTaskComposer", () => {
     await user.click(screen.getByRole("button",{name:"Reference in current task"}));
     await waitFor(()=>expect(captureFileForCreation).toHaveBeenCalledWith({kind:"global"},node.node_id,undefined));
     await user.keyboard("{Escape}");
-    const chip=await screen.findByRole("group",{name:"Referenced files"});
-    expect(chip.textContent).toContain("Sources");
-    expect(screen.getByRole("button",{name:"Add context"}).compareDocumentPosition(chip)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    expect(chip.compareDocumentPosition(screen.getByRole("button",{name:"Add knowledge"}))&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Read selected directory");await user.click(screen.getByRole("button",{name:"Start"}));
+    const input=screen.getByRole("textbox",{name:"Describe what you want to create"});
+    const attachments=await screen.findByRole("group",{name:"Added context"});
+    expect(within(attachments).getByText("Sources")).toBeDefined();
+    expect(input.compareDocumentPosition(attachments)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(attachments.compareDocumentPosition(screen.getByRole("button",{name:"Model settings"}))&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(attachments.closest(".agent-composer-toolbar")).toBeNull();
+    expect((input as HTMLTextAreaElement).value).toBe("");
+    await user.type(input,"Read selected directory");await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].agent_composition.file_references).toEqual([reference]);
     expect(api.taskResources.importKnowledge).not.toHaveBeenCalled();
