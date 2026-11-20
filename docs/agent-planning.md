@@ -30,15 +30,35 @@ composition edits and other settings retain their own activity guards.
 
 ## Shared architecture
 
-```text
-User intent and selected policy
-  -> durable work / conversation / exact plan
-  -> model decision + original intent admission
-  -> registered resource, workspace or research owner
-     or admitted Pipeline request
-  -> deterministic media kernel + original receipts
-  -> persisted work and verified preview / output
-```
+![onePix architecture. Desktop Utility and the local CLI share project and task services. Knowledge and creation Skills inform Agent orchestration. Authorized assets and versioned styles feed the deterministic pipeline. Model adapters, isolated rendering, FFmpeg and local persistence support both entry points.](images/onepix-cli-architecture-color.png)
+
+The desktop UI sends typed requests through preload to Desktop Utility. A
+third-party Agent invokes the local compiled CLI through its Skill and can
+run production with the desktop window closed. Both entry points assemble
+the same `@onepix/node-engine`, task services, resource owners and deterministic
+media kernel. The compiled CLI uses the desktop renderer in a hidden Electron
+window when template rendering is required.
+
+The CLI installation binds to the desktop user's `.onepix` data root. The two
+entry points read and write the same project bindings, task records, work
+documents, revisions and artifact references. Use the same data root to open
+a CLI-created task in the desktop UI and continue with the existing task state.
+
+Project and task services own request admission and task state, including
+review. One-click jobs submit typed pipeline inputs. Agent jobs retrieve task
+context, plan and call registered tools, then hand authorized production
+requests to the same media kernel. onePix creation Skills guide that
+orchestration. The external CLI Skill supplies invocation instructions for the
+third-party Agent. Scoped source references can add media to the Agent's
+task context or supply input directly to a pipeline. A task binds its selected
+style revisions for the run. Art and shot styles can guide supported visual
+generation, and layout and brand styles govern local rendering and composition.
+[Style execution and versioning](style-system.md)
+
+The runtime adapters resolve model calls with locally held credentials,
+render templates in an isolated Electron window, and call FFmpeg for media
+processing and composition. Local persistence records task state and stores
+verified outputs in the associated workspace.
 
 Domain, application, pipeline, model-port and Agent contracts do not depend on
 Electron, React, provider SDKs or concrete storage. Renderer uses typed preload
@@ -59,7 +79,8 @@ filtered and paginated; their counts are not a product contract.
 | --- | --- | --- |
 | Style | Presentation and supported per-shot authoring recipes | Validate the current style/recipe, then resolve the exact selected resource revision |
 | Knowledge | Source evidence, reusable project guidance and reviewed lessons | Validate the source-backed resource and retain provenance with its content |
-| Skill | A bounded method with declared capabilities | Compile and validate, then obtain the required execution/judgement evidence before publication |
+| Creation Skill | A bounded method with declared capabilities | Compile and validate, then obtain the required execution/judgement evidence before publication |
+| Media assets | Authorized images, audio and video from the project workspace or managed asset library | Bind the selected source to the task scope and verify the reference before use |
 
 Existing Styles, Knowledge and Skill settings entries share the same
 owners as Agent commands. Authorized conversation can read full paginated
@@ -191,22 +212,26 @@ pnpm agent:cli --host path/to/installation.json capabilities
 pnpm agent:cli --host path/to/installation.json inspect path/to/inspect-request.json
 ```
 
-Supported names are `capabilities`, `start`, `inspect`, `create`, `generate`,
-`approve`, `register-root`, `resources`, `resource-read`, `resource-resolve`,
-`export`, `feedback`, `continue`, `edit`, `undo`, `redo`, `confirm-review`,
-`select-policy` and `cancel`. Capabilities accept an optional paginated request
+Supported names include `projects`, `tasks`, `files`, `file-reference`,
+`production-catalog`, `preflight`, `status`, `artifacts`, `artifact-preview`,
+`start`, `inspect`, `create`, `update`, `new-intent`, `generate`, `approve`,
+`reject`, `register-root`, `resources`, `resource-read`, `resource-resolve`,
+`export`, `feedback`, `continue`, `resume`, `edit`, `undo`, `redo`,
+`confirm-review`, `select-policy`, and `cancel`. `capabilities` accepts an optional paginated request
 with `schema_version: 1`, `cursor` and `limit` (1–100). Resource reads are paged;
 resolve still enforces current resource validity.
 
 The versioned installation specifies absolute `onePixRoot`, `resourcesRoot`,
 `nativeFsGuardResourcesRoot`, `repositoryRoot`, `documentRuntimeRoot` and
-`executionMode`. Optional rendering requires explicit installed Chromium
-`render.executablePath` and host `render.assetsRoot`; it is not an implicit
-browser download. Host options precede the command. Optional `--credential-fd`
-accepts an inherited descriptor supplied by the invoking process for ephemeral,
-purpose/profile/snapshot-bound credentials. The CLI does not decrypt Electron
-safeStorage or write those credentials to disk. Standalone external search and
-browser research are unavailable; Desktop supplies its research adapters.
+`executionMode`. The packaged and development desktop CLI use the same hidden
+Electron renderer as onePix. The standalone Node host can render with an
+installed Chromium and configured `render.executablePath` and `render.assetsRoot`.
+Host options precede the command. The packaged and development
+desktop CLI use the existing encrypted provider store for the desktop user's
+data root. Provider authentication is resolved inside onePix. For the standalone
+Node runtime or a separate data root, optional `--credential-fd` accepts an
+inherited descriptor for ephemeral, purpose/profile/snapshot-bound credentials.
+Use the desktop UI for external search and browser research.
 
 | Status | Exit code |
 | --- | --- |
@@ -225,12 +250,21 @@ to redispatch the original operation. See the
 
 ## Third-party Agent Skill
 
-In **Settings → CLI Skill**, install to selected Agents detected on the machine or
-save a ZIP for manual installation. A packaged app exports `onepix-cli` and the
-development app exports `onepix-cli-dev`. The Skill uses the local app's compiled
-CLI and the same `.onepix` data root as that app. The ZIP contains a standard
-`SKILL.md` folder and a binding to the local app. Re-export it on the destination
-machine if the app path has changed.
+Open **Settings → CLI Skill** in the onePix client that should run production.
+Choose **Install** to select from detected local Agents that support one-click
+installation. Use **Download** to save a ZIP for manual installation. The ZIP contains a standard
+Skill folder with `SKILL.md`, request examples, a launcher, and `runtime.json`
+with the local executable and data root.
+
+| onePix client | Skill name | CLI invoked |
+| --- | --- | --- |
+| Installed application | `onepix-cli` | CLI in the local installed onePix application |
+| Development client | `onepix-cli-dev` | CLI in the locally compiled desktop build from the current checkout |
+
+Both versions run on the onePix machine under the same user account as the
+desktop app. The Agent needs local shell access and Node.js for the launcher.
+Install or export the Skill again from **Settings → CLI Skill** if the app
+location, development checkout or machine changes.
 
 The installer targets user-level Skills for [Codex](https://learn.chatgpt.com/docs/build-skills#where-codex-loads-local-skills),
 [Claude Code](https://code.claude.com/docs/en/skills), [Cursor](https://cursor.com/docs/skills),
@@ -239,28 +273,99 @@ The installer targets user-level Skills for [Codex](https://learn.chatgpt.com/do
 [WorkBuddy](https://lbs.qq.com/article?id=1274), [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/subsystems/skills.md),
 and [OpenCode](https://opencode.ai/docs/skills/#discovery). For [豆包工作](https://www.doubao.com/work/docs/zh-cn/articles/081010973544-skills),
 extract the ZIP and import the Skill folder from the Agent's Skills panel.
-The Agent needs local shell access and Node.js for the launcher.
 
-You can also run the [source-only launcher](../skills/onepix-cli-dev/SKILL.md) from
-the checkout. On a fresh checkout, follow the [source development requirements](../README.md#源码开发环境)
-and run the following commands.
+### Development from source
+
+On a fresh checkout, follow the source development requirements and build the
+desktop CLI before running the development launcher. [Source development requirements](../README.md#源码开发环境)
 
 ```bash
 pnpm install --frozen-lockfile
+pnpm electron:install
 pnpm native-fs-guard:build -- --host
 pnpm ffmpeg:provision -- --target "$(node -p 'process.platform + "-" + process.arch')"
-node scripts/build-node-render-host.mjs
+pnpm build
 node skills/onepix-cli-dev/scripts/onepix.mjs capabilities
 node skills/onepix-cli-dev/scripts/onepix.mjs models video
 ```
 
-`models` reads the saved model catalog and returns a onePix Settings hint when
-there are no matching candidates. When another requested setting is uncertain,
-the Skill directs the user to the relevant onePix setup or task workspace. For
-authenticated production, set `ONEPIX_CREDENTIALS_FILE` to a local version 1
-credential envelope or provide an inherited descriptor with `--credential-fd`.
-The launcher forwards the descriptor to the local CLI. The project sidebar's
-refresh button reloads projects, open task groups, and task search from disk.
+The repository launcher uses the compiled desktop CLI when present. A source
+copy of the Skill outside the checkout can locate the repository through
+`ONEPIX_REPO`. The standalone Node fallback can use an installed browser
+selected by `ONEPIX_CHROMIUM` and a local credential envelope supplied via
+`ONEPIX_CREDENTIALS_FILE` or an inherited `--credential-fd`.
+
+### Running production
+
+Set `ONEPIX_SKILL_DIR` to the folder containing the installed `SKILL.md`. For
+example, run these discovery commands before creating a request.
+
+```bash
+node "$ONEPIX_SKILL_DIR/scripts/onepix.mjs" capabilities
+node "$ONEPIX_SKILL_DIR/scripts/onepix.mjs" projects
+node "$ONEPIX_SKILL_DIR/scripts/onepix.mjs" models text
+node "$ONEPIX_SKILL_DIR/scripts/onepix.mjs" production-catalog
+```
+
+`models` lists saved candidates for a capability. `production-catalog` returns
+the direct pipeline input schemas and accepts sections for models, workflows,
+voices, and templates. For direct production, use `files` and `file-reference`
+to select authorized project media. Run `preflight` with the same request file
+as `start`. It checks the pipeline input, model and local credential readiness,
+task-bound assets, FFmpeg, and applicable render requirements without dispatching
+production.
+
+```bash
+node "$ONEPIX_SKILL_DIR/scripts/onepix.mjs" preflight ./production-request.json
+node "$ONEPIX_SKILL_DIR/scripts/onepix.mjs" start ./production-request.json
+node "$ONEPIX_SKILL_DIR/scripts/onepix.mjs" status ./task-session-request.json
+```
+
+For an Agent task, use `create` with `kind: "agent"`, then `generate` when a
+plan is needed. Use `inspect` for the current revision and any pending review.
+Use `approve` for the exact plan approved by the user or `confirm-review` for
+the selected stage review. Preserve the original task and operation IDs when
+checking an interrupted or unknown result. Use `artifacts` to find verified
+output references and `export` to publish the selected artifact to the task's
+workspace. Report the committed path and SHA-256. The task can be found by title
+in its desktop project or in the global task group. In an already open desktop,
+**Refresh projects and tasks** in the project sidebar reloads the list.
+[Skill JSON request examples](../skills/onepix-cli-dev/references/requests.md)
+
+### Local settings and credentials
+
+Run the installed or compiled desktop CLI without authentication flags. onePix
+resolves credentials from the encrypted provider store on the same machine
+and account. Task requests carry model IDs and settings. Agent tasks inherit
+global model defaults for omitted choices and can define explicit selections
+in `agent_composition.model_overrides`. Use `update` to save changes and
+`new-intent` to apply changes to the next intent after earlier work was admitted.
+For direct pipeline requests, supply the model selections required by the
+selected input schema.
+
+If a provider or model is missing, open **Settings → Providers**, configure and
+verify the relevant capability, and save its default in **Global model settings**
+when needed. Use the onePix project or task workspace to confirm uncertain
+project bindings, source files, model choices, styles, or reviews. Continue
+once the intended settings are clear. Enter credentials in onePix.
+
+### Short drama and series production
+
+The shared Agent creation flow supports `short-drama` and `series-production`.
+For a single episode, prepare a video task with the required character and
+voice continuity in the onePix task workspace, then have the Agent verify that
+the plan selects `short-drama` before approving it.
+For a series, create an Agent task in a registered project with project output
+and `series-production` as the sole production capability in
+`creation_authorization.capabilities`. Use `generate` and the
+task's approval policy, then inspect the original task for episode progress
+and delivery details. Use the desktop task workspace and History for specialized
+operations such as human acceptance, episode recovery, and supplemental delivery.
+
+`production-catalog` and the CLI `preflight` cover Standard, Asset-Based,
+Digital Human, Image-to-Video, and Action Transfer. The CLI end-to-end production
+test currently verifies a Standard task through export and desktop visibility.
+Short drama and series still need a dedicated CLI end-to-end run.
 
 ## Verification
 

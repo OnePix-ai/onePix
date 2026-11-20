@@ -50,6 +50,14 @@ onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。�
 
 模型配置、创作参数和短剧制作步骤见 [onePix 中文使用手册](docs/user-guide/onePix-User-Guide-ZH.md)。
 
+### 从第三方 Agent 调用 onePix
+
+1. 在 onePix 设置中配置模型和凭据。
+2. 打开「设置 → CLI Skill」，安装到检测到且支持一键安装的 Agent，或下载 ZIP 手动导入。安装包提供 `onepix-cli`，开发版提供 `onepix-cli-dev`，两者分别绑定本机对应的 CLI。
+3. 在能运行本机命令的 Agent 中调用该 Skill。它可以查找项目、引用本地素材、预检并生成视频。任务会出现在 onePix 的同一项目里。桌面已打开时，可点项目栏的「刷新项目和任务」查看。
+
+CLI 使用 onePix 本地保存的凭据，任务可沿用全局模型或指定自己的模型。缺少配置时，Skill 会提示用户打开 onePix 设置。[调用示例与支持范围](docs/agent-planning.md#third-party-agent-skill)
+
 ## 开发
 
 ### 源码开发环境
@@ -96,16 +104,13 @@ pnpm dev
 
 ## 架构
 
-```text
-React Renderer
-  → 类型化 Preload IPC
-  → Electron Main
-  → Utility Process / 共享 Node 引擎
-      → 智能体规划与执行
-      → 确定性媒体流水线
-      → 模型适配、JSON 持久化、资源与 FFmpeg
-  → 隔离的 RenderWindow：模板渲染
-```
+![onePix 架构。桌面 UI 和第三方 Agent 从各自入口接入共享 Node 引擎。知识和创作技能支持 Agent 编排，授权素材和样式进入媒体流水线。下方是模型适配、隔离渲染、FFmpeg 和本地持久化。](docs/images/onepix-cli-architecture-color.png)
+
+桌面 UI 经 React Renderer、类型化 Preload IPC 和 Electron Main 连接到 Desktop Utility。第三方 Agent 通过 CLI Skill 启动本地 CLI，桌面窗口关闭时也可运行。两个宿主共用 Node 引擎，由项目与任务服务处理项目绑定、状态和审阅。
+
+知识为 Agent 提供检索参考，onePix 创作技能提供方法和工具约束。经授权引用的素材既可作为 Agent 的上下文，也可作为生产管线的输入。样式绑定到任务所选版本，为视觉生成提供适用的指导，并决定本地渲染的排版与品牌元素。一键生产请求和获准执行的 Agent 请求都使用确定性媒体流水线。[样式系统](docs/style-system.md)
+
+运行层通过模型适配器和本机凭据访问服务商，用隔离窗口渲染模板，用 FFmpeg 处理和合成媒体，并保存任务 JSON 和项目产物。
 
 - `apps/desktop`：桌面主进程、预加载桥接、界面和 Utility 宿主。
 - `packages/domain`、`contracts`、`agent-contracts`：领域模型与版本化运行时契约。

@@ -13,6 +13,7 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 ## Where to start
 
 - [Set up models and a workspace](#set-up-models-and-a-workspace)
+- [Use onePix from a third-party Agent](#use-onepix-from-a-third-party-agent)
 - [Create video in conversation](#create-video-in-conversation)
 - [Create in one click from a form](#create-in-one-click-from-a-form)
 - [Make the short drama episode](#make-the-short-drama-episode)
@@ -38,6 +39,18 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 | Automatic recovery | Defaults to 2 additional no-progress attempts. Set 1–10 when enabled. Recovery uses the original task permissions and limits. |
 
 **Projects.** In the sidebar, use **Create folder project**, select a local folder, name the project, and click **Create and open**. A new task saves its results to its project, or to the global workspace if it has no project. Search for an output folder by task name or ID in the file tree. You can copy the ID from under the task title. Use the project menu to relocate a moved folder. To switch interface languages, open **Settings → Language**.
+
+## Use onePix from a third-party Agent
+
+Open **Settings** and find **CLI Skill** on the right. Click **Install** to see detected local Agents that support one-click installation. Select the ones you want and click **Install for selected agents**. Supported clients include Codex, Qwen Work (千问办公), WorkBuddy, DeepSeek Harness, and OpenCode. For clients that require manual import, such as Doubao Work, click **Download** to save a ZIP, extract it, and import the Skill folder in your Agent. The ZIP points to the local onePix installation. Install or download again from onePix after moving the app or switching computers.
+
+The installed desktop app provides `onepix-cli`, which runs the local onePix CLI. The app running from source provides `onepix-cli-dev`, which runs the CLI built from that checkout. The Agent needs local shell access and Node.js on the same computer and under the same user account as onePix. A cloud-hosted Agent needs a way to run its commands on that computer. You can close the onePix window during production.
+
+Configure and verify models under **Settings → Providers**, then save defaults under **Global model settings**. An Agent task can use those defaults or specify its own model. onePix reads the saved credentials locally. Enter provider keys in Settings. If the Skill flags a missing or unclear choice, finish the setup in Settings or in the relevant project or task workspace.
+
+Ask your Agent to use the Skill and provide the project, authorized source files, and delivery requirements. You can ask it to return the task ID and final video path. The task appears under its project. Global tasks appear under **Other**. If the desktop app is already open, click **Refresh projects and tasks** beside the **Projects** heading in the sidebar, then find the task by title.
+
+The CLI one-click catalog covers Script, Assets, Avatar, Motion, and Transfer. Short drama and series can use Agent planning and approval when the task has the required work type and authorization. Use the onePix workspace to set up and review those tasks. Series tasks need a project. The current CLI end-to-end test covers the Script workflow. For terminal commands, request formats, and source debugging, see the [CLI engineering guide](../agent-planning.md#third-party-agent-skill).
 
 ## Create video in conversation
 

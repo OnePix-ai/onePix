@@ -50,6 +50,14 @@ Unsigned test builds are available now. Open a successful build and download the
 
 For model setup, creation parameters, and a step-by-step short drama tutorial, see the [onePix User Guide](docs/user-guide/onePix-User-Guide-EN.md).
 
+### Call onePix from a third-party Agent
+
+1. Configure models and credentials in onePix Settings.
+2. Open **Settings → CLI Skill**. Install to a detected Agent that supports one-click installation, or download the ZIP for manual import. The installed app provides `onepix-cli` and the development app provides `onepix-cli-dev`. Each Skill launches its matching local CLI.
+3. Ask an Agent with local shell access to use the Skill. It can find projects, reference local media, preflight and produce videos. Its tasks appear in the same onePix project. If the desktop is open, use **Refresh projects and tasks** in the project sidebar.
+
+The CLI uses credentials saved locally by onePix. Agent tasks can inherit global model settings or select their own models. The Skill points users to onePix Settings when setup is missing. [Command examples and supported workflows](docs/agent-planning.md#third-party-agent-skill)
+
 ## Development
 
 ### Requirements for building from source
@@ -96,16 +104,13 @@ Local packages are unsigned and do not constitute a public release. Development 
 
 ## Architecture
 
-```text
-React Renderer
-  → Typed Preload IPC
-  → Electron Main
-  → Utility Process / shared Node engine
-      → Agent planning and execution
-      → Deterministic media pipelines
-      → Model adapters, JSON persistence, resources and FFmpeg
-  → Isolated RenderWindow: template rendering
-```
+![onePix architecture. The desktop UI and third-party Agents enter the shared Node engine through separate paths. Knowledge and creation Skills inform Agent orchestration. Authorized media and styles feed the pipeline. Model adapters, isolated rendering, FFmpeg and local persistence support execution.](docs/images/onepix-cli-architecture-color.png)
+
+The desktop UI uses the React renderer, typed Preload IPC and Electron Main to reach Desktop Utility. A third-party Agent uses the CLI Skill to launch the local CLI, which can run with the desktop window closed. Both hosts share the Node engine and its project and task services for project binding, status and review.
+
+Knowledge supplies retrieved references, and onePix creation Skills provide methods and tool constraints. Authorized media can inform Agent planning or serve as a production input. Versioned styles guide supported visual generation and define layout and branding for local rendering. One-click jobs and authorized Agent requests run through the same deterministic media pipelines. [Style system](docs/style-system.md)
+
+At runtime, model adapters use locally stored credentials, an isolated window renders templates, and FFmpeg processes and composes media. The engine persists task JSON and project outputs.
 
 - `apps/desktop`: main process, preload bridge, UI and Utility host.
 - `packages/domain`, `contracts`, `agent-contracts`: domain models and versioned runtime contracts.
