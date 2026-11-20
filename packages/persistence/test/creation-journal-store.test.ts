@@ -1,6 +1,6 @@
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
-import { mkdtemp, readFile, rm, unlink, writeFile, symlink } from "node:fs/promises";
+import { link, mkdtemp, readFile, rename, rm, unlink, writeFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -94,6 +94,76 @@ describe("guarded creator journal", () => {
     await second.store.append(message(0), null);
     await writeFile(path(second.root, 0), "{broken");
     await expect(second.store.page(task)).rejects.toMatchObject({ code: "record_quarantined" });
+  });
+  it.each(["exact", "repeated-quarantine", "conflict", "tampered", "foreign", "broken-link", "wrong-head", "hardlink", "symlink"] as const)(
+    "recovers only the unique original quarantined committed event after authenticating history (%s)", async mode => {
+      const { root, store } = await setup();
+      const continuation_id = "older-host";
+      await store.append(event(0, { type: "continuation.start", continuation_id, model_call_limit: 3, tool_call_limit: 1 }), null);
+      await store.append(event(1, { type: "model.request", continuation_id, resource_catalog: catalogFixture(), applied_resources: [] }), 1);
+      const failure = event(2, {
+        type: "model.failure", continuation_id, request_event_id: "event:1", message: "Request rejected", provider_phase: "configure",
+      });
+      await store.append(failure, 2);
+      const { head } = await store.append(event(3, { type: "continuation.yield", continuation_id, reason: "model_request_failed" }), 3);
+      const original = path(root, 2);
+      const quarantined = original + ".101.0.bad";
+      const bytes = await readFile(original);
+      if (mode === "foreign") {
+        await records.writeAgentRecord(root, ns, `${task}:event:2`, { ...failure, task_session_id: `task_session_${"b".repeat(26)}` });
+      } else if (mode === "broken-link") {
+        await records.writeAgentRecord(root, ns, `${task}:event:2`, { ...failure, payload: { ...failure.payload, request_event_id: "other-request" } });
+      } else if (mode === "wrong-head") {
+        await records.writeAgentRecord(root, ns, `${task}:head`, { ...head, continuation: { ...head.continuation, model_call_limit: 2 } });
+      }
+      await rename(original, quarantined);
+      if (mode === "conflict") {
+        await records.writeAgentRecord(root, ns, `${task}:event:2`, { ...failure, payload: { ...failure.payload, message: "Different failure" } });
+        await rename(original, original + ".102.0.bad");
+      }
+      if (mode === "tampered") await writeFile(quarantined, bytes.toString().replace("Request rejected", "Different message"));
+      if (mode === "hardlink") await link(quarantined, join(root, "linked-event"));
+      if (mode === "symlink") {
+        const outside = join(root, "outside-namespace");
+        await rename(quarantined, outside);
+        await symlink(outside, quarantined);
+      }
+      if (mode === "exact" || mode === "repeated-quarantine") {
+        expect((await new FileCreationJournalStore(root).page(task)).items[2]).toEqual(failure);
+        expect(await readFile(original)).toEqual(bytes);
+        expect(await readFile(quarantined)).toEqual(bytes);
+        if (mode === "repeated-quarantine") {
+          await rename(original, original + ".102.0.bad");
+          expect((await store.page(task)).items[2]).toEqual(failure);
+          expect(await readFile(original + ".102.0.bad")).toEqual(bytes);
+          expect(await readFile(original)).toEqual(bytes);
+        }
+        expect((await store.append(message(4), 4)).head.revision).toBe(5);
+      } else {
+        await expect(store.readHead(task)).rejects.toThrow();
+        await expect(readFile(original)).rejects.toMatchObject({ code: "ENOENT" });
+        expect((await readFile(quarantined)).length).toBeGreaterThan(0);
+      }
+    },
+  );
+  it.each(["future", "malformed"] as const)("keeps only a well-formed failure with an unknown diagnostic field in place (%s)", async mode => {
+    const { root, store } = await setup();
+    const continuation_id = "future-diagnostic";
+    await store.append(event(0, { type: "continuation.start", continuation_id, model_call_limit: 2, tool_call_limit: 1 }), null);
+    await store.append(event(1, { type: "model.request", continuation_id, resource_catalog: catalogFixture(), applied_resources: [] }), 1);
+    const failure = event(2, { type: "model.failure", continuation_id, request_event_id: "event:1", message: "Rejected" });
+    await store.append(failure, 2);
+    const payload = { ...failure.payload, future_diagnostic: "new value", ...(mode === "malformed" ? { request_event_id: 7 } : {}) };
+    await records.writeAgentRecord(root, ns, `${task}:event:2`, { ...failure, payload });
+    const original = path(root, 2);
+    const before = await readFile(original);
+    if (mode === "future") {
+      await expect(store.page(task)).rejects.toMatchObject({ code: "journal_committed_history_invalid" });
+      expect(await readFile(original)).toEqual(before);
+    } else {
+      await expect(store.page(task)).rejects.toMatchObject({ code: "record_quarantined" });
+      await expect(readFile(original)).rejects.toMatchObject({ code: "ENOENT" });
+    }
   });
   it("rejects traversal and symlink namespace escapes", async () => {
     const { root, store } = await setup();

@@ -12,6 +12,7 @@ import {
   getExistingTasksRoot,
   errorCode,
   readAtomicJson,
+  readOnlyAtomicJsonBytes,
   type DirectoryIdentityToken,
   type TaskDirectoryReference,
 } from "./atomic-json.js";
@@ -467,6 +468,42 @@ export async function readAgentRecord<T>(
   };
   return readWithQuarantine(root, namespace, fileName, read, pinnedIdentity);
 
+}
+
+/** Only a verified journal replay under the original namespace lease may publish these bytes. */
+export async function readQuarantinedJournalRecord<T>(
+  root: string, identifier: string, parse: (record: unknown) => T, recordIdentifier: (record: T) => string,
+): Promise<{ record: T; restore: () => Promise<void> } | undefined> {
+  const namespace = "creation-journals-v2";
+  const held = heldRecordLease(root, namespace);
+  const directory = await ensureNamespace(root, namespace);
+  const fileName = recordFileName(identifier);
+  const readOriginal = async () => {
+    const entries = await readdir(directory.path);
+    await existingNamespaceForRead(root, namespace, directory.identity);
+    const candidates = entries.filter(name => name.startsWith(fileName + ".") && name.endsWith(".bad"));
+    let original: { value: T; bytes: Buffer } | undefined;
+    for (const name of candidates) {
+      const item = await readOnlyAtomicJsonBytes(directory.path, name, value => parseEnvelope(value, parse),
+        directory.identity, "quarantined-agent-record");
+      if (!item || recordIdentifier(item.value) !== identifier) throw new AgentStoreError("record_identifier_mismatch");
+      // An older reader may quarantine an exact restoration again under a new native suffix.
+      if (original && !original.bytes.equals(item.bytes)) throw new AgentStoreError("record_quarantine_ambiguous");
+      original ??= { value: item.value, bytes: Buffer.from(item.bytes) };
+    }
+    return original;
+  };
+  const initial = await readOriginal();
+  if (!initial) return undefined;
+  return { record: initial.value, restore: async () => {
+    const current = await readOriginal();
+    if (!current || !initial.bytes.equals(current.bytes)) {
+      throw new AgentStoreError("record_quarantine_changed");
+    }
+    const assertHeld = () => { if (heldRecordLease(root, namespace) !== held) throw new AgentStoreError("storage_failed"); };
+    assertHeld();
+    await held.write({ name: fileName, bytes: current.bytes, createOnly: true }, assertHeld);
+  } };
 }
 
 /** Every record must match an exact identity; immutable multi-index records may name their finite alternate keys. */

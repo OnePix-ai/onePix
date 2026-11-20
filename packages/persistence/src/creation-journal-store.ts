@@ -6,7 +6,7 @@ import {
   type CreationJournalAppendResult, type CreationJournalPage, type CreationJournalPageQuery,
 } from "@onepix/agent-contracts";
 import { DirectoryGuard, MAX_JSON_BYTES } from "./atomic-json.js";
-import { AgentStoreError, agentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
+import { AgentStoreError, agentRecordNamespaceReference, recordFileName, canonicalAgentJson, readAgentRecord, readQuarantinedJournalRecord, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 
 const namespace = "creation-journals-v2";
 const activityTailLimit = 32;
@@ -36,10 +36,37 @@ async function readHead(root: string, task: string) {
   }
   return head;
 }
-async function readEvent(root: string, task: string, sequence: number) {
-  const event = await readAgentRecord(root, namespace, eventId(task, sequence), (value) => creationJournalEventSchema.parse(value), (value) => eventId(value.task_session_id, value.sequence));
-  if (!event) throw new CreationJournalError("journal_committed_event_missing");
-  return event;
+function parseEventForRead(value: unknown) {
+  const result = creationJournalEventSchema.safeParse(value);
+  if (result.success) return result.data;
+  // A newer writer may attach additional diagnostics to a failure. Keep the original
+  // after its envelope and identity have been checked, but do not replay a stripped event.
+  const [issue] = result.error.issues;
+  if (result.error.issues.length === 1 && issue?.code === "unrecognized_keys" &&
+      issue.path.length === 1 && issue.path[0] === "payload" &&
+      value && typeof value === "object" && "payload" in value &&
+      value.payload && typeof value.payload === "object" && "type" in value.payload && value.payload.type === "model.failure") {
+    const known = Object.fromEntries(Object.entries(value.payload).filter(([key]) => !issue.keys.includes(key)));
+    const event = creationJournalEventSchema.parse({ ...value, payload: known });
+    return { task_session_id: event.task_session_id, sequence: event.sequence, unsupportedDiagnostics: true } as const;
+  }
+  throw result.error;
+}
+async function readEvent(root: string, task: string, sequence: number, repairs?: (() => Promise<void>)[]): Promise<CreationJournalEventV2> {
+  const identifier = eventId(task, sequence);
+  const identify = (value: Pick<CreationJournalEventV2,"task_session_id"|"sequence">) => eventId(value.task_session_id, value.sequence);
+  const event = await readAgentRecord(root, namespace, identifier, parseEventForRead, identify);
+  if (event && "unsupportedDiagnostics" in event) throw new CreationJournalError("journal_committed_history_invalid");
+  if (event) return event;
+  if (repairs) {
+    const candidate = await readQuarantinedJournalRecord(root, identifier, value => creationJournalEventSchema.parse(value), identify);
+    if (candidate?.record.payload.type === "model.failure" &&
+        (candidate.record.payload.provider_phase !== undefined || candidate.record.payload.configuration_issue !== undefined)) {
+      repairs.push(candidate.restore);
+      return candidate.record;
+    }
+  }
+  throw new CreationJournalError("journal_committed_event_missing");
 }
 type ActionBinding = Pick<CreationJournalEventV2,"sequence"|"document_revision"|"stage"> & { payload:Extract<CreationJournalEventV2["payload"],{type:"action.intent"}> };
 function validateConversationSupersession(event:CreationJournalEventV2,trusted:ReadonlyMap<string,CreationJournalEventV2>){
@@ -63,6 +90,7 @@ function validateActionReconciliation(event:CreationJournalEventV2,actions:Reado
 /** Fresh guarded reads in finite batches; ordered replay still validates every event and the complete head. */
 async function inspectHistory(root: string, task: string, head: CreationJournalHeadV2, visitor?: (event: CreationJournalEventV2, head: CreationJournalHeadV2) => void) {
   let reconstructed: CreationJournalHeadV2 | undefined;
+  const repairs: (() => Promise<void>)[] = [];
   const ids = new Set<string>();
   const runs = new Set<string>();
   const operations = new Set<string>();
@@ -72,7 +100,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
   for (let first = 0; first < head.event_count; first += 8) {
     // Never cache historical validation or leave reads running after rejection.
     // Each read retains its existing envelope, identity and quarantine checks.
-    const batch = await Promise.allSettled(Array.from({length:Math.min(8,head.event_count-first)},(_,offset)=>readEvent(root,task,first+offset)));
+    const batch = await Promise.allSettled(Array.from({length:Math.min(8,head.event_count-first)},(_,offset)=>readEvent(root,task,first+offset,repairs)));
     for (const result of batch) {
     if(result.status==="rejected")throw result.reason;
     const event = result.value;
@@ -98,6 +126,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
     }
   }
   if (canonicalAgentJson(reconstructed) !== canonicalAgentJson(head)) throw new CreationJournalError("journal_committed_history_invalid");
+  for (const restore of repairs) await restore();
   return { runs, operations, actions, terminalActions, trusted, latestUser };
 }
 export class FileCreationJournalStore implements CreationJournalStore {

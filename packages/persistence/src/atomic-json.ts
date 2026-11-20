@@ -67,10 +67,15 @@ export async function readAtomicJsonWithDigest<T>(directory:string,fileName:stri
 }
 
 /** Pure bounded read of original bytes; never repairs links or quarantines a record. */
-export async function readOnlyAtomicJsonBytes<T>(directory:string,fileName:string,parse:(value:unknown)=>T,expected:DirectoryIdentityToken):Promise<{value:T;bytes:Uint8Array}|undefined>{
- let bytes:Uint8Array|undefined;
- const value=await readAtomicJsonFile(directory,fileName,parse,expected,false,false,MAX_JSON_BYTES,state=>{bytes=new Uint8Array(state.bytes);});
- return value===undefined||bytes===undefined?undefined:{value,bytes};
+export async function readOnlyAtomicJsonBytes<T>(
+  directory: string, fileName: string, parse: (value: unknown) => T, expected: DirectoryIdentityToken,
+  namePolicy?: "quarantined-agent-record",
+): Promise<{value: T; bytes: Uint8Array} | undefined> {
+  let bytes: Uint8Array | undefined;
+  const value = await readAtomicJsonFile(directory, fileName, parse, expected, namePolicy ?? false, false, MAX_JSON_BYTES, state => {
+    bytes = new Uint8Array(state.bytes);
+  });
+  return value === undefined || bytes === undefined ? undefined : { value, bytes };
 }
 
 /** Recheck the bounded original at the existing atomic writer's commit admission. */
@@ -828,13 +833,18 @@ async function readAtomicJsonFile<T>(
   fileName: string,
   parse: (value: unknown) => T,
   expectedDirectory: DirectoryIdentityToken | undefined,
-  allowRootIndex: boolean,
+  namePolicy: boolean | "quarantined-agent-record",
   requirePrivateMode: boolean,
   maximumBytes = MAX_JSON_BYTES,
   observe?: (state: OriginalJsonState) => void,
   allowEntryChurn = false,
 ): Promise<T | undefined> {
-  assertFileName(fileName, allowRootIndex);
+  if (namePolicy === "quarantined-agent-record") {
+    // Native quarantine appends its process id and monotonic counter to the exact record name.
+    if (!/^r[a-f0-9]{58}\.json\.[0-9]{1,10}\.[0-9]{1,20}\.bad$/u.test(fileName)) throw new StorageFailure();
+  } else {
+    assertFileName(fileName, namePolicy);
+  }
   const target = join(directory, fileName);
   let handle: FileHandle | undefined;
   try {
