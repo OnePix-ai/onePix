@@ -1,6 +1,7 @@
 import { imageToVideoCapabilityEntrySchema } from "@onepix/contracts";
 import type {
   ModelDescriptor,
+  ProductionCapabilityV1,
   ProviderRegistrySnapshot,
   WorkflowDescriptor,
 } from "@onepix/model-ports";
@@ -260,6 +261,36 @@ describe("Image-to-Video capability catalog", () => {
     )).toEqual([
       expect.objectContaining({ source: "direct" }),
     ]);
+  });
+
+  it("admits a model with reference roles when it declares a single-first-frame 720p landscape route", () => {
+    const value = registry();
+    const firstFrame = {
+      role: "first_frame" as const, min: 1, max: 1, media_types: ["image/png"],
+      max_bytes: 16_777_216, streaming: false,
+    };
+    const route = {
+      id: "video-720p-landscape", subjects: ["scene" as const], inputs: [firstFrame],
+      output_sizes: [{ width: 1280, height: 720 }], max_total_bytes: 16_777_216,
+      reference_derivation: false, lip_sync: "none" as const, duration_seconds: [8],
+    };
+    const modelsWithRoute = (routes: ProductionCapabilityV1["routes"]) => createImageToVideoCapabilityCatalog({
+      ...value,
+      productionCapabilities(selection) {
+        if (selection.model_id !== r2vModel.model_id) return undefined;
+        return {
+          schema_version: 1, mapping_version: "production-routes-1", capability: "video",
+          adapter, model_id: r2vModel.model_id, model_version: r2vModel.version, routes,
+        };
+      },
+    }).map(({ selection }) => selection.model_id);
+
+    expect(modelsWithRoute([route])).toContain(r2vModel.model_id);
+    expect(modelsWithRoute([{ ...route, output_sizes: [{ width: 720, height: 1280 }] }]))
+      .not.toContain(r2vModel.model_id);
+    expect(modelsWithRoute([{
+      ...route, inputs: [firstFrame, { ...firstFrame, role: "reference_image" }],
+    }])).not.toContain(r2vModel.model_id);
   });
 
   it("rejects source and workflow identity mismatches at the shared boundary", () => {

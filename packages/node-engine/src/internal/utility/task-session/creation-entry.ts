@@ -411,6 +411,20 @@ export class DesktopCreationEntry {
     const refs = await this.completedArtifacts(admission);
     return refs?.some(value=>hash(value)===hash(ref)) ?? false;
   }
+  async originalFinalArtifactLocation(ref: ArtifactRef) {
+    const admission = await this.originalAdmission(ref.task_id);
+    if (!admission || "kind" in admission.request) return undefined;
+    const run = await this.dependencies.tasks.loadRun(ref.task_id);
+    if (run?.status !== "completed" || run.origin?.kind !== "creation" ||
+        run.origin.operation_id !== admission.operation_id || run.origin.task_session_id !== admission.task_session_id ||
+        run.pipeline_id !== admission.request.pipeline_id || run.pipeline_version !== admission.request.pipeline_version) return undefined;
+    const terminal = (await this.dependencies.events?.read(ref.task_id))?.findLast(
+      event => event.kind === "pipeline" && event.event.type === "pipeline.completed",
+    );
+    if (terminal?.kind !== "pipeline" || terminal.event.type !== "pipeline.completed") return undefined;
+    const output = completedCreationVideo(run.pipeline_id, terminal.event.output);
+    return output && hash(output.ref) === hash(ref) ? output.location : undefined;
+  }
   private async completedArtifacts(admission: CreationAdmissionV2) {
     if("kind" in admission.request)return undefined;
     if(admission.request.pipeline_id==="asset-preparation")return(await this.completedAsset(admission))?.previews;

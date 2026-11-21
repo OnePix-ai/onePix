@@ -1,5 +1,5 @@
 import type { PipelineStepRuntime } from "@onepix/application";
-import { artifactRefSchema } from "@onepix/domain";
+import { artifactRefSchema, onePixErrorRecordSchema } from "@onepix/domain";
 
 import {
   imageToVideoContextSchema,
@@ -51,6 +51,7 @@ export async function generateImageToVideo(
     );
   } catch (error) {
     if (isCancellation(error, signal)) throw cancellationError();
-    throw imageToVideoGenerationStateFailure;
+    const failure = onePixErrorRecordSchema.safeParse(error);
+    throw failure.success ? Object.freeze(failure.data) : imageToVideoGenerationStateFailure;
   }
 }

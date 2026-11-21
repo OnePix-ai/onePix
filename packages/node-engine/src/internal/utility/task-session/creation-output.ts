@@ -10,6 +10,7 @@ import { shortDramaPipelineOutputSchema,audioTranscriptionOutputSchema, standard
 export function completedCreationVideo(pipeline: string, raw: unknown): {
   ref: ArtifactRef;
   probe: NormalizedProbe;
+  location?: { path: string; size: number };
 } | undefined {
   if (pipeline === "creation.compose") {
     const result = creationCompositionOutputSchema.safeParse(raw);
@@ -27,7 +28,8 @@ export function completedCreationVideo(pipeline: string, raw: unknown): {
   const result = schema?.safeParse(raw);
   return result?.success ? {
     ref: result.data.final_video.artifact,
-    probe: result.data.final_video.probe
+    probe: result.data.final_video.probe,
+    location: { path: result.data.final_video.path, size: result.data.final_video.size },
   } : undefined;
 }
 export function adoptCompletedVideo(document: import("@onepix/domain").VideoCreationDocumentV2, rawRef: ArtifactRef, rawProbe: unknown): CreationDocumentV2 {

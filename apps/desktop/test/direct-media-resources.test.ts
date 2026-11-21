@@ -376,6 +376,29 @@ describe("direct media task resources", () => {
     expect(JSON.stringify(resolved)).not.toContain("1,2,3,4");
   });
 
+  it.each([
+    ["前赤壁赋-宽舟鸟瞰补镜-道具修正首帧.png", "image", "image/png", "png"],
+    ["说话人 甲.录音", "audio", "audio/mpeg", "mp3"],
+    ["镜头二.素材", "video", "video/quicktime", "mov"],
+  ] as const)("issues a transport filename for the local display name %s", async (displayName, kind, mediaType, extension) => {
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    const ref = resource(bytes);
+    const source = Object.freeze(resolution(bytes, { displayName, mediaType }));
+    const { resolver } = resolverFor(async () => source);
+
+    const result = await resolver.resolve({
+      expected_kind: kind,
+      resource: ref,
+      task_id: taskId,
+    }, new AbortController().signal);
+
+    const filename = `${kind}-${ref.digest}.${extension}`;
+    expect(result.filename).toBe(filename);
+    expect(result.grant.filename).toBe(filename);
+    expect(await readGrant(result.grant)).toEqual([bytes]);
+    expect(source.displayName).toBe(displayName);
+  });
+
   it("rejects a wrong expected kind and resolves an exact audio resource", async () => {
     const bytes = Uint8Array.of(1, 2, 3, 4);
     const ref = resource(bytes);

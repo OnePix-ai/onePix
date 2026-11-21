@@ -135,7 +135,7 @@ it("lists current revisions and returns a bounded preview without adding an arti
   }
 });
 
-it("delivers an existing committed output after Desktop adds a preview artifact", async () => {
+it("delivers the committed final video when the provider candidate has the same bytes", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-committed-output-"));
   try {
     const bytes = Buffer.from([0, 0, 0, 12, 102, 116, 121, 112, 105, 115, 111, 109]);
@@ -143,10 +143,13 @@ it("delivers an existing committed output after Desktop adds a preview artifact"
     const artifact = artifactRefSchema.parse({ schema_version: 1, id: id("art"), task_id: taskId, kind: "video", digest: sha256 });
     const artifactStore = new FsArtifactStore(join(root, "tasks"), { now: () => new Date("2026-11-20T00:00:00Z") });
     await artifactStore.put({ task_id: taskId, kind: "video", path: "output/final.mp4", bytes });
+    await artifactStore.put({ task_id: taskId, kind: "video", path: "media/provider.mp4", bytes });
     await artifactStore.put({ task_id: taskId, kind: "preview", path: `previews/${sha256}.mp4`, bytes });
     const outputPath = `onepix-output/${taskId}/media/${taskId}/output/final.mp4`;
     const publishOutput = vi.fn(async () => { throw Error("test_committed_manifest_no_longer_matches"); });
     const statRelative = vi.fn(async () => ({ sha256, node: { size: bytes.length } }));
+    const originalFinalArtifactLocation = vi.fn(async (): Promise<{ path: string; size: number } | undefined> =>
+      ({ path: "output/final.mp4", size: bytes.length }));
     const commands = createCliWorkspace({
       files: {
         workspaceRoot: async () => ({ canonical: root, root_identity: "native-root", revision: 3 }),
@@ -162,11 +165,17 @@ it("delivers an existing committed output after Desktop adds a preview artifact"
         }) },
         creationEntry: {
           sessions: { get: async () => ({ document: { revision: 4, artifacts: [{ content: artifact }] }, session: { scope: "project", project_id: projectId } }) },
+          originalFinalArtifactLocation,
+          verifyOriginalFinalArtifact: async () => true,
         },
       },
     } as unknown as CliWorkspaceDependencies);
     const signal = new AbortController().signal;
     const input = { schema_version: 1, task_session_id: sessionId, document_revision: 4, artifact } as const;
+    expect(await commands.execute({ command: "artifacts", input: { schema_version: 1, task_session_id: sessionId } }, signal))
+      .toMatchObject({ value: { artifacts: [{ artifact, availability: "ready", final: true, sha256 }] } });
+    expect(await commands.execute({ command: "artifact-preview", input }, signal))
+      .toMatchObject({ value: { media_type: "video/mp4", sha256, data_base64: bytes.toString("base64") } });
     expect(await commands.execute({ command: "export", input }, signal)).toMatchObject({
       status: "completed", value: { artifact, output_path: outputPath, output_absolute_path: join(root, ...outputPath.split("/")), sha256 },
     });
@@ -175,6 +184,8 @@ it("delivers an existing committed output after Desktop adds a preview artifact"
       scope: { kind: "project", project_id: projectId }, relative_path: outputPath, max_bytes: bytes.length, signal,
     });
     statRelative.mockResolvedValueOnce({ sha256: "f".repeat(64), node: { size: bytes.length } });
+    await expect(commands.execute({ command: "export", input }, signal)).rejects.toMatchObject({ code: "HOST_UNAVAILABLE" });
+    originalFinalArtifactLocation.mockResolvedValueOnce(undefined);
     await expect(commands.execute({ command: "export", input }, signal)).rejects.toMatchObject({ code: "HOST_UNAVAILABLE" });
   } finally {
     await rm(root, { recursive: true, force: true });

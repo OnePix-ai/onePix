@@ -52,7 +52,17 @@ export function createImageToVideoCapabilityCatalog(
       }
       throw error;
     }
-    if (!isFirstFrameImageToVideoRoles(roles)) continue;
+    if (!isFirstFrameImageToVideoRoles(roles)) {
+      if (!roles.includes("first_frame")) continue;
+      // Mixed input roles are usable only when the provider declares a route
+      // for the single frame and landscape canvas this pipeline sends.
+      const production = registry.productionCapabilities?.(selection, "video");
+      if (!production?.routes.some((route) =>
+        route.output_sizes?.some(({ width, height }) => width === 1280 && height === 720) &&
+        route.inputs.some(({ role, min, max }) => role === "first_frame" && min <= 1 && max >= 1) &&
+        route.inputs.every(({ role, min }) => role === "first_frame" || min === 0)
+      )) continue;
+    }
     entries.push(parseEntry({
       display_name: `${model.model_id} (${alias})`,
       selection,

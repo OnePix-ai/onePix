@@ -512,10 +512,13 @@ it("verifies an original final ref from durable output after the live manifest i
   });
   const restarted = new entry.DesktopCreationEntry(dependencies);
   expect(await restarted.verifyOriginalFinalArtifact(ref)).toBe(true);
-  expect(await restarted.verifyOriginalFinalArtifact(artifactRefSchema.parse({
+  expect(await restarted.originalFinalArtifactLocation(ref)).toEqual({ path: "video/final.mp4", size: 3 });
+  const wrongRef = artifactRefSchema.parse({
     ...ref,
     id: `art_${"b".repeat(26)}`
-  }))).toBe(false);
+  });
+  expect(await restarted.verifyOriginalFinalArtifact(wrongRef)).toBe(false);
+  expect(await restarted.originalFinalArtifactLocation(wrongRef)).toBeUndefined();
   expect(await restarted.verifyOriginalFinalArtifact(artifactRefSchema.parse({
     ...ref,
     digest: "c".repeat(64)

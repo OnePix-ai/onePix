@@ -63,11 +63,6 @@ function reviewReferences(state: CreationStateV2): ArtifactRef[] {
   ];
 }
 
-function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef): ArtifactRecord | undefined {
-  const matching = records.filter(record => record.task_id === ref.task_id && record.kind === ref.kind && record.sha256 === ref.digest);
-  return matching.length === 1 ? matching[0] : undefined;
-}
-
 function recordMediaType(record: ArtifactRecord): string | undefined {
   return Object.entries(previewMediaExtensions).find(([type, extension]) =>
     type.startsWith(`${record.kind}/`) && `.${extension}` === extname(record.path).toLowerCase()
@@ -88,6 +83,14 @@ async function readRange(source: ProductionMediaReaderV1, offset: number, size: 
 
 export function createCliWorkspace({ files, fileReferences, projectService, host }: CliWorkspaceDependencies) {
   const { artifactStore, creationEntry, taskWorkspaceStore } = host;
+
+  async function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef) {
+    const matching = records.filter(record => record.task_id === ref.task_id && record.kind === ref.kind && record.sha256 === ref.digest);
+    if (matching.length === 1) return matching[0];
+    if (matching.length === 0 || ref.kind !== "video") return undefined;
+    const final = await creationEntry.originalFinalArtifactLocation(ref);
+    return final && matching.find(record => record.path === final.path && record.size === final.size);
+  }
 
   async function prepareTaskWorkspace(taskId: TaskId, workspace: TaskWorkspaceSelectionV1): Promise<void> {
     const scope = workspaceScope(workspace);
@@ -164,7 +167,7 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
         records = await artifactStore.list(artifact.task_id);
         manifests.set(artifact.task_id, records);
       }
-      const record = matchingRecord(records, artifact);
+      const record = await matchingRecord(records, artifact);
       if (!record) {
         artifacts.push({ artifact, availability: "unavailable" as const });
         continue;
@@ -191,7 +194,7 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
     );
     if (!declared && !approvedReview) throw conflict();
     await checkArtifactScope(state, input.artifact);
-    const record = matchingRecord(await artifactStore.list(input.artifact.task_id), input.artifact);
+    const record = await matchingRecord(await artifactStore.list(input.artifact.task_id), input.artifact);
     if (!record) throw unavailable();
     const offset = input.offset ?? 0;
     if (offset > record.size) throw conflict();
@@ -219,7 +222,7 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
     const state = await check();
     const ref = input.artifact;
     await checkArtifactScope(state, ref);
-    const record = matchingRecord(await artifactStore.list(ref.task_id), ref);
+    const record = await matchingRecord(await artifactStore.list(ref.task_id), ref);
     if (!record) throw unavailable();
     let receipt = await host.projectOutputIntentStore.load(ref.task_id);
     if (receipt?.state !== "committed") {

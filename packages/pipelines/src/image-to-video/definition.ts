@@ -136,7 +136,9 @@ const generateVideoStep = step({
       runtime,
     )),
   id: "generate_video",
-  retryPolicy: defaultRetryPolicy,
+  // A generation failure can follow an accepted submission. The provider
+  // owns submission and polling retries for that operation.
+  retryPolicy: { decide: () => ({ retry: false }) },
   version: "1.0.0",
 });
 

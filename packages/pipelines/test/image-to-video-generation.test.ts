@@ -4,6 +4,7 @@ import {
 } from "@onepix/application";
 import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
 import {
+  createImageToVideoDefinition,
   createImageToVideoIntendedVideo,
   finalizeImageToVideo,
   generateImageToVideo,
@@ -186,6 +187,22 @@ describe("Image-to-Video generation", () => {
       runtime(),
     )).rejects.toEqual(imageToVideoPlanningStateFailure);
     expect(generate).not.toHaveBeenCalled();
+  });
+
+  it("preserves safe provider failures without automatically repeating generation", async () => {
+    const failure = {
+      code: "PROVIDER_RATE_LIMITED" as const,
+      message: "Video provider quota is exhausted",
+      retryable: true,
+    };
+    await expect(generateImageToVideo(
+      resolved(),
+      { generation: { generate: async () => { throw failure; } } },
+      new AbortController().signal,
+      runtime(),
+    )).rejects.toEqual(failure);
+    const stage = createImageToVideoDefinition().steps.find(({ id }) => id === "generate_video");
+    expect(stage?.retryPolicy.decide(failure, 1)).toEqual({ retry: false });
   });
 
   it("preserves provider cancellation", async () => {

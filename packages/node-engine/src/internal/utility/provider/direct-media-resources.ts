@@ -46,6 +46,13 @@ import {
 } from "@onepix/media/node";
 
 const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+const UPLOAD_EXTENSIONS: Readonly<Record<string, string>> = {
+  "audio/mp4": "m4a",
+  "audio/mpeg": "mp3",
+  "audio/x-wav": "wav",
+  "image/jpeg": "jpg",
+  "video/quicktime": "mov",
+};
 const GRANT_CHUNK_BYTES = 64 * 1024;
 const AUDIO_MIME_TYPES = new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]);
 const INPUT_IMAGE_MIME_TYPES = new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]);
@@ -688,16 +695,22 @@ function verifyResolution(
     (record.size as number) > maxBytes ||
     record.bytes.byteLength !== record.size ||
     typeof record.displayName !== "string" ||
-    !SAFE_FILENAME.test(record.displayName) ||
+    !record.displayName.trim() || Buffer.byteLength(record.displayName, "utf8") > 255 ||
+    record.displayName === "." || record.displayName === ".." ||
+    /[\\/\u0000-\u001f\u007f]/u.test(record.displayName) ||
     contentType === undefined ||
     !inputMimeMatchesKind(contentType, request.expected_kind)
   ) {
     throw new TypeError("invalid resource");
   }
+  const extension = UPLOAD_EXTENSIONS[contentType] ?? contentType.slice(contentType.indexOf("/") + 1);
+  const filename = SAFE_FILENAME.test(record.displayName)
+    ? record.displayName
+    : `${request.expected_kind}-${expectedReference.digest}.${extension}`;
   return Object.freeze({
     bytes: record.bytes,
     contentType,
-    filename: record.displayName,
+    filename,
   });
 }
 
