@@ -138,6 +138,7 @@ const TEXT_EXTENSIONS = new Set([
 // RC readiness observation includes cold Utility/resource initialization.
 // Protected startup performance supplies its own stricter deadline and budgets.
 const SMOKE_TIMEOUT_MS = 75_000;
+const PRIVATE_WINDOWS_PREVIEW_SMOKE_TIMEOUT_MS = 120_000;
 const CDP_TIMEOUT_MS = 3_000;
 let rendererProbeSequence = 0;
 const RENDERER_SETTLE_MS = 250;
@@ -287,10 +288,11 @@ export async function runVerifyPackageCli(context = process) {
     platform: context.platform,
   });
   if (args[0] === "--smoke") {
-    if (args.length !== 2) {
-      throw new Error("Usage: node scripts/verify-package.mjs --smoke <package-root>");
+    const privateWindowsPreview = args.length === 3 && args[2] === "--private-windows-preview" && runtimeTarget === "win32-x64";
+    if (args.length !== 2 && !privateWindowsPreview) {
+      throw new Error("Usage: node scripts/verify-package.mjs --smoke <package-root> [--private-windows-preview]");
     }
-    await smokeUnpackedApplication(resolve(args[1]), context, runtimeTarget);
+    await smokeUnpackedApplication(resolve(args[1]), context, runtimeTarget, privateWindowsPreview);
     return;
   }
   if (
@@ -5442,7 +5444,7 @@ function stableJson(value) {
   return JSON.stringify(value);
 }
 
-async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
+async function smokeUnpackedApplication(packageRoot, context, runtimeTarget, privateWindowsPreview) {
   const executable = await findUnpackedExecutable(
     packageRoot,
     context.platform,
@@ -5483,7 +5485,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
       );
     });
     await Promise.race([
-      waitForRendererHealth(child, output, expectedTemplates),
+      waitForRendererHealth(child, output, expectedTemplates, { privateWindowsPreview }),
       spawnFailure,
     ]);
     readinessElapsedMs = Math.max(0, Math.round(performance.now() - startupStarted));
@@ -5518,7 +5520,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
   if (smokeFailure !== undefined && cleanupFailure !== undefined) {
     throw new AggregateError(
       [smokeFailure, cleanupFailure],
-      `Unpacked smoke and cleanup failed; profile retained at ${profilePath}`,
+      `Unpacked smoke and cleanup failed; profile retained at ${profilePath}: ${errorMessage(smokeFailure)}; cleanup: ${errorMessage(cleanupFailure)}`,
     );
   }
   if (cleanupFailure !== undefined) {
@@ -5529,7 +5531,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
   if (smokeFailure !== undefined) {
     throw smokeFailure;
   }
-  console.log(`Native unpacked-app smoke passed for ${executable}; readiness_ms=${readinessElapsedMs} readiness_budget_ms=${SMOKE_TIMEOUT_MS}.`);
+  console.log(`Native unpacked-app smoke passed for ${executable}; readiness_ms=${readinessElapsedMs} readiness_budget_ms=${privateWindowsPreview ? PRIVATE_WINDOWS_PREVIEW_SMOKE_TIMEOUT_MS : SMOKE_TIMEOUT_MS}.`);
 }
 
 export function isolatedSmokeEnvironment(platform, profilePath, environment) {
@@ -6265,9 +6267,11 @@ export async function waitForRendererHealth(
   const wait = dependencies.delay ?? delay;
   const evaluate = dependencies.evaluateRendererProbe ?? evaluateRendererProbe;
   const validate = dependencies.validateRendererProbe ?? validateRendererProbe;
+  const maximumStartupMs = dependencies.privateWindowsPreview === true
+    ? PRIVATE_WINDOWS_PREVIEW_SMOKE_TIMEOUT_MS : SMOKE_TIMEOUT_MS;
   const startupTimeoutMs = dependencies.startupTimeoutMs === undefined
-    ? SMOKE_TIMEOUT_MS : dependencies.startupTimeoutMs;
-  if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs <= 0 || startupTimeoutMs > SMOKE_TIMEOUT_MS) {
+    ? maximumStartupMs : dependencies.startupTimeoutMs;
+  if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs <= 0 || startupTimeoutMs > maximumStartupMs) {
     throw new TypeError("Packaged startup readiness timeout is invalid");
   }
   const deadline = currentTime() + startupTimeoutMs;

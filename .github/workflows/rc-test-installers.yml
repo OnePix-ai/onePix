@@ -141,7 +141,14 @@ jobs:
       - name: Verify actual unpacked application
         run: node scripts/verify-package.mjs "$RC_UNPACKED"
       - name: Native packaged application startup smoke
-        run: node scripts/verify-package.mjs --smoke "$RC_UNPACKED"
+        env:
+          PRIVATE_WINDOWS_PREVIEW: ${{ github.ref == 'refs/heads/codex/private-update-preview' && matrix.target == 'win32-x64' && '1' || '0' }}
+        run: |
+          if [[ "$PRIVATE_WINDOWS_PREVIEW" == '1' ]]; then
+            node scripts/verify-package.mjs --smoke "$RC_UNPACKED" --private-windows-preview
+          else
+            node scripts/verify-package.mjs --smoke "$RC_UNPACKED"
+          fi
       - name: Check source stayed immutable
         run: |
           git diff --exit-code

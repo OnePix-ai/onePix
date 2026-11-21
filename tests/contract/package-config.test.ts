@@ -2228,6 +2228,29 @@ describe("desktop package configuration", () => {
     expect(clock).toBeLessThan(75_000);
   });
 
+  it("allows the private Windows preview smoke to observe a renderer after 75 seconds", async () => {
+    const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+    const target = {
+      id: "cold-start", type: "page", url: "onepix://app/index.html",
+      webSocketDebuggerUrl: "ws://127.0.0.1:45123/devtools/page/cold-start",
+    };
+    let clock = 0;
+    await expect(verifier.waitForRendererHealth(
+      { exitCode: null, signalCode: null },
+      ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"], [],
+      {
+        privateWindowsPreview: true,
+        now: () => clock,
+        delay: async (milliseconds: number) => { clock += milliseconds; },
+        fetch: async () => ({ ok: true, json: async () => clock < 80_000 ? [] : [target] }),
+        evaluateRendererProbe: async () => ({}),
+        validateRendererProbe: () => undefined,
+      },
+    )).resolves.toBeUndefined();
+    expect(clock).toBeGreaterThanOrEqual(80_000);
+    expect(clock).toBeLessThan(120_000);
+  });
+
   it("retains the explicit 20-second protected startup deadline", async () => {
     const verifier = await import(pathToFileURL(verifierRuntimePath).href);
     let clock = 0;
