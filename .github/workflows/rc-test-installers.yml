@@ -8,7 +8,7 @@ on:
         type: string
         required: true
       source_sha:
-        description: Exact main commit to build
+        description: Exact committed source SHA to build
         type: string
         required: true
 
@@ -27,7 +27,10 @@ env:
 
 jobs:
   package:
-    if: github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/main'
+    if: >-
+      github.repository == 'OnePix-ai/onePix' &&
+      (github.ref == 'refs/heads/main' ||
+       (github.event.repository.private == true && github.ref == 'refs/heads/codex/rc.3-installers'))
     name: Test installer (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
