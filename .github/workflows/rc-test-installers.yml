@@ -141,6 +141,7 @@ jobs:
       - name: Verify actual unpacked application
         run: node scripts/verify-package.mjs "$RC_UNPACKED"
       - name: Native packaged application startup smoke
+        timeout-minutes: 7
         env:
           PRIVATE_WINDOWS_PREVIEW: ${{ github.ref == 'refs/heads/codex/private-update-preview' && matrix.target == 'win32-x64' && '1' || '0' }}
         run: |

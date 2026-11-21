@@ -143,6 +143,7 @@ const CDP_TIMEOUT_MS = 3_000;
 let rendererProbeSequence = 0;
 const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
+const PRIVATE_WINDOWS_PREVIEW_EXIT_TIMEOUT_MS = 30_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
 // Electron's root Chromium license inventory exceeds 16 MiB. Read and audit it
@@ -5503,13 +5504,18 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget, pri
   let cleanupFailure;
   if (child !== undefined) {
     try {
-      await terminateProcessTree(child, context.platform);
+      await terminateProcessTree(child, context.platform, privateWindowsPreview);
     } catch (error) {
       cleanupFailure = error;
     }
   }
   if (cleanupFailure === undefined) {
     await rm(profilePath, { force: true, recursive: true });
+  } else {
+    // Preserve diagnostics and let CI report the failure even if an owned child is still alive.
+    child?.stdout?.destroy();
+    child?.stderr?.destroy();
+    child?.unref();
   }
   if (
     output.length > 0 &&
@@ -6645,10 +6651,11 @@ export function validateRendererProbe(probe, expectedTemplates) {
   }
 }
 
-async function terminateProcessTree(child, platform) {
+async function terminateProcessTree(child, platform, privateWindowsPreview) {
+  const exitTimeoutMs = privateWindowsPreview ? PRIVATE_WINDOWS_PREVIEW_EXIT_TIMEOUT_MS : PROCESS_EXIT_TIMEOUT_MS;
   await terminateProviderCoreProcessTree(child, {
-    forceTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
-    gracefulTerminationMs: PROCESS_EXIT_TIMEOUT_MS,
+    forceTerminationMs: exitTimeoutMs,
+    gracefulTerminationMs: exitTimeoutMs,
     ownedProcessGroup: false,
     platform,
   });

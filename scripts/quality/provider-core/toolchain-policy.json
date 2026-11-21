@@ -76,7 +76,7 @@
       ],
       "path": ".github/workflows/rc-test-installers.yml",
       "setupCount": 0,
-      "sha256": "ef0b6dde0298dae48e827adadc23f2504875f3c86e90ba2ee05b0a93ec49647e"
+      "sha256": "cb287853d932e7e8601ebb144195767b2dcb5c1609c3892b33e35d07d76ce155"
     },
     {
       "actions": [
