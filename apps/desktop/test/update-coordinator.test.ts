@@ -117,6 +117,19 @@ async function readyHarness() {
 }
 
 describe("UpdateCoordinator", () => {
+  it("opens a manual install page and keeps the candidate available without download state", async () => {
+    const { adapter, coordinator } = harness();
+    const release = { manual_install: true } as const;
+    adapter.checkPlans.push(Promise.resolve({
+      channel: "stable", generation: 1, state: "available", version: "0.2.0", release,
+    }));
+    expect(await coordinator.check()).toMatchObject({ state: "available", release });
+    expect(await coordinator.download()).toMatchObject({ state: "available", release });
+    expect(adapter.downloadCalls).toEqual(["0.2.0"]);
+    await coordinator.restartAndInstall();
+    expect(adapter.installCalls).toBe(0);
+    await coordinator.dispose();
+  });
   it("holds installation admission until the native operation fails", async () => {
     const { adapter, coordinator } = await readyHarness();
     const native = deferred<never>(); adapter.installPlan = native.promise;

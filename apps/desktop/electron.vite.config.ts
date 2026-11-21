@@ -160,6 +160,9 @@ export default defineConfig({
   main: {
     define: {
       __ONEPIX_UPDATE_SIGNATURE_POLICY__: JSON.stringify(updateSignaturePolicy),
+      __ONEPIX_PRIVATE_PREVIEW_UPDATES__: JSON.stringify(
+        updateSignaturePolicy === "unsigned" && process.env.ONEPIX_PRIVATE_PREVIEW_UPDATES === "1",
+      ),
       "process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"),
       "process.env.WS_NO_UTF_8_VALIDATE": JSON.stringify("1"),
     },

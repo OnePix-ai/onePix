@@ -34,6 +34,21 @@ quiet. Development and unsigned builds keep automatic updates disabled. Protecte
 macOS packaging already includes both DMG and ZIP with signing/notarization; only
 published verified release bytes and matching channel metadata are eligible.
 
+## Private RC Update Check
+
+The private acceptance build can query onePix Releases from the Main process.
+Provide a tester-owned GitHub credential scoped to the onePix repository with
+Contents read access in the `ONEPIX_PREVIEW_GITHUB_TOKEN` process environment.
+Main takes the credential out of its environment before initializing its child
+processes. The check looks for a newer RC with an installer for the current
+architecture. The download button opens the corresponding GitHub Release in
+the system browser for manual installation.
+
+Install rc.4 and use **Check for Updates** after rc.5 is published. Confirm
+that onePix shows rc.5 and opens its release page, then install rc.5. Keep the
+credential in the tester's launch session. The build only receives the preview
+feature flag.
+
 ## Publish A Candidate
 
 1. Complete the [release candidate runbook](release-candidate.md).

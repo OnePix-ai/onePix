@@ -12,6 +12,7 @@ const updateReleaseVersionSchema = z.string().max(128).refine(
 );
 
 export const updateErrorCodeSchema = z.enum([
+  "AUTH_REQUIRED",
   "NETWORK",
   "INTEGRITY",
   "SIGNATURE",
@@ -25,6 +26,7 @@ const commonStatus = {
   schema_version: z.literal(1),
 };
 export const updateReleaseMetadataSchema = z.object({
+  manual_install: z.literal(true).optional(),
   published_at: z.iso.datetime().optional(),
   notes: z.string().max(16_384).optional(),
 }).strict();

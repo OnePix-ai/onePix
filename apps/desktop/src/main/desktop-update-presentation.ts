@@ -12,6 +12,7 @@ interface PresentationDependencies {
 }
 
 const errors: Record<UpdateErrorCode, readonly [string, string]> = {
+  AUTH_REQUIRED: ["请为私有预览版配置此仓库的只读 GitHub 凭据后重新打开 onePix。", "Configure a read-only GitHub credential for this repository and reopen onePix."],
   NETWORK: ["无法连接更新服务，请检查网络后重试。", "Could not reach the update service. Check your connection and try again."],
   INTEGRITY: ["更新文件校验失败，请重新检查更新。", "The update failed integrity verification. Check for updates again."],
   SIGNATURE: ["更新签名验证失败，无法安装。", "The update signature could not be verified. Installation is blocked."],
@@ -84,7 +85,8 @@ export class DesktopUpdatePresentation {
     if (this.#installing && (status.state === "ready" || status.state === "deferred")) return;
     const offer = status.state === "available" || status.state === "ready" || status.state === "deferred";
     const operationFailure = status.state === "error" &&
-      (["downloading", "ready", "deferred"].includes(previous.state) || this.#installationRequested);
+      (["downloading", "ready", "deferred"].includes(previous.state) || this.#installationRequested ||
+       (previous.state === "available" && previous.release?.manual_install === true));
     if (status.state === "error" || status.state === "deferred") this.#installationRequested = false;
     if ((!offer || (this.#manual && status.state === "available")) && !operationFailure) return;
     if ("version" in status) {
@@ -124,9 +126,15 @@ export class DesktopUpdatePresentation {
     switch (status.state) {
       case "available":
         message = text("onePix 新版本已发布", "A new version of onePix is available");
-        detail = text(`当前版本 ${status.current_version}，新版本 ${status.version}。是否在后台下载更新？`,
-          `Current version: ${status.current_version}. New version: ${status.version}. Download the update in the background?`);
-        buttons = [text("更新", "Update"), text("取消", "Cancel")];
+        if (status.release?.manual_install === true) {
+          detail = text(`当前版本 ${status.current_version}，新版本 ${status.version}。请在 GitHub 下载安装包后手动安装。`,
+            `Current version: ${status.current_version}. New version: ${status.version}. Download the installer on GitHub and install it manually.`);
+          buttons = [text("打开下载页", "Open Download Page"), text("取消", "Cancel")];
+        } else {
+          detail = text(`当前版本 ${status.current_version}，新版本 ${status.version}。是否在后台下载更新？`,
+            `Current version: ${status.current_version}. New version: ${status.version}. Download the update in the background?`);
+          buttons = [text("更新", "Update"), text("取消", "Cancel")];
+        }
         break;
       case "ready":
       case "deferred":

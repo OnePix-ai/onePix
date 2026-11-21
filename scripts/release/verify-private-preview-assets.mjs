@@ -3,7 +3,7 @@ import { constants } from "node:fs";
 import { copyFile, lstat, open, readdir, realpath, unlink } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-const version = "0.1.0-rc.3";
+const previewVersions = new Set(["0.1.0-rc.4", "0.1.0-rc.5"]);
 const targets = [
   { target: "darwin-arm64", platform: "mac-arm64", extensions: ["dmg", "zip"] },
   { target: "darwin-x64", platform: "mac-x64", extensions: ["dmg", "zip"] },
@@ -19,7 +19,7 @@ function invariant(condition, message) {
   if (!condition) throw new Error(message);
 }
 
-function artifactName(target, revision) {
+function artifactName(version, target, revision) {
   return `onepix-${version}-${target}-unsigned-${revision}`;
 }
 
@@ -69,8 +69,8 @@ async function hashFile(path, limit, { collect = false } = {}) {
   }
 }
 
-async function verifyTarget(root, revision, { target, platform, extensions }) {
-  const directory = join(root, artifactName(target, revision));
+async function verifyTarget(root, version, revision, { target, platform, extensions }) {
+  const directory = join(root, artifactName(version, target, revision));
   invariant(await physicalDirectory(directory, target) === directory, `${target} artifact leaves the download root`);
   const names = extensions.map(extension => `onePix-${version}-${platform}-unsigned.${extension}`);
   await exactEntries(directory, [...names, buildInfoName, checksumsName], target);
@@ -146,8 +146,9 @@ async function stageRelease(stage, releaseFiles) {
 }
 
 async function main(args) {
-  invariant(args.length === 4, "Usage: node /private/tmp/onepix-rc3-verify-assets.mjs <run-id> <full-source-sha> <run-download-root> <empty-stage>");
-  const [runIdText, revision, downloadPath, stagePath] = args;
+  invariant(args.length === 5, "Usage: node scripts/release/verify-private-preview-assets.mjs <version> <run-id> <full-source-sha> <run-download-root> <empty-stage>");
+  const [version, runIdText, revision, downloadPath, stagePath] = args;
+  invariant(previewVersions.has(version), "private preview version must be 0.1.0-rc.4 or 0.1.0-rc.5");
   const runId = Number(runIdText);
   invariant(/^[1-9][0-9]*$/u.test(runIdText) && Number.isSafeInteger(runId), "run ID must be a valid GitHub run number");
   invariant(/^[0-9a-f]{40}$/u.test(revision), "source SHA must be a full lowercase Git commit SHA");
@@ -155,9 +156,9 @@ async function main(args) {
   const stage = await physicalDirectory(resolve(stagePath), "staging directory");
   invariant(!inside(downloads, stage) && !inside(stage, downloads), "downloads and stage must be separate directories");
   await exactEntries(stage, [], "staging directory");
-  await exactEntries(downloads, targets.map(({ target }) => artifactName(target, revision)), "artifact root");
+  await exactEntries(downloads, targets.map(({ target }) => artifactName(version, target, revision)), "artifact root");
   const verified = [];
-  for (const target of targets) verified.push(await verifyTarget(downloads, revision, target));
+  for (const target of targets) verified.push(await verifyTarget(downloads, version, revision, target));
   const releaseFiles = verified.flatMap(result => result.releaseFiles);
   await stageRelease(stage, releaseFiles);
   const describe = ({ name, bytes, sha256 }) => ({ name, bytes, sha256 });

@@ -175,6 +175,19 @@ describe("desktop update adapter boundary", () => {
     expect(createEnabled).not.toHaveBeenCalled();
   });
 
+  it("selects private preview discovery only on an opted-in unsigned package", () => {
+    const createPrivatePreview = vi.fn(() => new DisabledUpdateAdapter());
+    const createEnabled = vi.fn(() => new DisabledUpdateAdapter());
+    const policy = { createEnabled, createPrivatePreview, fixtureMode: "none" as const };
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "unsigned" });
+    expect(createPrivatePreview).toHaveBeenCalledOnce();
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: false, signaturePolicy: "unsigned" });
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "unsigned", fixtureMode: "disabled" });
+    expect(createPrivatePreview).toHaveBeenCalledOnce();
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "protected" });
+    expect(createEnabled).toHaveBeenCalledOnce();
+  });
+
   it("configures one fixed GitHub feed with automatic actions disabled", async () => {
     const updater = new FakeUpdater();
     const adapter = new ElectronUpdateAdapter({

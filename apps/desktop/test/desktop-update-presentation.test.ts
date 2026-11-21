@@ -30,6 +30,18 @@ function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version:
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe("native update presentation", () => {
+  it("offers to open the GitHub download page for a manual preview", async () => {
+    const status = { ...available, release: { manual_install: true } } as const;
+    const h = harness();
+    h.responses.push(0);
+    h.updates.download.mockResolvedValueOnce(status);
+    h.emit(status);
+    await settle();
+    expect(h.dialogs[0]?.buttons).toEqual(["打开下载页", "取消"]);
+    expect(h.updates.download).toHaveBeenCalledOnce();
+    expect(h.updates.restartAndInstall).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
   it("offers an already available startup result even if it predates the subscription", async () => {
     const h = harness(available);
     await settle();

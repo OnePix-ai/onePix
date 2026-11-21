@@ -14,6 +14,7 @@ interface UpdateStatusProps {
 }
 
 const errorMessages: Readonly<Record<UpdateErrorCode, MessageKey>> = {
+  AUTH_REQUIRED: "updates.error.AUTH_REQUIRED",
   CHANNEL: "updates.error.CHANNEL",
   INTEGRITY: "updates.error.INTEGRITY",
   NETWORK: "updates.error.NETWORK",
@@ -75,7 +76,11 @@ function actionLabel(
   t: Translate,
 ): string {
   if (action === "retry") return t("common.retry");
-  if (action === "download") return t("updates.action.download");
+  if (action === "download") {
+    return t(status.state === "available" && status.release?.manual_install === true
+      ? "updates.action.openDownloadPage"
+      : "updates.action.download");
+  }
   if (action === "install") return t("updates.action.install");
   return status.state === "not_available"
     ? t("updates.action.checkAgain")

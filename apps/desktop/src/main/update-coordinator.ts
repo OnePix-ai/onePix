@@ -106,6 +106,14 @@ function belongsToChannel(version: ParsedVersion, channel: UpdateChannel): boole
   return channel === "stable" ? version.rc === undefined : version.rc !== undefined;
 }
 
+export function compareUpdateVersions(left: string, right: string, channel: UpdateChannel): number | undefined {
+  const candidate = parseVersion(left);
+  const installed = parseVersion(right);
+  if (candidate === undefined || installed === undefined ||
+    !belongsToChannel(candidate, channel) || !belongsToChannel(installed, channel)) return undefined;
+  return compareVersions(candidate, installed);
+}
+
 function exactKeys(value: object, keys: readonly string[]): boolean {
   return Object.keys(value).sort().join("\n") === [...keys].sort().join("\n");
 }
@@ -204,7 +212,9 @@ export class UpdateCoordinator {
   check(): Promise<UpdateStatusV1> {
     if (this.#disposed) return Promise.resolve(this.#unavailableAfterDispose());
     if (this.#checkOperation !== undefined) return this.#checkOperation;
-    if (["available", "downloading", "ready", "deferred"].includes(this.#status.state)) {
+    const manualOffer = this.#status.state === "available" && this.#status.release?.manual_install === true;
+    if (this.#downloadOperation !== undefined ||
+      (!manualOffer && ["available", "downloading", "ready", "deferred"].includes(this.#status.state))) {
       return Promise.resolve(this.#status);
     }
     const operation = this.#runCheck();
@@ -226,13 +236,15 @@ export class UpdateCoordinator {
       return Promise.resolve(this.#fail("STATE", false, "download", undefined));
     }
     const version = this.#status.version;
-    this.#setStatus({
-      current_version: this.#dependencies.currentVersion,
-      percent: 0,
-      schema_version: 1,
-      state: "downloading",
-      version,
-    });
+    if (this.#status.release?.manual_install !== true) {
+      this.#setStatus({
+        current_version: this.#dependencies.currentVersion,
+        percent: 0,
+        schema_version: 1,
+        state: "downloading",
+        version,
+      });
+    }
     const operation = this.#runDownload(version);
     this.#downloadOperation = operation;
     void operation.then(() => {
