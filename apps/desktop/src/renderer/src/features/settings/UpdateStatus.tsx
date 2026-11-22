@@ -1,16 +1,16 @@
 import { Download, RefreshCw, RotateCcw } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useId } from "react";
 
 import type { UpdateErrorCode, UpdateStatusV1 } from "@onepix/contracts";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey, Translate } from "../../localization/core.js";
 
-type UpdateApi = Window["onePix"]["updates"];
-type UpdateAction = "check" | "download" | "install" | "retry";
+import type { UpdateAction, useUpdateStatus } from "./useUpdateStatus.js";
 
 interface UpdateStatusProps {
-  readonly api: UpdateApi;
+  readonly preference?: React.ReactNode;
+  readonly updates: ReturnType<typeof useUpdateStatus>;
 }
 
 const errorMessages: Readonly<Record<UpdateErrorCode, MessageKey>> = {
@@ -42,7 +42,9 @@ function messageFor(status: UpdateStatusV1, t: Translate): string {
         version: status.version,
       });
     case "ready":
-      return t("updates.state.ready", { version: status.version });
+      return t(status.release?.manual_install === true
+        ? "updates.state.installerReady"
+        : "updates.state.ready", { version: status.version });
     case "deferred":
       return t("updates.state.deferred", { version: status.version });
     case "error":
@@ -57,7 +59,7 @@ function actionFor(status: UpdateStatusV1): UpdateAction | undefined {
     case "not_available":
       return "check";
     case "available":
-      return "download";
+      return status.release?.automatic_download === true ? undefined : "download";
     case "ready":
     case "deferred":
       return "install";
@@ -76,88 +78,26 @@ function actionLabel(
 ): string {
   if (action === "retry") return t("common.retry");
   if (action === "download") return t("updates.action.download");
-  if (action === "install") return t("updates.action.install");
+  if (action === "install") {
+    return t((status.state === "ready" || status.state === "deferred") &&
+      status.release?.manual_install === true
+      ? "updates.action.installUpdate"
+      : "updates.action.install");
+  }
   return status.state === "not_available"
     ? t("updates.action.checkAgain")
     : t("updates.action.check");
 }
 
-export function UpdateStatus({ api }: UpdateStatusProps): React.JSX.Element {
+export function UpdateStatus({ preference, updates }: UpdateStatusProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const headingId = useId();
-  const mounted = useRef(false);
-  const [loadFailed, setLoadFailed] = useState(false);
-  const [pending, setPending] = useState(false);
-  const [status, setStatus] = useState<UpdateStatusV1>();
-
-  useEffect(() => {
-    let active = true;
-    let eventSeen = false;
-    let subscriptionReady = false;
-    let unsubscribe = (): void => undefined;
-    mounted.current = true;
-    try {
-      const dispose = api.subscribe((next) => {
-        if (!active) return;
-        eventSeen = true;
-        setLoadFailed(false);
-        setStatus(next);
-      });
-      if (typeof dispose !== "function") throw new TypeError("Update subscription failed");
-      unsubscribe = dispose;
-      subscriptionReady = true;
-    } catch {
-      setLoadFailed(true);
-      setStatus(undefined);
-    }
-    void api.get().then(
-      (initial) => {
-        if (!active || eventSeen || !subscriptionReady) return;
-        setLoadFailed(false);
-        setStatus(initial);
-      },
-      () => {
-        if (active && !eventSeen) setLoadFailed(true);
-      },
-    );
-    return () => {
-      active = false;
-      mounted.current = false;
-      try {
-        unsubscribe();
-      } catch {
-        // Renderer ownership is already cleared; native cleanup is best effort.
-      }
-    };
-  }, [api]);
+  const { loadFailed, pending, runAction, status } = updates;
 
   const action = loadFailed || status === undefined ? undefined : actionFor(status);
   const label = status === undefined || action === undefined
     ? undefined
     : actionLabel(status, action, t);
-
-  const runAction = async (): Promise<void> => {
-    if (status === undefined || action === undefined || pending) return;
-    setPending(true);
-    try {
-      const next = action === "download"
-        ? await api.download()
-        : action === "install"
-        ? await api.restartAndInstall()
-        : await api.check();
-      if (mounted.current) {
-        setLoadFailed(false);
-        setStatus(next);
-      }
-    } catch {
-      if (mounted.current) {
-        setStatus(undefined);
-        setLoadFailed(true);
-      }
-    } finally {
-      if (mounted.current) setPending(false);
-    }
-  };
 
   const currentVersion = status?.current_version ?? "-";
   const release = status !== undefined && "release" in status ? status.release : undefined;
@@ -216,13 +156,14 @@ export function UpdateStatus({ api }: UpdateStatusProps): React.JSX.Element {
           />
         )}
       </div>
-      {label === undefined ? null : (
+      {preference}
+      {action === undefined || label === undefined ? null : (
         <button
           className={action === "retry"
             ? "secondary-button update-status__action"
             : "action-button update-status__action"}
           disabled={pending}
-          onClick={() => void runAction()}
+          onClick={() => void runAction(action)}
           title={label}
           type="button"
         >
@@ -231,5 +172,34 @@ export function UpdateStatus({ api }: UpdateStatusProps): React.JSX.Element {
         </button>
       )}
     </section>
+  );
+}
+
+export function UpdateReminder({ updates }: Pick<UpdateStatusProps, "updates">): React.JSX.Element | null {
+  const { t } = useI18n();
+  const { dismissReminder, pending, reminder, runAction } = updates;
+  if (reminder === undefined) return null;
+  const action = reminder.state === "available" ? "download" : "install";
+  return (
+    <aside aria-label={t("updates.reminder")} className="update-reminder">
+      <p aria-live="polite">
+        {t(action === "download" ? "updates.state.available" : "updates.state.ready", {
+          version: reminder.version,
+        })}
+      </p>
+      <div className="update-reminder__actions">
+        <button className="secondary-button" onClick={() => void dismissReminder()} type="button">
+          {t("updates.action.later")}
+        </button>
+        <button
+          className="action-button"
+          disabled={pending}
+          onClick={() => void runAction(action)}
+          type="button"
+        >
+          {actionLabel(reminder, action, t)}
+        </button>
+      </div>
+    </aside>
   );
 }

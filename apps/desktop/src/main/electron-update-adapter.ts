@@ -10,6 +10,14 @@ import { UpdateAdapterFailure } from "./update-coordinator.js";
 
 type NativeUpdaterEvent = "download-progress" | "error" | "update-downloaded";
 type NativeUpdaterListener = (...args: unknown[]) => void;
+interface NativeCancellationToken { cancel(): void }
+
+interface NativeDownload {
+  readonly version: string;
+  cancelled: boolean;
+  started: boolean;
+  token?: NativeCancellationToken;
+}
 
 export interface ElectronUpdaterPort {
   allowDowngrade: boolean;
@@ -17,7 +25,7 @@ export interface ElectronUpdaterPort {
   autoInstallOnAppQuit: boolean;
   channel: string | null;
   checkForUpdates(): Promise<unknown>;
-  downloadUpdate(): Promise<unknown>;
+  downloadUpdate(token?: NativeCancellationToken): Promise<unknown>;
   logger: unknown;
   on(event: NativeUpdaterEvent, listener: NativeUpdaterListener): void;
   quitAndInstall(isSilent: boolean, isForceRunAfter: boolean): void;
@@ -138,6 +146,14 @@ function eventVersion(value: unknown): string | undefined {
   return reflectString(value, "version");
 }
 
+function cancellationToken(result: unknown): NativeCancellationToken | undefined {
+  if (result === null || typeof result !== "object") return undefined;
+  const token: unknown = Reflect.get(result, "cancellationToken");
+  return token !== null && typeof token === "object" && typeof Reflect.get(token, "cancel") === "function"
+    ? token as NativeCancellationToken
+    : undefined;
+}
+
 function progressPercent(value: unknown): number | undefined {
   if (value === null || typeof value !== "object") return undefined;
   try {
@@ -160,6 +176,11 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
   }> = [];
   #candidateVersion: string | undefined;
   #disposed = false;
+  #downloadToken: NativeCancellationToken | undefined;
+  #refreshDownloadToken = false;
+  #downloadTail = Promise.resolve();
+  #requestedDownload: NativeDownload | undefined;
+  #nativeDownload: NativeDownload | undefined;
   #generation = 0;
   #updater: ElectronUpdaterPort | undefined;
   #updaterOperation: Promise<ElectronUpdaterPort> | undefined;
@@ -171,8 +192,12 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
 
   async check(): Promise<AdapterUpdateObservation> {
     this.#requireAvailable();
+    await this.#downloadTail;
+    this.#requireAvailable();
     this.#generation += 1;
     this.#candidateVersion = undefined;
+    this.#downloadToken = undefined;
+    this.#refreshDownloadToken = false;
     const generation = this.#generation;
     let result: unknown;
     try {
@@ -189,6 +214,7 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
       throw new UpdateAdapterFailure("STATE", false, result);
     }
     this.#candidateVersion = version;
+    this.#downloadToken = cancellationToken(result);
     const release = releaseMetadata(result);
     return {
       ...(release === undefined ? {} : { release }),
@@ -201,15 +227,56 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
 
   async download(version: string): Promise<void> {
     this.#requireAvailable();
-    if (version !== this.#candidateVersion || this.#updater === undefined) {
+    const updater = this.#updater;
+    if (version !== this.#candidateVersion || updater === undefined || this.#requestedDownload?.cancelled === false) {
       throw new UpdateAdapterFailure("STATE", false);
     }
-    try {
-      await this.#updater.downloadUpdate();
-    } catch (error) {
-      throw nativeFailure(error);
+    const request: NativeDownload = { version, cancelled: false, started: false };
+    this.#requestedDownload = request;
+    const operation = this.#downloadTail.then(() => this.#runDownload(updater, request)).finally(() => {
+      if (this.#requestedDownload === request) this.#requestedDownload = undefined;
+    });
+    this.#downloadTail = operation.catch(() => undefined);
+    return operation;
+  }
+
+  cancelDownload(version: string): boolean {
+    const request = this.#requestedDownload;
+    if (request === undefined || request.version !== version || request.cancelled ||
+        (request.started && request.token === undefined)) return false;
+    request.cancelled = true;
+    if (request.token !== undefined) {
+      this.#downloadToken = undefined;
+      this.#refreshDownloadToken = true;
+      request.token.cancel();
     }
+    return true;
+  }
+
+  async #runDownload(updater: ElectronUpdaterPort, request: NativeDownload): Promise<void> {
+    if (request.cancelled) return;
     this.#requireAvailable();
+    this.#nativeDownload = request;
+    try {
+      if (this.#refreshDownloadToken) {
+        const result = await updater.checkForUpdates();
+        if (request.cancelled) return;
+        if (updateAvailability(result) !== true || request.version !== updateVersion(result)) {
+          throw new UpdateAdapterFailure("STATE", true);
+        }
+        this.#downloadToken = cancellationToken(result);
+        this.#refreshDownloadToken = false;
+      }
+      this.#requireAvailable();
+      request.started = true;
+      if (this.#downloadToken !== undefined) request.token = this.#downloadToken;
+      await updater.downloadUpdate(request.token);
+    } catch (error) {
+      if (request.cancelled) return;
+      throw nativeFailure(error);
+    } finally {
+      this.#nativeDownload = undefined;
+    }
   }
 
   install(): Promise<never> {
@@ -233,6 +300,7 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
 
   async dispose(): Promise<void> {
     if (this.#disposed) return;
+    if (this.#requestedDownload !== undefined) this.cancelDownload(this.#requestedDownload.version);
     this.#disposed = true;
     this.#listeners.clear();
     const operation = this.#updaterOperation;
@@ -280,6 +348,7 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
       updater.allowDowngrade = false;
       updater.setFeedURL({ ...githubFeedIdentity, channel: nativeChannel });
       this.#attach(updater, "download-progress", (value) => {
+        if (this.#nativeDownload?.cancelled) return;
         const percent = progressPercent(value);
         const version = this.#candidateVersion;
         if (percent === undefined || version === undefined) {
@@ -294,6 +363,7 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
         });
       });
       this.#attach(updater, "update-downloaded", (value) => {
+        if (this.#nativeDownload?.cancelled) return;
         const version = eventVersion(value);
         if (version === undefined) {
           this.#emitFailure(new UpdateAdapterFailure("STATE", false, value));
@@ -309,6 +379,7 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
         });
       });
       this.#attach(updater, "error", (error) => {
+        if (this.#nativeDownload?.cancelled) return;
         this.#emitFailure(nativeFailure(error));
       });
     } catch (error) {

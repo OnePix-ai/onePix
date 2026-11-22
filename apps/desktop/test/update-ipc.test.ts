@@ -104,6 +104,11 @@ class FakeUpdates {
     return IDLE;
   });
 
+  dismissReminder = vi.fn((): UpdateStatusV1 => {
+    this.calls.push("dismissReminder");
+    return IDLE;
+  });
+
   download = vi.fn(async () => {
     this.calls.push("download");
     return IDLE;
@@ -175,12 +180,13 @@ function handlerFor(value: ReturnType<typeof harness>, channel: string): IpcHand
 const methods = [
   [ipcChannels.updatesGet, "get"],
   [ipcChannels.updatesCheck, "check"],
+  [ipcChannels.updatesDismissReminder, "dismissReminder"],
   [ipcChannels.updatesDownload, "download"],
   [ipcChannels.updatesRestartAndInstall, "restartAndInstall"],
 ] as const;
 
 describe("update IPC", () => {
-  it("registers exactly four update invokes and one status ingress", () => {
+  it("registers five update invokes and one status ingress", () => {
     const value = harness();
     const registration = registerIpcHandlers(value.dependencies);
 
@@ -240,6 +246,19 @@ describe("update IPC", () => {
       });
     }
     expect(value.updates.calls).toEqual([]);
+  });
+
+  it("returns the ready installer status when dismissing a reminder", async () => {
+    const value = harness();
+    registerIpcHandlers(value.dependencies);
+    const ready = { ...IDLE, state: "ready", version: "0.2.0" } as const;
+    value.updates.dismissReminder.mockReturnValueOnce(ready);
+
+    await expect(handlerFor(value, ipcChannels.updatesDismissReminder)(value.event, {}))
+      .resolves.toEqual({ ok: true, value: ready });
+    expect(value.updates.dismissReminder).toHaveBeenCalledExactlyOnceWith();
+    expect(value.updates.download).not.toHaveBeenCalled();
+    expect(value.updates.restartAndInstall).not.toHaveBeenCalled();
   });
 
   it("revokes status delivery on navigation and teardown", async () => {

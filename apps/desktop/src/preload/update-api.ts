@@ -9,6 +9,7 @@ import type { IpcRendererPort } from "./ipc-renderer-port.js";
 
 type UpdateCommandChannel =
   | typeof ipcChannels.updatesCheck
+  | typeof ipcChannels.updatesDismissReminder
   | typeof ipcChannels.updatesDownload
   | typeof ipcChannels.updatesGet
   | typeof ipcChannels.updatesRestartAndInstall;
@@ -22,6 +23,7 @@ export type UpdateInvoker = (
 export interface UpdatesApi {
   get(): Promise<UpdateStatusV1>;
   check(): Promise<UpdateStatusV1>;
+  dismissReminder(): Promise<UpdateStatusV1>;
   download(): Promise<UpdateStatusV1>;
   restartAndInstall(): Promise<UpdateStatusV1>;
   subscribe(listener: UpdateListener): () => void;
@@ -159,6 +161,7 @@ export function createUpdatesApi(
   return Object.freeze({
     get: () => invoke(ipcChannels.updatesGet, {}),
     check: () => invoke(ipcChannels.updatesCheck, {}),
+    dismissReminder: () => invoke(ipcChannels.updatesDismissReminder, {}),
     download: () => invoke(ipcChannels.updatesDownload, {}),
     restartAndInstall: () =>
       invoke(ipcChannels.updatesRestartAndInstall, {}),

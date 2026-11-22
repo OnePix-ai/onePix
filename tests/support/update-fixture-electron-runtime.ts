@@ -14,6 +14,7 @@ export interface UpdateFixtureElectronRuntimeOptions {
 
 export interface UpdateFixtureElectronRuntime {
   check(): Promise<UpdateStatusV1>;
+  dismissReminder(): UpdateStatusV1;
   dispose(): Promise<void>;
   download(): Promise<UpdateStatusV1>;
   get(): UpdateStatusV1;
@@ -47,6 +48,7 @@ export async function createUpdateFixtureElectronRuntime(
 
   return Object.freeze({
     check: () => coordinator.check(),
+    dismissReminder: () => coordinator.dismissReminder(),
     async dispose() {
       if (disposed) return;
       disposed = true;

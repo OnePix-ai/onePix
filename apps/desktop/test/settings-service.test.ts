@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   themePreferenceSchema,
@@ -88,6 +88,24 @@ describe("PersistentSettingsService", () => {
       .toEqual(updated);
   });
 
+  it("preserves reminder counts across ordinary setting writes and reconstruction", async () => {
+    const service = createService();
+    const version = "1.0.0";
+    const result = await Promise.all([
+      service.incrementUpdateReminderCount(version),
+      service.update({ update_auto_download: false, update_reminder_counts: { [version]: 0 } }),
+      service.incrementUpdateReminderCount(version),
+      service.incrementUpdateReminderCount(version),
+    ]);
+    expect(result).toEqual([true, { update_auto_download: false }, true, false]);
+    const reopened = createService();
+    await expect(reopened.get()).resolves.toEqual({ update_auto_download: false });
+    await expect(reopened.getUpdateReminderCount(version)).resolves.toBe(2);
+    await expect(reopened.getUpdateReminderCount("1.0.1")).resolves.toBe(0);
+    await reopened.decrementUpdateReminderCount(version);
+    await expect(createService().getUpdateReminderCount(version)).resolves.toBe(1);
+  });
+
   it("defines closed theme and bounded workspace panel preferences", () => {
     expect(themePreferenceSchema.options).toEqual(["system", "light", "dark"]);
     expect(workspacePanelPreferencesSchema.parse({
@@ -148,8 +166,7 @@ describe("PersistentSettingsService", () => {
 
     const first = service.update({ theme: "dark" });
     const second = service.update({ theme: "light" });
-    await Promise.resolve();
-    expect(file.writes).toHaveLength(1);
+    await vi.waitFor(() => expect(file.writes).toHaveLength(1));
 
     file.writeGate = undefined;
     releaseFirst?.();

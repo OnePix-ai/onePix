@@ -12,27 +12,49 @@ onePix has exactly two update channels: `rc` and `stable`.
 - The update feed owner and repository are fixed in Electron Main. Renderer and
   Preload cannot supply a URL, repository, token, or installer command.
 
-The Preload surface remains exactly `check`, `download`, `get`,
+Preload exposes `check`, `dismissReminder`, `download`, `get`,
 `restartAndInstall`, and `subscribe`. Update status stays inline in the existing Settings project-information panel,
-including optional release date and bounded plain-text notes. A Main-owned native
-dialog offers new releases after startup and verified installation after download.
-Cancel/Later only dismisses that offer for the current session; manual menu checks
-and Settings actions remain available. Downloads and installation require separate
-consent. Active tasks defer installation until the user retries after they finish.
+including optional release date and bounded plain-text notes. Packaged builds
+check for updates after startup. **Automatically download updates** is on by
+default. Turning it off leaves the **Download update** action available in
+Settings. The Settings entry shows **Update available** when an update is found
+and **Update ready** after the download is verified.
+
+onePix shows an in-app reminder once the main window is in the foreground and no
+tasks are running. **Later** dismisses it until the app fully exits and reopens.
+Each launch shows at most one reminder, and each update version can be offered
+twice. Installation requires a user action, and active tasks defer installation
+until the user retries.
 The activity gate includes native execution lifetimes (including accepted background
 work), current task-session/Agent planning and pending Main/direct/batch requests.
-Settled native ownership releases stale planning projections after failures. Once a verified installation starts, new Utility work
-is refused until installation fails or the application exits; this also covers
-macOS native verification before the delayed quit. Errors from Settings-origin
-installation receive the same native feedback. GitHub HTML notes are converted to
+Settled native ownership releases stale planning projections after failures.
+The managed installer refuses new Utility work once installation starts and
+until the install fails or onePix quits. This includes macOS native verification
+before the delayed quit. GitHub HTML notes are converted to
 bounded inert text before display.
 
 The native application menu and dialogs follow persisted `ui_language` (Chinese,
 English, or system), including About onePix and Check for Updates. Manual checks
-report no update, progress, deferral, and failures; background check failures remain
-quiet. Development and unsigned builds keep automatic updates disabled. Protected
-macOS packaging already includes both DMG and ZIP with signing/notarization; only
-published verified release bytes and matching channel metadata are eligible.
+report no update, progress, deferral, and failures. Background check failures
+remain quiet. Development builds keep the updater disabled. Protected macOS
+packages include both DMG and ZIP with signing and notarization. The managed
+update can install only verified bytes from its channel.
+
+## Public Installer Updates
+
+Packaged builds without Developer ID or Authenticode use the fixed public onePix
+GitHub Releases feed. The app selects a higher version on its channel with an
+installer for the current operating system and architecture. It downloads the
+installer to the local cache, checks the byte length and GitHub asset SHA-256,
+and preserves the system's Internet-download marking. A verified cached
+installer stays ready after relaunch even with automatic downloads turned off.
+**Install update** verifies the file again and opens the local DMG or EXE.
+Quit onePix before completing the installation.
+
+For an upgrade test, publish two new versions on the same channel. Install the
+first, publish the second, and start onePix. Confirm that downloading requires
+no click, the settings show **Install update** after verification, and clicking
+opens the correct local installer.
 
 ## Publish A Candidate
 
@@ -45,7 +67,7 @@ published verified release bytes and matching channel metadata are eligible.
 6. Publish only the already verified bytes. Do not rebuild, rename, recompress,
    or edit metadata after verification.
 
-Update downloads use a bounded temporary file, verify the expected length and
+Managed update downloads use a bounded temporary file, verify the expected length and
 SHA-512, and rename atomically. Corrupt, truncated, redirected, oversized, or
 interrupted downloads fail closed and remove partial bytes before retry.
 

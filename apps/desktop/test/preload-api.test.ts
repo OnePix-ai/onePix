@@ -632,6 +632,7 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
     case ipcChannels.taskResume:
       return { ok: true, value: request };
     case ipcChannels.updatesCheck:
+    case ipcChannels.updatesDismissReminder:
     case ipcChannels.updatesDownload:
     case ipcChannels.updatesGet:
     case ipcChannels.updatesRestartAndInstall:
@@ -932,6 +933,7 @@ describe("createOnePixApi", () => {
     expect(Object.keys(api.updates)).toEqual([
       "get",
       "check",
+      "dismissReminder",
       "download",
       "restartAndInstall",
       "subscribe",
@@ -952,11 +954,13 @@ describe("createOnePixApi", () => {
       state: "idle",
     });
     await api.updates.check();
+    await api.updates.dismissReminder();
     await api.updates.download();
     await api.updates.restartAndInstall();
-    expect(port.invocations.slice(-4)).toEqual([
+    expect(port.invocations.slice(-5)).toEqual([
       { channel: ipcChannels.updatesGet, request: {} },
       { channel: ipcChannels.updatesCheck, request: {} },
+      { channel: ipcChannels.updatesDismissReminder, request: {} },
       { channel: ipcChannels.updatesDownload, request: {} },
       { channel: ipcChannels.updatesRestartAndInstall, request: {} },
     ]);

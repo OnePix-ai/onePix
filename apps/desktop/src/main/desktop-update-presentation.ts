@@ -6,9 +6,11 @@ import type { UpdateCoordinator } from "./update-coordinator.js";
 type Updates = Pick<UpdateCoordinator, "get" | "check" | "download" | "restartAndInstall" | "subscribe">;
 interface PresentationDependencies {
   readonly updates: Updates;
+  readonly inAppReminders?: boolean;
   readonly locale: () => DesktopLocale;
   readonly showDialog: (options: MessageBoxOptions) => Promise<{ response: number }>;
   readonly onError: (error: unknown) => void;
+  readonly onDismissReminder?: () => void;
 }
 
 const errors: Record<UpdateErrorCode, readonly [string, string]> = {
@@ -20,7 +22,7 @@ const errors: Record<UpdateErrorCode, readonly [string, string]> = {
   UNAVAILABLE: ["当前构建无法自动更新。请使用正式签名版本，或从 GitHub Releases 下载新版本安装。", "Updates are unavailable for this build. Use an official signed release, or install a newer version from GitHub Releases."],
 };
 
-/** Main owns all native prompts; every action still goes through the shared coordinator. */
+/** Native menu actions go through the shared update coordinator. */
 export class DesktopUpdatePresentation {
   readonly #dependencies: PresentationDependencies;
   readonly #unsubscribe: () => void;
@@ -82,6 +84,8 @@ export class DesktopUpdatePresentation {
     this.#previous = status;
     if (this.#disposed) return;
     if (this.#installing && (status.state === "ready" || status.state === "deferred")) return;
+    if (this.#dependencies.inAppReminders === true &&
+      (!this.#installationRequested || status.state !== "error")) return;
     const offer = status.state === "available" || status.state === "ready" || status.state === "deferred";
     const operationFailure = status.state === "error" &&
       (["downloading", "ready", "deferred"].includes(previous.state) || this.#installationRequested);
@@ -137,9 +141,15 @@ export class DesktopUpdatePresentation {
         }
         // A manual retry rechecks task activity through the coordinator after consent.
         message = text("更新已下载完成", "The update is ready to install");
-        detail = text(`onePix ${status.version} 已下载并验证。安装会退出应用并覆盖当前版本；你的源文件和生成媒体会保留。`,
-          `onePix ${status.version} has been downloaded and verified. Installation will quit the app and replace the current version. Your source files and generated media will be preserved.`);
-        buttons = [text("重启并覆盖安装", "Restart and Install"), text("稍后", "Later")];
+        if (status.release?.manual_install === true) {
+          detail = text(`onePix ${status.version} 的安装包已下载并校验。点击安装更新打开安装包，退出 onePix 后完成安装。`,
+            `The onePix ${status.version} installer has been downloaded and verified. Open the installer, then quit onePix before completing the installation.`);
+          buttons = [text("安装更新", "Install Update"), text("稍后", "Later")];
+        } else {
+          detail = text(`onePix ${status.version} 已下载并验证。安装会退出应用并覆盖当前版本，你的源文件和生成媒体会保留。`,
+            `onePix ${status.version} has been downloaded and verified. Installation will quit the app and replace the current version. Your source files and generated media will be preserved.`);
+          buttons = [text("重启并覆盖安装", "Restart and Install"), text("稍后", "Later")];
+        }
         break;
       case "not_available":
         message = text("当前已是最新版本", "onePix is up to date");
@@ -166,7 +176,9 @@ export class DesktopUpdatePresentation {
       type: status.state === "error" ? "warning" : "info", title: "onePix", message, detail,
       buttons, defaultId: 0, cancelId: confirm ? 1 : 0, noLink: true,
     });
-    if (this.#disposed || !confirm || response !== 0 || !this.#sameCandidate(status, this.#dependencies.updates.get())) return;
+    if (this.#disposed || !confirm || !this.#sameCandidate(status, this.#dependencies.updates.get())) return;
+    if (status.state === "ready" || status.state === "deferred") this.#dependencies.onDismissReminder?.();
+    if (response !== 0) return;
     if (status.state === "available") {
       // Do not hold the dialog queue for the duration of the background download.
       void this.#dependencies.updates.download().catch(error => this.#dependencies.onError(error));
@@ -182,6 +194,7 @@ export class DesktopUpdatePresentation {
         }
       } finally {
         this.#installing = false;
+        if (status.release?.manual_install === true) this.#installationRequested = false;
       }
     }
   }

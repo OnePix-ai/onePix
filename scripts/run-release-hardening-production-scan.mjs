@@ -8,6 +8,7 @@ import { scanDesktopWorkflowsProductionSources } from "./run-desktop-workflows-p
 
 const expectedUpdateMethods = Object.freeze([
   "check",
+  "dismissReminder",
   "download",
   "get",
   "restartAndInstall",
@@ -171,7 +172,7 @@ function assertUpdateMethods(source) {
     interfaceMethods.join("\n") !== expectedUpdateMethods.join("\n") ||
     implementationMethods.join("\n") !== expectedUpdateMethods.join("\n")
   ) {
-    throw new Error("ReleaseHardening update methods must remain the exact five-method Preload surface");
+    throw new Error("ReleaseHardening update methods must match the reviewed Preload surface");
   }
 }
 
