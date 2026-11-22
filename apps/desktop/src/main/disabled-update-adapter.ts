@@ -6,7 +6,7 @@ export type UpdateSignaturePolicy = "protected" | "unsigned";
 
 export interface DesktopUpdateAdapterPolicy {
   readonly createEnabled: () => UpdateAdapter;
-  readonly createPrivatePreview?: () => UpdateAdapter;
+  readonly createPublicRelease?: () => UpdateAdapter;
   readonly fixtureMode: UpdateFixtureMode;
   readonly isPackaged: boolean;
   readonly signaturePolicy: UpdateSignaturePolicy;
@@ -45,5 +45,5 @@ export function selectDesktopUpdateAdapter(
     return new DisabledUpdateAdapter();
   }
   if (policy.signaturePolicy === "protected") return policy.createEnabled();
-  return policy.createPrivatePreview?.() ?? new DisabledUpdateAdapter();
+  return policy.createPublicRelease?.() ?? new DisabledUpdateAdapter();
 }

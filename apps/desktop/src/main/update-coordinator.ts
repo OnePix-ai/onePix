@@ -40,6 +40,13 @@ export type AdapterUpdateEvent =
       readonly version: string;
     }
   | {
+      readonly channel: UpdateChannel;
+      readonly generation: number;
+      readonly integrity: "verified";
+      readonly type: "installer-downloaded";
+      readonly version: string;
+    }
+  | {
       readonly failure: unknown;
       readonly generation: number;
       readonly type: "error";
@@ -49,6 +56,7 @@ export interface UpdateAdapter {
   check(): Promise<AdapterUpdateObservation>;
   download(version: string): Promise<void>;
   install(): Promise<never>;
+  openInstaller?(version: string): Promise<void>;
   subscribe(listener: (event: AdapterUpdateEvent) => void): () => void;
   dispose(): Promise<void>;
 }
@@ -60,6 +68,7 @@ export interface UpdateCoordinatorLogger {
 export interface UpdateCoordinatorDependencies {
   readonly activity: ActivityGate;
   readonly adapter: UpdateAdapter;
+  readonly automaticDownload?: boolean;
   readonly channel: UpdateChannel;
   readonly currentVersion: string;
   readonly logger: UpdateCoordinatorLogger;
@@ -73,8 +82,7 @@ interface ParsedVersion {
 interface ReadyObservation {
   readonly channel: UpdateChannel;
   readonly generation: number;
-  readonly integrity: "verified";
-  readonly signature: "verified";
+  readonly kind: "signed" | "installer";
   readonly version: string;
 }
 
@@ -212,12 +220,17 @@ export class UpdateCoordinator {
   check(): Promise<UpdateStatusV1> {
     if (this.#disposed) return Promise.resolve(this.#unavailableAfterDispose());
     if (this.#checkOperation !== undefined) return this.#checkOperation;
-    const manualOffer = this.#status.state === "available" && this.#status.release?.manual_install === true;
-    if (this.#downloadOperation !== undefined ||
-      (!manualOffer && ["available", "downloading", "ready", "deferred"].includes(this.#status.state))) {
+    if (["available", "downloading", "ready", "deferred"].includes(this.#status.state)) {
       return Promise.resolve(this.#status);
     }
-    const operation = this.#runCheck();
+    const operation = this.#runCheck().then(status => {
+      if (this.#dependencies.automaticDownload === true && status.state === "available" &&
+        this.#status === status && !this.#disposed) {
+        void this.download();
+        return this.#status;
+      }
+      return status;
+    });
     this.#checkOperation = operation;
     void operation.then(() => {
       if (this.#checkOperation === operation) this.#checkOperation = undefined;
@@ -236,15 +249,13 @@ export class UpdateCoordinator {
       return Promise.resolve(this.#fail("STATE", false, "download", undefined));
     }
     const version = this.#status.version;
-    if (this.#status.release?.manual_install !== true) {
-      this.#setStatus({
-        current_version: this.#dependencies.currentVersion,
-        percent: 0,
-        schema_version: 1,
-        state: "downloading",
-        version,
-      });
-    }
+    this.#setStatus({
+      current_version: this.#dependencies.currentVersion,
+      percent: 0,
+      schema_version: 1,
+      state: "downloading",
+      version,
+    });
     const operation = this.#runDownload(version);
     this.#downloadOperation = operation;
     void operation.then(() => {
@@ -282,14 +293,24 @@ export class UpdateCoordinator {
     if (
       this.#readyObservation.generation !== this.#activeGeneration ||
       this.#readyObservation.channel !== this.#dependencies.channel ||
-      this.#readyObservation.version !== this.#status.version ||
-      this.#readyObservation.integrity !== "verified" ||
-      this.#readyObservation.signature !== "verified"
+      this.#readyObservation.version !== this.#status.version
     ) {
       return this.#fail("STATE", false, "install", undefined);
     }
     if (this.#installStarted) return this.#status;
     this.#installStarted = true;
+    if (this.#readyObservation.kind === "installer") {
+      try {
+        const adapter = this.#dependencies.adapter;
+        if (adapter.openInstaller === undefined) return this.#fail("STATE", false, "open-installer", undefined);
+        await adapter.openInstaller(this.#status.version);
+        return this.#disposed ? this.#unavailableAfterDispose() : this.#status;
+      } catch (error) {
+        return this.#disposed ? this.#unavailableAfterDispose() : this.#failMapped(error, "open-installer");
+      } finally {
+        this.#installStarted = false;
+      }
+    }
     let operation: Promise<never>;
     try {
       operation = this.#dependencies.adapter.install();
@@ -375,7 +396,9 @@ export class UpdateCoordinator {
       return this.#fail("CHANNEL", false, "check-identity", observation);
     }
     this.#candidateVersion = observation.version;
-    this.#release = observation.release === undefined ? undefined : updateReleaseMetadataSchema.parse(observation.release);
+    this.#release = this.#dependencies.automaticDownload === true
+      ? updateReleaseMetadataSchema.parse({ ...observation.release, automatic_download: true })
+      : observation.release;
     return this.#setStatus({
       current_version: this.#dependencies.currentVersion,
       schema_version: 1,
@@ -424,7 +447,7 @@ export class UpdateCoordinator {
       this.#onDownloadProgress(candidate, value);
       return;
     }
-    if (candidate.type === "downloaded") {
+    if (candidate.type === "downloaded" || candidate.type === "installer-downloaded") {
       this.#onDownloaded(candidate, value);
       return;
     }
@@ -467,14 +490,12 @@ export class UpdateCoordinator {
     candidate: Record<string, unknown>,
     raw: AdapterUpdateEvent,
   ): void {
-    if (!exactKeys(candidate, [
-      "channel",
-      "generation",
-      "integrity",
-      "signature",
-      "type",
-      "version",
-    ])) {
+    const kind = candidate.type === "installer-downloaded" ? "installer" : "signed";
+    const installer = kind === "installer";
+    if (installer !== (this.#release?.manual_install === true) ||
+      (installer && this.#dependencies.adapter.openInstaller === undefined) ||
+      !exactKeys(candidate, ["channel", "generation", "integrity", "type", "version",
+        ...(installer ? [] : ["signature"])])) {
       this.#fail("STATE", false, "downloaded", raw);
       return;
     }
@@ -486,12 +507,12 @@ export class UpdateCoordinator {
       if (
         candidate.channel !== readyObservation.channel ||
         candidate.version !== readyObservation.version ||
-        candidate.generation !== readyObservation.generation
+        candidate.generation !== readyObservation.generation || kind !== readyObservation.kind
       ) {
         this.#fail("CHANNEL", false, "downloaded-identity", raw);
       } else if (candidate.integrity !== "verified") {
         this.#fail("INTEGRITY", false, "downloaded-integrity", raw);
-      } else if (candidate.signature !== "verified") {
+      } else if (!installer && candidate.signature !== "verified") {
         this.#fail("SIGNATURE", false, "downloaded-signature", raw);
       }
       return;
@@ -516,15 +537,14 @@ export class UpdateCoordinator {
       this.#fail("INTEGRITY", false, "downloaded-integrity", raw);
       return;
     }
-    if (candidate.signature !== "verified") {
+    if (!installer && candidate.signature !== "verified") {
       this.#fail("SIGNATURE", false, "downloaded-signature", raw);
       return;
     }
     this.#readyObservation = {
       channel: this.#dependencies.channel,
       generation: this.#activeGeneration,
-      integrity: "verified",
-      signature: "verified",
+      kind,
       version,
     };
     this.#setStatus({

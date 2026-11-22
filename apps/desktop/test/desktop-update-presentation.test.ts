@@ -6,7 +6,7 @@ import { DesktopUpdatePresentation } from "../src/main/desktop-update-presentati
 
 const available = { schema_version: 1, current_version: "0.1.0", state: "available", version: "0.2.0" } satisfies UpdateStatusV1;
 const ready = { ...available, state: "ready" } satisfies UpdateStatusV1;
-function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version: "0.1.0", state: "idle" }) {
+function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version: "0.1.0", state: "idle" }, automaticDownload = false) {
   let status = initial;
   let locale: "en-US" | "zh-CN" = "zh-CN";
   const listeners = new Set<(value: UpdateStatusV1) => void>();
@@ -21,7 +21,7 @@ function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version:
   const dialogs: MessageBoxOptions[] = [];
   const responses: Array<number | Promise<number>> = [];
   const controller = new DesktopUpdatePresentation({
-    updates, locale: () => locale,
+    updates, automaticDownload, locale: () => locale,
     showDialog: async options => { dialogs.push(options); return { response: await (responses.shift() ?? 1) }; },
     onError: vi.fn(),
   });
@@ -30,18 +30,21 @@ function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version:
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe("native update presentation", () => {
-  it("offers to open the GitHub download page for a manual preview", async () => {
-    const status = { ...available, release: { manual_install: true } } as const;
-    const h = harness();
-    h.responses.push(0);
-    h.updates.download.mockResolvedValueOnce(status);
+  it("shows install for a downloaded public update without background download prompts", async () => {
+    const status = { ...ready, release: { manual_install: true, automatic_download: true } } as const;
+    const h = harness(undefined, true);
+    h.emit(available);
     h.emit(status);
     await settle();
-    expect(h.dialogs[0]?.buttons).toEqual(["打开下载页", "取消"]);
-    expect(h.updates.download).toHaveBeenCalledOnce();
-    expect(h.updates.restartAndInstall).not.toHaveBeenCalled();
+    expect(h.dialogs).toEqual([]);
+    h.responses.push(0);
+    await h.controller.checkForUpdates();
+    expect(h.dialogs[0]?.buttons).toEqual(["安装更新", "稍后"]);
+    expect(h.updates.download).not.toHaveBeenCalled();
+    expect(h.updates.restartAndInstall).toHaveBeenCalledOnce();
     h.controller.dispose();
   });
+
   it("offers an already available startup result even if it predates the subscription", async () => {
     const h = harness(available);
     await settle();

@@ -2228,7 +2228,19 @@ describe("desktop package configuration", () => {
     expect(clock).toBeLessThan(75_000);
   });
 
-  it("allows the private Windows preview smoke to observe a renderer after 75 seconds", async () => {
+  it("sets runtime budgets for the unpacked smoke on each platform", async () => {
+    const verifier = await import(pathToFileURL(verifierRuntimePath).href);
+    expect(verifier.unpackedSmokeBudgets("win32")).toEqual({
+      startupMs: 120_000, exitMs: 30_000,
+    });
+    for (const platform of ["darwin", "linux"]) {
+      expect(verifier.unpackedSmokeBudgets(platform)).toEqual({
+        startupMs: 75_000, exitMs: 5_000,
+      });
+    }
+  });
+
+  it("allows a cold Windows unpacked app to become ready after 75 seconds", async () => {
     const verifier = await import(pathToFileURL(verifierRuntimePath).href);
     const target = {
       id: "cold-start", type: "page", url: "onepix://app/index.html",
@@ -2239,7 +2251,7 @@ describe("desktop package configuration", () => {
       { exitCode: null, signalCode: null },
       ["DevTools listening on ws://127.0.0.1:45123/devtools/browser/id"], [],
       {
-        privateWindowsPreview: true,
+        unpackedPlatform: "win32",
         now: () => clock,
         delay: async (milliseconds: number) => { clock += milliseconds; },
         fetch: async () => ({ ok: true, json: async () => clock < 80_000 ? [] : [target] }),

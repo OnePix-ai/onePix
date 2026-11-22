@@ -72,7 +72,6 @@ describe("UpdateStatusV1", () => {
 
   it("accepts only the declared error codes", () => {
     const codes = [
-      "AUTH_REQUIRED",
       "NETWORK",
       "INTEGRITY",
       "SIGNATURE",

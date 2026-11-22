@@ -120,6 +120,23 @@ const states: ReadonlyArray<{
 afterEach(() => cleanup());
 
 describe("UpdateStatus", () => {
+  it("shows only Install update once the background installer download has been verified", async () => {
+    const release = { automatic_download: true, manual_install: true } as const;
+    const available = { current_version: CURRENT, state: "available", schema_version: 1,
+      version: "0.2.0", release } as const;
+    const fixture = updateHarness(available);
+    render(<UpdateStatus api={fixture.api} />);
+    await screen.findByText("Version 0.2.0 is available.");
+    expect(screen.queryByRole("button", { name: "Download update" })).toBeNull();
+    fixture.emit({ ...available, state: "downloading", percent: 50 });
+    await screen.findByRole("progressbar");
+    expect(screen.queryByRole("button", { name: "Install update" })).toBeNull();
+    fixture.emit({ ...available, state: "ready" });
+    await userEvent.click(await screen.findByRole("button", { name: "Install update" }));
+    expect(fixture.api.restartAndInstall).toHaveBeenCalledOnce();
+    expect(fixture.api.download).not.toHaveBeenCalled();
+  });
+
   it.each(states)("renders the $status.state state with at most one action", async ({
     action,
     sentence,

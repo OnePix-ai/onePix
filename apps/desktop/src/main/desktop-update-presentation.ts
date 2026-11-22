@@ -6,13 +6,13 @@ import type { UpdateCoordinator } from "./update-coordinator.js";
 type Updates = Pick<UpdateCoordinator, "get" | "check" | "download" | "restartAndInstall" | "subscribe">;
 interface PresentationDependencies {
   readonly updates: Updates;
+  readonly automaticDownload?: boolean;
   readonly locale: () => DesktopLocale;
   readonly showDialog: (options: MessageBoxOptions) => Promise<{ response: number }>;
   readonly onError: (error: unknown) => void;
 }
 
 const errors: Record<UpdateErrorCode, readonly [string, string]> = {
-  AUTH_REQUIRED: ["请为私有预览版配置此仓库的只读 GitHub 凭据后重新打开 onePix。", "Configure a read-only GitHub credential for this repository and reopen onePix."],
   NETWORK: ["无法连接更新服务，请检查网络后重试。", "Could not reach the update service. Check your connection and try again."],
   INTEGRITY: ["更新文件校验失败，请重新检查更新。", "The update failed integrity verification. Check for updates again."],
   SIGNATURE: ["更新签名验证失败，无法安装。", "The update signature could not be verified. Installation is blocked."],
@@ -83,10 +83,10 @@ export class DesktopUpdatePresentation {
     this.#previous = status;
     if (this.#disposed) return;
     if (this.#installing && (status.state === "ready" || status.state === "deferred")) return;
+    if (this.#dependencies.automaticDownload === true && !this.#installationRequested && status.state !== "deferred") return;
     const offer = status.state === "available" || status.state === "ready" || status.state === "deferred";
     const operationFailure = status.state === "error" &&
-      (["downloading", "ready", "deferred"].includes(previous.state) || this.#installationRequested ||
-       (previous.state === "available" && previous.release?.manual_install === true));
+      (["downloading", "ready", "deferred"].includes(previous.state) || this.#installationRequested);
     if (status.state === "error" || status.state === "deferred") this.#installationRequested = false;
     if ((!offer || (this.#manual && status.state === "available")) && !operationFailure) return;
     if ("version" in status) {
@@ -126,15 +126,9 @@ export class DesktopUpdatePresentation {
     switch (status.state) {
       case "available":
         message = text("onePix 新版本已发布", "A new version of onePix is available");
-        if (status.release?.manual_install === true) {
-          detail = text(`当前版本 ${status.current_version}，新版本 ${status.version}。请在 GitHub 下载安装包后手动安装。`,
-            `Current version: ${status.current_version}. New version: ${status.version}. Download the installer on GitHub and install it manually.`);
-          buttons = [text("打开下载页", "Open Download Page"), text("取消", "Cancel")];
-        } else {
-          detail = text(`当前版本 ${status.current_version}，新版本 ${status.version}。是否在后台下载更新？`,
-            `Current version: ${status.current_version}. New version: ${status.version}. Download the update in the background?`);
-          buttons = [text("更新", "Update"), text("取消", "Cancel")];
-        }
+        detail = text(`当前版本 ${status.current_version}，新版本 ${status.version}。是否在后台下载更新？`,
+          `Current version: ${status.current_version}. New version: ${status.version}. Download the update in the background?`);
+        buttons = [text("更新", "Update"), text("取消", "Cancel")];
         break;
       case "ready":
       case "deferred":
@@ -145,9 +139,15 @@ export class DesktopUpdatePresentation {
         }
         // A manual retry rechecks task activity through the coordinator after consent.
         message = text("更新已下载完成", "The update is ready to install");
-        detail = text(`onePix ${status.version} 已下载并验证。安装会退出应用并覆盖当前版本；你的源文件和生成媒体会保留。`,
-          `onePix ${status.version} has been downloaded and verified. Installation will quit the app and replace the current version. Your source files and generated media will be preserved.`);
-        buttons = [text("重启并覆盖安装", "Restart and Install"), text("稍后", "Later")];
+        if (status.release?.manual_install === true) {
+          detail = text(`onePix ${status.version} 的安装包已下载并校验。点击安装更新打开安装包，退出 onePix 后完成安装。`,
+            `The onePix ${status.version} installer has been downloaded and verified. Open the installer, then quit onePix before completing the installation.`);
+          buttons = [text("安装更新", "Install Update"), text("稍后", "Later")];
+        } else {
+          detail = text(`onePix ${status.version} 已下载并验证。安装会退出应用并覆盖当前版本，你的源文件和生成媒体会保留。`,
+            `onePix ${status.version} has been downloaded and verified. Installation will quit the app and replace the current version. Your source files and generated media will be preserved.`);
+          buttons = [text("重启并覆盖安装", "Restart and Install"), text("稍后", "Later")];
+        }
         break;
       case "not_available":
         message = text("当前已是最新版本", "onePix is up to date");

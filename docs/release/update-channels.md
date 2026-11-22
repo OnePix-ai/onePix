@@ -14,40 +14,40 @@ onePix has exactly two update channels: `rc` and `stable`.
 
 The Preload surface remains exactly `check`, `download`, `get`,
 `restartAndInstall`, and `subscribe`. Update status stays inline in the existing Settings project-information panel,
-including optional release date and bounded plain-text notes. A Main-owned native
-dialog offers new releases after startup and verified installation after download.
-Cancel/Later only dismisses that offer for the current session; manual menu checks
-and Settings actions remain available. Downloads and installation require separate
-consent. Active tasks defer installation until the user retries after they finish.
+including optional release date and bounded plain-text notes. Packaged builds
+check for updates after startup. Public installer builds download an applicable
+release in the background and offer **Install update** after verification. The
+managed signing path asks for consent before downloading. Installation requires
+a user action, and active tasks defer installation until the user retries.
 The activity gate includes native execution lifetimes (including accepted background
 work), current task-session/Agent planning and pending Main/direct/batch requests.
-Settled native ownership releases stale planning projections after failures. Once a verified installation starts, new Utility work
-is refused until installation fails or the application exits; this also covers
-macOS native verification before the delayed quit. Errors from Settings-origin
-installation receive the same native feedback. GitHub HTML notes are converted to
+Settled native ownership releases stale planning projections after failures.
+The managed installer refuses new Utility work once installation starts and
+until the install fails or onePix quits. This includes macOS native verification
+before the delayed quit. GitHub HTML notes are converted to
 bounded inert text before display.
 
 The native application menu and dialogs follow persisted `ui_language` (Chinese,
 English, or system), including About onePix and Check for Updates. Manual checks
-report no update, progress, deferral, and failures; background check failures remain
-quiet. Development and unsigned builds keep automatic updates disabled. Protected
-macOS packaging already includes both DMG and ZIP with signing/notarization; only
-published verified release bytes and matching channel metadata are eligible.
+report no update, progress, deferral, and failures. Background check failures
+remain quiet. Development builds keep the updater disabled. Protected macOS
+packages include both DMG and ZIP with signing and notarization. The managed
+update can install only verified bytes from its channel.
 
-## Private RC Update Check
+## Public Installer Updates
 
-The private acceptance build can query onePix Releases from the Main process.
-Provide a tester-owned GitHub credential scoped to the onePix repository with
-Contents read access in the `ONEPIX_PREVIEW_GITHUB_TOKEN` process environment.
-Main takes the credential out of its environment before initializing its child
-processes. The check looks for a newer RC with an installer for the current
-architecture. The download button opens the corresponding GitHub Release in
-the system browser for manual installation.
+Packaged builds without Developer ID or Authenticode use the fixed public onePix
+GitHub Releases feed. The app selects a higher version on its channel with an
+installer for the current operating system and architecture. It downloads the
+installer to the local cache, checks the byte length and GitHub asset SHA-256,
+and preserves the system's Internet-download marking. **Install update** verifies
+the file again and opens the local DMG or EXE. Quit onePix before completing the
+installation.
 
-Install rc.4 and use **Check for Updates** after rc.5 is published. Confirm
-that onePix shows rc.5 and opens its release page, then install rc.5. Keep the
-credential in the tester's launch session. The build only receives the preview
-feature flag.
+For an upgrade test, publish two new versions on the same channel. Install the
+first, publish the second, and start onePix. Confirm that downloading requires
+no click, the settings show **Install update** after verification, and clicking
+opens the correct local installer.
 
 ## Publish A Candidate
 
@@ -60,7 +60,7 @@ feature flag.
 6. Publish only the already verified bytes. Do not rebuild, rename, recompress,
    or edit metadata after verification.
 
-Update downloads use a bounded temporary file, verify the expected length and
+Managed update downloads use a bounded temporary file, verify the expected length and
 SHA-512, and rename atomically. Corrupt, truncated, redirected, oversized, or
 interrupted downloads fail closed and remove partial bytes before retry.
 

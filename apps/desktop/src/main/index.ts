@@ -228,7 +228,8 @@ import { DesktopUpdatePresentation } from "./desktop-update-presentation.js";
 import { WorkflowActivityGate } from "./workflow-activity-gate.js";
 import { ExecutionPowerGuard } from "./execution-power-guard.js";
 import { createLogger } from "../shared/logging.js";
-import { PrivatePreviewUpdateAdapter } from "./private-preview-update-adapter.js";
+import { PublicInstallerCache } from "./public-installer-cache.js";
+import { PublicReleaseUpdateAdapter } from "./public-release-update-adapter.js";
 import {
   createCredentialBridgeCommand,
   type CredentialBridgeMessagePort,
@@ -249,7 +250,6 @@ import {
 } from "../native-fs-guard/startup.js";
 
 declare const __ONEPIX_UPDATE_SIGNATURE_POLICY__: UpdateSignaturePolicy;
-declare const __ONEPIX_PRIVATE_PREVIEW_UPDATES__: boolean;
 
 const e2eMode = process.env.ONEPIX_E2E_TEST_MODE === "1";
 const utilityCrashKey = Symbol.for("onepix.e2e.crash-utility.v1");
@@ -415,9 +415,6 @@ function startDesktop(): void {
 }
 
 async function bootstrap(): Promise<void> {
-  const privatePreviewToken = __ONEPIX_PRIVATE_PREVIEW_UPDATES__
-    ? process.env.ONEPIX_PREVIEW_GITHUB_TOKEN : undefined;
-  delete process.env.ONEPIX_PREVIEW_GITHUB_TOKEN;
   await app.whenReady();
 
   ownership.sessionPolicy = installSessionPolicy(
@@ -1199,17 +1196,21 @@ async function bootstrap(): Promise<void> {
   ownership.updateActivity = updateActivity;
   const currentVersion = app.getVersion();
   const updateChannel = updateChannelForVersion(currentVersion);
+  const automaticDownload = app.isPackaged && __ONEPIX_UPDATE_SIGNATURE_POLICY__ === "unsigned";
   const updateAdapter = selectDesktopUpdateAdapter({
     createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel }),
-    ...(__ONEPIX_PRIVATE_PREVIEW_UPDATES__ && updateChannel === "rc" ? {
-      createPrivatePreview: () => new PrivatePreviewUpdateAdapter({
-        currentVersion,
-        platform: process.platform,
-        arch: process.arch,
-        readToken: () => privatePreviewToken,
-        openExternal: (url) => shell.openExternal(url),
-      }),
-    } : {}),
+    createPublicRelease: () => new PublicReleaseUpdateAdapter({
+      currentVersion,
+      channel: updateChannel,
+      platform: process.platform,
+      arch: process.arch,
+      installerCache: new PublicInstallerCache({ cacheRoot: layout.cacheRoot }),
+      async openInstaller(path) {
+        if (await shell.openPath(path) !== "") {
+          throw new Error("Unable to open the downloaded onePix installer");
+        }
+      },
+    }),
     fixtureMode: e2eMode &&
         process.env.ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_MODE === "disabled"
       ? "disabled"
@@ -1221,6 +1222,7 @@ async function bootstrap(): Promise<void> {
     activity: { isActive: () => updateActivity.isActive() ||
       taskSessionUtility.hasPendingRequests() || agentUtility.hasPendingRequests() || supervisor.hasPendingWork() },
     adapter: updateAdapter,
+    automaticDownload,
     channel: updateChannel,
     currentVersion,
     logger: { error: (event, details) => logger.error(event, details) },
@@ -1568,6 +1570,7 @@ async function bootstrap(): Promise<void> {
   }
   const updatePresentation = new DesktopUpdatePresentation({
     updates: updateCoordinator,
+    automaticDownload,
     locale: () => menuLocale,
     showDialog: options => {
       const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
@@ -1589,9 +1592,11 @@ async function bootstrap(): Promise<void> {
     menuLocale = next;
     rebuildMenu();
   });
-  void updateCoordinator.check().catch(() => {
-    logger.error("updates.initial_check_failed");
-  });
+  if (app.isPackaged) {
+    void updateCoordinator.check().catch(() => {
+      logger.error("updates.initial_check_failed");
+    });
+  }
 }
 
 function beginShutdownAndQuit(): void {

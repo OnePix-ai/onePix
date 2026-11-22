@@ -62,7 +62,7 @@
     {
       "actions": [
         {
-          "count": 2,
+          "count": 1,
           "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
         },
         {
@@ -76,7 +76,7 @@
       ],
       "path": ".github/workflows/rc-test-installers.yml",
       "setupCount": 0,
-      "sha256": "cb287853d932e7e8601ebb144195767b2dcb5c1609c3892b33e35d07d76ce155"
+      "sha256": "5a0768fa6597ba302469338d2616d7c522e6c6c752f96fafcae523927f004931"
     },
     {
       "actions": [

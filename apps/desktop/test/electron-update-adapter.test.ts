@@ -175,15 +175,15 @@ describe("desktop update adapter boundary", () => {
     expect(createEnabled).not.toHaveBeenCalled();
   });
 
-  it("selects private preview discovery only on an opted-in unsigned package", () => {
-    const createPrivatePreview = vi.fn(() => new DisabledUpdateAdapter());
+  it("selects public discovery for an unsigned packaged application", () => {
+    const createPublicRelease = vi.fn(() => new DisabledUpdateAdapter());
     const createEnabled = vi.fn(() => new DisabledUpdateAdapter());
-    const policy = { createEnabled, createPrivatePreview, fixtureMode: "none" as const };
+    const policy = { createEnabled, createPublicRelease, fixtureMode: "none" as const };
     selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "unsigned" });
-    expect(createPrivatePreview).toHaveBeenCalledOnce();
+    expect(createPublicRelease).toHaveBeenCalledOnce();
     selectDesktopUpdateAdapter({ ...policy, isPackaged: false, signaturePolicy: "unsigned" });
     selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "unsigned", fixtureMode: "disabled" });
-    expect(createPrivatePreview).toHaveBeenCalledOnce();
+    expect(createPublicRelease).toHaveBeenCalledOnce();
     selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "protected" });
     expect(createEnabled).toHaveBeenCalledOnce();
   });

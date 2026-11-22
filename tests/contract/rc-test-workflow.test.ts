@@ -36,7 +36,7 @@ describe("unsigned RC native security regression gate", () => {
     expect(gate).toBeLessThan(steps.findIndex(step => step.name === "Verify actual unpacked application"));
   });
 
-  it("runs pinned target ACL regressions before building and publishing any installer artifact", async () => {
+  it("runs pinned target ACL regressions before building installers and uploading evidence", async () => {
     const workflow = parse(await readFile(new URL(
       "../../.github/workflows/rc-test-installers.yml", import.meta.url,
     ), "utf8")) as {
@@ -65,8 +65,35 @@ describe("unsigned RC native security regression gate", () => {
     };
     expect(index(gateName)).toBeGreaterThan(index("Check immutable source and native host"));
     for (const name of ["Build and verify native helper", "Verify actual unpacked application",
-      "Native packaged application startup smoke", "Upload verified unsigned test installers"]) {
+      "Native packaged application startup smoke", "Upload unsigned RC verification evidence"]) {
       expect(index(gateName)).toBeLessThan(index(name));
+    }
+  });
+
+  it("uploads only the build report and checksums after package and startup verification", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8")) as { jobs: Record<string, { steps: {
+      name?: string;
+      uses?: string;
+      with?: { path: string; "if-no-files-found": string };
+    }[] }> };
+    const uploads = Object.values(workflow.jobs).flatMap(job => job.steps)
+      .filter(step => step.uses?.startsWith("actions/upload-artifact@"));
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.with?.path.trim().split("\n")).toEqual([
+      "release/rc-test/installers/BUILD-INFO.json",
+      "release/rc-test/installers/SHA256SUMS.txt",
+    ]);
+    expect(uploads[0]?.with?.["if-no-files-found"]).toBe("error");
+
+    const steps = workflow.jobs.package!.steps;
+    const uploadIndex = steps.indexOf(uploads[0]!);
+    for (const name of ["Verify actual unpacked application", "Native packaged application startup smoke",
+      "Collect installer report and checksums"]) {
+      const stepIndex = steps.findIndex(step => step.name === name);
+      expect(stepIndex).toBeGreaterThanOrEqual(0);
+      expect(stepIndex).toBeLessThan(uploadIndex);
     }
   });
 });

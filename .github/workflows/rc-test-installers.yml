@@ -8,19 +8,9 @@ on:
         type: string
         required: true
       source_sha:
-        description: Exact committed source SHA to build or stage
+        description: Exact main commit to build
         type: string
         required: true
-
-      promote_run_id:
-        description: Successful private preview build run ID to stage
-        type: string
-        default: ""
-
-      promote_release_id:
-        description: Existing private prerelease draft ID for that build
-        type: string
-        default: ""
 
 permissions:
   contents: read
@@ -37,12 +27,7 @@ env:
 
 jobs:
   package:
-    if: >-
-      inputs.promote_run_id == '' && inputs.promote_release_id == '' &&
-      github.repository == 'OnePix-ai/onePix' &&
-      (github.ref == 'refs/heads/main' ||
-       (github.event.repository.private == true && github.ref == 'refs/heads/codex/private-update-preview' &&
-        (inputs.version == '0.1.0-rc.4' || inputs.version == '0.1.0-rc.5')))
+    if: github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/main'
     name: Test installer (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -130,8 +115,6 @@ jobs:
           pnpm templates:check
           pnpm workflow:compile:check
       - name: Build desktop and native document runtime
-        env:
-          ONEPIX_PRIVATE_PREVIEW_UPDATES: ${{ github.ref == 'refs/heads/codex/private-update-preview' && '1' || '0' }}
         run: pnpm build
       - name: Package unsigned test installers
         env:
@@ -142,144 +125,20 @@ jobs:
         run: node scripts/verify-package.mjs "$RC_UNPACKED"
       - name: Native packaged application startup smoke
         timeout-minutes: 7
-        env:
-          PRIVATE_WINDOWS_PREVIEW: ${{ github.ref == 'refs/heads/codex/private-update-preview' && matrix.target == 'win32-x64' && '1' || '0' }}
-        run: |
-          if [[ "$PRIVATE_WINDOWS_PREVIEW" == '1' ]]; then
-            node scripts/verify-package.mjs --smoke "$RC_UNPACKED" --private-windows-preview
-          else
-            node scripts/verify-package.mjs --smoke "$RC_UNPACKED"
-          fi
+        run: node scripts/verify-package.mjs --smoke "$RC_UNPACKED"
       - name: Check source stayed immutable
         run: |
           git diff --exit-code
           git diff --cached --exit-code
-      - name: Collect installers and checksums
+      - name: Collect installer report and checksums
         run: node scripts/release/rc-test-artifacts.mjs --target "$RC_TARGET" --version "$RC_VERSION"
-      - name: Upload verified unsigned test installers
+      - name: Upload unsigned RC verification evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: onepix-${{ inputs.version }}-${{ matrix.target }}-unsigned-${{ github.sha }}
-          path: release/rc-test/installers/*
+          name: onepix-${{ inputs.version }}-${{ matrix.target }}-unsigned-evidence-${{ github.sha }}
+          # Installer binaries stay on the runner pending distribution approval.
+          path: |
+            release/rc-test/installers/BUILD-INFO.json
+            release/rc-test/installers/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
-
-  promote-private-preview:
-    if: >-
-      (inputs.promote_run_id != '' || inputs.promote_release_id != '') &&
-      github.repository == 'OnePix-ai/onePix' &&
-      github.event.repository.private == true &&
-      github.ref == 'refs/heads/codex/private-update-preview'
-    name: Stage verified installers in the private Release draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify successful run, then stage its installer bytes
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_RUN: ${{ inputs.promote_run_id }}
-          BUILD_SHA: ${{ inputs.source_sha }}
-          BUILD_VERSION: ${{ inputs.version }}
-          RELEASE_ID: ${{ inputs.promote_release_id }}
-          FFMPEG_SOURCE_RELEASE_ID: "453702126"
-          FFMPEG_SOURCE_COMMIT: c5c6c2314d9decabb02259769d018323440bb565
-          FFMPEG_SOURCE_SHA: 9928a78e6269f01232ff6c0b51ceb3474d3fc13df0dfee611c6c5d898c3faa65
-          FFMPEG_SOURCE_BYTES: "507358720"
-        run: |
-          set -euo pipefail
-          [[ "$BUILD_RUN" =~ ^[1-9][0-9]*$ && "$RELEASE_ID" =~ ^[1-9][0-9]*$ ]]
-          [[ "$BUILD_SHA" =~ ^[a-f0-9]{40}$ ]]
-          [[ "$BUILD_VERSION" == "0.1.0-rc.4" || "$BUILD_VERSION" == "0.1.0-rc.5" ]]
-          release_tag="v$BUILD_VERSION"
-          source_name=onePix-ffmpeg-8.0.1-source-materials.tar
-          source_url="https://github.com/$GITHUB_REPOSITORY/releases/download/v0.1.0-rc.3/$source_name"
-          run_data=$(mktemp)
-          release_data=$(mktemp)
-          download_dir=$(mktemp -d)
-          stage_dir=$(mktemp -d)
-          sum_data=$(mktemp)
-          asset_data=$(mktemp)
-          assert_private_repository() {
-            gh api "repos/$GITHUB_REPOSITORY" --jq .private | grep -qx true
-          }
-          read_draft() {
-            gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$release_data"
-            jq -e --arg id "$RELEASE_ID" --arg tag "$release_tag" --arg sha "$BUILD_SHA" --arg source "$source_url" '
-              (.id | tostring) == $id and .draft == true and .prerelease == true
-              and .tag_name == $tag and .target_commitish == $sha and (.body | contains($source))
-              and (.assets | type == "array")
-            ' "$release_data"
-          }
-          assert_asset() {
-            local data="$1" file="$2" digest
-            digest=$(sha256sum < "$file")
-            jq -e --arg name "${file##*/}" --arg digest "sha256:${digest%% *}" --argjson size "$(stat -c %s "$file")" '
-              .name == $name and .digest == $digest and .size == $size and .state == "uploaded"
-            ' "$data"
-          }
-          assert_private_repository
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$run_data"
-          jq -e --arg id "$BUILD_RUN" --arg sha "$BUILD_SHA" --arg repo "$GITHUB_REPOSITORY" '
-            (.id | tostring) == $id and .event == "workflow_dispatch"
-            and .head_sha == $sha and .status == "completed" and .conclusion == "success"
-            and .repository.full_name == $repo and .head_repository.full_name == $repo
-            and .head_branch == "codex/private-update-preview" and .workflow_id == 405468614
-          ' "$run_data"
-          git diff --exit-code "$FFMPEG_SOURCE_COMMIT" "$BUILD_SHA" -- resources/runtime/ffmpeg resources/third-party/ffmpeg scripts/ffmpeg-sources.mjs
-          gh api "repos/$GITHUB_REPOSITORY/releases/$FFMPEG_SOURCE_RELEASE_ID" | jq -e \
-            --arg name "$source_name" --arg digest "sha256:$FFMPEG_SOURCE_SHA" --argjson size "$FFMPEG_SOURCE_BYTES" '
-              .tag_name == "v0.1.0-rc.3" and .draft == false and .prerelease == true
-              and ([.assets[] | select(.name == $name and .digest == $digest and .size == $size and .state == "uploaded")] | length == 1)
-            '
-          read_draft
-          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --dir "$download_dir"
-          node scripts/release/verify-private-preview-assets.mjs "$BUILD_VERSION" "$BUILD_RUN" "$BUILD_SHA" "$download_dir" "$stage_dir"
-          (
-            cd "$stage_dir"
-            sha256sum -- * | LC_ALL=C sort -k 2
-          ) > "$sum_data"
-          mv "$sum_data" "$stage_dir/SHA256SUMS.txt"
-          read_draft
-          declare -a missing=()
-          while IFS= read -r name; do
-            [[ "$name" != *"/"* && -f "$stage_dir/$name" ]]
-          done < <(jq -r '.assets[].name' "$release_data")
-          for file in "$stage_dir"/*; do
-            name=${file##*/}
-            count=$(jq --arg name "$name" '[.assets[] | select(.name == $name)] | length' "$release_data")
-            if [[ "$count" == 0 ]]; then
-              missing+=("$file")
-            else
-              [[ "$count" == 1 ]]
-              jq -e --arg name "$name" '.assets[] | select(.name == $name)' "$release_data" > "$asset_data"
-              assert_asset "$asset_data" "$file"
-            fi
-          done
-          for file in "${missing[@]}"; do
-            assert_private_repository
-            read_draft
-            curl --silent --show-error --fail-with-body --max-time 600 \
-              --header "Authorization: Bearer $GH_TOKEN" \
-              --header "Accept: application/vnd.github+json" \
-              --header "Content-Type: application/octet-stream" \
-              --data-binary "@$file" \
-              "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?name=${file##*/}" > "$asset_data"
-            assert_asset "$asset_data" "$file"
-          done
-          read_draft
-          jq -e '.assets | length == 7' "$release_data"
-          for file in "$stage_dir"/*; do
-            name=${file##*/}
-            jq -e --arg name "$name" '[.assets[] | select(.name == $name)] | if length == 1 then .[0] else false end' "$release_data" > "$asset_data"
-            assert_asset "$asset_data" "$file"
-          done
-          echo 'PRIVATE_PREVIEW_ASSET_VERIFICATION_PASS'

@@ -14,7 +14,6 @@ interface UpdateStatusProps {
 }
 
 const errorMessages: Readonly<Record<UpdateErrorCode, MessageKey>> = {
-  AUTH_REQUIRED: "updates.error.AUTH_REQUIRED",
   CHANNEL: "updates.error.CHANNEL",
   INTEGRITY: "updates.error.INTEGRITY",
   NETWORK: "updates.error.NETWORK",
@@ -43,7 +42,9 @@ function messageFor(status: UpdateStatusV1, t: Translate): string {
         version: status.version,
       });
     case "ready":
-      return t("updates.state.ready", { version: status.version });
+      return t(status.release?.manual_install === true
+        ? "updates.state.installerReady"
+        : "updates.state.ready", { version: status.version });
     case "deferred":
       return t("updates.state.deferred", { version: status.version });
     case "error":
@@ -58,7 +59,7 @@ function actionFor(status: UpdateStatusV1): UpdateAction | undefined {
     case "not_available":
       return "check";
     case "available":
-      return "download";
+      return status.release?.automatic_download === true ? undefined : "download";
     case "ready":
     case "deferred":
       return "install";
@@ -76,12 +77,13 @@ function actionLabel(
   t: Translate,
 ): string {
   if (action === "retry") return t("common.retry");
-  if (action === "download") {
-    return t(status.state === "available" && status.release?.manual_install === true
-      ? "updates.action.openDownloadPage"
-      : "updates.action.download");
+  if (action === "download") return t("updates.action.download");
+  if (action === "install") {
+    return t((status.state === "ready" || status.state === "deferred") &&
+      (status.release?.manual_install === true || status.release?.automatic_download === true)
+      ? "updates.action.installUpdate"
+      : "updates.action.install");
   }
-  if (action === "install") return t("updates.action.install");
   return status.state === "not_available"
     ? t("updates.action.checkAgain")
     : t("updates.action.check");

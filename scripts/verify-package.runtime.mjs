@@ -138,12 +138,12 @@ const TEXT_EXTENSIONS = new Set([
 // RC readiness observation includes cold Utility/resource initialization.
 // Protected startup performance supplies its own stricter deadline and budgets.
 const SMOKE_TIMEOUT_MS = 75_000;
-const PRIVATE_WINDOWS_PREVIEW_SMOKE_TIMEOUT_MS = 120_000;
+const WINDOWS_SMOKE_TIMEOUT_MS = 120_000;
 const CDP_TIMEOUT_MS = 3_000;
 let rendererProbeSequence = 0;
 const RENDERER_SETTLE_MS = 250;
 const PROCESS_EXIT_TIMEOUT_MS = 5_000;
-const PRIVATE_WINDOWS_PREVIEW_EXIT_TIMEOUT_MS = 30_000;
+const WINDOWS_PROCESS_EXIT_TIMEOUT_MS = 30_000;
 const TRUSTED_APP_URL = "onepix://app/index.html";
 const MAXIMUM_EXTERNAL_TEXT_BYTES = 4 * 1024 * 1024;
 // Electron's root Chromium license inventory exceeds 16 MiB. Read and audit it
@@ -289,11 +289,10 @@ export async function runVerifyPackageCli(context = process) {
     platform: context.platform,
   });
   if (args[0] === "--smoke") {
-    const privateWindowsPreview = args.length === 3 && args[2] === "--private-windows-preview" && runtimeTarget === "win32-x64";
-    if (args.length !== 2 && !privateWindowsPreview) {
-      throw new Error("Usage: node scripts/verify-package.mjs --smoke <package-root> [--private-windows-preview]");
+    if (args.length !== 2) {
+      throw new Error("Usage: node scripts/verify-package.mjs --smoke <package-root>");
     }
-    await smokeUnpackedApplication(resolve(args[1]), context, runtimeTarget, privateWindowsPreview);
+    await smokeUnpackedApplication(resolve(args[1]), context, runtimeTarget);
     return;
   }
   if (
@@ -5445,7 +5444,13 @@ function stableJson(value) {
   return JSON.stringify(value);
 }
 
-async function smokeUnpackedApplication(packageRoot, context, runtimeTarget, privateWindowsPreview) {
+export function unpackedSmokeBudgets(platform) {
+  return platform === "win32"
+    ? { startupMs: WINDOWS_SMOKE_TIMEOUT_MS, exitMs: WINDOWS_PROCESS_EXIT_TIMEOUT_MS }
+    : { startupMs: SMOKE_TIMEOUT_MS, exitMs: PROCESS_EXIT_TIMEOUT_MS };
+}
+
+async function smokeUnpackedApplication(packageRoot, context, runtimeTarget) {
   const executable = await findUnpackedExecutable(
     packageRoot,
     context.platform,
@@ -5486,7 +5491,9 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget, pri
       );
     });
     await Promise.race([
-      waitForRendererHealth(child, output, expectedTemplates, { privateWindowsPreview }),
+      waitForRendererHealth(child, output, expectedTemplates, {
+        unpackedPlatform: context.platform,
+      }),
       spawnFailure,
     ]);
     readinessElapsedMs = Math.max(0, Math.round(performance.now() - startupStarted));
@@ -5504,18 +5511,17 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget, pri
   let cleanupFailure;
   if (child !== undefined) {
     try {
-      await terminateProcessTree(child, context.platform, privateWindowsPreview);
+      await terminateProcessTree(child, context.platform);
     } catch (error) {
       cleanupFailure = error;
+      // Keep the verifier able to report failure if the child still holds the pipes open.
+      child.stdout?.destroy();
+      child.stderr?.destroy();
+      child.unref();
     }
   }
   if (cleanupFailure === undefined) {
     await rm(profilePath, { force: true, recursive: true });
-  } else {
-    // Preserve diagnostics and let CI report the failure even if an owned child is still alive.
-    child?.stdout?.destroy();
-    child?.stderr?.destroy();
-    child?.unref();
   }
   if (
     output.length > 0 &&
@@ -5537,7 +5543,7 @@ async function smokeUnpackedApplication(packageRoot, context, runtimeTarget, pri
   if (smokeFailure !== undefined) {
     throw smokeFailure;
   }
-  console.log(`Native unpacked-app smoke passed for ${executable}; readiness_ms=${readinessElapsedMs} readiness_budget_ms=${privateWindowsPreview ? PRIVATE_WINDOWS_PREVIEW_SMOKE_TIMEOUT_MS : SMOKE_TIMEOUT_MS}.`);
+  console.log(`Native unpacked-app smoke passed for ${executable}; readiness_ms=${readinessElapsedMs} readiness_budget_ms=${unpackedSmokeBudgets(context.platform).startupMs}.`);
 }
 
 export function isolatedSmokeEnvironment(platform, profilePath, environment) {
@@ -6273,8 +6279,7 @@ export async function waitForRendererHealth(
   const wait = dependencies.delay ?? delay;
   const evaluate = dependencies.evaluateRendererProbe ?? evaluateRendererProbe;
   const validate = dependencies.validateRendererProbe ?? validateRendererProbe;
-  const maximumStartupMs = dependencies.privateWindowsPreview === true
-    ? PRIVATE_WINDOWS_PREVIEW_SMOKE_TIMEOUT_MS : SMOKE_TIMEOUT_MS;
+  const { startupMs: maximumStartupMs } = unpackedSmokeBudgets(dependencies.unpackedPlatform);
   const startupTimeoutMs = dependencies.startupTimeoutMs === undefined
     ? maximumStartupMs : dependencies.startupTimeoutMs;
   if (!Number.isSafeInteger(startupTimeoutMs) || startupTimeoutMs <= 0 || startupTimeoutMs > maximumStartupMs) {
@@ -6651,11 +6656,11 @@ export function validateRendererProbe(probe, expectedTemplates) {
   }
 }
 
-async function terminateProcessTree(child, platform, privateWindowsPreview) {
-  const exitTimeoutMs = privateWindowsPreview ? PRIVATE_WINDOWS_PREVIEW_EXIT_TIMEOUT_MS : PROCESS_EXIT_TIMEOUT_MS;
+async function terminateProcessTree(child, platform) {
+  const { exitMs } = unpackedSmokeBudgets(platform);
   await terminateProviderCoreProcessTree(child, {
-    forceTerminationMs: exitTimeoutMs,
-    gracefulTerminationMs: exitTimeoutMs,
+    forceTerminationMs: exitMs,
+    gracefulTerminationMs: exitMs,
     ownedProcessGroup: false,
     platform,
   });

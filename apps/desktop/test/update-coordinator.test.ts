@@ -31,6 +31,7 @@ class FakeUpdateAdapter implements UpdateAdapter {
   checkCalls = 0;
   disposeCalls = 0;
   downloadCalls: string[] = [];
+  openedInstallers: string[] = [];
   downloadPlan: Promise<void> = Promise.resolve();
   installCalls = 0;
   installPlan: Promise<never> = new Promise(() => undefined);
@@ -55,6 +56,10 @@ class FakeUpdateAdapter implements UpdateAdapter {
     return this.downloadPlan;
   }
 
+  async openInstaller(version: string): Promise<void> {
+    this.openedInstallers.push(version);
+  }
+
   install(): Promise<never> {
     this.installCalls += 1;
     return this.installPlan;
@@ -70,7 +75,7 @@ class FakeUpdateAdapter implements UpdateAdapter {
   }
 }
 
-function harness() {
+function harness(automaticDownload = false) {
   const adapter = new FakeUpdateAdapter();
   const activity: {
     active: boolean;
@@ -88,6 +93,7 @@ function harness() {
   const coordinator = new UpdateCoordinator({
     activity,
     adapter,
+    automaticDownload,
     channel: "stable",
     currentVersion: "0.1.0",
     logger: {
@@ -117,19 +123,41 @@ async function readyHarness() {
 }
 
 describe("UpdateCoordinator", () => {
-  it("opens a manual install page and keeps the candidate available without download state", async () => {
-    const { adapter, coordinator } = harness();
-    const release = { manual_install: true } as const;
+  it("downloads a public installer automatically and opens it only after verified readiness and consent", async () => {
+    const { adapter, coordinator, activity } = harness(true);
     adapter.checkPlans.push(Promise.resolve({
-      channel: "stable", generation: 1, state: "available", version: "0.2.0", release,
+      channel: "stable", generation: 1, state: "available", version: "0.2.0", release: { manual_install: true },
     }));
-    expect(await coordinator.check()).toMatchObject({ state: "available", release });
-    expect(await coordinator.download()).toMatchObject({ state: "available", release });
+    expect(await coordinator.check()).toMatchObject({
+      state: "downloading", release: { manual_install: true, automatic_download: true },
+    });
     expect(adapter.downloadCalls).toEqual(["0.2.0"]);
-    await coordinator.restartAndInstall();
+    expect(adapter.openedInstallers).toEqual([]);
+    adapter.emit({ type: "installer-downloaded", channel: "stable", generation: 1,
+      version: "0.2.0", integrity: "verified" });
+    expect(coordinator.get()).toMatchObject({ state: "ready" });
+    activity.active = true;
+    expect(await coordinator.restartAndInstall()).toMatchObject({ state: "deferred" });
+    expect(adapter.openedInstallers).toEqual([]);
+    activity.active = false;
+    expect(await coordinator.restartAndInstall()).toMatchObject({ state: "ready" });
+    expect(adapter.openedInstallers).toEqual(["0.2.0"]);
     expect(adapter.installCalls).toBe(0);
     await coordinator.dispose();
   });
+
+  it("does not accept an unsigned installer event for the managed signed update path", async () => {
+    const { adapter, coordinator } = harness(true);
+    expect(await coordinator.check()).toMatchObject({ state: "downloading" });
+    adapter.emit({ type: "installer-downloaded", channel: "stable", generation: 1,
+      version: "0.2.0", integrity: "verified" });
+    expect(coordinator.get()).toMatchObject({ state: "error", code: "STATE" });
+    await coordinator.restartAndInstall();
+    expect(adapter.installCalls).toBe(0);
+    expect(adapter.openedInstallers).toEqual([]);
+    await coordinator.dispose();
+  });
+
   it("holds installation admission until the native operation fails", async () => {
     const { adapter, coordinator } = await readyHarness();
     const native = deferred<never>(); adapter.installPlan = native.promise;
