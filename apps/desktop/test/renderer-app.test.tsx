@@ -3669,14 +3669,14 @@ describe("Standard Quick Create", () => {
 
     expect(providerRow.getAttribute("aria-expanded")).toBe("true");
     expect(document.querySelectorAll("[data-provider-editor]")).toHaveLength(1);
-    expect(document.querySelector("[data-provider-editor] dialog")).toBeNull();
-    const advanced=screen.getByText("Advanced model capabilities",{selector:"summary"}).closest("details");
-    expect([...document.querySelectorAll("[data-provider-editor] details")]).toEqual([advanced]);
-    expect(advanced).toHaveProperty("open",false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText("Advanced model capabilities")).toBeNull();
 
-    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
-    await userEvent.clear(screen.getByLabelText("Model ID"));
-    await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-nano");
+    await userEvent.click(screen.getByRole("button", { name: "Model settings gpt-4.1-mini" }));
+    const modelSettings = within(screen.getByRole("dialog", { name: "Model settings" }));
+    await userEvent.clear(modelSettings.getByLabelText("Model ID"));
+    await userEvent.type(modelSettings.getByLabelText("Model ID"), "gpt-4.1-nano");
+    await userEvent.click(modelSettings.getByRole("button", { name: "Apply" }));
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
@@ -3888,7 +3888,7 @@ describe("Standard Quick Create", () => {
       name: "OpenAI-compatible Text",
     }));
     expect(screen.getByLabelText("Base URL")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "Model settings gpt-4.1-mini" })).toBeDefined();
     expect(screen.queryByRole("checkbox", { name: "JSON response support" }))
       .toBeNull();
     expect(screen.queryByRole("button", { name: "Refresh workflows" })).toBeNull();
@@ -4095,11 +4095,15 @@ describe("Standard Quick Create", () => {
 
     await userEvent.clear(screen.getByLabelText("Base URL"));
     await userEvent.type(screen.getByLabelText("Base URL"), "https://provider.example");
-    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
-    await userEvent.clear(screen.getByLabelText("Model ID"));
-    expect(save).toHaveProperty("disabled", true);
+    await userEvent.click(screen.getByRole("button", { name: "Model settings gpt-4.1-mini" }));
+    const modelSettings = within(screen.getByRole("dialog", { name: "Model settings" }));
+    const modelId = modelSettings.getByLabelText("Model ID");
+    const apply = modelSettings.getByRole("button", { name: "Apply" });
+    await userEvent.clear(modelId);
+    expect(apply).toHaveProperty("disabled", true);
 
-    await userEvent.type(screen.getByLabelText("Model ID"), "gpt-4.1-mini");
+    await userEvent.type(modelId, "gpt-4.1-mini");
+    await userEvent.click(apply);
     expect(screen.getByLabelText("Timeout (ms)")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Concurrency")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
@@ -4179,21 +4183,12 @@ describe("Standard Quick Create", () => {
     await userEvent.click(row);
     expect(document.activeElement).toBe(row);
 
-    // user-event does not include native summary elements in its focus selector.
-    // Open the disclosure explicitly, then verify every expanded editable control.
-    const advanced = screen.getByText("Advanced model capabilities", { selector: "summary" });
-    await userEvent.click(advanced);
-    expect(advanced.closest("details")).toHaveProperty("open", true);
-    row.focus();
-
     const orderedControls = [
       screen.getByLabelText("Alias"),
       screen.getByLabelText("Base URL"),
       screen.getByRole("button", { name: "Add model" }),
-      screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }),
+      screen.getByRole("button", { name: "Model settings gpt-4.1-mini" }),
       screen.getByRole("button", { name: "Remove model gpt-4.1-mini" }),
-      screen.getByLabelText("Context window (tokens)"),
-      screen.getByLabelText("Thinking interface"),
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
@@ -4250,8 +4245,9 @@ describe("Standard Quick Create", () => {
       name: "OpenAI-compatible Text",
     }));
 
-    await userEvent.click(screen.getByRole("button", { name: `Edit model ${LONG_MODEL_ID}` }));
-    const modelControl = screen.getByLabelText("Model ID");
+    await userEvent.click(screen.getByRole("button", { name: `Model settings ${LONG_MODEL_ID}` }));
+    const modelSettings = within(screen.getByRole("dialog", { name: "Model settings" }));
+    const modelControl = modelSettings.getByLabelText("Model ID");
     expect(modelControl.tagName).toBe("TEXTAREA");
     expect(modelControl).toHaveProperty("value", LONG_MODEL_ID);
     expect(modelControl.getAttribute("wrap")).toBe("soft");
@@ -4463,9 +4459,11 @@ describe("Standard Quick Create", () => {
     }));
     await userEvent.type(screen.getByLabelText("API key"), "first-secret");
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
-    await userEvent.click(screen.getByRole("button", { name: "Edit model gpt-4.1-mini" }));
-    await userEvent.clear(screen.getByLabelText("Model ID"));
-    await userEvent.type(screen.getByLabelText("Model ID"), "newer-model");
+    await userEvent.click(screen.getByRole("button", { name: "Model settings gpt-4.1-mini" }));
+    const modelSettings = within(screen.getByRole("dialog", { name: "Model settings" }));
+    await userEvent.clear(modelSettings.getByLabelText("Model ID"));
+    await userEvent.type(modelSettings.getByLabelText("Model ID"), "newer-model");
+    await userEvent.click(modelSettings.getByRole("button", { name: "Apply" }));
     await userEvent.type(screen.getByLabelText("API key"), "-newer");
     saveResult.resolve(CONFIGURED_PROVIDER_PROFILE);
     await screen.findByText("Provider saved");

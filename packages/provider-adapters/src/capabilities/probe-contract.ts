@@ -1,6 +1,6 @@
 import { type StrictJsonRecord, type TextExecutionConfigV1 } from "@onepix/model-ports";
 
-import { chatCompletionBody, isClassicOpenAiChat, type ChatContract } from "../llm/chat-completion-body.js";
+import { chatCompletionBody, type ChatContract } from "../llm/chat-completion-body.js";
 
 /** Fixed native verification contract; no Renderer-supplied request content. */
 export function jsonObjectProbeBody(
@@ -14,7 +14,7 @@ export function jsonObjectProbeBody(
   const thinking = reasoningParameters.thinking;
   const thinkingEnabled = thinking !== null && typeof thinking === "object" && !Array.isArray(thinking) && "type" in thinking && thinking.type === "enabled";
   // An OpenAI reasoning model shares the completion allowance with its visible JSON.
-  const defaultLimit = contract === "openai" && !isClassicOpenAiChat(modelId) ? 2048 : 256;
+  const defaultLimit = contract === "openai" ? 2048 : 256;
   const maxTokens = config?.max_output_tokens ?? (thinkingEnabled ? 32768 : defaultLimit);
   return new TextEncoder().encode(JSON.stringify(chatCompletionBody({
     contract, modelId, maxTokens, reasoning: reasoningParameters,

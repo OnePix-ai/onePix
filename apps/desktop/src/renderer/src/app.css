@@ -4926,7 +4926,8 @@ h4 {
   width: 100%;
 }
 
-.provider-editor .provider-model-control {
+.provider-editor .provider-model-control,
+.provider-model-dialog .provider-model-control {
   field-sizing: content;
   line-height: 1.4;
   max-height: 144px;
@@ -5027,6 +5028,16 @@ h4 {
 .provider-models__row-actions .icon-button {
   height: 26px;
   width: 26px;
+}
+
+.provider-model-dialog .provider-models__picker,
+.provider-model-dialog .provider-model-dialog__capabilities {
+  margin-top: 14px;
+}
+
+.provider-model-dialog .provider-model-dialog__capabilities {
+  border: 0;
+  padding: 0;
 }
 
 .provider-checkbox {

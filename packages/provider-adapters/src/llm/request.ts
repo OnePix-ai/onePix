@@ -3,7 +3,7 @@ import { encodeProviderTextBody } from "../http/text-request-body.js";
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { chatCompletionBody, usesOfficialOpenAiChat } from "./chat-completion-body.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
-import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
+import { resolveTextExecutionReasoning, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import type {
   CredentialRequest,
   ModelDescriptor,
@@ -92,7 +92,7 @@ function buildLlmChatRequestWithMode(
       prompt: request.prompt,
       json: request.response_format === "json",
       stream,
-      reasoning: resolveTextReasoning(model, request.reasoning, "chat-completions", request.response_format, request.max_output_tokens, profile).parameters,
+      reasoning: resolveTextExecutionReasoning(profile, model, request).parameters,
       maxTokens: request.max_output_tokens,
       temperature: request.temperature,
     }));

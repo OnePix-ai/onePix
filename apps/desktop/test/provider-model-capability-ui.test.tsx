@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
 import { createProfileFromTemplate, providerTemplateById } from "@onepix/provider-adapters";
 import { rendererProviderTemplateSchema } from "@onepix/contracts";
@@ -8,7 +9,7 @@ import { ProviderProfileCard } from "../src/renderer/src/features/settings/Provi
 
 afterEach(cleanup);
 
-it("shows saved models without a separate manual planning verification flow", () => {
+it("opens settings for a saved model without starting a planning probe", async () => {
   const template = providerTemplateById("oneapi");
   const base = createProfileFromTemplate({
     alias: "Gateway",
@@ -30,7 +31,12 @@ it("shows saved models without a separate manual planning verification flow", ()
     profile={profile} profiles={[profile]} template={rendererProviderTemplateSchema.parse(template)}
   />);
 
-  expect(screen.getByRole("button", { name: "Edit model vendor/future-model" })).toBeDefined();
+  expect(screen.queryByText("Advanced model capabilities")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Model settings vendor/future-model" }));
+  const settings = within(screen.getByRole("dialog", { name: "Model settings" }));
+  expect(settings.getByLabelText("Model ID")).toHaveProperty("value", "vendor/future-model");
+  expect(settings.getByLabelText("Context window (tokens)")).toBeDefined();
+  expect(settings.getByLabelText("Thinking interface")).toBeDefined();
   expect(screen.queryByText("Planning verification diagnostics (optional)")).toBeNull();
   expect(screen.queryByRole("combobox", { name: "Model to verify" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Verify planning capability" })).toBeNull();

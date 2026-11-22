@@ -1326,7 +1326,11 @@ describe("Agent runtime factory", () => {
       const { planning_configurations, planning_verification_key, ...model } = entry;
       if (entry.capabilities.includes("text")) {
         expect(planning_verification_key).toMatch(/^[a-f0-9]{64}$/u);
-        expect(planning_configurations).toEqual(Object.fromEntries(["auto", "fast", "deep"].map(mode => [mode, { state: "supported", execution_fingerprint: planning_verification_key }])));
+        expect(planning_configurations).toMatchObject(Object.fromEntries(["auto", "fast", "deep"].map(mode => [mode, {
+          state: "supported",
+          execution_fingerprint: planning_verification_key,
+          reasoning_effective: { mode, effective: "provider-default" },
+        }])));
       }
       return model;
     }) };

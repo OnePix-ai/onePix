@@ -282,20 +282,20 @@ describe("binding-driven OpenAI chat request", () => {
     expect(new TextDecoder().decode(buffered.body)).toContain('"stream":false');
   });
 
-  it.each(["gpt-6.1-sol", "gpt-6-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.2-sol-2026-11-14"])(
-    "uses the native reasoning-model parameters in both chat modes for %s",
-    (modelId) => {
+  it.each([["fast", "low"], ["deep", "high"]] as const)(
+    "uses the official OpenAI reasoning contract in both chat transports for %s",
+    (mode, effort) => {
+      const modelId = "future-chat-alias";
       const profile = profileFor(OPENAI_BINDING, {
         models: [{
           ...OPENAI_MODEL,
           model_id: modelId,
-          reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["minimal", "high"] },
         }],
       });
       const request: TextGenerationRequest = {
         ...TEXT_REQUEST,
         selection: { ...TEXT_REQUEST.selection, model_id: modelId },
-        reasoning: { schema_version: 1, mode: "fast" },
+        reasoning: { schema_version: 1, mode },
         response_format: "json",
       };
       const deadline = { deadline_at_ms: 1_000, now_ms: 0 };
@@ -306,14 +306,14 @@ describe("binding-driven OpenAI chat request", () => {
           max_completion_tokens: 128,
           messages: [{ content: request.prompt, role: "user" }],
           model: modelId,
-          reasoning_effort: "low",
+          reasoning_effort: effort,
           response_format: { type: "json_object" },
           stream,
         });
       }
       const result = parseLlmChatResponse(OPENAI_BINDING, profile, request, completion('{"city":"quiet"}'));
       expect(result.response).toEqual({ city: "quiet" });
-      expect(result.reasoning_effective?.effective).toBe("low");
+      expect(result.reasoning_effective?.effective).toBe(effort);
     },
   );
 
@@ -336,22 +336,19 @@ describe("binding-driven OpenAI chat request", () => {
   });
 
   it.each([
-    ["gpt-6.1-terra", "none", "none", 0.2],
-    ["gpt-6.1-terra", "minimal", "low", undefined],
-    ["gpt-5.6-sol", "minimal", "low", undefined],
-    ["gpt-6.1-sol", "none", "low", undefined],
-    ["gpt-6.2-sol", "none", "low", undefined],
-  ] as const)("applies the model's supported reasoning and sampling modes for %s with %s requested", (modelId, requested, effort, temperature) => {
+    ["gpt-5.4", "none"],
+    ["future-chat-alias", "minimal"],
+  ] as const)("sends the declared effort for %s with %s requested without inferring sampling settings", (modelId, effort) => {
     const profile = profileFor(OPENAI_BINDING, { models: [{
       ...OPENAI_MODEL, model_id: modelId,
-      reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: [requested, "high"] },
+      reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: [effort, "high"] },
     }] });
     const input = buildLlmChatRequest(OPENAI_BINDING, profile, {
       ...TEXT_REQUEST, selection: { ...TEXT_REQUEST.selection, model_id: modelId }, reasoning: { schema_version: 1, mode: "fast" },
     }, { now_ms: 0, deadline_at_ms: 1000 });
     const body = JSON.parse(new TextDecoder().decode(input.body));
     expect(body.reasoning_effort).toBe(effort);
-    expect(body.temperature).toBe(temperature);
+    expect(body).not.toHaveProperty("temperature");
   });
 
   it("streams provider deltas in order and seals them with one validated result", async () => {

@@ -23,8 +23,8 @@ export function PlanningVerificationStatus({ status, onRetry, disabled = false }
   if (!status || status.phase === "ready") return null;
   const checking = status.phase === "checking";
   const message = checking ? "providers.verifyingPlanning"
-    : status.phase === "unsupported" ? "providers.planningJsonUnsupported"
-    : failureMessages[status.reason ?? "request-failed"] ?? "providers.capabilityInconclusive";
+    : failureMessages[status.reason ?? "request-failed"] ?? (status.phase === "unsupported"
+      ? "providers.planningJsonUnsupported" : "providers.capabilityInconclusive");
   return <span className={checking ? "quiet-text" : "error-text"} role={checking ? "status" : "alert"}>
     {t(message)}
     {!checking && onRetry ? <button className="planning-verification__retry" type="button" disabled={disabled} onClick={onRetry}>{t("providers.retryPlanningVerification")}</button> : null}

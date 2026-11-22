@@ -1,6 +1,5 @@
 import {
   manualProviderModelTypeSchema,
-  modelIdSchema,
   modelTextSettingsSchema,
   providerTemplateHasEditableModelList,
   providerTemplateSupportsProxy,
@@ -8,7 +7,6 @@ import {
   type ModelTextSettings,
   type ProviderModelTypeAssignment,
 } from "@onepix/model-ports";
-import { ModelCapabilityFields } from "./ModelCapabilityFields.js";
 import {
   ChevronDown,
   KeyRound,
@@ -24,7 +22,7 @@ import { localizedProviderAlias, localizedProviderName } from "../../localizatio
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
-import { ProviderModelList, type ProviderModelRow, type ProviderModelTypeState } from "./ProviderModelList.js";
+import { isValidProviderModelId, ProviderModelList, type ProviderModelRow, type ProviderModelTypeState } from "./ProviderModelList.js";
 import {
   canonicalProviderAlias,
   providerFieldsValid,
@@ -256,9 +254,7 @@ export function ProviderProfileCard({
   const uniqueIds = new Set(modelIds);
   const modelIdsValid = modelDraft === undefined || (
     modelIds.length <= maxModels && uniqueIds.size === modelIds.length &&
-    modelIds.every(id =>
-      id.trim() === id && modelIdSchema.safeParse(id).success && !/[\p{Cc}\p{Cf}]/u.test(id)
-    )
+    modelIds.every(isValidProviderModelId)
   );
   const modelsChanged = modelDraft !== undefined && (
     modelIds.length !== availableModels.length ||
@@ -269,53 +265,63 @@ export function ProviderProfileCard({
   const modelTypes = new Map<string, ProviderModelTypeState>();
   const modelTypeAssignments: ProviderModelTypeAssignment[] = [];
   const isTokenPlan = template?.provider_id === "aliyun-token-plan";
-  const supportsModelTypeAssignment = isTokenPlan || template?.provider_id === "volcengine-agent-plan";
+  const isArkPlan = template?.provider_id === "volcengine-agent-plan";
+  const supportsModelTypeAssignment = isTokenPlan || isArkPlan;
   const pinnedModels = template?.model_catalog?.mode === "manual" ? template.profile_defaults.models : undefined;
   const modelChoices = pinnedModels?.flatMap(model => {
     const type = model.capabilities[0];
     return type === undefined ? [] : [{ modelId: model.model_id, type }];
   });
-  if (template !== undefined && (supportsModelTypeAssignment || pinnedModels !== undefined)) {
-    const knownModels = new Map(template.profile_defaults.models.map(model => [model.model_id, model]));
-    for (const row of modelRows) {
+  const knownModels = new Map(template?.profile_defaults.models.map(model => [model.model_id, model]));
+  const modelTypeForRow = (row: ProviderModelRow): ProviderModelTypeState | undefined => {
+    const modelId = modelRowId(row);
+    if (!modelId || (!supportsModelTypeAssignment && pinnedModels === undefined)) return undefined;
+    const saved = descriptors.get(modelId);
+    const knownType = knownModels.get(modelId)?.capabilities[0] ?? (
+      isTokenPlan && saved?.catalog_status === undefined ? saved?.capabilities[0] : undefined
+    );
+    if (knownType !== undefined) return { editable: false, value: knownType };
+    if (!supportsModelTypeAssignment) return undefined;
+    const savedType = manualProviderModelTypeSchema.safeParse(saved?.capabilities[0]);
+    return { editable: true, value: row.typeDraft?.modelId === modelId ? row.typeDraft.value : savedType.data ?? null };
+  };
+  for (const row of modelRows) {
+    const type = modelTypeForRow(row);
+    if (type === undefined) continue;
+    modelTypes.set(row.key, type);
+    if (type.editable) {
       const modelId = modelRowId(row);
-      if (!modelId) continue;
-      const saved = descriptors.get(modelId);
-      const knownType = knownModels.get(modelId)?.capabilities[0] ?? (
-        isTokenPlan && saved?.catalog_status === undefined ? saved?.capabilities[0] : undefined
-      );
-      if (knownType !== undefined) {
-        modelTypes.set(row.key, { editable: false, value: knownType });
-        continue;
-      }
-      if (!supportsModelTypeAssignment) continue;
-      const savedType = manualProviderModelTypeSchema.safeParse(saved?.capabilities[0]);
-      const original = savedType.success ? savedType.data : null;
-      const type = row.typeDraft?.modelId === modelId ? row.typeDraft.value : original;
-      modelTypes.set(row.key, { editable: true, value: type });
-      if (type !== original) modelTypeAssignments.push({ model_id: modelId, type });
+      const savedType = manualProviderModelTypeSchema.safeParse(descriptors.get(modelId)?.capabilities[0]);
+      if (type.value !== (savedType.data ?? null)) modelTypeAssignments.push({ model_id: modelId, type: type.value });
     }
   }
+  const rowWithModelId = (row: ProviderModelRow, value: string): ProviderModelRow => {
+    const modelId = value.trim();
+    if (value === row.modelId || modelId === row.modelId) return row;
+    return supportsModelTypeAssignment && modelTypes.get(row.key)?.value === "text"
+      ? { ...row, modelId, typeDraft: { modelId, value: "text" } }
+      : { ...row, modelId };
+  };
   const supportsUnlistedTextModel = editableModels && template.model_catalog?.descriptor_source === undefined &&
     template.capabilities.includes("text");
-  const capabilityRows = modelRows.flatMap((row, index) => {
-    const modelId = modelIds[index]!;
+  const settingsForRow = (row: ProviderModelRow): ModelTextSettings | undefined => {
+    const modelId = modelRowId(row);
     const descriptor = descriptors.get(modelId);
-    const type = modelTypes.get(row.key);
-    const supportsText = type !== undefined
-      ? type.value === "text" && (!isTokenPlan || (!type.editable || (
-          descriptor?.catalog_status === "available" && descriptor.capabilities.includes("text")
-        )))
+    const type = modelTypeForRow(row);
+    const supportsText = type !== undefined ? type.value === "text"
       : descriptor === undefined ? supportsUnlistedTextModel
         : descriptor.catalog_status !== "pending" && descriptor.capabilities.includes("text");
-    if (!supportsText || !modelId || uniqueIds.size !== modelIds.length) return [];
+    if (template === undefined || !supportsText || !modelId) return undefined;
     const draft = capabilityDrafts.get(row.key);
-    const settings = draft?.model_id === modelId ? draft : {
+    return draft?.model_id === modelId ? draft : {
       model_id: modelId,
       context_window_tokens: descriptor?.context_window_tokens ?? null,
       reasoning_capability: descriptor?.reasoning_capability ?? null,
     };
-    return [{ key: row.key, settings }];
+  };
+  const capabilityRows = modelRows.flatMap(row => {
+    const settings = settingsForRow(row);
+    return settings === undefined ? [] : [{ key: row.key, settings }];
   });
   const modelSettings = capabilityRows.map(({ settings }) => settings);
   const profileEditorTemplate = template === undefined ? undefined : providerSettingsFieldTemplate(template);
@@ -355,13 +361,15 @@ export function ProviderProfileCard({
     setAlias(value);
   };
 
-  const updateModelDraft = (rows: readonly ProviderModelRow[]): void => {
+  const updateModelDraft = (rows: readonly ProviderModelRow[], change?: { key: string; settings: ModelTextSettings }): void => {
     modelDraftRevision.current += 1;
-    setModelDraft(rows);
+    if (rows !== modelRows) setModelDraft(rows);
     const idsByKey = new Map(rows.map(row => [row.key, modelRowId(row)]));
-    setCapabilityDrafts(current => new Map(
-      [...current].filter(([key, settings]) => idsByKey.get(key) === settings.model_id),
-    ));
+    setCapabilityDrafts(current => {
+      const next = new Map([...current].filter(([key, settings]) => idsByKey.get(key) === settings.model_id));
+      if (change !== undefined) next.set(change.key, change.settings);
+      return next;
+    });
   };
 
   const run = async (
@@ -830,21 +838,11 @@ export function ProviderProfileCard({
               pendingIds={pendingModelIds}
               pendingLabel={profile.provider_id === "aliyun-token-plan" ? "providers.modelsPendingValidation" : "providers.modelsPendingAdaptation"}
               refreshable={showModelRefresh}
+              rowWithModelId={rowWithModelId}
               rows={modelRows}
+              settingsForRow={settingsForRow}
               types={modelTypes}
             />
-            {profileEditorTemplate === undefined ? null : (
-              <ModelCapabilityFields values={modelSettings} disabled={busy} onChange={drafts => {
-                setCapabilityDrafts(current => {
-                  const next = new Map(current);
-                  drafts.forEach((draft, index) => {
-                    const previous = capabilityRows[index];
-                    if (previous !== undefined && draft !== previous.settings) next.set(previous.key, draft);
-                  });
-                  return next;
-                });
-              }} />
-            )}
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (
               <label className="field-label">
                 <span>{t("providers.timeout")}</span>

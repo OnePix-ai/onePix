@@ -1,7 +1,7 @@
 import { chatTokenUsageSchema } from "../core/token-usage.js";
 import { readReportedModelId } from "../core/reported-model.js";
-import { rememberVerifiedTextExecution } from "../capabilities/evidence.js";
-import { textReasoningEffective } from "../capabilities/reasoning.js";
+import { rememberVerifiedTextExecution, resolveTextExecutionReasoning } from "../capabilities/evidence.js";
+import { describeTextReasoning } from "../capabilities/reasoning.js";
 import {
   strictJsonValueSchema,
   textGenerationResultSchema,
@@ -126,7 +126,7 @@ export function parseLlmChatResponse(
       adapter: authority.profile.adapter,
       ...(parsed.model ? { reported_model_id: parsed.model } : {}),
       diagnostics: [],
-      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: textReasoningEffective(authority.model, authority.request, "chat-completions", authority.profile) }),
+      ...(authority.request.reasoning === undefined ? {} : { reasoning_effective: describeTextReasoning(authority.request.reasoning, resolveTextExecutionReasoning(authority.profile, authority.model, authority.request)) }),
       response: content,
       response_format: authority.request.response_format,
       ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),

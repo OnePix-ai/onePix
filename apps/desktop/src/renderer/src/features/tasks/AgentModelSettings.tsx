@@ -148,7 +148,8 @@ export function AgentModelSettings({
   const verification = usePlanningModelVerification({
     api: providers, selection: entry?.workflow === undefined && entry?.capabilities.includes("text") ? entry : undefined,
     executionConfig: mode === "auto" && outputAllowance === 32768 ? undefined : { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: outputAllowance },
-    capability: entry?.planning_capability, bindingKey: entry?.planning_verification_key, disabled: disabled || !open, onVerified: onPlanningVerified,
+    capability: entry?.planning_capability, rejectionReason: entry?.planning_configurations?.[mode].rejection_reason,
+    bindingKey: entry?.planning_verification_key, disabled: disabled || !open, onVerified: onPlanningVerified,
   });
 
   return (
@@ -207,7 +208,14 @@ export function AgentModelSettings({
             pinned={pinned}
           />
         ))}
-        <ReasoningModeSelect capability={entry?.reasoning_capability} value={mode} disabled={disabled} onChange={reasoning_mode => onChange(agentModelOverridesV2Schema.parse({ ...modelOverrides, schema_version: 2, reasoning_mode }))} />
+        <ReasoningModeSelect
+          automaticModel={planningSelection === undefined}
+          capability={entry?.reasoning_capability}
+          effective={entry?.planning_configurations?.[mode]?.reasoning_effective}
+          value={mode}
+          disabled={disabled}
+          onChange={reasoning_mode => onChange(agentModelOverridesV2Schema.parse({ ...modelOverrides, schema_version: 2, reasoning_mode }))}
+        />
       </div>
     </div>
   );

@@ -15,6 +15,7 @@ import { pinLlmModel, pinLlmProfile } from "../llm/runtime-snapshot.js";
 import { normalizeOpenAiCompatibleProfile } from "../openai-compatible/binding.js";
 import { buildTokenPlanJsonObjectProbeRequest } from "../token-plan/chat-request.js";
 import { modelCapabilityFingerprint } from "./evidence.js";
+import { resolveTextReasoning } from "./reasoning.js";
 
 const probeWireSchema = z.object({
   choices: z.array(z.object({ index: z.literal(0), finish_reason: z.literal("stop"),
@@ -64,6 +65,8 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
   } catch {
     return observation("unknown", "protocol-unavailable");
   }
+  const reasoning = resolveTextReasoning(model, wireConfig?.reasoning, "chat-completions", "json", wireConfig?.max_output_tokens ?? outputAllowance, profile);
+  const inferredParameters = reasoning.inferred ? Object.keys(reasoning.parameters) : [];
   const controller = new AbortController();
   let stopped: "cancelled" | "timeout" | undefined;
   let rejectStopped: ((reason: unknown) => void) | undefined;
@@ -82,8 +85,8 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
     if (dependencies.clock.now() >= deadline) return observation("unknown", "timeout");
     const safe = snapshotLlmHttpResponse(response);
     if (safe.status < 200 || safe.status >= 300) {
-      const reason = httpFailureReason(safe);
-      return observation(reason === "unsupported-response-format" ? "unsupported" : "unknown", reason);
+      const { reason, rejectsInferredReasoning } = httpFailureReason(safe, inferredParameters);
+      return observation(reason === "unsupported-response-format" || rejectsInferredReasoning ? "unsupported" : "unknown", reason);
     }
     try {
       if (safe.body.byteLength > 16384) throw new Error();
@@ -99,19 +102,26 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
   } finally { dependencies.clock.clearTimeout(timer); signal.removeEventListener("abort", abort); }
 }
 
-function httpFailureReason(response: ProviderHttpResponse): ModelCapabilityReason {
-  if (response.status === 401 || response.status === 403) return "authentication";
-  if (response.status === 429) return "rate-limited";
-  if (![400, 404, 422].includes(response.status) || response.body.byteLength > 16384) return "request-failed";
+function httpFailureReason(response: ProviderHttpResponse, inferredParameters: readonly string[]): {
+  readonly reason: ModelCapabilityReason;
+  readonly rejectsInferredReasoning?: boolean;
+} {
+  if (response.status === 401 || response.status === 403) return { reason: "authentication" };
+  if (response.status === 429) return { reason: "rate-limited" };
+  if (![400, 404, 422].includes(response.status) || response.body.byteLength > 16384) return { reason: "request-failed" };
   try {
     const { error } = providerErrorSchema.parse(parseBoundedProviderJson(response.body));
-    if (response.status === 404) return error.code === "model_not_found" ? "model-unavailable" : "request-failed";
+    if (response.status === 404) return { reason: error.code === "model_not_found" ? "model-unavailable" : "request-failed" };
     const exactCode = error.code === "unsupported_response_format" || error.code === "response_format_not_supported";
     const exactParam = error.param === "response_format" || error.param === "response_format.type";
     if ((exactCode || exactParam) && error.message && /(?:json_object|response_format)/iu.test(error.message) && /(?:not supported|unsupported|does not support)/iu.test(error.message)) {
-      return "unsupported-response-format";
+      return { reason: "unsupported-response-format" };
     }
-    if (error.code === "unsupported_parameter" || error.code === "unsupported_value") return "parameter-rejected";
+    const inferredField = inferredParameters.includes(error.param?.split(".", 1)[0] ?? "");
+    const unsupportedParameter = error.code === "unsupported_parameter" || error.code === "unsupported_value";
+    if (unsupportedParameter || inferredField && (error.code === "InvalidParameter" || error.code === "invalid_parameter_error")) {
+      return { reason: "parameter-rejected", rejectsInferredReasoning: inferredField };
+    }
   } catch { /* Ignore unrecognized error bodies. */ }
-  return "request-failed";
+  return { reason: "request-failed" };
 }

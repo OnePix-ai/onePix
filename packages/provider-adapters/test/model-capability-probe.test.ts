@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderOperationError, type SafeProviderProfileV4, type TextExecutionConfigV1 } from "@onepix/model-ports";
-import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, modelCapabilityFingerprint, resolveModelCapability, ProviderConcurrencyRegistry, verifyModelJsonObjectCapability, type ProviderSemaphoreClock } from "@onepix/provider-adapters";
+import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, modelCapabilityFingerprint, providerTemplateById, resolveModelCapability, ProviderConcurrencyRegistry, verifyModelJsonObjectCapability, type ProviderSemaphoreClock } from "@onepix/provider-adapters";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "@onepix/provider-adapters/node";
 
 function profileFor(templateId: string): SafeProviderProfileV4 {
@@ -56,6 +56,13 @@ describe("explicit bounded JSON Object verification", () => {
     expect(calls[0]!.credential?.credential_ref).toBe(profile.credential_ref);
     expect(profile).toEqual(original);
   });
+  it("uses the same OpenAI verification allowance for text models with or without a known model name", async () => {
+    const original = profileFor("openai");
+    const profile = { ...original, models: [{ ...original.models[0]!, model_id: "gpt-4o" }] };
+    const { calls, run } = harness(profile, async input => completion(input));
+    expect(await run()).toMatchObject({ state: "supported" });
+    expect(JSON.parse(new TextDecoder().decode(calls[0]!.body))).toMatchObject({ max_completion_tokens: 2048 });
+  });
   it.each(["openai", "openai-compatible"])("probes GPT-6.2 Sol at OpenAI through the saved proxy with a reasoning output allowance (%s)", async (templateId) => {
     const original = profileFor(templateId);
     const proxy = { origin: "http://127.0.0.1:10808" };
@@ -99,13 +106,13 @@ describe("explicit bounded JSON Object verification", () => {
       expect(calls).toHaveLength(1);
     },
   );
-  it("preserves the requested GPT-6.2 probe allowance when low replaces unsupported reasoning effort", async () => {
+  it("preserves the requested probe allowance with a declared low reasoning effort", async () => {
     const original = profileFor("openai");
     const profile: SafeProviderProfileV4 = {
       ...original,
       models: [{
         ...original.models[0]!, model_id: "gpt-6.2-astra",
-        reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["none", "high"] },
+        reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["low", "high"] },
       }],
     };
     const { calls, run } = harness(profile, async input => completion(input));
@@ -170,6 +177,21 @@ describe("explicit bounded JSON Object verification", () => {
     const general = harness(profileFor("openai"), async () => response({ error: { message: "Bad request" } }, 400));
     expect((await general.run()).state).toBe("unknown");
   });
+  it.each([
+    ["openai", "unsupported_parameter", "reasoning_effort", "unsupported"],
+    ["openai", "unsupported_parameter", "temperature", "unknown"],
+    ["volcengine-agent-plan", "InvalidParameter", "reasoning_effort", "unsupported"],
+  ] as const)("binds a %s rejection %s for %s to the inferred reasoning probe", async (templateId, code, param, state) => {
+    const initial = profileFor(templateId);
+    const model = templateId === "openai"
+      ? initial.models[0]!
+      : providerTemplateById(templateId).profile_defaults.models.find(entry => entry.capabilities.includes("text"))!;
+    const h = harness({ ...initial, models: [model] }, async () => response({ error: { code, param } }, 400));
+    const config: TextExecutionConfigV1 = { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode: "deep" } };
+    expect(await h.run(new AbortController().signal, config)).toMatchObject({ state, reason: "parameter-rejected" });
+    expect(h.calls).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(h.calls[0]!.body))).toMatchObject({ reasoning_effort: "high", response_format: { type: "json_object" } });
+  });
   it("cancels before submission without changing capability", async () => {
     const controller = new AbortController(); controller.abort();
     const h = harness(profileFor("openai"), async (input) => completion(input));
@@ -194,18 +216,19 @@ it.each([8192, 16384])("bounds thinking verification to the %s-token model windo
   const model = { ...original.models[0]!, context_window_tokens, reasoning_capability: { schema_version: 1 as const, dialect: "thinking-budget" as const, json_mode: "supported" as const, minimum_budget_tokens: 1024, maximum_budget_tokens: 16000 } };
   const profile = { ...original, models: [model] };
   const { calls, run } = harness(profile, async input => completion(input));
-  const observation = await run();
-  expect(observation.state).toBe("supported");
   const maximum = Math.floor(context_window_tokens / 4);
+  const config = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: { schema_version: 1 as const, mode: "deep" as const }, max_output_tokens: maximum };
+  const observation = await run(new AbortController().signal, config);
+  expect(observation.state).toBe("supported");
   expect(JSON.parse(new TextDecoder().decode(calls[0]!.body))).toMatchObject({ max_tokens: maximum, thinking: { type: "enabled", budget_tokens: maximum - 1 } });
-  expect(observation.execution_fingerprint).toBe(modelCapabilityFingerprint(profile, model, { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode: "auto", effort: "high" }, max_output_tokens: maximum }));
+  expect(observation.execution_fingerprint).toBe(modelCapabilityFingerprint(profile, model, config));
 });
 
 it("normalizes an explicit oversized probe configuration before fingerprinting the actual small-window request", async () => {
   const original = profileFor("openai-compatible");
   const model = { ...original.models[0]!, context_window_tokens: 8192, reasoning_capability: { schema_version: 1 as const, dialect: "thinking-budget" as const, json_mode: "supported" as const, minimum_budget_tokens: 1024, maximum_budget_tokens: 16000 } };
   const profile = { ...original, models: [model] };
-  const raw = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: { schema_version: 1 as const, mode: "auto" as const, effort: "high" as const }, max_output_tokens: 32768 };
+  const raw = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: { schema_version: 1 as const, mode: "deep" as const }, max_output_tokens: 32768 };
   const { calls, run } = harness(profile, async input => completion(input));
   const observation = await run(new AbortController().signal, raw);
   const actual = { ...raw, max_output_tokens: 2048 };

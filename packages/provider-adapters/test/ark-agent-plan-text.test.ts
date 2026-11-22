@@ -7,11 +7,11 @@ import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 
 describe("Agent Plan text through combined registration", () => {
   it.each([
-    { stream: false, omitCatalogEdition: false },
-    { stream: true, omitCatalogEdition: false },
-    { stream: false, omitCatalogEdition: true },
-    { stream: true, omitCatalogEdition: true },
-  ])("executes verified Agent JSON output on the dedicated route (stream=$stream, omitCatalogEdition=$omitCatalogEdition)", async ({ stream, omitCatalogEdition }) => {
+    { stream: false, omitCatalogEdition: false, mode: undefined, effort: undefined },
+    { stream: true, omitCatalogEdition: false, mode: "auto", effort: undefined },
+    { stream: false, omitCatalogEdition: true, mode: "fast", effort: "low" },
+    { stream: true, omitCatalogEdition: true, mode: "deep", effort: "high" },
+  ] as const)("executes Agent JSON with the selected thinking mode on the dedicated route (stream=$stream, mode=$mode)", async ({ stream, omitCatalogEdition, mode, effort }) => {
     const defaults = createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" });
     const created = assertProfileMatchesTemplate({ ...defaults, limits: { ...defaults.limits, first_byte_timeout_ms: 120_000, idle_timeout_ms: 120_000, total_timeout_ms: 300_000 } });
     const { model_catalog_edition: _edition, ...config } = created.config;
@@ -38,7 +38,7 @@ describe("Agent Plan text through combined registration", () => {
     };
     const registration = createArkAgentPlanRegistration(profile, createArkAgentPlanBindings(profile), { clock, concurrency, http, snapshot_id: snapshot.snapshot_id });
     const adapter = registration.createText!(model, { profile, concurrency, http: http as unknown as ProviderAdapterContext["http"], snapshot_id: snapshot.snapshot_id });
-    const request: TextGenerationRequest = { correlation_id: "correlation_00000000000000000000000000", task_id: "task_00000000000000000000000000", selection: { profile_id: profile.profile_id, provider_id: profile.provider_id, model_id: model.model_id }, prompt: "Return a script as JSON", max_output_tokens: 128, temperature: 0, response_format: "json" };
+    const request: TextGenerationRequest = { correlation_id: "correlation_00000000000000000000000000", task_id: "task_00000000000000000000000000", selection: { profile_id: profile.profile_id, provider_id: profile.provider_id, model_id: model.model_id }, prompt: "Return a script as JSON", max_output_tokens: 128, temperature: 0, response_format: "json", ...(mode === undefined ? {} : { reasoning: { schema_version: 1, mode } }) };
     if (stream) {
       const events = [];
       for await (const event of adapter.stream!(request, new AbortController().signal)) events.push(event);
@@ -49,7 +49,11 @@ describe("Agent Plan text through combined registration", () => {
     expect(requests).toHaveLength(1);
     expect(requests[0]!.limits).toEqual({ connect_timeout_ms: 5_000, first_byte_timeout_ms: 300_000, idle_timeout_ms: 300_000, total_timeout_ms: 300_000 });
     expect("target" in requests[0]! && String(requests[0].target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
-    expect(JSON.parse(new TextDecoder().decode(requests[0]!.body))).toMatchObject({ stream, model: model.model_id, response_format: { type: "json_object" } });
+    const body = JSON.parse(new TextDecoder().decode(requests[0]!.body));
+    expect(body).toMatchObject({ stream, model: model.model_id, response_format: { type: "json_object" } });
+    if (effort === undefined) expect(body).not.toHaveProperty("reasoning_effort");
+    else expect(body).toHaveProperty("reasoning_effort", effort);
+    expect(body).not.toHaveProperty("thinking");
     expect(requests[0]!.credential?.purpose.provider_id).toBe("volcengine-agent-plan");
   });
 });

@@ -70,11 +70,12 @@ async function launch(
 async function assertProviderLayout(
   page: Page,
   minimumControlHeight: number,
-  expectation: { readonly actionCount: number; readonly modelControl: boolean },
+  actionCount: number,
 ): Promise<void> {
   expect(await page.locator("[data-provider-settings]").count()).toBe(1);
   expect(await page.locator("[data-provider-editor]").count()).toBe(1);
-  expect(await page.locator("[role=dialog]").count()).toBe(0);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByLabel("Model ID")).toHaveCount(0);
   expect(
     await page.evaluate(() =>
       document.documentElement.scrollWidth <= window.innerWidth
@@ -95,9 +96,6 @@ async function assertProviderLayout(
           Math.min(first.bottom, second.bottom) -
             Math.max(first.top, second.top) > 0.5
       )
-    );
-    const modelControl = editor?.querySelector<HTMLTextAreaElement>(
-      'textarea[aria-label="Model ID"]',
     );
     const measuredControls = [
       ...document.querySelectorAll<HTMLElement>(
@@ -135,20 +133,10 @@ async function assertProviderLayout(
       minimumControlHeight: Math.min(...measuredControls.map(
         (control) => control.getBoundingClientRect().height,
       )),
-      modelControl: modelControl == null
-        ? undefined
-        : {
-            clientHeight: modelControl.clientHeight,
-            clientWidth: modelControl.clientWidth,
-            scrollHeight: modelControl.scrollHeight,
-            scrollWidth: modelControl.scrollWidth,
-            tagName: modelControl.tagName,
-            value: modelControl.value,
-          },
     };
   });
   expect(geometry).toMatchObject({
-    actionCount: expectation.actionCount,
+    actionCount,
     actionsInsideRow: true,
     buttonsOverlap: false,
     controlsOutside: 0,
@@ -157,12 +145,6 @@ async function assertProviderLayout(
     geometry.minimumControlHeight,
     JSON.stringify(geometry.controlHeights),
   ).toBeGreaterThanOrEqual(minimumControlHeight);
-  if (expectation.modelControl) {
-    expect(geometry.modelControl?.tagName).toBe("TEXTAREA");
-    expect(geometry.modelControl?.value).toBe(longProviderModelId);
-  } else {
-    expect(geometry.modelControl).toBeUndefined();
-  }
 }
 
 async function expectScreenshot(
@@ -273,11 +255,15 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       ]);
     }
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
-    await expect(page.getByLabel("Model ID")).toHaveCount(0);
-    await page.getByRole("button", { name: `Edit model ${longProviderModelId}` }).click();
-    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: true });
-
-    await page.getByLabel("Model ID").fill(updatedProviderModelId);
+    await assertProviderLayout(page, 38, 5);
+    await page.getByRole("button", { name: `Model settings ${longProviderModelId}` }).click();
+    const modelSettings = page.getByRole("dialog", { name: "Model settings" });
+    const modelId = modelSettings.getByLabel("Model ID");
+    await expect(modelId).toHaveJSProperty("tagName", "TEXTAREA");
+    await expect(modelId).toHaveValue(longProviderModelId);
+    await modelId.fill(updatedProviderModelId);
+    await modelSettings.getByRole("button", { name: "Apply" }).click();
+    await expect(modelSettings).toHaveCount(0);
     await page.getByLabel("API key").fill(secret);
     await page.getByRole("button", { name: "Save Provider" }).click();
     await expect(page.locator("[data-provider-status]")).toHaveText("Provider saved");
@@ -295,7 +281,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       name: /^RunningHub Workflows/u,
     });
     await runningHubRow.click();
-    await assertProviderLayout(page, 38, { actionCount: 5, modelControl: false });
+    await assertProviderLayout(page, 38, 5);
     await expect(page.getByLabel("Base URL")).toHaveValue("https://www.runninghub.cn");
     await expect(page.getByLabel("Proxy URL (optional)")).toHaveValue("");
     await expect(page.getByLabel("API key")).toHaveValue("");
@@ -337,7 +323,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     await expect(page.locator("[data-provider-status]")).toHaveText("Enabled");
 
     await page.getByRole("button", { name: "Local ComfyUI" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
+    await assertProviderLayout(page, 38, 4);
     await expect(page.getByLabel("ComfyUI URL")).toHaveValue(
       "http://127.0.0.1:8188",
     );
@@ -367,7 +353,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       name: "Edge Speech",
     });
     await edgeRow.click();
-    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
+    await assertProviderLayout(page, 38, 4);
     await expect(page.getByLabel("Service", { exact: true })).toHaveValue("Microsoft Edge Speech");
     await expect(page.getByLabel("Service", { exact: true })).toHaveAttribute("readonly", "");
     await expect(page.getByRole("button", { name: "Enable Edge Speech" })).toBeEnabled();
@@ -405,7 +391,7 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     })).toBeEnabled();
 
     await page.getByRole("button", { name: "DashScope Direct Media" }).click();
-    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
+    await assertProviderLayout(page, 38, 4);
     await expect(page.locator("[data-provider-models] li")).toHaveCount(9);
     await expect(page.locator("[data-provider-models] li").filter({
       hasText: "wan2.7-t2v-2026-06-12",
@@ -470,8 +456,9 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
     }).click();
     await expect(page.locator("[data-provider-settings]")).toBeVisible();
     await page.getByRole("button", { name: "OpenAI-compatible Text" }).click();
-    await page.getByRole("button", { name: `Edit model ${updatedProviderModelId}` }).click();
-    await expect(page.getByLabel("Model ID")).toHaveValue(updatedProviderModelId);
+    await page.getByRole("button", { name: `Model settings ${updatedProviderModelId}` }).click();
+    await expect(modelSettings.getByLabel("Model ID")).toHaveValue(updatedProviderModelId);
+    await modelSettings.getByRole("button", { name: "Cancel" }).click();
     await expect(page.getByLabel("API key")).toHaveValue("");
     await expect(page.getByRole("button", {
       name: "Validate OpenAI-compatible Text",
@@ -509,13 +496,13 @@ test("keeps all provider kinds in one safe inline settings flow", async ({}, tes
       name: "Edge Speech",
     }).click();
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
+    await assertProviderLayout(page, 38, 4);
     const desktopScreenshot = testInfo.outputPath("provider-settings-1280x800.png");
     await page.screenshot({ path: desktopScreenshot, scale: "css" });
     await expectScreenshot(desktopScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await page.locator("[data-provider-editor]").scrollIntoViewIfNeeded();
-    await assertProviderLayout(page, 38, { actionCount: 4, modelControl: false });
+    await assertProviderLayout(page, 38, 4);
     const mobileScreenshot = testInfo.outputPath("provider-settings-390x844.png");
     await page.screenshot({ path: mobileScreenshot, scale: "css" });
     await expectScreenshot(mobileScreenshot, 390, 844);

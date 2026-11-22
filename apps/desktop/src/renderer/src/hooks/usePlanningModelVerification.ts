@@ -35,10 +35,11 @@ function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolea
   return pending;
 }
 
-export function usePlanningModelVerification({ api, selection, capability = "unknown", bindingKey, executionConfig, disabled = false, onVerified }: {
+export function usePlanningModelVerification({ api, selection, capability = "unknown", rejectionReason, bindingKey, executionConfig, disabled = false, onVerified }: {
   readonly api?: PlanningVerificationApi | undefined;
   readonly selection?: Selection | undefined;
   readonly capability?: Capability | undefined;
+  readonly rejectionReason?: ModelCapabilityReason | undefined;
   readonly bindingKey?: string | undefined;
   readonly executionConfig?: TextExecutionConfigV1 | undefined;
   readonly disabled?: boolean;
@@ -90,6 +91,6 @@ export function usePlanningModelVerification({ api, selection, capability = "unk
     // it on reenable. Only a new selection/binding/capability or Retry can do so.
   }, [api, key, capability, bindingKey, disabled, attempt]);
   const status = result?.key === key && result.capability === capability && result.status.phase !== "ready" ? result.status
-    : capability === "unsupported" ? { phase: "unsupported" as const } : undefined;
+    : capability === "unsupported" ? { phase: "unsupported" as const, ...(rejectionReason === undefined ? {} : { reason: rejectionReason }) } : undefined;
   return { status, retry: () => setAttempt(current => ({ key, number: current.number + 1 })) };
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import * as llmSnapshots from "../src/llm/runtime-snapshot.js";
 import { modelCapabilityObservationV1Schema, modelCapabilityState, modelDescriptorSchema, type SafeProviderProfileV4 } from "@onepix/model-ports";
-import { buildLlmChatRequest, createProfileFromTemplate, llmProtocolBindingForProfile, modelCapabilityFingerprint, normalizeModelCapabilityEvidence, providerTemplateById, resolveModelCapability } from "@onepix/provider-adapters";
+import { buildLlmChatRequest, createProfileFromTemplate, llmProtocolBindingForProfile, modelCapabilityFingerprint, modelPlanningConfigurations, normalizeModelCapabilityEvidence, providerTemplateById, resolveModelCapability } from "@onepix/provider-adapters";
 
 export function capabilityProfile(templateId = "openai"): SafeProviderProfileV4 {
   const template = providerTemplateById(templateId);
@@ -100,6 +100,45 @@ describe("bound model capability evidence", () => {
 });
 
 describe("reasoning execution combinations", () => {
+  it("honors a saved override that always uses the provider default", () => {
+    const profile = capabilityProfile();
+    const model = { ...profile.models[0]!, reasoning_capability: { schema_version: 1 as const, dialect: "provider-default" as const } };
+    expect(modelPlanningConfigurations({ ...profile, models: [model] }, model).deep.reasoning_effective).toMatchObject({
+      mode: "deep", effective: "provider-default",
+    });
+  });
+
+  it("projects and uses an already verified default when a provider rejects inferred thinking", () => {
+    const profile = capabilityProfile();
+    const original = profile.models[0]!;
+    const reasoning = { schema_version: 1 as const, mode: "deep" as const };
+    const config = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning };
+    expect(modelCapabilityFingerprint(profile, original, config)).not.toBe(modelCapabilityFingerprint(profile, original));
+    const rejection = {
+      ...proof(profile),
+      state: "unsupported" as const,
+      reason: "parameter-rejected" as const,
+      execution_config: config,
+      execution_fingerprint: modelCapabilityFingerprint(profile, original, config),
+    };
+    const unverified = { ...original, capability_observations: [rejection] };
+    expect(modelPlanningConfigurations(profile, unverified).deep.state).toBe("unsupported");
+    const model = { ...original, capability_observations: [proof(profile), rejection] };
+    const proven = { ...profile, models: [model] };
+    expect(modelPlanningConfigurations(proven, model).deep).toMatchObject({
+      state: "supported",
+      reasoning_effective: { mode: "deep", effective: "provider-default", fallback: "provider-default" },
+    });
+    const request = { correlation_id: "correlation_01j10000000000000000000000", task_id: "task_01j10000000000000000000000", max_output_tokens: 32768,
+      prompt: "Return JSON", response_format: "json" as const, temperature: 0, reasoning,
+      selection: { profile_id: profile.profile_id, provider_id: profile.provider_id, model_id: model.model_id } };
+    const built = buildLlmChatRequest(llmProtocolBindingForProfile(proven), proven, request, { now_ms: 0, deadline_at_ms: 1000 });
+    expect(JSON.parse(new TextDecoder().decode(built.body))).not.toHaveProperty("reasoning_effort");
+    expect(modelPlanningConfigurations(proven, model).fast).toMatchObject({
+      state: "unknown", reasoning_effective: { mode: "fast", effective: "low" },
+    });
+  });
+
   it("isolates proof by protocol, JSON mode and effective thinking controls", () => {
     const base = capabilityProfile();
     const model = { ...base.models[0]!, reasoning_capability: { schema_version: 1 as const, dialect: "reasoning-effort" as const, efforts: ["low", "high"] as const, json_mode: "supported" as const } };

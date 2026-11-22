@@ -1,7 +1,7 @@
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { encodeProviderTextBody } from "../http/text-request-body.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
-import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
+import { resolveTextExecutionReasoning, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
   safeProviderProfileV4Schema,
   textGenerationRequestSchema,
@@ -138,7 +138,7 @@ export function buildTokenPlanChatRequest(
       total_timeout_ms: remainingMs,
     });
     const body = encodeProviderTextBody({
-      ...resolveTextReasoning(authority.model, authority.request.reasoning, "chat-completions", authority.request.response_format, authority.request.max_output_tokens).parameters,
+      ...resolveTextExecutionReasoning(authority.profile, authority.model, authority.request).parameters,
       max_completion_tokens: authority.request.max_output_tokens,
       messages: [{ content: authority.request.prompt, role: "user" }],
       model: authority.model.model_id,
@@ -222,7 +222,7 @@ export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderP
   const remaining = deadline.deadline_at_ms - deadline.now_ms;
   if (remaining <= 0) throw invalidRequest();
   return Object.freeze({
-    body: jsonObjectProbeBody(modelId, nonce, "token-plan", executionConfig, resolveTextReasoning(model, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768).parameters),
+    body: jsonObjectProbeBody(modelId, nonce, "token-plan", executionConfig, resolveTextReasoning(model, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768, profile).parameters),
     credential: { credential_ref: profile.credential_ref, placements: [{ kind: "bearer" as const }], purpose: { authorization: "bearer" as const, kind: "provider-http" as const, profile_id: profile.profile_id, provider_id: profile.provider_id } },
     headers: { accept: "application/json", "content-type": "application/json" },
     limits: { connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remaining), first_byte_timeout_ms: Math.min(profile.limits.first_byte_timeout_ms, remaining), idle_timeout_ms: Math.min(profile.limits.idle_timeout_ms, remaining), total_timeout_ms: remaining },

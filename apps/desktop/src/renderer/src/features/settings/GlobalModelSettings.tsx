@@ -140,6 +140,7 @@ export function GlobalModelSettings({
     selection: planningChoice?.selection,
     executionConfig: mode === "auto" && outputAllowance === 32768 ? undefined : { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: outputAllowance },
     capability: combination?.state ?? planningChoice?.planning_capability,
+    rejectionReason: combination?.rejection_reason,
     bindingKey: combination?.execution_fingerprint ?? planningChoice?.planning_verification_key,
     onVerified: async () => {
       const loaded = await api.providers.settings();
@@ -269,7 +270,14 @@ export function GlobalModelSettings({
             value={globalModelSelectionKey(draft.defaults[capability])}
           />
         ))}
-        <ReasoningModeSelect capability={planningChoice?.reasoning_capability} value={mode} disabled={saving} onChange={reasoning_mode => setDraft(current => ({ ...current, agent_defaults: { ...current.agent_defaults, reasoning_mode } }))} />
+        <ReasoningModeSelect
+          automaticModel={planningKey === ""}
+          capability={planningChoice?.reasoning_capability}
+          effective={combination?.reasoning_effective}
+          value={mode}
+          disabled={saving}
+          onChange={reasoning_mode => setDraft(current => ({ ...current, agent_defaults: { ...current.agent_defaults, reasoning_mode } }))}
+        />
       </div>
       {availableManagedTools.length === 0 ? null : (
         <fieldset

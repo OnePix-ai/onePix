@@ -265,17 +265,15 @@ describe("Token Plan Personal catalog", () => {
       .toContain("responses");
   });
 
-  it("fills documented text limits and reasoning options for exact IDs from the authenticated list", () => {
+  it("fills documented text limits without persisting a per-model reasoning declaration", () => {
     const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([
       "qwen3.8-max", "qwen3.8-flash", "qwen3.7-plus", "glm-5.2", "qwen3.8-future",
     ]));
     const byId = new Map(models.map(model => [model.model_id, model]));
 
     for (const id of ["qwen3.8-max", "qwen3.8-flash"]) {
-      expect(byId.get(id)).toMatchObject({
-        context_window_tokens: 1_000_000,
-        reasoning_capability: { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["none", "low", "medium", "xhigh"] },
-      });
+      expect(byId.get(id)).toHaveProperty("context_window_tokens", 1_000_000);
+      expect(byId.get(id)).not.toHaveProperty("reasoning_capability");
     }
     expect(byId.get("qwen3.7-plus")).toHaveProperty("context_window_tokens", 1_000_000);
     expect(byId.get("glm-5.2")).toHaveProperty("context_window_tokens", 1_048_576);

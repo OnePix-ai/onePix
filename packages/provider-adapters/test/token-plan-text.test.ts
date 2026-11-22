@@ -149,6 +149,16 @@ function openAiCatalog(modelIds: readonly string[]) {
 }
 
 describe("Token Plan Text adapter", () => {
+  it.each([["auto", undefined], ["fast", "low"], ["deep", "high"]] as const)("uses the Chat Completions effort contract for %s", async (mode, effort) => {
+    const { adapter, http } = adapterFor(fixture.reasoning);
+    const result = await adapter.generate({ ...REQUEST, reasoning: { schema_version: 1, mode } }, new AbortController().signal);
+    expect(http.requests).toHaveLength(1);
+    const body = JSON.parse(new TextDecoder().decode(http.requests[0]!.body));
+    if (effort === undefined) expect(body).not.toHaveProperty("reasoning_effort");
+    else expect(body).toHaveProperty("reasoning_effort", effort);
+    expect(result.reasoning_effective).toMatchObject({ mode, effective: effort ?? "provider-default" });
+  });
+
   it.each([
     ["length","truncated","response","length"],
     ["refusal","refused","content","refusal"],

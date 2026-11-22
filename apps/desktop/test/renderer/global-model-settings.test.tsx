@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 
-import { createProfileFromTemplate, listTokenPlanReviewedModelDescriptors, parseTokenPlanOpenAiModelCatalog, providerTemplateById } from "@onepix/provider-adapters";
+import { createProfileFromTemplate, listTokenPlanReviewedModelDescriptors, modelCapabilityFingerprint, parseTokenPlanOpenAiModelCatalog, providerTemplateById } from "@onepix/provider-adapters";
 import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
@@ -92,4 +92,45 @@ it("uses the selected small model window for automatic verification", async () =
   render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} templates={[template]} settings={{ defaults: {}, agent_defaults: { planning: selection } }} />);
   await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
   expect(probe.mock.calls[0]?.[0]).toMatchObject({ execution_config: { max_output_tokens: 2048, reasoning: { schema_version: 1, mode: "auto", effort: "high" } } });
+});
+
+it("previews the planning request for the selected model and mode", async () => {
+  const template = providerTemplateById("openai");
+  const base = createProfileFromTemplate({ alias: "OpenAI", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });
+  const descriptor = {
+    ...base.models[0]!,
+    model_id: "gpt-6.2-sol",
+  };
+  const profile = { ...base, models: [descriptor], enabled: true, credential_ref: `credential_${"b".repeat(26)}` as const };
+  const renderer = sanitizeProviderProfileForRenderer(profile, template);
+  const selection = { model_id: descriptor.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id };
+  const api = { providers: undefined } as unknown as Window["onePix"];
+  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} templates={[template]} settings={{ defaults: {}, agent_defaults: {} }} />);
+
+  expect(screen.getByText(/planning model onePix selects/i)).toBeDefined();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Agent planning model" }), globalModelSelectionKey(selection));
+  expect(screen.getByText(/controlled by the provider default/i)).toBeDefined();
+  const thinking = screen.getByRole("combobox", { name: "Thinking" });
+  await userEvent.selectOptions(thinking, "fast");
+  expect(screen.getByText(/request low thinking effort/i)).toBeDefined();
+  await userEvent.selectOptions(thinking, "deep");
+  expect(screen.getByText(/request high thinking effort/i)).toBeDefined();
+});
+
+it("reports a cached thinking parameter rejection without rechecking the model", () => {
+  const template = providerTemplateById("openai");
+  const base = createProfileFromTemplate({ alias: "OpenAI", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });
+  const descriptor = { ...base.models[0]!, model_id: "configured-text-model" };
+  const profile = { ...base, models: [descriptor], enabled: true, credential_ref: `credential_${"b".repeat(26)}` as const };
+  const config = { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode: "deep" } } as const;
+  const observation = { schema_version: 1, feature: "json_object", state: "unsupported", source: "probe", execution_config: config,
+    execution_fingerprint: modelCapabilityFingerprint(profile, descriptor, config), observed_at: "2026-10-23T00:00:00.000Z", reason: "parameter-rejected" } as const;
+  const renderer = sanitizeProviderProfileForRenderer({ ...profile, models: [{ ...descriptor, capability_observations: [observation] }] }, template);
+  const selection = { model_id: descriptor.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id };
+  const probe = vi.fn();
+  const api = { providers: { probeModelCapabilities: probe } } as unknown as Window["onePix"];
+  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} templates={[template]} settings={{ defaults: {}, agent_defaults: { planning: selection, reasoning_mode: "deep" } }} />);
+
+  expect(screen.getByRole("alert").textContent).toMatch(/rejected a request parameter/i);
+  expect(probe).not.toHaveBeenCalled();
 });

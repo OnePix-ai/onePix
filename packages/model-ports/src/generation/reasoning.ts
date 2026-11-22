@@ -12,6 +12,7 @@ export type TextReasoningRequestV1 = z.infer<typeof textReasoningRequestV1Schema
 const jsonMode = z.enum(["unknown", "supported", "requires-disabled"]);
 const effort = z.enum(["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
 export const modelReasoningCapabilityV1Schema = z.discriminatedUnion("dialect", [
+  z.object({ schema_version: z.literal(1), dialect: z.literal("provider-default") }).strict(),
   z.object({ schema_version: z.literal(1), dialect: z.literal("reasoning-effort"), json_mode: jsonMode,
     efforts: z.array(effort).min(1).max(7).readonly().refine(values => new Set(values).size === values.length, "Reasoning efforts must be unique") }).strict(),
   z.object({ schema_version: z.literal(1), dialect: z.literal("enable-thinking"), json_mode: jsonMode }).strict(),
@@ -37,15 +38,20 @@ export const modelTextSettingsSchema = z.object({
   reasoning_capability: modelReasoningCapabilityV1Schema.nullable().optional(),
 }).strict();
 export type ModelTextSettings = z.infer<typeof modelTextSettingsSchema>;
-const planningVerification = z.object({ state: z.enum(["unknown", "supported", "unsupported"]), execution_fingerprint: z.string().regex(/^[a-f0-9]{64}$/u) }).strict();
-export const planningVerificationConfigurationsSchema = z.object({ auto: planningVerification, fast: planningVerification, deep: planningVerification }).strict();
-export type PlanningVerificationConfigurations = z.infer<typeof planningVerificationConfigurationsSchema>;
-
 export const textReasoningEffectiveV1Schema = z.object({
   schema_version: z.literal(1), mode: textReasoningModeSchema, effort: z.enum(["low", "high"]),
   effective: z.string().min(1).max(64).regex(/^[a-z0-9-]+$/u), fallback: z.enum(["provider-default", "json-disabled"]).optional(),
 }).strict();
 export type TextReasoningEffectiveV1 = z.infer<typeof textReasoningEffectiveV1Schema>;
+
+const planningVerification = z.object({
+  state: z.enum(["unknown", "supported", "unsupported"]),
+  execution_fingerprint: z.string().regex(/^[a-f0-9]{64}$/u),
+  reasoning_effective: textReasoningEffectiveV1Schema.optional(),
+  rejection_reason: z.literal("parameter-rejected").optional(),
+}).strict();
+export const planningVerificationConfigurationsSchema = z.object({ auto: planningVerification, fast: planningVerification, deep: planningVerification }).strict();
+export type PlanningVerificationConfigurations = z.infer<typeof planningVerificationConfigurationsSchema>;
 
 /** Shared selection for protocol encoders and the model settings preview. */
 export function selectTextReasoningEffort(

@@ -1349,14 +1349,17 @@ describe("PersistentProviderSettingsService", () => {
     expect(created.profile.models).toEqual([]);
     const profileId = created.profile.profile_id;
     const pendingId = "future-qwen-preview";
+    const modelSettings = { model_id: pendingId, context_window_tokens: 65536,
+      reasoning_capability: { schema_version: 1, dialect: "provider-default" } } as const;
     const manual = await service.prepareUpdate({
       profile_id: profileId,
       model_ids: [pendingId, "qwen3.6-flash"],
       model_types: [{ model_id: pendingId, type: "text" }],
+      model_settings: [modelSettings],
     });
     await service.commitPrepared(manual.prepared_settings_id);
     const pending = manual.profile.models.find(({ model_id }) => model_id === pendingId)!;
-    expect(pending).toMatchObject({ catalog_status: "pending", verified: false, capabilities: ["text"] });
+    expect(pending).toMatchObject({ catalog_status: "pending", verified: false, capabilities: ["text"], ...modelSettings });
     expect(isModelCapabilityCandidate(pending, "text")).toBe(false);
 
     const discovered = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
@@ -1365,7 +1368,9 @@ describe("PersistentProviderSettingsService", () => {
     })), manual.profile.models);
     const refreshed = await service.prepareModelRefresh(profileId, discovered);
     await service.commitPrepared(refreshed.prepared_settings_id);
-    expect(isModelCapabilityCandidate(refreshed.profile.models.find(({ model_id }) => model_id === pendingId)!, "text")).toBe(true);
+    const available = refreshed.profile.models.find(({ model_id }) => model_id === pendingId)!;
+    expect(isModelCapabilityCandidate(available, "text")).toBe(true);
+    expect(available).toMatchObject(modelSettings);
     expect(refreshed.profile.models.some(({ model_id }) => model_id === "qwen3.6-flash")).toBe(false);
 
     const renamed = await service.prepareUpdate({ profile_id: profileId, model_ids: ["another-unknown-id"] });

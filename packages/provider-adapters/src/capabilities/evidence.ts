@@ -1,6 +1,6 @@
 import { usesOfficialOpenAiChat } from "../llm/chat-completion-body.js";
 import { createHash } from "node:crypto";
-import { resolveTextReasoning } from "./reasoning.js";
+import { describeTextReasoning, resolveTextReasoning, type ResolvedTextReasoning } from "./reasoning.js";
 
 import {
   adapterIdentitySchema,
@@ -18,6 +18,7 @@ import {
   type ModelCapabilityState,
   type ModelDescriptor,
   type SafeProviderProfileV4,
+  type TextGenerationRequest,
 } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -66,7 +67,9 @@ export function resolveModelCapability(
   const model = pinLlmModel(modelValue);
   const observations = model.capability_observations?.filter(entry => entry.feature === feature);
   if (!observations?.length && config?.reasoning === undefined) return "unknown";
-  const fingerprint = fingerprintForBinding(pinExecutionBinding(profile), model, config);
+  const binding = pinExecutionBinding(profile);
+  if (feature === "json_object") return resolveJsonExecution(binding, model, executionConfig(model, config)).state;
+  const fingerprint = fingerprintForBinding(binding, model, config);
   return observations?.find(entry => entry.execution_fingerprint === fingerprint)?.state ?? (config?.reasoning === undefined ? "unknown" : verifiedExecutions.get(fingerprint) ?? "unknown");
 }
 
@@ -111,9 +114,20 @@ function pinExecutionBinding(profileValue: SafeProviderProfileV4): ExecutionBind
   }
 }
 
+function executionConfig(model: ModelDescriptor, value?: TextExecutionConfigV1): TextExecutionConfigV1 {
+  return textExecutionConfigV1Schema.parse(value ?? { schema_version: 1, protocol: "chat-completions", response_format: "json", max_output_tokens: textOutputTokenAllowance(32768, model.context_window_tokens) });
+}
+
+function requestedReasoning(profile: ExecutionBinding, model: ModelDescriptor, execution: TextExecutionConfigV1): ResolvedTextReasoning {
+  return resolveTextReasoning(model, execution.reasoning, execution.protocol, execution.response_format, execution.max_output_tokens ?? 32768, profile);
+}
+
 function fingerprintForBinding(profile: ExecutionBinding, model: ModelDescriptor, value?: TextExecutionConfigV1): string {
-  const execution = textExecutionConfigV1Schema.parse(value ?? { schema_version: 1, protocol: "chat-completions", response_format: "json", max_output_tokens: textOutputTokenAllowance(32768, model.context_window_tokens) });
-  const reasoning = resolveTextReasoning(model, execution.reasoning, execution.protocol, execution.response_format, execution.max_output_tokens ?? 32768, profile);
+  const execution = executionConfig(model, value);
+  return fingerprintForRequest(profile, model, execution, requestedReasoning(profile, model, execution));
+}
+
+function fingerprintForRequest(profile: ExecutionBinding, model: ModelDescriptor, execution: TextExecutionConfigV1, reasoning: ResolvedTextReasoning): string {
   // The custom chat adapter consumes only base_path from its open-ended config.
   const config = profile.template_id === "openai-compatible"
     ? { base_path: profile.config.base_path ?? "/v1" }
@@ -147,22 +161,78 @@ function fingerprintForBinding(profile: ExecutionBinding, model: ModelDescriptor
   }), "utf8").digest("hex");
 }
 
-export function modelPlanningConfigurations(profile: SafeProviderProfileV4, model: ModelDescriptor) {
+interface JsonExecutionResolution {
+  readonly candidateFingerprint: string;
+  readonly effectiveFingerprint: string;
+  readonly reasoning: ResolvedTextReasoning;
+  readonly state: ModelCapabilityState;
+  readonly rejectionReason?: "parameter-rejected";
+}
+
+function resolveJsonExecution(profile: ExecutionBinding, model: ModelDescriptor, execution: TextExecutionConfigV1): JsonExecutionResolution {
+  const candidate = requestedReasoning(profile, model, execution);
+  const fingerprint = fingerprintForRequest(profile, model, execution, candidate);
+  const observations = model.capability_observations?.filter(entry => entry.feature === "json_object");
+  const observation = observations?.find(entry => entry.execution_fingerprint === fingerprint);
+  const state = observation?.state ?? (execution.reasoning === undefined ? "unknown" : verifiedExecutions.get(fingerprint) ?? "unknown");
+  const original = {
+    candidateFingerprint: fingerprint, effectiveFingerprint: fingerprint, reasoning: candidate, state,
+    ...(observation?.state === "unsupported" && observation.reason === "parameter-rejected" ? { rejectionReason: "parameter-rejected" as const } : {}),
+  };
+  if (!candidate.inferred || execution.protocol !== "chat-completions" || execution.response_format !== "json" || observation?.state !== "unsupported" ||
+      (observation.reason !== "parameter-rejected" && observation.reason !== "unsupported-response-format")) return original;
+
+  // A rejection is proof about the candidate only. Fall back when the same
+  // interface and JSON request have already succeeded with provider defaults.
+  const fallback = requestedReasoning(profile, model, { ...execution, reasoning: undefined });
+  const defaultFingerprint = fingerprintForRequest(profile, model, execution, fallback);
+  const defaultState = observations?.find(entry => entry.execution_fingerprint === defaultFingerprint)?.state;
+  return defaultState !== "supported" ? original : {
+    candidateFingerprint: fingerprint,
+    effectiveFingerprint: defaultFingerprint,
+    reasoning: { ...fallback, diagnostics: [{ code: "REASONING_PROVIDER_DEFAULT", detail: "The provider rejected the requested thinking controls. Using the verified provider default.", retryable: false }] },
+    state: defaultState,
+  };
+}
+
+function requestExecutionConfig(request: Pick<TextGenerationRequest, "reasoning" | "response_format" | "max_output_tokens">, protocol: TextExecutionConfigV1["protocol"]): TextExecutionConfigV1 {
+  return { schema_version: 1, protocol, response_format: request.response_format, reasoning: request.reasoning, max_output_tokens: request.max_output_tokens };
+}
+
+export function resolveTextExecutionReasoning(profile: SafeProviderProfileV4, model: ModelDescriptor, request: Pick<TextGenerationRequest, "reasoning" | "response_format" | "max_output_tokens">, protocol: TextExecutionConfigV1["protocol"] = "chat-completions"): ResolvedTextReasoning {
+  const execution = requestExecutionConfig(request, protocol);
+  if (request.response_format !== "json" || !model.capability_observations?.length) {
+    return resolveTextReasoning(model, request.reasoning, protocol, request.response_format, request.max_output_tokens, profile);
+  }
+  return resolveJsonExecution(pinExecutionBinding(profile), model, execution).reasoning;
+}
+
+export function modelPlanningConfigurations(profile: SafeProviderProfileV4, modelValue: ModelDescriptor) {
+  const model = pinLlmModel(modelValue);
+  const binding = pinExecutionBinding(profile);
+  const maxOutputTokens = textOutputTokenAllowance(32768, model.context_window_tokens);
   const configuration = (mode: "auto" | "fast" | "deep") => {
-    const config = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: { schema_version: 1 as const, mode, effort: "high" as const }, max_output_tokens: textOutputTokenAllowance(32768, model.context_window_tokens) };
-    return { state: resolveModelCapability(profile, model, "json_object", config), execution_fingerprint: modelCapabilityFingerprint(profile, model, config) };
+    const reasoning = { schema_version: 1 as const, mode, effort: "high" as const };
+    const config = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning, max_output_tokens: maxOutputTokens };
+    const resolved = resolveJsonExecution(binding, model, config);
+    return {
+      state: resolved.state,
+      execution_fingerprint: resolved.candidateFingerprint,
+      reasoning_effective: describeTextReasoning(reasoning, resolved.reasoning),
+      ...(resolved.rejectionReason === undefined ? {} : { rejection_reason: resolved.rejectionReason }),
+    };
   };
   return { auto: configuration("auto"), fast: configuration("fast"), deep: configuration("deep") };
 }
 
 /** Unknown explicit combinations are validated by their budgeted actual JSON call. */
-export function textJsonExecutionAllowed(profile: SafeProviderProfileV4, model: ModelDescriptor, request: import("@onepix/model-ports").TextGenerationRequest, protocol: "chat-completions" | "responses" = "chat-completions"): boolean {
-  const state = resolveModelCapability(profile, model, "json_object", { schema_version: 1, protocol, response_format: "json", ...(request.reasoning === undefined ? {} : { reasoning: request.reasoning }), max_output_tokens: request.max_output_tokens });
+export function textJsonExecutionAllowed(profile: SafeProviderProfileV4, model: ModelDescriptor, request: TextGenerationRequest, protocol: TextExecutionConfigV1["protocol"] = "chat-completions"): boolean {
+  const state = resolveModelCapability(profile, model, "json_object", requestExecutionConfig(request, protocol));
   return state === "supported" || state === "unknown" && request.reasoning !== undefined;
 }
-export function rememberVerifiedTextExecution(profile: SafeProviderProfileV4, model: ModelDescriptor, request: import("@onepix/model-ports").TextGenerationRequest, response: unknown, protocol: "chat-completions" | "responses" = "chat-completions"): void {
+export function rememberVerifiedTextExecution(profile: SafeProviderProfileV4, model: ModelDescriptor, request: TextGenerationRequest, response: unknown, protocol: TextExecutionConfigV1["protocol"] = "chat-completions"): void {
   if (request.response_format !== "json" || request.reasoning === undefined || response === null || typeof response !== "object" || Array.isArray(response)) return;
-  const fingerprint = modelCapabilityFingerprint(profile, model, { schema_version: 1, protocol, response_format: "json", reasoning: request.reasoning, max_output_tokens: request.max_output_tokens });
+  const fingerprint = resolveJsonExecution(pinExecutionBinding(profile), pinLlmModel(model), requestExecutionConfig(request, protocol)).effectiveFingerprint;
   verifiedExecutions.set(fingerprint, "supported");
   if (verifiedExecutions.size > 512) verifiedExecutions.delete(verifiedExecutions.keys().next().value!);
 }

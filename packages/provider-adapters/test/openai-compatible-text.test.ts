@@ -1096,7 +1096,7 @@ it("verifies a new thinking combination with exactly the budgeted actual JSON re
   const profile = { ...PROFILE, models: [declared] };
   const http = new ScriptedHttp(response({ model: declared.model_id, choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: '{"ok":true}' } }] }));
   const { adapter } = adapterFor(http, { model: declared, profile });
-  const request = { ...TEXT_REQUEST, response_format: "json" as const, selection: { ...TEXT_REQUEST.selection, model_id: declared.model_id }, reasoning: { schema_version: 1 as const, mode: "auto" as const, effort: "low" as const } };
+  const request = { ...TEXT_REQUEST, response_format: "json" as const, selection: { ...TEXT_REQUEST.selection, model_id: declared.model_id }, reasoning: { schema_version: 1 as const, mode: "fast" as const, effort: "low" as const } };
   const combination = { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, reasoning: request.reasoning, max_output_tokens: request.max_output_tokens };
   expect(resolveModelCapability(profile, declared, "json_object", combination)).toBe("unknown");
   expect(await adapter.generate(request, new AbortController().signal)).toMatchObject({ response: { ok: true }, response_format: "json" });

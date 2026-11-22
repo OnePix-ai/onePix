@@ -488,19 +488,87 @@ it("persists task thinking intent inside the existing model settings surface", a
 });
 
 it("shows the effective provider fallback beside a deep thinking intent", async () => {
-  const availability = agentAvailabilitySchema.parse({ available: true, capability_catalog: catalog, capability_defaults: {} });
+  const { model_id, profile_id, provider_id } = catalog[0]!;
+  const availability = agentAvailabilitySchema.parse({
+    available: true,
+    capability_catalog: catalog,
+    capability_defaults: {},
+    planning_default: { model_id, profile_id, provider_id },
+  });
   if (!availability.available) throw Error("Expected available Agent");
   render(<AgentModelSettings availability={availability} modelOverrides={{ schema_version: 2, reasoning_mode: "deep" }} onChange={vi.fn()} />);
   await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
   expect(screen.getByText("Thinking is controlled by the provider default.")).toBeDefined();
 });
 
-it("shows the exact automatic, fast and deep declared effort levels", () => {
+it("shows native thinking outcomes for a task with an inherited planning model", async () => {
+  const entry = {
+    ...catalog[0]!,
+    context_window_tokens: 8192,
+    reasoning_capability: {
+      schema_version: 1,
+      dialect: "thinking-budget",
+      json_mode: "supported",
+      minimum_budget_tokens: 1024,
+      maximum_budget_tokens: 16000,
+    },
+    planning_configurations: {
+      auto: {
+        state: "supported",
+        execution_fingerprint: "a".repeat(64),
+        reasoning_effective: { schema_version: 1, mode: "auto", effort: "high", effective: "provider-default" },
+      },
+      fast: {
+        state: "supported",
+        execution_fingerprint: "b".repeat(64),
+        reasoning_effective: { schema_version: 1, mode: "fast", effort: "low", effective: "disabled" },
+      },
+      deep: {
+        state: "supported",
+        execution_fingerprint: "c".repeat(64),
+        reasoning_effective: { schema_version: 1, mode: "deep", effort: "high", effective: "budget-2047" },
+      },
+    },
+  } as const;
+  const { model_id, profile_id, provider_id } = entry;
+  const availability = {
+    available: true as const,
+    capability_catalog: [entry],
+    capability_defaults: {},
+    planning_default: { model_id, profile_id, provider_id },
+  };
+  const onChange = vi.fn();
+  const view = render(<AgentModelSettings availability={availability} onChange={onChange} />);
+  await userEvent.click(screen.getByRole("button", { name: "Model settings" }));
+  expect(screen.getByText(/controlled by the provider default/i)).toBeDefined();
+
+  view.rerender(<AgentModelSettings availability={availability} modelOverrides={{ schema_version: 2, reasoning_mode: "fast" }} onChange={onChange} />);
+  expect(screen.getByText(/thinking will be disabled/i)).toBeDefined();
+
+  view.rerender(<AgentModelSettings availability={availability} modelOverrides={{ schema_version: 2, reasoning_mode: "deep" }} onChange={onChange} />);
+  expect(screen.getByText(/request a thinking budget of 2047 tokens/i)).toBeDefined();
+
+  view.rerender(<AgentModelSettings availability={availability} modelOverrides={{ schema_version: 2, planning: null, reasoning_mode: "deep" }} onChange={onChange} />);
+  expect(screen.getByText(/planning model onePix selects/i)).toBeDefined();
+  expect(screen.queryByText(/2047 tokens/i)).toBeNull();
+});
+
+it.each([
+  ["provider-default", "provider-default", /controlled by the provider default/i],
+  ["disabled", "json-disabled", /JSON output requires thinking to be disabled/i],
+] as const)("shows the native %s result when a declaration exists", (effect, fallback, message) => {
+  const capability = { schema_version: 1 as const, dialect: "reasoning-effort" as const, json_mode: "supported" as const, efforts: ["low", "high"] as const };
+  const nativeResult = { effective: { schema_version: 1 as const, mode: "deep" as const, effort: "high" as const, effective: effect, fallback } };
+  render(<ReasoningModeSelect value="deep" capability={capability} {...nativeResult} onChange={vi.fn()} />);
+  expect(screen.getByText(message)).toBeDefined();
+});
+
+it("shows the automatic default and declared fast and deep efforts without a native preview", () => {
   const capability = { schema_version: 1 as const, dialect: "reasoning-effort" as const, json_mode: "supported" as const, efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const };
   const view = render(<ReasoningModeSelect value="auto" capability={capability} onChange={vi.fn()} />);
-  expect(screen.getByText("For planning, request effort: high.")).toBeDefined();
+  expect(screen.getByText(/controlled by the provider default/i)).toBeDefined();
   view.rerender(<ReasoningModeSelect value="fast" capability={capability} onChange={vi.fn()} />);
-  expect(screen.getByText("For planning, request effort: low.")).toBeDefined();
+  expect(screen.getByText(/request low thinking effort/i)).toBeDefined();
   view.rerender(<ReasoningModeSelect value="deep" capability={capability} onChange={vi.fn()} />);
-  expect(screen.getByText("For planning, request effort: max.")).toBeDefined();
+  expect(screen.getByText(/request max thinking effort/i)).toBeDefined();
 });
