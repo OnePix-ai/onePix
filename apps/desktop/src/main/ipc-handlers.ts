@@ -407,6 +407,7 @@ export interface IpcHandlerDependencies {
   utilityHealth: { isReady(): boolean };
   updates: {
     check(): Promise<UpdateStatusV1>;
+    dismissReminder(): UpdateStatusV1;
     download(): Promise<UpdateStatusV1>;
     get(): UpdateStatusV1;
     restartAndInstall(): Promise<UpdateStatusV1>;
@@ -1786,6 +1787,12 @@ class HandlerRegistration implements Registration {
       case ipcChannels.updatesCheck: {
         const entry = this.#getOrCreateEntry(sender, frame, send);
         const status = await this.#dependencies.updates.check();
+        this.#requireLiveEntry(entry);
+        return status;
+      }
+      case ipcChannels.updatesDismissReminder: {
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        const status = this.#dependencies.updates.dismissReminder();
         this.#requireLiveEntry(entry);
         return status;
       }

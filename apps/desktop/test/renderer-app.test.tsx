@@ -24,6 +24,7 @@ import {
   workspaceGrantViewSchema,
   templateSummarySchema,
   type RendererCapabilityCatalog,
+  type UpdateStatusV1,
 } from "@onepix/contracts";
 import {
   playbackRefSchema,
@@ -883,6 +884,7 @@ function createApiHarness(
     },
     updates: {
       check: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+      dismissReminder: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
       download: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
       get: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
       restartAndInstall: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
@@ -1412,6 +1414,87 @@ afterEach(() => {
     configurable: true,
     value: 1_280,
   });
+});
+
+it("shows a global update badge and dismisses trusted nonmodal reminders across navigation", async () => {
+  const harness = createApiHarness();
+  const listeners = new Set<(status: UpdateStatusV1) => void>();
+  const available = { current_version: "0.1.0", schema_version: 1, state: "available",
+    version: "0.2.0" } as const;
+  const ready = { ...available, state: "ready", version: "0.3.0", reminder: true } as const;
+  let current: UpdateStatusV1 = available;
+  harness.api.updates.get = async () => current;
+  harness.api.updates.subscribe = listener => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+  harness.api.updates.dismissReminder = vi.fn(async () => {
+    current = available;
+    return current;
+  });
+  harness.api.updates.restartAndInstall = vi.fn(async () => ready);
+  const emit = (status: UpdateStatusV1) => act(() => {
+    for (const listener of listeners) listener(status);
+  });
+  const workbench = renderWorkbench(harness);
+
+  const settings = screen.getByRole("button", { name: "Settings" });
+  expect(await within(settings).findByText("Update available")).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "Update reminder" })).toBeNull();
+  const reminder = { ...available, reminder: true } as const;
+  current = reminder;
+  emit(reminder);
+  const notice = await screen.findByRole("complementary", { name: "Update reminder" });
+  expect(within(notice).getByText("Version 0.2.0 is available.")).toBeTruthy();
+  expect(within(notice).getByRole("button", { name: "Download update" })).toBeTruthy();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await userEvent.click(within(notice).getByRole("button", { name: "Later" }));
+  expect(harness.api.updates.dismissReminder).toHaveBeenCalledOnce();
+  await userEvent.click(settings);
+  emit(reminder);
+  expect(screen.queryByRole("complementary", { name: "Update reminder" })).toBeNull();
+  expect(within(settings).getByText("Update available")).toBeTruthy();
+  expect(listeners.size).toBe(1);
+  workbench.unmount();
+  expect(listeners.size).toBe(0);
+
+  const reloaded = renderWorkbench(harness);
+  const reloadedSettings = screen.getByRole("button", { name: "Settings" });
+  expect(await within(reloadedSettings).findByText("Update available")).toBeTruthy();
+  expect(screen.queryByRole("complementary", { name: "Update reminder" })).toBeNull();
+
+  emit(ready);
+  expect(await within(reloadedSettings).findByText("Update ready")).toBeTruthy();
+  const readyNotice = await screen.findByRole("complementary", { name: "Update reminder" });
+  await userEvent.click(within(readyNotice).getByRole("button", { name: "Restart and install" }));
+  expect(harness.api.updates.restartAndInstall).toHaveBeenCalledOnce();
+  emit(ready);
+  expect(screen.queryByRole("complementary", { name: "Update reminder" })).toBeNull();
+  reloaded.unmount();
+  expect(listeners.size).toBe(0);
+});
+
+it("defaults automatic update downloads on and persists the Settings switch", async () => {
+  const harness = createApiHarness();
+  let current = { ui_language: "en-US" } as Record<string, string | boolean>;
+  harness.api.settings.get = async () => current;
+  harness.api.settings.update = vi.fn(async settings => {
+    current = { ui_language: "en-US", update_auto_download: settings.update_auto_download === true };
+    return current;
+  });
+  const workbench = renderSettingsWorkbench(harness);
+  const getSwitch = () => screen.getByRole("switch", { name: "Automatically download updates" }) as HTMLInputElement;
+  await waitFor(() => expect(getSwitch().disabled).toBe(false));
+  expect(getSwitch().checked).toBe(true);
+  await userEvent.click(getSwitch());
+  await waitFor(() => expect(harness.api.settings.update).toHaveBeenCalledWith({
+    ui_language: "en-US", update_auto_download: false,
+  }));
+  workbench.unmount();
+  const relaunched = renderSettingsWorkbench(harness);
+  await waitFor(() => expect(getSwitch().disabled).toBe(false));
+  expect(getSwitch().checked).toBe(false);
+  relaunched.unmount();
 });
 
 function workflowKey(entry: {

@@ -1,16 +1,28 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { UpdateStatusV1 } from "@onepix/contracts";
 
 import type { UpdatesApi } from "../src/preload/update-api.js";
-import { UpdateStatus } from "../src/renderer/src/features/settings/UpdateStatus.js";
+import { UpdateReminder, UpdateStatus as UpdateStatusPanel } from "../src/renderer/src/features/settings/UpdateStatus.js";
+import { useUpdateStatus } from "../src/renderer/src/features/settings/useUpdateStatus.js";
 import { LocaleProvider } from "../src/renderer/src/localization/LocaleProvider.js";
 
 const CURRENT = "0.1.0";
+
+function UpdateStatus({ api, showReminder = false }: {
+  readonly api: UpdatesApi;
+  readonly showReminder?: boolean;
+}): React.JSX.Element {
+  const updates = useUpdateStatus(api);
+  return <>
+    <UpdateStatusPanel updates={updates} />
+    {showReminder ? <UpdateReminder updates={updates} /> : null}
+  </>;
+}
 
 it("shows release date and notes as plain text beside the candidate action", async () => {
   const h = updateHarness({ schema_version: 1, current_version: CURRENT, state: "available", version: "0.2.0",
@@ -27,6 +39,7 @@ function updateHarness(initial: UpdateStatusV1) {
   const listeners = new Set<(status: UpdateStatusV1) => void>();
   const api: UpdatesApi = {
     check: vi.fn(async () => initial),
+    dismissReminder: vi.fn(async () => initial),
     download: vi.fn(async () => initial),
     get: vi.fn(async () => initial),
     restartAndInstall: vi.fn(async () => initial),
@@ -120,6 +133,42 @@ const states: ReadonlyArray<{
 afterEach(() => cleanup());
 
 describe("UpdateStatus", () => {
+  it.each([
+    { label: "Restart and install", release: { automatic_download: true }, state: "ready" },
+    { label: "Restart and install", release: { automatic_download: true }, state: "deferred", reason: "active_tasks" },
+    { label: "Install update", release: { automatic_download: true, manual_install: true }, state: "ready" },
+  ] as const)("shows $label in Settings and the reminder for $state", async ({ label, ...status }) => {
+    const fixture = updateHarness({
+      ...status,
+      schema_version: 1,
+      current_version: CURRENT,
+      reminder: true,
+      version: "0.2.0",
+    });
+    render(<UpdateStatus api={fixture.api} showReminder />);
+    const reminder = await screen.findByRole("complementary", { name: "Update reminder" });
+    const settings = screen.getByRole("region", { name: "Updates" });
+    expect(within(reminder).getByRole("button", { name: label })).toBeTruthy();
+    expect(within(settings).getByRole("button", { name: label })).toBeTruthy();
+  });
+
+  it("shows only Install update once the background installer download has been verified", async () => {
+    const release = { automatic_download: true, manual_install: true } as const;
+    const available = { current_version: CURRENT, state: "available", schema_version: 1,
+      version: "0.2.0", release } as const;
+    const fixture = updateHarness(available);
+    render(<UpdateStatus api={fixture.api} />);
+    await screen.findByText("Version 0.2.0 is available.");
+    expect(screen.queryByRole("button", { name: "Download update" })).toBeNull();
+    fixture.emit({ ...available, state: "downloading", percent: 50 });
+    await screen.findByRole("progressbar");
+    expect(screen.queryByRole("button", { name: "Install update" })).toBeNull();
+    fixture.emit({ ...available, state: "ready" });
+    await userEvent.click(await screen.findByRole("button", { name: "Install update" }));
+    expect(fixture.api.restartAndInstall).toHaveBeenCalledOnce();
+    expect(fixture.api.download).not.toHaveBeenCalled();
+  });
+
   it.each(states)("renders the $status.state state with at most one action", async ({
     action,
     sentence,

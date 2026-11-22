@@ -4,9 +4,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { ConfigurationDestination, WorkspaceDestination } from "../workspace/workspace-state.js";
 
-export function ConfigurationNavigation({ destination, onNavigate }: {
+export function ConfigurationNavigation({ destination, onNavigate, settingsUpdateBadge }: {
   readonly destination: WorkspaceDestination;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
+  readonly settingsUpdateBadge?: string | undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(true);
@@ -29,20 +30,27 @@ export function ConfigurationNavigation({ destination, onNavigate }: {
   }, [menuOpen]);
 
   const closeMenu = (): void => { setMenuOpen(false); trigger.current?.focus(); };
-  const entries = configurationEntries(t).map(entry => (
-    <button
-      aria-current={destination.kind === "configuration" && destination.section === entry.section ? "page" : undefined}
-      key={entry.section}
-      onClick={() => {
-        if (!expanded) closeMenu();
-        onNavigate({ kind: "configuration", section: entry.section });
-      }}
-      role={expanded ? undefined : "menuitem"}
-      type="button"
-    >
-      {entry.icon}<span>{entry.label}</span>
-    </button>
-  ));
+  const entries = configurationEntries(t).map(entry => {
+    const badge = entry.section === "settings" ? settingsUpdateBadge : undefined;
+    return (
+      <button
+        aria-current={destination.kind === "configuration" && destination.section === entry.section ? "page" : undefined}
+        aria-description={badge}
+        key={entry.section}
+        onClick={() => {
+          if (!expanded) closeMenu();
+          onNavigate({ kind: "configuration", section: entry.section });
+        }}
+        role={expanded ? undefined : "menuitem"}
+        type="button"
+      >
+        {entry.icon}<span>{entry.label}</span>
+        {badge === undefined ? null : (
+          <span aria-hidden="true" className="configuration-update-badge">{badge}</span>
+        )}
+      </button>
+    );
+  });
 
   return <div className="configuration-section" ref={root} onKeyDown={event => {
     if (menuOpen && event.key === "Escape") {

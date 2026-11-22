@@ -1649,6 +1649,11 @@ function createHarness(options: {
         schema_version: 1,
         state: "idle",
       }),
+      dismissReminder: () => ({
+        current_version: "0.1.0",
+        schema_version: 1,
+        state: "idle",
+      }),
       download: async () => ({
         current_version: "0.1.0",
         schema_version: 1,

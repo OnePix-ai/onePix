@@ -26,6 +26,8 @@ import { SkillWorkbench } from "./features/libraries/SkillWorkbench.js";
 import { ProjectInformation } from
   "./features/settings/ProjectInformation.js";
 import { SettingsPanel } from "./features/settings/SettingsPanel.js";
+import { UpdateReminder } from "./features/settings/UpdateStatus.js";
+import { useUpdateStatus } from "./features/settings/useUpdateStatus.js";
 import { SystemStatus, type HealthState } from "./features/system/SystemStatus.js";
 import { NewTaskWorkspace } from "./features/tasks/NewTaskWorkspace.js";
 import { TaskSessionRoute } from "./features/tasks/TaskSessionRoute.js";
@@ -66,6 +68,7 @@ function Workbench(): React.JSX.Element {
     typeof taskSessionApi.update === "function";
   const { t } = useI18n();
   const settings = useSettings();
+  const updates = useUpdateStatus(api.updates);
   const [health, setHealth] = useState<HealthState>("loading");
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [workspace, dispatchWorkspace] = useReducer(
@@ -316,6 +319,12 @@ function Workbench(): React.JSX.Element {
     editingManualSession?.task_session_id === currentTaskSession?.task_session_id ? undefined : currentTaskSession,
     viewedOutput,
   );
+  const updateState = updates.status?.state;
+  const settingsUpdateBadge = updateState === "ready" || updateState === "deferred"
+    ? t("updates.badge.ready")
+    : updateState === "available" || updateState === "downloading"
+    ? t("updates.badge.available")
+    : undefined;
   const navigation = (
     <ProjectSidebar
       api={api}
@@ -332,6 +341,7 @@ function Workbench(): React.JSX.Element {
         type: "project.removed",
       })}
       onProjectsChanged={setProjects}
+      settingsUpdateBadge={settingsUpdateBadge}
       taskActivity={taskActivity}
     />
   );
@@ -606,7 +616,7 @@ function Workbench(): React.JSX.Element {
         <ProjectInformation
           cliSkillApi={api.cliSkill}
           onOpenRepository={api.app.openRepository}
-          updateApi={api.updates}
+          updates={updates}
         />
       </div>
     )
@@ -659,7 +669,7 @@ function Workbench(): React.JSX.Element {
     ? t("workspace.context.openNamed", { name: contextLabel })
     : t("workspace.files.open");
 
-  return (
+  const shell = (
     <WorkspaceShell
       appLabel={t("app.label")}
       context={currentContext}
@@ -690,6 +700,12 @@ function Workbench(): React.JSX.Element {
       viewport={workspace.viewport}
       viewportWidth={viewportWidth}
     />
+  );
+  return (
+    <>
+      {shell}
+      <UpdateReminder updates={updates} />
+    </>
   );
 }
 

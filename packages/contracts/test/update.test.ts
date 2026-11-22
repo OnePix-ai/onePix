@@ -40,6 +40,15 @@ const statuses = [
 ] as const;
 
 describe("UpdateStatusV1", () => {
+  it("carries a reminder only while the update can be downloaded or installed", () => {
+    for (const status of [statuses[3], statuses[5], statuses[6]]) {
+      expect(updateStatusV1Schema.parse({ ...status, reminder: true }))
+        .toMatchObject({ reminder: true });
+    }
+    for (const status of [statuses[0], statuses[4], statuses[7]]) {
+      expect(updateStatusV1Schema.safeParse({ ...status, reminder: true }).success).toBe(false);
+    }
+  });
   it("accepts bounded release metadata and rejects unsafe or oversized fields", () => {
     const release = { published_at: "2026-10-29T00:00:00.000Z", notes: "Fix video export" };
     expect(updateStatusV1Schema.parse({ ...statuses[3], release })).toMatchObject({ release });
@@ -70,7 +79,7 @@ describe("UpdateStatusV1", () => {
     })).toThrow();
   });
 
-  it("accepts exactly six closed error codes", () => {
+  it("accepts only the declared error codes", () => {
     const codes = [
       "NETWORK",
       "INTEGRITY",
@@ -113,15 +122,17 @@ describe("UpdateStatusV1", () => {
 });
 
 describe("update IPC contract", () => {
-  it("uses exactly five sender-safe update channels", () => {
+  it("uses six sender-safe update channels", () => {
     expect({
       check: ipcChannels.updatesCheck,
+      dismissReminder: ipcChannels.updatesDismissReminder,
       download: ipcChannels.updatesDownload,
       get: ipcChannels.updatesGet,
       restartAndInstall: ipcChannels.updatesRestartAndInstall,
       status: ipcChannels.updatesStatus,
     }).toEqual({
       check: "updates:check",
+      dismissReminder: "updates:dismiss-reminder",
       download: "updates:download",
       get: "updates:get",
       restartAndInstall: "updates:restart-and-install",
@@ -132,6 +143,7 @@ describe("update IPC contract", () => {
   it.each([
     "updates:get",
     "updates:check",
+    "updates:dismiss-reminder",
     "updates:download",
     "updates:restart-and-install",
   ] as const)("strictly parses %s requests and responses", (channel) => {

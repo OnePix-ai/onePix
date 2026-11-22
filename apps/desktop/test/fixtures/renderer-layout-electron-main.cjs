@@ -25,6 +25,7 @@ const historyFixtureChannel = "onepix-test:history-fixture";
 const taskEventChannel = "onepix-test:layout-task-event";
 const workspaceFixtureChannel = "onepix-test:project-workspace-fixture";
 const updateCheckChannel = "onepix-test:update-check";
+const updateDismissReminderChannel = "onepix-test:update-dismiss-reminder";
 const updateDownloadChannel = "onepix-test:update-download";
 const updateGetChannel = "onepix-test:update-get";
 const updateInstallChannel = "onepix-test:update-install";
@@ -1423,6 +1424,7 @@ ipcMain.handle(providerFixtureChannel, (_event, request) => {
 });
 
 ipcMain.handle(updateCheckChannel, () => updateRuntime?.check() ?? updateIdle);
+ipcMain.handle(updateDismissReminderChannel, () => updateRuntime?.dismissReminder() ?? updateIdle);
 ipcMain.handle(updateDownloadChannel, () => updateRuntime?.download() ?? updateIdle);
 ipcMain.handle(updateGetChannel, () => updateRuntime?.get() ?? updateIdle);
 ipcMain.handle(updateInstallChannel, () =>
@@ -1488,6 +1490,7 @@ app.on("will-quit", () => {
   ipcMain.removeHandler(workspaceFixtureChannel);
   ipcMain.removeHandler(providerFixtureChannel);
   ipcMain.removeHandler(updateCheckChannel);
+  ipcMain.removeHandler(updateDismissReminderChannel);
   ipcMain.removeHandler(updateDownloadChannel);
   ipcMain.removeHandler(updateGetChannel);
   ipcMain.removeHandler(updateInstallChannel);

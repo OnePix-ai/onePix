@@ -2,8 +2,10 @@ import onePixIcon from "../../../../../../../resources/brand/onepix-icon.svg";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/core.js";
+import { useSettings } from "../../settings/SettingsProvider.js";
 import { CliSkillSettings } from "./CliSkillSettings.js";
 import { UpdateStatus } from "./UpdateStatus.js";
+import type { useUpdateStatus } from "./useUpdateStatus.js";
 
 const PROJECT_DETAILS: readonly {
   readonly href?: string;
@@ -18,15 +20,16 @@ const PROJECT_DETAILS: readonly {
 export interface ProjectInformationProps {
   readonly cliSkillApi: Window["onePix"]["cliSkill"];
   readonly onOpenRepository: () => Promise<void>;
-  readonly updateApi: Window["onePix"]["updates"];
+  readonly updates: ReturnType<typeof useUpdateStatus>;
 }
 
 export function ProjectInformation({
   cliSkillApi,
   onOpenRepository,
-  updateApi,
+  updates,
 }: ProjectInformationProps): React.JSX.Element {
   const { t } = useI18n();
+  const settings = useSettings();
   return (
     <section
       aria-labelledby="project-information-heading"
@@ -65,7 +68,23 @@ export function ProjectInformation({
             </div>
           ))}
         </dl>
-        <UpdateStatus api={updateApi} />
+        <UpdateStatus
+          preference={(
+            <label className="update-download-preference">
+              <input
+                checked={settings.snapshot["update_auto_download"] !== false}
+                disabled={settings.state !== "ready" || settings.saving}
+                onChange={({ currentTarget }) => void settings.patch({
+                  update_auto_download: currentTarget.checked,
+                })}
+                role="switch"
+                type="checkbox"
+              />
+              <span>{t("updates.preference.automaticDownload")}</span>
+            </label>
+          )}
+          updates={updates}
+        />
         {cliSkillApi === undefined ? null : <CliSkillSettings api={cliSkillApi} />}
       </div>
     </section>

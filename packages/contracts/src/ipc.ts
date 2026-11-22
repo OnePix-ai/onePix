@@ -251,6 +251,7 @@ export const ipcChannels = {
   templateList: "template:list",
   templatePreview: "template:preview",
   updatesCheck: "updates:check",
+  updatesDismissReminder: "updates:dismiss-reminder",
   updatesDownload: "updates:download",
   updatesGet: "updates:get",
   updatesRestartAndInstall: "updates:restart-and-install",
@@ -1418,6 +1419,10 @@ const coreIpcContract = {
 
 const updateIpcContract = {
   [ipcChannels.updatesCheck]: {
+    request: emptyRequestSchema,
+    response: responseSchema(updateStatusV1Schema),
+  },
+  [ipcChannels.updatesDismissReminder]: {
     request: emptyRequestSchema,
     response: responseSchema(updateStatusV1Schema),
   },

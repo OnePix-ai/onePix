@@ -7,6 +7,7 @@ const providerFixtureChannel = "onepix-test:provider-fixture";
 const taskResourceFixtureChannel = "onepix-test:task-resource-fixture";
 const taskEventChannel = "onepix-test:layout-task-event";
 const updateCheckChannel = "onepix-test:update-check";
+const updateDismissReminderChannel = "onepix-test:update-dismiss-reminder";
 const updateDownloadChannel = "onepix-test:update-download";
 const updateGetChannel = "onepix-test:update-get";
 const updateInstallChannel = "onepix-test:update-install";
@@ -518,6 +519,7 @@ contextBridge.exposeInMainWorld("onePix", {
   },
   updates: {
     check: async () => ipcRenderer.invoke(updateCheckChannel),
+    dismissReminder: async () => ipcRenderer.invoke(updateDismissReminderChannel),
     download: async () => ipcRenderer.invoke(updateDownloadChannel),
     get: async () => ipcRenderer.invoke(updateGetChannel),
     restartAndInstall: async () => ipcRenderer.invoke(updateInstallChannel),
