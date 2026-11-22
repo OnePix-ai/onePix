@@ -24,11 +24,12 @@ class FakeUpdater implements ElectronUpdaterPort {
   readonly checkForUpdates = vi.fn(async (): Promise<{
     isUpdateAvailable: boolean;
     updateInfo: { version: string; releaseDate?: string; releaseNotes?: unknown };
+    cancellationToken?: { cancel(): void };
   }> => ({
     isUpdateAvailable: true,
     updateInfo: { version: "0.2.0" },
   }));
-  readonly downloadUpdate = vi.fn(async () => ["/private/update.exe"]);
+  readonly downloadUpdate = vi.fn(async (_token?: { cancel(): void }) => ["/private/update.exe"]);
   readonly feedOptions: unknown[] = [];
   logger: unknown = console;
   readonly listeners = new Map<UpdaterEvent, Set<(...args: unknown[]) => void>>();
@@ -79,6 +80,41 @@ async function sourceFiles(root: string): Promise<string[]> {
 }
 
 describe("desktop update adapter boundary", () => {
+  it("cancels a native download and waits for it to drain before retrying the same version", async () => {
+    const updater = new FakeUpdater();
+    const token = { cancel: vi.fn() };
+    const retryToken = { cancel: vi.fn() };
+    const result = { isUpdateAvailable: true, updateInfo: { version: "0.2.0" } };
+    updater.checkForUpdates.mockResolvedValueOnce({ ...result, cancellationToken: token });
+    updater.checkForUpdates.mockResolvedValueOnce({ ...result, cancellationToken: retryToken });
+    let release!: () => void;
+    const nativeDownload = new Promise<string[]>(resolve => { release = () => resolve([]); });
+    updater.downloadUpdate.mockReturnValueOnce(nativeDownload);
+    const adapter = new ElectronUpdateAdapter({ channel: "stable", loadUpdater: async () => updater });
+    const observer = vi.fn();
+    adapter.subscribe(observer);
+
+    await adapter.check();
+    const first = adapter.download("0.2.0");
+    await vi.waitFor(() => expect(updater.downloadUpdate).toHaveBeenCalledWith(token));
+    expect(adapter.cancelDownload("0.2.0")).toBe(true);
+    expect(token.cancel).toHaveBeenCalledOnce();
+    const queued = adapter.download("0.2.0");
+    expect(adapter.cancelDownload("0.2.0")).toBe(true);
+    const retry = adapter.download("0.2.0");
+    updater.emit("download-progress", { percent: 60 });
+    updater.emit("update-downloaded", { version: "0.2.0" });
+    expect(observer).not.toHaveBeenCalled();
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(1);
+
+    release();
+    await Promise.all([first, queued, retry]);
+    expect(updater.downloadUpdate).toHaveBeenCalledTimes(2);
+    expect(updater.downloadUpdate).toHaveBeenLastCalledWith(retryToken);
+    expect(retryToken.cancel).not.toHaveBeenCalled();
+    await adapter.dispose();
+  });
+
   it("converts GitHub HTML notes to readable bounded text without executable content", async () => {
     const updater = new FakeUpdater();
     updater.checkForUpdates.mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo: { version: "0.2.0",
@@ -173,6 +209,19 @@ describe("desktop update adapter boundary", () => {
       await adapter.dispose();
     }
     expect(createEnabled).not.toHaveBeenCalled();
+  });
+
+  it("selects public discovery for an unsigned packaged application", () => {
+    const createPublicRelease = vi.fn(() => new DisabledUpdateAdapter());
+    const createEnabled = vi.fn(() => new DisabledUpdateAdapter());
+    const policy = { createEnabled, createPublicRelease, fixtureMode: "none" as const };
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "unsigned" });
+    expect(createPublicRelease).toHaveBeenCalledOnce();
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: false, signaturePolicy: "unsigned" });
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "unsigned", fixtureMode: "disabled" });
+    expect(createPublicRelease).toHaveBeenCalledOnce();
+    selectDesktopUpdateAdapter({ ...policy, isPackaged: true, signaturePolicy: "protected" });
+    expect(createEnabled).toHaveBeenCalledOnce();
   });
 
   it("configures one fixed GitHub feed with automatic actions disabled", async () => {

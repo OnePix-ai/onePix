@@ -75,12 +75,13 @@ function harness() {
 }
 
 describe("UpdatesApi", () => {
-  it("exposes exactly five fixed methods and four closed commands", async () => {
+  it("exposes six fixed methods and five closed commands", async () => {
     const { api, invocations } = harness();
 
     expect(Object.keys(api)).toEqual([
       "get",
       "check",
+      "dismissReminder",
       "download",
       "restartAndInstall",
       "subscribe",
@@ -88,11 +89,13 @@ describe("UpdatesApi", () => {
     expect(Object.isFrozen(api)).toBe(true);
     await expect(api.get()).resolves.toEqual(idle);
     await expect(api.check()).resolves.toEqual(idle);
+    await expect(api.dismissReminder()).resolves.toEqual(idle);
     await expect(api.download()).resolves.toEqual(idle);
     await expect(api.restartAndInstall()).resolves.toEqual(idle);
     expect(invocations).toEqual([
       { channel: ipcChannels.updatesGet, request: {} },
       { channel: ipcChannels.updatesCheck, request: {} },
+      { channel: ipcChannels.updatesDismissReminder, request: {} },
       { channel: ipcChannels.updatesDownload, request: {} },
       { channel: ipcChannels.updatesRestartAndInstall, request: {} },
     ]);

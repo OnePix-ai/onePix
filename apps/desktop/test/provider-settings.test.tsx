@@ -624,6 +624,7 @@ function harness(
       },
       updates: {
         check: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
+        dismissReminder: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
         download: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
         get: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),
         restartAndInstall: async () => ({ current_version: "0.1.0", schema_version: 1, state: "idle" }),

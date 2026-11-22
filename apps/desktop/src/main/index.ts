@@ -160,6 +160,7 @@ import {
 } from "./render-window/index.js";
 import {
   installSessionPolicy,
+  isTrustedAppDocumentUrl,
   trustedAppOrigin,
   trustedAppUrl,
 } from "./security-policy.js";
@@ -225,9 +226,12 @@ import {
 import { UpdateCoordinator } from "./update-coordinator.js";
 import { applicationMenuTemplate, resolveDesktopLocale } from "./application-menu.js";
 import { DesktopUpdatePresentation } from "./desktop-update-presentation.js";
+import { createUpdateReminderScheduler } from "./update-reminders.js";
 import { WorkflowActivityGate } from "./workflow-activity-gate.js";
 import { ExecutionPowerGuard } from "./execution-power-guard.js";
 import { createLogger } from "../shared/logging.js";
+import { PublicInstallerCache } from "./public-installer-cache.js";
+import { PublicReleaseUpdateAdapter } from "./public-release-update-adapter.js";
 import {
   createCredentialBridgeCommand,
   type CredentialBridgeMessagePort,
@@ -333,6 +337,7 @@ interface DesktopOwnership {
   executionPower: ExecutionPowerGuard | undefined;
   updateCoordinator: UpdateCoordinator | undefined;
   updatePresentation: DesktopUpdatePresentation | undefined;
+  disposeUpdateReminders: (() => Promise<void>) | undefined;
   menuSubscription: (() => void) | undefined;
   window: MainWindowController | undefined;
 }
@@ -369,6 +374,7 @@ const ownership: DesktopOwnership = {
   executionPower: undefined,
   updateCoordinator: undefined,
   updatePresentation: undefined,
+  disposeUpdateReminders: undefined,
   menuSubscription: undefined,
   window: undefined,
 };
@@ -1194,8 +1200,22 @@ async function bootstrap(): Promise<void> {
   ownership.updateActivity = updateActivity;
   const currentVersion = app.getVersion();
   const updateChannel = updateChannelForVersion(currentVersion);
+  const isUpdateBusy = (): boolean => updateActivity.isActive() ||
+    taskSessionUtility.hasPendingRequests() || agentUtility.hasPendingRequests() || supervisor.hasPendingWork();
   const updateAdapter = selectDesktopUpdateAdapter({
     createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel }),
+    createPublicRelease: () => new PublicReleaseUpdateAdapter({
+      currentVersion,
+      channel: updateChannel,
+      platform: process.platform,
+      arch: process.arch,
+      installerCache: new PublicInstallerCache({ cacheRoot: layout.cacheRoot }),
+      async openInstaller(path) {
+        if (await shell.openPath(path) !== "") {
+          throw new Error("Unable to open the downloaded onePix installer");
+        }
+      },
+    }),
     fixtureMode: e2eMode &&
         process.env.ONEPIX_RELEASE_HARDENING_UPDATE_FIXTURE_MODE === "disabled"
       ? "disabled"
@@ -1204,8 +1224,7 @@ async function bootstrap(): Promise<void> {
     signaturePolicy: __ONEPIX_UPDATE_SIGNATURE_POLICY__,
   });
   const updateCoordinator = new UpdateCoordinator({
-    activity: { isActive: () => updateActivity.isActive() ||
-      taskSessionUtility.hasPendingRequests() || agentUtility.hasPendingRequests() || supervisor.hasPendingWork() },
+    activity: { isActive: isUpdateBusy },
     adapter: updateAdapter,
     channel: updateChannel,
     currentVersion,
@@ -1540,20 +1559,38 @@ async function bootstrap(): Promise<void> {
     });
   }
 
-  ownership.window = await createMainWindow({
-    appRoot,
-    appUrl: trustedAppUrl,
-    createBrowserWindow: createElectronBrowserWindow,
-    preloadPath: join(appRoot, "out", "preload", "index.mjs"),
-  });
   let menuLocale = resolveDesktopLocale(undefined, app.getPreferredSystemLanguages());
+  const applyUpdatePreference = (settings: Readonly<Record<string, unknown>>): void => {
+    updateCoordinator.setAutomaticDownload(app.isPackaged && settings.update_auto_download !== false);
+  };
   try {
-    menuLocale = resolveDesktopLocale((await ordinarySettings.get()).ui_language, app.getPreferredSystemLanguages());
+    const settings = await ordinarySettings.get();
+    menuLocale = resolveDesktopLocale(settings.ui_language, app.getPreferredSystemLanguages());
+    applyUpdatePreference(settings);
   } catch {
     logger.error("desktop.menu_language_load_failed");
+    applyUpdatePreference({});
   }
+  const reminders = app.isPackaged ? createUpdateReminderScheduler({
+    getStatus: () => updateCoordinator.get(),
+    isForeground: () => {
+      const window = BrowserWindow.getFocusedWindow();
+      return window !== null && !window.isDestroyed() && window.isVisible() && !window.isMinimized() &&
+        !window.webContents.isCrashed() && isTrustedAppDocumentUrl(window.webContents.getURL());
+    },
+    isBusy: isUpdateBusy,
+    getReminderCount: version => ordinarySettings.getUpdateReminderCount(version),
+    incrementReminderCount: version => ordinarySettings.incrementUpdateReminderCount(version),
+    releaseReminderCount: version => ordinarySettings.decrementUpdateReminderCount(version),
+    offerReminder: version => updateCoordinator.offerReminder(version),
+  }) : undefined;
   const updatePresentation = new DesktopUpdatePresentation({
     updates: updateCoordinator,
+    inAppReminders: true,
+    onDismissReminder: () => {
+      reminders?.suppressForLaunch();
+      updateCoordinator.dismissReminder();
+    },
     locale: () => menuLocale,
     showDialog: options => {
       const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
@@ -1570,14 +1607,31 @@ async function bootstrap(): Promise<void> {
   };
   rebuildMenu();
   ownership.menuSubscription = ordinarySettings.subscribe(settings => {
+    applyUpdatePreference(settings);
     const next = resolveDesktopLocale(settings.ui_language, app.getPreferredSystemLanguages());
     if (next === menuLocale) return;
     menuLocale = next;
     rebuildMenu();
   });
-  void updateCoordinator.check().catch(() => {
-    logger.error("updates.initial_check_failed");
+  ownership.window = await createMainWindow({
+    appRoot,
+    appUrl: trustedAppUrl,
+    createBrowserWindow: createElectronBrowserWindow,
+    preloadPath: join(appRoot, "out", "preload", "index.mjs"),
   });
+  if (reminders !== undefined) {
+    const unsubscribe = updateCoordinator.subscribe(() => reminders.refresh());
+    app.on("browser-window-focus", reminders.refresh);
+    ownership.disposeUpdateReminders = () => {
+      app.removeListener("browser-window-focus", reminders.refresh);
+      unsubscribe();
+      return reminders.dispose();
+    };
+    reminders.refresh();
+    void updateCoordinator.check().catch(() => {
+      logger.error("updates.initial_check_failed");
+    });
+  }
 }
 
 function beginShutdownAndQuit(): void {
@@ -1601,6 +1655,13 @@ async function shutdownDesktop(): Promise<void> {
   ownership.menuSubscription = undefined;
   ownership.updatePresentation?.dispose();
   ownership.updatePresentation = undefined;
+  const disposeUpdateReminders = ownership.disposeUpdateReminders;
+  ownership.disposeUpdateReminders = undefined;
+  try {
+    await disposeUpdateReminders?.();
+  } catch {
+    logger.error("updates.reminder_cleanup_failed");
+  }
   Reflect.deleteProperty(app, utilityCrashKey);
   Reflect.deleteProperty(app, desktopDiagnosticsKey);
 

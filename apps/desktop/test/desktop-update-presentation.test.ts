@@ -6,7 +6,7 @@ import { DesktopUpdatePresentation } from "../src/main/desktop-update-presentati
 
 const available = { schema_version: 1, current_version: "0.1.0", state: "available", version: "0.2.0" } satisfies UpdateStatusV1;
 const ready = { ...available, state: "ready" } satisfies UpdateStatusV1;
-function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version: "0.1.0", state: "idle" }) {
+function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version: "0.1.0", state: "idle" }, inAppReminders = false) {
   let status = initial;
   let locale: "en-US" | "zh-CN" = "zh-CN";
   const listeners = new Set<(value: UpdateStatusV1) => void>();
@@ -20,16 +20,53 @@ function harness(initial: UpdateStatusV1 = { schema_version: 1, current_version:
   };
   const dialogs: MessageBoxOptions[] = [];
   const responses: Array<number | Promise<number>> = [];
+  const onDismissReminder = vi.fn();
   const controller = new DesktopUpdatePresentation({
-    updates, locale: () => locale,
+    updates, inAppReminders, locale: () => locale,
     showDialog: async options => { dialogs.push(options); return { response: await (responses.shift() ?? 1) }; },
-    onError: vi.fn(),
+    onError: vi.fn(), onDismissReminder,
   });
-  return { controller, updates, dialogs, responses, emit, listeners, setLocale: (value: typeof locale) => { locale = value; } };
+  return { controller, updates, dialogs, responses, emit, listeners, onDismissReminder, setLocale: (value: typeof locale) => { locale = value; } };
 }
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
 describe("native update presentation", () => {
+  it("honors Later from an explicit menu check for a ready update", async () => {
+    const h = harness(ready, true);
+    await h.controller.checkForUpdates();
+    expect(h.onDismissReminder).toHaveBeenCalledOnce();
+    expect(h.updates.restartAndInstall).not.toHaveBeenCalled();
+    h.controller.dispose();
+  });
+
+  it("leaves startup reminders to the app even when automatic download is off", async () => {
+    const h = harness(undefined, true);
+    h.emit({ ...available, reminder: true });
+    h.emit({ ...ready, reminder: true });
+    h.emit({ ...available, state: "deferred", reason: "active_tasks", reminder: true });
+    await settle();
+    expect(h.dialogs).toEqual([]);
+    h.controller.dispose();
+  });
+
+  it("shows install for a downloaded public update without background download prompts", async () => {
+    const status = { ...ready, release: { manual_install: true, automatic_download: true } } as const;
+    const h = harness(undefined, true);
+    h.emit(available);
+    h.emit(status);
+    await settle();
+    expect(h.dialogs).toEqual([]);
+    h.responses.push(0);
+    await h.controller.checkForUpdates();
+    expect(h.dialogs[0]?.buttons).toEqual(["安装更新", "稍后"]);
+    expect(h.updates.download).not.toHaveBeenCalled();
+    expect(h.updates.restartAndInstall).toHaveBeenCalledOnce();
+    h.emit({ ...status, reminder: true });
+    await settle();
+    expect(h.dialogs).toHaveLength(1);
+    h.controller.dispose();
+  });
+
   it("offers an already available startup result even if it predates the subscription", async () => {
     const h = harness(available);
     await settle();

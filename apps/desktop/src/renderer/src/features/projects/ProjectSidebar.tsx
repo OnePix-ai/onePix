@@ -31,6 +31,7 @@ interface ProjectSidebarProps {
   readonly historyRefreshRevision?: number;
   readonly newTaskDisabled: boolean;
   readonly selectedEpisodeVersionIds?: readonly TaskSessionId[];
+  readonly settingsUpdateBadge?: string | undefined;
   readonly taskActivity?: ReturnType<typeof useSidebarTaskActivity>;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onNewTask: () => void;
@@ -48,6 +49,7 @@ export function ProjectSidebar({
   historyRefreshRevision = 0,
   newTaskDisabled,
   selectedEpisodeVersionIds,
+  settingsUpdateBadge,
   taskActivity,
   onNavigate,
   onCreateSimilar,
@@ -373,7 +375,11 @@ export function ProjectSidebar({
         />
         </div>
       </div>
-      <ConfigurationNavigation destination={destination} onNavigate={onNavigate} />
+      <ConfigurationNavigation
+        destination={destination}
+        onNavigate={onNavigate}
+        settingsUpdateBadge={settingsUpdateBadge}
+      />
       {createOpen ? (
         <CreateProjectDialog
           api={api.project}

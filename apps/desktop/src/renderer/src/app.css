@@ -1712,6 +1712,16 @@ button:disabled {
   color: var(--color-accent);
 }
 
+.configuration-update-badge {
+  color: var(--color-accent);
+  font-size: 11px;
+  margin-inline-start: auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .row-action-menu {
   display: inline-flex;
   position: relative;
@@ -2506,6 +2516,76 @@ h4 {
   justify-self: end;
   min-height: 38px;
   min-width: 174px;
+}
+
+.update-download-preference {
+  align-items: center;
+  display: flex;
+  font-size: 13px;
+  gap: 8px;
+}
+
+.update-download-preference input {
+  appearance: none;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--color-text-muted);
+  flex: 0 0 30px;
+  height: 18px;
+  margin: 0;
+  padding: 2px;
+}
+
+.update-download-preference input::before {
+  background: currentColor;
+  border-radius: 50%;
+  content: "";
+  display: block;
+  height: 12px;
+  width: 12px;
+}
+
+.update-download-preference input:checked {
+  background: var(--color-accent);
+  border-color: var(--color-accent);
+  color: var(--color-on-accent);
+}
+
+.update-download-preference input:checked::before {
+  margin-inline-start: auto;
+}
+
+.update-download-preference input:disabled {
+  opacity: 0.55;
+}
+
+.update-reminder {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  box-shadow: 0 5px 18px rgb(20 32 38 / 18%);
+  display: grid;
+  gap: 10px;
+  inset-block-start: 12px;
+  inset-inline-end: 12px;
+  max-width: min(320px, calc(100vw - 24px));
+  padding: 12px;
+  position: fixed;
+  z-index: 24;
+}
+
+.update-reminder p {
+  font-size: 13px;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.update-reminder__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .quick-create-flow {

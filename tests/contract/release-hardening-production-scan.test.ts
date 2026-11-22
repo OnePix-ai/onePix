@@ -55,7 +55,7 @@ describe("Release Hardening production scan", () => {
         "export interface UpdatesApi {\n",
         "export interface UpdatesApi {\n  setFeed(url: string): Promise<void>;\n",
       ),
-      name: "sixth update method",
+      name: "unreviewed update method",
     },
     {
       error: /update modal|window/iu,
