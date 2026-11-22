@@ -269,6 +269,24 @@ describe("registerProtocolHandlers", () => {
     expect(await media.text()).toBe("0123456789");
   });
 
+  it("allows the desktop canvas to read only authorized successful video responses", async () => {
+    install({ projectPreviewHandler: async () => new Response("video", { headers: { "content-type": "video/mp4" } }) });
+    const origin = "onepix://app";
+    const media = "onepix-media://media-root/clip.mp4";
+    const trusted = await request("onepix-media", media, { headers: new Headers({ origin, range: "bytes=2-5" }) });
+    expect(trusted.status).toBe(206);
+    expect(trusted.headers.get("access-control-allow-origin")).toBe(origin);
+    expect(trusted.headers.get("vary")).toContain("Origin");
+    expect(await trusted.text()).toBe("2345");
+    const project = await request("onepix-project", "onepix-project://authorized/clip.mp4", { headers: new Headers({ origin }) });
+    expect(project.headers.get("access-control-allow-origin")).toBe(origin);
+    const foreign = await request("onepix-media", media, { headers: new Headers({ origin: "https://example.test" }) });
+    expect(foreign.headers.get("access-control-allow-origin")).toBeNull();
+    const missing = await request("onepix-media", "onepix-media://media-root/missing.mp4", { headers: new Headers({ origin }) });
+    expect(missing.status).toBe(404);
+    expect(missing.headers.get("access-control-allow-origin")).toBeNull();
+  });
+
   it("closes the opened handle after completion, cancellation, and read failure", async () => {
     const largePath = join(mediaRoot, "large.mp4");
     await writeFile(largePath, new Uint8Array(200_000).fill(65));
@@ -2231,7 +2249,7 @@ describe("privileged protocol schemes", () => {
     }
   });
 
-  it("enables same-origin Fetch only for the render host and keeps every scheme non-CORS", async () => {
+  it("enables Fetch only for the render host and canvas CORS only for media schemes", async () => {
     expect(privilegedProtocolSchemes).toEqual([
       {
         privileges: { secure: true, standard: true },
@@ -2254,16 +2272,15 @@ describe("privileged protocol schemes", () => {
         scheme: "onepix-resource",
       },
       {
-        privileges: { secure: true, standard: true, stream: true },
+        privileges: { secure: true, standard: true, stream: true, corsEnabled: true },
         scheme: "onepix-media",
       },
       {
-        privileges: { secure: true, standard: true, stream: true },
+        privileges: { secure: true, standard: true, stream: true, corsEnabled: true },
         scheme: "onepix-project",
       },
     ]);
     for (const entry of privilegedProtocolSchemes) {
-      expect(entry.privileges).not.toHaveProperty("corsEnabled");
       expect(entry.privileges).not.toHaveProperty("bypassCSP");
       expect(entry.privileges).not.toHaveProperty("allowServiceWorkers");
     }

@@ -1,3 +1,4 @@
+import { createCanvas } from "@napi-rs/canvas";
 import {z} from "zod";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
@@ -209,4 +210,17 @@ it("captures the current workspace root as a lazy directory without recursively 
  const context=await f.service.materialize(id,reference);
  expect(reference.kind).toBe("directory");expect(context.directory).toEqual({relative_path:""});expect(context.text).toBeUndefined();expect(context.media).toBeUndefined();
  expect(Buffer.from((await f.resources.resolve(context.resource)).bytes).toString("utf8")).not.toContain("用户明确要求");
+});
+
+it("imports pasted image bytes into the owning task and reopens only an exact image receipt", async () => {
+ const {service}=await fixture();
+ const png=createCanvas(2,2).toBuffer("image/png");
+ const request={task_session_id:id,media_type:"image/png" as const,base64:png.toString("base64")};
+ const image=await service.importImage(request);
+ expect(image.kind).toBe("image");
+ expect((await service.materialize(id,image)).media?.artifact.digest).toBe(image.digest);
+ expect(await service.previewImage({task_session_id:id,reference:image})).toEqual({media_type:"image/png",base64:request.base64});
+ await expect(service.previewImage({task_session_id:`task_session_${"e".repeat(26)}`,reference:image})).rejects.toThrow();
+ await expect(service.importImage({...request,media_type:"image/jpeg"})).rejects.toThrow();
+ await expect(service.importImage({...request,base64:PNG.subarray(0,16).toString("base64")})).rejects.toThrow();
 });

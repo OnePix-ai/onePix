@@ -7,6 +7,7 @@ import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchem
 import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
 import { resourceChangesPageSchema, artifactRefSchema, creationProcessSummarySchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { z } from "zod";
+import { taskMessageImagesSchema } from "@onepix/domain";
 import { providerFailurePhaseSchema, providerLocalConfigurationIssueSchema } from "@onepix/model-ports";
 import {productionAssessmentSchema} from "@onepix/domain";
 import { creationDecisionSchema, creationPlanningObservationSchema } from "./creation.js";
@@ -36,7 +37,7 @@ const payload = z.discriminatedUnion("type", [
   ...phaseFeedbackPayloadSchemas,
   z.object({type:z.literal("conversation.start"),...run,conversation_id:id,binding:conversationBinding}).strict(),
   z.object({type:z.literal("conversation.finish"),...run,conversation_id:id,reason:text,resume_work:z.literal(true).optional(),superseded_by:z.object({event_id:id,sequence:integer}).strict().optional()}).strict(),
-  z.object({ type: z.literal("user.message"), text, invalidated_review_id: id.optional() }).strict(),
+  z.object({ type: z.literal("user.message"), text, images: taskMessageImagesSchema.optional(), invalidated_review_id: id.optional() }).strict(),
   creationPlanningObservationSchema,
   // These control events are trusted host inputs, never CreationDecision variants.
   z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),

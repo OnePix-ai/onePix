@@ -1,7 +1,7 @@
 export { nativeFileIdentitySchema, type NativeFileIdentity } from "./native-file-identity.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation-continuity.js";
 export { assertCreationContinuityGraph } from "./creation-continuity-graph.js";
-export {taskAgentFileReferenceSchema,type TaskAgentFileReference} from "./task-file-reference.js";
+export {taskAgentFileReferenceSchema,taskMessageImagesSchema,taskMessageImageTypeSchema,taskMessageImageFrameSchema,type TaskAgentFileReference,type TaskMessageImage,type TaskMessageImageFrame} from "./task-file-reference.js";
 export {
   artifactRecordSchema,
   relativeArtifactPathSchema,

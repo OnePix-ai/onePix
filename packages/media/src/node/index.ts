@@ -107,6 +107,7 @@ export {
   type DownloadTimerHandle,
   type ReviewedDownloadTarget,
   type VerifiedDownloadAdapterOptions,
+  validateImage,
 } from "./download-adapter.js";
 export {
   MAX_DIRECT_MEDIA_IMAGE_BYTES,

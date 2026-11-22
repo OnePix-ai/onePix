@@ -13,6 +13,7 @@ import { capabilitySelectionSchema } from "@onepix/application";
 import {
   creationAuthorizationSchema,
   taskAgentFileReferenceSchema,
+  taskMessageImageTypeSchema,
   pipelineRequestSchema,
   taskSessionIdSchema,
   previewRefSchema,
@@ -172,6 +173,8 @@ export const ipcChannels = {
   projectFilePreview: "project-files:preview",
   projectFileReference: "project-files:reference",
   projectFileCreationReference: "project-files:creation-reference",
+  projectMessageImageImport: "project-files:message-image-import",
+  projectMessageImagePreview: "project-files:message-image-preview",
   workspaceGrantGet: "workspace-grant:get",
   workspaceGrantUpdate: "workspace-grant:update",
   workspaceFilesChanged: "workspace-files:changed",
@@ -1188,6 +1191,14 @@ const coreIpcContract = {
     response: responseSchema(projectResourceValueSchema),
   },
   [ipcChannels.projectFileCreationReference]: {request:projectFileCreationReferenceRequestSchema,response:responseSchema(taskAgentFileReferenceSchema)},
+  [ipcChannels.projectMessageImageImport]: {
+    request: z.object({task_session_id:taskSessionIdSchema,media_type:taskMessageImageTypeSchema,base64:z.string().min(4).max(12*1024*1024),display_name:z.string().min(1).max(255).optional()}).strict(),
+    response: responseSchema(taskAgentFileReferenceSchema),
+  },
+  [ipcChannels.projectMessageImagePreview]: {
+    request: z.object({task_session_id:taskSessionIdSchema,reference:taskAgentFileReferenceSchema}).strict(),
+    response: responseSchema(z.object({media_type:taskMessageImageTypeSchema,base64:z.string().min(4).max(12*1024*1024)}).strict()),
+  },
   [ipcChannels.workspaceGrantGet]: { request: workspaceGrantGetSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceGrantUpdate]: { request: workspaceGrantUpdateSchema, response: responseSchema(workspaceGrantViewSchema) },
   [ipcChannels.workspaceFilesChanged]: { request: emptyRequestSchema, response: responseSchema(emptyValueSchema), event: workspaceFilesChangedSchema },

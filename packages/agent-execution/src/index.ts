@@ -158,3 +158,5 @@ export {createCreationContextCommandDefinitions} from "./creation-context-comman
 export { projectCreationContextHistory } from './creation-context-history.js';
 
 export {CreationPhaseFeedbackRejection,recordPhaseFeedbackRejection} from "./phase-feedback-rejection.js";
+
+export { assertFocusedFeedbackRevision, feedbackFocusForState, projectProductionContinuation } from "./creation-feedback-scope.js";

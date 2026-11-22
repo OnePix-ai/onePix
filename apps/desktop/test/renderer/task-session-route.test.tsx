@@ -733,6 +733,69 @@ describe("TaskSessionRoute", () => {
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
     expect(h.api.taskSession.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:7,document_revision:3}));expect(screen.queryByRole("dialog")).toBeNull();
   });
+  it("sends a captured frame once, then shows a real clickable history image after reopening", async () => {
+    const {makeVideoFeedbackImage}=await import("../../src/renderer/src/features/tasks/MessageImages.js");
+    const {taskAgentFileReferenceSchema,artifactRefSchema}=await import("@onepix/domain");
+    const reference=taskAgentFileReferenceSchema.parse({schema_version:1,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"截图 57.000s.png",kind:"image",scope:{kind:"global"}});
+    const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"b".repeat(26)}`,kind:"video",task_id:"task_fixture_render",digest:"b".repeat(64)});
+    const frame=makeVideoFeedbackImage("截图 57.000s",{blob:new Blob(["pixels"],{type:"image/png"}),timestampMs:57000,timestampSource:"presented-frame",width:1920,height:1080,frameIndex:1710,fps:{numerator:30,denominator:1}},{artifact,documentRevision:11});
+    let current=detail();
+    const importMessageImage=vi.fn(async()=>reference);
+    const previewMessageImage=vi.fn(async()=>({media_type:"image/png",base64:"cGl4ZWxz"}));
+    const send=vi.fn<OnePixApi["taskSession"]["send"]>(async request=>{
+      current=appendUserMessage(current,3,request.message,current.revision+1);
+      current.conversation[3]!.payload={type:"user.message",message:request.message,images:request.images};
+      return current;
+    });
+    const api={agent:availableAgentApi(),project:{importMessageImage,previewMessageImage},taskResources:taskResourceApi(),
+      taskSession:{get:async()=>current,subscribe:()=>()=>undefined,send}} as unknown as OnePixApi;
+    const accepted=vi.fn();
+    const locale={get:async()=>({ui_language:"zh-CN"}),update:async()=>({})};
+    vi.stubGlobal("IntersectionObserver",undefined);
+    try {
+      const view=render(<LocaleProvider settings={locale}><TaskSessionRoute api={api} utilityReady taskSessionId={ID} incomingVideoFeedback={frame} onVideoFeedbackAccepted={accepted}/></LocaleProvider>);
+      const tray=await screen.findByRole("group",{name:"本次消息图片"});
+      const input=screen.getByRole("textbox",{name:"对话消息"});
+      expect(tray.compareDocumentPosition(input)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+      expect(accepted).toHaveBeenCalledOnce();
+      const removeFile=new File(["extra"],"第二张.png",{type:"image/png"});
+      fireEvent.paste(input,{clipboardData:{items:[{kind:"file",getAsFile:()=>removeFile}],files:[removeFile]}});
+      expect(within(tray).getByText("第二张.png")).toBeTruthy();
+      const remove=Array.from(tray.querySelectorAll("button")).find(button=>button.getAttribute("aria-label")?.includes("第二张.png")&&button.classList.contains("icon-button"));
+      fireEvent.click(remove!);
+      expect(within(tray).queryByText("第二张.png")).toBeNull();
+      fireEvent.change(input,{target:{value:"修正这一处对白"}});
+      await waitFor(()=>expect(screen.getByRole("button",{name:"开始"}).hasAttribute("disabled")).toBe(false));
+      fireEvent.click(screen.getByRole("button",{name:"开始"}));
+      await waitFor(()=>expect(screen.queryByRole("group",{name:"本次消息图片"})).toBeNull());
+      expect(importMessageImage).toHaveBeenCalledOnce();
+      expect(send.mock.calls[0]![0].images).toEqual([{reference,media_type:"image/png",frame:frame.frame}]);
+      view.unmount();
+      renderTaskRoute(api);
+      const thumbnail=await screen.findByRole("img",{name:reference.display_name});
+      expect(thumbnail.getAttribute("src")).toBe("data:image/png;base64,cGl4ZWxz");
+      fireEvent.click(screen.getByRole("button",{name:`预览 ${reference.display_name}`}));
+      const dialog=await screen.findByRole("dialog",{name:reference.display_name});
+      expect(await within(dialog).findByRole("img",{name:reference.display_name})).toBeTruthy();
+      expect(previewMessageImage).toHaveBeenCalledWith(ID,reference);
+      fireEvent.click(within(dialog).getByRole("button",{name:"关闭图片预览"}));
+      expect(screen.queryByRole("dialog",{name:reference.display_name})).toBeNull();
+    } finally { vi.unstubAllGlobals(); }
+  });
+  it("routes a plain ‘继续’ message to the current adopted work without a fresh model intent",async()=>{
+    const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+    const current=roughCutWaiting();current.phase="conversing";current.runs=[];current.conversation=[];current.creation_intent_required=false;
+    current.creation={...current.creation!,phase:"working",current_stage:"brief",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},pending_review:undefined};
+    current.creation_document={...creationFixture(),revision:current.creation.document_revision};
+    const h=renderRoute(vi.fn(),current);h.api.taskSession.creationContinue=vi.fn(async()=>current);
+    const input=await screen.findByRole("textbox",{name:"对话消息"});
+    fireEvent.change(input,{target:{value:"继续"}});
+    await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.api.taskSession.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,document_revision:3,expected_revision:7})));
+    await waitFor(()=>expect((input as HTMLTextAreaElement).value).toBe(""));
+    expect(h.creationNewIntent).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+  });
   it("shows original incomplete resource readiness while permitting an ordinary maintenance send only",async()=>{
     const current=detail();current.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]};
     const h=renderRoute(vi.fn(),current);h.api.taskSession.approve=vi.fn(async()=>current);

@@ -10,7 +10,7 @@ import {readSealedProductionPlan} from "../composition/production-plan-owner.js"
 import {creationAppliedResourceProof,parseCreationTurn,type CreationJournalEventV2,type CreationJournalStore,type PhaseFeedbackBinding} from "@onepix/agent-contracts";
 import {buildProductionPlan,canonicalCreationValue,phaseFeedbackStoryboardProofSchema,productionPhasePolicySchema,productionPhaseResultSchema,productionPhaseTargets,productionPhaseTargetSealSchema,type CreationProductionPhaseDerivation,type CreationStateV2} from "@onepix/application";
 import {canAdvanceCreationStage,creationDocumentSchema} from "@onepix/domain";
-import {projectCreationContextHistory,type CreationPhaseFeedbackPort,type CreationRunnerDependencies} from "@onepix/agent-execution";
+import {assertFocusedFeedbackRevision,feedbackFocusForState,projectCreationContextHistory,type CreationPhaseFeedbackPort,type CreationRunnerDependencies} from "@onepix/agent-execution";
 import {compositionDigest} from "../media/creation-composition-authority.js";
 import {phaseFeedbackIntentDigest,type DesktopPhaseFeedbackAuthority} from "../composition/phase-feedback-authority.js";
 import type {DesktopFeedbackStoryboardService} from "../composition/phase-feedback-storyboard.js";
@@ -62,16 +62,28 @@ export class DesktopCreationPhaseFeedback {
     await this.current(binding,runtime,signal);
     const {messages,context_checkpoint}=projectCreationContextHistory(events,feedback.sequence);
     if(phase.preview)messages.push({role:"assistant",text:"Current storyboard preview; local assessment does not establish visual or spoken content.",previews:[phase.preview]});
+    const feedbackFocus=await feedbackFocusForState(state,feedback.payload);
     const review=({summary:_summary,...rest}:typeof phase.review)=>rest;
-    const turn=parseCreationTurn({schema_version:2,task_session_id:state.session.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),current_stage:phase.review.stage,phase:"awaiting_review",execution_policy:state.session.execution_policy,document:state.document,review_state:{pending_review:review(phase.review),confirmations:state.session.confirmations.map(value=>review(value as typeof phase.review))},messages,...(context_checkpoint?{context_checkpoint}:{}),observations:[],tools:[],...(resolved.execution_inputs?{execution_inputs:resolved.execution_inputs}:{}),resource_catalog:resolved.catalog,resource_context_issues:resolved.diagnostics??[],...(resolved.source_links?{source_links:resolved.source_links}:{}),...(resolved.file_references?{file_references:resolved.file_references}:{}),remaining_model_calls:cursor.model_call_limit===null?null:Math.max(0,cursor.model_call_limit-cursor.model_calls-1),remaining_tool_calls:cursor.tool_call_limit===null?null:Math.max(0,cursor.tool_call_limit-cursor.tool_calls)});
+    const turn=parseCreationTurn({schema_version:2,task_session_id:state.session.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),current_stage:phase.review.stage,phase:"awaiting_review",execution_policy:state.session.execution_policy,document:state.document,review_state:{pending_review:review(phase.review),confirmations:state.session.confirmations.map(value=>review(value as typeof phase.review))},messages,current_user_request:{event_id:feedback.event_id,sequence:feedback.sequence,text:feedback.payload.text},...(feedbackFocus?{feedback_focus:feedbackFocus}:{}),...(context_checkpoint?{context_checkpoint}:{}),observations:[],tools:[],...(resolved.execution_inputs?{execution_inputs:resolved.execution_inputs}:{}),resource_catalog:resolved.catalog,resource_context_issues:resolved.diagnostics??[],...(resolved.source_links?{source_links:resolved.source_links}:{}),...(resolved.file_references?{file_references:resolved.file_references}:{}),remaining_model_calls:cursor.model_call_limit===null?null:Math.max(0,cursor.model_call_limit-cursor.model_calls-1),remaining_tool_calls:cursor.tool_call_limit===null?null:Math.max(0,cursor.tool_call_limit-cursor.tool_calls)});
     return {binding,turn,applied_resources:resolved.applied_resources};
    },
    verify:async(binding,signal)=>{await this.current(binding,runtime,signal);},
    validateCandidate:async({binding,decision,signal})=>{
-    const {state,phase}=await this.current(binding,runtime,signal);
+    const {state,phase,events}=await this.current(binding,runtime,signal);
     const owner=await this.options.authority.options.owners.get(phase.proof.owner_id);
     if(!owner||compositionDigest(owner)!==phase.proof.owner_digest)throw Error("phase_feedback_original_storyboard_missing");
     const current=requireVideoCreationDocument(decision.type==="revise_document"?decision.document:{...state.document,revision:state.document.revision+1});
+    if(decision.type==="revise_document"){
+     const user=events.find(event=>event.event_id===binding.feedback.event_id);
+     if(user?.payload.type==="user.message"){
+      const focus=await feedbackFocusForState(state,user.payload);
+      try { assertFocusedFeedbackRevision(requireVideoCreationDocument(state.document),current,focus); }
+      catch(error){
+       if(error instanceof Error&&error.message==="feedback_scope_exceeded")throw new CreationPhaseFeedbackRejection("production_plan_target_expansion_denied");
+       throw error;
+      }
+     }
+    }
     const policy=productionPhasePolicySchema.parse(owner.request.input.production_phase);
     const target_seal=productionPhaseTargetSealSchema.parse({schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:compositionDigest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(owner.document)});
     const canonical=await readProductionCanonicalDraft(owner,this.options.phase.dramaPreparation,signal);

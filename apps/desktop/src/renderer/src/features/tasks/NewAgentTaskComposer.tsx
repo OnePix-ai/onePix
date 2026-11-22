@@ -1,3 +1,4 @@
+import { DraftImageTray, pasteMessageImages, uploadMessageImages, type DraftMessageImage } from "./MessageImages.js";
 import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import {AssetProjectReads} from "./AssetProjectReads.js";
 import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
@@ -46,6 +47,7 @@ interface PendingAttempt {
   readonly createIdempotencyKey: ReturnType<typeof newTaskSessionOperationId>;
   readonly displayTitle: string;
   readonly message: string;
+  readonly images: readonly DraftMessageImage[];
   readonly outputPolicy: TaskWorkspaceSelectionV1["output_policy"];
   readonly projectId?: NonNullable<TaskWorkspaceSelectionV1["project_id"]>;
   readonly sendIdempotencyKey: ReturnType<typeof newTaskSessionOperationId>;
@@ -80,6 +82,7 @@ export function NewAgentTaskComposer({
 }): React.JSX.Element {
   const { t } = useI18n();
   const [message, setMessage] = useState("");
+  const [imageDrafts,setImageDrafts]=useState<DraftMessageImage[]>([]);
   const [researchEnabled,setResearchEnabled]=useState(true);
   const taskConfiguration=useTaskConfiguration();
   const [mode,setMode]=useState<"plan_review"|"interactive"|"direct">("plan_review");
@@ -139,6 +142,7 @@ export function NewAgentTaskComposer({
       displayTitle: workspace.display_title,
       ...(workspacePermissions?.length?{workspacePermissions:structuredClone(workspacePermissions)}:{}),
       message: text,
+      images:imageDrafts,
       outputPolicy: workspace.output_policy,
       ...(workspace.project_id === undefined ? {} : { projectId: workspace.project_id }),
       sendIdempotencyKey: newTaskSessionOperationId(),
@@ -178,10 +182,12 @@ export function NewAgentTaskComposer({
         return;
       }
     }
+    let images: import("@onepix/domain").TaskMessageImage[];
     try {
       await applyInitialWorkspacePermissions(api.project,created.task_session_id,attempt.workspacePermissions);
+      images=await uploadMessageImages(api.project,created.task_session_id,attempt.images);
     } catch (candidate) {
-      setError(taskSessionError(candidate,t("workspace.files.grantFailed")));
+      setError(taskSessionError(candidate,t(attempt.images.length?"agent.images.uploadFailed":"workspace.files.grantFailed")));
       setCreating(false);
       return;
     }
@@ -198,6 +204,7 @@ export function NewAgentTaskComposer({
         expected_revision: created.revision,
         idempotency_key: attempt.sendIdempotencyKey,
         message: attempt.message,
+        ...(images.length?{images}:{}),
         schema_version: 1,
         task_session_id: created.task_session_id,
       });
@@ -216,7 +223,7 @@ export function NewAgentTaskComposer({
         const claim = automaticPlanningClaim(api.taskSession, sent, { expectedTaskSessionId: created.task_session_id, afterSequence });
         if (claim) await claim.start();
       }
-      setMessage("");
+      setMessage("");setImageDrafts([]);
     } catch {
       // The durable task route owns and renders the persisted per-turn failure.
     } finally {
@@ -246,6 +253,7 @@ export function NewAgentTaskComposer({
   return (
     <div className="agent-composer new-agent-task-composer" role="group" aria-label={t("agent.composer.label")}>
       <div className="agent-composer__body">
+        <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
         {contextControls}
         <label className="field-label" htmlFor="new-agent-task-message">
           <span>{t("agent.goal.label")}</span>
@@ -254,6 +262,7 @@ export function NewAgentTaskComposer({
             disabled={settingsLocked}
             id="new-agent-task-message"
             onChange={(event) => setMessage(event.currentTarget.value)}
+            onPaste={event=>{if(!settingsLocked&&api.project?.importMessageImage)pasteMessageImages(event,files=>setImageDrafts(values=>[...values,...files].slice(0,8)));}}
             {...sendShortcut.inputProps}
             placeholder={t("agent.goal.placeholder")}
             rows={4}

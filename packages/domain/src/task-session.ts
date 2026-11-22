@@ -1,5 +1,5 @@
 import { z } from "zod";
-import {taskAgentFileReferenceSchema} from "./task-file-reference.js";
+import {taskAgentFileReferenceSchema,taskMessageImagesSchema} from "./task-file-reference.js";
 import {creationProcessSummarySchema} from "./creation-process-summary.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
@@ -324,6 +324,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
   z.object({
     message: conversationTextSchema,
     type: z.literal("user.message"),
+    images: taskMessageImagesSchema.optional(),
   }).strict(),
   z.object({
     decision: z.enum(["continue", "plan"]),

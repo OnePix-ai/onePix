@@ -339,6 +339,21 @@ it("carries host execution input identities separately from authority and conver
 function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
+it("sends only this turn's images with trusted feedback and adopted continuation anchors",async()=>{
+ const image=(letter:string)=>({reference:{schema_version:1,id:`agent_file_${letter.repeat(32)}`,digest:letter.repeat(64),display_name:`${letter}.png`,kind:"image",scope:{kind:"global"}},media_type:"image/png"});
+ const focus={kind:"audio",frames:[1710],shot_ids:["chibi-04a"]};
+ const current=parseCreationTurn({...turn(),current_user_request:{event_id:"latest",sequence:2,text:"修正读音"},feedback_focus:focus,
+   production_continuation:{document_revision:11,reuse:[],pending:[]},
+   messages:[{role:"user",text:"旧反馈",previews:[],images:[image("a")]},{role:"user",text:"修正读音",previews:[],images:[image("b")]}]});
+ const port=new CountingPort();
+ await adapter(port).decide(current,options());
+ const sent=payload(port.calls[0]!.prompt);
+ expect(sent.feedback_focus).toEqual(focus);
+ expect(sent.production_continuation.document_revision).toBe(11);
+ expect(sent.conversation[0]).not.toHaveProperty("images");
+ expect(sent.conversation[1].images).toEqual([image("b")]);
+ expect(port.calls[0]!.prompt).toContain("creation.quality.review on that exact output");
+});
 it("passes finite planning feedback separately from conversation and execution authority without renewing planning readiness",async()=>{
  const current_user_request={event_id:"original-user",sequence:1,text:"Create a film"};
  const planning_feedback={type:"planning.observation",operation_id:"failed-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original-user",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"},document_revision:0,stage:"research"};

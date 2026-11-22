@@ -146,3 +146,23 @@ it("recognizes global preparation style consumed by generated subject views with
  document.continuity.requirements![0]!.kind="character";document.continuity.requirements![0]!.preparation!.subject_ids=[input.characters[0]!.role_id];expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");
  document.continuity.requirements![0]!.kind="style";document.continuity.requirements![0]!.preparation!.subject_ids=[scene.definition.asset_id];input.style=input.asset_preparation.style;delete input.asset_preparation.style;expect(()=>assertContinuityNativeProduction(document,input)).toThrow("creation_continuity_native:invariants_missing");
 });
+
+it("retains an exact adopted native take without requiring a second conditioned generation", () => {
+  const document = ready();
+  const shot = document.shots[0]!;
+  const clip = document.timeline.clips.find(row => row.shot_id === shot.id)!;
+  const adopted = { id: "adopted_native_take", revision: 0 };
+  const content = artifactRefSchema.parse({ schema_version: 1, id: `art_${"v".repeat(26)}`, task_id: "task_fixture", kind: "video", digest: "a".repeat(64) });
+  document.artifacts.push({ ...adopted, kind: "video", content, digest:content.digest, dependencies: [] });
+  shot.selected_visual = adopted;
+  shot.candidates = [...shot.candidates, adopted];
+  shot.visual_motion = { kind: "native_video" };
+  clip.artifact = adopted;
+  const proposed = authoring();
+  proposed.shots![0]!.source_work = adopted;
+  expect(() => assertContinuityAuthoring(document, proposed)).not.toThrow();
+  const artifact = document.artifacts.at(-1)!;
+  if (artifact.kind !== "video") throw Error("fixture");
+  artifact.placeholder = { schema_version: 1, kind: "storyboard", phase_id: "previous_phase" };
+  expect(() => assertContinuityAuthoring(document, proposed)).toThrow("creation_continuity_authoring:source_strategy_conflict");
+});

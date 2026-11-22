@@ -3164,6 +3164,42 @@ h4 {
   min-width: 0;
 }
 
+.agent-message-images {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-gutter: auto;
+}
+.agent-message-images > span { flex: 0 0 auto; max-width: min(100%, 16rem); }
+.agent-composer-attachment[data-kind="image"] { --attachment-color: light-dark(#a64065, #ff9fcb); }
+.agent-composer-attachment > .agent-image-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sent-message-images { display: flex; flex-wrap: wrap; gap: 6px; }
+.sent-message-image {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: 112px;
+  padding: 4px;
+  color: inherit;
+  background: var(--color-surface-subtle);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+}
+.sent-message-image > img,
+.sent-message-image > svg { width: 100%; height: 62px; object-fit: contain; border-radius: 3px; }
+.sent-message-image > svg { width: 20px; }
+.sent-message-image > span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; }
+.message-image-preview { max-width: min(94vw, 1100px); max-height: 92vh; }
+.message-image-preview img { display: block; max-width: 100%; max-height: 78vh; object-fit: contain; }
 .agent-composer-attachment[data-kind="file"] { --attachment-color: light-dark(#3066a4, #8ebdff); }
 .agent-composer-attachment[data-kind="context"] { --attachment-color: var(--color-accent); }
 .agent-composer-attachment[data-kind="knowledge"] { --attachment-color: var(--color-success); }

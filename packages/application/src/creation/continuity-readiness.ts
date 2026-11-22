@@ -18,8 +18,18 @@ export function assertContinuityAuthoring(document: CreationDocumentV2, authorin
     if (!scoped.length && !visualRequired && !voiceRequired) continue;
     const planned = authoring?.shots?.find(value => value.id === shot.id);
     if (!planned) throw Error("creation_continuity_authoring:shot_missing");
-    // Already locked final visuals retain their original source authority checks.
-    if (visualRequired && !shot.locked.visual && (planned.visual_kind === "graphic" || planned.source || planned.source_work || planned.source_artifact || planned.animation)) throw Error("creation_continuity_authoring:source_strategy_conflict");
+    // The native source owner still verifies provenance and exact target membership.
+    const retainedTake = planned.source_work && planned.visual_kind === "video" &&
+      shot.visual_motion?.kind === "native_video" &&
+      canonicalCreationValue(planned.source_work) === canonicalCreationValue(shot.selected_visual) &&
+      document.timeline.clips.some(clip => clip.shot_id === shot.id &&
+        canonicalCreationValue(clip.artifact) === canonicalCreationValue(planned.source_work)) &&
+      document.artifacts.some(artifact => artifact.id === planned.source_work!.id &&
+        artifact.revision === planned.source_work!.revision && artifact.kind === "video" && !artifact.placeholder);
+    if (visualRequired && !shot.locked.visual && !retainedTake &&
+        (planned.visual_kind === "graphic" || planned.source || planned.source_work || planned.source_artifact || planned.animation)) {
+      throw Error("creation_continuity_authoring:source_strategy_conflict");
+    }
   }
   if (requirements.some(value => value.kind === "style") && document.style_selection) {
     const proposed=authoring?.style?{schema_version:1,preset:authoring.style,title_font:undefined}:authoring?.style_selection;

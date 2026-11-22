@@ -153,6 +153,8 @@ export interface OnePixApi {
       nodeId: string,
       planning: Omit<IpcRequest<typeof ipcChannels.projectFileAgentReference>, "scope" | "node_id">,
     ): Promise<AgentDocumentViewV1>;
+    importMessageImage?(taskSessionId:string,mediaType:import("@onepix/domain").TaskMessageImage["media_type"],base64:string,displayName?:string):Promise<import("@onepix/domain").TaskAgentFileReference>;
+    previewMessageImage?(taskSessionId:string,reference:import("@onepix/domain").TaskAgentFileReference):Promise<{media_type:import("@onepix/domain").TaskMessageImage["media_type"];base64:string}>;
     captureFileForCreation?(
       scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string,
     ):Promise<import("@onepix/domain").TaskAgentFileReference>;
@@ -844,6 +846,8 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         node_id: nodeId,
         scope,
       }),
+      importMessageImage:(taskSessionId:string,mediaType:import("@onepix/domain").TaskMessageImage["media_type"],base64:string,displayName?:string)=>invoke(ipcChannels.projectMessageImageImport,{task_session_id:taskSessionId,media_type:mediaType,base64,...(displayName?{display_name:displayName}:{})}),
+      previewMessageImage:(taskSessionId:string,reference:import("@onepix/domain").TaskAgentFileReference)=>invoke(ipcChannels.projectMessageImagePreview,{task_session_id:taskSessionId,reference}),
       captureFileForCreation:(scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string)=>invoke(ipcChannels.projectFileCreationReference,{scope,node_id:nodeId,...(taskSessionId?{task_session_id:taskSessionId}:{})}),
       openFolder: async (scope: WorkspaceFileScopeV1) => {
         await invoke(ipcChannels.projectFolderOpen, { scope });

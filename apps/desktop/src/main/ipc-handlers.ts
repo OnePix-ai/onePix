@@ -165,7 +165,7 @@ export interface SenderLifecycleAdapter {
 
 export interface IpcHandlerDependencies {
   cliSkill?: Pick<import("./cli-skill-service.js").CliSkillService, "status" | "install" | "download">;
-  creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture">;
+  creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture"> & Partial<Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"importImage"|"previewImage">>;
   materialFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/material-files.js").MaterialFileHost,"execute">;
   cacheService?: {
     clear(): Promise<{
@@ -640,6 +640,8 @@ const projectFailureChannels = new Set<IpcChannel>([
   ipcChannels.projectFilePreview,
   ipcChannels.projectFileReference,
   ipcChannels.projectFileCreationReference,
+  ipcChannels.projectMessageImageImport,
+  ipcChannels.projectMessageImagePreview,
   ipcChannels.projectFileAgentReference,
   ipcChannels.projectList,
   ipcChannels.projectPickFolder,
@@ -1356,6 +1358,16 @@ class HandlerRegistration implements Registration {
           return this.#dependencies.creationFiles.capture(request as IpcRequest<typeof ipcChannels.projectFileCreationReference>,signal);
         });
       }
+      case ipcChannels.projectMessageImageImport:
+        return this.#runProjectRequest(sender,frame,send,async signal=>{
+          if(!this.#dependencies.creationFiles?.importImage)throw Error("message_image_unavailable");
+          return this.#dependencies.creationFiles.importImage(request as IpcRequest<typeof ipcChannels.projectMessageImageImport>,signal);
+        });
+      case ipcChannels.projectMessageImagePreview:
+        return this.#runProjectRequest(sender,frame,send,async signal=>{
+          if(!this.#dependencies.creationFiles?.previewImage)throw Error("message_image_unavailable");
+          return this.#dependencies.creationFiles.previewImage(request as IpcRequest<typeof ipcChannels.projectMessageImagePreview>,signal);
+        });
       case ipcChannels.projectFileAgentReference: {
         const projectRequest = request as IpcRequest<
           typeof ipcChannels.projectFileAgentReference

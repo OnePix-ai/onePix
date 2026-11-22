@@ -1,3 +1,4 @@
+import { assertFocusedFeedbackRevision, feedbackFocusForState, projectProductionContinuation } from "./creation-feedback-scope.js";
 import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import {CreationExecutionInputFailure} from "@onepix/agent-planning";
 import {CreationRecoveryTracker} from "./creation-recovery.js";
@@ -308,6 +309,7 @@ export class CreationRunner {
     const key = metadata?.idempotency === "keyed" ? await digest({ task_session_id: input.task_session_id, operation_id: action.payload.operation_id }) : undefined;
     const before = await this.state(input.task_session_id);
     const context = await this.#d.authorization.resolve(before, input.signal, decision.type === "command" ? { kind: "command", phase: "dispatch", operation_id: action.payload.operation_id, tool: decision.tool } : { kind: "context" });
+    let latestFeedback: Extract<Event["payload"], { type: "user.message" }> | undefined;
     let requestSequence = -1;
     let trustedSequence = -1;
     let scannedCount = 0;
@@ -315,7 +317,10 @@ export class CreationRunner {
     await scan(this.#d.journal, input.task_session_id, event => {
       scannedCount = event.sequence + 1;
       if (event.event_id === requestId) requestSequence = event.sequence;
-      if (event.payload.type === "user.message" || event.payload.type === "control.notice") trustedSequence = event.sequence;
+      if (event.payload.type === "user.message" || event.payload.type === "control.notice") {
+        trustedSequence = event.sequence;
+        latestFeedback = event.payload.type === "user.message" ? event.payload : undefined;
+      }
     });
     const state = await this.state(input.task_session_id);
     const head = await this.#d.journal.readHead(input.task_session_id);
@@ -343,7 +348,7 @@ export class CreationRunner {
       schema_version: 1, command_id: `cmd_${action.event_id.replaceAll("-", "")}`, task_id: context.task.id,
       command: decision.tool, input: decision.input, ...(key ? { idempotency_key: key } : {}),
     }, { ...context, signal: AbortSignal.any([context.signal, input.signal]) }) : undefined;
-    return { state, context: { ...context, signal: AbortSignal.any([context.signal, input.signal]) }, request };
+    return { state, context: { ...context, signal: AbortSignal.any([context.signal, input.signal]) }, request, latestFeedback };
   }
   private async act(input: ExecutionInput, decisionEvent: Event, action: Event, recovering: boolean): Promise<AgentCommandReconciliation> {
     if (decisionEvent.payload.type !== "model.decision" || action.payload.type !== "action.intent") throw new Error("action_missing");
@@ -414,6 +419,10 @@ export class CreationRunner {
     }
     const command = { task_session_id: input.task_session_id, operation_id, expected_revision: state.revision };
     if (decision.type === "revise_document") {
+      if (admission.latestFeedback && admission.state.document.work_kind === "video" && decision.document.work_kind === "video") {
+        const focus = await feedbackFocusForState(admission.state, admission.latestFeedback, this.#d.sessions.store);
+        assertFocusedFeedbackRevision(admission.state.document, decision.document, focus);
+      }
       const beforeRevision=async()=>{await beforeCommit();await this.#d.resources.validateDocument?.(admission.state,decision.document,input.signal);await beforeCommit();};
       await beforeRevision();
       await this.previews(input.task_session_id, decision.document.artifacts.map(a => a.content).filter(ref => typeof ref === "object"), beforeRevision);
@@ -777,7 +786,7 @@ export class CreationRunner {
           applied = parseCreationAppliedResources(resources.applied_resources);
           const messageFor=(event:Event):CreationTurnV2["messages"][number]=>{
             if(event.payload.type!=="user.message"&&event.payload.type!=="control.notice")throw Error("creation_message_projection_mismatch");
-            return {role:"user",text:event.payload.text,previews:[]};
+            return {role:"user",text:event.payload.text,previews:[],...(event.sequence===trustedSequence&&event.payload.type==="user.message"&&event.payload.images?.length?{images:event.payload.images}:{})};
           };
           // A short confirmation can depend on the options in the preceding reply.
           const latestUserSequence = retainedHistory.latestUser?.sequence;
@@ -829,8 +838,15 @@ export class CreationRunner {
           const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)).slice(-15);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           const planningObservation=retainedHistory.planningObservation;
+          const latestUser = retainedHistory.latestUser;
+          const currentFeedback = latestUser?.payload.type === "user.message" && latestUser.sequence === trustedSequence
+            ? latestUser.payload : undefined;
+          const feedbackFocus = currentFeedback && await feedbackFocusForState(state, currentFeedback, this.#d.sessions.store);
+          const productionContinuation = projectProductionContinuation(state);
           turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: JSON.parse(canonicalCreationValue(state.document)), current_work_ref:{id:state.document.id,revision:state.document.revision,digest:await digest(state.document,canonicalCreationValue)}, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
             ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&planningObservation?.payload.type==="planning.observation"&&planningObservation.document_revision<=state.document.revision?{planning_feedback:{...planningObservation.payload,document_revision:planningObservation.document_revision,stage:planningObservation.stage}}:{}),
+            ...(feedbackFocus ? { feedback_focus: feedbackFocus } : {}),
+            ...(productionContinuation ? { production_continuation: productionContinuation } : {}),
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),

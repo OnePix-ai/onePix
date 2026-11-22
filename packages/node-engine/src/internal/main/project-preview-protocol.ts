@@ -120,7 +120,7 @@ interface VerifiedRead {
 
 export class ProjectPreviewProtocol {
   static readonly privilegedScheme = Object.freeze({
-    privileges: Object.freeze({ secure: true, standard: true, stream: true }),
+    privileges: Object.freeze({ secure: true, standard: true, stream: true, corsEnabled: true }),
     scheme: "onepix-project",
   });
 

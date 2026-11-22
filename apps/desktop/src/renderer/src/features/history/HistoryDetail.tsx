@@ -1,3 +1,4 @@
+import { VideoPlayer } from "../media/VideoPlayer.js";
 import {
   Archive,
   ArrowLeft,
@@ -217,10 +218,11 @@ export function HistoryDetail({
           <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
         ) : (
           <div className="history-final-media">
-            <video disablePictureInPicture
-              aria-label={t("history.finalVideo")}
-              controls
+            <VideoPlayer
+              label={t("history.finalVideo")}
+
               onError={handleMediaFailure}
+              onDownload={onSaveVideo}
               preload="metadata"
               src={detail.final_media.url}
             />
@@ -331,9 +333,9 @@ function FrameMedia({
   }
   if (mediaKind === "video") {
     return (
-      <video disablePictureInPicture
-        aria-label={t("history.framePreview", { number })}
-        controls
+      <VideoPlayer
+        label={t("history.framePreview", { number })}
+
         onError={onMediaFailure}
         preload="metadata"
         src={media.url}

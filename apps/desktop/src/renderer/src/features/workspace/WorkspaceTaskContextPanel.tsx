@@ -1,3 +1,4 @@
+import type { DraftMessageImage } from "../tasks/MessageImages.js";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -25,6 +26,7 @@ export interface WorkspaceTaskContextPanelProps extends
   Omit<WorkspaceFileContextPanelProps, "api" | "refreshKey" | "variant"> {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
+  readonly onVideoFeedback?: ((image:DraftMessageImage)=>void) | undefined;
 }
 
 function clampRatio(value: number): number {
@@ -35,6 +37,7 @@ export function WorkspaceTaskContextPanel({
   api,
   available,
   detail,
+  onVideoFeedback,
   initialSelection,
   onCollapse,
   referenceTarget,
@@ -131,7 +134,7 @@ export function WorkspaceTaskContextPanel({
             topics={detail.manual_draft.topics}
           />
         ) : (
-          <TaskRunPanel api={api} runs={detail.runs} />
+          <TaskRunPanel api={api} runs={detail.runs} creation={detail} onVideoFeedback={onVideoFeedback} />
         )}
       </section>
     </div>

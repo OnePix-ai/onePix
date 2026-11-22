@@ -1,3 +1,4 @@
+import { resolveCreationFileContexts } from "./creation-file-references.js";
 import { approvedTaskId } from "./creation-plan-entry.js";
 import { isStoppedCompositionRun } from "../composition/pipeline.js";
 import { recoverFinalizedComposition } from "./finalized-composition-recovery.js";
@@ -717,7 +718,10 @@ export class CreationTaskSessionService {
   private async sendOwned(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionSendRequestSchema.parse(raw);
     const metadata = await this.required(request.task_session_id);
-    if (request.recovery_control) return this.recordRecoveryControl(request, metadata, signal);
+    if (request.recovery_control) {
+      if(request.images?.length)throw Error("task_recovery_control_invalid");
+      return this.recordRecoveryControl(request, metadata, signal);
+    }
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
@@ -725,10 +729,12 @@ export class CreationTaskSessionService {
     await this.reconcileCancelledResearch(request.task_session_id,signal);
     await this.finishNativeCompletion(request.task_session_id,signal);
     await this.requireCurrentCreationIntent(metadata);
+    await this.verifyMessageImages(request,signal);
     await this.dependencies.entry.controller.send({
       task_session_id: request.task_session_id,
       event_id: request.idempotency_key,
-      text: request.message
+      text: request.message,
+      ...(request.images?.length?{images:request.images}:{}),
     });
     await this.invalidatePlanning(await this.required(request.task_session_id));
     await this.dependencies.metadata.updateLatestUserMessage(request.task_session_id, request.message);
@@ -737,6 +743,11 @@ export class CreationTaskSessionService {
     const result=await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
     if(result?.cause instanceof CreationModelNotDispatchedError)throw result.cause;
     return this.publish(request.task_session_id);
+  }
+  private async verifyMessageImages(request:{task_session_id:string;images?:readonly import("@onepix/domain").TaskMessageImage[] | undefined},signal?:AbortSignal) {
+    if(!request.images?.length)return;
+    const contexts=await resolveCreationFileContexts(this.dependencies.entry,request.task_session_id,request.images.map(image=>image.reference),signal??new AbortController().signal);
+    if(contexts.some((context,index)=>context.media_type!==request.images![index]!.media_type||context.media?.artifact.kind!=="image"))throw Error("message_image_reference_invalid");
   }
   private async recordRecoveryControl(request: ipc.TaskSessionSendRequestV1, metadata: TaskSessionV1, signal?: AbortSignal) {
     const recovery = request.recovery_control!;
@@ -1230,6 +1241,7 @@ export class CreationTaskSessionService {
         await this.reconcileCancelledUnadmittedAction(request,signal);
         const state=await this.creationDocumentCommand(request);
         if (metadata.revision !== request.expected_metadata_revision) throw conflict();
+        await this.verifyMessageImages(request,signal);
         const stoppedRun = metadata.run_task_ids.at(-1);
         const readyState = stoppedRun && requiresOperationReconciliation(state) && await entry.reconcileTerminalProviderFailure(
           request.task_session_id, stoppedRun, signal ?? new AbortController().signal,
@@ -1316,7 +1328,7 @@ export class CreationTaskSessionService {
         const document=creationDocumentSchema.parse({...source,id:grant.document.id,revision:grant.document.revision+1,artifacts:[...grant.document.artifacts,...source.artifacts.filter(item=>!grant!.document.artifacts.some(previous=>previous.id===item.id&&previous.revision===item.revision))]});
         await entry.sessions.reviseDocument({task_session_id:request.task_session_id,operation_id:reopenOperation,expected_revision:recoveryState.revision,document});
       }
-      await entry.controller.send({task_session_id:request.task_session_id,event_id:grant.user_event_id,text:request.message});
+      await entry.controller.send({task_session_id:request.task_session_id,event_id:grant.user_event_id,text:request.message,...(request.images?.length?{images:request.images}:{})});
       let state=(await entry.sessions.get(request.task_session_id))!;
       const policyOperation=`intent_policy_${intentDigest(request.operation_id).slice(0,40)}`;
       const receipt=state.receipts.find(item=>item.operation_id===policyOperation);

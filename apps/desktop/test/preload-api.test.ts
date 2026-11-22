@@ -899,6 +899,8 @@ describe("createOnePixApi", () => {
       "previewFile",
       "referenceFile",
       "referenceFileForAgent",
+      "importMessageImage",
+      "previewMessageImage",
       "captureFileForCreation",
       "openFolder",
       "renameTask",

@@ -27,7 +27,7 @@ export function projectCreationContextHistory(
   const messages = remaining.flatMap<CreationTurnV2['messages'][number]>(event => {
     const payload = event.payload;
     if (payload.type === 'user.message' || payload.type === 'control.notice') {
-      return [{ role: 'user', text: payload.text, previews: [] }];
+      return [{ role: 'user', text: payload.text, previews: [], ...(payload.type === 'user.message' && payload.images?.length ? {images:payload.images} : {}) }];
     }
     if (assistants.has(event.event_id) &&
         (payload.type === 'assistant.response' || payload.type === 'phase.feedback.response')) {

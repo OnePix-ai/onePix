@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {historyDetailSchema,type HistoryDetailV1,type TaskSessionRunSummaryV1} from "@onepix/contracts";
+import {historyDetailSchema,type HistoryDetailV1,type TaskSessionRunSummaryV1,type TaskSessionDetailViewV1} from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi, TaskEvent } from "../../src/preload/api.js";
@@ -135,6 +135,42 @@ describe("TaskRunPanel", () => {
     render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async settings=>settings}} systemLanguages={["en-US"]}><TaskRunPanel api={api} runs={[run]}/></LocaleProvider>);
     const control=await screen.findByRole("button",{name:"Check task recovery"});expect(resume).not.toHaveBeenCalled();
     await userEvent.click(control);await waitFor(()=>expect(resume).toHaveBeenCalledExactlyOnceWith(run.task_id));
+  });
+  it("captures the version currently playing into a single image with the verified frame clock", async () => {
+    const {artifactRefSchema}=await import("@onepix/domain");
+    const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+    const doc=creationFixture();
+    doc.revision=11;
+    doc.brief.output.fps={numerator:30,denominator:1};
+    const artifact=artifactRefSchema.parse({schema_version:1,task_id:older.task_id,id:`art_${"a".repeat(26)}`,kind:"video",digest:"a".repeat(64)});
+    const onVideoFeedback=vi.fn();
+    const api={history:{get:async()=>({summary:{task_id:older.task_id,status:"completed"},final_media:{...artifact,url:"onepix-media://example/video.mp4"}})},task:{}} as unknown as OnePixApi;
+    const creation={creation_document:doc,creation_production:{final_video:artifact}} as TaskSessionDetailViewV1;
+    let present:VideoFrameRequestCallback|undefined;
+    const oldFrame=Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype,"requestVideoFrameCallback");
+    const oldCancel=Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype,"cancelVideoFrameCallback");
+    Object.defineProperty(HTMLVideoElement.prototype,"requestVideoFrameCallback",{configurable:true,value:(callback:VideoFrameRequestCallback)=>{present=callback;return 1;}});
+    Object.defineProperty(HTMLVideoElement.prototype,"cancelVideoFrameCallback",{configurable:true,value:()=>{}});
+    const canvas=vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue({drawImage:vi.fn(),fillRect:vi.fn(),fillText:vi.fn()} as unknown as CanvasRenderingContext2D);
+    const png=vi.spyOn(HTMLCanvasElement.prototype,"toBlob").mockImplementation(callback=>callback(new Blob(["pixels"],{type:"image/png"})));
+    try {
+      const settings={get:async()=>({ui_language:"en-US"}),update:async (value:unknown)=>value as never};
+      const view=render(<LocaleProvider settings={settings}><TaskRunPanel api={api} runs={[older]} creation={creation} onVideoFeedback={onVideoFeedback}/></LocaleProvider>);
+      const video=await screen.findByLabelText("Final video") as HTMLVideoElement;
+      for(const [key,value] of Object.entries({videoWidth:1920,videoHeight:1080,duration:75,readyState:2}))Object.defineProperty(video,key,{configurable:true,value});
+      fireEvent.loadedData(video);
+      act(()=>present?.(0,{mediaTime:57} as VideoFrameCallbackMetadata));
+      fireEvent.click(screen.getByRole("button",{name:"Capture frame for feedback"}));
+      await waitFor(()=>expect(onVideoFeedback).toHaveBeenCalledOnce());
+      expect(onVideoFeedback.mock.calls[0]![0]).toMatchObject({file:{name:"Frame 57.000s.png"},frame:{artifact,document_revision:11,timestamp_ms:57000,frame_index:1710,fps:30,width:1920,height:1080}});
+      view.unmount();
+    } finally {
+      canvas.mockRestore();png.mockRestore();
+      if(oldFrame)Object.defineProperty(HTMLVideoElement.prototype,"requestVideoFrameCallback",oldFrame);
+      else Reflect.deleteProperty(HTMLVideoElement.prototype,"requestVideoFrameCallback");
+      if(oldCancel)Object.defineProperty(HTMLVideoElement.prototype,"cancelVideoFrameCallback",oldCancel);
+      else Reflect.deleteProperty(HTMLVideoElement.prototype,"cancelVideoFrameCallback");
+    }
   });
   it("keeps the latest successful artifact selected and exposes save/export parity", async () => {
     expect(selectDefaultRun([older, newer])).toBe("task_older");

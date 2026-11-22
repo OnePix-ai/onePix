@@ -1,3 +1,4 @@
+import type { DraftMessageImage } from "./MessageImages.js";
 import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
 import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import type { TaskCreationPresetV1, TaskSessionDetailViewV1, WorkspaceFileScopeV1 } from "@onepix/contracts";
@@ -23,6 +24,7 @@ export function TaskSessionRoute({
   taskSessionId,
   utilityReady,onOpenEpisodeOutput,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
+  incomingVideoFeedback,onVideoFeedbackAccepted,
   workflowCatalogRevision = 0,
 }: {
   readonly api: OnePixApi;
@@ -43,6 +45,8 @@ export function TaskSessionRoute({
   readonly onOpenEpisodeOutput?: (taskId: TaskId, projectId: ProjectId) => void;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
+  readonly incomingVideoFeedback?: DraftMessageImage | undefined;
+  readonly onVideoFeedbackAccepted?: (()=>void) | undefined;
   readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -169,6 +173,8 @@ export function TaskSessionRoute({
       />
       {showConversation ? (
         <AgentTaskConversation
+          incomingVideoFeedback={incomingVideoFeedback}
+          onVideoFeedbackAccepted={onVideoFeedbackAccepted}
           onOpenResource={onOpenResource}
           onOpenTaskSession={onOpenTaskSession}
           api={api}

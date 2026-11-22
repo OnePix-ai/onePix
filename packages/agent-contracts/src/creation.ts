@@ -8,7 +8,7 @@ import { creationResourceContextIssuesSchema } from "./creation-port.js";
 import {
   templateBundleRefSchema, creationOperationDispositionSchema,
   resourceChangesPageSchema, resourceCatalogPageSchema, resourceCatalogCursorSchema, resourceScopeSchema, managedReferenceSchema,
-  artifactRefSchema,
+  artifactRefSchema, taskMessageImagesSchema,
   creationArtifactRevisionRefSchema,
   creationSourceLinkViewSchema, creationDocumentSchema, productionRevisionRefSchema,
   creationStageSchema,
@@ -145,6 +145,13 @@ export const creationExecutionInputsSchema = z.object({
 });
 export type CreationExecutionInputsV1=z.infer<typeof creationExecutionInputsSchema>;
 
+const continuationShot = z.object({
+  shot_id: z.string().min(1).max(128),
+  start_frame: revision,
+  duration_frames: revision,
+  source_in_frame: revision,
+}).strict();
+
 export const creationTurnSchema = z.object({
   schema_version: z.literal(2),
   task_session_id: taskSessionIdSchema,
@@ -166,11 +173,26 @@ export const creationTurnSchema = z.object({
     confirmations: z.array(reviewReferenceSchema.extend({ confirmed_at: z.iso.datetime({ offset: true }) }).strict()).max(64),
   }).strict().optional(),
   context_checkpoint: creationContextCheckpointSchema.optional(),
+  feedback_focus: z.object({
+    frames: z.array(revision).min(1).max(128),
+    shot_ids: z.array(z.string().min(1).max(128)).min(1).max(64),
+    kind: z.enum(["audio", "caption", "visual", "mixed"]),
+  }).strict().optional(),
+  production_continuation: z.object({
+    document_revision: revision,
+    reuse: z.array(continuationShot.extend({
+      source_work: creationArtifactRevisionRefSchema,
+      source_audio: z.object({ gain: z.number().min(0).max(4), locked: z.boolean() }).strict().optional(),
+    })).max(64),
+    pending: z.array(continuationShot).max(64),
+    next: continuationShot.optional(),
+  }).strict().optional(),
   current_user_request:z.object({event_id:text(1024),sequence:revision,text:text(32_768)}).strict().optional(),
   messages: z.array(z.object({
     role: z.enum(["user", "assistant"]),
     text: text(32_768),
     previews: z.array(artifactRefSchema).max(32),
+    images: taskMessageImagesSchema.optional(),
   }).strict()).max(64),
   tools: z.array(toolDescriptorSchema).max(MAX_CREATION_COMMANDS),
   observations: z.array(observationSchema).max(64),

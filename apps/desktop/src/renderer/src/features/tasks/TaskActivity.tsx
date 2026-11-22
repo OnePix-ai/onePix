@@ -1,3 +1,4 @@
+import { VideoPlayer } from "../media/VideoPlayer.js";
 import type { PlaybackRef } from "@onepix/domain";
 import { RotateCcw, Square, TriangleAlert } from "lucide-react";
 
@@ -81,7 +82,7 @@ export function TaskActivity({
             </ul>
           )}
           {activity.playback === undefined ? null : (
-            <video disablePictureInPicture aria-label={t("tasks.activity.video")} className="result-video" controls src={activity.playback.url} />
+            <VideoPlayer label={t("tasks.activity.video")} className="result-video"  src={activity.playback.url} />
           )}
         </>
       )}

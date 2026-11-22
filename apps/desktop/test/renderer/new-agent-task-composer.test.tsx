@@ -1,7 +1,7 @@
 import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
 
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,6 +16,22 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("pastes an image as a first-message attachment and keeps ordinary text paste native",async()=>{
+    const reference={schema_version:1,id:`agent_file_${"d".repeat(32)}`,digest:"d".repeat(64),display_name:"image.png",kind:"image",scope:{kind:"global"}};
+    const send=vi.fn(async request=>createdDetail(request.task_session_id,1));
+    const importMessageImage=vi.fn(async()=>reference);
+    const api={...composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send}),project:{importMessageImage} as unknown as OnePixApi["project"]};
+    renderComposer(api,vi.fn());
+    const input=screen.getByRole("textbox",{name:"Describe what you want to create"});
+    expect(fireEvent.paste(input,{clipboardData:{items:[],files:[]}})).toBe(true);
+    const file=new File(["clipboard bytes"],"image.png",{type:"image/png"});
+    expect(fireEvent.paste(input,{clipboardData:{items:[{kind:"file",type:file.type,getAsFile:()=>file}],files:[file]}})).toBe(false);
+    expect(await screen.findByRole("button",{name:"Preview image.png"})).toBeDefined();
+    await userEvent.type(input,"Use this image");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(send).toHaveBeenCalledOnce());
+    expect(send.mock.calls[0]![0].images).toEqual([{reference,media_type:"image/png"}]);
+  });
   it("keeps a selected workspace directory between the task input and model settings",async()=>{
     const reference={schema_version:1 as const,id:`agent_file_${"c".repeat(32)}`,digest:"c".repeat(64),display_name:"Sources",kind:"directory" as const,scope:{kind:"global" as const}};
     const node={schema_version:1 as const,node_id:`project_node_${"c".repeat(26)}`,relative_path:"Sources",label:"Sources",kind:"directory" as const,expandable:true};

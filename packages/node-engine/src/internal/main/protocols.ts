@@ -78,6 +78,7 @@ const schemes = [
   "onepix-project",
 ] as const;
 const STREAM_CHUNK_BYTES = 64 * 1024;
+const VIDEO_CANVAS_ORIGIN = "onepix://app";
 const pendingCleanup = new WeakMap<ProtocolAdapter, Set<() => void>>();
 const nodeFileSystem: ProtocolFileSystem = {
   async open(path, flags) {
@@ -113,6 +114,19 @@ export async function canonicalizeProtocolRoot(path: string): Promise<CanonicalR
   } catch {
     throw new Error("Invalid protocol root");
   }
+}
+
+function allowDesktopVideoCanvas(handler: ProtocolHandler): ProtocolHandler {
+  return async (request) => {
+    const response = await handler(request);
+    if (!response.ok || !response.headers.get("content-type")?.startsWith("video/")) return response;
+    const headers = new Headers(response.headers);
+    headers.append("Vary", "Origin");
+    if (request.headers?.get("origin") === VIDEO_CANVAS_ORIGIN) {
+      headers.set("Access-Control-Allow-Origin", VIDEO_CANVAS_ORIGIN);
+    }
+    return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+  };
 }
 
 export function registerProtocolHandlers(
@@ -173,7 +187,7 @@ export function registerProtocolHandlers(
       if (handler === undefined) {
         throw new Error("missing handler");
       }
-      dependencies.protocol.handle(scheme, handler);
+      dependencies.protocol.handle(scheme, scheme === "onepix-media" || scheme === "onepix-project" ? allowDesktopVideoCanvas(handler) : handler);
       installed.add(scheme);
     }
   } catch {

@@ -103,7 +103,7 @@ export function projectTaskConversation(
         key: event.event_id,
         notices: [],
         planLinks: [],
-        user: { message: payload.message, sequence: event.sequence, timestamp: event.timestamp },
+        user: { message: payload.message, sequence: event.sequence, timestamp: event.timestamp, ...(payload.images?.length?{images:payload.images}:{}) },
       };
       turns.push(current);
       continue;

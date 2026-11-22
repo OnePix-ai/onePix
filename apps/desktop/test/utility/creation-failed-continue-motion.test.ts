@@ -57,3 +57,17 @@ it("uses only original typed video authoring when an older sealed canonical moti
  const request={schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:{authoring:{schema_version:1,narration:true,visual_kind:"video",shots:[{id:"windmill",visual_kind:"video"}]}}};
  expect(inheritFailedContinueMotion(f.execution as never,{document:f.original,production:f.production,request},f.current)).toMatchObject({input:{authoring:{shots:[{id:"windmill",visual_motion:{kind:"native_video"}}]}}});
 });
+
+it("reuses the adopted native take and its exact clock before considering a new generation",()=>{
+ const f=fixture(),raw=structuredClone(f.execution),clip=f.current.timeline.clips[0]!,shot=f.current.shots[0]!;
+ const image=f.current.artifacts[0]!;
+ const adopted={...image,kind:"video",id:"adopted_video",content:{...image.content as object,kind:"video"}} as typeof image;
+ if(adopted.kind==="image"||adopted.kind==="video")delete adopted.placeholder;
+ f.current.artifacts.push(adopted);
+ shot.selected_visual={id:adopted.id,revision:adopted.revision};shot.candidates=[shot.selected_visual];shot.visual_motion={kind:"native_video"};
+ clip.artifact=shot.selected_visual;clip.source_in_frame=13;
+ f.production.effective.shots[0]!.source_audio={gain:1,locked:true};
+ expect(inheritFailedContinueMotion(raw as never,{document:f.original,production:f.production},f.current)).toMatchObject({
+  input:{authoring:{shots:[{source_work:shot.selected_visual,source_in_frame:13,duration_frames:150,source_audio:{gain:1,locked:true}}]}}
+ });
+});

@@ -1,3 +1,4 @@
+import type { DraftMessageImage } from "./features/tasks/MessageImages.js";
 import { observeWorkspaceViewport } from "./features/workspace/observe-workspace-viewport.js";
 import type { ManagedReference, TaskId, TaskSessionId } from "@onepix/domain";
 import type {
@@ -98,6 +99,7 @@ function Workbench(): React.JSX.Element {
     readonly state: HistoryDetailState;
     readonly taskId: HistoryDetailV1["summary"]["task_id"] | undefined;
   }>({ state: "empty", taskId: undefined });
+  const [runVideoFeedback,setRunVideoFeedback]=useState<{sessionId:TaskSessionId;image:DraftMessageImage}>();
   const [historyRefreshRevision, setHistoryRefreshRevision] = useState(0);
   const [libraryDetail, setLibraryDetail] = useState<React.ReactNode>();
   const [renderStyleDetail, setRenderStyleDetail] = useState<React.ReactNode>();
@@ -503,6 +505,8 @@ function Workbench(): React.JSX.Element {
     : workspace.destination.kind === "task-session"
     ? (
       <TaskSessionRoute
+        incomingVideoFeedback={runVideoFeedback?.sessionId===workspace.destination.task_session_id?runVideoFeedback.image:undefined}
+        onVideoFeedbackAccepted={()=>setRunVideoFeedback(undefined)}
         onFileReferenceTargetChange={setFileReferenceTarget}
         onOpenResource={reference=>{setResourceEntry(reference);navigate({kind:"configuration",section:reference.kind==="asset"||reference.ref.kind==="style"?"styles":reference.ref.kind==="skill"?"skills":reference.ref.kind});}}
         onOpenTaskSession={taskSessionId=>navigate({kind:"task-session",task_session_id:taskSessionId})}
@@ -602,6 +606,7 @@ function Workbench(): React.JSX.Element {
     ? (
       <HistoryPreviewPanel
         detail={selectedHistoryDetail}
+        onSaveVideo={selectedHistoryDetail ? async()=>{ await api.history.saveVideo(selectedHistoryDetail.summary.task_id); } : undefined}
         onMediaFailure={() => setHistoryRefreshRevision((revision) => revision + 1)}
         state={historyDetailState.taskId === selectedTaskId
           ? historyDetailState.state
@@ -637,6 +642,8 @@ function Workbench(): React.JSX.Element {
         api={api}
         available={fileAvailable}
         detail={activeTaskSessionDetail}
+        onVideoFeedback={activeTaskSessionDetail.kind==="agent"&&api.project?.importMessageImage ?
+          image=>setRunVideoFeedback({sessionId:activeTaskSessionDetail.task_session_id,image}) : undefined}
         referenceTarget={activeFileReferenceTarget}
         reveal={activeOutputReveal}
         onCollapse={closeContext}

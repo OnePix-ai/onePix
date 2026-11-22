@@ -1957,22 +1957,23 @@ function closeIterator(iterator: AsyncIterator<Uint8Array>): void {
   }
 }
 
-function validateImage(
+export function validateImage(
   bytes: Uint8Array,
   mime: string,
   correlationId: string,
+  canvasPixels = currentDownloadLimits().canvasPixels,
 ): ImageDimensions {
   let dimensions: ImageDimensions;
   try {
     switch (mime) {
       case "image/png":
-        dimensions = validatePng(bytes);
+        dimensions = validatePng(bytes, canvasPixels);
         break;
       case "image/jpeg":
-        dimensions = validateJpeg(bytes);
+        dimensions = validateJpeg(bytes, canvasPixels);
         break;
       case "image/webp":
-        dimensions = validateWebp(bytes);
+        dimensions = validateWebp(bytes, canvasPixels);
         break;
       default:
         throw new Error("Unsupported image");
@@ -1980,7 +1981,7 @@ function validateImage(
   } catch {
     throw inputError(correlationId);
   }
-  if (!validDimensions(dimensions)) {
+  if (!validDimensions(dimensions, canvasPixels)) {
     throw inputError(correlationId);
   }
   return dimensions;
@@ -2007,7 +2008,7 @@ function ownImageDimensions(
   return Object.freeze(dimensions);
 }
 
-function validatePng(bytes: Uint8Array): ImageDimensions {
+function validatePng(bytes: Uint8Array, canvasPixels: number): ImageDimensions {
   const data = Buffer.from(bytes);
   const signature = Buffer.from([
     0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
@@ -2039,7 +2040,7 @@ function validatePng(bytes: Uint8Array): ImageDimensions {
         height: data.readUInt32BE(offset + 12),
         width: data.readUInt32BE(offset + 8),
       });
-      if (!validDimensions(dimensions)) {
+      if (!validDimensions(dimensions, canvasPixels)) {
         throw new Error("Invalid PNG");
       }
     } else if (type === "IHDR") {
@@ -2066,7 +2067,7 @@ function validatePng(bytes: Uint8Array): ImageDimensions {
   return dimensions;
 }
 
-function validateJpeg(bytes: Uint8Array): ImageDimensions {
+function validateJpeg(bytes: Uint8Array, canvasPixels: number): ImageDimensions {
   const data = Buffer.from(bytes);
   if (
     data.byteLength < 4 ||
@@ -2117,7 +2118,7 @@ function validateJpeg(bytes: Uint8Array): ImageDimensions {
         width: data.readUInt16BE(offset + 5),
       });
       if (
-        !validDimensions(next) ||
+        !validDimensions(next, canvasPixels) ||
         (dimensions !== undefined &&
           (dimensions.width !== next.width ||
             dimensions.height !== next.height))
@@ -2166,7 +2167,7 @@ function isStartOfFrame(marker: number): boolean {
   );
 }
 
-function validateWebp(bytes: Uint8Array): ImageDimensions {
+function validateWebp(bytes: Uint8Array, canvasPixels: number): ImageDimensions {
   const data = Buffer.from(bytes);
   if (
     data.byteLength < 20 ||
@@ -2196,7 +2197,7 @@ function validateWebp(bytes: Uint8Array): ImageDimensions {
     const next = webpDimensions(data, type, dataOffset, length);
     if (next !== undefined) {
       if (
-        !validDimensions(next) ||
+        !validDimensions(next, canvasPixels) ||
         (dimensions !== undefined &&
           (dimensions.width !== next.width ||
             dimensions.height !== next.height))
@@ -2259,9 +2260,8 @@ function readUint24Le(data: Buffer, offset: number): number {
   return data[offset]! | (data[offset + 1]! << 8) | (data[offset + 2]! << 16);
 }
 
-function validDimensions(dimensions: ImageDimensions): boolean {
-  const limits = currentDownloadLimits();
-  const maxImageAxis = Math.floor(Math.sqrt(limits.canvasPixels));
+function validDimensions(dimensions: ImageDimensions, canvasPixels = currentDownloadLimits().canvasPixels): boolean {
+  const maxImageAxis = Math.floor(Math.sqrt(canvasPixels));
   return (
     Number.isInteger(dimensions.width) &&
     Number.isInteger(dimensions.height) &&
@@ -2269,7 +2269,7 @@ function validDimensions(dimensions: ImageDimensions): boolean {
     dimensions.height > 0 &&
     dimensions.width <= maxImageAxis &&
     dimensions.height <= maxImageAxis &&
-    dimensions.width * dimensions.height <= limits.canvasPixels
+    dimensions.width * dimensions.height <= canvasPixels
   );
 }
 

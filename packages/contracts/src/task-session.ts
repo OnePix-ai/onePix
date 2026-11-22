@@ -21,6 +21,7 @@ import {
   projectIdSchema,
   taskAgentCompositionSchema,
   taskConversationEventSchema,
+  taskMessageImagesSchema,
   taskDisplayTitleSchema,
   taskIdSchema,
   taskOutputPolicySchema,
@@ -167,6 +168,7 @@ export const taskSessionSendRequestSchema = z.object({
   expected_revision: expectedRevisionSchema,
   idempotency_key: taskSessionOperationIdSchema,
   message: boundedMessageSchema,
+  images: taskMessageImagesSchema.optional(),
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
   recovery_control: z.object({
@@ -259,6 +261,7 @@ export const taskSessionCreationNewIntentRequestSchema = z.object({
   ...taskSessionCreationDocumentRequestFields,
   expected_metadata_revision: expectedRevisionSchema,
   message: boundedMessageSchema,
+  images: taskMessageImagesSchema.optional(),
   agent_composition: currentTaskAgentCompositionSchema,
   creation_authorization: creationAuthorizationSchema,
   research_authorization: creationResearchAuthorizationSchema.optional(),

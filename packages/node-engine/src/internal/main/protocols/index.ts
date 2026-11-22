@@ -105,6 +105,7 @@ export const privilegedProtocolSchemes = [
       secure: true,
       standard: true,
       stream: true,
+      corsEnabled: true,
     }),
     scheme: "onepix-media",
   }),

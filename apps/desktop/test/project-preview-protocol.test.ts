@@ -181,7 +181,7 @@ describe("ProjectPreviewProtocol", () => {
 
   it("registers onepix-project as a non-navigable secure streaming scheme", () => {
     expect(ProjectPreviewProtocol.privilegedScheme).toEqual({
-      privileges: { secure: true, standard: true, stream: true },
+      privileges: { secure: true, standard: true, stream: true, corsEnabled: true },
       scheme: "onepix-project",
     });
     expect(privilegedProtocolSchemes).toContainEqual(

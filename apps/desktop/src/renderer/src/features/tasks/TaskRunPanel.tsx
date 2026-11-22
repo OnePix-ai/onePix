@@ -1,5 +1,7 @@
+import { makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.js";
+import { VideoPlayer } from "../media/VideoPlayer.js";
 import {StyleExecutionStatus} from "./StyleExecutionStatus.js";
-import type { HistoryDetailV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
+import type { HistoryDetailV1, TaskSessionDetailViewV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
 import type { TaskId } from "@onepix/domain";
 import { Archive, Download, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -36,9 +38,12 @@ export function selectDefaultRun(
 export function TaskRunPanel({
   api,
   runs,
+  creation,onVideoFeedback,
 }: {
   readonly api: Pick<OnePixApi, "history" | "task">;
   readonly runs: readonly TaskSessionRunSummaryV1[];
+  readonly creation?: TaskSessionDetailViewV1;
+  readonly onVideoFeedback?: ((image:DraftMessageImage)=>void) | undefined;
 }): React.JSX.Element | null {
   const { t } = useI18n();
   const [details, setDetails] = useState<ReadonlyMap<TaskId, HistoryDetailV1>>(new Map());
@@ -202,6 +207,17 @@ export function TaskRunPanel({
   }, [api.history, reloadRevision, retryRevision, runIdentity, runKey, t]);
 
   const detail = selected === undefined ? undefined : details.get(selected);
+  const finalMedia=detail?.final_media;
+  const match=(ref:{task_id:string;digest:string})=>!!finalMedia&&ref.task_id===finalMedia.task_id&&ref.digest===finalMedia.digest;
+  const current=creation?.creation_document;
+  const quality=creation?.creation?.quality_report?.report;
+  const preview=creation?.creation?.phase_preview;
+  const output=creation?.creation_production?.final_video;
+  const assessed=quality?.artifacts.find(ref=>ref.kind==="video"&&match(ref));
+  const source=assessed && quality ? {artifact:assessed,documentRevision:quality.work.revision} :
+    preview&&match(preview.preview) ? {artifact:preview.preview,documentRevision:preview.document_revision} :
+    output&&match(output)&&current ? {artifact:output,documentRevision:current.revision} : undefined;
+  const fps=source&&current?.work_kind==="video"&&source.documentRevision===current.revision?current.brief.output.fps:undefined;
   const orderedRuns = useMemo(() => [...runs].reverse(), [runKey]);
   if (runs.length === 0) return null;
 
@@ -291,12 +307,15 @@ export function TaskRunPanel({
           {detail.final_media === undefined ? (
             <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
           ) : (
-            <video disablePictureInPicture
-              aria-label={t("history.finalVideo")}
+            <VideoPlayer
+              label={t("history.finalVideo")}
               className="task-run-video"
-              controls
+
               preload="metadata"
               src={detail.final_media.url}
+              fps={fps}
+              onCapture={onVideoFeedback ? frame=>onVideoFeedback(makeVideoFeedbackImage(t("agent.images.captureName",{time:(frame.timestampMs/1000).toFixed(3)}),frame,source)) : undefined}
+              onDownload={()=>mutate("save")}
             />
           )}
           {detail.summary.series_recovery_available ? <p className="history-media-unavailable">{t("taskSession.runs.seriesRecoveryScope")}</p> : null}

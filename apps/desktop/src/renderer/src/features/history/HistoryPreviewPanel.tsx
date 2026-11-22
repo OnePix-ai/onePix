@@ -1,3 +1,4 @@
+import { VideoPlayer } from "../media/VideoPlayer.js";
 import type {
   HistoryDetailV1,
   HistoryFrameSummaryV1,
@@ -13,12 +14,13 @@ const INITIAL_FRAME_LIMIT = 24;
 export interface HistoryPreviewPanelProps {
   readonly detail: HistoryDetailV1 | undefined;
   readonly onMediaFailure: () => void;
+  readonly onSaveVideo?: (()=>void|Promise<void>) | undefined;
   readonly state?: HistoryDetailState;
 }
 
 export function HistoryPreviewPanel({
   detail,
-  onMediaFailure,
+  onMediaFailure,onSaveVideo,
   state = detail === undefined ? "empty" : "ready",
 }: HistoryPreviewPanelProps): React.JSX.Element {
   const { t } = useI18n();
@@ -61,10 +63,11 @@ export function HistoryPreviewPanel({
       {detail.final_media === undefined ? (
         <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
       ) : (
-        <video disablePictureInPicture
-          aria-label={t("history.finalVideo")}
-          controls
+        <VideoPlayer
+          label={t("history.finalVideo")}
+
           onError={refreshMedia}
+          onDownload={onSaveVideo}
           preload="metadata"
           src={detail.final_media.url}
         />
@@ -107,9 +110,9 @@ function HistoryPreviewFrame({
   }
   if (frame.media_kind === "video") {
     return (
-      <video disablePictureInPicture
-        aria-label={t("history.framePreview", { number })}
-        controls
+      <VideoPlayer
+        label={t("history.framePreview", { number })}
+
         onError={onMediaFailure}
         preload="metadata"
         src={frame.media.url}
