@@ -8,14 +8,9 @@ on:
         type: string
         required: true
       source_sha:
-        description: Exact committed source SHA to build
+        description: Exact main commit to build
         type: string
         required: true
-
-      promote_preview:
-        description: Stage the verified private RC3 run in its Release draft
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -32,10 +27,7 @@ env:
 
 jobs:
   package:
-    if: >-
-      inputs.promote_preview != true && github.repository == 'OnePix-ai/onePix' &&
-      (github.ref == 'refs/heads/main' ||
-       (github.event.repository.private == true && github.ref == 'refs/heads/codex/rc.3-installers'))
+    if: github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/main'
     name: Test installer (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -137,95 +129,15 @@ jobs:
         run: |
           git diff --exit-code
           git diff --cached --exit-code
-      - name: Collect installers and checksums
+      - name: Collect installer report and checksums
         run: node scripts/release/rc-test-artifacts.mjs --target "$RC_TARGET" --version "$RC_VERSION"
-      - name: Upload verified unsigned test installers
+      - name: Upload unsigned RC verification evidence
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: onepix-${{ inputs.version }}-${{ matrix.target }}-unsigned-${{ github.sha }}
-          path: release/rc-test/installers/*
+          name: onepix-${{ inputs.version }}-${{ matrix.target }}-unsigned-evidence-${{ github.sha }}
+          # Installer binaries stay on the runner pending distribution approval.
+          path: |
+            release/rc-test/installers/BUILD-INFO.json
+            release/rc-test/installers/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
-
-  promote-private-preview:
-    if: >-
-      inputs.promote_preview == true &&
-      inputs.version == '0.1.0-rc.3' &&
-      inputs.source_sha == 'c5c6c2314d9decabb02259769d018323440bb565' &&
-      github.repository == 'OnePix-ai/onePix' &&
-      github.event.repository.private == true &&
-      github.ref == 'refs/heads/codex/rc.3-installers'
-    name: Stage verified installers in the private Release draft
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: write
-      actions: read
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-        with:
-          persist-credentials: false
-      - name: Verify successful run, then stage its installer bytes
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BUILD_RUN: "44907735760"
-          BUILD_SHA: c5c6c2314d9decabb02259769d018323440bb565
-          RELEASE_TAG: v0.1.0-rc.3
-          RELEASE_ID: "453702126"
-          FFMPEG_SOURCE_SHA: 9928a78e6269f01232ff6c0b51ceb3474d3fc13df0dfee611c6c5d898c3faa65
-          FFMPEG_SOURCE_BYTES: "507358720"
-        run: |
-          set -euo pipefail
-          run_data=$(mktemp)
-          release_data=$(mktemp)
-          download_dir=$(mktemp -d)
-          stage_dir=$(mktemp -d)
-          sum_data=$(mktemp)
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$run_data"
-          jq -e --arg sha "$BUILD_SHA" --arg repo "$GITHUB_REPOSITORY" '
-            .head_sha == $sha and .status == "completed" and .conclusion == "success"
-            and .repository.full_name == $repo and .head_repository.full_name == $repo
-            and .head_branch == "codex/rc.3-installers" and .workflow_id == 405468614
-          ' "$run_data"
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$release_data"
-          jq -e --arg sha "$BUILD_SHA" --arg digest "sha256:$FFMPEG_SOURCE_SHA" --argjson size "$FFMPEG_SOURCE_BYTES" '
-            .draft and .prerelease and .tag_name == "v0.1.0-rc.3" and .target_commitish == $sha and
-            ([.assets[] | select(.name == "onePix-ffmpeg-8.0.1-source-materials.tar" and .digest == $digest and .size == $size and .state == "uploaded")] | length == 1)
-          ' "$release_data"
-          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --dir "$download_dir"
-          node scripts/release/verify-private-preview-assets.mjs "$BUILD_RUN" "$BUILD_SHA" "$download_dir" "$stage_dir"
-          (
-            cd "$stage_dir"
-            sha256sum -- *
-          ) > "$sum_data"
-          printf '%s  %s\n' "$FFMPEG_SOURCE_SHA" onePix-ffmpeg-8.0.1-source-materials.tar >> "$sum_data"
-          sort -k 2 "$sum_data" > "$stage_dir/SHA256SUMS.txt"
-          declare -a missing=()
-          for file in "$stage_dir"/*; do
-            name=${file##*/}
-            count=$(jq --arg name "$name" '[.assets[] | select(.name == $name)] | length' "$release_data")
-            if [[ "$count" == 0 ]]; then
-              missing+=("$file")
-            else
-              digest=$(sha256sum < "$file")
-              digest=${digest%% *}
-              jq -e --arg name "$name" --arg digest "sha256:$digest" --argjson size "$(stat -c %s "$file")" '
-                [.assets[] | select(.name == $name and .digest == $digest and .size == $size and .state == "uploaded")] | length == 1
-              ' "$release_data"
-            fi
-          done
-          if ((${#missing[@]} > 0)); then
-            gh release upload "$RELEASE_TAG" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
-          fi
-          gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" > "$release_data"
-          jq -e --arg sha "$BUILD_SHA" '.draft and .prerelease and .target_commitish == $sha and (.assets | length == 8)' "$release_data"
-          for file in "$stage_dir"/*; do
-            name=${file##*/}
-            digest=$(sha256sum < "$file")
-            digest=${digest%% *}
-            jq -e --arg name "$name" --arg digest "sha256:$digest" --argjson size "$(stat -c %s "$file")" '
-              [.assets[] | select(.name == $name and .digest == $digest and .size == $size and .state == "uploaded")] | length == 1
-            ' "$release_data"
-          done
-          echo 'PRIVATE_PREVIEW_ASSET_VERIFICATION_PASS'
