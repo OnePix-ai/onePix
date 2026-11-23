@@ -782,7 +782,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: Apache-2.0
 - Identity: pkg:generic/onepix-fs-guard@0.1.0
-- SHA-256: 350b253bbdc3c5192d0cc7bdef7d1e7b345cb25b45ba5815f7440b0fb86d5b9f
+- SHA-256: 59cc39512f68226cb94f8d14fc70e56d6b04d41ba39c7cf8d77c63e24e70842a
 
 ## @hono/node-server 2.0.12
 
@@ -1074,6 +1074,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/body-parser@2.3.0
 - Source: https://registry.npmjs.org/body-parser/-/body-parser-2.3.0.tgz
 - SHA-512: d9c1a626ea5a36083e414c152c0b9c0ee5aea0c67a117f621c346cc19e65b0d6049b03da4649cc3c22d9cf4ef24f356affcde9e28ff0cdb0d96c1ad3bc619323
+
+## buffer-crc32 0.2.13
+
+- License: MIT
+- Identity: pkg:npm/buffer-crc32@0.2.13
+- Source: https://registry.npmjs.org/buffer-crc32/-/buffer-crc32-0.2.13.tgz
+- SHA-512: 54ef47b7ffa9dd237b48a5aa72b804ce319b4522584f1f90d694d00b4c2b5aa1f1d2fa49ada43a1ad1f1f2dbdc835ae52b56f2854e6071cc603a08fb0744c391
 
 ## buffer-crc32 1.0.0
 
@@ -1403,6 +1410,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/fast-uri@3.1.3
 - Source: https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.3.tgz
 - SHA-512: 8bbd0bc0659476e5eace270a5d6b21a28abeb162f52b7594539aca64d1bfd22ddad4e4a85f71ea847e566d6c139aa59fa2be2ead46a418f89141c95e4594f03a
+
+## fd-slicer 1.1.0
+
+- License: MIT
+- Identity: pkg:npm/fd-slicer@1.1.0
+- Source: https://registry.npmjs.org/fd-slicer/-/fd-slicer-1.1.0.tgz
+- SHA-512: 704d6ab01fd5c32428cd9faad5d1b147c2c160d65ea1f84475434648c6d00f71b0da50335fd65bdee214e846dcfc59b28e8f405967e79f4014087aad7afb3ff2
 
 ## finalhandler 2.1.1
 
@@ -2181,6 +2195,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/pdfjs-dist/-/pdfjs-dist-6.3.289.tgz
 - SHA-512: 6478d25690dadc3ea2cccabcff4e25be48640135262fda71e8284f69773593a9d4d8cae1960d7fec5d1b754a82c148f0dcdb0f4df3d9b0c0d453a64871169e43
 
+## pend 1.2.0
+
+- License: MIT
+- Identity: pkg:npm/pend@1.2.0
+- Source: https://registry.npmjs.org/pend/-/pend-1.2.0.tgz
+- SHA-512: 1776acbf8d94b97721773b7ec57a9f5b538695505efa6c5ada6a88d29839c801d93ef16663763a76b49ffc643503ce9681610df4ace1fd6ae029aea219c1d72e
+
 ## picocolors 1.1.1
 
 - License: ISC
@@ -2663,6 +2684,20 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/xmlbuilder@10.1.1
 - Source: https://registry.npmjs.org/xmlbuilder/-/xmlbuilder-10.1.1.tgz
 - SHA-512: 3b2ceb7052cbfe76fa7cc1876e2443b8fba9f658c1c9cb1d0b2a70bb28390001efc96cc67c2849a425cc1bcf0019320c161199f5171c14dd5eea5860de19302a
+
+## yaml 2.9.0
+
+- License: ISC
+- Identity: pkg:npm/yaml@2.9.0
+- Source: https://registry.npmjs.org/yaml/-/yaml-2.9.0.tgz
+- SHA-512: d80be1357de66fccdde99cbb20d4ed4a9975175e475ba5a7aa3d2cad696428b729625fe03083098b2b86ab629e236605c543e376507edcb735d2c78c2ed2f870
+
+## yauzl 2.10.0
+
+- License: MIT
+- Identity: pkg:npm/yauzl@2.10.0
+- Source: https://registry.npmjs.org/yauzl/-/yauzl-2.10.0.tgz
+- SHA-512: a786bd23a5fa9eee888681a606a01c6c9cb59a50b88f6eef10f657f45e0be3fbd94f72f2ab5564147c3f57f3d4701f41ba8f831b7887913d31dd0c9ae7ccdcde
 
 ## yazl 3.3.1
 
