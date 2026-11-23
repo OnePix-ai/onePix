@@ -8,7 +8,7 @@
 
 onePix is a desktop video creation application built with Electron, React and TypeScript. Describe a video in conversation for an agent to plan and produce, or use forms for one-click creation. Projects, assets, creation progress and finished videos share one workspace.
 
-The project is under active development and has not been publicly released. Some creation capabilities require configured providers, models and credentials. Availability depends on the selected services and configuration.
+onePix distributes prereleases through GitHub Releases. Some creation capabilities require configured providers, models and credentials. [Download onePix](https://github.com/OnePix-ai/onePix/releases)
 
 ## Workspace preview
 
@@ -29,17 +29,11 @@ In Quick Create, describe your video and choose a creation mode, or turn on Manu
 
 ## Getting started
 
-### All-in-one installers
+### Download and install
 
-**onePix is ready to use after installation.** The all-in-one installers bundle Electron, FFmpeg, and the required native components. Choose from three builds across macOS and Windows, then install and open the workspace.
+The current prerelease offers an unsigned DMG for **Intel Macs (x64)**. It includes Electron, FFmpeg and the required native components. Open the DMG and drag onePix to Applications. The release asset `SHA256SUMS.txt` contains the installer checksum. [Download rc.9](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.9) · [Open onePix for the first time](docs/user-guide/onePix-User-Guide-EN.md#install-and-update)
 
-| Platform | Build target | How to install |
-| --- | --- | --- |
-| macOS Apple Silicon (ARM64) | `darwin-arm64` | Open the DMG and drag onePix to Applications, or extract the ZIP and move the app to Applications |
-| macOS Intel (x64) | `darwin-x64` | Open the DMG and drag onePix to Applications, or extract the ZIP and move the app to Applications |
-| Windows x64 | `win32-x64` | Run the EXE setup wizard |
-
-Unsigned test builds are available now. Open a successful build and download the package for your platform under **Artifacts**. [GitHub Actions installers](https://github.com/OnePix-ai/onePix/actions/workflows/rc-test-installers.yml)
+To verify in-app updates, install `rc.8`, then open **Settings → About onePix → Updates** to check for `rc.9`. [rc.8 installer](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.8) · [Update guide](docs/release/update-channels.md#public-installer-updates)
 
 ### Create your first video
 
@@ -81,7 +75,7 @@ pnpm ffmpeg:provision -- --target darwin-arm64
 pnpm dev
 ```
 
-The example uses `darwin-arm64` for Apple Silicon. On other platforms, set `--target` to the matching build target in the table above. The `pnpm dev` pre-start hook also builds the filesystem guard for the current host.
+The example uses `darwin-arm64` for Apple Silicon. Use `darwin-x64` for Intel Macs and `win32-x64` for Windows x64. The `pnpm dev` pre-start hook also builds the filesystem guard for the current host.
 
 ### Common commands
 
@@ -100,7 +94,7 @@ The repository uses pnpm workspaces and strict TypeScript. Common commands:
 
 For localized changes, run affected tests and direct regressions first. Expand verification for cross-module risk, verification-system changes or an explicit need. See [AGENTS.md](AGENTS.md) and the [development verification guide](docs/development/verification.md).
 
-Local packages are unsigned and do not constitute a public release. Development checks do not replace candidate verification or trusted release evidence. See the [release candidate runbook](docs/release/release-candidate.md).
+`pnpm package:current` builds a package for local development checks. For protected candidate builds and verification, see the [release candidate runbook](docs/release/release-candidate.md).
 
 ## Architecture
 

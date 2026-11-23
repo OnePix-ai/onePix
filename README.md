@@ -8,7 +8,7 @@
 
 onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。你可以通过对话让智能体规划和制作视频，也可以使用表单一键创建，在同一个工作台中管理项目、素材、创作过程和成片。
 
-项目仍在开发中，尚未公开发布。部分创作能力需要先在设置中配置相应的模型、服务提供方和凭据，实际可用能力取决于所选服务及配置。
+onePix 通过 GitHub Releases 分发预发布版本。部分创作能力需要在设置中配置相应的模型、服务商和凭据。 [下载 onePix](https://github.com/OnePix-ai/onePix/releases)
 
 ## 界面预览
 
@@ -29,17 +29,11 @@ onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。�
 
 ## 快速开始
 
-### 一体化安装包
+### 下载并安装
 
-**onePix 提供开箱即用的一体化安装包。** 安装包内置 Electron、FFmpeg 和所需的原生组件，安装后即可打开工作台。macOS 和 Windows 共提供三种构建，按设备选择即可。
+当前预发布提供 **Intel Mac（x64）** 的无签名 DMG，内置 Electron、FFmpeg 和所需的原生组件。下载后打开 DMG，将 onePix 拖入「应用程序」。附件中的 `SHA256SUMS.txt` 提供安装包校验值。 [下载 rc.9](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.9) · [首次打开与手动放行](docs/user-guide/onePix-User-Guide-ZH.md#安装与更新)
 
-| 平台 | 构建目标 | 安装方式 |
-| --- | --- | --- |
-| macOS Apple Silicon（ARM64） | `darwin-arm64` | 打开 DMG 并将 onePix 拖入「应用程序」，或解压 ZIP 后移入「应用程序」 |
-| macOS Intel（x64） | `darwin-x64` | 打开 DMG 并将 onePix 拖入「应用程序」，或解压 ZIP 后移入「应用程序」 |
-| Windows x64 | `win32-x64` | 运行 EXE 安装向导 |
-
-目前提供未签名测试包。在成功的构建记录中，从 **Artifacts** 下载对应平台的压缩包。[GitHub Actions 安装包](https://github.com/OnePix-ai/onePix/actions/workflows/rc-test-installers.yml)
+验证应用内更新时，先安装 `rc.8`，然后打开「设置 → 关于 onePix → 更新」检查 `rc.9`。 [rc.8 安装包](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.8) · [更新说明](docs/release/update-channels.md#public-installer-updates)
 
 ### 创建第一个视频
 
@@ -81,7 +75,7 @@ pnpm ffmpeg:provision -- --target darwin-arm64
 pnpm dev
 ```
 
-上例使用 Apple Silicon 的 `darwin-arm64`。在其他平台上，将 `--target` 改为上表中对应的构建目标。`pnpm dev` 启动前也会自动构建当前平台的文件系统保护模块。
+上例使用 Apple Silicon 的 `darwin-arm64`。Intel Mac 使用 `darwin-x64`，Windows x64 使用 `win32-x64`。`pnpm dev` 启动前也会自动构建当前平台的文件系统保护模块。
 
 ### 常用命令
 
@@ -100,7 +94,7 @@ pnpm dev
 
 局部修改优先运行受影响的测试和直接回归检查；只有跨模块风险、验证系统变更或明确需要时才扩大范围。具体规则见 [AGENTS.md](AGENTS.md) 和[开发验证说明](docs/development/verification.md)。
 
-普通本地应用包未签名，不代表正式发布。开发检查结果也不能替代候选版本和可信发布证据；发布流程见[发布候选运行手册](docs/release/release-candidate.md)。
+`pnpm package:current` 用于生成本机开发验证包。受保护的候选版本构建和验证见[发布候选运行手册](docs/release/release-candidate.md)。
 
 ## 架构
 

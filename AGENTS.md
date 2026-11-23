@@ -13,7 +13,7 @@ Do not introduce alternate spellings such as `OnePix`, `onePIX`, or `One Pixel` 
 
 - Use the existing data directories, storage layout, and protocol versions for feature changes. Add or remove fields and content within the current contracts as needed. Introducing a replacement directory or a new protocol version requires an explicit user request.
 
-onePix has not been publicly released. Upgrades may replace internal contracts, storage formats, and implementations directly; reproducing obsolete behavior or supporting old and new product runtimes in parallel is not a requirement. Preserve the product capabilities and experience constraints below. This policy supersedes historical compatibility requirements in earlier repository design documents.
+onePix distributes release candidates through GitHub Releases. Upgrades may replace internal contracts, storage formats, and implementations directly; reproducing obsolete behavior or supporting old and new product runtimes in parallel is not a requirement. Preserve the product capabilities and experience constraints below. This policy supersedes historical compatibility requirements in earlier repository design documents.
 
 Preserve user source files and generated media. Retire incompatible local task state non-destructively; permission to break compatibility does not authorize clearing user data.
 

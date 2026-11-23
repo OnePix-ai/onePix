@@ -1,6 +1,6 @@
 # onePix User Guide
 
-Desktop 0.1.0-rc.3 · English · [简体中文](onePix-User-Guide-ZH.md)
+Desktop preview · English · [简体中文](onePix-User-Guide-ZH.md)
 
 From your first task to a finished video
 
@@ -12,6 +12,7 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 
 ## Where to start
 
+- [Install and update](#install-and-update)
 - [Set up models and a workspace](#set-up-models-and-a-workspace)
 - [Use onePix from a third-party Agent](#use-onepix-from-a-third-party-agent)
 - [Create video in conversation](#create-video-in-conversation)
@@ -20,6 +21,14 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 - [Review the episode and continue](#review-the-episode-and-continue)
 - [Preview and export the result](#preview-and-export-the-result)
 - [Manage assets and creative resources](#manage-assets-and-creative-resources)
+
+## Install and update
+
+The current preview is available as an unsigned DMG for Intel Macs (x64). For a first install, choose `0.1.0-rc.9`, open the DMG, and drag onePix to Applications. [Download from GitHub Releases](https://github.com/OnePix-ai/onePix/releases)
+
+If macOS warns that it cannot verify the developer or check the app, confirm that the DMG came from the release page and that its SHA-256 matches the release's `SHA256SUMS.txt`. After trying to launch onePix, go to **System Settings → Privacy & Security**, select **Open Anyway**, and confirm. [Apple Support](https://support.apple.com/en-us/102445)
+
+To test the in-app update, install and open `0.1.0-rc.8` first. Go to **Settings → About onePix → Updates** and select **Check for updates**. After onePix downloads and verifies the update, select **Install update** to open the new DMG. Quit onePix, then replace the previous version in Applications.
 
 ## Set up models and a workspace
 
@@ -44,7 +53,7 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 
 Open **Settings** and find **CLI Skill** on the right. Click **Install** to see detected local Agents that support one-click installation. Select the ones you want and click **Install for selected agents**. Supported clients include Codex, Qwen Work (千问办公), WorkBuddy, DeepSeek Harness, and OpenCode. For clients that require manual import, such as Doubao Work, click **Download** to save a ZIP, extract it, and import the Skill folder in your Agent. The ZIP points to the local onePix installation. Install or download again from onePix after moving the app or switching computers.
 
-The installed desktop app provides `onepix-cli`, which runs the local onePix CLI. The app running from source provides `onepix-cli-dev`, which runs the CLI built from that checkout. The Agent needs local shell access and Node.js on the same computer and under the same user account as onePix. A cloud-hosted Agent needs a way to run its commands on that computer. You can close the onePix window during production.
+The desktop installer includes `onepix-cli`, which runs the local onePix CLI. The app running from source provides `onepix-cli-dev`, which runs the CLI built from that checkout. The Agent needs local shell access and Node.js on the same computer and under the same user account as onePix. A cloud-hosted Agent needs a way to run its commands on that computer. You can close the onePix window during production.
 
 Configure and verify models under **Settings → Providers**, then save defaults under **Global model settings**. An Agent task can use those defaults or specify its own model. onePix reads the saved credentials locally. Enter provider keys in Settings. If the Skill flags a missing or unclear choice, finish the setup in Settings or in the relevant project or task workspace.
 

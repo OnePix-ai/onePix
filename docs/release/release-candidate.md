@@ -1,7 +1,7 @@
 # Release Candidate Runbook
 
-This runbook prepares one immutable onePix release candidate. Local verification
-does not sign, notarize, publish, or claim trusted completion.
+This runbook prepares an immutable onePix candidate for protected publication.
+Local verification produces local evidence. See the [installer and update guide](update-channels.md#public-installer-updates) for the prerelease download and upgrade flow.
 
 ## Preconditions
 
