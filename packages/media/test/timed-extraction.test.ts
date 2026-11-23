@@ -6,11 +6,29 @@ import {PNG} from "pngjs";
 import {resourceRefSchema} from "@onepix/domain";
 import {FsArtifactStore} from "@onepix/persistence";
 import {FfmpegMediaExecutor} from "../src/node/media-executor.js";
+import {inspectDialogueWav} from "../src/node/dialogue-driving-audio.js";
 import {MediaProcessSupervisor} from "../src/node/process-supervisor.js";
 import type {MediaJob} from "../src/index.js";
 import {context,digest,harness,taskId} from "./composition-fixture.js";
 import {installCleanupNativeEvidence,runCleanupOwnerOperation} from "../../../tests/support/configuration-cleanup-native-evidence.js";
 const packet=resolve(".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/fix1/fixtures");
+it("extracts an exact half-open audio interval beyond two minutes from the decoded composition",async()=>{
+ const h=await harness();
+ try{
+  const fixture=await h.run(["-f","lavfi","-i","color=s=16x16:r=1:d=126","-f","lavfi","-i","aevalsrc=if(gte(t\\,124.5)\\,0.25\\,0):s=48000:d=126","-map","0:v:0","-map","1:a:0","-c:v","libx264","-c:a","pcm_s16le"],"mov");
+  const source=resourceRefSchema.parse({schema_version:1,task_id:taskId,id:`res_${"r".repeat(26)}`,digest:digest(fixture.bytes)});
+  h.values.set(source.digest,fixture.bytes);
+  const job={kind:"extractAudioRange",operation:"extract_published_audio_range",video:source,start_sample:124250*48,end_sample:124750*48} as const;
+  const result=await h.executor.execute(job as unknown as MediaJob,context);
+  expect(result).toMatchObject({kind:"extracted-audio-range",source_digest:source.digest,start_sample:124250*48,end_sample:124750*48,sample_rate:48000});
+  if(result.kind!=="extracted-audio-range")throw Error("Expected extracted audio");
+  const audio=inspectDialogueWav(result.bytes);
+  expect(audio.samples).toBe(24000);
+  expect(audio.pcm[11999]).toBe(0);
+  expect(audio.pcm[12000]).toBe(8192);
+  await expect(h.executor.execute({...job,start_sample:125750*48,end_sample:126250*48} as unknown as MediaJob,context)).rejects.toThrow();
+ }finally{await h.workspace.cleanup();}
+},30000);
 it("samples actual native frames and scene-cut candidates from nonzero source PTS",async()=>{
  const evidence=await installCleanupNativeEvidence("timed-media",{evidence_root:packet});
  await runCleanupOwnerOperation(evidence,async signal=>{

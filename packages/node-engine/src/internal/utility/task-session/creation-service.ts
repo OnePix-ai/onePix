@@ -1601,6 +1601,7 @@ export class CreationTaskSessionService {
     if (!operation.dispatched_at || operation.cancel_requested_at) return false;
     if (["dispatched", "running", "unknown"].includes(operation.status)) return true;
     if (operation.status !== "succeeded" || operation.outcome?.status !== "succeeded") return false;
+    if (operation.capability === "creation.compose" && operation.outcome.stage_preview) return false;
     const receipt = state.receipts.find(row => row.operation_id === `adopt_${hash(operation.id)}`);
     if (operation.capability === "series-production") {
       return !receipt && state.document.work_kind === "series" && state.document.revision === operation.document_revision &&

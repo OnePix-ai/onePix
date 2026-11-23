@@ -27,13 +27,26 @@ function fixture(maxFrames=3){
  const entry={dependencies:{artifacts:{get:async(_task:string,path:string)=>artifactBytes.get(path),list:async()=>records}},sessions:{get:async()=>({operations:[{id:"joint",provider_calls:calls}]})}};
  const lease={resolveVision:()=>({analyze:async(request:VisionAnalysisRequest)=>{requests.push(request);const output={adapter:{id:"fixture-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:response??{frames:timestamps.map((_,sample_index)=>({sample_index,description:["Cartoon children in yellow coats","Live action children","Live action adults"][sample_index]})),continuity:[{requirement_id:"children",dimension:"identity-age",status:maxFrames<3?"unavailable":"concern",sample_indices:maxFrames<3?[0]:[0,2],explanation:"The final sampled characters appear adult."},{requirement_id:"children",dimension:"clothing",status:maxFrames<3?"unavailable":"consistent",sample_indices:maxFrames<3?[0]:[0,2],explanation:"Yellow clothing in the examined samples."},{requirement_id:"art",dimension:"style",status:"concern",sample_indices:timestamps.map((_,i)=>i),explanation:"Cartoon and live action styles differ."}]}};const call={id:"call_joint",request_digest:hash(request),provider_task_id:task_id,capability:"vision",status:"succeeded",result_ref:await resources.putJson(task_id,{call_id:"call_joint",request_digest:hash(request),provider_task_id:task_id,output})};calls.push(call);return output;}})} as unknown as ProviderRegistryLease;
  const options={entry:()=>entry as never,resources:resources as never,media:media as never};
+ const scoped=()=>{
+  const original=resourceBytes.get(target.id)!.bytes,source=input.source;
+  if(source.kind!=="composition-publication")throw Error("fixture");
+  document.continuity!.requirements=[];source.proof.work.digest=hash(document);proof.source=source;
+  proof.video_snapshot=true;proof.media_type="application/json";
+  proof.target=resource(new TextEncoder().encode(JSON.stringify({artifact:source.artifact})),proof.media_type);
+  Object.assign(media,{detectSceneCuts:async()=>{throw Error("A scoped request must not scan the rest for cuts");},
+   executeAnalysisSource:async(job:Parameters<typeof media.sampleFrames>[0]&{scope:string;video:{digest:string}},bytes:Uint8Array)=>{
+    expect(job.scope).toBe("composition");expect(job.video.digest).toBe(source.artifact.digest);expect(bytes).toEqual(original);
+    return media.sampleFrames(job);
+   }});
+  return original;
+ };
  const reference=()=>{
   const bytes=new Uint8Array([201]),target=resource(bytes,"image/png"),original=document.artifacts[0]!;if(original.kind!=="image"||input.source.kind!=="composition-publication")throw Error("fixture");original.digest=target.digest;original.content=artifactRefSchema.parse({...original.content,digest:target.digest});
   document.continuity!.visual_pins=[{id:"hero",kind:"character",artifact:{id:original.id,revision:original.revision},locked:true}];document.continuity!.requirements![0]!.visual_inputs=[{pin_id:"hero",role:"reference_image"}];input.source.proof.work.digest=hash(document);proof.source=input.source;
   const source={kind:"workspace-adoption" as const,origin:{id:`adoption_${"a".repeat(26)}`,receipt_digest:hash("adoption")},artifact:original.content};input.comparisons.push({role:"reference",purpose:"identity",source});proof.comparisons.push({role:"reference",purpose:"identity",proof:{schema_version:2,source,target,task_session_id:session,work_id:document.id,role:"analysis-input",byte_count:bytes.length,media_type:"image/png"}});
   Object.assign(media,{imagePreview:async(job:{output:{id:string}})=>{const path="samples/reference.png";artifactBytes.set(path,bytes);records.push({path,sha256:target.digest,size:bytes.length});return{kind:"image-preview",source_digest:target.digest,source_width:64,source_height:48,orientation:1,width:64,height:48,path,artifact:artifactRefSchema.parse({schema_version:1,id:job.output.id,task_id,kind:"image",digest:target.digest})};}});
  };
- return{document,options,lease,admission,input,proof,requests,reference,timestamps:()=>timestamps,response:(value:unknown)=>response=value,run:()=>analyzeCreationVideo(options,lease,admission as never,input,proof,async()=>{},signal)};
+ return{document,options,lease,admission,input,proof,requests,reference,scoped,timestamps:()=>timestamps,response:(value:unknown)=>response=value,run:(original?:Uint8Array)=>analyzeCreationVideo(options,lease,admission as never,input,proof,async()=>{},signal,original)};
 }
 
 it("compares authenticated shot samples together with one accounted structured vision call",async()=>{
@@ -74,4 +87,32 @@ it("binds a supplied pinned reference to its declared character scope and exact 
  const h=fixture();h.reference();const evidence=await h.run();expect(h.requests[0]!.inputs).toHaveLength(4);
  expect(h.requests[0]!.prompt).toContain('"reference_slots":[{"input_slot":4,"pin_id":"hero","role":"reference_image"}]');
  expect(evidence.video?.continuity?.requirements[0]?.id).toBe("children");
+});
+
+it("retains the exact two sides of a requested cut as source-bound evidence",async()=>{
+ const h=fixture(),original=h.scoped();h.input.transition_frames=[8];
+ h.response({frames:[{sample_index:0,description:"Cup on the tray"},{sample_index:1,description:"Cup already in hand"}],continuity:[],transitions:[{cut_frame:8,status:"concern",explanation:"The cup changes place without visible handover."}]});
+ const evidence=await h.run(original);
+ expect(h.timestamps()).toEqual([1750,2000]);
+ expect(h.requests[0]!.prompt).toContain("Exact cut pairs");
+ expect(evidence.video).toMatchObject({frames:[{frame_index:7},{frame_index:8}],scenes:[],transitions:[{
+  cut_frame:8,left_sample:0,right_sample:1,left_shot_id:"shot_2",right_shot_id:"shot_3",status:"concern",
+ }]});
+ expect(evidence.video?.cuts).toBeUndefined();
+ expect(await verifyCreationVideoEvidence(h.options,h.admission as never,h.input,evidence,signal)).toEqual(evidence);
+});
+
+it("retains only sampled frame coverage for the requested segment",async()=>{
+ const h=fixture(),original=h.scoped();h.input.video_frame_range={start_frame:5,end_frame:8};
+ h.response({frames:[0,1,2].map(sample_index=>({sample_index,description:"A sampled pose"})),continuity:[]});
+ const evidence=await h.run(original);
+ expect(evidence.coverage).toEqual({kind:"sampled-video",sample_count:3,complete:false});
+ expect(evidence.video).toMatchObject({frame_range:{start_frame:5,end_frame:8},frames:[{frame_index:5},{frame_index:6},{frame_index:7}],scenes:[{start_pts:"25",end_pts:"28",sample_indices:[0,1,2]}]});
+});
+
+it("keeps derived review images within the original provider input byte budget",async()=>{
+ const h=fixture(),original=h.scoped();h.input.transition_frames=[8];
+ h.input.limits.max_source_bytes=1;
+ await expect(h.run(original)).rejects.toThrow("analysis_sample_media_limit");
+ expect(h.requests).toHaveLength(0);
 });

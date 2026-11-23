@@ -750,6 +750,7 @@ function createApiHarness(
     taskSession: { list: currentSessionList } as unknown as OnePixApi["taskSession"],
     app: {
       openRepository: async () => undefined,
+      copyVideoScreenshot: async () => undefined,
     },
     cliSkill: {
       status: async () => ({ mode: "development", agents: [] }),

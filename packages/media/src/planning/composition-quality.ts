@@ -1,9 +1,13 @@
-import {authoredSceneText,sameResourceRevision,creationQualityFindingSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV2,type CreationQualityTargetV2} from "@onepix/domain";
-import {compositionTextIdentity,compositionEvidenceSchema,compositionSceneSchema,type CompositionEvidence,type CompositionScene} from "../contracts/composition.js";
+import {authoredSceneText,sameResourceRevision,creationQualityFindingSchema,creationQualityTargetSchema,type ArtifactRef,type VideoCreationDocumentV2,type CreationQualityFindingV2,type CreationQualityTargetV2} from "@onepix/domain";
+import {compositionTextIdentity,compositionEvidenceSchema,compositionSampleBoundary,compositionSceneSchema,type CompositionEvidence,type CompositionScene} from "../contracts/composition.js";
 
 /** Facts from an authenticated composition publication. The host-only historical
  * option must come from its verified original producing policy, never current defaults. */
-export function assessCompositionQuality(input:{document:VideoCreationDocumentV2;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]},options?:{readonly historicalTitleFallback?:true}):CreationQualityFindingV2[]{
+export function assessCompositionQuality(input:{document:VideoCreationDocumentV2;artifact:ArtifactRef;evidence:CompositionEvidence;scenes:readonly CompositionScene[]},options?:{
+ readonly historicalTitleFallback?:true;
+ /** Leave space for separately authenticated analysis findings. */
+ readonly reservedFindingSlots?: number;
+}):CreationQualityFindingV2[]{
  const {document,artifact}=input,evidence=compositionEvidenceSchema.parse(input.evidence),scenes=input.scenes.map(scene=>compositionSceneSchema.parse(scene));
  if(evidence.work.id!==document.id||evidence.work.revision!==document.revision||artifact.kind!=="video")throw Error("quality_composition_work_mismatch");
  const findings:CreationQualityFindingV2[]=[],spec=document.brief.output,whole={kind:"work" as const,id:document.id},clock={numerator:spec.fps.denominator,denominator:spec.fps.numerator};
@@ -58,5 +62,28 @@ export function assessCompositionQuality(input:{document:VideoCreationDocumentV2
  add({...fact("audio_content_unavailable","audio-content","not-covered",evidence.audio?"Audio extent was verified by composition; spoken meaning and perceptual voice similarity were not assessed.":"The composition has no audio track. Optional narration and intentional silence are not failures."),coverage:{kind:"unavailable",reason:"No admitted transcription or perceptual audio assessment"},uncertainty:"unknown"});
  add({...fact("visual_content_unavailable","visual-content","not-covered","Decoded luminance does not establish semantic visual quality or identity consistency."),coverage:{kind:"unavailable",reason:"No admitted sampled vision assessment"},uncertainty:"unknown"});
  for(const [index,requirement] of (document.continuity?.requirements??[]).entries())add({...fact(`continuity_scope_${index}_unavailable`,"continuity","not-covered",`Required ${requirement.kind} continuity has no admitted cross-shot visual assessment. ${requirement.invariants}`,requirement.shot_ids.map(id=>({kind:"shot",id}))),coverage:{kind:"unavailable",reason:"No admitted sampled continuity assessment for this requirement"},uncertainty:"unknown"});
+ const windows = evidence.audio?.mix_windows;
+ if (windows) {
+  const clips = document.timeline.clips;
+  if (windows.length !== clips.length) throw Error("quality_audio_mix_window_mismatch");
+  const optionalFindingLimit = 1024 - Math.max(0, options?.reservedFindingSlots ?? 0);
+  const level = (amplitude: number) => amplitude === 0 ? "zero" : `${(20 * Math.log10(amplitude)).toFixed(2)} dBFS`;
+  for (const [index, window] of windows.entries()) {
+   const clip = clips[index]!;
+   if (window.clip_id !== clip.id || window.start_sample !== compositionSampleBoundary(clip.start_frame, spec.fps) ||
+       window.end_sample !== compositionSampleBoundary(clip.start_frame + clip.duration_frames, spec.fps)) {
+    throw Error("quality_audio_mix_window_mismatch");
+   }
+   if (findings.length >= optionalFindingLimit) continue;
+   const target = creationQualityTargetSchema.safeParse({ kind: "clip", id: clip.id });
+   const silenceMs = (window.longest_digital_silence_samples / 48).toFixed(3);
+   const explanation = `Measured the pre-encode mix in this interval. RMS is ${level(window.rms)} and sample peak is ${level(window.peak)}. Longest digital silence is ${silenceMs} ms. Spoken content and audiovisual synchronization require separate evidence.`;
+   add({
+    ...fact(`audio_mix_window_${index}`, "audio-content", "pass", explanation, [target.success ? target.data : whole]),
+    interval: { time_base: { numerator: 1, denominator: 48000 }, start_pts: String(window.start_sample), end_pts: String(window.end_sample) },
+    coverage: { ...complete, examined_frames: clip.duration_frames, total_frames: clip.duration_frames },
+   });
+  }
+ }
  return findings;
 }

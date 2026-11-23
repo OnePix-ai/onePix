@@ -64,7 +64,7 @@ export function HistoryPreviewPanel({
         <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
       ) : (
         <VideoPlayer
-          label={t("history.finalVideo")}
+          label={t(detail.summary.stage_preview ? "history.stagePreview" : "history.finalVideo")}
 
           onError={refreshMedia}
           onDownload={onSaveVideo}

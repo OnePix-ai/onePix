@@ -74,6 +74,7 @@ export type MediaExecutionResult =
   | import("../contracts/timed-extraction.js").ImagePreview
   | import("../contracts/timed-extraction.js").SampledFrames
   | import("../contracts/timed-extraction.js").SceneCutCandidates
+  | import("./audio-range.js").ExtractedAudioRange
   | { readonly kind: "composition-artifact"; readonly artifact: ArtifactRef; readonly probe: NormalizedProbe; readonly evidence: CompositionEvidence }
   | { readonly kind: "composition-source"; readonly evidence: CompositionSourceEvidence }
   | {
@@ -248,6 +249,15 @@ export class FfmpegMediaExecutor {
       case "detectSceneCuts": {
         const {executeTimedExtraction}=await import("./timed-extraction.js");
         return executeTimedExtraction(job,{workspace,runner,context,snapshot:ref=>this.#snapshot(ref,0,workspace,context,snapshots)},this.#artifactStore);
+      }
+      case "extractAudioRange": {
+        try {
+          const { extractAudioRange } = await import("./audio-range.js");
+          return await extractAudioRange(job, { workspace, runner, context, snapshot: ref => this.#snapshot(ref, 0, workspace, context, snapshots) });
+        } catch (error) {
+          if (error instanceof CompositionError) throw new MediaExecutionError({ ...mediaDiagnostic(context.correlationId, "MEDIA_INPUT_INVALID", error.message), composition_code: error.code });
+          throw error;
+        }
       }
       case "composition": {
         let index = 0;
@@ -878,6 +888,7 @@ function validateJobTask(job: MediaJob, taskId: TaskId): void {
       if(job.outputs.some(output=>output.task_id!==taskId))throw Error("task");
       references.push(job.video);break;
     case "detectSceneCuts":references.push(job.video);break;
+    case "extractAudioRange":references.push(job.video);break;
     case "composition":
       references.push(...job.sources.map(source => source.artifact));
       for (const scene of job.scenes) for (const plane of scene.layers) if (plane.kind === "raster"||plane.kind==="image") {

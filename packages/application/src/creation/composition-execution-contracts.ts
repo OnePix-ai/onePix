@@ -13,7 +13,8 @@ export const compositionExecutionBudgetSchema=z.object({schema_version:z.literal
 });
 const intended=z.object({schema_version:z.literal(1),id:z.string().regex(/^art_[a-z0-9]{26}$/u),task_id:taskIdSchema,kind:z.enum(["video","image"])}).strict();
 export const compositionThumbnailPolicySchema=z.object({output:intended.refine(v=>v.kind==="image"),frame:z.number().int().min(0).max(compositionPlanningLimits.maxFrames-1),width:z.number().int().positive().max(4096),height:z.number().int().positive().max(4096),fit:z.enum(["contain","cover"])}).strict().refine(v=>v.width*v.height<=1920*1920);
-export const compositionExecutionVariantSchema=z.object({id,revision:z.number().int().nonnegative(),purpose:z.enum(["preview","export"]),policy_version:id}).strict();
+export const compositionExecutionVariantSchema=z.object({id,revision:z.number().int().nonnegative(),purpose:z.enum(["preview","export"]),policy_version:id}).strict()
+ .refine(value=>value.id!=="ready_prefix"||value.purpose==="preview","Adopted prefix must stay a preview");
 /** Immutable host binding. Numeric/media payloads are additionally parsed by the media host. */
 export const compositionExecutionBindingSchema=z.object({schema_version:z.literal(1),intent:compositionExecutionIntentSchema,owner_digest:sha256Schema,task_id:taskIdSchema,scope:resourceScopeSchema,
  document:videoCreationDocumentSchema,document_digest:sha256Schema,work_ref:resourceRefSchema,variant:compositionExecutionVariantSchema,

@@ -86,6 +86,7 @@ export interface OnePixApi {
   };
   app: {
     openRepository(): Promise<void>;
+    copyVideoScreenshot(pngBase64: string): Promise<void>;
   };
   batch: {
     start(
@@ -711,6 +712,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
     app: Object.freeze({
       openRepository: async () => {
         await invoke(ipcChannels.appOpenRepository, {});
+      },
+      copyVideoScreenshot: async (pngBase64: string) => {
+        await invoke(ipcChannels.appCopyVideoScreenshot, { png_base64: pngBase64 });
       },
     }),
     batch: Object.freeze({

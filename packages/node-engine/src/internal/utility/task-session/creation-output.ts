@@ -11,11 +11,15 @@ export function completedCreationVideo(pipeline: string, raw: unknown): {
   ref: ArtifactRef;
   probe: NormalizedProbe;
   location?: { path: string; size: number };
+  stage_preview?: true;
 } | undefined {
   if (pipeline === "creation.compose") {
     const result = creationCompositionOutputSchema.safeParse(raw);
     const probe = result.success ? normalizedProbeSchema.safeParse(result.data.probe) : undefined;
-    return result.success && probe?.success ? { ref: result.data.final_video, probe: probe.data } : undefined;
+    return result.success && probe?.success ? {
+      ref: result.data.final_video, probe: probe.data,
+      ...(result.data.variant.id === "ready_prefix" ? { stage_preview: true } : {}),
+    } : undefined;
   }
   if (pipeline === "standard" || pipeline === "asset-based" || pipeline === "short-drama") {
     const result = (pipeline === "standard" ? standardOutputSchema : pipeline==="short-drama"?shortDramaPipelineOutputSchema:assetBasedOutputSchema).safeParse(raw);

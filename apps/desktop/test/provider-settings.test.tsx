@@ -540,6 +540,7 @@ function harness(
       taskSession: {} as OnePixApi["taskSession"],
       app: {
         openRepository: async () => undefined,
+        copyVideoScreenshot: async () => undefined,
       },
       batch: {
         cancel: async (batchId) => ({ batch_id: batchId }),

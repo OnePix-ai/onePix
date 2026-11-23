@@ -642,7 +642,9 @@ function Workbench(): React.JSX.Element {
         api={api}
         available={fileAvailable}
         detail={activeTaskSessionDetail}
-        onVideoFeedback={activeTaskSessionDetail.kind==="agent"&&api.project?.importMessageImage ?
+        onVideoFeedback={api.project?.importMessageImage && !activeTaskSessionDetail.creation_history &&
+          (activeTaskSessionDetail.kind==="agent" ||
+            (fileReferenceTarget?.kind==="creation" && fileReferenceTarget.taskSessionId===activeTaskSessionDetail.task_session_id)) ?
           image=>setRunVideoFeedback({sessionId:activeTaskSessionDetail.task_session_id,image}) : undefined}
         referenceTarget={activeFileReferenceTarget}
         reveal={activeOutputReveal}

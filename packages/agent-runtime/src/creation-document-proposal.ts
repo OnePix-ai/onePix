@@ -1,6 +1,7 @@
 import {z} from "zod";
 import {creationDocumentSchema,type CreationDocumentV2} from "@onepix/domain";
 import {audioBindingsSchema,compileAudioBindings,type AudioSources} from "./creation-audio-bindings.js";
+import {audioGainRangeSchema,canAdjustAudioRange,canReplaceDialogueRange,compileAudioGainRange,compileDialogueRange,dialogueRangeSchema} from "./creation-dialogue-range.js";
 
 function objectSchema(schema:z.ZodType):z.ZodObject|undefined{
  if(schema instanceof z.ZodOptional||schema instanceof z.ZodNullable)return objectSchema(schema.unwrap() as z.ZodType);
@@ -28,8 +29,17 @@ export function creationInitialDocumentProposalSchema(document:CreationDocumentV
 }
 export function creationDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map()){
  const base=partialObject(z.object({...shape(document).shape,id:z.literal(document.id),revision:z.literal(document.revision+1)}));
- const current=(sources.size?base.extend({bind_audio_tracks:audioBindingsSchema().optional()}):base).superRefine((proposal,ctx)=>{
-  if(proposal.bind_audio_tracks && Object.keys(proposal).some(key=>!["id","revision","schema_version","work_kind","bind_audio_tracks"].includes(key)))ctx.addIssue({code:"custom",path:["bind_audio_tracks"],message:"Submit audio bindings as one scoped edit"});
+ const withBindings=sources.size?base.extend({bind_audio_tracks:audioBindingsSchema().optional()}):base;
+ const withDialogue=sources.size&&document.work_kind==="video"&&canReplaceDialogueRange(document)
+  ?withBindings.extend({replace_dialogue_range:dialogueRangeSchema.optional()})
+  :withBindings;
+ const withGain=canAdjustAudioRange(document)?withDialogue.extend({adjust_audio_range:audioGainRangeSchema.optional()}):withDialogue;
+ const current=withGain.superRefine((proposal,ctx)=>{
+  for(const key of ["bind_audio_tracks","replace_dialogue_range","adjust_audio_range"]){
+   if(proposal[key]!==undefined&&Object.keys(proposal).some(field=>!["id","revision","schema_version","work_kind",key].includes(field))){
+    ctx.addIssue({code:"custom",path:[key],message:"Submit the audio edit without other document changes"});
+   }
+  }
   if(!Object.keys(proposal).some(key=>!["id","revision","schema_version","work_kind"].includes(key)))ctx.addIssue({code:"custom",message:"Document proposal requires a changed section",params:{constraint:"document_changes_required"}});
  });
  const declarations=creationDocumentSchema.options.flatMap(schema=>{const selected=creationInitialDocumentProposalSchema(document,initialWorkKinds,schema.shape.work_kind.value);return selected?[selected]:[];});
@@ -48,6 +58,8 @@ function merge(base:Record<string,unknown>,patch:Record<string,unknown>,schema:z
 /** A model proposal never becomes state until the complete canonical validator and owner admit it. */
 export function compileCreationDocumentProposal(document:CreationDocumentV2,proposal:Record<string,unknown>,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map()):unknown{
  if(document.work_kind==="video" && proposal.bind_audio_tracks!==undefined)return compileAudioBindings(document,proposal.bind_audio_tracks,sources);
+ if(document.work_kind==="video" && proposal.replace_dialogue_range!==undefined)return compileDialogueRange(document,proposal.replace_dialogue_range,sources);
+ if(document.work_kind==="video" && proposal.adjust_audio_range!==undefined)return compileAudioGainRange(document,proposal.adjust_audio_range);
  if(proposal.work_kind!==undefined&&proposal.work_kind!==document.work_kind){
   const patch=creationDocumentProposalSchema(document,initialWorkKinds).parse(proposal),selected=creationDocumentSchema.options.find(schema=>schema.shape.work_kind.value===proposal.work_kind)!;
   const base={schema_version:document.schema_version,id:document.id,revision:document.revision+1,work_kind:proposal.work_kind,brief:{title:document.brief.title,objective:document.brief.objective,language:document.brief.language},artifacts:document.artifacts,resource_bindings:document.resource_bindings,...(document.style_selection?{style_selection:document.style_selection}:{}),...(proposal.work_kind==="asset_preparation"?{packages:[]}:{series:{}})};

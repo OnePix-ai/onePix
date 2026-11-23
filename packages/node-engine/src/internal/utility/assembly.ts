@@ -1214,6 +1214,11 @@ const coreCoordinator = new DefaultTaskCoordinator({
       originalSignal?.throwIfAborted();
     };
     await revalidate();
+    const run = await taskStore.loadRun(taskId);
+    if (run && await creationCompositionHost.completed.isStagePreviewBeforeCompletion(run, originalSignal ?? new AbortController().signal)) {
+      await revalidate();
+      return;
+    }
     await projectOutputPublisher.complete(taskId, revalidate);
   }},
   eventJournal:{read:id=>eventJournal.read(id),async append(id,payload){await executionOwnership.verifyTask(id);return eventJournal.append(id,payload);}},

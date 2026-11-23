@@ -11,6 +11,7 @@ import { compositionDigest } from "../../src/utility/media/creation-composition-
 import { creationCompositionExecutionIntent } from "../../src/utility/media/creation-composition-execution.js";
 import { imagePlan, imageBytes } from "../../../../packages/media/test/composition-fixture.js";
 import { nativeStyleRenderBridge } from "./native-style-render-bridge.js";
+import { projectHistoryBundle } from "../../src/utility/history/project-history.js";
 
 const roots: string[] = [];
 const signal = () => new AbortController().signal;
@@ -56,7 +57,7 @@ import { createDesktopCompositionHost, type DesktopCompositionHostOptions } from
 import { DesktopCreationTaskInitializer } from "../../src/utility/task-session/creation-task-initializer.js";
 import { FfmpegRuntimeResolver } from "@onepix/media/node";
 
-async function integrationFixture(approved = false, styled = false, unstyledRecipe = false, reusedVisual = false, dialogue = false, editedDrama = false) {
+async function integrationFixture(approved = false, styled = false, unstyledRecipe = false, reusedVisual = false, dialogue = false, editedDrama = false, readyPrefix = false) {
   const f = await preparationFixture(editedDrama ? "export" : "preview"), tasksRoot = join(f.root, "tasks"), tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock), checkpoints = new FsCheckpointStore(tasksRoot);
   const sessions = new FileCreationSessionStore(f.root), admissions = new FileCreationAdmissionStore(f.root), resources = new TaskResourceStore(tasksRoot);
   const bytes = imageBytes([80, 20, 130], 192, 96, true), media = imagePlan([bytes]); media.document.resource_bindings = [];
@@ -158,6 +159,12 @@ async function integrationFixture(approved = false, styled = false, unstyledReci
       ],
     });
   }
+  if (readyPrefix) {
+    const first=f.request.document.shots[0]!, duration_frames=first.duration_frames;
+    f.request.document.shots.push({id:"later",intent:"An unfinished shot",duration_frames,candidates:[],locked:{visual:false,duration:false,caption:false}});
+    f.request.document.brief.output.duration_frames+=duration_frames;
+    Object.assign(f.request.variant,{id:"ready_prefix",preview_prefix_frames:duration_frames});
+  }
   const prepared = await host().preparation.prepare(f.request), request = { schema_version: 1 as const, pipeline_id: "creation.compose", pipeline_version: "1.0.0", input: prepared.input };
   const admitParent = () => owner(f.request.task_id, f.request.task_session_id, f.request.document, request, approved, originalDrama);
   const store = new FileCreationCompositionStore(f.root);
@@ -215,6 +222,47 @@ it("runs real materialization, composition and thumbnail; lost acknowledgement r
   await expect(f.build().finalize({ ...request, receipt_ref: ready.receipt_ref }, signal())).rejects.toThrow();
   expect(f.observations).toMatchObject({ probes: 1, videos: 1, thumbnails: 1 });
 }, 45000);
+
+it("renders just the contiguous adopted prefix and replays the preview without trimming the adopted work", async () => {
+  const f = await integrationFixture(false,false,false,false,false,false,true);
+  const parent=await f.admitParent(); await f.initializer().prepare({ run: (await f.tasks.loadRun(f.request.task_id))! });
+  const request = {task_id:f.request.task_id,input:f.prepared.input};
+  await f.build().admit(request,signal());
+  const ready=await f.build().reconcile(request,signal());
+  if(ready.status!=="ready")throw Error("prefix preview did not finish");
+  const finalize={...request,receipt_ref:ready.receipt_ref};
+  const output=await f.build().finalize(finalize,signal());
+  expect(output.variant).toMatchObject({id:"ready_prefix",purpose:"preview"});
+  expect(output.probe).toMatchObject({format:{duration:1}});
+  expect(await f.build().finalize(finalize,signal())).toEqual(output);
+  const completed=f.host().completed;
+  const running=(await f.tasks.loadRun(f.request.task_id))!;
+  expect(await completed.isStagePreviewBeforeCompletion(running,signal())).toBe(true);
+  const run={...(await f.tasks.loadRun(f.request.task_id))!,status:"completed" as const};
+  await f.tasks.saveRun(run);
+  expect(await f.host().completed.verify(parent.admission,output,signal())).toEqual(output);
+  const events=new FsEventStore(f.tasksRoot);
+  await events.append(run.task_id,{kind:"pipeline",event:{schema_version:1,sequence:0,type:"pipeline.completed",timestamp:clock.now().toISOString(),output}});
+  const detail=projectHistoryBundle({run,metadata:await f.tasks.loadMetadata(run.task_id),events:await events.read(run.task_id),artifacts:await f.artifacts.list(run.task_id),storyboard:undefined});
+  expect(detail.summary).toMatchObject({stage_preview:true,has_final_video:false});
+  expect(detail.final_media?.digest).toBe(output.final_video.digest);
+  expect((await f.sessions.get(f.request.task_session_id))?.document).toEqual(f.request.document);
+  expect(f.observations).toMatchObject({videos:1,thumbnails:1});
+},90000);
+
+it("rejects partial work for export before probing or materializing sources", async () => {
+  const f = await integrationFixture(false, false, false, false, false, false, true);
+  const { admission } = await f.admitParent();
+  const { variant, ...prepared } = f.prepared.preparation;
+  await expect(f.host().sourceAuthority.prepare({
+    schema_version: 1, id: prepared.id, parent_operation_id: admission.operation_id,
+    expected_parent_digest: compositionDigest(admission), task_session_id: admission.task_session_id,
+    work: { kind: "existing", revision: admission.document.revision },
+    variant: { id: "authored", revision: variant.revision, purpose: "export", kind: variant.kind, policy_version: variant.policy_version, title_policy: variant.title_policy },
+    styles: prepared.styles, origins: prepared.origins,
+  }, signal())).rejects.toThrow("composition_final_incomplete_coverage_denied");
+  expect(f.observations).toMatchObject({ probes: 0, videos: 0, thumbnails: 0 });
+});
 
 import { type ResourceOwnerCommit } from "@onepix/application";
 import { styleProfileBodySchema } from "@onepix/domain";

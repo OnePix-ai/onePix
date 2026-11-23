@@ -75,13 +75,34 @@ export const decodedVisualEvidenceSchema=z.object({
  intervals:z.array(z.object({start_frame:integer,end_frame:positive,start_pts:tick,end_pts:tick,classification:z.enum(["dark","low-information"]),status:z.literal("concern")}).strict()).max(compositionLimits.maxFrames),
 }).strict().refine(value=>value.frames.length===value.coverage.examined_frames&&value.intervals.every(interval=>interval.start_frame<interval.end_frame&&interval.end_frame<=value.frames.length&&BigInt(interval.start_pts)<BigInt(interval.end_pts)),"decoded_visual_coverage_mismatch");
 export type DecodedVisualEvidence=z.infer<typeof decodedVisualEvidenceSchema>;
+const mixAmplitude = z.number().finite().nonnegative();
+const compositionAudioMixWindowSchema = z.object({
+  clip_id: id,
+  start_sample: integer,
+  end_sample: positive,
+  rms: mixAmplitude,
+  peak: mixAmplitude,
+  longest_digital_silence_samples: integer,
+}).strict().refine(window => window.start_sample < window.end_sample && window.rms <= window.peak &&
+  window.longest_digital_silence_samples <= window.end_sample - window.start_sample, "audio_mix_window_invalid");
+export type CompositionAudioMixWindow = z.infer<typeof compositionAudioMixWindowSchema>;
+
+const compositionAudioEvidenceSchema = z.object({
+  sample_rate: z.literal(48000), channels: z.literal(2), content_samples: positive,
+  pre_encode_samples: positive, pre_encode_digest: sha256Schema, decoded_samples: positive,
+  terminal_padding_samples: integer.max(1023), padding_peak: mixAmplitude, padding_rms: mixAmplitude,
+  mix_windows: z.array(compositionAudioMixWindowSchema).min(1).max(compositionLimits.maxClips).optional(),
+}).strict().refine(audio => !audio.mix_windows ||
+  audio.pre_encode_samples === audio.content_samples &&
+  new Set(audio.mix_windows.map(window => window.clip_id)).size === audio.mix_windows.length &&
+  audio.mix_windows.at(-1)?.end_sample === audio.content_samples &&
+  audio.mix_windows.every((window, index, windows) => window.start_sample === (windows[index - 1]?.end_sample ?? 0)),
+"audio_mix_window_coverage_mismatch");
+
 export const compositionEvidenceSchema = z.object({
   schema_version: z.literal(1), work: z.object({ id, revision: integer }).strict(),
   video: z.object({ width: positive, height: positive, frames: positive.max(compositionLimits.maxFrames), fps: rational }).strict(),
-  audio: z.object({ sample_rate: z.literal(48000), channels: z.literal(2), content_samples: positive,
-    pre_encode_samples: positive, pre_encode_digest: sha256Schema, decoded_samples: positive,
-    terminal_padding_samples: integer.max(1023), padding_peak: z.number().finite().nonnegative(), padding_rms: z.number().finite().nonnegative(),
-  }).strict().nullable(),
+  audio: compositionAudioEvidenceSchema.nullable(),
   motion: z.array(z.object({ shot_id: id, clip_ids: z.array(id).min(1).max(compositionLimits.maxClips), compared_frames: positive, sample_width: z.literal(64), sample_height: z.literal(64), max_mean_difference: z.number().finite().nonnegative(), threshold: z.literal(0.5), moving: z.boolean() }).strict()).max(compositionLimits.maxClips),
   sources: z.array(compositionSourceBindingSchema).max(compositionLimits.maxSources),
   rasters: z.array(z.object({ id, artifact: artifactRefSchema, revision: integer, measurement_ref: resourceRefSchema.optional() }).strict()).max(1024),

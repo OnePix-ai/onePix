@@ -35,6 +35,32 @@ it("fails actual output mismatch and visual holes; missing decoded evidence neve
  const findings=assess(input);expect(findings.find(row=>row.category==="output-profile")?.status).toBe("fail");expect(findings.find(row=>row.category==="timeline")?.status).toBe("fail");expect(findings.find(row=>row.category==="blank-frames")?.status).toBe("not-covered");
 });
 
+it("reports exact mix windows and keeps spoken content unassessed",()=>{
+ const input=fixture();
+ const mix_windows=[
+  {clip_id:"clip_1",start_sample:0,end_sample:320000,rms:0.25,peak:0.5,longest_digital_silence_samples:0},
+  {clip_id:"clip_2",start_sample:320000,end_sample:640000,rms:0,peak:0,longest_digital_silence_samples:320000},
+  {clip_id:"clip_3",start_sample:640000,end_sample:960000,rms:0.125,peak:0.25,longest_digital_silence_samples:4800},
+ ];
+ input.evidence.audio={sample_rate:48000,channels:2,content_samples:960000,pre_encode_samples:960000,
+  pre_encode_digest:"a".repeat(64),decoded_samples:960000,terminal_padding_samples:0,padding_peak:0,padding_rms:0};
+ const archived=assess(input);
+ Object.assign(input.evidence.audio,{mix_windows});
+ const findings=assess(input);
+ const mix=findings.filter(row=>row.id.startsWith("audio_mix_window_"));
+ expect(mix).toHaveLength(3);
+ expect(mix[1]).toMatchObject({category:"audio-content",status:"pass",targets:[{kind:"clip",id:"clip_2"}],
+  interval:{time_base:{numerator:1,denominator:48000},start_pts:"320000",end_pts:"640000"},
+  coverage:{kind:"complete",examined_frames:200,total_frames:200}});
+ expect(mix[0]!.explanation).toContain("-12.04 dBFS");
+ expect(findings.filter(row=>!row.id.startsWith("audio_mix_window_"))).toEqual(archived);
+ expect(findings.find(row=>row.id==="audio_content_unavailable")?.status).toBe("not-covered");
+ const options={reservedFindingSlots:1024-archived.length-1};
+ expect(media.assessCompositionQuality(input,options)).toEqual([...archived,mix[0]]);
+ mix_windows[1]!.clip_id="unknown_clip";
+ expect(()=>assess(input)).toThrow("quality_audio_mix_window_mismatch");
+});
+
 it("recomputes original metadata-title findings only with an authenticated host producing policy",()=>{
  const input=fixture();delete input.document.shots[0]!.recipe;
  const current=media.assessCompositionQuality(input);expect(current.some(row=>row.id==="text_title_shot_1")).toBe(false);

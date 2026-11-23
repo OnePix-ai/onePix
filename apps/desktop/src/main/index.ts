@@ -64,8 +64,10 @@ import {
   MessageChannelMain,
   Menu,
   app,
+  clipboard,
   dialog,
   ipcMain,
+  nativeImage,
   protocol,
   powerSaveBlocker,
   session,
@@ -1417,6 +1419,11 @@ async function bootstrap(): Promise<void> {
     creationFiles,
     workspace: workspaceAuthority,
     projectInformation,
+    copyVideoScreenshot(png) {
+      const image = nativeImage.createFromBuffer(png);
+      if (image.isEmpty()) throw Error("Screenshot could not be decoded");
+      clipboard.writeImage(image);
+    },
     cliSkill,
     providerCatalog,
     ...(standardPipelineE2eFixtures

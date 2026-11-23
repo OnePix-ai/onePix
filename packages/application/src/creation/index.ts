@@ -53,7 +53,7 @@ export {
   type CreationOperationAuthorizationPort,
   type CreationOperationLookup,
 } from "./operation-service.js";
-export { compositionRequestSchema, compositionAdmissionSchema, compositionSourcePinSchema, compositionPublicationSchema, compositionProbeReceiptSchema, compositionStylePinSchema, compositionVariantSchema, selectedCompositionArtifacts, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionSourcePin, type CompositionPublication, type CompositionProbeReceipt, type CompositionProbeValue, type CreationCompositionStore, type CreationCompositionAuthority, type CreationCompositionSourcePort } from "./composition-contracts.js";
+export { compositionRequestSchema, compositionAdmissionSchema, compositionSourcePinSchema, compositionPublicationSchema, compositionProbeReceiptSchema, compositionStylePinSchema, compositionVariantSchema, compositionDocumentForVariant, selectedCompositionArtifacts, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionSourcePin, type CompositionPublication, type CompositionProbeReceipt, type CompositionProbeValue, type CreationCompositionStore, type CreationCompositionAuthority, type CreationCompositionSourcePort } from "./composition-contracts.js";
 export { CreationCompositionService } from "./composition-service.js";
 export { canonicalCreationValue } from "./contracts.js";
 export {qualityRenderInputs,qualityAssetInputs,qualityWorkInputs,qualityWorkCorresponds,qualityRepairInput} from "./quality-inputs.js";

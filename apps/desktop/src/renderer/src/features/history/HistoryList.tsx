@@ -172,7 +172,7 @@ function HistoryRow({
           <span className="history-row-flags">
             {item.persistence_warning ? <span>{t("history.storageWarning")}</span> : null}
             {item.resumable ? <span>{t("history.resumable")}</span> : null}
-            {item.has_final_video ? <span>{t("history.finalVideo")}</span> : null}
+            {item.stage_preview ? <span>{t("history.stagePreview")}</span> : item.has_final_video ? <span>{t("history.finalVideo")}</span> : null}
           </span>
         </span>
         <ChevronRight aria-hidden="true" size={18} />

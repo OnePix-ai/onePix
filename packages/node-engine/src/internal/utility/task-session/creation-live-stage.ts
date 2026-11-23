@@ -12,13 +12,15 @@ import { requireVideoCreationDocument } from "@onepix/domain";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
 import {assertContinuityNativeProductionForPlanning,assertContinuityAuthoring,assertCreationContinuityReady,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
 import {providerConfigSnapshotSchema} from "@onepix/model-ports";
+import {compositionLimits,mediaLimits} from "@onepix/media";
 import { resolveCreationWorkspaceArtifact } from "./creation-source-adoption.js";
 import { resolveCreationResearchArtifact } from "./creation-research-artifacts.js";
 import { currentCreationIntent } from "./creation-intent.js";
 import { z } from "zod";
-import { selectedCompositionArtifacts } from "@onepix/application";
+import { compositionDocumentForVariant, compositionVariantSchema, selectedCompositionArtifacts } from "@onepix/application";
 import { FileProducerCheckpointStore } from "@onepix/persistence";
 import type { AgentCommandDefinition } from "@onepix/agent-execution";
+import { projectProductionContinuation } from "@onepix/agent-execution";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, inheritPipelineVisualIntent, CreationOperationService, type CreationStateV2, type PrepareCreationOperationInput, type CreationOperationLookup } from "@onepix/application";
 import { CreationExecutionInputFailure,agentExecutionRequestSchema } from "@onepix/agent-planning";
@@ -102,7 +104,7 @@ export class DesktopCreationLiveStage {
    const original=await this.entry.admissions.get(operation.id);
    if(original&&!("kind" in original.request)&&original.request.pipeline_id==="asset.analysis"){
     const input=creationAssetAnalysisInputSchema.parse(original.request.input);
-    if(input.mode==="video"&&input.source.kind==="composition-publication"&&same(input.source.artifact,artifact))return;
+    if(input.mode==="video"&&!input.transition_frames&&!input.video_frame_range&&input.source.kind==="composition-publication"&&same(input.source.artifact,artifact))return;
    }
   }
   const source=await quality.analysisSource(state.session.task_session_id,artifact,signal);
@@ -152,7 +154,7 @@ export class DesktopCreationLiveStage {
     if(admission.operation_id!==producer.id){
      if("kind"in admission.request||admission.request.pipeline_id!=="asset.analysis"||!same(admission.document,fresh.document))return false;
      const input=creationAssetAnalysisInputSchema.parse(admission.request.input);
-     if(input.mode!=="video"||input.source.kind!=="composition-publication"||input.source.proof.publication.parent_operation_id!==producer.id||input.source.proof.work.digest!==digest(fresh.document)||!outputs.some(ref=>same(ref,input.source.kind==="composition-publication"?input.source.artifact:undefined)))return false;
+     if(input.mode!=="video"||input.transition_frames||input.video_frame_range||input.source.kind!=="composition-publication"||input.source.proof.publication.parent_operation_id!==producer.id||input.source.proof.work.digest!==digest(fresh.document)||!outputs.some(ref=>same(ref,input.source.kind==="composition-publication"?input.source.artifact:undefined)))return false;
      if(assessed){const quality=await this.entry.dependencies.quality?.current(admission.task_session_id,signal);if(!quality||quality.status!=="current"||!same(quality.publication.output,input.source.artifact)||!quality.report.analysis?.some(row=>row.operation_id===admission.operation_id))return false;}
     }
     return true;
@@ -175,7 +177,7 @@ export class DesktopCreationLiveStage {
   }
   if(operation.capability!=="asset.analysis"||operation.status!=="failed"||"kind" in admission.request||admission.request.pipeline_id!=="asset.analysis")return;
   const input=creationAssetAnalysisInputSchema.parse(admission.request.input),current=await this.entry.dependencies.quality?.current(admission.task_session_id,signal);
-  if(input.mode!=="video"||input.source.kind!=="composition-publication"||!current||current.status!=="current"||!same(input.source.artifact,current.publication.output)||!same(admission.document,state.document))return;
+  if(input.mode!=="video"||input.transition_frames||input.video_frame_range||input.source.kind!=="composition-publication"||!current||current.status!=="current"||!same(input.source.artifact,current.publication.output)||!same(admission.document,state.document))return;
   await this.finishContinuityAnalysis(admission,signal,false);return {status:"unavailable"};
  };
  async verify(admission: CreationAdmissionV2, fresh: boolean) {
@@ -284,6 +286,7 @@ export class DesktopCreationLiveStage {
   if(command.mode==="document"){const proof=await resolveCreationDocumentSource(this.entry,state.session.task_session_id,command.import_operation_id,command.document);if(proof.byte_count>scope.limits.max_source_bytes)throw Error("creation_analysis_source_denied");return creationAssetAnalysisInputSchema.parse({comparisons:[],schema_version:2,source:{kind:"workspace-document",proof},mode:command.mode,question:command.question,...(selection?{selection}:{}),authorization_digest:digest(scope),limits:scope.limits,deadline:new Date(Date.parse(at)+scope.limits.max_duration_ms).toISOString()});}
   const remaining=Math.min(scope.limits.max_duration_ms,Date.parse(at)+scope.limits.max_duration_ms-this.entry.dependencies.clock.now().getTime());if(remaining<=0)throw Error("creation_analysis_deadline_expired");
   const signal=AbortSignal.timeout(remaining);
+  const due=new Date(Date.parse(at)+scope.limits.max_duration_ms).toISOString();
   const resolve=async(artifact:import("@onepix/domain").ArtifactRef)=>{
    // Production origins resolve before workspace adoption; an existing file never invents workspace authority.
    const generated=await this.entry.dependencies.analysis?.source?.(state.session.task_session_id,artifact,signal);
@@ -296,9 +299,16 @@ export class DesktopCreationLiveStage {
    const source=await this.entry.dependencies.quality?.analysisSource?.(state.session.task_session_id,artifact,signal);
    if(!source||source.proof.record.size>scope.limits.max_source_bytes||source.proof.work.digest!==digest(state.document))throw Error("creation_analysis_source_denied");return source;
   };
-  const source=await resolve(command.artifact),comparisons=[];
+  const scopedVideo=command.transition_frames||command.video_frame_range;
+  const resolveCurrentComposition=async()=>{
+   const source=await this.entry.dependencies.quality?.analysisSource?.(state.session.task_session_id,command.artifact,signal);
+   const byteLimit=scopedVideo?compositionLimits.maxSourceBytes:mediaLimits.downloadBytes;
+   if(!source||source.proof.record.size>byteLimit||source.proof.work.digest!==digest(state.document))throw Error("creation_analysis_source_denied");
+   return source;
+  };
+  const source=await (command.audio_range||scopedVideo?resolveCurrentComposition():resolve(command.artifact)),comparisons=[];
   for(const item of command.comparisons??[])comparisons.push({role:item.role,purpose:item.purpose,source:await resolve(item.artifact)});
-  return creationAssetAnalysisInputSchema.parse({schema_version:2,source,comparisons,mode:command.mode,question:command.question,selection,authorization_digest:digest(scope),limits:scope.limits,deadline:new Date(Date.parse(at)+scope.limits.max_duration_ms).toISOString()});
+  return creationAssetAnalysisInputSchema.parse({schema_version:2,source,comparisons,mode:command.mode,question:command.question,selection,...(command.audio_range?{audio_range:command.audio_range}:{}),...(command.transition_frames?{transition_frames:command.transition_frames}:{}),...(command.video_frame_range?{video_frame_range:command.video_frame_range}:{}),authorization_digest:digest(scope),limits:scope.limits,deadline:due});
  }
  project=async(operationId:string)=>{
   const admission=await this.entry.admissions.get(operationId);if(!admission)throw Error("analysis_original_missing");
@@ -307,7 +317,7 @@ export class DesktopCreationLiveStage {
   if(terminal?.kind!=="pipeline"||terminal.event.type!=="pipeline.completed")throw Error("analysis_completed_evidence_missing");
   const output=creationAssetAnalysisOutputSchema.parse(terminal.event.output);
   let quality_report:unknown;
-  if(result.source.source.kind==="composition-publication"){
+  if(result.mode==="video"&&!result.source.video_snapshot&&result.source.source.kind==="composition-publication"){
    const state=await this.entry.sessions.get(admission.task_session_id);
    if(state&&same(state.document,admission.document)){
     const quality=this.entry.dependencies.quality;if(!quality?.publishAnalysis)throw Error("quality_analysis_publication_unavailable");
@@ -318,7 +328,7 @@ export class DesktopCreationLiveStage {
   }
   // The immutable resource retains complete proof; model observations have a separate small projection.
   const source=result.source.source.kind==="workspace-document"?{kind:"workspace-document" as const,proof:{resource:result.source.source.proof.resource,import_operation_id:result.source.source.proof.import_operation_id,relative_path:result.source.source.proof.relative_path}}:result.source.source.kind==="composition-publication"?{kind:"composition-publication" as const,artifact:result.source.source.artifact}:result.source.source;
-  return {schema_version:2,...(quality_report?{quality_report}:{}),proof_location:"result_ref",omitted_fields:["host_authority_proof","full_materialization_proof"],task_id:result.task_id,result_ref:output.result_ref,input_digest:result.input_digest,mode:result.mode,source:{source,target:result.source.target,byte_count:result.source.byte_count},text:result.text.slice(0,4096),description:result.description.slice(0,1024),text_truncated:result.text.length>4096,full_text_utf16_length:result.text.length,basis:result.basis,confidence:result.confidence,coverage:result.coverage,...(result.image?{image:result.image}:{}),...(result.ocr?{ocr:{...result.ocr,text:result.ocr.text.slice(0,4096),regions:result.ocr.regions.slice(0,16).map(region=>({...region,text:region.text.slice(0,256)})),regions_truncated:result.ocr.regions.length>16,region_text_limit:256}}:{}),...(result.video?{video:{...result.video,scenes:result.video.scenes.map(scene=>({...scene,description:scene.description.slice(0,512)})),scene_description_limit:512}}:{}),adapter:result.adapter,provider_result_refs:result.provider_result_refs,diagnostics:result.diagnostics.slice(0,8).map(value=>value.slice(0,256)),...(result.document?{document:{...result.document,paragraphs:result.document.paragraphs.slice(0,32),paragraph_count:result.document.paragraphs.length,paragraphs_truncated:result.document.paragraphs.length>32,paragraph_range_unit:"utf16-extracted-text",paragraph_end:"exclusive"}}:{})};
+  return {schema_version:2,...(quality_report?{quality_report}:{}),proof_location:"result_ref",omitted_fields:["host_authority_proof","full_materialization_proof"],task_id:result.task_id,result_ref:output.result_ref,input_digest:result.input_digest,mode:result.mode,source:{source,target:result.source.target,byte_count:result.source.byte_count},text:result.text.slice(0,4096),description:result.description.slice(0,1024),text_truncated:result.text.length>4096,full_text_utf16_length:result.text.length,basis:result.basis,confidence:result.confidence,coverage:result.coverage,...(result.audio_range?{audio_range:{...result.audio_range,authored_captions:result.audio_range.authored_captions.slice(0,16).map(cue=>({...cue,text:cue.text.slice(0,512)}))}}:{}),...(result.image?{image:result.image}:{}),...(result.ocr?{ocr:{...result.ocr,text:result.ocr.text.slice(0,4096),regions:result.ocr.regions.slice(0,16).map(region=>({...region,text:region.text.slice(0,256)})),regions_truncated:result.ocr.regions.length>16,region_text_limit:256}}:{}),...(result.video?{video:{...result.video,scenes:result.video.scenes.map(scene=>({...scene,description:scene.description.slice(0,512)})),scene_description_limit:512}}:{}),adapter:result.adapter,provider_result_refs:result.provider_result_refs,diagnostics:result.diagnostics.slice(0,8).map(value=>value.slice(0,256)),...(result.document?{document:{...result.document,paragraphs:result.document.paragraphs.slice(0,32),paragraph_count:result.document.paragraphs.length,paragraphs_truncated:result.document.paragraphs.length>32,paragraph_range_unit:"utf16-extracted-text",paragraph_end:"exclusive"}}:{})};
  };
  private async bind(admission: CreationAdmissionV2) {
   const workspace=await this.entry.dependencies.workspaces.load(admission.task_id);
@@ -328,8 +338,14 @@ export class DesktopCreationLiveStage {
  private async compose(raw: unknown,state:CreationStateV2,task_id:string,operation_id:string) {
   const input=composeCommandInput.parse(raw),preparation=this.entry.dependencies.compositionPreparation;
   if(!preparation)throw Error("creation_composition_host_unavailable");
+  const original=requireVideoCreationDocument(state.document), progress=projectProductionContinuation(state);
+  if(input.purpose==="export"&&progress?.shots.some(shot=>["missing","placeholder","motion_required"].includes(shot.status)))throw Error("creation_composition_required_shots_pending");
+  const prefix=input.purpose==="preview"&&input.coverage==="ready-prefix";
+  if(prefix&&!progress?.preview_prefix)throw Error("creation_composition_ready_prefix_missing");
+  const variant=compositionVariantSchema.parse({id:prefix?"ready_prefix":"authored",revision:0,kind:"authored",purpose:input.purpose,policy_version:"composition-v1",title_policy:"first_visual_shot",...(prefix?{preview_prefix_frames:progress?.preview_prefix?.duration_frames}:{})});
+  const document=compositionDocumentForVariant(original,variant);
   const captures=new FileProducerCheckpointStore(this.entry.dependencies.root),origins=[];
-  const selectedArtifacts=selectedCompositionArtifacts(requireVideoCreationDocument(state.document));
+  const selectedArtifacts=selectedCompositionArtifacts(document);
   if(!selectedArtifacts.length)throw Error("creation_composition_sources_missing");
   for(const selected of selectedArtifacts){
     if(typeof selected.content==="string")throw Error("creation_composition_media_required");
@@ -345,7 +361,7 @@ export class DesktopCreationLiveStage {
     if(!producer||!capture||capture.producer.operation_id!==producer.operation_id||capture.producer.identity_digest!==producer.identity_digest||capture.producer.input_digest!==producer.input_digest)throw Error("creation_composition_original_source_missing");
     origins.push({artifact:{id:selected.id,revision:selected.revision},producer_operation_id:producer.operation_id,checkpoint_digest:capture.checkpoint_digest});
   }
-  const prepared=await preparation.prepare({schema_version:1,id:`compose_${digest(operation_id).slice(0,40)}`,task_id,task_session_id:state.session.task_session_id,operation_id,scope:state.session.scope==="global"?{kind:"global"}:{kind:"project",project_id:state.session.project_id},document:state.document,variant:{id:"authored",revision:0,kind:"authored",purpose:input.purpose,policy_version:"composition-v1",title_policy:"first_visual_shot"},styles:state.document.resource_bindings.filter(item=>item.ref.kind==="style").map(item=>({ref:item.ref,...(item.target_shot_id?{target_shot_id:item.target_shot_id}:{}),selection:{kind:"authored"}})),origins});
+  const prepared=await preparation.prepare({schema_version:1,id:`compose_${digest(operation_id).slice(0,40)}`,task_id,task_session_id:state.session.task_session_id,operation_id,scope:state.session.scope==="global"?{kind:"global"}:{kind:"project",project_id:state.session.project_id},document:original,variant,styles:document.resource_bindings.filter(item=>item.ref.kind==="style").map(item=>({ref:item.ref,...(item.target_shot_id?{target_shot_id:item.target_shot_id}:{}),selection:{kind:"authored"}})),origins});
   return prepared.input;
  }
  /** A fresh explicit intent can replace a terminal producer pointer, not its
@@ -386,10 +402,13 @@ export class DesktopCreationLiveStage {
  }
 }
 
-const composeCommandInput=z.object({purpose:z.enum(["preview","export"])}).strict();
+const composeCommandInput=z.discriminatedUnion("purpose",[
+ z.object({purpose:z.literal("preview"),coverage:z.literal("ready-prefix").optional()}).strict(),
+ z.object({purpose:z.literal("export")}).strict(),
+]);
 /** This registered media command is dispatched through the same stage operation owner. */
 export function createCreationComposeCommand(): AgentCommandDefinition<z.infer<typeof composeCommandInput>,unknown> {
- return {id:"creation.compose",version:"1.0.0",description:"Compose the current selected shots and independent audio through the deterministic media kernel. Preserves exact work and source revisions.",sideEffect:"external-cost",approval:"always",idempotency:"keyed",inputSchema:composeCommandInput,outputSchema:z.unknown(),execute:async()=>{throw Error("creation_operation_required");}};
+ return {id:"creation.compose",version:"1.0.0",description:"Compose the current selected shots and independent audio through the deterministic media kernel. For a partial work, purpose=preview with coverage=ready-prefix previews only consecutive ready shots from the beginning; it cannot deliver a final video. Preserves exact work and source revisions.",sideEffect:"external-cost",approval:"always",idempotency:"keyed",inputSchema:composeCommandInput,outputSchema:z.unknown(),execute:async()=>{throw Error("creation_operation_required");}};
 }
 
-export function createCreationAnalysisCommand():AgentCommandDefinition<unknown,unknown>{return {id:"creation.asset.analyze",version:"1.0.0",description:"Understand an exact adopted source or current authenticated composed video using the originally authorized vision, transcription or document capability. Returns bounded source-grounded observations; inference confidence is unknown. Supply the actual artifact, supported mode and question; a composed video cannot be transcribed as audio.",sideEffect:"external-cost",approval:"always",idempotency:"keyed",inputSchema:creationAssetAnalysisCommandSchema,outputSchema:z.unknown(),execute:async()=>{throw Error("creation_operation_required");}};}
+export function createCreationAnalysisCommand():AgentCommandDefinition<unknown,unknown>{return {id:"creation.asset.analyze",version:"1.0.0",description:"Understand an exact adopted source or current authenticated composed video using the originally authorized vision, transcription or document capability. Returns bounded source-grounded observations; inference confidence is unknown. Use the exact artifact and a focused question. On current compositions, transcription accepts audio_range {start_ms,end_ms} for up to 30 seconds. Video accepts video_frame_range {start_frame,end_frame} or transition_frames at exact adjacent shot boundaries. Ranges are half-open.",sideEffect:"external-cost",approval:"always",idempotency:"keyed",inputSchema:creationAssetAnalysisCommandSchema,outputSchema:z.unknown(),execute:async()=>{throw Error("creation_operation_required");}};}

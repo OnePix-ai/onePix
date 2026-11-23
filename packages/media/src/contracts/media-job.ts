@@ -444,8 +444,12 @@ export const mediaJobSchema = z.discriminatedUnion("kind", [
   z.object({ ...compositionJobFields, output: videoIntendedArtifactSchema }).strict(),
   probeJobSchema,
   z.object({kind:z.literal("imagePreview"),operation:z.literal("decode_bounded_image"),image:mediaRefSchema,output:imageIntendedArtifactSchema}).strict().refine(value=>value.image.task_id===value.output.task_id,"Image preview task mismatch"),
-  z.object({kind:z.literal("sampleFrames"),operation:z.literal("sample_native_frames"),video:mediaRefSchema,timestamps_ms:z.array(z.number().int().nonnegative().max(120000)).min(1).max(12),outputs:z.array(imageIntendedArtifactSchema).min(1).max(12)}).strict().superRefine((value,ctx)=>{if(value.timestamps_ms.length!==value.outputs.length||new Set(value.outputs.map(output=>output.id)).size!==value.outputs.length||value.outputs.some(output=>output.task_id!==value.video.task_id)||value.timestamps_ms.some((value,index,all)=>index>0&&value<=all[index-1]!))ctx.addIssue({code:"custom",message:"Invalid frame sampling request"});}),
+  z.object({kind:z.literal("sampleFrames"),operation:z.literal("sample_native_frames"),video:mediaRefSchema,scope:z.literal("composition").optional(),timestamps_ms:z.array(z.number().int().nonnegative().max(compositionLimits.maxDurationSeconds*1000)).min(1).max(12),outputs:z.array(imageIntendedArtifactSchema).min(1).max(12)}).strict().superRefine((value,ctx)=>{if(value.timestamps_ms.length!==value.outputs.length||new Set(value.outputs.map(output=>output.id)).size!==value.outputs.length||value.outputs.some(output=>output.task_id!==value.video.task_id)||value.timestamps_ms.some((ms,index,all)=>(index>0&&ms<=all[index-1]!)||(!value.scope&&ms>120000)))ctx.addIssue({code:"custom",message:"Invalid frame sampling request"});}),
   z.object({kind:z.literal("detectSceneCuts"),operation:z.literal("detect_native_cut_candidates"),video:mediaRefSchema,threshold:z.number().finite().min(0).max(1),max_candidates:z.number().int().positive().max(12)}).strict(),
+  z.object({
+    kind: z.literal("extractAudioRange"), operation: z.literal("extract_published_audio_range"), video: mediaRefSchema,
+    start_sample: z.number().int().nonnegative(), end_sample: z.number().int().positive().max(compositionLimits.maxDurationSeconds * 48000),
+  }).strict().refine(({start_sample,end_sample})=>end_sample>start_sample&&end_sample-start_sample<=30*48000,"Invalid published audio interval"),
   compositionThumbnailJobSchema,
   extractFrameJobSchema,
   segmentJobSchema,

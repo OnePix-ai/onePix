@@ -13,19 +13,22 @@ export function inheritFailedContinueMotion(execution:AgentExecutionRequestV1,sc
  const parsedOriginal=originalInput&&"authoring"in originalInput?pipelineAuthoringSchema.safeParse(originalInput.authoring):undefined;
  const originalAuthoring=parsedOriginal?.success?parsedOriginal.data:undefined;
  const required=originals.filter(shot=>shot.visual_requirement?.motion==="required"||scope.document.shots.find(original=>original.id===shot.id)?.visual_requirement?.motion==="required");
- if(!required.length)return execution;
+ const continuation=execution.kind==="standard"&&execution.kind===scope.production.effective.pipeline_id
+  ? projectProductionContinuation({document:current,production_phase:{production:scope.production}}) : undefined;
+ if(continuation&&continuation.shots.some(shot=>(shot.status==="ready_image"||shot.status==="ready_video")&&
+   !continuation.reuse.some(reused=>reused.shot_id===shot.shot_id)))reject(["input","authoring","shots"]);
+ if(!required.length&&!continuation?.reuse.length)return execution;
  if((execution.kind!=="standard"&&execution.kind!=="asset-based")||execution.kind!==scope.production.effective.pipeline_id)reject(["kind"]);
  const authoring=execution.input.authoring;
  if(!authoring)reject(["input","authoring"]);
  const shots:PipelineAuthoredShot[]=authoring.shots??originals.map(shot=>({id:shot.id,visual_kind:authoring.visual_kind,duration_frames:shot.duration_frames}));
  if(shots.length!==originals.length||shots.some((shot,index)=>shot.id!==originals[index]?.id))reject(["input","authoring","shots"]);
- const continuation=execution.kind==="standard" ? projectProductionContinuation({document:current,production_phase:{production:scope.production}}) : undefined;
  const inherited=shots.map((shot,index)=>{
   const adopted=continuation?.reuse.find(candidate=>candidate.shot_id===shot.id);
   const selected=adopted&&current.artifacts.find(artifact=>artifact.id===adopted.source_work.id&&artifact.revision===adopted.source_work.revision);
   if(adopted&&selected&&(selected.kind==="image"||selected.kind==="video")){
    const currentShot=current.shots.find(candidate=>candidate.id===shot.id)!;
-   const { source: _source, source_artifact: _artifact, selection: _selection, animation: _animation, image_size: _imageSize, video_size: _videoSize, source_audio: _audio, ...rest }=shot;
+   const { source: _source, source_artifact: _artifact, selection: _selection, animation: _animation, image_size: _imageSize, video_size: _videoSize, source_audio: _audio, visual_motion: _motion, ...rest }=shot;
    return {...rest,visual_kind:selected.kind,source_work:adopted.source_work,duration_frames:adopted.duration_frames,
     source_in_frame:adopted.source_in_frame,...(adopted.source_audio?{source_audio:adopted.source_audio}:{}),
     ...(currentShot.visual_motion?{visual_motion:currentShot.visual_motion}:{})};

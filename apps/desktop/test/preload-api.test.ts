@@ -404,6 +404,7 @@ class FakeIpcRendererPort implements IpcRendererPort {
 function responseFor(channel: IpcChannel, request: unknown): unknown {
   switch (channel) {
     case ipcChannels.appOpenRepository:
+    case ipcChannels.appCopyVideoScreenshot:
       return { ok: true, value: {} };
     case ipcChannels.batchCancel:
     case ipcChannels.batchSubscribe:
@@ -710,6 +711,16 @@ describe("createOnePixApi", () => {
     expect(port.invocations).toEqual([{
       channel: ipcChannels.appOpenRepository,
       request: {},
+    }]);
+  });
+
+  it("forwards screenshot bytes through the dedicated app channel", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    await expect(api.app.copyVideoScreenshot("cG5n")).resolves.toBeUndefined();
+    expect(port.invocations).toEqual([{
+      channel: ipcChannels.appCopyVideoScreenshot,
+      request: { png_base64: "cG5n" },
     }]);
   });
 

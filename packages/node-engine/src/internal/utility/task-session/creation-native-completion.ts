@@ -56,7 +56,7 @@ export async function finishNativeCreationCompletion(entry:CompletionOwner,id:st
  if(!original||intentDigest(original)!==intentDigest(admission))return false;
  const result=creationOperationOutcomeSchema.parse(await entry.lookup(admission));
  if(!["succeeded","failed"].includes(result.status)||result.status!==operation.status||intentDigest(result)!==intentDigest(operation.outcome))return false;
- if(result.status==="succeeded")for(const artifact of result.artifacts)if(!await entry.verifyOriginalFinalArtifact(artifact))return false;
+ if(result.status==="succeeded"&&!result.stage_preview)for(const artifact of result.artifacts)if(!await entry.verifyOriginalFinalArtifact(artifact))return false;
  const checked=preflightSafeJsonValue(result,{maxSerializedBytes:256*1024,maxArrayItems:4096,maxDepth:64,maxNodes:65536,maxObjectKeys:2048,maxStringBytes:256*1024});
  if(!checked.ok)return false;
  const terminal=events.findLast(event=>event.payload.type==="action.observation"&&event.payload.action_event_id===action.event_id&&["succeeded","failed"].includes(event.payload.status));

@@ -1926,6 +1926,24 @@ describe("registerIpcHandlers", () => {
     expect(capture).toHaveBeenCalledOnce();
     expect(harness.effects.projectCalls).toEqual([]);
   });
+  it("copies only a validated PNG from the trusted current app frame", async () => {
+    const {createCanvas}=await import("@napi-rs/canvas");
+    const png=createCanvas(4,4).toBuffer("image/png");
+    const harness=createHarness({ready:true});
+    const copy=vi.fn();
+    harness.dependencies.copyVideoScreenshot=copy;
+    registerIpcHandlers(harness.dependencies);
+    const capture=handlerFor(harness,ipcChannels.appCopyVideoScreenshot);
+    expect(await capture(harness.event,{png_base64:png.toString("base64")})).toEqual({ok:true,value:{}});
+    expect(copy).toHaveBeenCalledExactlyOnceWith(png);
+    expect(await capture(harness.event,{png_base64:"cG5n"})).toMatchObject({ok:false});
+    expect(await capture(harness.event,{png_base64:png.toString("base64"),path:"arbitrary.png"})).toMatchObject({ok:false});
+    harness.frame.url="https://untrusted.invalid/";
+    harness.frame.origin="https://untrusted.invalid";
+    expect(await capture(harness.event,{png_base64:png.toString("base64")})).toMatchObject({ok:false});
+    expect(copy).toHaveBeenCalledOnce();
+  });
+
   it("routes only the fixed repository-open command from a trusted sender", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);

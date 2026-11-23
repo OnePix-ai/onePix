@@ -6,7 +6,9 @@ import { artifactRecordSchema, artifactRefSchema, videoCreationDocumentSchema, c
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u);
 const revision = z.number().int().safe().nonnegative();
 export const compositionStylePinSchema = z.object({ target_shot_id: id.optional(), ref: resourceRevisionRefSchema.refine(ref => ref.kind === "style"), selection: z.discriminatedUnion("kind", [z.object({ kind: z.literal("authored") }).strict(), z.object({ kind: z.literal("default"), purpose: z.string().regex(/^[a-z][a-z0-9._-]{0,127}$/u) }).strict()]) }).strict();
-export const compositionVariantSchema = z.object({ id, revision, purpose: z.enum(["preview", "export"]), kind: z.literal("authored"), policy_version: z.literal("composition-v1"), title_policy: z.literal("first_visual_shot") }).strict();
+export const compositionVariantSchema = z.object({ id, revision, purpose: z.enum(["preview", "export"]), kind: z.literal("authored"), policy_version: z.literal("composition-v1"), title_policy: z.literal("first_visual_shot"), preview_prefix_frames: revision.min(1).optional() }).strict().refine(value =>
+  value.id === "ready_prefix" ? value.purpose === "preview" && value.preview_prefix_frames !== undefined : value.preview_prefix_frames === undefined,
+  "An adopted prefix may only be delivered as a preview");
 export const compositionAssetAdoptionOriginSchema=z.object({id:z.string().min(1).max(128),entry_id:z.string().min(1).max(128),receipt_digest:sha256Schema}).strict();
 const researchImport = z.object({ id: z.string().regex(/^import_[a-f0-9]{26}$/u), task_id: taskIdSchema, receipt_digest: sha256Schema }).strict();
 export const compositionRequestSchema = z.object({
@@ -69,4 +71,68 @@ export function selectedCompositionArtifacts(document: VideoCreationDocumentV2) 
     if (!artifact || artifact.kind === "text") throw Error("composition_selected_source_missing");
     return artifact;
   });
+}
+
+function coversVisualTimeline(clips: VideoCreationDocumentV2["timeline"]["clips"], end: number): boolean {
+  let boundary = 0;
+  for (const clip of clips) {
+    if (clip.start_frame !== boundary) return false;
+    boundary += clip.duration_frames;
+  }
+  return clips.length > 0 && boundary === end;
+}
+
+/** A preview-only derivative of immutable authored work. Source trims and complete
+ * shots retain their exact clocks, and the excluded tail is never selected. */
+export function compositionDocumentForVariant(document: VideoCreationDocumentV2, rawVariant: CompositionRequest["variant"]): VideoCreationDocumentV2 {
+  const { preview_prefix_frames: end, purpose } = compositionVariantSchema.parse(rawVariant);
+  if (end === undefined) {
+    if (purpose === "export") {
+      const clips = document.timeline.clips;
+      const shotIds = new Set(clips.map(clip => clip.shot_id));
+      if (document.shots.some(shot => !shotIds.has(shot.id)) || !coversVisualTimeline(clips, document.brief.output.duration_frames)) {
+        throw Error("composition_final_incomplete_coverage_denied");
+      }
+    }
+    return document;
+  }
+  const clips = document.timeline.clips.filter(clip => clip.start_frame < end);
+  const clipIds = new Set(clips.map(clip => clip.id));
+  const shotIds = new Set(clips.map(clip => clip.shot_id));
+  const shots = document.shots.slice(0, shotIds.size);
+  const authoredDuration = shots.reduce((duration, shot) => duration + shot.duration_frames, 0);
+  if (end > document.brief.output.duration_frames || authoredDuration !== end || shots.some(shot => !shotIds.has(shot.id)) ||
+      !coversVisualTimeline(clips, end)) {
+    throw Error("composition_ready_prefix_boundary_mismatch");
+  }
+  const audio_tracks = document.audio_tracks.map(track => {
+    const audioClips = track.clips.filter(clip => clip.start_frame < end).map(clip => {
+      if (clip.start_frame + clip.duration_frames <= end) return clip;
+      const duration_frames = end - clip.start_frame;
+      // A crossing envelope or sample-exact dialogue cannot be shortened by
+      // moving its authored ramp or changing its original voiced sample count.
+      if (clip.sample_timing || clip.gain_envelope || (clip.fade_in_frames ?? 0) > duration_frames ||
+          (clip.fade_out_frames ?? 0) > clip.duration_frames - duration_frames) throw Error("composition_ready_prefix_audio_boundary");
+      const { fade_out_frames: _removedFade, ...rest } = clip;
+      return { ...rest, duration_frames };
+    });
+    const { ducking, ...base } = track;
+    const ranges = ducking?.ranges.filter(range => range.start_frame < end);
+    if (ranges?.some(range => range.start_frame + range.duration_frames > end)) throw Error("composition_ready_prefix_audio_boundary");
+    return { ...base, clips: audioClips, ...(ducking && ranges?.length ? { ducking: { ...ducking, ranges } } : {}) };
+  });
+  const continuity = document.continuity;
+  const requirements = continuity?.requirements?.flatMap(requirement => {
+    const shot_ids = requirement.shot_ids.filter(id => shotIds.has(id));
+    return shot_ids.length ? [{...requirement, shot_ids}] : [];
+  });
+  const preview = videoCreationDocumentSchema.parse({ ...document, shots, audio_tracks,
+    brief: { ...document.brief, output: { ...document.brief.output, duration_frames: end, duration_tolerance_frames: 0 } },
+    timeline: { clips, ...(document.timeline.transitions ? { transitions: document.timeline.transitions.filter(transition => clipIds.has(transition.left_clip_id) && clipIds.has(transition.right_clip_id)) } : {}) },
+    resource_bindings: document.resource_bindings.filter(binding => !binding.target_shot_id || shotIds.has(binding.target_shot_id)),
+    ...(continuity && requirements ? { continuity: { ...continuity, requirements } } : {}),
+    ...(document.style_selection?.shots ? { style_selection: { ...document.style_selection, shots: document.style_selection.shots.filter(style => shotIds.has(style.shot_id)) } } : {}),
+  });
+  if (selectedCompositionArtifacts(preview).some(artifact => "placeholder" in artifact && artifact.placeholder)) throw Error("composition_ready_prefix_placeholder");
+  return preview;
 }

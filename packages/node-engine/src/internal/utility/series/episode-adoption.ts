@@ -104,6 +104,7 @@ export class NativeSeriesEpisodeAdoption {
     if (terminal?.kind !== "pipeline" || terminal.event.type !== "pipeline.completed") return undefined;
     const output = admission.request.pipeline_id === "creation.compose"
       ? creationCompositionOutputSchema.parse(terminal.event.output) : shortDramaPipelineOutputSchema.parse(terminal.event.output);
+    if ("variant" in output && output.variant.id === "ready_prefix") return undefined;
     const publication = "receipt_ref" in output ? output.receipt_ref : output.publication;
     if (output.task_id !== taskId || !same(output.final_video, assessment.subject.output) ||
         !same(publication, assessment.quality.origin.receipt)) return undefined;

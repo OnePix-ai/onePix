@@ -2,6 +2,7 @@ import { Camera, Download, Maximize, Minimize, Pause, Play, Volume2, VolumeX } f
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { MessageKey } from "../../localization/catalogs.js";
+import { readBlobDataUrl } from "./blob-data-url.js";
 import "./video-player.css";
 
 /** A verified constant frame rate for a clip whose timeline starts at zero. */
@@ -85,7 +86,10 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
   const [saving, setSaving] = useState(false);
   const [message, setMessage] = useState<MessageKey>();
   const rate = frameRate(fps);
-  const watchFrames = !!onCapture || !!rate;
+  const localPlayback = src.startsWith("onepix-media://") || src.startsWith("onepix-project://");
+  const copyScreenshot = localPlayback ? window.onePix?.app?.copyVideoScreenshot : undefined;
+  const captureAvailable = onCapture !== undefined || copyScreenshot !== undefined;
+  const watchFrames = captureAvailable || !!rate;
   const displayedIndex = rate && presentedTime !== undefined ? Math.round(presentedTime * rate.numerator / rate.denominator) : undefined;
 
   useEffect(() => {
@@ -172,7 +176,7 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
 
   function capture(): void {
     const media = video.current;
-    if (!media || !onCapture || capturing || !hasFrame || media.seeking) return;
+    if (!media || !captureAvailable || capturing || !hasFrame || media.seeking) return;
     setCapturing(true); setMessage(undefined);
     const encodeFrame = async (time: number, timestampSource: CapturedVideoFrame["timestampSource"]) => {
       try {
@@ -196,9 +200,16 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
         const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, "image/png"));
         if (!active.current) return;
         if (!blob) throw Error();
-        await onCapture({blob, width, height, timestampMs: Math.round(time * 1000), timestampSource,
-          ...(rate ? {fps:rate} : {}), ...(frameIndex===undefined?{}:{frameIndex})});
-        if (active.current) setMessage("videoPlayer.captured");
+        if (onCapture) {
+          await onCapture({blob, width, height, timestampMs: Math.round(time * 1000), timestampSource,
+            ...(rate ? {fps:rate} : {}), ...(frameIndex===undefined?{}:{frameIndex})});
+        } else if (copyScreenshot) {
+          const base64 = (await readBlobDataUrl(blob)).split(",", 2)[1];
+          if (!base64) throw Error("Screenshot bytes missing");
+          if (!active.current) return;
+          await copyScreenshot(base64);
+        }
+        if (active.current) setMessage(onCapture ? "videoPlayer.captured" : "videoPlayer.copied");
       } catch { if (active.current) setMessage("videoPlayer.captureFailed"); }
       finally { if (active.current) setCapturing(false); }
     };
@@ -217,7 +228,7 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
   const downloadLabel = t("videoPlayer.download");
   return <div ref={container} className={["video-player", className].filter(Boolean).join(" ")}>
     <video ref={video} aria-label={label} src={src} poster={poster} muted={muted} preload={preload} playsInline disablePictureInPicture
-      crossOrigin={onCapture ? "anonymous" : undefined} onClick={() => void togglePlay()} onLoadedMetadata={syncClock} onLoadedData={syncClock}
+      crossOrigin={captureAvailable ? "anonymous" : undefined} onClick={() => void togglePlay()} onLoadedMetadata={syncClock} onLoadedData={syncClock}
       onDurationChange={syncClock} onTimeUpdate={syncClock} onSeeking={invalidateFrame} onSeeked={syncClock} onEmptied={invalidateFrame}
       onPlay={() => setPlaying(true)} onPause={pause} onEnded={pause} onVolumeChange={e => { setSilent(e.currentTarget.muted); setVolume(e.currentTarget.volume); }} onRateChange={e => setSpeed(e.currentTarget.playbackRate)}
       onError={() => { invalidateFrame(); setPlaying(false); onError?.(); }} />
@@ -229,7 +240,7 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
         <span className="video-player-clock">{timestamp(time)} / {timestamp(duration)}</span>
         {displayedIndex !== undefined && <span className="video-player-frame" title={t("videoPlayer.frameNumbering")}>{t("videoPlayer.frame",{index:displayedIndex})}</span>}
         <span className="video-player-spacer" />
-        {onCapture && <Control label={t("videoPlayer.capture")} disabled={!hasFrame || capturing} action={capture}><Camera/></Control>}
+        {captureAvailable && <Control label={t(onCapture ? "videoPlayer.capture" : "videoPlayer.captureClipboard")} disabled={!hasFrame || capturing} action={capture}><Camera/></Control>}
         <div className="video-player-sound">
           <Control label={t(silent ? "videoPlayer.unmute" : "videoPlayer.mute")} action={() => {
             if(video.current) video.current.muted=!video.current.muted;

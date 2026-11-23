@@ -42,6 +42,14 @@ function deferred<Value>() {
 }
 
 describe("TaskRunPanel", () => {
+  it("labels the adopted prefix as a stage preview and offers to save that preview",async()=>{
+    const detail={export_eligible:true,summary:{task_id:older.task_id,status:"completed",stage_preview:true,has_final_video:false},final_media:{url:"onepix-media://preview/prefix"}};
+    const api={history:{get:vi.fn(async()=>detail),saveVideo:vi.fn()}} as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async settings=>settings}} systemLanguages={["en-US"]}><TaskRunPanel api={api} runs={[older]}/></LocaleProvider>);
+    expect(await screen.findByLabelText("Stage preview")).toBeTruthy();
+    expect(screen.queryByLabelText("Final video")).toBeNull();
+    expect((screen.getByRole("button",{name:"Save preview"}) as HTMLButtonElement).disabled).toBe(false);
+  });
   it("offers manual recovery of the exact failed series checkpoint from the real history projection",async()=>{
     const stored=await failedSeriesHistoryFixture(),detail=historyDetailSchema.parse(projectHistoryBundle(stored));
     const run:TaskSessionRunSummaryV1={...newer,task_id:stored.run.task_id,updated_at:stored.run.updated_at};

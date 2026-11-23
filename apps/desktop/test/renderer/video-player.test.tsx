@@ -42,6 +42,28 @@ it("localizes the player controls and applies changes to the same video", async(
   expect(screen.queryByRole("button",{name:"截图反馈"})).toBeNull();expect(video.getAttribute("crossorigin")).toBeNull();
 });
 
+it("copies a timestamped screenshot from owned playback with no conversation attached",async()=>{
+  const copyVideoScreenshot=vi.fn(async()=>{});
+  const global=Object.getOwnPropertyDescriptor(window,"onePix");
+  Object.defineProperty(window,"onePix",{configurable:true,value:{app:{copyVideoScreenshot}}});
+  try {
+    render(<VideoPlayer label="Footage" src="onepix-media://history_media_fixture/video.mp4"/>);
+    const camera=screen.getByRole("button",{name:"Copy video screenshot"});
+    expect((camera as HTMLButtonElement).disabled).toBe(true);
+    const video=ready();
+    expect(video.getAttribute("crossorigin")).toBe("anonymous");
+    presented(2.375);
+    fireEvent.click(camera);
+    expect(stamp.mock.calls.at(-1)?.[0]).toContain("00:02.375");
+    await act(async()=>finishImage?.(new Blob(["png"],{type:"image/png"})));
+    await waitFor(()=>expect(copyVideoScreenshot).toHaveBeenCalledWith("cG5n"));
+    expect(await screen.findByText("Screenshot copied. Paste it into a conversation.")).toBeTruthy();
+  } finally {
+    if(global)Object.defineProperty(window,"onePix",global);
+    else Reflect.deleteProperty(window,"onePix");
+  }
+});
+
 it("captures the presented pixels and their media timestamp with rational zero-based frame numbering",async()=>{
   const captured=vi.fn<(frame:CapturedVideoFrame)=>void>();
   render(<VideoPlayer label="Footage" src="onepix-media://preview/clip" fps={{numerator:30000,denominator:1001}} onCapture={captured}/>);

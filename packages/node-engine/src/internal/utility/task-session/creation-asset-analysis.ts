@@ -1,4 +1,4 @@
-import {taskOwnershipScope} from "@onepix/domain";
+import {authoredSceneText,framesToSamplesCeil,resourceRefSchema,taskOwnershipScope,type ResourceRef} from "@onepix/domain";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {analyzeCreationImage,verifyCreationImageEvidence} from "./creation-image-analysis.js";
@@ -11,6 +11,8 @@ import {resolveCreationDocumentSource} from "./creation-document-source.js";
 import {createHash} from "node:crypto";
 import {assertAssetMediaRoute,assetMediaKindForMime,canonicalCreationValue,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema,creationAssetAnalysisEvidenceSchema,creationMaterializationProofSchema,type CreationAssetAnalysisInput,type CreationAssetAnalysisPort,type CreationMaterializationProof} from "@onepix/application";
 import {createAssetAnalysisDefinition} from "@onepix/pipelines";
+import {compositionLimits,mediaLimits} from "@onepix/media";
+import {inspectDialogueWav} from "@onepix/media/node";
 import {audioTranscriptionRequestSchema,audioTranscriptionResultSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import {FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
@@ -18,7 +20,17 @@ import type {DesktopCreationEntry} from "./creation-entry.js";
 import {resolveCreationWorkspaceArtifact} from "./creation-source-adoption.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-interface Options {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;documents?:import("@onepix/application").DocumentExtractionPort;media?:Pick<import("../standard/media-service.js").StandardMediaService,"sampleFrames"|"detectSceneCuts"|"imagePreview">;}
+interface Options {entry:()=>DesktopCreationEntry;resources:TaskResourceStore;documents?:import("@onepix/application").DocumentExtractionPort;media?:Pick<import("../standard/media-service.js").StandardMediaService,"sampleFrames"|"detectSceneCuts"|"imagePreview">&Partial<Pick<import("../standard/media-service.js").StandardMediaService,"executeAnalysisSource">>;}
+
+function videoSnapshot(input:CreationAssetAnalysisInput) {
+ if(input.source.kind!=="composition-publication"||(!input.transition_frames&&!input.video_frame_range))return;
+ return {artifact:input.source.artifact,...(input.transition_frames?{transition_frames:input.transition_frames}:{}),...(input.video_frame_range?{video_frame_range:input.video_frame_range}:{})};
+}
+function requestedAudioSamples(input:CreationAssetAnalysisInput) {
+ const range=input.audio_range;
+ if(!range)return;
+ return {sample_rate:48000 as const,start_sample:range.start_ms*48,end_sample:range.end_ms*48};
+}
 
 async function original(options:Options,taskId:string,input:CreationAssetAnalysisInput){
  const entry=options.entry(),admission=await entry.originalAdmission(taskId),scope=admission?.analysis_scope;
@@ -48,9 +60,9 @@ async function source(options:Options,admission:CreationAdmissionV2,input:Creati
    return {bytes:verified.bytes,mediaType:verified.mediaType};
   }
   if(raw.kind==="composition-publication"){
-   if(input.mode!=="video")throw Error("analysis_media_mode_mismatch");
+   if(input.mode!=="video"&&!input.audio_range)throw Error("analysis_media_mode_mismatch");
    const verified=await entry.dependencies.quality?.verifyAnalysisSource?.(raw,requireVideoCreationDocument(admission.document),signal);
-   if(!verified||verified.source.proof.task_session_id!==admission.task_session_id)throw Error("analysis_source_proof_mismatch");
+   if(!verified||!same(raw,verified.source)||verified.source.proof.task_session_id!==admission.task_session_id)throw Error("analysis_source_proof_mismatch");
    return {bytes:verified.bytes,mediaType:verified.mediaType};
   }
   if(raw.kind==="workspace-document"){
@@ -65,7 +77,13 @@ async function source(options:Options,admission:CreationAdmissionV2,input:Creati
  };
  const sources=[input.source,...input.comparisons.map(row=>row.source)],result=[];let total=0;
  for(const [index,raw] of sources.entries()){
-  const value=await read(raw),kind=assetMediaKindForMime(value.mediaType);total+=value.bytes.byteLength;
+  const value=await read(raw),kind=assetMediaKindForMime(value.mediaType);
+  if(index===0&&(input.audio_range||videoSnapshot(input))){
+   const limit=input.audio_range?mediaLimits.downloadBytes:compositionLimits.maxSourceBytes;
+   if(kind!=="video"||!value.bytes.byteLength||value.bytes.byteLength>limit)throw Error("analysis_composition_source_limit");
+   result.push(value);continue;
+  }
+  total+=value.bytes.byteLength;
   if(total>input.limits.max_source_bytes||index>0&&kind!=="image")throw Error("analysis_comparison_source_limit");
   assertAssetMediaRoute({kind,media_type:value.mediaType,byte_count:value.bytes.byteLength,purpose:"analysis",consumers:[{id:"creation-analysis-materialization",max_bytes:Math.min(input.limits.max_source_bytes,kind==="document"?20*1024*1024:16*1024*1024),media_types:[value.mediaType],streaming:false}]});
   result.push(value);
@@ -74,13 +92,52 @@ async function source(options:Options,admission:CreationAdmissionV2,input:Creati
 }
 async function verifyMaterialization(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,raw:CreationMaterializationProof,signal:AbortSignal){
  const proof=creationMaterializationProofSchema.parse(raw),items=[proof,...proof.comparisons.map(row=>row.proof)],expected=[input.source,...input.comparisons.map(row=>row.source)];
+ const expectedAudio=requestedAudioSamples(input),expectedVideo=videoSnapshot(input);
  if(proof.comparisons.length!==input.comparisons.length||proof.comparisons.some((row,i)=>row.role!==input.comparisons[i]!.role||row.purpose!==input.comparisons[i]!.purpose))throw Error("analysis_comparison_proof_mismatch");
  let total=0;for(const [index,item] of items.entries()){
   if(!same(item.source,expected[index])||item.target.task_id!==admission.task_id||item.task_session_id!==admission.task_session_id||item.work_id!==admission.document.id||item.role!=="analysis-input")throw Error("analysis_materialization_mismatch");
+  if(!same(item.source_audio_range,index===0?expectedAudio:undefined)||Boolean(item.video_snapshot)!==(index===0&&expectedVideo!==undefined))throw Error("analysis_materialization_range_mismatch");
   const value=await options.resources.resolve(item.target,signal);total+=value.size;
   if(value.size!==item.byte_count||value.mediaType!==item.media_type||total>input.limits.max_source_bytes)throw Error("analysis_materialization_mismatch");
+  if(item.video_snapshot&&!same(JSON.parse(new TextDecoder().decode(value.bytes)),expectedVideo))throw Error("analysis_materialization_snapshot_mismatch");
  }
  return proof;
+}
+
+async function materializeAudioRange(options:Options,taskId:string,input:CreationAssetAnalysisInput,bytes:Uint8Array,admit:()=>Promise<void>,signal:AbortSignal):Promise<ResourceRef> {
+ const range=requestedAudioSamples(input),interval=input.audio_range,media=options.media,source=input.source;
+ if(!range||!interval||source.kind!=="composition-publication"||!media?.executeAnalysisSource)throw Error("analysis_audio_range_unavailable");
+ const video=resourceRefSchema.parse({schema_version:1,task_id:taskId,id:`res_${hash(source.artifact).slice(0,26)}`,digest:source.artifact.digest});
+ const {start_sample,end_sample}=range;
+ const result=await media.executeAnalysisSource({kind:"extractAudioRange",operation:"extract_published_audio_range",video,start_sample,end_sample},bytes,signal,admit);
+ if(result.kind!=="extracted-audio-range"||result.source_digest!==video.digest||result.start_sample!==start_sample||result.end_sample!==end_sample||result.sample_rate!==range.sample_rate||result.bytes.byteLength>input.limits.max_source_bytes)throw Error("analysis_audio_extraction_invalid");
+ return options.resources.putDerivedMedia(taskId,{bytes:result.bytes,mediaType:"audio/wav",displayName:`Audio review ${interval.start_ms}-${interval.end_ms} ms`},admit,signal);
+}
+
+async function audioRangeEvidence(options:Options,admission:CreationAdmissionV2,proof:CreationMaterializationProof,signal:AbortSignal){
+ const range=proof.source_audio_range;
+ if(!range||proof.source.kind!=="composition-publication")return;
+ const audio=inspectDialogueWav((await options.resources.resolve(proof.target,signal)).bytes);
+ if(audio.sample_rate!==range.sample_rate||audio.samples!==range.end_sample-range.start_sample)throw Error("analysis_materialization_audio_mismatch");
+ let peak=0,sum=0;
+ for(const sample of audio.pcm){peak=Math.max(peak,Math.abs(sample));sum+=sample*sample;}
+ const dbfs=(level:number)=>level===0?null:20*Math.log10(level/32768);
+ const document=requireVideoCreationDocument(admission.document),fps=document.brief.output.fps;
+ // Authenticated compositions are gap-free and keep each shot's core clips together.
+ // The first core starts the shot clock. Splitting a visual clip cannot move or duplicate its cues.
+ const shotStarts=new Map<string,number>();
+ for(const clip of document.timeline.clips)if(!shotStarts.has(clip.shot_id))shotStarts.set(clip.shot_id,clip.start_frame);
+ const captions=document.shots.flatMap(shot=>{
+  const shotStart=shotStarts.get(shot.id);
+  if(shotStart===undefined)return [];
+  return authoredSceneText(shot).flatMap(cue=>{
+   if(cue.role!=="caption")return [];
+   const start_frame=shotStart+cue.start_frame,end_frame=start_frame+cue.duration_frames;
+   if(framesToSamplesCeil(start_frame,range.sample_rate,fps)>=range.end_sample||framesToSamplesCeil(end_frame,range.sample_rate,fps)<=range.start_sample)return [];
+   return [{shot_id:shot.id,start_frame,end_frame,text:cue.content.slice(0,4096)}];
+  });
+ });
+ return {source_digest:proof.source.artifact.digest,work_revision:proof.source.proof.work.revision,range,peak_dbfs:dbfs(peak),rms_dbfs:dbfs(Math.sqrt(sum/audio.samples)),authored_captions:captions.slice(0,32),authored_caption_count:captions.length};
 }
 function request(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof){
  if(!input.selection)throw Error("analysis_provider_unavailable");
@@ -88,8 +145,11 @@ function request(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMa
  if(input.mode==="transcription")return {capability:"transcription" as const,value:audioTranscriptionRequestSchema.parse({task_id:taskId,correlation_id,selection:input.selection,audio:proof.target,language_hints:[],prompt:input.question})};
  throw Error("analysis_adapter_unavailable");
 }
-function transcriptionEvidence(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof,resultRef:import("@onepix/domain").ResourceRef,result:import("@onepix/model-ports").AudioTranscriptionResult){
- return creationAssetAnalysisEvidenceSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),source:proof,mode:"transcription",provider_result_refs:[resultRef],text:result.transcript,description:result.transcript.slice(0,16384),basis:"transcription",confidence:"unknown",coverage:{kind:"untimed-audio",complete:true},diagnostics:result.diagnostics.map(value=>JSON.stringify(value)).slice(0,32),adapter:result.adapter});
+function transcriptionEvidence(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof,range:Awaited<ReturnType<typeof audioRangeEvidence>>,provider?:{ref:ResourceRef;result:import("@onepix/model-ports").AudioTranscriptionResult}){
+ const text=provider?.result.transcript??"";
+ return creationAssetAnalysisEvidenceSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),source:proof,mode:"transcription",provider_result_refs:provider?[provider.ref]:[],text,description:provider?text.slice(0,16384):"The extracted review audio contains only digital silence after mono conversion.",basis:provider?"transcription":"deterministic-extraction",confidence:"unknown",coverage:{kind:range?"audio-interval":"untimed-audio",complete:!range},
+  ...(range?{audio_range:{...range,transcript_timing:provider?"untimed":"not-assessed"}}:{}),
+  diagnostics:[...(range?["Levels are measured on mono review audio; captions are authored timeline cues, not visual OCR. Transcription does not prove individual word timing or lip sync."]:[]),...(provider?.result.diagnostics.map(value=>JSON.stringify(value).slice(0,1024))??[])].slice(0,32),adapter:provider?.result.adapter??{id:"ffmpeg-published-audio-range",version:"1.0.0"}});
 }
 export async function verifyCreationAnalysis(options:Options,admission:CreationAdmissionV2,raw:unknown,signal:AbortSignal=new AbortController().signal){
  const input=creationAssetAnalysisInputSchema.parse(admission.request.input),output=creationAssetAnalysisOutputSchema.parse(raw);
@@ -101,13 +161,18 @@ export async function verifyCreationAnalysis(options:Options,admission:CreationA
  if(input.mode==="vision"){await verifyCreationImageEvidence(options,admission,input,evidence,signal);await current(options,admission,signal);return evidence;}
  if(input.mode==="video"){await verifyCreationVideoEvidence(options,admission,input,evidence,signal);await current(options,admission,signal);return evidence;}
  if(input.mode==="document"){await verifyCreationDocumentEvidence(options,admission,input,evidence,signal);await current(options,admission,signal);return evidence;}
+ const range=await audioRangeEvidence(options,admission,evidence.source,signal);
+ if(range&&range.peak_dbfs===null){
+  if(!same(evidence,transcriptionEvidence(admission.task_id,input,evidence.source,range)))throw Error("analysis_observation_changed");
+  await current(options,admission,signal);return evidence;
+ }
  const expected=request(admission.task_id,input,evidence.source),state=await options.entry().sessions.get(admission.task_session_id),op=state?.operations.find(value=>value.id===admission.operation_id);
  const call=op?.provider_calls?.find(value=>value.request_digest===hash(expected.value)&&value.provider_task_id===admission.task_id&&value.capability===expected.capability);
  if(!call||call.status!=="succeeded"||!call.result_ref||!same(evidence.provider_result_refs,[call.result_ref]))throw Error("analysis_provider_result_unproven");
  const result=JSON.parse(new TextDecoder().decode((await options.resources.resolve(call.result_ref,signal)).bytes));
  if(result.call_id!==call.id||result.request_digest!==call.request_digest||result.provider_task_id!==admission.task_id)throw Error("analysis_provider_result_mismatch");
  const response=audioTranscriptionResultSchema.parse(result.output);
- if(!same(evidence,transcriptionEvidence(admission.task_id,input,evidence.source,call.result_ref,response)))throw Error("analysis_observation_changed");
+ if(!same(evidence,transcriptionEvidence(admission.task_id,input,evidence.source,range,{ref:call.result_ref,result:response})))throw Error("analysis_observation_changed");
  await current(options,admission,signal);return evidence;
 }
 export function createUtilityAssetAnalysisTaskServiceFactory(options:Options){
@@ -119,26 +184,35 @@ export function createUtilityAssetAnalysisTaskServiceFactory(options:Options){
    if(run?.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||!metadata||!same(metadata.input,input)||metadata.created_at!==run.created_at||!workspace||taskOwnershipScope(workspace).kind!==admission.scope||workspace.project_id!==admission.project_id||!destination||destination.output_policy!==workspace.output_policy||destination.project_id!==workspace.project_id)throw Error("analysis_target_task_unowned");
    const admit=()=>current(options,admission,signal,true),proofs:import("@onepix/application").CreationMaterializationProof["comparisons"][number]["proof"][]=[];
    for(const [index,value] of sources.entries()){
-    await admit();const target=value.resource?await options.resources.copyInto(taskId,value.resource,admit,signal):await options.resources.putDerivedMedia(taskId,{bytes:value.bytes,mediaType:value.mediaType,displayName:index===0?"Original review input":`Comparison ${index}`},admit,signal),bytes=await options.resources.resolve(target,signal);
-    proofs.push({schema_version:2 as const,source:index===0?input.source:input.comparisons[index-1]!.source,target,task_session_id:admission.task_session_id,work_id:admission.document.id,role:"analysis-input" as const,byte_count:bytes.size,media_type:bytes.mediaType});
+    await admit();
+    const range=index===0?requestedAudioSamples(input):undefined,snapshot=index===0?videoSnapshot(input):undefined;
+    const target=range?await materializeAudioRange(options,taskId,input,value.bytes,admit,signal):snapshot?await options.resources.putJson(taskId,snapshot,signal,admit):value.resource?await options.resources.copyInto(taskId,value.resource,admit,signal):await options.resources.putDerivedMedia(taskId,{bytes:value.bytes,mediaType:value.mediaType,displayName:index===0?"Original review input":`Comparison ${index}`},admit,signal);
+    const bytes=await options.resources.resolve(target,signal);
+    proofs.push({schema_version:2,source:index===0?input.source:input.comparisons[index-1]!.source,target,task_session_id:admission.task_session_id,work_id:admission.document.id,role:"analysis-input",byte_count:bytes.size,media_type:bytes.mediaType,...(range?{source_audio_range:range}:{}),...(snapshot?{video_snapshot:true as const}:{})});
    }
    return creationMaterializationProofSchema.parse({...proofs[0],comparisons:input.comparisons.map((item,i)=>({role:item.role,purpose:item.purpose,proof:proofs[i+1]}))});
   },
   async analyze(taskId,input,proof,signal){
-   const admission=await original(options,taskId,input);await source(options,admission,input,signal,"current");await verifyMaterialization(options,admission,input,proof,signal);await current(options,admission,signal,true);
+   const admission=await original(options,taskId,input),sources=await source(options,admission,input,signal,"current");await verifyMaterialization(options,admission,input,proof,signal);await current(options,admission,signal,true);
    const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");
    if(input.mode==="document"||input.mode==="video"||input.mode==="vision"){
     const bounded=AbortSignal.any([signal,AbortSignal.timeout(remaining)]),admit=()=>current(options,admission,bounded,true);
-    const evidence=await (input.mode==="document"?analyzeCreationDocument:input.mode==="vision"?analyzeCreationImage:analyzeCreationVideo)(options,lease,admission,input,proof,admit,bounded);
+    const evidence=await (input.mode==="video"?analyzeCreationVideo(options,lease,admission,input,proof,admit,bounded,proof.video_snapshot?sources[0]?.bytes:undefined):(input.mode==="document"?analyzeCreationDocument:analyzeCreationImage)(options,lease,admission,input,proof,admit,bounded));
     const result_ref=await options.resources.putJson(taskId,evidence,bounded,admit);return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
    }
    if(input.mode==="transcription"&&!proof.media_type.startsWith("audio/"))throw Error("analysis_media_mode_mismatch");
-   const expected=request(taskId,input,proof),bounded=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);
+   const bounded=AbortSignal.any([signal,AbortSignal.timeout(remaining)]),admit=()=>current(options,admission,bounded,true);
+   const range=await audioRangeEvidence(options,admission,proof,bounded);
+   if(range&&range.peak_dbfs===null){
+    const result_ref=await options.resources.putJson(taskId,transcriptionEvidence(taskId,input,proof,range),bounded,admit);
+    await admit();return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
+   }
+   const expected=request(taskId,input,proof);
    const result=audioTranscriptionResultSchema.parse(await lease.resolveTranscription(input.selection!).transcribe(expected.value,bounded));
    if(Buffer.byteLength(result.transcript,"utf8")>input.limits.max_text_bytes)throw Error("analysis_text_limit");
    const state=await options.entry().sessions.get(admission.task_session_id),call=state?.operations.find(op=>op.id===admission.operation_id)?.provider_calls?.find(call=>call.request_digest===hash(expected.value)&&call.provider_task_id===taskId);
    if(call?.status!=="succeeded"||!call.result_ref)throw Error("analysis_provider_result_unproven");
-   const evidence=transcriptionEvidence(taskId,input,proof,call.result_ref,result),admit=()=>current(options,admission,bounded,true);
+   const evidence=transcriptionEvidence(taskId,input,proof,range,{ref:call.result_ref,result});
    await admit();const result_ref=await options.resources.putJson(taskId,evidence,bounded,admit);await admit();
    return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
   },

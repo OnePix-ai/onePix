@@ -1,3 +1,4 @@
+import { validateImage } from "@onepix/media/node";
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import { sanitizeProviderProfileForRenderer } from "./provider-profile-projection.js";
 import type { WorkspaceAuthority } from "./workspace-authority.js";
@@ -164,6 +165,7 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  copyVideoScreenshot?(png: Buffer): void;
   cliSkill?: Pick<import("./cli-skill-service.js").CliSkillService, "status" | "install" | "download">;
   creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture"> & Partial<Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"importImage"|"previewImage">>;
   materialFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/material-files.js").MaterialFileHost,"execute">;
@@ -1160,6 +1162,20 @@ class HandlerRegistration implements Registration {
       case ipcChannels.appOpenRepository:
         await this.#dependencies.projectInformation.openRepository();
         return {};
+      case ipcChannels.appCopyVideoScreenshot: {
+        const copy = this.#dependencies.copyVideoScreenshot;
+        if (!copy) throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        const { png_base64 } = request as IpcRequest<typeof ipcChannels.appCopyVideoScreenshot>;
+        const bytes = Buffer.from(png_base64, "base64");
+        try {
+          if (bytes.toString("base64") !== png_base64) throw Error("Invalid PNG encoding");
+          validateImage(bytes, "image/png", "correlation_00000000000000000000000000", 4096 * 4096);
+        } catch {
+          throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+        }
+        copy(bytes);
+        return {};
+      }
       case ipcChannels.cliSkillStatus:
       case ipcChannels.cliSkillInstall:
       case ipcChannels.cliSkillDownload: {

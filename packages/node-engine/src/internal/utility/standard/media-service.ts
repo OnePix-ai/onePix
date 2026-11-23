@@ -127,6 +127,18 @@ export class StandardMediaService implements StandardMediaPort {
   async detectSceneCuts(job:Extract<MediaJob,{kind:"detectSceneCuts"}>,signal:AbortSignal,admit:()=>Promise<void>){
     const result=await this.#execute(job,job.video.task_id,signal,admit);if(result.kind!=="scene-cut-candidates")throw Error("analysis_cut_result_invalid");return result;
   }
+  /** Only the creation host can supply authenticated publication bytes to this local execution. */
+  async executeAnalysisSource(
+    job: Extract<MediaJob, { kind: "extractAudioRange" | "sampleFrames" | "detectSceneCuts" }>,
+    bytes: Uint8Array,
+    signal: AbortSignal,
+    admit: () => Promise<void>,
+  ): Promise<MediaExecutionResult> {
+    if (!bytes.byteLength || bytes.byteLength > mediaLimits.downloadBytes || sha256(bytes) !== job.video.digest) {
+      throw Error("analysis_original_media_digest_mismatch");
+    }
+    return this.#execute(job,job.video.task_id,signal,admit,{reference:job.video,bytes});
+  }
   async segment(
     job: Extract<MediaJob, { readonly kind: "segment" }>,
     signal: AbortSignal,
@@ -207,7 +219,7 @@ export class StandardMediaService implements StandardMediaPort {
   }
 
   async #artifact(
-    job: Exclude<MediaJob, { readonly kind: "probe"|"sampleFrames"|"detectSceneCuts"|"imagePreview" }>,
+    job: Exclude<MediaJob, { readonly kind: "probe"|"sampleFrames"|"detectSceneCuts"|"imagePreview"|"extractAudioRange" }>,
     signal: AbortSignal,
     admit?:()=>Promise<void>,
   ): Promise<StandardMeasuredPublishedArtifact> {
@@ -246,6 +258,7 @@ export class StandardMediaService implements StandardMediaPort {
     taskId: MediaExecutionContext["taskId"],
     signal: AbortSignal,
     admit?:()=>Promise<void>,
+    localAnalysisSource?: { readonly reference: MediaReference; readonly bytes: Uint8Array },
   ): Promise<MediaExecutionResult> {
     throwIfAborted(signal);
     const runtime = await this.#runtime();
@@ -254,7 +267,9 @@ export class StandardMediaService implements StandardMediaPort {
       resolve: (
         reference: MediaReference,
         operationSignal = signal,
-      ) => this.#resolveBytes(reference, operationSignal),
+      ) => localAnalysisSource && refIdentity(reference) === refIdentity(localAnalysisSource.reference)
+        ? Promise.resolve(localAnalysisSource.bytes)
+        : this.#resolveBytes(reference, operationSignal),
     };
     const executor = this.#dependencies.createExecutor?.({
       artifactStore: this.#dependencies.artifactStore,
@@ -345,7 +360,7 @@ export class StandardMediaService implements StandardMediaPort {
 }
 
 function correlationId(job: MediaJob): string {
-  const identity = job.kind === "sampleFrames"||job.kind === "detectSceneCuts"?JSON.stringify(job):job.kind === "probe"
+  const identity = "video" in job && !("output" in job) ? JSON.stringify(job) :job.kind === "probe"
     ? refIdentity(job.media)
     : `${job.kind}:${job.output.task_id}:${job.output.id}`;
   return `correlation_${

@@ -198,6 +198,7 @@ export class DesktopCreationEntry {
           if (!("kind" in admission.request) && admission.request.pipeline_id === "asset-preparation") {const completed=await this.completedAsset(admission);if(!completed)throw Error("creation_asset_output_unavailable");return completed.document;}
           const output = await this.completedVideo(admission);
           if (!output) throw Error("creation_final_output_unavailable");
+          if (output.stage_preview) return undefined;
           let original = admission.document;
           if (phase) {
             if (!d.completedWork) throw Error("creation_completed_phase_work_unavailable");
@@ -371,7 +372,9 @@ export class DesktopCreationEntry {
     return {
       status: "succeeded",
       provider_receipt: admission.task_id,
-      artifacts: admission.source.kind === "stage" ? await this.completedArtifacts(admission) ?? [output.ref] : [output.ref]
+      ...(output.stage_preview ? { artifacts: [output.ref], stage_preview: true } : {
+        artifacts: admission.source.kind === "stage" ? await this.completedArtifacts(admission) ?? [output.ref] : [output.ref],
+      }),
     };
   }
   async completedSeries(admission:CreationAdmissionV2){
@@ -428,7 +431,7 @@ export class DesktopCreationEntry {
   private async completedArtifacts(admission: CreationAdmissionV2) {
     if("kind" in admission.request)return undefined;
     if(admission.request.pipeline_id==="asset-preparation")return(await this.completedAsset(admission))?.previews;
-    if(this.isLocal(admission)){const output=await this.completedVideo(admission);return output?[output.ref]:undefined;}
+    if(this.isLocal(admission)){const output=await this.completedVideo(admission);return output&&!output.stage_preview?[output.ref]:undefined;}
     const run=await this.dependencies.tasks.loadRun(admission.task_id);
     if(run?.status!=="completed"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)return undefined;
     const events=await this.dependencies.events?.read(admission.task_id),terminal=events?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");

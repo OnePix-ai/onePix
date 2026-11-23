@@ -7,12 +7,12 @@ import { resolveCreationWorkspaceArtifact } from "../task-session/creation-sourc
 import { historicalScenePolicy } from "./historical-scene-policy.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { canonicalCreationValue, compositionAdmissionSchema, compositionOriginSchema, compositionPreparedScenesSchema, compositionRequestSchema, type CreationCompositionAdmission, type CompositionExecutionBinding } from "@onepix/application";
+import { canonicalCreationValue, compositionAdmissionSchema, compositionDocumentForVariant, compositionOriginSchema, compositionPreparedScenesSchema, compositionRequestSchema, type CreationCompositionAdmission, type CompositionExecutionBinding } from "@onepix/application";
 import { creationAdmissionSchema, type CreationAdmissionV2 } from "@onepix/agent-contracts";
-import { artifactRefSchema, resourceRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef } from "@onepix/domain";
+import { artifactRefSchema, resourceRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef, type TaskRunV1 } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, compositionTextEvidenceSchema, renderRequestSchema, renderTextMeasurementsSchema } from "@onepix/media";
 import { FsArtifactStore, FileCreationSessionStore, FileCreationResearchStore, FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileStyleRenderAttemptStore, FsTaskStore, type TaskResourceStore } from "@onepix/persistence";
-import { compositionCompletionOutput, creationCompositionInputSchema, creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
+import { compositionCompletionOutput, creationCompositionInputSchema, creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
 import { standardArtifactInventoryItemSchema, assetBasedArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
 import { verifiedCompositionBytes, assertInventoryArtifactIdentity, compositionDigest } from "../media/creation-composition-authority.js";
 import type { CompositionExecutionService } from "../media/composition-execution-service.js";
@@ -80,7 +80,8 @@ export class DesktopCompletedCompositionPublication {
     requireSame(child.request, compositionRequestSchema.parse({ schema_version: 1, id: preparation.id, parent_operation_id: parent.operation_id, expected_parent_digest: compositionDigest(parent), task_session_id: parent.task_session_id,
       work: { kind: "existing", revision: parent.document.revision }, variant: preparation.variant, styles: preparation.styles, origins: preparation.origins }), "original child request");
     requireSame(child.parent, { operation_id: parent.operation_id, admission_digest: compositionDigest(parent), identity_digest: parent.identity_digest, input_digest: parent.input_digest, document_revision: parent.document.revision, run_created_at: original.run.created_at, pipeline_id: original.run.pipeline_id, pipeline_version: original.run.pipeline_version }, "original child parent");
-    requireSame([child.task_id, child.task_session_id, child.scope, child.document, child.document_digest, child.output, child.variant, child.styles], [parent.task_id, parent.task_session_id, original.scope, parent.document, compositionDigest(parent.document), requireVideoCreationDocument(parent.document).brief.output, preparation.variant, preparation.styles], "original work and pins");
+    const document = compositionDocumentForVariant(requireVideoCreationDocument(parent.document), preparation.variant);
+    requireSame([child.task_id, child.task_session_id, child.scope, child.document, child.document_digest, child.output, child.variant, child.styles], [parent.task_id, parent.task_session_id, original.scope, document, compositionDigest(document), document.brief.output, preparation.variant, preparation.styles], "original work and pins");
     const journal = await this.#executions.lookup(input.intent); if (!journal) throw Error("Completed composition original execution missing");
     const binding = journal.binding;
     const { path, ...intended } = child.output_artifact;
@@ -118,6 +119,24 @@ export class DesktopCompletedCompositionPublication {
   }
   async verifyStoppedPublication(parent: CreationAdmissionV2, output: unknown, signal: AbortSignal): Promise<void> {
     await this.readVerified(parent, output, signal, true);
+  }
+  /** The coordinator's workspace publication runs before TaskRun is marked completed. */
+  async isStagePreviewBeforeCompletion(run: TaskRunV1, signal: AbortSignal): Promise<boolean> {
+    if (!isCreationCompositionPipeline(run.pipeline_id, run.pipeline_version)) return false;
+    signal.throwIfAborted();
+    const { admission, request } = await this.#initializer.original(run);
+    const input = creationCompositionInputSchema.parse(request.input);
+    const prepared = await this.#preparation.get(input.intent.owner.admission_id);
+    requireSame(prepared.input, input, "completion preparation");
+    const metadata = await this.#tasks.loadMetadata(run.task_id);
+    if (metadata?.status !== "completed" || metadata.task_id !== run.task_id || metadata.created_at !== run.created_at) throw Error("Completed composition original metadata missing");
+    requireSame(metadata.input, request.input, "completion metadata input");
+    const output = creationCompositionOutputSchema.parse(metadata.result);
+    const { id, revision, purpose, policy_version } = prepared.preparation.variant;
+    requireSame(output.variant, { id, revision, purpose, policy_version }, "completion variant");
+    if (output.task_id !== admission.task_id) throw Error("Completed composition output task differs");
+    signal.throwIfAborted();
+    return id === "ready_prefix";
   }
   async verify(parent:CreationAdmissionV2,output:unknown,signal:AbortSignal){return (await this.readVerified(parent,output,signal)).output;}
   /** Report data is read from the same fully checked historical publication, never fresh preparation. */
@@ -158,7 +177,7 @@ export class DesktopCompletedCompositionPublication {
       const entries = inventory.filter(value => same(value.artifact, pin.source));
       if(entries.length===0){
         if(!this.#options.retainedAudioSource||pin.source.kind!=="video")throw Error("Completed composition source record differs");
-        requireSame(await this.#options.retainedAudioSource({parent,document:child.document,pin,provenance},signal),pin.record,"retained audio record");
+        requireSame(await this.#options.retainedAudioSource({parent,document:requireVideoCreationDocument(parent.document),pin,provenance},signal),pin.record,"retained audio record");
       }else if(entries.some(item=>item.path!==pin.record.path||item.size_bytes!==pin.record.size))throw Error("Completed composition source record differs");
       }
       const publication = await this.#children.getPublication(child.id, pin.original), probe = await this.#children.getProbe(child.id, pin.original);

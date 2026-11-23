@@ -61,6 +61,7 @@ export const historyTaskSummarySchema = z.object({
   export_available: z.boolean(),
   frame_count: z.number().int().safe().nonnegative(),
   has_final_video: z.boolean(),
+  stage_preview: z.literal(true).optional(),
   persistence_warning: z.boolean(),
   pipeline_id: pipelineIdSchema,
   project_id: projectIdSchema.optional(),
@@ -74,6 +75,9 @@ export const historyTaskSummarySchema = z.object({
   title: normalizedRendererTextSchema.pipe(z.string().max(256)),
   updated_at: isoDateTimeSchema,
 }).strict().superRefine((summary, context) => {
+  if (summary.stage_preview && summary.has_final_video) {
+    context.addIssue({ code: "custom", message: "A stage preview cannot be a final video", path: ["has_final_video"] });
+  }
   const createdAt = Date.parse(summary.created_at);
   if (
     summary.completed_at !== null &&

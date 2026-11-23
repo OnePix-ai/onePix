@@ -8,7 +8,7 @@ import { assertCreationAdmissionNotCancelled } from "../task-session/creation-ca
 import { creationAdmissionIdentity, creationAdmissionAuthorization, type CreationJournalStore } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { extname } from "node:path";
-import { pipelineRunCompositionIdentitySchema, creationArtifactSourceSelectionSchema, type CreationArtifactSourceSelection, canonicalCreationValue, compositionAdmissionSchema, compositionRequestSchema, selectedCompositionArtifacts, type CreationSourceAdoption, type ProducerCheckpointCaptureStore, type ArtifactStore, type CheckpointStore, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionAuthority, type CreationSessionStore, type ResourceOwnerRepository, type ResourceCatalogPort, type TaskStore } from "@onepix/application";
+import { pipelineRunCompositionIdentitySchema, creationArtifactSourceSelectionSchema, type CreationArtifactSourceSelection, canonicalCreationValue, compositionAdmissionSchema, compositionDocumentForVariant, compositionRequestSchema, selectedCompositionArtifacts, type CreationSourceAdoption, type ProducerCheckpointCaptureStore, type ArtifactStore, type CheckpointStore, type CompositionRequest, type CreationCompositionAdmission, type CreationCompositionAuthority, type CreationSessionStore, type ResourceOwnerRepository, type ResourceCatalogPort, type TaskStore } from "@onepix/application";
 import { creationAdmissionSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationResearchImportV1 } from "@onepix/agent-contracts";
 import { sameResourceScope, type ArtifactRecord, type ArtifactRef, type PipelineCheckpointV1, type ResourceScope, type TaskRunV1, type VideoCreationDocumentV2 } from "@onepix/domain";
 import { compositionLimits } from "@onepix/media";
@@ -284,16 +284,17 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
   async prepare(raw: CompositionRequest, signal: AbortSignal) {
     const request = compositionRequestSchema.parse(raw); const { parent, run } = await this.resolveProducerOwner(request.parent_operation_id, signal);
     if (request.task_session_id !== parent.task_session_id || request.expected_parent_digest !== compositionDigest(parent)) return fail("composition_parent_identity_mismatch");
-    const document = request.work.kind === "existing" ? await this.options.sessions.getDocument(parent.task_session_id, request.work.revision) : request.work.document;
-    if (!document || (request.work.kind === "existing" ? !same(document, parent.document) : document.id !== parent.document.id || document.revision !== parent.document.revision + 1)) return fail("composition_work_snapshot_mismatch");
-    const scope = scopeOf(parent); const selected = selectedCompositionArtifacts(requireVideoCreationDocument(document));
+    const original = request.work.kind === "existing" ? await this.options.sessions.getDocument(parent.task_session_id, request.work.revision) : request.work.document;
+    if (!original || (request.work.kind === "existing" ? !same(original, parent.document) : original.id !== parent.document.id || original.revision !== parent.document.revision + 1)) return fail("composition_work_snapshot_mismatch");
+    const document = compositionDocumentForVariant(requireVideoCreationDocument(original), request.variant);
+    const scope = scopeOf(parent); const selected = selectedCompositionArtifacts(document);
     if (request.variant.purpose === "export" && selected.some(artifact => "placeholder" in artifact && artifact.placeholder)) return fail("composition_final_placeholder_promotion_denied");
     if (!selected.length || selected.length !== request.origins.length || new Set(request.origins.map(origin => JSON.stringify(origin.artifact))).size !== request.origins.length) return fail("composition_source_selection_mismatch");
     const provenance: CreationCompositionAdmission["provenance"] = []; const sources: CreationCompositionAdmission["sources"] = [];
     let aggregateBytes = 0;
     for (const artifact of selected) {
       const origin = request.origins.find(origin => origin.artifact.id === artifact.id && origin.artifact.revision === artifact.revision); if (!origin) return fail("composition_source_selection_mismatch");
-      const resolved = await this.readMediaOrigin(parent, artifact, origin, signal, false, compositionLimits.maxAggregateInputBytes - aggregateBytes,undefined,document);
+      const resolved = await this.readMediaOrigin(parent, artifact, origin, signal, false, compositionLimits.maxAggregateInputBytes - aggregateBytes,undefined,original);
       if (resolved.provenance) {
         const previous = provenance.find(value => value.operation_id === resolved.provenance!.operation_id);
         if (previous && !same(previous, resolved.provenance)) return fail("composition_checkpoint_mismatch");
@@ -317,7 +318,9 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
   async verify(raw: CreationCompositionAdmission, signal: AbortSignal) {
     const admission = compositionAdmissionSchema.parse(raw); const { parent, run } = await this.resolveProducerOwner(admission.parent.operation_id, signal);
     if (compositionDigest(parent) !== admission.parent.admission_digest || parent.task_id !== admission.task_id || parent.task_session_id !== admission.task_session_id || !same(scopeOf(parent), admission.scope) || parent.identity_digest !== admission.parent.identity_digest || parent.input_digest !== admission.parent.input_digest || parent.document.revision !== admission.parent.document_revision || run.created_at !== admission.parent.run_created_at || run.pipeline_id !== admission.parent.pipeline_id || run.pipeline_version !== admission.parent.pipeline_version || compositionDigest(admission.document) !== admission.document_digest) return fail("composition_admission_mismatch");
-    if (admission.request.work.kind === "existing" ? !same(admission.document, parent.document) : admission.document.revision !== parent.document.revision + 1 || admission.document.id !== parent.document.id || !same(admission.document, admission.request.work.document)) return fail("composition_work_snapshot_mismatch");
+    const original = requireVideoCreationDocument(admission.request.work.kind === "existing" ? parent.document : admission.request.work.document);
+    if ((admission.request.work.kind === "existing" ? admission.request.work.revision !== parent.document.revision : original.revision !== parent.document.revision + 1 || original.id !== parent.document.id) ||
+        !same(admission.variant, admission.request.variant) || !same(admission.document, compositionDocumentForVariant(original, admission.variant))) return fail("composition_work_snapshot_mismatch");
     for (const pin of admission.sources) {
       if(pin.file_reference){const origin=admission.request.origins.find(origin=>same(origin.artifact,{id:pin.original.id,revision:pin.original.revision}));if(!origin||!("file_reference"in origin)||!same(origin.file_reference,pin.file_reference))return fail("composition_file_source_mismatch");const record=await this.fileSource(parent,pin.source,pin.file_reference,signal);if(!same(record,pin.record))return fail("composition_file_source_mismatch");await verifiedCompositionBytes(this.options.artifacts,pin.source,pin.record,signal);continue;}
       if(pin.asset_adoption){
@@ -347,7 +350,7 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
         const artifact=admission.document.artifacts.find(row=>row.kind!=="text"&&same({id:row.id,revision:row.revision},{id:pin.original.id,revision:pin.original.revision}));
         const origin=admission.request.origins.find(row=>same(row.artifact,{id:pin.original.id,revision:pin.original.revision}));
         if(!artifact||artifact.kind==="text"||!origin)return fail("composition_inventory_source_missing");
-        const current=await this.readMediaOrigin(parent,artifact,origin,signal,false,compositionLimits.maxAggregateInputBytes,undefined,admission.document);
+        const current=await this.readMediaOrigin(parent,artifact,origin,signal,false,compositionLimits.maxAggregateInputBytes,undefined,original);
         if(!same(current.record,pin.record)||!same(current.provenance,proof))return fail("composition_inventory_source_missing");
       } else if(item.path !== pin.record.path || item.size_bytes !== pin.record.size) return fail("composition_inventory_source_missing");
       await verifiedCompositionBytes(this.options.artifacts, pin.source, pin.record, signal);

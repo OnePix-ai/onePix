@@ -325,6 +325,26 @@ it("renders finite music without narration and records rational audio sample ext
   expect(result.evidence.audio!.terminal_padding_samples).toBeLessThan(1024);
 }, 60_000);
 
+it("records the measured mix in each exact clip window, including deliberate silence", async () => {
+  const h = await harness(); roots.push(h.root);
+  const bytes = [imageBytes([60, 0, 0]), imageBytes([0, 0, 60])];
+  const raw = imagePlan(bytes, { numerator: 30000, denominator: 1001 });
+  raw.sources.forEach((source, i) => h.values.set(source.artifact.digest, bytes[i]!));
+  await addAudio(h, raw, 30);
+  const result = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (result.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(result.evidence.audio).toMatchObject({
+    mix_windows: [
+      { clip_id: "clip_1", start_sample: 0, end_sample: 48048, rms: expect.any(Number), peak: expect.any(Number) },
+      { clip_id: "clip_2", start_sample: 48048, end_sample: 96096, rms: 0, peak: 0, longest_digital_silence_samples: 48048 },
+    ],
+  });
+  const audible = result.evidence.audio?.mix_windows?.[0];
+  expect(audible?.peak).toBeCloseTo(0.0625, 3);
+  expect(audible?.rms).toBeCloseTo(0.0442, 3);
+  expect(audible?.longest_digital_silence_samples).toBeLessThan(10);
+}, 60_000);
+
 it("compensates limiter latency and trims the exact rational source/destination sample phase", async () => {
   const h = await harness(); roots.push(h.root);
   const source = imageBytes([30, 0, 0]); const raw = imagePlan([source], { numerator: 30000, denominator: 1001 });

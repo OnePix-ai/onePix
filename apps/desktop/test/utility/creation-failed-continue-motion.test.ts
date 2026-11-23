@@ -66,8 +66,22 @@ it("reuses the adopted native take and its exact clock before considering a new 
  f.current.artifacts.push(adopted);
  shot.selected_visual={id:adopted.id,revision:adopted.revision};shot.candidates=[shot.selected_visual];shot.visual_motion={kind:"native_video"};
  clip.artifact=shot.selected_visual;clip.source_in_frame=13;
- f.production.effective.shots[0]!.source_audio={gain:1,locked:true};
+ f.current.audio_tracks=[{id:`source_${shot.id}`,role:"source",locked:true,clips:[{id:"embedded",artifact:shot.selected_visual,start_frame:clip.start_frame,duration_frames:clip.duration_frames,source_in_frame:13,gain:0.8}]}];
+ f.production.effective.shots[0]!.source_audio={gain:1,locked:false};
  expect(inheritFailedContinueMotion(raw as never,{document:f.original,production:f.production},f.current)).toMatchObject({
-  input:{authoring:{shots:[{source_work:shot.selected_visual,source_in_frame:13,duration_frames:150,source_audio:{gain:1,locked:true}}]}}
+  input:{authoring:{shots:[{source_work:shot.selected_visual,source_in_frame:13,duration_frames:150,source_audio:{gain:0.8,locked:true}}]}}
+ });
+});
+
+it("reuses an adopted still on plain continuation even when the failed plan had no required motion",()=>{
+ const f=fixture(),shot=f.current.shots[0]!,clip=f.current.timeline.clips[0]!,image=f.current.artifacts[0]!;
+ if(image.kind!=="image")throw Error("fixture requires its adopted still");
+ delete image.placeholder;
+ delete f.original.shots[0]!.visual_requirement;
+ delete f.production.effective.shots[0]!.visual_requirement;
+ delete f.production.effective.shots[0]!.visual_motion;
+ clip.source_in_frame=7;
+ expect(inheritFailedContinueMotion(f.execution as never,{document:f.original,production:f.production},f.current)).toMatchObject({
+  input:{authoring:{shots:[{id:shot.id,visual_kind:"image",source_work:shot.selected_visual,source_in_frame:7,duration_frames:150}]}}
  });
 });

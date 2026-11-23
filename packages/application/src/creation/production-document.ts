@@ -6,6 +6,22 @@ import { resolvedStyleResourceBindings, type ResolvedStylePlanV1 } from "./resol
 import { projectDraftDialogueCaption } from "./dialogue-caption.js";
 const key=(ref:CreationArtifactRevisionRef)=>`${ref.id}:${ref.revision}`;
 
+type AudioTrack = VideoCreationDocumentV2["audio_tracks"][number];
+type SourceRange = Pick<AudioTrack["clips"][number],"artifact"|"start_frame"|"duration_frames"|"source_in_frame">;
+function sameSourceRange(a:SourceRange,b:SourceRange){
+ return key(a.artifact)===key(b.artifact)&&a.start_frame===b.start_frame&&a.duration_frames===b.duration_frames&&a.source_in_frame===b.source_in_frame;
+}
+function mergePreparedAudio(before:VideoCreationDocumentV2,generated:AudioTrack[]):AudioTrack[]{
+ const original=before.audio_tracks.map(track=>{
+  const replacement=generated.find(candidate=>candidate.id===track.id);
+  if(!replacement)return track;
+  if(track.role==="source"&&replacement.role==="source"&&replacement.clips.length&&replacement.clips.every(clip=>
+   track.clips.some(existing=>sameSourceRange(existing,clip))||before.timeline.clips.some(visual=>track.id===`source_${visual.shot_id}`&&sameSourceRange(visual,clip))))return track;
+  return replacement;
+ });
+ return [...original,...generated.filter(track=>!before.audio_tracks.some(existing=>existing.id===track.id))];
+}
+
 function deriveTimeline(before:VideoCreationDocumentV2, generated:VideoCreationDocumentV2, mapArtifact:(ref:CreationArtifactRevisionRef)=>CreationArtifactRevisionRef):VideoCreationDocumentV2["timeline"] {
  const timeline=generated.timeline;
  const lockedShots=new Set(before.shots.filter(shot=>shot.locked.visual).map(shot=>shot.id));
@@ -109,7 +125,7 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
    return derived;
   }),
   timeline:deriveTimeline(before,generated,map),
-  audio_tracks:finalNarration?mergeFinalNarration(before.audio_tracks,audio,finalNarration,namespace):[...before.audio_tracks.map(track=>audio.find(value=>value.id===track.id)??track),...audio.filter(track=>!before.audio_tracks.some(value=>value.id===track.id))],
+  audio_tracks:finalNarration?mergeFinalNarration(before.audio_tracks,audio,finalNarration,namespace):mergePreparedAudio(before,audio),
  });
  assertCreationProposal(before,result);return result;
 }

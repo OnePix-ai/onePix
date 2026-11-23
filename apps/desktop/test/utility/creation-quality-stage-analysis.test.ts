@@ -24,6 +24,15 @@ it("prepares exact current composition source under original mode, bytes and dea
  await expect(invoke(command,"2026-10-01T00:00:00Z")).rejects.toThrow(/deadline/);expect(h.reads()).toBe(1);
  h.source.proof.work.digest="f".repeat(64);await expect(invoke(command)).rejects.toThrow(/source/);
 });
+it("admits only a bounded transcription interval on the authenticated current composition",async()=>{
+ const h=fixture(),command={schema_version:2,artifact:h.artifact,mode:"transcription",question:"Transcribe exactly what is spoken",audio_range:{start_ms:47000,end_ms:49000}};
+ const invoke=(raw:unknown)=>h.stage["analysis"](raw,h.state as never,{initial:{analysis_scope:h.scope}} as never,now);
+ h.source.proof.record.size=56*1024*1024;
+ expect(await invoke(command)).toMatchObject({source:h.source,selection:h.scope.selections.transcription,audio_range:command.audio_range});
+ await expect(invoke({...command,audio_range:{start_ms:49000,end_ms:49000}})).rejects.toThrow();
+ await expect(invoke({...command,audio_range:{start_ms:47000,end_ms:79000}})).rejects.toThrow();
+ await expect(invoke({...command,mode:"video"})).rejects.toThrow();
+});
 it("links a completed current analysis to the report and omits host path authority from the model projection",async()=>{
  const h=fixture(),result=await h.stage.project("analysis");expect(h.published()).toBe(1);expect(result).toMatchObject({quality_report:{id:"report",work:{revision:0}},source:{source:{kind:"composition-publication",artifact:h.artifact}}});expect(JSON.stringify(result)).not.toContain("private/original.mp4");
  h.state.document={...h.state.document,revision:1};await h.stage.project("analysis");expect(h.published()).toBe(1);

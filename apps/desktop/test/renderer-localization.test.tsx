@@ -64,6 +64,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
   update: async (snapshot) => snapshot,
 }, app: OnePixApi["app"] = {
   openRepository: async () => undefined,
+  copyVideoScreenshot: async () => undefined,
 }): OnePixApi {
   let prepared = 0;
   return {
@@ -234,7 +235,7 @@ describe("Renderer task localization", () => {
     const openRepository = vi.fn(async () => undefined);
     Object.defineProperty(window, "onePix", {
       configurable: true,
-      value: localizedApi(undefined, { openRepository }),
+      value: localizedApi(undefined, { openRepository, copyVideoScreenshot: async () => undefined }),
     });
     render(<App />);
 

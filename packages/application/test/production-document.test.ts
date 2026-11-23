@@ -9,6 +9,14 @@ it("preserves each original logical alias of identical media on locked sound tra
  before.audio_tracks=[{id:"locked_repeated_sound",role:"source",locked:true,clips:[{id:"first_sound",artifact:{id:first.id,revision:first.revision},start_frame:0,duration_frames:30,source_in_frame:0,gain:1},{id:"repeated_sound",artifact:{id:alias.id,revision:alias.revision},start_frame:30,duration_frames:30,source_in_frame:0,gain:1}]}];
  const result=app.deriveProductionDocument(before,structuredClone(before),"preserve_original");expect(result.audio_tracks).toEqual(before.audio_tracks);expect(result.artifacts).toEqual(before.artifacts);
 });
+it("preserves the authored mix when production re-emits the same embedded audio source range",()=>{
+ const before=creationFixture(),artifact={id:"local_video",revision:0};
+ const clip={id:"embedded",artifact,start_frame:400,duration_frames:200,source_in_frame:0,gain:0.65};
+ before.audio_tracks=[{id:"source_shot_3",role:"source",locked:false,clips:[{...clip,fade_in_frames:8,gain_envelope:[{frame:0,gain:0.6},{frame:65,gain:0.9}]}]}];
+ const generated=structuredClone(before);
+ generated.audio_tracks=[{id:"source_shot_3",role:"source",locked:false,clips:[{...clip,gain:1}]}];
+ expect(app.deriveProductionDocument(before,generated,"preserve_mix").audio_tracks).toEqual(before.audio_tracks);
+});
 it("adds only the pinned plan's exact component closure under an unchanged style root",()=>{
  const before=creationFixture(),input=stylePlanInputFixture();input.shots=before.shots.map(shot=>({id:shot.id,kind:"image",existing:false,locked:false}));
  const plan=buildResolvedStylePlan(input,stylePlanDigest);before.resource_bindings=[{ref:plan.root}];

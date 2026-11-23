@@ -5,7 +5,7 @@ import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
 import type { ArtifactStore } from "@onepix/application";
-import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextEvidenceSchema, type CompositionEvidence } from "../contracts/composition.js";
+import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextEvidenceSchema, type CompositionAudioMixWindow, type CompositionEvidence } from "../contracts/composition.js";
 import { planComposition, type CompositionJob } from "../planning/composition.js";
 import { compositionGraph, mediaFilter, fitFilter, type CompositionInput } from "./composition-graph.js";
 import { boundedCompositionBytes, compositionProcess, inspectCompositionMedia, inspectFrameClock, type CompositionIO } from "./composition-inspection.js";
@@ -28,6 +28,32 @@ function movieTimescale(job: CompositionJob): string {
   const scale = 48000n / gcd(48000n, reduced) * reduced;
   if (scale > 2147483647n) throw new CompositionError("LIMIT", [job.work.id], "Exact movie clock exceeds the muxer's integer capacity");
   return String(scale);
+}
+
+/** Measure the controlled mix before lossy AAC encoding and terminal padding. */
+function measureAudioMix(pcm: Buffer, job: CompositionJob): CompositionAudioMixWindow[] {
+  const fps = job.output_spec.fps;
+  return job.clips.map(clip => {
+    const start_sample = compositionSampleBoundary(clip.start_frame, fps);
+    const end_sample = compositionSampleBoundary(clip.start_frame + clip.duration_frames, fps);
+    let squareSum = 0;
+    let peak = 0;
+    let contiguousSilence = 0;
+    let longest_digital_silence_samples = 0;
+    for (let offset = start_sample * 8; offset < end_sample * 8; offset += 8) {
+      const left = pcm.readFloatLE(offset);
+      const right = pcm.readFloatLE(offset + 4);
+      if (!Number.isFinite(left) || !Number.isFinite(right)) {
+        throw new CompositionError("OUTPUT_INVALID", job.audio.map(row => row.id), "Controlled PCM contains a nonfinite sample");
+      }
+      squareSum += left * left + right * right;
+      peak = Math.max(peak, Math.abs(left), Math.abs(right));
+      contiguousSilence = left === 0 && right === 0 ? contiguousSilence + 1 : 0;
+      longest_digital_silence_samples = Math.max(longest_digital_silence_samples, contiguousSilence);
+    }
+    const rms = Math.min(peak, Math.sqrt(squareSum / (2 * (end_sample - start_sample))));
+    return { clip_id: clip.id, start_sample, end_sample, rms, peak, longest_digital_silence_samples };
+  });
 }
 
 export async function executeComposition(job: CompositionJob, io: CompositionIO, store: ArtifactStore, hook?: VerifiedMediaOutputHook) {
@@ -114,7 +140,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   if (Buffer.byteLength(built.graph) + Buffer.byteLength(built.audioGraph) > compositionLimits.maxGraphBytes) throw new CompositionError("LIMIT", job.clips.map(clip => clip.id), "Generated graph exceeds byte capacity");
   const graphPath = join(io.workspace.work, "composition.ffgraph");
   await writeFile(graphPath, built.graph, { flag: "wx", mode: 0o600 });
-  let controlledAudio: { path: string; samples: number; digest: string } | undefined;
+  let controlledAudio: { path: string; samples: number; digest: string; mixWindows: CompositionAudioMixWindow[] } | undefined;
   if (job.audio.length) {
     const audioGraphPath = join(io.workspace.work, "composition-audio.ffgraph");
     await writeFile(audioGraphPath, built.audioGraph, { flag: "wx", mode: 0o600 });
@@ -122,8 +148,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
     const pcm = await boundedCompositionBytes(path);
     const samples = compositionSampleBoundary(job.output_spec.duration_frames, job.output_spec.fps);
     if (pcm.length !== samples * 8) throw new CompositionError("OUTPUT_INVALID", job.audio.map(clip => clip.id), "Controlled pre-encode PCM count differs from the authored sample interval");
-    for (let offset = 0; offset < pcm.length; offset += 4) if (!Number.isFinite(pcm.readFloatLE(offset))) throw new CompositionError("OUTPUT_INVALID", job.audio.map(clip => clip.id), "Controlled PCM contains a nonfinite sample");
-    controlledAudio = { path, samples, digest: hash(pcm) };
+    controlledAudio = { path, samples, digest: hash(pcm), mixWindows: measureAudioMix(pcm, job) };
   }
   // The graph already supplies the finite exact video interval. A -frames:v
   // output limit can stop the transcode before the final AAC packet is drained.
@@ -152,7 +177,8 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
     const exact = inspection.timing.audioExact;
     const declaredSamples = exact?.time_base && exact.duration_ticks ? BigInt(exact.duration_ticks) * BigInt(exact.time_base.numerator) * 48000n / BigInt(exact.time_base.denominator) : -1n;
     if (padding < 0 || padding > 1023 || declaredSamples !== BigInt(content_samples) || controlledAudio?.samples !== content_samples || !Number.isFinite(padding_rms)) throw new CompositionError("OUTPUT_INVALID", [job.work.id], `AAC content extent or terminal codec padding is unverified (content ${content_samples}, declared ${declaredSamples}, decoded ${decoded_samples})`);
-    audio = { sample_rate: 48000, channels: 2, content_samples, pre_encode_samples: controlledAudio.samples, pre_encode_digest: controlledAudio.digest, decoded_samples, terminal_padding_samples: padding, padding_peak, padding_rms };
+    audio = { sample_rate: 48000, channels: 2, content_samples, pre_encode_samples: controlledAudio.samples, pre_encode_digest: controlledAudio.digest,
+      decoded_samples, terminal_padding_samples: padding, padding_peak, padding_rms, mix_windows: controlledAudio.mixWindows };
   }
   const bytes = await boundedCompositionBytes(path, 512 * 1024 * 1024);
   const grayPath = await compositionProcess(io, ["-i", path, "-map", "0:v:0", "-an", "-vf", "scale=64:64:flags=area,format=gray", "-fps_mode", "passthrough", "-c:v", "rawvideo", "-pix_fmt", "gray", "-f", "rawvideo"], "gray");

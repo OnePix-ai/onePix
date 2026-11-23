@@ -6,7 +6,9 @@ const {visual_inputs:_visualInputs,...fields}=creationContinuitySchema.shape.req
 const requirement=z.object({...fields,sample_indices:indices,uncovered_shot_ids:z.array(z.string().min(1).max(128)).max(64)}).strict();
 export const sampledVideoContinuityObservationSchema=z.object({requirement_id:z.string().min(1).max(128),dimension:z.enum(["identity-age","clothing","scene","style"]),status:z.enum(["consistent","concern","unavailable"]),sample_indices:indices,explanation:z.string().min(1).max(2048)}).strict();
 export const sampledVideoContinuitySchema=z.object({policy_version:z.literal("sampled-continuity-v1"),requirements:z.array(requirement).max(64),observations:z.array(sampledVideoContinuityObservationSchema).max(128)}).strict();
-export const sampledVideoJointObservationSchema=z.object({frames:z.array(z.object({sample_index:index,description:z.string().min(1).max(1024)}).strict()).min(1).max(12),continuity:z.array(sampledVideoContinuityObservationSchema).max(128)}).strict();
+const transitionFields={cut_frame:z.number().int().positive(),status:z.enum(["consistent","concern","unavailable"]),explanation:z.string().min(1).max(2048)};
+export const sampledVideoTransitionSchema=z.object({...transitionFields,left_shot_id:z.string().min(1).max(128),right_shot_id:z.string().min(1).max(128),left_sample:index,right_sample:index}).strict();
+export const sampledVideoJointObservationSchema=z.object({frames:z.array(z.object({sample_index:index,description:z.string().min(1).max(1024)}).strict()).min(1).max(12),continuity:z.array(sampledVideoContinuityObservationSchema).max(128),transitions:z.array(z.object(transitionFields).strict()).max(6).optional()}).strict();
 type Sample=Readonly<{frame_index:number}>;
 export function sampledVideoShotId(document:VideoCreationDocumentV2,frame:Sample){return document.timeline.clips.find(clip=>frame.frame_index>=clip.start_frame&&frame.frame_index<clip.start_frame+clip.duration_frames)?.shot_id;}
 export function sampledVideoContinuityRequirements(document:VideoCreationDocumentV2,frames:readonly Sample[]){

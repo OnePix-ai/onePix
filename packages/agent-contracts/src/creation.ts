@@ -177,6 +177,7 @@ export const creationTurnSchema = z.object({
     frames: z.array(revision).min(1).max(128),
     shot_ids: z.array(z.string().min(1).max(128)).min(1).max(64),
     kind: z.enum(["audio", "caption", "visual", "mixed"]),
+    audio_ranges: z.array(z.object({ start_frame: revision, duration_frames: z.number().int().positive() }).strict()).min(1).max(64).optional(),
   }).strict().optional(),
   production_continuation: z.object({
     document_revision: revision,
@@ -186,6 +187,15 @@ export const creationTurnSchema = z.object({
     })).max(64),
     pending: z.array(continuationShot).max(64),
     next: continuationShot.optional(),
+    shots: z.array(continuationShot.extend({
+      status: z.enum(["ready_video", "ready_image", "missing", "placeholder", "motion_required", "hold"]),
+      source_work: creationArtifactRevisionRefSchema.optional(),
+    })).max(64).optional(),
+    preview_prefix: z.object({
+      shot_ids: z.array(z.string().min(1).max(128)).min(1).max(64),
+      duration_frames: revision.min(1),
+    }).strict().optional(),
+    export_ready: z.boolean().optional(),
   }).strict().optional(),
   current_user_request:z.object({event_id:text(1024),sequence:revision,text:text(32_768)}).strict().optional(),
   messages: z.array(z.object({

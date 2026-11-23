@@ -154,6 +154,7 @@ export const ipcChannels = {
   batchStart: "batch:start",
   batchSubscribe: "batch:subscribe",
   appOpenRepository: "app:open-repository",
+  appCopyVideoScreenshot: "app:copy-video-screenshot",
   cliSkillStatus: "cli-skill:status",
   cliSkillInstall: "cli-skill:install",
   cliSkillDownload: "cli-skill:download",
@@ -1140,6 +1141,10 @@ const coreIpcContract = {
   },
   [ipcChannels.appOpenRepository]: {
     request: emptyRequestSchema,
+    response: responseSchema(emptyValueSchema),
+  },
+  [ipcChannels.appCopyVideoScreenshot]: {
+    request: z.object({ png_base64: z.string().min(4).max(12 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+={0,2}$/u) }).strict(),
     response: responseSchema(emptyValueSchema),
   },
   [ipcChannels.cliSkillStatus]: { request: emptyRequestSchema, response: responseSchema(cliSkillStatusSchema) },

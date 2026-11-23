@@ -146,7 +146,7 @@ export function HistoryDetail({
             type="button"
           >
             <Download aria-hidden="true" size={17} />
-            {t("history.saveFinalVideo")}
+            {t(detail.summary.stage_preview ? "history.saveStagePreview" : "history.saveFinalVideo")}
           </button>
           <button
             className="secondary-button"
@@ -213,13 +213,13 @@ export function HistoryDetail({
       )}
 
       {showMedia ? <section className="history-detail-section" aria-labelledby="history-final-video-heading">
-        <h4 id="history-final-video-heading">{t("history.finalVideo")}</h4>
+        <h4 id="history-final-video-heading">{t(detail.summary.stage_preview ? "history.stagePreview" : "history.finalVideo")}</h4>
         {detail.final_media === undefined ? (
           <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
         ) : (
           <div className="history-final-media">
             <VideoPlayer
-              label={t("history.finalVideo")}
+              label={t(detail.summary.stage_preview ? "history.stagePreview" : "history.finalVideo")}
 
               onError={handleMediaFailure}
               onDownload={onSaveVideo}

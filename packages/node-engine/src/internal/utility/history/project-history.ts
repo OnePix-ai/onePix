@@ -64,6 +64,7 @@ interface KnownOutputFacts {
   readonly duration_seconds: number | null;
   readonly final_path?: string | undefined;
   readonly final_artifact?: ArtifactRecord | undefined;
+  readonly stage_preview?: true;
   readonly frame_count: number | null;
   readonly persistence_warning: boolean;
 }
@@ -166,7 +167,8 @@ export function projectHistoryBundle(
     duration_seconds: duration,
     export_available: isTerminal,
     frame_count: frameCount,
-    has_final_video: finalMedia !== undefined,
+    has_final_video: finalMedia !== undefined && !output.stage_preview,
+    ...(finalMedia && output.stage_preview ? { stage_preview: true } : {}),
     persistence_warning: persistenceWarning,
     pipeline_id: bundle.run.pipeline_id,
     ...(context.project_id === undefined ? {} : { project_id: context.project_id }),
@@ -343,6 +345,7 @@ function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
       return {
         duration_seconds: probe.data.format.duration,
         final_artifact: compositionArtifact(bundle, parsed.data),
+        ...(parsed.data.variant.id === "ready_prefix" ? { stage_preview: true } : {}),
         // History frame_count describes storyboard shots, not decoded media frames.
         frame_count: null,
         persistence_warning: false,

@@ -1,6 +1,7 @@
 import { Image, X } from "lucide-react";
 import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import type { ArtifactRef, TaskMessageImage, TaskMessageImageFrame } from "@onepix/domain";
+import { readBlobDataUrl } from "../media/blob-data-url.js";
 import type { CapturedVideoFrame } from "../media/VideoPlayer.js";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -39,21 +40,12 @@ export function pasteMessageImages(event: ClipboardEvent, add: (images: DraftMes
   add(files.map(file => ({file})));
 }
 
-function readImage(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => typeof reader.result === "string" ? resolve(reader.result) : reject(Error("message_image_read_failed"));
-    reader.onerror = reader.onabort = () => reject(Error("message_image_read_failed"));
-    reader.readAsDataURL(file);
-  });
-}
-
 export function uploadMessageImages(project: OnePixApi["project"] | undefined, session: string, images: readonly DraftMessageImage[]): Promise<TaskMessageImage[]> {
   if (images.length && !project?.importMessageImage) throw Error("message_image_upload_unavailable");
   return Promise.all(images.map(async ({file, frame}) => {
     if (!supported.has(file.type) || file.size === 0 || file.size > maxImageBytes) throw Error("message_image_invalid");
     const media_type = file.type as TaskMessageImage["media_type"];
-    const reference = await project!.importMessageImage!(session, media_type, (await readImage(file)).split(",", 2)[1]!, file.name);
+    const reference = await project!.importMessageImage!(session, media_type, (await readBlobDataUrl(file)).split(",", 2)[1]!, file.name);
     return {reference,media_type,...(frame?{frame}:{})};
   }));
 }
@@ -82,7 +74,7 @@ export function DraftImageTray({items,disabled,onRemove}:{items:readonly DraftMe
   if(!items.length)return null;
   return <><div className="agent-composer-attachments agent-message-images" role="group" aria-label={t("agent.images.attachments")}>
     {items.map(({file},index)=><span className="agent-skill-tag agent-composer-attachment" data-kind="image" key={`${index}:${file.name}`} title={file.name}>
-      <Image aria-hidden="true" size={12}/><button type="button" className="agent-image-name" aria-label={t("agent.images.preview",{name:file.name})} onClick={()=>setPreview({name:file.name,load:()=>readImage(file)})}>{file.name}</button>
+      <Image aria-hidden="true" size={12}/><button type="button" className="agent-image-name" aria-label={t("agent.images.preview",{name:file.name})} onClick={()=>setPreview({name:file.name,load:()=>readBlobDataUrl(file)})}>{file.name}</button>
       <button className="icon-button" type="button" disabled={disabled} aria-label={t("agent.files.remove",{name:file.name})} onClick={()=>onRemove(index)}><X size={12}/></button>
     </span>)}
   </div>{preview&&<ImagePreview {...preview} onClose={()=>setPreview(undefined)}/>}</>;

@@ -1,3 +1,4 @@
+import {assertCreationAudioCapacity} from "./creation-audio-capacity.js";
 import {resolveCreationFileContexts} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
@@ -411,6 +412,7 @@ export class DesktopCreationRunnerFactory {
           validateDocument:async(current,proposed,active)=>{
             active.throwIfAborted();await verifyOwner(current);
             const latest=await entry.dependencies.metadata.get(id);if(!latest||latest.project_id!==original.project_id)throw Error("creation_session_missing");
+            if(current.document.work_kind==="video"&&proposed.work_kind==="video")assertCreationAudioCapacity(current.document,proposed);
             await entry.dependencies.resources?.validateBindings?.(latest,current.document,proposed,active);
             await verifyOwner(current);active.throwIfAborted();
           },

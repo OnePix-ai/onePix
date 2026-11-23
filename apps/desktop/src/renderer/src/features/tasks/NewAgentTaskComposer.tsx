@@ -253,8 +253,8 @@ export function NewAgentTaskComposer({
   return (
     <div className="agent-composer new-agent-task-composer" role="group" aria-label={t("agent.composer.label")}>
       <div className="agent-composer__body">
-        <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
         {contextControls}
+        <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
         <label className="field-label" htmlFor="new-agent-task-message">
           <span>{t("agent.goal.label")}</span>
           <textarea

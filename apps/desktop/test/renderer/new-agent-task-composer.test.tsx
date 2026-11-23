@@ -21,12 +21,16 @@ describe("NewAgentTaskComposer", () => {
     const send=vi.fn(async request=>createdDetail(request.task_session_id,1));
     const importMessageImage=vi.fn(async()=>reference);
     const api={...composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send}),project:{importMessageImage} as unknown as OnePixApi["project"]};
-    renderComposer(api,vi.fn());
+    renderComposer(api,vi.fn(),<div><input aria-label="Name" /><select aria-label="Project" /></div>);
     const input=screen.getByRole("textbox",{name:"Describe what you want to create"});
     expect(fireEvent.paste(input,{clipboardData:{items:[],files:[]}})).toBe(true);
     const file=new File(["clipboard bytes"],"image.png",{type:"image/png"});
     expect(fireEvent.paste(input,{clipboardData:{items:[{kind:"file",type:file.type,getAsFile:()=>file}],files:[file]}})).toBe(false);
-    expect(await screen.findByRole("button",{name:"Preview image.png"})).toBeDefined();
+    const images=await screen.findByRole("group",{name:"Message images"});
+    expect(within(images).getByRole("button",{name:"Preview image.png"})).toBeDefined();
+    expect(screen.getByRole("textbox",{name:"Name"}).compareDocumentPosition(images)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(screen.getByRole("combobox",{name:"Project"}).compareDocumentPosition(images)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
+    expect(images.compareDocumentPosition(input)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     await userEvent.type(input,"Use this image");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledOnce());

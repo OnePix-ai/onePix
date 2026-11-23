@@ -108,6 +108,41 @@ it("binds selected voice and music files and exact work revisions without asking
   expect(current).toEqual(before);
   expect(port.calls).toHaveLength(1);
 });
+it("compiles a scoped dialogue phrase replacement and keeps the scene clock and ambience", async () => {
+  const current = turn();
+  const video = creationFixture();
+  current.document = video;
+  const voice = selectedAudio("a", "原对白.wav");
+  const replacement = selectedAudio("b", "修正对白.wav");
+  current.file_references = [replacement];
+  video.artifacts.push({id:"original_voice",revision:0,kind:"audio",digest:voice.reference.digest,content:voice.media!.artifact,dependencies:[]});
+  const original = {id:"line",artifact:{id:"original_voice",revision:0},start_frame:20,duration_frames:100,source_in_frame:8,gain:0.8};
+  video.audio_tracks = [
+    {id:"speech",role:"dialogue",locked:false,clips:[original]},
+    {id:"water",role:"effect",locked:true,clips:[]},
+  ];
+  const before=structuredClone(video);
+  const edit={track_id:"speech",clip_id:"line",start_frame:54,duration_frames:16,source:replacement.reference.id,source_in_frame:4,crossfade_frames:2};
+  const proposal={schema_version:2,type:"revise_document",assistant_message:"Replace the selected line",document:{replace_dialogue_range:edit}};
+  const port=new CountingPort([proposal]);
+  const decision=await adapter(port).decide(current,options());
+  if(decision.type!=="revise_document")throw Error("Expected a dialogue edit");
+  const next=requireVideoCreationDocument(decision.document);
+  expect(next.revision).toBe(before.revision+1);
+  expect(next.timeline).toEqual(before.timeline);
+  expect(next.shots).toEqual(before.shots);
+  expect(next.audio_tracks[1]).toEqual(before.audio_tracks[1]);
+  expect(next.audio_tracks[0]!.clips[0]).toMatchObject({...original,gain_envelope:[{frame:34,gain:1},{frame:36,gain:0},{frame:48,gain:0},{frame:50,gain:1}]});
+  expect(next.audio_tracks[0]!.clips[1]).toMatchObject({artifact:{id:replacement.reference.id,revision:0},start_frame:54,duration_frames:16,source_in_frame:4,gain:0.8,fade_in_frames:2,fade_out_frames:2});
+  expect(payload(port.calls[0]!.prompt).dialogue_replacement).toBeDefined();
+  expect(current.document).toEqual(before);
+  const combined=new CountingPort([{...proposal,document:{...proposal.document,brief:{title:"Unauthorized unrelated edit"}}}]);
+  await expect(adapter(combined).decide(current,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  video.audio_tracks[0]!.locked=true;
+  const locked=new CountingPort([proposal]);
+  await expect(adapter(locked).decide(current,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  expect(payload(locked.calls[0]!.prompt)).not.toHaveProperty("dialogue_replacement");
+});
 it("rejects unlisted audio sources, locked track edits, competing inventories and out-of-range clips before returning a document", async () => {
   const current = turn(), source = selectedAudio("a", "voice.wav"), video = requireVideoCreationDocument(current.document);
   current.file_references = [source];
@@ -353,6 +388,8 @@ it("sends only this turn's images with trusted feedback and adopted continuation
  expect(sent.conversation[0]).not.toHaveProperty("images");
  expect(sent.conversation[1].images).toEqual([image("b")]);
  expect(port.calls[0]!.prompt).toContain("creation.quality.review on that exact output");
+ expect(port.calls[0]!.prompt).toContain("video_frame_range={start_frame,end_frame}");
+ expect(port.calls[0]!.prompt).toContain("audio_range={start_ms,end_ms}");
 });
 it("passes finite planning feedback separately from conversation and execution authority without renewing planning readiness",async()=>{
  const current_user_request={event_id:"original-user",sequence:1,text:"Create a film"};

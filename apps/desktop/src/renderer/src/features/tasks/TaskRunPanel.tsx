@@ -290,7 +290,7 @@ export function TaskRunPanel({
       ) : (
         <>
           <div className={`history-status history-status--${detail.summary.status} task-status`}>
-            {historyStatusLabel(detail.summary.status, t)}
+            {detail.summary.stage_preview ? t("history.stagePreview") : historyStatusLabel(detail.summary.status, t)}
           </div>
           {detail.style_execution?<StyleExecutionStatus summary={detail.style_execution}/>:null}
           {(detail.warnings ?? []).length === 0 ? null : (
@@ -308,7 +308,7 @@ export function TaskRunPanel({
             <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
           ) : (
             <VideoPlayer
-              label={t("history.finalVideo")}
+              label={t(detail.summary.stage_preview ? "history.stagePreview" : "history.finalVideo")}
               className="task-run-video"
 
               preload="metadata"
@@ -341,7 +341,7 @@ export function TaskRunPanel({
               type="button"
             >
               <Download aria-hidden="true" size={16} />
-              {t("history.saveFinalVideo")}
+              {t(detail.summary.stage_preview ? "history.saveStagePreview" : "history.saveFinalVideo")}
             </button>
             <button
               className="secondary-button"

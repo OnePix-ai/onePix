@@ -1,3 +1,4 @@
+import {assertCreationAudioCapacity} from "./creation-audio-capacity.js";
 import {CreationPhaseFeedbackRejection,recordPhaseFeedbackRejection} from "@onepix/agent-execution";
 import {validateFeedbackCandidate} from "../composition/phase-feedback-candidate.js";
 import {readProductionCanonicalDraft} from "../composition/production-canonical-draft.js";
@@ -77,9 +78,13 @@ export class DesktopCreationPhaseFeedback {
      const user=events.find(event=>event.event_id===binding.feedback.event_id);
      if(user?.payload.type==="user.message"){
       const focus=await feedbackFocusForState(state,user.payload);
-      try { assertFocusedFeedbackRevision(requireVideoCreationDocument(state.document),current,focus); }
-      catch(error){
+      const before=requireVideoCreationDocument(state.document);
+      try {
+       assertFocusedFeedbackRevision(before,current,focus);
+       assertCreationAudioCapacity(before,current);
+      } catch(error){
        if(error instanceof Error&&error.message==="feedback_scope_exceeded")throw new CreationPhaseFeedbackRejection("production_plan_target_expansion_denied");
+       if(error instanceof Error&&/^creation_audio_(clip|envelope|source)_capacity$/u.test(error.message))throw new CreationPhaseFeedbackRejection("production_plan_mix_not_admitted");
        throw error;
       }
      }

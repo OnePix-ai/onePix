@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { compositionRequestSchema, selectedCompositionArtifacts } from "../src/creation/composition-contracts.js";
+import { compositionDocumentForVariant, compositionRequestSchema, compositionVariantSchema, selectedCompositionArtifacts } from "../src/creation/composition-contracts.js";
 import { creationFixture } from "./creation-fixture.js";
 
 it("selects only exact timeline and audio sources, leaving unused candidates intact", () => {
@@ -17,4 +17,31 @@ it("requires an explicit authored output variant and bounded scoped source selec
   expect(compositionRequestSchema.parse(request)).toEqual(request);
   expect(() => compositionRequestSchema.parse({ ...request, variant: { ...request.variant, kind: "proxy", width: 320 } })).toThrow();
   expect(() => compositionRequestSchema.parse({ ...request, styles: [{ ref: { kind: "style", id: "style.test", revision: 0, digest: "a".repeat(64) } }] })).toThrow();
+});
+
+const prefixVariant = {id:"ready_prefix",revision:0,kind:"authored",purpose:"preview",policy_version:"composition-v1",title_policy:"first_visual_shot",preview_prefix_frames:200} as const;
+
+it("projects only the contiguous adopted shot and preserves its clock, captions and original audio", () => {
+  const document = creationFixture();
+  document.shots[0]!.caption = "何为其然也？";
+  document.timeline.clips[0]!.source_in_frame = 40;
+  document.timeline.transitions = [{id:"boundary",kind:"crossfade",left_clip_id:"clip_1",right_clip_id:"clip_2",duration_frames:12}];
+  document.audio_tracks = [{id:"river",role:"source",locked:true,clips:[{id:"bed",artifact:{id:"local_video",revision:0},start_frame:0,duration_frames:600,source_in_frame:12,gain:0.5}]}];
+  const before=structuredClone(document);
+  const preview = compositionDocumentForVariant(document,prefixVariant);
+  expect(preview).toMatchObject({id:document.id,revision:document.revision,brief:{output:{duration_frames:200,duration_tolerance_frames:0}},shots:[{id:"shot_1",caption:"何为其然也？"}],timeline:{clips:[{id:"clip_1",source_in_frame:40}],transitions:[]},audio_tracks:[{locked:true,clips:[{duration_frames:200,source_in_frame:12,gain:0.5}]}]});
+  expect(selectedCompositionArtifacts(preview).map(artifact=>artifact.id)).toEqual(["image_a","local_video"]);
+  expect(document).toEqual(before);
+});
+
+it("cannot label an incomplete, placeholder, or unsafe audio projection as a final video", () => {
+  const document = creationFixture();
+  expect(compositionVariantSchema.safeParse({...prefixVariant,purpose:"export"}).success).toBe(false);
+  expect(()=>compositionDocumentForVariant(document,{...prefixVariant,preview_prefix_frames:100})).toThrow("composition_ready_prefix_boundary_mismatch");
+  const proxy=document.artifacts[1];
+  if(proxy?.kind!=="image")throw Error("missing proxy fixture");
+  proxy.placeholder={schema_version:1,kind:"storyboard",phase_id:"preview"};
+  expect(()=>compositionDocumentForVariant(document,{...prefixVariant,preview_prefix_frames:400})).toThrow("composition_ready_prefix_placeholder");
+  document.audio_tracks=[{id:"source",role:"source",locked:true,clips:[{id:"clip",artifact:{id:"local_video",revision:0},start_frame:0,duration_frames:600,source_in_frame:0,gain:1,fade_out_frames:450}]}];
+  expect(()=>compositionDocumentForVariant(document,prefixVariant)).toThrow("composition_ready_prefix_audio_boundary");
 });
