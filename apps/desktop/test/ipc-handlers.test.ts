@@ -704,9 +704,18 @@ const PROVIDER_RENDERER_PROFILE = {
     ...model, planning_capability: "unknown" as const,
     planning_verification_key:expect.stringMatching(/^[a-f0-9]{64}$/u),
     planning_configurations:{
-      auto:{state:"unknown",execution_fingerprint:expect.stringMatching(/^[a-f0-9]{64}$/u)},
-      fast:{state:"unknown",execution_fingerprint:expect.stringMatching(/^[a-f0-9]{64}$/u)},
-      deep:{state:"unknown",execution_fingerprint:expect.stringMatching(/^[a-f0-9]{64}$/u)},
+      auto: {
+        state: "unknown", execution_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        reasoning_effective: { schema_version: 1, mode: "auto", effective: "provider-default", effort: "high" },
+      },
+      fast: {
+        state: "unknown", execution_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        reasoning_effective: { schema_version: 1, mode: "fast", effective: "low", effort: "low" },
+      },
+      deep: {
+        state: "unknown", execution_fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        reasoning_effective: { schema_version: 1, mode: "deep", effective: "high", effort: "high" },
+      },
     },
   })),
   connection_mode: "local-validation" as const,
