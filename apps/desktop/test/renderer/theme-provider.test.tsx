@@ -4,11 +4,13 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ThemePreference } from "../../src/renderer/src/features/settings/ThemePreference.js";
+import { LanguagePreference } from "../../src/renderer/src/features/settings/LanguagePreference.js";
+import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 import { SettingsProvider } from "../../src/renderer/src/settings/SettingsProvider.js";
 import {
   ThemeProvider,
@@ -49,6 +51,7 @@ function ThemeProbe(): React.JSX.Element {
       <output data-testid="preference">{theme.preference}</output>
       <output data-testid="effective">{theme.theme}</output>
       <ThemePreference />
+      <LanguagePreference />
     </div>
   );
 }
@@ -59,9 +62,11 @@ function renderTheme(
 ) {
   return render(
     <SettingsProvider settings={{ get: async () => initial, update }}>
-      <ThemeProvider>
-        <ThemeProbe />
-      </ThemeProvider>
+      <LocaleProvider systemLanguages={["zh-CN"]}>
+        <ThemeProvider>
+          <ThemeProbe />
+        </ThemeProvider>
+      </LocaleProvider>
     </SettingsProvider>,
   );
 }
@@ -73,6 +78,22 @@ afterEach(() => {
 });
 
 describe("ThemeProvider", () => {
+  it("updates all theme labels when the interface language changes", async () => {
+    renderTheme({ ui_theme: "light", ui_language: "en-US" });
+
+    const english = within(await screen.findByRole("group", { name: "Interface theme" }));
+    expect(screen.getByText("Theme")).toBeTruthy();
+    expect(english.getAllByRole("button").map(button => button.textContent)).toEqual(["System", "Light", "Dark"]);
+    expect(english.getByRole("button", { name: "Light", pressed: true })).toBeTruthy();
+
+    await userEvent.selectOptions(screen.getByRole("combobox", { name: "Interface language" }), "zh-CN");
+
+    const chinese = within(await screen.findByRole("group", { name: "界面主题" }));
+    expect(screen.getByText("主题")).toBeTruthy();
+    expect(chinese.getAllByRole("button").map(button => button.textContent)).toEqual(["跟随系统", "浅色", "深色"]);
+    expect(chinese.getByRole("button", { name: "浅色", pressed: true })).toBeTruthy();
+  });
+
   it("uses the current OS value immediately when switching from fixed Light to System", async () => {
     const media = new ControlledMediaQuery();
     media.matches = true;

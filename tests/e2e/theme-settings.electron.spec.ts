@@ -65,9 +65,9 @@ async function launchFixture(
 async function openSettings(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     exact: true,
-    name: /^(?:Settings|设置)$/u,
+    name: "Settings",
   }).click();
-  await expect(page.getByRole("group", { name: "界面主题" })).toBeVisible();
+  await expect(page.getByRole("group", { name: "Interface theme" })).toBeVisible();
 }
 
 test("follows OS theme, keeps fixed themes fixed, and restores the preference after restart", async () => {
@@ -77,8 +77,8 @@ test("follows OS theme, keeps fixed themes fixed, and restores the preference af
     application = await launchFixture(profile);
     const page = await application.firstWindow({ timeout: 20_000 });
     await openSettings(page);
-    const themes = page.getByRole("group", { name: "界面主题" });
-    await expect(themes.getByRole("button", { name: "跟随系统" }))
+    const themes = page.getByRole("group", { name: "Interface theme" });
+    await expect(themes.getByRole("button", { name: "System" }))
       .toHaveAttribute("aria-pressed", "true");
 
     await page.emulateMedia({ colorScheme: "dark" });
@@ -86,10 +86,10 @@ test("follows OS theme, keeps fixed themes fixed, and restores the preference af
     await page.emulateMedia({ colorScheme: "light" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 
-    await themes.getByRole("button", { name: "浅色" }).click();
+    await themes.getByRole("button", { name: "Light" }).click();
     await page.emulateMedia({ colorScheme: "dark" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await themes.getByRole("button", { name: "深色" }).click();
+    await themes.getByRole("button", { name: "Dark" }).click();
     await page.emulateMedia({ colorScheme: "light" });
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
 
@@ -98,8 +98,8 @@ test("follows OS theme, keeps fixed themes fixed, and restores the preference af
     const restarted = await application.firstWindow({ timeout: 20_000 });
     await expect(restarted.locator("html")).toHaveAttribute("data-theme", "dark");
     await openSettings(restarted);
-    await expect(restarted.getByRole("group", { name: "界面主题" })
-      .getByRole("button", { name: "深色" })).toHaveAttribute("aria-pressed", "true");
+    await expect(restarted.getByRole("group", { name: "Interface theme" })
+      .getByRole("button", { name: "Dark" })).toHaveAttribute("aria-pressed", "true");
   } finally {
     await application?.close().catch(() => undefined);
     await rm(profile, { force: true, recursive: true });
@@ -122,11 +122,13 @@ test("restores and clamps panel widths without clobbering simultaneous language 
     await expect(context).toHaveAttribute("aria-valuenow", "292");
 
     await openSettings(page);
-    await page.getByRole("button", { exact: true, name: "浅色" }).click();
+    await page.getByRole("group", { name: "Interface theme" }).getByRole("button", { name: "Light" }).click();
     await page.getByRole("combobox", { name: "Interface language" })
       .selectOption("zh-CN");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
+    await expect(page.getByRole("group", { name: "界面主题" })
+      .getByRole("button", { name: "浅色" })).toHaveAttribute("aria-pressed", "true");
 
     await application.close();
     application = await launchFixture(profile);
