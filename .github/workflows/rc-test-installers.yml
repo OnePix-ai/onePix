@@ -18,24 +18,14 @@ jobs:
       github.repository == 'OnePix-ai/onePix' &&
       github.event.repository.private == true &&
       github.ref == 'refs/heads/codex/rc-upgrade-assets' &&
-      inputs.version == '0.1.0-rc.9' &&
-      inputs.source_sha == '67801a534a29bb42c58280ce4ddcd11b9033c528'
-    name: Verify and stage ${{ matrix.version }}
+      ((inputs.version == '0.1.0-rc.8' && inputs.source_sha == '280ba1a26cc8a8cad1bc053e37da2bccb2e49bde') ||
+       (inputs.version == '0.1.0-rc.9' && inputs.source_sha == '67801a534a29bb42c58280ce4ddcd11b9033c528'))
+    name: Verify and stage ${{ inputs.version }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       actions: read
       contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - version: 0.1.0-rc.8
-            source_sha: 280ba1a26cc8a8cad1bc053e37da2bccb2e49bde
-            build_run: 45205187671
-          - version: 0.1.0-rc.9
-            source_sha: 67801a534a29bb42c58280ce4ddcd11b9033c528
-            build_run: 45205222295
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
@@ -44,9 +34,9 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ matrix.version }}
-          SOURCE_SHA: ${{ matrix.source_sha }}
-          BUILD_RUN: ${{ matrix.build_run }}
+          VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          BUILD_RUN: ${{ inputs.version == '0.1.0-rc.8' && '45205187671' || '45205222295' }}
         run: |
           set -euo pipefail
           stage=$(mktemp -d)
