@@ -18,6 +18,21 @@ afterEach(async context => {
 });
 
 describe("compiled built-in Agent Skills", () => {
+  it("ships the selectable FFmpeg method without making it a pipeline or granting media effects", async () => {
+    const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
+    const ffmpeg = loaded.bundles.find(bundle => bundle.manifest.id === "ffmpeg");
+    expect(ffmpeg?.manifest).toMatchObject({
+      version: "1.0.0",
+      dependencies: { commands: [], skills: [] },
+      permissions: { browser: false, scripts: false, credential_slots: [], network_hosts: [], workspace_prefixes: [] },
+    });
+    expect(loaded.manifests.some(manifest => manifest.id === "ffmpeg")).toBe(false);
+    expect(ffmpeg?.manifest.effect_requirements).toBeUndefined();
+    const guidance = ffmpeg?.files.find(file => file.path === "SKILL.md")?.content;
+    for (const entry of ["creation.media.inspect", "audio-levels", "video-properties", "creation.asset.analyze", "transition_frames", "creation.quality.review", "ready-prefix"]) {
+      expect(guidance).toContain(entry);
+    }
+  });
   it("loads the current short-drama cue contract and recovery rules from its actual packaged main guidance",async()=>{
     const loaded=await loadCompiledAgentSkills(join(process.cwd(),"resources")),bundle=loaded.bundles.find(row=>row.manifest.id==="short-drama")!;
     expect(bundle.manifest).toMatchObject({version:"2.0.0",planning:{input_schema_id:"onepix.execution.short-drama.v2"}});
@@ -47,7 +62,7 @@ describe("compiled built-in Agent Skills", () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
 
     expect(loaded.manifests).toHaveLength(10);
-    expect(loaded.bundles).toHaveLength(18);
+    expect(loaded.bundles).toHaveLength(19);
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "web-research"))
       .toMatchObject({ manifest: { schema_version: 2, version: "1.0.0" } });
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "browser-research"))

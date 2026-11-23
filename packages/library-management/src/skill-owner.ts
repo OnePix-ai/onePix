@@ -48,6 +48,7 @@ export const skillResourceBodySchema = z.object({
     encoding: z.enum(["utf8", "base64"]),
     ref: resourceAttachmentRefSchema
   }).strict()).max(MAX_SKILL_BUNDLE_FILES - 1),
+  portable_source: resourceAttachmentRefSchema.refine(ref => ref.owner.kind === "skill" && ref.media_type === "application/zip" && ref.byte_length > 0).optional(),
   resource_dependencies: z.array(resourceRevisionRefSchema).max(64),
   examples: z.array(exampleSchema).min(1).max(16)
 }).strict().superRefine((value, ctx) => {
@@ -270,10 +271,19 @@ async function prepare(deps: SkillResourceOwnerDependencies, context: ResourceAc
       }))
     });
   }
+  let portableSource = body.portable_source;
+  if (portableSource && !sameResourceIdentity(portableSource.owner, identity)) {
+    compatibleScope(context, identity, portableSource.owner);
+    if (!source || !sameResourceIdentity(portableSource.owner, source.metadata.ref)) fail("Portable skill source belongs to another resource");
+    const bytes = await readOwnedResourceBytes(deps.files, context, portableSource);
+    if (await deps.bytesDigest.digest(bytes) !== portableSource.digest) fail("Portable skill source bytes do not match their exact digest");
+    portableSource = unwrapResource(await deps.files.put(context, identity, { media_type: "application/zip", bytes }));
+  }
   return {
     body: {
       ...body,
-      files
+      files,
+      ...(portableSource ? { portable_source: portableSource } : {})
     },
     dependencies: body.resource_dependencies
   };

@@ -7,7 +7,7 @@ import {
 import { workspaceGrantGetSchema, workspaceGrantUpdateSchema, workspaceGrantViewSchema, workspaceFilesChangedSchema } from "./workspace-ui.js";
 import { settingsResourceRequestSchema } from "./settings-resources.js";
 import { cliSkillDownloadResultSchema, cliSkillInstallResultSchema, cliSkillInstallSchema, cliSkillStatusSchema } from "./cli-skill.js";
-import { taskResourceListSchema,taskResourceResolveSchema,taskResourceReadSchema,taskResourceImportSchema,taskResourceResultSchema } from "./task-resources.js";
+import { taskResourceListSchema,taskResourceResolveSchema,taskResourceReadSchema,taskResourceImportSchema,taskResourceRendererResultSchema,taskResourceImportSkillSchema,taskResourceExportSkillSchema,taskResourceImportSkillResultSchema,taskResourceExportSkillResultSchema } from "./task-resources.js";
 import { z } from "zod";
 import { capabilitySelectionSchema } from "@onepix/application";
 import {
@@ -169,6 +169,8 @@ export const ipcChannels = {
   taskResourcesResolve: "task-resources:resolve",
   taskResourcesRead: "task-resources:read",
   taskResourcesImport: "task-resources:import",
+  taskResourcesImportSkill: "task-resources:import-skill",
+  taskResourcesExportSkill: "task-resources:export-skill",
   projectCreate: "project:create",
   projectFileAgentReference: "project-files:agent-reference",
   projectFilePreview: "project-files:preview",
@@ -1174,11 +1176,13 @@ const coreIpcContract = {
     request: taskRequestSchema,
     response: responseSchema(historyVideoSaveResultSchema),
   },
-  [ipcChannels.taskResourcesSettings]: { request:settingsResourceRequestSchema,response:responseSchema(taskResourceResultSchema) },
-  [ipcChannels.taskResourcesList]: { request:taskResourceListSchema,response:responseSchema(taskResourceResultSchema) },
-  [ipcChannels.taskResourcesResolve]: { request:taskResourceResolveSchema,response:responseSchema(taskResourceResultSchema) },
-  [ipcChannels.taskResourcesRead]: { request:taskResourceReadSchema,response:responseSchema(taskResourceResultSchema) },
-  [ipcChannels.taskResourcesImport]: { request:taskResourceImportSchema,response:responseSchema(taskResourceResultSchema) },
+  [ipcChannels.taskResourcesSettings]: { request:settingsResourceRequestSchema,response:responseSchema(taskResourceRendererResultSchema) },
+  [ipcChannels.taskResourcesList]: { request:taskResourceListSchema,response:responseSchema(taskResourceRendererResultSchema) },
+  [ipcChannels.taskResourcesResolve]: { request:taskResourceResolveSchema,response:responseSchema(taskResourceRendererResultSchema) },
+  [ipcChannels.taskResourcesRead]: { request:taskResourceReadSchema,response:responseSchema(taskResourceRendererResultSchema) },
+  [ipcChannels.taskResourcesImport]: { request:taskResourceImportSchema,response:responseSchema(taskResourceRendererResultSchema) },
+  [ipcChannels.taskResourcesImportSkill]: { request:taskResourceImportSkillSchema,response:responseSchema(taskResourceImportSkillResultSchema) },
+  [ipcChannels.taskResourcesExportSkill]: { request:taskResourceExportSkillSchema,response:responseSchema(taskResourceExportSkillResultSchema) },
   [ipcChannels.projectCreate]: {
     request: projectCreateRequestSchema,
     response: responseSchema(rendererProjectSummarySchema),

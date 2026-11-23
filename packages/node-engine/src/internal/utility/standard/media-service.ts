@@ -129,15 +129,16 @@ export class StandardMediaService implements StandardMediaPort {
   }
   /** Only the creation host can supply authenticated publication bytes to this local execution. */
   async executeAnalysisSource(
-    job: Extract<MediaJob, { kind: "extractAudioRange" | "sampleFrames" | "detectSceneCuts" }>,
+    job: Extract<MediaJob, { kind: "probe" | "extractAudioRange" | "sampleFrames" | "detectSceneCuts" }>,
     bytes: Uint8Array,
     signal: AbortSignal,
     admit: () => Promise<void>,
   ): Promise<MediaExecutionResult> {
-    if (!bytes.byteLength || bytes.byteLength > mediaLimits.downloadBytes || sha256(bytes) !== job.video.digest) {
+    const reference = job.kind === "probe" ? job.media : job.video;
+    if (!bytes.byteLength || bytes.byteLength > mediaLimits.downloadBytes || sha256(bytes) !== reference.digest) {
       throw Error("analysis_original_media_digest_mismatch");
     }
-    return this.#execute(job,job.video.task_id,signal,admit,{reference:job.video,bytes});
+    return this.#execute(job,reference.task_id,signal,admit,{reference,bytes});
   }
   async segment(
     job: Extract<MediaJob, { readonly kind: "segment" }>,
@@ -262,6 +263,7 @@ export class StandardMediaService implements StandardMediaPort {
   ): Promise<MediaExecutionResult> {
     throwIfAborted(signal);
     const runtime = await this.#runtime();
+    if (localAnalysisSource && job.kind === "probe") await admit?.();
     throwIfAborted(signal);
     const inputBytes = {
       resolve: (

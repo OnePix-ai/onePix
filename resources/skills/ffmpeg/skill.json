@@ -1,0 +1,21 @@
+{
+  "capabilities": ["text"],
+  "dependencies": { "commands": [], "skills": [] },
+  "description": "Use when a onePix video needs FFmpeg checks for media properties, silence, loudness, cut continuity, localized editing, or preview and export.",
+  "execution": {
+    "completion_artifact_kinds": ["text"],
+    "max_retries": 1,
+    "max_turns": 8,
+    "worker_role": "ffmpeg-worker"
+  },
+  "id": "ffmpeg",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": []
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

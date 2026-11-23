@@ -17,6 +17,8 @@ import { packagedStyleAssets } from "./packaged-style-assets.js";
 import { shortDramaStyle } from "./short-drama-style.js";
 import { loadCompiledAgentSkills } from "../agent/compiled-skills.js";
 
+export const packagedSkillProvenancePath = "references/onepix-package-source.json";
+
 const scope = { kind: "global" } as const;
 const timestamp = "2026-09-08T00:00:00Z";
 const access = { actor: "system", task_scope: scope, allow_global: true } as const;
@@ -91,7 +93,7 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     const markdown = bundle.files.find(file => file.path === "SKILL.md");
     if (!markdown || markdown.encoding !== "utf8") throw new TypeError("Packaged skill has no original markdown");
     const originalFiles = bundle.files.filter(file => file.path !== "SKILL.md");
-    const provenancePath = "references/onepix-package-source.json";
+    const provenancePath = packagedSkillProvenancePath;
     if (originalFiles.some(file => file.path === provenancePath)) throw new TypeError("Packaged provenance path collides with original skill content");
     const publications = originalFiles.map(file => async () => ({ path: file.path, encoding: file.encoding, ref: await attachment(identity, file.media_type, file.encoding === "utf8" ? bytes(file.content) : Buffer.from(file.content, "base64")) }));
     publications.push(async () => ({ path: provenancePath, encoding: "utf8" as const, ref: await attachment(identity, "application/json", bytes(`${canonicalAgentJson({ schema_version: 1, original_skill: { id, version: bundle.manifest.version, bundle_digest: bundle.bundle_digest }, example_inventory_digest: examples.digest })}\n`)) }));

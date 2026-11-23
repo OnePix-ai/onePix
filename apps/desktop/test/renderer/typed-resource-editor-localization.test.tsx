@@ -17,6 +17,7 @@ it.each([
   const unexpected = vi.fn(async () => { throw Error("Unexpected taskResources call"); });
   const api: OnePixApi["taskResources"] = {
     settings: unexpected, list: unexpected, resolve: unexpected, read: unexpected, importKnowledge: unexpected,
+    importSkill: unexpected, exportSkill: unexpected,
   };
   const scope: ResourceScope = { kind: "global" };
   const mutate = vi.fn(async (_scope: ResourceScope, _action: SettingsResourceAction) => true);

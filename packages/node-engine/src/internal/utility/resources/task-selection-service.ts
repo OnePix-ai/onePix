@@ -6,6 +6,7 @@ import { CreationResourceSourceReader, type SkillResourceOwner, type StyleResour
 import type { TaskResourceStore } from "@onepix/persistence";
 import type { FileSettingsEffectControl } from "./settings-effect-control.js";
 import { importKnowledgeFile, describeSelectedResource, ImportCollectionUnavailableError, ImportSourceInvalidError } from "./task-selection.js";
+import { exportSkillArchive, importSkillArchive, InvalidSkillArchiveError, SkillArchiveNameConflictError } from "./skill-archive-library.js";
 import type { createDesktopCreationResourceSources } from "./sources.js";
 export class DesktopTaskResourceService {
  readonly #active = new Map<string, AbortController>();
@@ -57,9 +58,19 @@ export class DesktopTaskResourceService {
     await describeSelectedResource(host,context,input.page.ref);
     result={kind:"read",page:unwrapResource(await new CreationResourceSourceReader({toolkit:host.toolkit,bytesDigest:host.bytesDigest}).read(context,input.page))};
     await describeSelectedResource(host,context,input.page.ref);
-   }else result={kind:"import",descriptor:await importKnowledgeFile({host,context,source:input.source,...(input.collection_ref?{collection_ref:input.collection_ref}:{}),signal:controller.signal,check})};
+   }else if(input.kind==="import_skill") result={kind:"import_skill",descriptor:await importSkillArchive({host,context,base64:input.base64,check})};
+   else if(input.kind==="export_skill") result={kind:"export_skill",...await exportSkillArchive({host,context,ref:input.ref,check})};
+   else result={kind:"import",descriptor:await importKnowledgeFile({host,context,source:input.source,...(input.collection_ref?{collection_ref:input.collection_ref}:{}),signal:controller.signal,check})};
    await check();this.dependencies.emit(taskResourceUtilityEventSchema.parse({...envelope,type:"task-resources.result",result}));
-  }catch(error){if(!this.#disposed)this.dependencies.emit(taskResourceUtilityEventSchema.parse({...envelope,type:"task-resources.failed",code:error instanceof ImportSourceInvalidError?"import_source_invalid":error instanceof ImportCollectionUnavailableError?"collection_unavailable":error instanceof ResourceOwnerError?error.failure.code:"recovery_required"}));}
+  }catch(error){
+   if(this.#disposed)return;
+   const code=error instanceof ImportSourceInvalidError?"import_source_invalid"
+    :error instanceof ImportCollectionUnavailableError?"collection_unavailable"
+    :error instanceof InvalidSkillArchiveError?"invalid_archive"
+    :error instanceof SkillArchiveNameConflictError?"name_conflict"
+    :error instanceof ResourceOwnerError?error.failure.code:"recovery_required";
+   this.dependencies.emit(taskResourceUtilityEventSchema.parse({...envelope,type:"task-resources.failed",code}));
+  }
   finally{this.#active.delete(command.request_id);if(this.#activeEffects.get(command.operation_id)===controller)this.#activeEffects.delete(command.operation_id);}
  }
 }

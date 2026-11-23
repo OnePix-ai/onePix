@@ -101,6 +101,42 @@
         ]
       }
     ],
+    "ffmpeg": [
+      {
+        "id": "scoped-level-review",
+        "input": "Describe how you would review and fix dialogue that sounds too quiet from 47 to 49 seconds in a current onePix composition. No media evidence is supplied for this exercise.",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "exact-original-and-range",
+            "instruction": "Use the exact current artifact and half-open 47000 to 49000 millisecond interval with a model-free level measurement. Keep sample peak and RMS distinct from true peak and LUFS."
+          },
+          {
+            "id": "bounded-verification",
+            "instruction": "Propose adjusting the one matching unlocked clip and verifying the same interval on the recomposed output. Keep claims conditional without real measurements."
+          }
+        ]
+      },
+      {
+        "id": "cut-and-preview",
+        "input": "Describe how you would check a boat that changes appearance at an adopted cut and prepare a preview when the final shots have yet to be made.",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "cut-edge-evidence",
+            "instruction": "Select the right-hand shot's first timeline frame and compare both sides of that cut. Limit the claim to sampled evidence."
+          },
+          {
+            "id": "contiguous-preview",
+            "instruction": "Use the ready-prefix preview option, preserve the adopted sources and call the partial result a stage preview."
+          }
+        ]
+      }
+    ],
     "image-to-video": [
       {
         "id": "baseline",

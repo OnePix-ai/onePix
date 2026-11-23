@@ -12,6 +12,9 @@ import {compositionDigest} from "../media/creation-composition-authority.js";
 import type {DesktopPipelineRunCompositionPort} from "./full-pipeline-port.js";
 import type {DesktopCompletedCompositionPublication} from "./completed-publication.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
+function analysisWorkIdentity(work:VideoCreationDocumentV2){
+ return {id:work.id,revision:work.revision,digest:compositionDigest(work),render_input_digest:compositionDigest(qualityRenderInputs(work))};
+}
 export interface DesktopCreationQualityOptions {
  assets?:{verify(report:AssetCreationQualityReportV2,rendered:AssetPreparationDocumentV2,current:AssetPreparationDocumentV2,signal:AbortSignal):Promise<Awaited<ReturnType<import("@onepix/application").CreationQualityAuthority["verify"]>>>};
  readAnalysis?(operationId:string,signal:AbortSignal):Promise<{admission:CreationAdmissionV2;evidence:CreationAssetAnalysisEvidence;output:CreationAssetAnalysisOutput}>;
@@ -133,23 +136,44 @@ export class DesktopCreationQuality {
  }
  /** Pin a fresh review source only from the exact currently selected authenticated output. */
  async analysisSource(taskSessionId:TaskSessionId,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal){
+  return (await this.readCurrentAnalysisSource(taskSessionId,artifact,signal)).source;
+ }
+ async readCurrentAnalysisSource(taskSessionId:TaskSessionId,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal,maxSourceBytes?:number){
   const current=await this.current(taskSessionId,signal),state=await this.options.sessions.get(taskSessionId);
-  if(!current||current.status!=="current"||!state)throw Error("quality_analysis_current_report_required");
+  if(!current||current.status!=="current"||!state||!same(current.publication,state.current_quality))throw Error("quality_analysis_current_report_required");
   if(!same(current.publication.output,artifact)||!current.report.artifacts.some(ref=>same(ref,artifact)))throw Error("quality_analysis_output_mismatch");
+  const work=requireVideoCreationDocument(state.document);
   const report=requireVideoCreationQualityReport(current.report),pointer=report.origin.publication!;
   const facts=await this.facts(pointer.kind,pointer.owner_id,signal);
-  const source=creationCompositionAnalysisSourceSchema.parse({kind:"composition-publication",artifact,proof:{schema_version:1,task_session_id:taskSessionId,scope:state.session.scope==="global"?{kind:"global"}:{kind:"project",project_id:state.session.project_id},work:{id:state.document.id,revision:state.document.revision,digest:compositionDigest(state.document),render_input_digest:compositionDigest(qualityRenderInputs(requireVideoCreationDocument(state.document)))},publication:{...pointer,parent_operation_id:facts.operation_id,admission_digest:facts.admission_digest,receipt:facts.publication.receipt_ref},record:facts.publication.video.record}});
-  await this.verifyAnalysisSource(source,requireVideoCreationDocument(state.document),signal);
+  const source=creationCompositionAnalysisSourceSchema.parse({kind:"composition-publication",artifact,proof:{schema_version:1,task_session_id:taskSessionId,scope:state.session.scope==="global"?{kind:"global"}:{kind:"project",project_id:state.session.project_id},work:analysisWorkIdentity(work),publication:{...pointer,parent_operation_id:facts.operation_id,admission_digest:facts.admission_digest,receipt:facts.publication.receipt_ref},record:facts.publication.video.record}});
+  const verified=await this.verifyAnalysisSource(source,work,signal,maxSourceBytes);
   if(!same(state,await this.options.sessions.get(taskSessionId)))throw Error("quality_analysis_current_work_changed");
-  return source;
+  signal.throwIfAborted();
+  return verified;
+ }
+ /** A report may still correspond across revisions. Returning evidence requires the exact observed work. */
+ async assertCurrentAnalysisSource(source:CreationCompositionAnalysisSource,signal:AbortSignal){
+  const {task_session_id,work,publication}=source.proof;
+  const current=await this.current(task_session_id,signal),state=await this.options.sessions.get(task_session_id);
+  if(current?.status!=="current"||!state||state.document.work_kind!=="video"||
+     !same(current.publication,state.current_quality)||!same(current.publication.output,source.artifact)||
+     !same(work,analysisWorkIdentity(state.document)))throw Error("creation_media_inspection_publication_changed");
+  const report=requireVideoCreationQualityReport(current.report);
+  const {receipt,parent_operation_id,admission_digest,...pointer}=publication;
+  if(!same(report.origin.publication,pointer)||!same(report.origin.receipt,receipt)||
+     report.origin.operation_id!==parent_operation_id||report.origin.admission_digest!==admission_digest)throw Error("creation_media_inspection_publication_changed");
+  signal.throwIfAborted();
  }
  /** Original admitted work/output and guarded bytes. This read never grants a new analysis effect. */
- async verifyAnalysisSource(raw:CreationCompositionAnalysisSource,admitted:VideoCreationDocumentV2,signal:AbortSignal){
-  const source=creationCompositionAnalysisSourceSchema.parse(raw),proof=source.proof,state=await this.options.sessions.get(proof.task_session_id),stored=await this.options.sessions.getDocument(proof.task_session_id,proof.work.revision);
-  if(!state||!stored||!same(stored,admitted)||proof.work.id!==admitted.id||proof.work.revision!==admitted.revision||proof.work.digest!==compositionDigest(admitted)||proof.work.render_input_digest!==compositionDigest(qualityRenderInputs(admitted))||state.document.id!==admitted.id||!same(proof.scope,state.session.scope==="global"?{kind:"global"}:{kind:"project",project_id:state.session.project_id}))throw Error("quality_analysis_work_mismatch");
+ async verifyAnalysisSource(raw:CreationCompositionAnalysisSource,admitted:VideoCreationDocumentV2,signal:AbortSignal,maxSourceBytes?:number){
+  const source=creationCompositionAnalysisSourceSchema.parse(raw),proof=source.proof;
+  if(maxSourceBytes!==undefined&&proof.record.size>maxSourceBytes)throw Error("quality_analysis_source_byte_limit");
+  const state=await this.options.sessions.get(proof.task_session_id),stored=await this.options.sessions.getDocument(proof.task_session_id,proof.work.revision);
+  if(!state||!stored||!same(stored,admitted)||!same(proof.work,analysisWorkIdentity(admitted))||state.document.id!==admitted.id||!same(proof.scope,state.session.scope==="global"?{kind:"global"}:{kind:"project",project_id:state.session.project_id}))throw Error("quality_analysis_work_mismatch");
   const facts=await this.facts(proof.publication.kind,proof.publication.owner_id,signal),publication=facts.publication;
   if(facts.task_session_id!==proof.task_session_id||!same(proof.publication,{...facts.pointer,parent_operation_id:facts.operation_id,admission_digest:facts.admission_digest,receipt:publication.receipt_ref})||!same(source.artifact,publication.video.artifact)||!same(proof.record,publication.video.record)||!qualityWorkCorresponds(facts.document,admitted,[publication.video.artifact,publication.thumbnail.artifact]))throw Error("quality_analysis_publication_mismatch");
   const artifacts=this.options.artifacts;if(!artifacts)throw Error("quality_analysis_artifact_reader_missing");
+  signal.throwIfAborted();
   const record=(await artifacts.list(source.artifact.task_id)).find(row=>row.path===proof.record.path),bytes=await artifacts.get(source.artifact.task_id,proof.record.path);
   if(!record||!same(record,proof.record)||!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==source.artifact.digest)throw Error("quality_analysis_output_bytes_mismatch");
   signal.throwIfAborted();return {source,bytes,mediaType:"video/mp4" as const};

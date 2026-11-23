@@ -122,7 +122,8 @@ it("loads the actual packaged source inventory with stable exact identities and 
   const knowledge = await loadPackagedKnowledgeSources(resolve("resources"));
   const knowledgeIds = knowledge.flatMap(({ body }) => [body.collection_id, ...body.documents.map(document => document.document_id)]);
   expect(headers.filter(item => item.metadata.ref.kind === "knowledge").map(item => item.metadata.ref.id).sort()).toEqual(knowledgeIds.sort());
-  expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(18);
+  expect(headers.filter(item => item.metadata.ref.kind === "skill")).toHaveLength(19);
+  expect(headers.some(item => item.metadata.ref.kind === "skill" && item.metadata.ref.id === "ffmpeg")).toBe(true);
   expect(headers.filter(item => item.metadata.ref.kind === "style" && item.metadata.style_type === "preset")).toHaveLength(37);
   expect(headers.filter(item => item.metadata.style_type === "layout")).toHaveLength(37);
   expect(headers.filter(item => item.metadata.style_type === "brand")).toHaveLength(37);

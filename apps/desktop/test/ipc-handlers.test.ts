@@ -1989,6 +1989,28 @@ describe("registerIpcHandlers", () => {
     expect(invoke).toHaveBeenCalledTimes(1);
   });
 
+  it("routes typed skill archive commands through the native host for the trusted sender",async()=>{
+    const harness=createHarness({ready:true});
+    const importSkill=vi.fn(async()=>({kind:"cancelled" as const}));
+    const exportSkill=vi.fn(async()=>({kind:"export" as const}));
+    registerIpcHandlers({...harness.dependencies,skillArchiveTransfer:{import:importSkill,export:exportSkill}});
+    const target={kind:"workspace" as const};
+    const ref={kind:"skill" as const,id:"portable-skill",scope:{kind:"global" as const},revision:2,digest:"a".repeat(64)};
+    const importRoute=handlerFor(harness,ipcChannels.taskResourcesImportSkill);
+    const exportRoute=handlerFor(harness,ipcChannels.taskResourcesExportSkill);
+    expect(await importRoute(harness.event,{target})).toEqual({ok:true,value:{kind:"cancelled"}});
+    expect(await exportRoute(harness.event,{ref})).toEqual({ok:true,value:{kind:"export"}});
+    expect(importSkill).toHaveBeenCalledExactlyOnceWith({target},expect.any(AbortSignal));
+    expect(exportSkill).toHaveBeenCalledExactlyOnceWith({ref},expect.any(AbortSignal));
+    expect(await importRoute(harness.event,{target,path:"/private/source.zip"})).toMatchObject({ok:false});
+    expect(await exportRoute(harness.event,{ref,destination:"/private/dest.zip"})).toMatchObject({ok:false});
+    harness.frame.url="https://untrusted.invalid/";
+    harness.frame.origin="https://untrusted.invalid";
+    expect(await importRoute(harness.event,{target})).toMatchObject({ok:false});
+    expect(importSkill).toHaveBeenCalledTimes(1);
+    expect(exportSkill).toHaveBeenCalledTimes(1);
+  });
+
   it("routes human settings through authenticated current-sender IPC and suppresses late navigation results",async()=>{
     const harness=createHarness({ready:true});
     const result=deferred<import("@onepix/contracts").TaskResourceResult>();

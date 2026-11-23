@@ -107,6 +107,7 @@ import {
   type MainWindowController,
 } from "./create-main-window.js";
 import { ResourceImportService } from "./resource-import-service.js";
+import { SkillArchiveTransfer } from "./skill-archive-transfer.js";
 import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
@@ -1398,6 +1399,22 @@ async function bootstrap(): Promise<void> {
     },
     historyUtility,
     taskResources:taskResourceUtility,
+    skillArchiveTransfer: new SkillArchiveTransfer({
+      invoke: (input, signal) => taskResourceUtility.invoke(input, signal),
+      async selectImport() {
+        const result = await dialog.showOpenDialog({
+          filters: [{ name: "Agent Skills", extensions: ["zip", "skill"] }],
+          properties: ["openFile"],
+        });
+        if (result.canceled) return undefined;
+        if (result.filePaths.length !== 1) throw Error("Expected one skill archive");
+        return result.filePaths[0];
+      },
+      async selectExport(defaultPath) {
+        const result = await dialog.showSaveDialog({ defaultPath, filters: [{ name: "ZIP archive", extensions: ["zip"] }] });
+        return result.canceled ? undefined : result.filePath;
+      },
+    }),
     resourceUsage: {
       async load(taskId, signal) {
         signal?.throwIfAborted();

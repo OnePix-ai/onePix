@@ -130,6 +130,7 @@ describe("reviewed built-in Agent Skills", () => {
         ["browser-research", "bundle-v2"],
         ["digital-human", "bundle-v2"],
         ["exa-search-connector", "bundle-v2"],
+        ["ffmpeg", "bundle-v2"],
         ["image-to-video", "bundle-v2"],
         ["research-synthesis", "bundle-v2"],
         ["screenplay-writing", "bundle-v2"],
@@ -171,8 +172,8 @@ describe("reviewed built-in Agent Skills", () => {
     expect(result.manifests.map(({ id }) => id)).toEqual(expectedCatalog);
     expect(Object.fromEntries(result.manifests.map((manifest) => [manifest.id, manifest.execution])))
       .toEqual(expectedExecution);
-    expect(result.manifests.every((manifest) => manifest.version === "1.0.0"))
-      .toBe(true);
+    expect(result.manifests.map(({ id, version }) => [id, version]))
+      .toEqual(expectedCatalog.map(id => [id, id === "short-drama" ? "2.0.0" : "1.0.0"]));
     expect(result.manifests.every((manifest) =>
       manifest.approval_policy === (["asset-preparation","short-drama","series-production","script-to-video"].includes(manifest.id)?undefined:"explicit-before-start")
     )).toBe(true);
@@ -213,7 +214,8 @@ describe("reviewed built-in Agent Skills", () => {
     });
 
     for (const manifest of result.manifests) {
-      expect(manifest.input_schema_id).toBe(`onepix.execution.${manifest.id}.v1`);
+      const version = manifest.id === "short-drama" ? "v2" : "v1";
+      expect(manifest.input_schema_id).toBe(`onepix.execution.${manifest.id}.${version}`);
       expect(manifest.output_schema_id).toBe("onepix.agent.plan-candidate.v2");
       expect(manifest.retrieval_scopes).toEqual(["run", "project", "user", "episodic"]);
       expect(manifest.schema_version).toBe(1);

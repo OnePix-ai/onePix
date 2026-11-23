@@ -2109,6 +2109,27 @@ it.each(["creation.production.samples","creation.series.impact"])("reaches the a
  f.state.decide=async turn=>turn.observations.length?reply():command(tool,tool==="creation.series.impact"?{changes:[{kind:"title",episode_id:"E2",title:"New title"}]}:{});const outcome=await f.run();if(outcome.status!=="yielded")console.info("native-read-entry-diagnostic",JSON.stringify({outcome,reads,turns:f.turns.map(turn=>({tools:turn.tools.map(row=>row.tool.id),observations:turn.observations}))}));expect(outcome.status).toBe("yielded");expect(reads).toBe(1);expect(f.turns.at(-1)!.observations[0]!.status).toBe("succeeded");expect((await f.entry.sessions.get(f.id))!.operations).toEqual([]);
  }finally{await f.close();}
 });
+it("binds inspection to the original local-tool budget before any media read",async()=>{
+ const f=await localFixture({policy:defaultCreationLocalToolPolicy});try{
+  const {createCreationMediaInspectCommand}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-media-inspect.js");
+  const artifact={schema_version:1,id:`art_${"a".repeat(26)}`,task_id:`task_${"a".repeat(26)}`,kind:"video",digest:"b".repeat(64)};
+  const readCurrentAnalysisSource=vi.fn(async()=>{throw Error("quality_analysis_current_report_required");});
+  const executeAnalysisSource=vi.fn(async()=>{throw Error("unexpected_ffmpeg");});
+  f.state.commands=[createCreationMediaInspectCommand({
+   binding:{resolve:(context,phase)=>f.state.binding!.resolve(context,phase)},
+   quality:{readCurrentAnalysisSource,assertCurrentAnalysisSource:async()=>{}},
+   media:{executeAnalysisSource},
+  })];
+  f.state.decide=async turn=>turn.observations.length?reply():command("creation.media.inspect",{schema_version:1,artifact,mode:"video-properties"});
+  expect((await f.run()).status).toBe("yielded");
+  expect(readCurrentAnalysisSource).toHaveBeenCalledOnce();
+  expect(readCurrentAnalysisSource).toHaveBeenCalledWith(f.id,artifact,expect.any(AbortSignal),128*1024*1024);
+  expect(executeAnalysisSource).not.toHaveBeenCalled();
+  const continuation=(await f.entry.journal.readHead(f.id))!.continuation!;
+  expect(continuation.execution_time?.reservations.filter(row=>row.kind==="tool")).toHaveLength(1);
+  expect((await f.entry.sessions.get(f.id))!.operations).toHaveLength(0);
+ }finally{await f.close();}
+});
 it("admits the authenticated caption restore local write through the original creator binding",async()=>{
  const f=await localFixture({policy:defaultCreationLocalToolPolicy});try{
   const {createCreatorProductionCommands}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/production-commands.js");let writes=0;

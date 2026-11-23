@@ -3,6 +3,7 @@ import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import { sanitizeProviderProfileForRenderer } from "./provider-profile-projection.js";
 import type { WorkspaceAuthority } from "./workspace-authority.js";
 import type { TaskResourceUtilityClient } from "./task-resource-utility-client.js";
+import type { SkillArchiveTransfer } from "./skill-archive-transfer.js";
 import {
   actionTransferInputSchema,
   assetBasedInputSchema,
@@ -222,6 +223,7 @@ export interface IpcHandlerDependencies {
     ): Promise<HistoryVideoSaveResultV1>;
   };
   taskResources?: Pick<TaskResourceUtilityClient,"invoke">;
+  skillArchiveTransfer?: Pick<SkillArchiveTransfer, "import" | "export">;
 
   resourceUsage: {
     load(
@@ -1265,6 +1267,14 @@ class HandlerRegistration implements Registration {
           if(channel===ipcChannels.taskResourcesRead)return client.invoke({...request as IpcRequest<typeof ipcChannels.taskResourcesRead>,kind:"read"},signal);
           return client.invoke({...request as IpcRequest<typeof ipcChannels.taskResourcesImport>,kind:"import"},signal);
         });
+      case ipcChannels.taskResourcesImportSkill:
+        return this.#runResourceRequest(sender, frame, send, async (signal) =>
+          this.#dependencies.skillArchiveTransfer?.import(request as IpcRequest<typeof ipcChannels.taskResourcesImportSkill>, signal) ??
+            { kind: "error", code: "unavailable" });
+      case ipcChannels.taskResourcesExportSkill:
+        return this.#runResourceRequest(sender, frame, send, async (signal) =>
+          this.#dependencies.skillArchiveTransfer?.export(request as IpcRequest<typeof ipcChannels.taskResourcesExportSkill>, signal) ??
+            { kind: "error", code: "unavailable" });
       case ipcChannels.projectPickFolder:
         return await this.#runProjectRequest(sender, frame, send, async () =>
           await this.#dependencies.project.pickFolder() ?? {}

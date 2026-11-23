@@ -12,5 +12,7 @@ export function taskResourceApi(records:ResourceDescriptor[]=[]):OnePixApi["task
   async resolve({ref}){const descriptor=records.find(record=>JSON.stringify(record.ref)===JSON.stringify(ref));if(!descriptor)throw Error("unavailable");return {kind:"resolve",descriptor};},
   async read(){throw Error("Not used in fixture");},
   async importKnowledge(){return {kind:"import",descriptor:null};},
+  async importSkill(){throw Error("Skill package import not used in task selection fixture");},
+  async exportSkill(){throw Error("Skill package export not used in task selection fixture");},
  };
 }

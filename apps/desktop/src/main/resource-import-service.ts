@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, type FileHandle } from "node:fs/promises";
 import { basename, extname, isAbsolute, normalize } from "node:path";
 
 import { type ResourceRef, taskIdSchema } from "@onepix/domain";
@@ -114,7 +114,7 @@ const assetExtensions = Object.freeze([
 
 interface OpenedImportSource {
   readonly close: () => Promise<void>;
-  readonly source: TaskResourceImportSource;
+  readonly source: Omit<TaskResourceImportSource, "handle"> & { readonly handle: FileHandle };
 }
 
 export class ResourceImportService {
@@ -287,7 +287,7 @@ export class ResourceImportService {
   }
 }
 
-async function openImportSource(
+export async function openImportSource(
   path: string,
   mediaType: string,
 ): Promise<OpenedImportSource> {

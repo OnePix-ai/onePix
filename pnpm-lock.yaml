@@ -532,6 +532,12 @@ importers:
       ws:
         specifier: 8.21.0
         version: 8.21.0
+      yaml:
+        specifier: 2.9.0
+        version: 2.9.0
+      yauzl:
+        specifier: 2.10.0
+        version: 2.10.0
       yazl:
         specifier: 3.3.1
         version: 3.3.1
@@ -542,6 +548,9 @@ importers:
       '@types/ws':
         specifier: 8.18.1
         version: 8.18.1
+      '@types/yauzl':
+        specifier: 2.10.3
+        version: 2.10.3
       '@types/yazl':
         specifier: 3.3.1
         version: 3.3.1

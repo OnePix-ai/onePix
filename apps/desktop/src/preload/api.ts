@@ -112,6 +112,8 @@ export interface OnePixApi {
     resolve(request:IpcRequest<typeof ipcChannels.taskResourcesResolve>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesResolve>>;
     read(request:IpcRequest<typeof ipcChannels.taskResourcesRead>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesRead>>;
     importKnowledge(request:IpcRequest<typeof ipcChannels.taskResourcesImport>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesImport>>;
+    importSkill(request:IpcRequest<typeof ipcChannels.taskResourcesImportSkill>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesImportSkill>>;
+    exportSkill(request:IpcRequest<typeof ipcChannels.taskResourcesExportSkill>):Promise<IpcSuccessValue<typeof ipcChannels.taskResourcesExportSkill>>;
   };
   project: {
     materialFiles?(request:IpcRequest<typeof ipcChannels.materialFiles>):Promise<IpcSuccessValue<typeof ipcChannels.materialFiles>>;
@@ -763,6 +765,8 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       resolve:(request:IpcRequest<typeof ipcChannels.taskResourcesResolve>)=>invoke(ipcChannels.taskResourcesResolve,request),
       read:(request:IpcRequest<typeof ipcChannels.taskResourcesRead>)=>invoke(ipcChannels.taskResourcesRead,request),
       importKnowledge:(request:IpcRequest<typeof ipcChannels.taskResourcesImport>)=>invoke(ipcChannels.taskResourcesImport,request),
+      importSkill:(request:IpcRequest<typeof ipcChannels.taskResourcesImportSkill>)=>invoke(ipcChannels.taskResourcesImportSkill,request),
+      exportSkill:(request:IpcRequest<typeof ipcChannels.taskResourcesExportSkill>)=>invoke(ipcChannels.taskResourcesExportSkill,request),
     }),
     project: Object.freeze({
       getWorkspaceGrant: (taskSessionId: string) => invoke(ipcChannels.workspaceGrantGet, { task_session_id: taskSessionId }),

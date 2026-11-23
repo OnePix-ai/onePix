@@ -1,18 +1,22 @@
 import { requireVideoCreationDocument } from "@onepix/domain";
-import {expect,it} from "vitest";
+import {expect,it,vi} from "vitest";
 import {createHash} from "node:crypto";
 import {CreationSessionService,type CreationSessionStore,type CreationStateV2,type CreationQualityReportStore} from "@onepix/application";
 import {DEFAULT_CREATION_ANALYSIS_LIMITS,artifactRefSchema,resourceRefSchema,type CreationQualityReportV2} from "@onepix/domain";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {compositionDigest as hash} from "../../src/utility/media/creation-composition-authority.js";
 import {DesktopCreationQuality} from "../../src/utility/composition/creation-quality.js";
+import {harness,taskId as nativeTaskId} from "../../../../packages/media/test/composition-fixture.js";
+import {StandardArtifactManifestRegistry,StandardMediaService} from "../../../../packages/node-engine/src/internal/utility/standard/media-service.js";
+import type {AgentCommandExecutionContext} from "@onepix/agent-execution";
+import type {CreationResourceExecution} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-runner-factory.js";
 const id=`task_session_${"a".repeat(26)}`,signal=new AbortController().signal;
-async function fixture(withContinuity=false){
+async function fixture(withContinuity=false,bytes=new TextEncoder().encode("exact controlled output")){
  let state:CreationStateV2|undefined;const documents=new Map<number,ReturnType<typeof creationFixture>>(),reports=new Map<string,CreationQualityReportV2>();
  const sessions:CreationSessionStore={get:async()=>structuredClone(state),getDocument:async(_,revision)=>structuredClone(documents.get(revision)),save:async(next,expected)=>{if((state?.revision??null)!==expected)return false;state=structuredClone(next);documents.set(next.document.revision,requireVideoCreationDocument(structuredClone(next.document)));return true;}};
  const document=creationFixture();if(withContinuity)document.continuity={schema_version:1,visual_pins:[],voice_pins:[],requirements:[{id:"art",kind:"style",shot_ids:["shot_1","shot_2","shot_3"],invariants:"Watercolor cartoon",visual_inputs:[]}]};await new CreationSessionService({store:sessions,clock:{now:()=>new Date("2026-10-02T00:00:00Z")}}).create({task_session_id:id,scope:"global",document,execution_policy:{schema_version:1,mode:"direct",submitted_input_revision:0},resource_catalog_revision:0});
- const bytes=new TextEncoder().encode("exact controlled output"),byteHash=createHash("sha256").update(bytes).digest("hex");
- const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:"task_quality",kind:"video",digest:byteHash}),receipt=resourceRefSchema.parse({schema_version:1,id:`res_${"r".repeat(26)}`,task_id:artifact.task_id,digest:"c".repeat(64)});
+ const byteHash=createHash("sha256").update(bytes).digest("hex");
+ const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:nativeTaskId,kind:"video",digest:byteHash}),receipt=resourceRefSchema.parse({schema_version:1,id:`res_${"r".repeat(26)}`,task_id:artifact.task_id,digest:"c".repeat(64)});
  const owner={id:"pipeline_original",phase:{kind:"final"},run:{task_id:artifact.task_id,origin:{kind:"creation",operation_id:"original_operation",task_session_id:id}},snapshots:{creation:{admission_digest:"d".repeat(64),operation_id:"original_operation",task_session_id:id}},document};
  const publication={receipt_ref:receipt,binding:{document,scenes:[]},video:{artifact,record:{schema_version:1,task_id:artifact.task_id,kind:"video",path:"composition/original.mp4",size:bytes.length,sha256:byteHash,created_at:"2026-10-02T00:00:00Z"},evidence:{schema_version:1,work:{id:document.id,revision:document.revision},video:{width:1080,height:1920,frames:600,fps:{numerator:30,denominator:1}},audio:null,motion:[],sources:[],rasters:[]}},thumbnail:{artifact:artifactRefSchema.parse({...artifact,id:`art_${"t".repeat(26)}`,kind:"image"})}};
  let reads=0,available=true;
@@ -20,8 +24,128 @@ async function fixture(withContinuity=false){
  const store:CreationQualityReportStore={get:async(key)=>structuredClone(reports.get(key)),save:async(report)=>{const old=reports.get(report.id);if(old&&hash(old)!==hash(report))throw Error("immutable");reports.set(report.id,structuredClone(report));return report;}};
  // Controlled authenticated-reader boundary; native owner/bytes are proved separately by the real host chain.
  const quality=new DesktopCreationQuality({sessions,reports:store,artifacts:{list:async()=>[publication.video.record] as never,get:async()=>bytes},clock:{now:()=>new Date("2026-10-02T00:00:00Z")},readPublication:async key=>{reads++;if(!available||key!==owner.id)throw Error("original_publication_missing");return {owner,publication} as never;},readComposition:async key=>{if(key!==compositionOwner.id)throw Error("composition_original_missing");return {owner:compositionOwner,publication} as never;}});
- return {quality,owner,compositionOwner,publication,reports,get:()=>state!,reads:()=>reads,missing:()=>available=false,revise:()=>{state!.document.revision++;state!.revision++;requireVideoCreationDocument(state!.document).shots[0]!.caption="Current edit";documents.set(state!.document.revision,requireVideoCreationDocument(structuredClone(state!.document)));}};
+ const advanceWork=(caption?:string)=>{
+  const work=requireVideoCreationDocument(state!.document);
+  work.revision++;
+  state!.revision++;
+  if(caption!==undefined)work.shots[0]!.caption=caption;
+  documents.set(work.revision,structuredClone(work));
+ };
+ return {quality,owner,compositionOwner,publication,reports,get:()=>state!,reads:()=>reads,missing:()=>available=false,advanceWork,revise:()=>advanceWork("Current edit")};
 }
+
+it("probes authenticated publication bytes without publishing another artifact",async()=>{
+ const native=await harness();
+ try{
+  const video=await native.run(["-f","lavfi","-i","color=s=64x48:r=24:d=1","-c:v","libx264"],"mp4");
+  const h=await fixture(false,video.bytes);
+  const media=new StandardMediaService({
+   artifactManifest:new StandardArtifactManifestRegistry(),
+   artifactStore:{list:async()=>[],get:async()=>undefined,put:async()=>{throw Error("unexpected_artifact_write");}},
+   runtimeResolver:async()=>native.runtime,
+   utilityRoot:native.root,
+  });
+  const result=await media.executeAnalysisSource({kind:"probe",operation:"collect_stable_probe",media:h.publication.video.artifact},video.bytes,signal,async()=>{});
+  expect(result).toMatchObject({kind:"probe",probe:{format:{duration:1},streams:[{codec_name:"h264",width:64,height:48}]}});
+ }finally{await native.workspace.cleanup();}
+});
+
+function inspectionBinding(revalidate:()=>Promise<void>=async()=>{}) {
+ return {resolve:async()=>{
+  await revalidate();
+  return {task_session_id:id,access:{actor:"agent",task_scope:{kind:"global"},allow_global:true,allow_global_write:false},revalidate} as CreationResourceExecution;
+ }};
+}
+
+it("measures exact published intervals with native mono PCM and reports missing audio in metadata",async()=>{
+ const {createCreationMediaInspectCommand}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-media-inspect.js");
+ const native=await harness();
+ try{
+  const media=new StandardMediaService({
+   artifactManifest:new StandardArtifactManifestRegistry(),
+   artifactStore:{list:async()=>[],get:async()=>undefined,put:async()=>{throw Error("unexpected_artifact_write");}},
+   runtimeResolver:async()=>native.runtime,
+   utilityRoot:native.root,
+  });
+  const binding=inspectionBinding();
+  const context={signal} as AgentCommandExecutionContext;
+  const video=await native.run(["-f","lavfi","-i","color=s=64x48:r=24:d=1","-f","lavfi","-i","aevalsrc=if(gte(t\\,0.5)\\,0.25\\,0):s=48000:d=1","-c:v","libx264","-c:a","pcm_s16le"],"mov");
+  const h=await fixture(false,video.bytes);
+  await h.quality.publish(id,h.owner.id,signal);
+  const command=createCreationMediaInspectCommand({binding,quality:h.quality,media});
+  const input={schema_version:1,artifact:h.publication.video.artifact,mode:"audio-levels"};
+  const mixed=await command.execute({...input,start_ms:250,end_ms:750},context);
+  expect(mixed).toMatchObject({
+   artifact:input.artifact,work:{id:h.get().document.id,revision:0,digest:hash(h.get().document)},
+   start_ms:250,end_ms:750,sample_rate:48000,sample_count:24000,longest_digital_silence_samples:12000,
+   sample_peak_dbfs:expect.closeTo(-12.0412),rms_dbfs:expect.closeTo(-15.0515),
+  });
+  expect(await command.execute({...input,start_ms:0,end_ms:500},context)).toMatchObject({
+   sample_count:24000,longest_digital_silence_samples:24000,sample_peak_dbfs:null,rms_dbfs:null,
+  });
+  await expect(command.execute({...input,start_ms:750,end_ms:1250},context)).rejects.toThrow();
+
+  const silentVideo=await native.run(["-f","lavfi","-i","color=s=64x48:r=24:d=1","-c:v","libx264"],"mp4");
+  const noAudio=await fixture(false,silentVideo.bytes);
+  await noAudio.quality.publish(id,noAudio.owner.id,signal);
+  const commandWithoutAudio=createCreationMediaInspectCommand({binding,quality:noAudio.quality,media});
+  expect(await commandWithoutAudio.execute({schema_version:1,artifact:noAudio.publication.video.artifact,mode:"video-properties"},context)).toMatchObject({
+   duration_ms:1000,audio:null,video:{codec_name:"h264",width:64,height:48,r_frame_rate:"24/1"},
+  });
+  await expect(commandWithoutAudio.execute({...input,artifact:noAudio.publication.video.artifact,start_ms:0,end_ms:500},context)).rejects.toThrow();
+ }finally{await native.workspace.cleanup();}
+},30000);
+
+it("refuses unsafe requests and observations after publication revocation",async()=>{
+ const {createCreationMediaInspectCommand}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-media-inspect.js");
+ const h=await fixture();await h.quality.publish(id,h.owner.id,signal);
+ let authorized=true;
+ const binding=inspectionBinding(async()=>{
+  if(!authorized)throw Error("creation_local_tool_owner_mismatch");
+ });
+ const executeAnalysisSource=vi.fn(async()=>{
+  h.missing();
+  return {kind:"probe" as const,probe:{format:{duration:1,format_name:"mp4"},streams:[{codec_type:"video" as const,codec_name:"h264",width:64,height:48}]}};
+ });
+ const command=createCreationMediaInspectCommand({binding,quality:h.quality,media:{executeAnalysisSource}});
+ const context={signal} as AgentCommandExecutionContext;
+ const input={schema_version:1,artifact:h.publication.video.artifact,mode:"video-properties"};
+ const unsafe=[
+  {...input,path:"/outside.mp4"}, {...input,url:"https://example.test/video.mp4"},
+  {...input,argv:["-i","/outside.mp4"]}, {...input,artifact:{...input.artifact,kind:"image"}},
+  {...input,mode:"audio-levels",start_ms:0,end_ms:30001},
+  {...input,mode:"audio-levels",start_ms:1,end_ms:1},
+ ];
+ for(const commandInput of unsafe)await expect(command.execute(commandInput,context)).rejects.toThrow();
+ await expect(command.execute({...input,artifact:{...input.artifact,digest:"f".repeat(64)}},context)).rejects.toThrow("quality_analysis_output_mismatch");
+ authorized=false;
+ await expect(command.execute(input,context)).rejects.toThrow("creation_local_tool_owner_mismatch");
+ authorized=true;
+ expect(executeAnalysisSource).not.toHaveBeenCalled();
+ await expect(command.execute(input,context)).rejects.toThrow("original_publication_missing");
+ expect(executeAnalysisSource).toHaveBeenCalledOnce();
+});
+
+it("binds the observed revision even when the current publication still corresponds to newer work",async()=>{
+ const {createCreationMediaInspectCommand}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-media-inspect.js");
+ const h=await fixture();
+ await h.quality.publish(id,h.owner.id,signal);
+ h.advanceWork();
+ const executeAnalysisSource=vi.fn(async()=>({
+  kind:"probe" as const,probe:{format:{duration:1,format_name:"mp4"},streams:[{codec_type:"video" as const,codec_name:"h264",width:64,height:48}]},
+ }));
+ const command=createCreationMediaInspectCommand({binding:inspectionBinding(),quality:h.quality,media:{executeAnalysisSource}});
+ const context={signal} as AgentCommandExecutionContext;
+ const input={schema_version:1,artifact:h.publication.video.artifact,mode:"video-properties"};
+ expect(await command.execute(input,context)).toMatchObject({work:{revision:1,digest:hash(h.get().document)}});
+
+ executeAnalysisSource.mockImplementationOnce(async()=>{
+  h.advanceWork();
+  return {kind:"probe",probe:{format:{duration:1,format_name:"mp4"},streams:[{codec_type:"video",codec_name:"h264",width:64,height:48}]}};
+ });
+ await expect(command.execute(input,context)).rejects.toThrow("creation_media_inspection_publication_changed");
+ expect(await h.quality.current(id,signal)).toMatchObject({status:"current",publication:{output:input.artifact}});
+});
 it("publishes exact original composition facts and rechecks immutable owner on reads",async()=>{
  const h=await fixture();await h.quality.publish(id,h.owner.id,signal);const current=await h.quality.current(id,signal);expect(current?.status).toBe("current");expect(current?.report.origin).toMatchObject({operation_id:"original_operation",publication:{kind:"pipeline-run",owner_id:h.owner.id,owner_digest:hash(h.owner)}});expect(current?.report.findings.find(row=>row.category==="blank-frames")?.status).toBe("not-covered");expect(h.reports.size).toBe(1);expect(h.reads()).toBeGreaterThan(1);
  const revision=h.get().revision;await h.quality.publish(id,h.owner.id,signal);expect(h.get().revision).toBe(revision);

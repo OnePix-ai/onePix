@@ -335,8 +335,9 @@ describe("AgentSkillPicker", () => {
   });
 
   it("rejects stale responses after API and scope changes without replacing an exact selection",async()=>{
-    let complete!:(value:TaskResourceResult)=>void;
-    const pending=new Promise<TaskResourceResult>(resolve=>{complete=resolve;});
+    type ListResult = Awaited<ReturnType<OnePixApi["taskResources"]["list"]>>;
+    let complete!:(value:ListResult)=>void;
+    const pending=new Promise<ListResult>(resolve=>{complete=resolve;});
     const first={...taskResourceApi(),list:async()=>pending};
     const changed=vi.fn();
     const {rerender}=render(<AgentSkillPicker resourceApi={first} target={{kind:"workspace"}} selected={[DESCRIPTORS[0]!.ref]} onChange={changed}/>);
@@ -352,7 +353,8 @@ describe("AgentSkillPicker", () => {
 
 it("marks a listed selected revision unavailable when its deferred exact resolution fails", async () => {
   let reject!: (error: Error) => void;
-  const resolve = vi.fn(() => new Promise<TaskResourceResult>((_, fail) => { reject = fail; }));
+  type ResolveResult = Awaited<ReturnType<OnePixApi["taskResources"]["resolve"]>>;
+  const resolve = vi.fn(() => new Promise<ResolveResult>((_, fail) => { reject = fail; }));
   const view = renderPicker(async () => ACTIVE_SKILLS, [DESCRIPTORS[0]!.ref], ["en-US"], resolve);
   await waitFor(() => expect(resolve).toHaveBeenCalled());
   reject(Error("Selected revision disabled"));

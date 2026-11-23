@@ -1016,6 +1016,7 @@ async function createSharedStyleHarness() {
   });
   const harness = createApiHarness();
   harness.api.taskResources = {
+    ...taskResourceApi(),
     settings,
     list: vi.fn<OnePixApi["taskResources"]["list"]>(async ({ target, kind }) => {
       const scope = scopeFor(target);
