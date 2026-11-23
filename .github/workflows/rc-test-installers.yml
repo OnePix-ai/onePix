@@ -1,140 +1,70 @@
-name: RC test installers (unsigned)
+name: Stage verified upgrade test installers
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact committed RC version (for example 0.1.0-rc.3)
         type: string
         required: true
       source_sha:
-        description: Exact main commit to build
         type: string
         required: true
 
-permissions:
-  contents: read
-
-concurrency:
-  group: rc-test-installers-${{ github.ref }}-${{ inputs.version }}
-  cancel-in-progress: false
-
-env:
-  GIT_CONFIG_COUNT: "1"
-  GIT_CONFIG_KEY_0: core.autocrlf
-  GIT_CONFIG_VALUE_0: "false"
-  CSC_IDENTITY_AUTO_DISCOVERY: "false"
+permissions: {}
 
 jobs:
-  package:
-    if: github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/main'
-    name: Test installer (${{ matrix.target }})
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
+  stage:
+    if: >-
+      github.repository == 'OnePix-ai/onePix' &&
+      github.event.repository.private == true &&
+      github.ref == 'refs/heads/codex/rc-upgrade-assets' &&
+      inputs.version == '0.1.0-rc.9' &&
+      inputs.source_sha == '67801a534a29bb42c58280ce4ddcd11b9033c528'
+    name: Verify and stage ${{ matrix.version }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: write
     strategy:
       fail-fast: false
       matrix:
         include:
-          - target: darwin-x64
-            runner: macos-15-intel
-            rust_target: x86_64-apple-darwin
-            platform_flag: --mac
-            arch_flag: --x64
-            unpacked: release/rc-test/mac/onePix.app
-          - target: darwin-arm64
-            runner: macos-15
-            rust_target: aarch64-apple-darwin
-            platform_flag: --mac
-            arch_flag: --arm64
-            unpacked: release/rc-test/mac-arm64/onePix.app
-          - target: win32-x64
-            runner: windows-2025
-            rust_target: x86_64-pc-windows-msvc
-            platform_flag: --win
-            arch_flag: --x64
-            unpacked: release/rc-test/win-unpacked
-    env:
-      RC_VERSION: ${{ inputs.version }}
-      RC_SOURCE_SHA: ${{ inputs.source_sha }}
-      RC_TARGET: ${{ matrix.target }}
-      RC_UNPACKED: ${{ matrix.unpacked }}
+          - version: 0.1.0-rc.8
+            source_sha: 280ba1a26cc8a8cad1bc053e37da2bccb2e49bde
+            build_run: 45205187671
+          - version: 0.1.0-rc.9
+            source_sha: 67801a534a29bb42c58280ce4ddcd11b9033c528
+            build_run: 45205222295
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.sha }}
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
-        with:
-          node-version: "24"
-      - name: Check immutable source and native host
-        run: |
-          node --input-type=module -e 'import {execFileSync} from "node:child_process"; const sha=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(); if(!/^[a-f0-9]{40}$/.test(process.env.RC_SOURCE_SHA)||sha!==process.env.RC_SOURCE_SHA)throw Error("RC source commit mismatch"); if(`${process.platform}-${process.arch}`!==process.env.RC_TARGET)throw Error("RC runner architecture mismatch");'
-      - name: Enable pnpm
-        run: corepack enable
-      - name: Install pinned dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Test package bootstrap environment
-        run: node node_modules/vitest/vitest.mjs run tests/contract/provider-core-bootstrap.test.ts -t 'PROVIDER_CORE immutable execution context'
-      - name: Validate RC version and local packaging policy
-        run: |
-          pnpm release:version -- "$RC_VERSION" rc --check
-          node scripts/release/package-policy.mjs --mode local
-      - name: Install Electron
-        run: pnpm electron:install
-      - name: Prepare pinned native toolchain
+      - name: Verify Actions outputs and upload them to the matching draft
+        shell: bash
         env:
-          RC_RUST_TARGET: ${{ matrix.rust_target }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ matrix.version }}
+          SOURCE_SHA: ${{ matrix.source_sha }}
+          BUILD_RUN: ${{ matrix.build_run }}
         run: |
-          rustup toolchain install 1.85.1 --profile minimal --target "$RC_RUST_TARGET"
-          cargo +1.85.1 fetch --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET"
-      - name: Test native Windows filesystem contracts
-        env:
-          RC_RUST_TARGET: ${{ matrix.rust_target }}
-        run: |
-          cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --lib windows_executable_acl_tests
-          cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --lib windows_same_object_reopen_tests -- --nocapture
-          cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --test windows_native -- --test-threads=1 --nocapture
-      - name: Test native package finalization
-        run: node --test --test-name-pattern=afterPack scripts/test/release-package-policy.test.mjs
-      - name: Build and verify native helper
-        run: |
-          pnpm native-fs-guard:build -- --target "$RC_TARGET"
-          pnpm native-fs-guard:verify -- --target "$RC_TARGET"
-          pnpm native-fs-guard:smoke -- --target "$RC_TARGET"
-      - name: Provision and verify pinned media runtime
-        run: |
-          pnpm ffmpeg:provision -- --target "$RC_TARGET"
-          pnpm ffmpeg:verify -- --target "$RC_TARGET"
-      - name: Check supply chain and compiled resources
-        run: |
-          pnpm supply-chain:check
-          pnpm agent-skills:check
-          pnpm templates:check
-          pnpm workflow:compile:check
-      - name: Build desktop and native document runtime
-        run: pnpm build
-      - name: Package unsigned test installers
-        env:
-          RC_PLATFORM_FLAG: ${{ matrix.platform_flag }}
-          RC_ARCH_FLAG: ${{ matrix.arch_flag }}
-        run: pnpm --filter @onepix/desktop exec electron-builder --config "$GITHUB_WORKSPACE/electron-builder.rc-test.yml" "$RC_PLATFORM_FLAG" "$RC_ARCH_FLAG" --publish never
-      - name: Verify actual unpacked application
-        run: node scripts/verify-package.mjs "$RC_UNPACKED"
-      - name: Native packaged application startup smoke
-        run: node scripts/verify-package.mjs --smoke "$RC_UNPACKED"
-      - name: Check source stayed immutable
-        run: |
-          git diff --exit-code
-          git diff --cached --exit-code
-      - name: Collect installers and checksums
-        run: node scripts/release/rc-test-artifacts.mjs --target "$RC_TARGET" --version "$RC_VERSION"
-      - name: Upload verified unsigned test installers
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: onepix-${{ inputs.version }}-${{ matrix.target }}-unsigned-${{ github.sha }}
-          path: release/rc-test/installers/*
-          if-no-files-found: error
-          retention-days: 14
+          set -euo pipefail
+          stage=$(mktemp -d)
+          tag="v$VERSION"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$stage/run.json"
+          jq -e --arg sha "$SOURCE_SHA" --arg repository "$GITHUB_REPOSITORY" '
+            .head_sha == $sha and .head_branch == "main" and
+            .status == "completed" and .conclusion == "success" and
+            .repository.full_name == $repository and .head_repository.full_name == $repository and
+            .path == ".github/workflows/rc-test-installers.yml"
+          ' "$stage/run.json"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" --jq '.object.sha')" = "$SOURCE_SHA"
+          release_id=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name == \"$tag\") | .id")
+          [[ "$release_id" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$stage/draft.json"
+          jq -e --arg sha "$SOURCE_SHA" '.draft and .prerelease and .target_commitish == $sha and (.assets | length == 0)' "$stage/draft.json"
+          gh run download "$BUILD_RUN" --repo "$GITHUB_REPOSITORY" --dir "$stage/downloads"
+          python3 scripts/release/verify-upgrade-build-artifacts.py "$VERSION" "$SOURCE_SHA" "$stage/downloads" "$stage/publish"
+          gh release upload "$tag" "$stage/publish"/* --repo "$GITHUB_REPOSITORY"
+          gh api "repos/$GITHUB_REPOSITORY/releases/$release_id" > "$stage/draft.json"
+          python3 scripts/release/verify-upgrade-release-assets.py "$stage/$VERSION-validated.json" "$stage/draft.json" --draft
