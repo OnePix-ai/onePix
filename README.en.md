@@ -29,12 +29,6 @@ In Quick Create, describe your video and choose a creation mode, or turn on Manu
 
 ## Getting started
 
-### Download and install
-
-The current prerelease offers an unsigned DMG for **Intel Macs (x64)**. It includes Electron, FFmpeg and the required native components. Open the DMG and drag onePix to Applications. The release asset `SHA256SUMS.txt` contains the installer checksum. [Download rc.9](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.9) · [Open onePix for the first time](docs/user-guide/onePix-User-Guide-EN.md#install-and-update)
-
-To verify in-app updates, install `rc.8`, then open **Settings → About onePix → Updates** to check for `rc.9`. [rc.8 installer](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.8) · [Update guide](docs/release/update-channels.md#public-installer-updates)
-
 ### Create your first video
 
 1. Add the required providers in settings, choose models and configure credentials.

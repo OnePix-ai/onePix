@@ -29,12 +29,6 @@ onePix 通过 GitHub Releases 分发预发布版本。部分创作能力需要�
 
 ## 快速开始
 
-### 下载并安装
-
-当前预发布提供 **Intel Mac（x64）** 的无签名 DMG，内置 Electron、FFmpeg 和所需的原生组件。下载后打开 DMG，将 onePix 拖入「应用程序」。附件中的 `SHA256SUMS.txt` 提供安装包校验值。 [下载 rc.9](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.9) · [首次打开与手动放行](docs/user-guide/onePix-User-Guide-ZH.md#安装与更新)
-
-验证应用内更新时，先安装 `rc.8`，然后打开「设置 → 关于 onePix → 更新」检查 `rc.9`。 [rc.8 安装包](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.8) · [更新说明](docs/release/update-channels.md#public-installer-updates)
-
 ### 创建第一个视频
 
 1. 在设置中添加所需的服务提供方，选择模型并配置凭据。
