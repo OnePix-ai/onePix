@@ -153,9 +153,6 @@ export function ProviderSettings({
       className="provider-settings provider-settings--responsive"
       data-provider-settings
     >
-      <h3 className="visually-hidden" id="provider-settings-title">
-        {t("providers.profileHeading")}
-      </h3>
       {!loading && !error && globalModelSettings !== undefined ? (
         <GlobalModelSettings
           api={api}
@@ -169,7 +166,8 @@ export function ProviderSettings({
           templates={templates}
         />
       ) : null}
-      <div className="provider-settings__toolbar">
+      <div className="section-heading provider-settings__toolbar">
+        <h3 id="provider-settings-title">{t("providers.profileHeading")}</h3>
         <button
           aria-expanded={addOpen}
           className="secondary-button"

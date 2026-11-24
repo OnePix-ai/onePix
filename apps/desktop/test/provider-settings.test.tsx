@@ -16,8 +16,11 @@ import { providerTemplateHasEditableModelList } from "@onepix/model-ports";
 import type { OnePixApi } from "../src/preload/api.js";
 import { ProviderSettings } from
   "../src/renderer/src/features/settings/ProviderSettings.js";
+import { SettingsPanel } from "../src/renderer/src/features/settings/SettingsPanel.js";
 import { LocaleProvider } from
   "../src/renderer/src/localization/LocaleProvider.js";
+import { SettingsProvider } from "../src/renderer/src/settings/SettingsProvider.js";
+import { ThemeProvider } from "../src/renderer/src/theme/ThemeProvider.js";
 
 type RendererProviderProfile =
   Awaited<ReturnType<OnePixApi["providers"]["list"]>>[number];
@@ -662,6 +665,25 @@ function harness(
 }
 
 afterEach(cleanup);
+
+it("places the localized provider heading in the add-provider row", async () => {
+  const { api } = harness();
+  render(
+    <SettingsProvider settings={api.settings}>
+      <LocaleProvider systemLanguages={["zh-CN"]}>
+        <ThemeProvider>
+          <SettingsPanel api={api} onWorkflowCatalogChanged={vi.fn()} />
+        </ThemeProvider>
+      </LocaleProvider>
+    </SettingsProvider>,
+  );
+
+  expect(await screen.findByRole("heading", { name: "设置", level: 2 })).toBeTruthy();
+  const heading = screen.getByRole("heading", { name: "服务商", level: 3 });
+  const add = screen.getByRole("button", { name: "添加服务商" });
+  expect(heading.parentElement).toBe(add.parentElement);
+  expect(screen.getAllByRole("heading", { name: "服务商", exact: true })).toEqual([heading]);
+});
 
 describe("ProviderSettings Ark Agent Plan", () => {
   function planFixture(overrides: Partial<RendererProviderProfile> = {}) {

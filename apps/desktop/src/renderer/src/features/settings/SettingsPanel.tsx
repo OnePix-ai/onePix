@@ -21,10 +21,7 @@ export function SettingsPanel({
     <section className="settings-band settings-surface" id="settings" aria-labelledby="settings-heading">
       <div className="band-content settings-content">
         <div className="section-heading">
-          <div>
-            <p className="section-kicker">{t("settings.kicker")}</p>
-            <h2 id="settings-heading">{t("settings.heading")}</h2>
-          </div>
+          <h2 id="settings-heading">{t("settings.heading")}</h2>
           <Settings aria-hidden="true" className="section-icon" size={20} />
         </div>
         <ThemePreference />

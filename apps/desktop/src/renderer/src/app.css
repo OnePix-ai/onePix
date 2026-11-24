@@ -4734,10 +4734,8 @@ h4 {
 }
 
 .provider-settings__toolbar {
-  display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  justify-content: flex-end;
   margin-bottom: 10px;
 }
 
