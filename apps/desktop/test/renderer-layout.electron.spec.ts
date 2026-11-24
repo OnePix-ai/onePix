@@ -1920,6 +1920,18 @@ describe("onePix renderer Electron layout fixture", () => {
       await workbench.getByRole("table", { name: "Style catalog" }).waitFor();
       await workbench.getByRole("button", { name: "Select Editorial" }).waitFor();
 
+      const tabs = await page.getByRole("tablist", { name: "Asset categories" }).evaluate((group) =>
+        [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(tab => {
+          const { left, right, width, height } = tab.getBoundingClientRect();
+          return { left, right, width, height, selectedOutline: getComputedStyle(tab).boxShadow !== "none" };
+        })
+      );
+      expect(tabs).toHaveLength(2);
+      expect(tabs.map(tab => tab.height)).toEqual([32, 32]);
+      expect(tabs[0]!.width).toBe(tabs[1]!.width);
+      expect(tabs[0]!.right).toBe(tabs[1]!.left);
+      expect(tabs.map(tab => tab.selectedOutline)).toEqual([false, true]);
+
       const workbenchGeometry = await workbench.evaluate((surface) => {
         const owner = surface.getBoundingClientRect();
         const controls = [...surface.querySelectorAll<HTMLElement>("button")]
@@ -1957,10 +1969,11 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(workbenchGeometry.tableCanScroll).toBe(true);
       expect(workbenchGeometry.lastActionReachable).toBe(true);
       expect(workbenchGeometry.centerDetails).toBe(0);
-      expect(await workbench.getByRole("combobox", {name:"Asset type"}).inputValue()).toBe("preset");
+      expect(await workbench.getByRole("combobox", {name:"Asset type"}).inputValue()).toBe("all");
       expect(workbenchGeometry.toolbarControlHeights).toHaveLength(5);
       expect(workbenchGeometry.toolbarControlHeights.every(height => Math.abs(height - 38) < 0.5)).toBe(true);
       expect(await page.locator(".material-scope-filter select").evaluate(control => control.getBoundingClientRect().height)).toBe(38);
+      expect(await page.getByRole("combobox", { name: "Scope", exact: true }).inputValue()).toBe("all");
       expect(workbenchGeometry.paginationButtonsCompact).toBe(true);
 
       await workbench.getByRole("button", { name: "Select Editorial" }).click();

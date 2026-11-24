@@ -15,7 +15,7 @@ export function ThemePreference(): React.JSX.Element {
   return (
     <div className="theme-preference">
       <span className="theme-preference__label">{t("settings.theme")}</span>
-      <div aria-label={t("settings.themeGroup")} className="theme-preference__control" role="group">
+      <div aria-label={t("settings.themeGroup")} className="segmented-choice theme-preference__control" role="group">
         {PREFERENCES.map((candidate) => (
           <button
             aria-pressed={preference === candidate}

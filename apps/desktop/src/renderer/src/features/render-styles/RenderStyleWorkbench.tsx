@@ -48,7 +48,7 @@ export function RenderStyleWorkbench({ initialReference,embedded=false,scopeFilt
   const scope=scopeFilter??localScope;
   const [origin, setOrigin] = useState<"all" | "system" | "user" | "agent">("all");
   const [lifecycle, setLifecycle] = useState<"live" | "trashed" | "all">(initialReference ? "all" : "live");
-  const [assetType,setAssetType]=useState<"all"|"preset"|StyleComponentType>(initialReference?"all":"preset");
+  const [assetType,setAssetType]=useState<"all"|"preset"|StyleComponentType>(initialReference || embedded ? "all" : "preset");
   const [creating, setCreating] = useState(false);
   const data = useSettingsResources({ initialReference, api: api.taskResources, projects, onDetailChange, utilityReady }, "style", scope, search, lifecycle, origin === "all" ? {} : { origin }, assetType==="all"?undefined:assetType);
   const rows = data.records;

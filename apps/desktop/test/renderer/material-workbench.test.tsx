@@ -6,39 +6,117 @@ import {MaterialWorkbench} from "../../src/renderer/src/features/libraries/Mater
 import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider.js";
 import {compileMaterialText,ResourceOwnerError} from "@onepix/application";
 import type {MaterialActionV1,MaterialValueV1} from "@onepix/contracts";
+import type {ResourceScope} from "@onepix/domain";
 import {mockSettingsScroll} from "./settings-scroll-fixture.js";
 const projectId=`project_${"a".repeat(26)}`,style={scope:{kind:"global"},id:"sample",revision:0,digest:"a".repeat(64),kind:"style"};
 vi.mock("../../src/renderer/src/features/render-styles/RenderStyleWorkbench.js",()=>({RenderStyleWorkbench:(props:any)=><div data-testid="styles-category"><span>{props.scopeFilter}</span><button onClick={()=>props.onUseStyle(style)}>Use selected style</button></div>}));
 afterEach(()=>{cleanup();vi.unstubAllGlobals();});
-async function fixture(){const {manifest}=await compileMaterialText({scope:{kind:"global"},asset_id:"guide",name:"Guide",description:"Original description",text:"Original text"}),version={...manifest.asset,digest:"a".repeat(64)},row={version,name:manifest.name,description:"Original description",kind:"document" as const,source:"manual" as const,reference_count:0,updated_at:null};return{version,manifest,row};}
-function harness(run:(action:MaterialActionV1)=>Promise<MaterialValueV1>,options:{initialAsset?:any;initialReference?:any;file?:any;missing?:boolean;materialScopes?:()=>Promise<readonly string[]>}={}){
+async function fixture(scope:ResourceScope={kind:"global"},name="Guide"){const {manifest}=await compileMaterialText({scope,asset_id:"guide",name,description:"Original description",text:"Original text"}),version={...manifest.asset,digest:"a".repeat(64)},row={version,name:manifest.name,description:"Original description",kind:"document" as const,source:"manual" as const,reference_count:0,updated_at:null};return{version,manifest,row};}
+function harness(run:(action:MaterialActionV1,scope:ResourceScope)=>Promise<MaterialValueV1>,options:{initialAsset?:any;initialReference?:any;file?:any;withProject?:boolean;missing?:boolean;materialScopes?:()=>Promise<readonly string[]>}={}){
  const settings=vi.fn(async(request:any)=>{
-  try{return{kind:"settings",value:{kind:"material",value:await run(request.action.action)}};}
+  const scope:ResourceScope=request.target.project_id?{kind:"project",project_id:request.target.project_id}:{kind:"global"};
+  try{return{kind:"settings",value:{kind:"material",value:await run(request.action.action,scope)}};}
   catch(error){if(error instanceof ResourceOwnerError)return{kind:"error",code:error.failure.code};throw error;}
  }),file=options.file??vi.fn(async()=>({kind:"none"})),use=vi.fn(),api={taskResources:{settings},project:{materialFiles:file,materialScopes:options.materialScopes,listFiles:vi.fn(),openFolder:vi.fn()}} as never;
- function Harness(){const[detail,setDetail]=useState<React.ReactNode>();return <><main><MaterialWorkbench active={false} api={api} projects={[{schema_version:1,project_id:projectId,display_name:"剧集项目",availability:options.missing?"missing":"available",revision:0}] as never} {...options} onDetailChange={setDetail} onUseStyle={use} useDisabled={false} utilityReady/></main><aside aria-label="素材详情">{detail}</aside></>;}
+ function Harness(){const[detail,setDetail]=useState<React.ReactNode>();return <><main><MaterialWorkbench active={false} api={api} projects={options.withProject||options.missing?[{schema_version:1,project_id:projectId,display_name:"剧集项目",availability:options.missing?"missing":"available",revision:0}] as never:[]} {...options} onDetailChange={setDetail} onUseStyle={use} useDisabled={false} utilityReady/></main><aside aria-label="素材详情">{detail}</aside></>;}
  render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><Harness/></LocaleProvider>);return{settings,file,use,api};
 }
 it("retains missing and removed project scopes in the material library",async()=>{
  const removed=`project_${"r".repeat(26)}`;
- let selectedProjectId:string|undefined;
- const h=harness(async()=>({kind:"page",scope:selectedProjectId?{kind:"project",project_id:selectedProjectId}:{kind:"global"},catalog_revision:0,offset:0,items:[],total_count:0}),{
+ const h=harness(async(_action,scope)=>({kind:"page",scope,catalog_revision:0,offset:0,items:[],total_count:0}),{
   missing:true,materialScopes:async()=>[projectId,removed],
  });
  const option=await screen.findByRole("option",{name:new RegExp(removed)});
  const scope=option.closest("select")!;
- selectedProjectId=projectId;
  fireEvent.change(scope,{target:{value:`project:${projectId}`}});
  await screen.findByText("暂无已登记素材，可以新建或导入。");
  expect(screen.getByRole("button",{name:"新建素材"})).toHaveProperty("disabled",false);
  expect(h.settings).toHaveBeenCalledWith(expect.objectContaining({target:{kind:"workspace",project_id:projectId}}));
- selectedProjectId=removed;
  fireEvent.change(scope,{target:{value:`project:${removed}`}});
  await screen.findByText("暂无已登记素材，可以新建或导入。");
  expect(screen.getByRole("button",{name:"导入素材"})).toHaveProperty("disabled",false);
  expect(h.settings).toHaveBeenCalledWith(expect.objectContaining({target:{kind:"workspace",project_id:removed}}));
  fireEvent.click(screen.getByRole("tab",{name:"样式"}));
  expect(within(scope).queryByRole("option",{name:new RegExp(removed)})).toBeNull();
+});
+it("defaults both asset tabs to All and labels each material by its own scope",async()=>{
+ const removed=`project_${"r".repeat(26)}`;
+ const global=await fixture(),project=await fixture({kind:"project",project_id:projectId},"Project guide"),
+  detached=await fixture({kind:"project",project_id:removed},"Detached guide");
+ const h=harness(async(action,scope)=>{
+  const item=scope.kind==="global"?global:scope.project_id===projectId?project:detached;
+  if(action.kind==="list")return{kind:"page",scope,catalog_revision:1,offset:0,items:[item.row],total_count:1};
+  return{kind:"detail",files_status:"available",row:item.row,manifest:item.manifest,current_version:item.version,versions:[item.version],text:"Original text"};
+ },{withProject:true,materialScopes:async()=>[projectId,removed]});
+ const scope=screen.getByRole("combobox",{name:"范围"});
+ expect(scope).toHaveProperty("value","all");
+ expect(within(scope).getByRole("option",{name:"全部"})).toBeTruthy();
+ const table=screen.getByRole("table");
+ expect(within(table).getByRole("columnheader",{name:"范围"})).toBeTruthy();
+ const globalRow=await within(table).findByRole("row",{name:/^Guide /});
+ const projectRow=within(table).getByRole("row",{name:/Project guide/});
+ expect(within(globalRow).getByRole("cell",{name:"全局"})).toBeTruthy();
+ expect(within(projectRow).getByRole("cell",{name:"剧集项目"})).toBeTruthy();
+ expect(within(await within(table).findByRole("row",{name:/Detached guide/})).getByRole("cell",{name:new RegExp(removed)})).toBeTruthy();
+ fireEvent.click(within(projectRow).getByRole("button",{name:"Project guide"}));
+ await screen.findByDisplayValue("Project guide");
+ expect(globalRow.dataset.selected).toBe("false");
+ expect(projectRow.dataset.selected).toBe("true");
+ expect(h.settings).toHaveBeenCalledWith({
+  target:{kind:"workspace",project_id:projectId},action:{kind:"material",action:{kind:"read",version:project.version}},
+ });
+ fireEvent.change(scope,{target:{value:"global"}});
+ await screen.findByRole("button",{name:"Guide"});
+ expect(screen.queryByRole("button",{name:"Project guide"})).toBeNull();
+ fireEvent.change(scope,{target:{value:`project:${projectId}`}});
+ await screen.findByRole("button",{name:"Project guide"});
+ expect(screen.queryByRole("button",{name:"Guide"})).toBeNull();
+ fireEvent.change(scope,{target:{value:"all"}});
+ fireEvent.click(screen.getByRole("tab",{name:"样式"}));
+ expect(scope).toHaveProperty("value","all");
+ expect(screen.getByTestId("styles-category").firstChild?.textContent).toBe("all");
+});
+it("loads the next project only after the global continuation in All",async()=>{
+ const scroll=mockSettingsScroll(),global=await fixture(),project=await fixture({kind:"project",project_id:projectId},"Project guide");
+ const cursor={catalog_revision:1,query_digest:"b".repeat(64),offset:1};
+ const h=harness(async(action,scope)=>{
+  if(action.kind!=="list")throw Error("unexpected");
+  if(scope.kind==="project")return{kind:"page",scope,catalog_revision:1,offset:0,items:[project.row],total_count:1};
+  if(action.filter.cursor)return{kind:"page",scope,catalog_revision:1,offset:1,items:[{...global.row,name:"Next global guide",version:{...global.version,asset_id:"next"}}],total_count:2};
+  return{kind:"page",scope,catalog_revision:1,offset:0,items:[global.row],total_count:2,next_cursor:cursor};
+ },{withProject:true});
+ await screen.findByRole("button",{name:"Guide"});
+ expect(screen.queryByRole("button",{name:"Project guide"})).toBeNull();
+ await waitFor(()=>{
+  act(()=>scroll.reveal());
+  expect(screen.getByRole("button",{name:"Next global guide"})).toBeTruthy();
+ });
+ await waitFor(()=>{
+  act(()=>scroll.reveal());
+  expect(screen.getByRole("button",{name:"Project guide"})).toBeTruthy();
+ });
+ expect(h.settings.mock.calls.filter(([request])=>request.action.action.kind==="list").map(([request])=>({
+  project:request.target.project_id,cursor:request.action.action.filter.cursor,
+ }))).toEqual([{project:undefined,cursor:undefined},{project:undefined,cursor},{project:projectId,cursor:undefined}]);
+});
+it("switches the two connected asset tabs with the keyboard",async()=>{
+ harness(async(_action,scope)=>({kind:"page",scope,catalog_revision:0,offset:0,items:[],total_count:0}));
+ const group=screen.getByRole("tablist",{name:"资产分类"});
+ expect(group.classList.contains("segmented-choice")).toBe(true);
+ const [materials,styles]=within(group).getAllByRole("tab");
+ expect(materials?.textContent).toBe("素材");
+ expect(styles?.textContent).toBe("样式");
+ materials!.focus();
+ fireEvent.keyDown(materials!,{key:"ArrowRight"});
+ expect(styles?.getAttribute("aria-selected")).toBe("true");
+ expect(styles?.tabIndex).toBe(0);
+ expect(materials?.tabIndex).toBe(-1);
+ expect(document.activeElement).toBe(styles);
+ expect(screen.getByRole("tabpanel",{name:"样式"})).toBeTruthy();
+ fireEvent.keyDown(styles!,{key:"Home"});
+ expect(materials?.getAttribute("aria-selected")).toBe("true");
+ expect(document.activeElement).toBe(materials);
+ expect(screen.getByRole("tabpanel",{name:"素材"})).toBeTruthy();
 });
 it("defaults to the scoped compact material table, keeps open controls in the right pane and preserves styles",async()=>{
  const f=await fixture(),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>action.kind==="list"?{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[f.row],total_count:1}:{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:"Original text"});const h=harness(run);
@@ -47,17 +125,17 @@ it("defaults to the scoped compact material table, keeps open controls in the ri
  fireEvent.click(screen.getByRole("tab",{name:"样式"}));fireEvent.click(screen.getByRole("button",{name:"Use selected style"}));expect(h.use).toHaveBeenCalledWith(style);
 });
 it("creates bounded text and saves immutable edits with an expected exact head",async()=>{
- const f=await fixture(),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>{if(action.kind==="list")return{kind:"page",scope:{kind:"global"},catalog_revision:0,offset:0,items:[],total_count:0};if(action.kind==="create")return{kind:"saved",operation_id:action.operation_id,version:f.version};if(action.kind==="edit")return{kind:"saved",operation_id:action.operation_id,version:{...f.version,revision:2}};return{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:"Original text"};});harness(run);await screen.findByRole("button",{name:"新建素材"});fireEvent.click(screen.getByRole("button",{name:"新建素材"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"My note"}});fireEvent.change(screen.getByLabelText("正文"),{target:{value:"# Exact source"}});fireEvent.click(screen.getByRole("button",{name:"保存素材"}));await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({kind:"create",name:"My note",text:"# Exact source"})));await screen.findByDisplayValue("Original description");fireEvent.change(screen.getByLabelText("名称"),{target:{value:"Renamed"}});fireEvent.click(screen.getByRole("button",{name:"保存修改"}));await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({kind:"edit",version:f.version,name:"Renamed"})));
+ const f=await fixture(),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>{if(action.kind==="list")return{kind:"page",scope:{kind:"global"},catalog_revision:0,offset:0,items:[],total_count:0};if(action.kind==="create")return{kind:"saved",operation_id:action.operation_id,version:f.version};if(action.kind==="edit")return{kind:"saved",operation_id:action.operation_id,version:{...f.version,revision:2}};return{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:"Original text"};});harness(run);await screen.findByRole("button",{name:"新建素材"});fireEvent.click(screen.getByRole("button",{name:"新建素材"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"My note"}});fireEvent.change(screen.getByLabelText("正文"),{target:{value:"# Exact source"}});fireEvent.click(screen.getByRole("button",{name:"保存素材"}));await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({kind:"create",name:"My note",text:"# Exact source"}),f.version.scope));await screen.findByDisplayValue("Original description");fireEvent.change(screen.getByLabelText("名称"),{target:{value:"Renamed"}});fireEvent.click(screen.getByRole("button",{name:"保存修改"}));await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({kind:"edit",version:f.version,name:"Renamed"}),f.version.scope));
 });
 it("shows all blocking tasks instead of deleting a referenced material",async()=>{
  const f=await fixture(),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>{if(action.kind==="list")return{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[f.row],total_count:1};if(action.kind==="delete_impact")return{kind:"impact",asset_id:"guide",current_version:f.version,deletable:false,blocking_task_count:1,restricted_count:0,dependency_count:0,pending_publication_count:0,tasks:[{task_id:"task_"+"b".repeat(26),display_title:"Live consumer"}]};return{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:"Original text"};});harness(run,{initialAsset:f.version});await screen.findByDisplayValue("Original description");fireEvent.click(screen.getByRole("button",{name:"删除素材"}));await screen.findByText("Live consumer");expect(screen.getByText(/请先删除所有引用任务/)).toBeTruthy();expect(run.mock.calls.some(([action])=>action.kind==="delete")).toBe(false);
 });
 it("retains the original version when opened from an exact reference and leaves explicit style navigation intact",async()=>{
- const f=await fixture(),current={...f.version,revision:2,digest:"b".repeat(64)},run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>action.kind==="list"?{kind:"page",scope:{kind:"global"},catalog_revision:2,offset:0,items:[{...f.row,version:current}],total_count:1}:{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:current,versions:[f.version,current],text:"Original text"});harness(run,{initialAsset:f.version});await screen.findByText(f.version.digest);expect(run).toHaveBeenCalledWith({kind:"read",version:f.version});expect(screen.getByRole("button",{name:"保存修改"})).toHaveProperty("disabled",true);
+ const f=await fixture(),current={...f.version,revision:2,digest:"b".repeat(64)},run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>action.kind==="list"?{kind:"page",scope:{kind:"global"},catalog_revision:2,offset:0,items:[{...f.row,version:current}],total_count:1}:{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:current,versions:[f.version,current],text:"Original text"});harness(run,{initialAsset:f.version});await screen.findByText(f.version.digest);expect(run).toHaveBeenCalledWith({kind:"read",version:f.version},f.version.scope);expect(screen.getByRole("button",{name:"保存修改"})).toHaveProperty("disabled",true);
  cleanup();harness(async()=>{throw Error("material query must not run");},{initialReference:style});expect(screen.getByRole("tab",{name:"样式"}).getAttribute("aria-selected")).toBe("true");
 });
 it("discards a stale search response and shows no page controls",async()=>{
- const f=await fixture();let resolveOld!:(value:MaterialValueV1)=>void;const old=new Promise<MaterialValueV1>(r=>{resolveOld=r;}),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>{if(action.kind!=="list")throw Error("unexpected");if(action.filter.query==="old")return old;return{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:action.filter.query==="new"?[{...f.row,name:"New result"}]:[],total_count:action.filter.query==="new"?1:0};});harness(run);await screen.findByRole("table");fireEvent.change(screen.getByLabelText("搜索素材"),{target:{value:"old"}});await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({filter:expect.objectContaining({query:"old"})})));fireEvent.change(screen.getByLabelText("搜索素材"),{target:{value:"new"}});await screen.findByRole("button",{name:"New result"});await act(async()=>resolveOld({kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[{...f.row,name:"Stale result"}],total_count:1}));expect(screen.queryByRole("button",{name:"Stale result"})).toBeNull();expect(screen.queryByRole("button",{name:"下一页"})).toBeNull();
+ const f=await fixture();let resolveOld!:(value:MaterialValueV1)=>void;const old=new Promise<MaterialValueV1>(r=>{resolveOld=r;}),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>{if(action.kind!=="list")throw Error("unexpected");if(action.filter.query==="old")return old;return{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:action.filter.query==="new"?[{...f.row,name:"New result"}]:[],total_count:action.filter.query==="new"?1:0};});harness(run);await screen.findByRole("table");fireEvent.change(screen.getByLabelText("搜索素材"),{target:{value:"old"}});await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({filter:expect.objectContaining({query:"old"})}),f.version.scope));fireEvent.change(screen.getByLabelText("搜索素材"),{target:{value:"new"}});await screen.findByRole("button",{name:"New result"});await act(async()=>resolveOld({kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[{...f.row,name:"Stale result"}],total_count:1}));expect(screen.queryByRole("button",{name:"Stale result"})).toBeNull();expect(screen.queryByRole("button",{name:"下一页"})).toBeNull();
 });
 it("appends materials at the bottom without replacing existing rows or selection",async()=>{
  const scroll=mockSettingsScroll(),f=await fixture(),next={...f.row,name:"More materials",version:{...f.version,asset_id:"next"}};
@@ -96,7 +174,10 @@ it("rebases material rows on the new snapshot when the continuation expires",asy
  });
  harness(run);
  await screen.findByRole("button",{name:"Guide"});
- act(()=>scroll.reveal());
+ await waitFor(()=>{
+  act(()=>scroll.reveal());
+  expect(changed).toBe(true);
+ });
  await screen.findByRole("button",{name:"Inserted material"});
  expect(screen.getAllByRole("button",{name:"Guide"})).toHaveLength(1);
  expect(run.mock.calls.map(([action])=>action.kind==="list"?action.filter.cursor:undefined)).toEqual([undefined,oldCursor,undefined,freshCursor]);
@@ -133,7 +214,7 @@ it("keeps a rejected draft editable and reloads the current head without losing 
  const f=await fixture(),current={...f.version,revision:2,digest:"c".repeat(64)};let rejected=false;
  const run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>{if(action.kind==="list")return{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[f.row],total_count:1};if(action.kind==="edit"){if(!rejected){rejected=true;return{kind:"rejected",reason:"revision_conflict",applied:false} as never;}return{kind:"saved",operation_id:action.operation_id,version:current};}const latest=action.kind==="read"&&action.version.digest===current.digest;return{kind:"detail",files_status:"available",row:latest?{...f.row,version:current,name:"Server name"}:f.row,manifest:latest?{...f.manifest,asset:{...f.manifest.asset,revision:2},name:"Server name"}:f.manifest,current_version:rejected?current:f.version,versions:[f.version,current],text:"Original text"};});
  harness(run,{initialAsset:f.version});await screen.findByDisplayValue("Original description");fireEvent.change(screen.getByLabelText("名称"),{target:{value:"My draft"}});fireEvent.click(screen.getByRole("button",{name:"保存修改"}));await screen.findByText("操作未完成，请重新加载或重试原操作。");expect(screen.getByLabelText("名称")).toHaveProperty("disabled",false);
- fireEvent.click(screen.getByRole("button",{name:"重新加载当前版本"}));await waitFor(()=>expect(run).toHaveBeenCalledWith({kind:"read",version:current}));expect(screen.getByLabelText("名称")).toHaveProperty("value","My draft");fireEvent.click(screen.getByRole("button",{name:"保存修改"}));await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({kind:"edit",version:current,name:"My draft"})));
+ fireEvent.click(screen.getByRole("button",{name:"重新加载当前版本"}));await waitFor(()=>expect(run).toHaveBeenCalledWith({kind:"read",version:current},f.version.scope));expect(screen.getByLabelText("名称")).toHaveProperty("value","My draft");fireEvent.click(screen.getByRole("button",{name:"保存修改"}));await waitFor(()=>expect(run).toHaveBeenCalledWith(expect.objectContaining({kind:"edit",version:current,name:"My draft"}),f.version.scope));
 });
 it("rejects an oversized UTF-8 draft before reserving an operation and keeps the form editable",async()=>{
  const run=vi.fn(async(_action:MaterialActionV1):Promise<MaterialValueV1>=>({kind:"page",scope:{kind:"global"},catalog_revision:0,offset:0,items:[],total_count:0}));harness(run);fireEvent.click(await screen.findByRole("button",{name:"新建素材"}));fireEvent.change(screen.getByLabelText("名称"),{target:{value:"Large"}});fireEvent.change(screen.getByLabelText("正文"),{target:{value:"字".repeat(87382)}});fireEvent.click(screen.getByRole("button",{name:"保存素材"}));await screen.findByText("操作未完成，请重新加载或重试原操作。");expect(screen.getByLabelText("正文")).toHaveProperty("disabled",false);expect(run.mock.calls.every(([action])=>action.kind==="list")).toBe(true);

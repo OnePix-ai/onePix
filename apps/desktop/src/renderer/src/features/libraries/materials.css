@@ -1,3 +1,5 @@
+.material-categories { grid-template-columns: repeat(2, minmax(82px, 1fr)); }
+.material-categories > button:focus-visible { outline-offset: -3px; }
 .material-library,.material-detail { display:grid; gap:12px; min-width:0; font-size:var(--font-size-ui,13px); }
 .material-library-toolbar,.material-detail-actions,.material-detail-version { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
 .material-library-toolbar button,.material-detail-actions button { min-height:34px; padding:5px 11px; font-size:inherit; }
@@ -7,10 +9,10 @@
 .material-library-filters input,.material-library-filters select,.material-detail input,.material-detail select { height:36px; }
 .material-detail textarea { resize:vertical; line-height:1.55; }
 .material-table-scroll { overflow-x:auto; border:1px solid var(--color-border); border-radius:9px; min-width:0; }
-.material-table { border-collapse:collapse; width:100%; min-width:650px; font-size:var(--font-size-label,12px); table-layout:fixed; }
+.material-table { border-collapse:collapse; width:100%; min-width:690px; font-size:var(--font-size-label,12px); table-layout:fixed; }
 .material-table th,.material-table td { padding:9px 10px; text-align:left; border-bottom:1px solid var(--color-border); vertical-align:middle; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .material-table th { font-weight:600; color:var(--color-text-muted); background:var(--color-surface-subtle); }
-.material-table th:first-child { width:34%; }.material-table th:last-child { width:17%; }
+.material-table th:first-child { width:28%; }.material-table th:nth-child(4),.material-table th:last-child { width:17%; }
 .material-table tbody tr:last-child td { border-bottom:0; }.material-table tr[data-selected="true"] { background:color-mix(in srgb,var(--color-accent) 12%,transparent); }
 .material-table td small { color:var(--color-text-muted); display:block; overflow:hidden; text-overflow:ellipsis; margin-top:3px; }
 .material-name { display:block; color:var(--color-text); background:none; border:0; padding:0; max-width:100%; font:inherit; font-weight:600; overflow:hidden; text-overflow:ellipsis; text-align:left; white-space:nowrap; cursor:pointer; }

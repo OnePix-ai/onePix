@@ -238,7 +238,7 @@ it.each([false,true])("shows the compact StyleProfile table and reads the select
     expect(settings.mock.calls.filter(([request])=>request.action.kind==="list").at(-1)?.[0]).toMatchObject({target:{kind:"workspace"},action:{kind:"list",resource_kind:"style",query:"Documentary",lifecycle:"trashed",style_type:"layout"}});
   }
 });
-it("appends styles without moving visible rows and preserves row controls",async()=>{
+it("includes every asset type by default and preserves row controls as styles are appended",async()=>{
  const scroll=mockSettingsScroll();
  const {source}=await import("../../../../packages/resources/test/style-profile-fixture.js");
  const first=resourceDescriptor("style.first","style","First",0),second={...resourceDescriptor("style.second","style","Second",1),origin:"agent" as const},component={...resourceDescriptor("style.brand","style","Brand",0),style_type:"brand" as const,applicability:{...first.applicability,tags:["recommended"]}};
@@ -261,7 +261,6 @@ it("appends styles without moving visible rows and preserves row controls",async
  const use=vi.fn(),api={taskResources:{settings}} as unknown as OnePixApi;
  function Host(){const[detail,setDetail]=useState<React.ReactNode>();const publish=useCallback((value:React.ReactNode|undefined)=>setDetail(value),[]);return <><RenderStyleWorkbench embedded scopeFilter="global" api={api} active={false} projects={[]} utilityReady useDisabled={false} onUseStyle={use} onDetailChange={publish}/><aside>{detail}</aside></>;}
  render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}><Host/></LocaleProvider>);
- fireEvent.change(screen.getByRole("combobox",{name:"资产类型"}),{target:{value:"all"}});
  await screen.findByRole("button",{name:"选择First"});
  await act(async()=>scroll.reveal());
  await screen.findByRole("button",{name:"选择Brand"});
