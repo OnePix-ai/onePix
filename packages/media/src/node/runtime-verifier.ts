@@ -357,7 +357,9 @@ async function verifyExecutable(
       .split(/\r?\n/u)
       .map((name) => name.trim())
       .filter((name) => name.length > 0);
-    if (attributeNames.includes("com.apple.quarantine")) {
+    // Downloaded bundles can carry quarantine on their verified executables.
+    // macOS still enforces its execution policy when they are launched.
+    if (input.provider !== "packaged" && attributeNames.includes("com.apple.quarantine")) {
       throw runtimeError(
         "FFMPEG_RUNTIME_QUARANTINED",
         "A media runtime executable is quarantined",
