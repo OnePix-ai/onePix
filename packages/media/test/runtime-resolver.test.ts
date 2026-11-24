@@ -785,7 +785,37 @@ describe("verifyFfmpegRuntime", () => {
     });
   });
 
-  it("rejects a quarantined macOS file", async () => {
+  it("verifies downloaded macOS binaries bundled with the application", async () => {
+    const harness = probeHarness("darwin-x64", {
+      queryExtendedAttributes: async () => "com.apple.quarantine\n",
+    });
+
+    await expect(
+      verifyFfmpegRuntime(
+        { ...verificationInput(), provider: "packaged" },
+        harness.probes,
+      ),
+    ).resolves.toMatchObject({
+      metadata: { provider: "packaged", target: "darwin-x64" },
+    });
+  });
+
+  it("rejects a downloaded bundled binary with a mismatched digest before running it", async () => {
+    const harness = probeHarness("darwin-x64", {
+      digest: async () => "d".repeat(64),
+      queryExtendedAttributes: async () => "com.apple.quarantine\n",
+    });
+
+    await expect(
+      verifyFfmpegRuntime(
+        { ...verificationInput(), provider: "packaged" },
+        harness.probes,
+      ),
+    ).rejects.toMatchObject({ code: "FFMPEG_RUNTIME_DIGEST_MISMATCH" });
+    expect(harness.calls).toHaveLength(0);
+  });
+
+  it("rejects a quarantined macOS development binary", async () => {
     const harness = probeHarness("darwin-x64", {
       queryExtendedAttributes: async () =>
         "com.apple.provenance\ncom.apple.quarantine\n",
