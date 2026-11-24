@@ -21,10 +21,6 @@ export function controlledVisualPrompts(interactive: boolean): string[] {
  return ["A quiet library table in morning light with an open notebook and a clear handwritten source note beside a cup of tea, warm natural colors, detailed realistic photographic composition, no typography", ...(interactive ? ["A bright reading room with a large wooden desk and preserved library records beside a sunlit window, soft afternoon shadows across carefully arranged archival folders, natural daylight, detailed realistic photographic composition, no typography"] : [])];
 }
 
-export function controlledImageSources(interactive: boolean): string[] {
- return ["resources/brand/onepix-icon-1024.png",...(interactive?["resources/brand/onepix-icon-large-1024.png"]:[])];
-}
-
 export function controlledInteractiveScriptRevision(raw: unknown) {
  const document=videoCreationDocumentSchema.parse(raw),script="Keep the original source date and offer a concrete source-checking next step.";
  if(document.shots.length||document.continuity)throw Error("controlled_interactive_script_requires_empty_draft");
@@ -42,14 +38,33 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
  return withProductEntryObserver(log,undefined,async observer=>{
  const calls:{operation:string;prompt:string;content:string}[]=[];const files=entryFiles(),roughcut=roughCutMaintenance(),research=process.env.ONEPIX_PIPELINE_ENTRY==="interactive"?entryResearch():undefined;
  const interactive=process.env.ONEPIX_PIPELINE_ENTRY==="interactive";
- const sourcePaths=controlledImageSources(interactive);
+ const source = "resources/brand/onepix-icon-1024.png";
+ const sourceBytes = readFileSync(source);
+ const sourceDigest = createHash("sha256").update(sourceBytes).digest("hex");
+ const ffmpeg = resolve(".cache/ffmpeg", `${process.platform}-${process.arch}`, "ffmpeg");
+ const ffmpegDigest = createHash("sha256").update(readFileSync(ffmpeg)).digest("hex");
+ const scaledWidths = interactive ? [1088, 864] : [1088];
  const controlledImages:{image:Buffer;sourceProof:{source:string;source_bytes:number;source_sha256:string;transformed:string;bytes:number;sha256:string;width:number;height:number;ffmpeg:{path:string;sha256:string;args:string[]}}}[]=[];
- for(const [index,originalSource]of sourcePaths.entries()){
-  const sourceBytes=readFileSync(originalSource),transformed=join(dirname(log),index===0?"controlled-provider-1088x1920.png":`controlled-provider-${index}-1088x1920.png`),ffmpeg=resolve(".cache/ffmpeg",`${process.platform}-${process.arch}`,"ffmpeg");
-  const args=["-nostdin","-v","error","-i",resolve(originalSource),"-vf","scale=1088:1920:force_original_aspect_ratio=decrease,pad=1088:1920:(ow-iw)/2:(oh-ih)/2:color=white","-frames:v","1",transformed];
-  await promisify(execFile)(ffmpeg,args,{timeout:20000,maxBuffer:1024*1024});
-  const image=readFileSync(transformed),sourceProof={source:originalSource,source_bytes:sourceBytes.length,source_sha256:createHash("sha256").update(sourceBytes).digest("hex"),transformed,bytes:image.length,sha256:createHash("sha256").update(image).digest("hex"),width:1088,height:1920,ffmpeg:{path:ffmpeg,sha256:createHash("sha256").update(readFileSync(ffmpeg)).digest("hex"),args}};
-  controlledImages.push({image,sourceProof});appendJsonl(log,{at:new Date().toISOString(),event:"controlled-image-source",...sourceProof});
+ for (const [index, scaledWidth] of scaledWidths.entries()) {
+  const suffix = index === 0 ? "" : `-${index}`;
+  const transformed = join(dirname(log), `controlled-provider${suffix}-1088x1920.png`);
+  const filter = `scale=${scaledWidth}:1920:force_original_aspect_ratio=decrease,pad=1088:1920:(ow-iw)/2:(oh-ih)/2:color=white`;
+  const args = ["-nostdin", "-v", "error", "-i", resolve(source), "-vf", filter, "-frames:v", "1", transformed];
+  await promisify(execFile)(ffmpeg, args, { timeout: 20000, maxBuffer: 1024 * 1024 });
+  const image = readFileSync(transformed);
+  const sourceProof = {
+   source,
+   source_bytes: sourceBytes.length,
+   source_sha256: sourceDigest,
+   transformed,
+   bytes: image.length,
+   sha256: createHash("sha256").update(image).digest("hex"),
+   width: 1088,
+   height: 1920,
+   ffmpeg: { path: ffmpeg, sha256: ffmpegDigest, args },
+  };
+  controlledImages.push({ image, sourceProof });
+  appendJsonl(log, { at: new Date().toISOString(), event: "controlled-image-source", ...sourceProof });
  }
  let requestSequence = 0;
  const server=createServer(async(request,response)=>{
