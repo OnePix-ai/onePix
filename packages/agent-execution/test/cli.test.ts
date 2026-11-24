@@ -27,6 +27,12 @@ describe("delivered creation CLI boundary",()=>{
   const h=harness();expect(await runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{throw Error("OPERATION_ID_REUSED provider-secret /private/credentials");}})).toBe(5);
   expect(h.stdout.join("")).not.toMatch(/provider-secret|credentials|OPERATION_ID_REUSED/u);
  });
+ it("returns a safe, actionable outcome when a selected skill was retired", async () => {
+  const h = harness(JSON.stringify({kind:"agent",request:{...request,idempotency_key:operation,display_title:"Task with a skill",output_policy:"global",agent_composition:taskModels}}));
+  const execute = async () => { throw Object.assign(Error("Sensitive resource path /private/credentials"), { code: "SKILL_SELECTION_UNAVAILABLE" }); };
+  expect(await runAgentCli(["create", "request.json"], h.io, { execute })).toBe(5);
+  expect(JSON.parse(h.stdout.join(""))).toEqual({schema_version:1,status:"failed",command:"create",error:"SKILL_SELECTION_UNAVAILABLE",hint:"Reselect the skill's current effective version or remove it from source_selections.skills, then submit the task request again."});
+ });
  it("does not enter a command whose observation was already aborted", async()=>{
   const h=harness(), control=new AbortController();control.abort();let entered=false;
   expect(await runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{entered=true;return{status:"ready",value:null};}},control.signal)).toBe(13);
@@ -37,6 +43,12 @@ describe("delivered creation CLI boundary",()=>{
   const original=runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{control.abort();await release.promise;drained=true;return{status:"completed",value:{durable:true}};}},control.signal);
   await Promise.resolve();expect(h.stdout).toEqual([]);release.resolve();expect(await original).toBe(13);expect(drained).toBe(true);
   expect(JSON.parse(h.stdout.join(""))).toMatchObject({status:"unknown",error:"OBSERVATION_INTERRUPTED"});
+ });
+ it("preserves an unknown outcome when the native execution lease is lost", async () => {
+  const h = harness(JSON.stringify({ ...request, task_id: `task_${"b".repeat(26)}` }));
+  const execute = async () => { throw Object.assign(Error("Private native transport details"), { code: "NATIVE_FS_GUARD_EXECUTION_LOST" }); };
+  expect(await runAgentCli(["resume", "request.json"], h.io, { execute })).toBe(13);
+  expect(JSON.parse(h.stdout.join(""))).toEqual({ schema_version: 1, status: "unknown", command: "resume", error: "OBSERVATION_INTERRUPTED" });
  });
  it("reports an absent host instead of advertising static executable capabilities",async()=>{
   const h=harness();expect(await runAgentCli(["capabilities"],h.io)).toBe(4);

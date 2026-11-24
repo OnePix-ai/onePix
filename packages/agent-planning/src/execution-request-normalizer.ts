@@ -16,6 +16,7 @@ import {
   createAssetBasedInput,
   createDigitalHumanInput,
   createImageToVideoInput,
+  imageToVideoInputSchema,
   createStandardInput,
   standardDraftInputSchema,
   compositionClockFits, pipelineAuthoredInputsFit,
@@ -266,9 +267,11 @@ export class DeterministicAgentExecutionRequestNormalizer
         case "digital-human":
           input = createDigitalHumanInput(executionRequest.input);
           break;
-        case "image-to-video":
-          input = createImageToVideoInput(executionRequest.input);
+        case "image-to-video": {
+          const normalized = imageToVideoInputSchema.safeParse(executionRequest.input);
+          input = normalized.success ? normalized.data : createImageToVideoInput(executionRequest.input);
           break;
+        }
         case "action-transfer":
           input = createActionTransferInput(executionRequest.input);
           break;

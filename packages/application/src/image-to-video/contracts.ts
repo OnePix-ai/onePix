@@ -50,14 +50,17 @@ export const imageToVideoDraftInputSchema = z.object({
 }).strict();
 
 export const imageToVideoInputSchema = z.object({
-  height: z.literal(720),
+  height: z.literal([720, 1_080]).describe("Match 720 to width 1280 or 1080 to width 1920."),
   images: imageListSchema,
   parameters: standardSafeJsonRecordSchema,
   prompt: motionPromptSchema,
   schema_version: z.literal(2),
   selection: capabilitySelectionSchema,
-  width: z.literal(1_280),
-}).strict();
+  width: z.literal([1_280, 1_920]),
+}).strict().refine(
+  ({ width, height }) => width * 9 === height * 16,
+  { message: "Image-to-Video requires a 1280×720 or 1920×1080 canvas", path: ["height"] },
+);
 
 export type ImageToVideoDraftInputV2 = z.output<
   typeof imageToVideoDraftInputSchema

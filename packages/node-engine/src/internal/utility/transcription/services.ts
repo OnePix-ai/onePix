@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import type { CapabilitySelection } from "@onepix/application";
+import type { CapabilitySelection, TaskStore } from "@onepix/application";
 import { onePixErrorRecordSchema, taskIdSchema } from "@onepix/domain";
 import {
   audioTranscriptionRequestSchema,
@@ -35,6 +35,7 @@ export interface UtilityAudioTranscriptionTaskServiceFactory {
 
 export interface UtilityAudioTranscriptionTaskServiceDependencies {
   readonly standardTaskServices: UtilityStandardTaskServiceFactory;
+  readonly taskRuns: Pick<TaskStore, "loadRun">;
 }
 
 const capabilityMissing = Object.freeze(onePixErrorRecordSchema.parse({
@@ -58,17 +59,29 @@ export function createUtilityAudioTranscriptionTaskServiceFactory(
         standard.lease !== lease ||
         standard.snapshot.snapshot_id !== lease.snapshot_id
       ) throw new TypeError("Audio transcription Provider task context is invalid");
+      const definition = createAudioTranscriptionDefinition({
+        provider_snapshot: providerSnapshotTrace(lease.snapshot_id),
+      });
+      const persistence: AudioTranscriptionServices["persistence"] = {
+        async saveMetadata(taskId, value, signal) {
+          throwIfAborted(signal);
+          const run = await dependencies.taskRuns.loadRun(taskId);
+          if (run?.status !== "running" || run.task_id !== taskId ||
+              run.pipeline_id !== definition.id || run.pipeline_version !== definition.version) {
+            throw Error("transcription_task_run_unavailable");
+          }
+          await standard.services.persistence.saveMetadata(taskId, { ...value, created_at: run.created_at }, signal);
+        },
+      };
       const services: AudioTranscriptionServices = Object.freeze({
         capabilities: createCapabilities(lease),
         clock: standard.services.clock,
-        persistence: standard.services.persistence,
+        persistence,
         transcription: createTranscription(lease),
         workspace: standard.services.workspace,
       });
       return Object.freeze({
-        definition: createAudioTranscriptionDefinition({
-          provider_snapshot: providerSnapshotTrace(lease.snapshot_id),
-        }),
+        definition,
         lease,
         services,
         snapshot: standard.snapshot,

@@ -3,7 +3,7 @@ import type { ZodType } from "zod";
 import type { CreationCliRequest } from "@onepix/agent-execution";
 import { portableJsonSchemaFromZod } from "@onepix/agent-contracts";
 import {
-  actionTransferInputSchema, assetBasedInputSchema, assetBasedInputStructureSchema,
+  actionTransferInputSchema, assetBasedInputSchema, assetBasedInputStructureSchema, audioTranscriptionInputSchema,
   canonicalCreationValue, digitalHumanInputSchema, imageToVideoInputSchema, standardInputSchema,
   type CapabilitySelection,
 } from "@onepix/application";
@@ -18,7 +18,7 @@ type CatalogRequest = Extract<CreationCliRequest, { command: "production-catalog
 type PreflightRequest = Extract<CreationCliRequest, { command: "preflight" }>["input"];
 type EngineHost = Awaited<ReturnType<typeof createNodeCreationHost>>;
 type Path = readonly (string | number)[];
-type Capability = "text" | "vision" | "image" | "speech" | "video";
+type Capability = "text" | "vision" | "image" | "speech" | "video" | "transcription";
 type MediaKind = "image" | "video" | "audio";
 type SpeechSettings = {
   readonly reference_audio: ResourceRef | null;
@@ -174,6 +174,10 @@ const pipelines = {
     models: [model(["selection"], "video", input.selection)],
     resources: [resource(["character_image"], "image", input.character_image), resource(["reference_video"], "video", input.reference_video)],
   })),
+  "audio-transcription": definePipeline(audioTranscriptionInputSchema, input => ({
+    models: [model(["selection"], "transcription", input.selection)],
+    resources: [resource(["audio"], "audio", input.audio)],
+  })),
 };
 
 const unsafeMapFields = new Set(["parameters", "template_params"]);
@@ -311,6 +315,7 @@ export function createCliProductionPorts(options: CliProductionOptions) {
       else if (capability === "vision") lease.resolveVision(selection);
       else if (capability === "image") lease.resolveImage(selection);
       else if (capability === "speech") lease.resolveSpeech(selection);
+      else if (capability === "transcription") lease.resolveTranscription(selection);
       else lease.resolveVideo(selection);
       if (pipelineId === "digital-human" && capability === "video") {
         await host.validateDigitalHumanVideo(lease, selection, signal);
@@ -400,7 +405,11 @@ export function createCliProductionPorts(options: CliProductionOptions) {
       if (checks.templates && !await options.canRender(signal).catch(() => unavailable(signal))) {
         issues.push(issue("RENDER_UNAVAILABLE", ["host", "render"]));
       }
-      if (!await host.resolveFfmpegRuntime().then(() => true).catch(() => unavailable(signal))) {
+      // Token Plan sends the admitted audio bytes directly. Other pipelines
+      // can require local media conversion, including Ark transcription.
+      const requiresFfmpeg = pipeline_id !== "audio-transcription" ||
+        checks.models.some(({ selection }) => selection.provider_id !== "aliyun-token-plan");
+      if (requiresFfmpeg && !await host.resolveFfmpegRuntime().then(() => true).catch(() => unavailable(signal))) {
         issues.push(ffmpegIssue());
       }
       signal.throwIfAborted();

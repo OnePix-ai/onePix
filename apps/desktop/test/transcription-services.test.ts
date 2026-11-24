@@ -65,6 +65,7 @@ describe("Utility audio transcription services", () => {
     } as unknown as ProviderRegistryLease;
     const saveMetadata = vi.fn(async () => undefined);
     const factory = createUtilityAudioTranscriptionTaskServiceFactory({
+      taskRuns: { loadRun: async () => undefined },
       standardTaskServices: {
         create: () => ({
           definition: {},

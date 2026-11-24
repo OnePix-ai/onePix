@@ -165,6 +165,24 @@ describe("Image-to-Video generation", () => {
     expect(result.progress.completed_work).toBe(85);
   });
 
+  it("passes the explicit 1080p canvas to native generation", async () => {
+    const inputValue = {
+      ...input(),
+      width: 1_920 as const,
+      height: 1_080 as const,
+      parameters: { duration: 12, audio: true, resolution: "1080P" },
+    };
+    const generate = vi.fn(async () => CANDIDATE);
+    await generateImageToVideo(resolved(inputValue), { generation: { generate } }, new AbortController().signal, runtime());
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({
+      first_frame: FIRST_IMAGE,
+      height: 1_080,
+      width: 1_920,
+      source: "direct",
+      parameters: inputValue.parameters,
+    }), expect.any(AbortSignal), expect.any(Object));
+  });
+
   it.each([
     ["kind", artifact(`art_${"0".repeat(24)}ca`, "image", "4")],
     ["task", artifact(`art_${"0".repeat(24)}ca`, "video", "4", "task_foreign")],

@@ -5,7 +5,7 @@ import {creationDocumentSchema,currentTaskComposition,taskSessionSchema,styleSel
 import { creationStyleBindingsFromIntent,loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
 import { createHash } from "node:crypto";
-import { canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionService, type CreationSessionV1, type TaskSessionStore } from "@onepix/application";
+import { canonicalCreationValue, creationSessionSchema, ResourceOwnerError, snapshotResourceOwnerInput, unwrapResource, type CreationSessionService, type CreationSessionV1, type TaskSessionStore } from "@onepix/application";
 import { createCreationResourceReadCommands } from "../task-session/creation-resource-commands.js";
 import { createDesktopCreationResourceSources } from "./sources.js";
 import { textSkillEvaluationPolicyDigest } from "./text-skill-evaluator.js";
@@ -78,7 +78,22 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
         const root=requestedStyle??document?.resource_bindings.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id)?.ref??(styleSelection?.preset===null?neutral:styleSelection?.preset);
         const rootRequest:import("@onepix/library-management").ResourceSelectionRequest=root?{kind:"exact",ref:root}:{kind:"default",resource_kind:kind,purpose:"creation"};
         const requests:import("@onepix/library-management").ResourceSelectionRequest[]=kind==="style"?[rootRequest,...(styleSelection?styleSelectionReferences(styleSelection).filter(ref=>!root||JSON.stringify(ref)!==JSON.stringify(root)).map(ref=>({kind:"exact" as const,ref})):[])]:refs.length?refs.map(ref=>({kind:"exact",ref})):[{kind:"default",resource_kind:kind,purpose:"creation"}];
-        for(const request of requests){signal.throwIfAborted();const observation=unwrapResource(await resolver.observe(access,request));const choice={request,observation};choices.push(choice);if(kind==="style"&&request===rootRequest)rootChoice=choice;}
+        for (const request of requests) {
+          signal.throwIfAborted();
+          if (request.kind === "exact" && request.ref.kind === "skill") {
+            // Skill readiness is already established by the catalog. Check the exact
+            // selection before accepting a new intent that cannot use it.
+            const effective = await resolver.resolve(access, request);
+            if (effective.status === "error" && ["revision_conflict", "not_found"].includes(effective.error.code)) {
+              throw Object.assign(new ResourceOwnerError(effective.error.code, "Selected skill version is no longer available"), { code: "SKILL_SELECTION_UNAVAILABLE" });
+            }
+            unwrapResource(effective);
+          }
+          const observation = unwrapResource(await resolver.observe(access, request));
+          const choice = { request, observation };
+          choices.push(choice);
+          if (kind === "style" && request === rootRequest) rootChoice = choice;
+        }
       }
       const style=rootChoice;
       const rendering_fallback=style?.observation.selection?null:(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;

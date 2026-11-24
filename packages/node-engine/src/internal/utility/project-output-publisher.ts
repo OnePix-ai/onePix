@@ -9,6 +9,7 @@ import {
   taskWorkspaceRecordSchema,
   type ArtifactRecord,
   type TaskId,
+  type TaskRunV1,
   type ProjectId,
 } from "@onepix/domain";
 import {
@@ -38,6 +39,37 @@ import {
 export interface ProjectOutputWarning {
   readonly code: "PROJECT_OUTPUT_UNAVAILABLE";
   readonly task_id: TaskId;
+}
+
+interface TaskOutputCompletionDependencies {
+  readonly loadRun: (taskId: TaskId) => Promise<TaskRunV1 | undefined>;
+  readonly currentSignal: () => AbortSignal | undefined;
+  readonly verifyTask: (taskId: TaskId) => Promise<void>;
+  readonly isStagePreview: (run: TaskRunV1, signal: AbortSignal) => Promise<boolean>;
+  readonly publisher: TaskCompletionPort;
+}
+
+export function createTaskOutputCompletion(options: TaskOutputCompletionDependencies): TaskCompletionPort {
+  return {
+    async complete(taskId, verifyRun) {
+      const originalSignal = options.currentSignal();
+      const revalidate = async () => {
+        originalSignal?.throwIfAborted();
+        await verifyRun();
+        await options.verifyTask(taskId);
+        originalSignal?.throwIfAborted();
+      };
+      await revalidate();
+      const run = await options.loadRun(taskId);
+      // The transcription result lives in task metadata and the typed terminal event.
+      const transcriptOnly = run?.pipeline_id === "audio-transcription" && run.pipeline_version === "1.0.0";
+      if (run && (transcriptOnly || await options.isStagePreview(run, originalSignal ?? new AbortController().signal))) {
+        await revalidate();
+        return;
+      }
+      await options.publisher.complete(taskId, revalidate);
+    },
+  };
 }
 
 export interface ProjectOutputPublisherDependencies {

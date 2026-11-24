@@ -192,3 +192,82 @@ it.each(["image-to-video", "action-transfer"] as const)("initializes the exact a
   await f.operations.cancel({ task_session_id: f.admission.task_session_id, operation_id: f.admission.operation_id, expected_revision: state.revision });
   await expect(f.create().prepare({ run: f.run, request })).rejects.toThrow();
 });
+
+it("initializes the admitted audio transcription task before provider accounting", async () => {
+  const { audioTranscriptionInputSchema } = await import("@onepix/application");
+  const taskId = `task_${"a".repeat(26)}`;
+  const input = audioTranscriptionInputSchema.parse({
+    schema_version: 1,
+    audio: { schema_version: 1, task_id: taskId, id: `res_${"a".repeat(26)}`, digest: "b".repeat(64) },
+    language_hints: ["zh"],
+    selection: { provider_id: "aliyun-token-plan", profile_id: `provider_profile_${"a".repeat(26)}`, model_id: "qwen-audio-3.0-asr-flash" },
+  });
+  const request = pipelineRequestSchema.parse({ schema_version: 1, pipeline_id: "audio-transcription", pipeline_version: "1.0.0", input });
+  const f = await fixture(creationFixture(), true, false, request);
+  expect(await f.tasks.loadMetadata(taskId)).toBeUndefined();
+  expect(await f.create().prepare({ run: f.run, request })).toEqual(request);
+  expect(await f.tasks.loadMetadata(taskId)).toMatchObject({ task_id: taskId, status: "running", input, created_at: f.run.created_at });
+  const changedRequest = pipelineRequestSchema.parse({ ...request, input: { ...input, language_hints: ["en"] } });
+  await expect(f.create().prepare({ run: f.run, request: changedRequest })).rejects.toThrow("request differs");
+});
+
+it("preserves the admitted run clock when retrying after audio transcription finalization", async () => {
+  const { audioTranscriptionInputSchema } = await import("@onepix/application");
+  const { createProviderConfigSnapshot } = await import("@onepix/provider-adapters");
+  const { FsCheckpointStore } = await import("@onepix/persistence");
+  const { createUtilityAudioTranscriptionTaskServiceFactory } = await import("../../src/utility/transcription/services.js");
+  const taskId = `task_${"a".repeat(26)}`;
+  const input = audioTranscriptionInputSchema.parse({
+    schema_version: 1,
+    audio: { schema_version: 1, task_id: taskId, id: `res_${"a".repeat(26)}`, digest: "b".repeat(64) },
+    language_hints: ["zh"],
+    selection: { provider_id: "aliyun-token-plan", profile_id: `provider_profile_${"a".repeat(26)}`, model_id: "qwen-audio-3.0-asr-flash" },
+  });
+  const request = pipelineRequestSchema.parse({ schema_version: 1, pipeline_id: "audio-transcription", pipeline_version: "1.0.0", input });
+  const f = await fixture(creationFixture(), true, false, request);
+  await f.create().prepare({ run: f.run, request });
+
+  const snapshot = createProviderConfigSnapshot({ agent_defaults: {}, defaults: {}, profiles: [], revision: 1, schema_version: 6 });
+  const lease = { snapshot, snapshot_id: snapshot.snapshot_id } as import("@onepix/model-ports").ProviderRegistryLease;
+  const completedAt = "2026-09-08T00:01:00.000Z";
+  const dependencies = {
+    taskRuns: f.tasks,
+    standardTaskServices: {
+      create: () => ({
+        lease, snapshot,
+        services: {
+          clock: { now: () => new Date(completedAt) },
+          persistence: { saveMetadata: f.tasks.saveMetadata.bind(f.tasks) },
+        },
+      }) as never,
+    },
+  };
+  const task = createUtilityAudioTranscriptionTaskServiceFactory(dependencies).create(lease);
+  const runtime = {
+    taskId, emitProgress: async () => {}, externalTaskRef: () => undefined,
+    registerExternalTaskRef: async () => {},
+  };
+  const initial = await task.definition.createContext(input, runtime);
+  const beforeFinalize = task.definition.contextSchema.parse({
+    ...initial,
+    progress: { completed_work: 90, total_work: 100 },
+    resolved_capability: { selection: input.selection },
+    result: { transcript: "转写结果。" },
+  });
+  const final = await task.definition.steps.find(step => step.id === "finalize")!.execute(
+    beforeFinalize, task.services, new AbortController().signal, runtime,
+  );
+
+  await new FsCheckpointStore(f.tasksRoot).save({
+    schema_version: 1, task_id: taskId, pipeline_id: request.pipeline_id, pipeline_version: request.pipeline_version,
+    completed_stage: "finalize", next_stage: null, request_sha256: f.admission.input_digest, original_request: request,
+    context: final, external_task_refs: {}, updated_at: completedAt,
+  });
+  const resumedRun = { ...f.run, updated_at: completedAt };
+  await f.tasks.saveRun(resumedRun);
+  await expect(f.create().prepare({ run: resumedRun })).resolves.toEqual(request);
+  expect(await f.tasks.loadMetadata(taskId)).toMatchObject({
+    created_at: f.run.created_at, completed_at: completedAt,
+    status: "completed", result: { transcript: "转写结果。" },
+  });
+});

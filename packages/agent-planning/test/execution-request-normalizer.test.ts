@@ -183,6 +183,20 @@ function resource(index: number) {
   };
 }
 
+test("preserves an explicit 1080p landscape Image-to-Video execution request", async () => {
+  const input = {
+    schema_version: 2,
+    width: 1_920,
+    height: 1_080,
+    images: [resource(3)],
+    parameters: { duration: 12, audio: true, resolution: "1080P" },
+    prompt: "Use a slow camera push-in.",
+    selection,
+  };
+  const request = { kind: "image-to-video", input };
+  await expect(normalizer().normalizeExecutionRequest(request)).resolves.toEqual(request);
+});
+
 test("normalizes silent authored shots without voice or template category effects and projects each exact model", async () => {
   const video = { ...selection, model_id: "video-model" };
   const owner = new DeterministicAgentExecutionRequestNormalizer({

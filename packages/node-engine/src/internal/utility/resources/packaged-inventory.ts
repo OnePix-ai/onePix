@@ -19,6 +19,32 @@ import { loadCompiledAgentSkills } from "../agent/compiled-skills.js";
 
 export const packagedSkillProvenancePath = "references/onepix-package-source.json";
 
+// Keep the provenance bytes already used by shipped refs while each example block
+// still matches its own original content. Newly added or edited blocks use their
+// own digests, so changes elsewhere in the package cannot change this skill's ref.
+const previousExampleInventoryDigest = "ab2b431db524342e68e5a17113cc761f56602722a0ef24ca6984f7ccf4d35c8a";
+const previousSkillExampleDigests: Readonly<Record<string, string>> = {
+  "action-transfer": "f9b0a406ce81733b6dd115d61342a08e4d536ce09c47d6b6b9265884a5f6da09",
+  "asset-based": "64306c0af2472cf6168700e081a295212e2fc0f7daf27adfef07cded7713036e",
+  "asset-preparation": "4613bac3573242797891916faf388f657be1a11e3969f5a1f98f351776cb0510",
+  "audio-transcription": "1bf74960822f5229226ac18d715b29702c5034b2b55a62ced90ad9971c828ff6",
+  "batch": "8d9c1d55f9f309f772383411b89b8195f07d4e6921d9d334a25ee5e786af4a16",
+  "browser-research": "885bce6ccc089d6c5537fce722ddd1992cc4416cedb8df03df2d65351fae5944",
+  "digital-human": "618344b266ef4b14c2c2311ccb909c470b261a598b83ed31af2a9bce5b3b9518",
+  "exa-search-connector": "293d2a2e1c4d0ea9d0fb974cdadfacd40392c8c89d78ed2a12c202fcc84514a5",
+  "ffmpeg": "aa68b71948eec744fbfb5c37a29e7cfffe37b5f7353a3423438d329f9afdf9b2",
+  "image-to-video": "12cf7d2924cbfb97577c00e6d51f653d9eed679dd17cd8551b70d5f75a1a8124",
+  "research-synthesis": "de900187e257cc59357962ca91cf997155a9087e21eb046850d0bfeee262bc3d",
+  "screenplay-writing": "05fa2a9a4f3d6bb7dfe53d854fc4466e4c99f8a063230cacf265582b7a4f621d",
+  "script-to-video": "cbfe050e234377721f08fade2118d2843ee6acf857b6993025719aefbab5d9a9",
+  "series-production": "6b8b2ac686afa649ad80c3c3e0e9264bd5227b22b5bbc549665ec5f50c7131c7",
+  "short-drama": "0b929ba799410ac358fd339b36fc8b42bcb6a96c9346cf5b520e1722c55a3a46",
+  "tavily-search-connector": "587c8edaff2c6a15697fe0f70c944611649c015e2e2cf36d2c87b6eb14134003",
+  "video-production-planning": "9c435bcb79821802901ee5e3a3fae2d7adc5235b537d319b2fcad996154f7e85",
+  "web-research": "1011b359ce043b9cc68bef2aed418029ee907edd91373927e7f0ef9c1aaf2cc0",
+  "workspace-authoring": "2f853cc008f457ddee76cac67a80220324309c526394ecab71908ec3940f96e3",
+};
+
 const scope = { kind: "global" } as const;
 const timestamp = "2026-09-08T00:00:00Z";
 const access = { actor: "system", task_scope: scope, allow_global: true } as const;
@@ -95,10 +121,19 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     const originalFiles = bundle.files.filter(file => file.path !== "SKILL.md");
     const provenancePath = packagedSkillProvenancePath;
     if (originalFiles.some(file => file.path === provenancePath)) throw new TypeError("Packaged provenance path collides with original skill content");
+    const skillExamples = examples.body.skills[id];
+    const skillExampleDigest = hash(skillExamples);
+    const provenance = {
+      schema_version: 1,
+      original_skill: { id, version: bundle.manifest.version, bundle_digest: bundle.bundle_digest },
+      example_inventory_digest: previousSkillExampleDigests[id] === skillExampleDigest
+        ? previousExampleInventoryDigest
+        : skillExampleDigest,
+    };
     const publications = originalFiles.map(file => async () => ({ path: file.path, encoding: file.encoding, ref: await attachment(identity, file.media_type, file.encoding === "utf8" ? bytes(file.content) : Buffer.from(file.content, "base64")) }));
-    publications.push(async () => ({ path: provenancePath, encoding: "utf8" as const, ref: await attachment(identity, "application/json", bytes(`${canonicalAgentJson({ schema_version: 1, original_skill: { id, version: bundle.manifest.version, bundle_digest: bundle.bundle_digest }, example_inventory_digest: examples.digest })}\n`)) }));
+    publications.push(async () => ({ path: provenancePath, encoding: "utf8" as const, ref: await attachment(identity, "application/json", bytes(`${canonicalAgentJson(provenance)}\n`)) }));
     const files = await publishInPairs(publications);
-    const ref = add("skill", id, id, bundle.manifest.description, { schema_version: 1, manifest: bundle.manifest, markdown: markdown.content, files, resource_dependencies: dependencies, examples: examples.body.skills[id] }, dependencies);
+    const ref = add("skill", id, id, bundle.manifest.description, { schema_version: 1, manifest: bundle.manifest, markdown: markdown.content, files, resource_dependencies: dependencies, examples: skillExamples }, dependencies);
     visiting.delete(id); return ref;
   };
   for (const bundle of skills.bundles) await addSkill(bundle.manifest.id);

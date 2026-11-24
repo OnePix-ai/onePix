@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 
@@ -9,7 +11,8 @@ const credentialRef = `credential_${"3".repeat(26)}`;
 const reference = { schema_version: 1 as const, task_id: taskId, id: `res_${"4".repeat(26)}`, digest: "5".repeat(64) };
 const still = new Uint8Array([1, 2]);
 
-function fixture() {
+function fixture(modelSelection = selection) {
+  const selection = modelSelection;
   const release = vi.fn();
   const profile = { profile_id: selection.profile_id, provider_id: selection.provider_id, credential_kind: "bearer", credential_ref: credentialRef, enabled: true, endpoint: { origin: "https://private.invalid" } };
   const defaults = { video: selection };
@@ -24,6 +27,7 @@ function fixture() {
     workflow_catalog: [],
     release,
     resolveVideo: vi.fn(),
+    resolveTranscription: vi.fn(),
   };
   const ffmpeg = vi.fn(async () => ({ metadata: { target: "darwin-x64", ffmpegVersion: "8.0.1" } }));
   const configured = vi.fn(async () => true);
@@ -89,7 +93,7 @@ it("describes actual one-click input schemas and projects safe installed model c
       required: expect.arrayContaining(["images", "selection", "prompt"]),
     }),
   })]));
-  expect(pipelines.value.items).toHaveLength(5);
+  expect(pipelines.value.items).toHaveLength(6);
   const models = await api.catalog({ ...page, section: "models" });
   expect(models.value).toMatchObject({ defaults: { execution: { video: selection } }, items: [expect.objectContaining({
     selection, capabilities: ["video"], credential_available: true,
@@ -107,6 +111,66 @@ it("preflights an exact scoped video request with no provider or render effects"
   expect(lease.resolveVideo).toHaveBeenCalledWith(selection);
   expect(options.canRender).not.toHaveBeenCalled();
   expect(release).toHaveBeenCalledOnce();
+});
+
+it("catalogs and preflights task-owned Token Plan transcription without invoking render or FFmpeg", async () => {
+  const transcription = { ...selection, provider_id: "aliyun-token-plan", model_id: "qwen-audio-3.0-asr-flash" };
+  const { api, configured, ffmpeg, lease, request, stream, options } = fixture(transcription);
+  const wav = await readFile(new URL("../../../tests/fixtures/media/spoken-input-139.wav", import.meta.url));
+  const audio = { ...reference, digest: createHash("sha256").update(wav).digest("hex") };
+  stream.mockImplementationOnce(async (_reference, consume) =>
+    consume({ mediaType: "audio/wav", size: wav.length, chunks: (async function* () { yield wav; })() }));
+  const { value: catalog } = await api.catalog({ ...page, section: "pipelines" });
+  expect(catalog.items).toContainEqual(expect.objectContaining({
+    pipeline_id: "audio-transcription", pipeline_version: "1.0.0", requires_template_rendering: false,
+    input_schema: expect.objectContaining({ required: expect.arrayContaining(["audio", "language_hints", "selection"]) }),
+  }));
+  expect(await api.preflight({
+    ...request, input: { schema_version: 1, pipeline_id: "audio-transcription", pipeline_version: "1.0.0", input: {
+      schema_version: 1, audio, language_hints: ["zh"], selection: transcription,
+    } },
+  })).toMatchObject({ status: "ready", value: { ready: true, issues: [] } });
+  expect(stream).toHaveBeenCalledWith(audio, expect.any(Function), expect.any(AbortSignal));
+  expect(lease.resolveTranscription).toHaveBeenCalledWith(transcription);
+  expect(configured).toHaveBeenCalledWith(credentialRef);
+  expect(options.canRender).not.toHaveBeenCalled();
+  expect(ffmpeg).not.toHaveBeenCalled();
+});
+
+it("reports missing FFmpeg before Ark transcription requires local audio normalization", async () => {
+  const transcription = { ...selection, provider_id: "volcengine-agent-plan", model_id: "doubao-seed-asr-2.0" };
+  const { api, ffmpeg, request, stream } = fixture(transcription);
+  const wav = await readFile(new URL("../../../tests/fixtures/media/spoken-input-139.wav", import.meta.url));
+  const audio = { ...reference, digest: createHash("sha256").update(wav).digest("hex") };
+  stream.mockImplementationOnce(async (_reference, consume) =>
+    consume({ mediaType: "audio/wav", size: wav.length, chunks: (async function* () { yield wav; })() }));
+  ffmpeg.mockRejectedValueOnce(new Error("FFmpeg unavailable"));
+
+  expect(await api.preflight({
+    ...request, input: { schema_version: 1, pipeline_id: "audio-transcription", pipeline_version: "1.0.0", input: {
+      schema_version: 1, audio, language_hints: ["zh"], selection: transcription,
+    } },
+  })).toMatchObject({ status: "failed", value: { ready: false, issues: [
+    expect.objectContaining({ code: "FFMPEG_UNAVAILABLE", path: ["host", "ffmpeg"] }),
+  ] } });
+});
+
+it("preflights an explicit 1080p landscape video request", async () => {
+  const { api, request, lease } = fixture();
+  request.input.input.width = 1_920;
+  request.input.input.height = 1_080;
+  expect(await api.preflight(request)).toMatchObject({ status: "ready", value: { ready: true, issues: [] } });
+  expect(lease.resolveVideo).toHaveBeenCalledWith(selection);
+});
+
+it("rejects mismatched landscape dimensions before reading the first frame", async () => {
+  const { api, request, lease, stream } = fixture();
+  request.input.input.width = 1_920;
+  expect(await api.preflight(request)).toMatchObject({ status: "failed", value: { ready: false, issues: [
+    expect.objectContaining({ code: "INVALID_PIPELINE_INPUT", path: ["input", "input", "height"] }),
+  ] } });
+  expect(stream).not.toHaveBeenCalled();
+  expect(lease.resolveVideo).not.toHaveBeenCalled();
 });
 
 it("rejects a generic envelope with wrong concrete dimensions before reading assets or probing runtimes", async () => {

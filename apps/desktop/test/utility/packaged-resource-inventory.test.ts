@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, it as originalIt, vi } from "vitest";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
@@ -10,7 +10,7 @@ import { type ResourceCatalogCursor, type ResourceIdentity } from "@onepix/domai
 import { loadCompiledAgentSkills } from "../../../../packages/node-engine/src/internal/utility/agent/compiled-skills.js";
 import { loadPackagedCreationResources } from "../../../../packages/node-engine/src/internal/utility/resources/packaged-inventory.js";
 import { canonicalAgentJson } from "../../../../packages/persistence/src/agent-record-file.js";
-import { loadPackagedKnowledgeSources, prepareStyleScene, StyleFontLoader } from "@onepix/resources/node";
+import { loadPackagedKnowledgeSources, loadPackagedResourceExamples, prepareStyleScene, StyleFontLoader } from "@onepix/resources/node";
 import { styleProfileBodySchema, styleSourceBodySchema, styleAssetDependencies, materializeStyleSource } from "@onepix/domain";
 
 let fixtureRoot: string | undefined;
@@ -163,6 +163,27 @@ it("loads the actual packaged source inventory with stable exact identities and 
   expect((await inventory.read(first.metadata.ref))!.content.metadata.name).toBe(first.metadata.name);
 });
 
+it("keeps other packaged skill refs when a skill's examples change", async () => {
+  const { root, inventory } = await setup();
+  const resourcesRoot = resolve("resources");
+  const editedRoot = join(root, "edited-resources");
+  await mkdir(editedRoot);
+  const { body } = await loadPackagedResourceExamples(resourcesRoot);
+  body.skills.ffmpeg![0]!.input += " Check one more FFmpeg command.";
+  await Promise.all([
+    cp(join(resourcesRoot, "knowledge"), join(editedRoot, "knowledge"), { recursive: true }),
+    cp(join(resourcesRoot, "compiled-skills"), join(editedRoot, "compiled-skills"), { recursive: true }),
+    writeFile(join(editedRoot, "agent-resource-examples.v1.json"), `${JSON.stringify(body, null, 2)}\n`),
+  ]);
+  const edited = await loadPackagedCreationResources({ root, resourcesRoot: editedRoot });
+  const skillRefs = async (source: typeof inventory) => (await source.headers())
+    .map(({ metadata }) => metadata.ref).filter(ref => ref.kind === "skill");
+  const before = await skillRefs(inventory), after = await skillRefs(edited);
+  expect(before.find(ref => ref.id === "short-drama")?.digest).toBe("c05aae78c406429268e077d7b5f0259c3ca49da5d79eeaa22c25bdd117906fb5");
+  expect(after.filter(ref => ref.id !== "ffmpeg")).toEqual(before.filter(ref => ref.id !== "ffmpeg"));
+  expect(after.find(ref => ref.id === "ffmpeg")).not.toEqual(before.find(ref => ref.id === "ffmpeg"));
+});
+
 it("keeps packaged knowledge readable and cloneable without permitting builtin writes or shadow IDs", async () => {
   const { inventory, repository, knowledge } = await setup();
   const rows = await inventory.headers();
@@ -194,16 +215,18 @@ it("keeps packaged knowledge readable and cloneable without permitting builtin w
 it("pages one combined inventory and invalidates continuation on builtin state or custom changes", async () => {
   const { root, inventory, knowledge, catalog } = await setup();
   const query = { scope, kinds: [], query: "", lifecycle: "all", defaults_only: false, limit: 7 } as const;
+  const headers = await inventory.headers();
+  const expectedIds = headers.map(({ metadata: { ref } }) => `${ref.kind}:${ref.id}`).sort();
   const first = unwrapResource(await catalog.list(access, { ...query, kinds: [] }));
-  expect(first.total_count).toBe(143); expect(first.items).toHaveLength(7);
+  expect(first.total_count).toBe(expectedIds.length); expect(first.items).toHaveLength(7);
   expect(first.system_inventory_digest).toMatch(/^[a-f0-9]{64}$/);
   const ids: string[] = []; let cursor: ResourceCatalogCursor | undefined;
   do {
     const page = unwrapResource(await catalog.list(access, { ...query, kinds: [], ...(cursor ? { cursor } : {}) }));
     ids.push(...page.items.map(item => `${item.ref.kind}:${item.ref.id}`)); cursor = page.next_cursor;
   } while (cursor);
-  expect(ids).toHaveLength(143); expect(new Set(ids).size).toBe(143);
-  const headers = await inventory.headers(); headers[0] = { ...headers[0]!, state: { ...headers[0]!.state, state_revision: headers[0]!.state.state_revision + 1 } };
+  expect(ids.sort()).toEqual(expectedIds);
+  headers[0] = { ...headers[0]!, state: { ...headers[0]!.state, state_revision: headers[0]!.state.state_revision + 1 } };
   const changed = new FileResourceCatalog({ root, system: async () => headers, describe: describeResource });
   expect(await changed.list(access, { ...query, kinds: [], cursor: first.next_cursor! })).toMatchObject({ status: "error", error: { code: "cursor_invalid" } });
   const before = unwrapResource(await catalog.changes(access, { scope, after_revision: 0, limit: 64 }));

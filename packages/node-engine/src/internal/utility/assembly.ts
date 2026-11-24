@@ -338,7 +338,7 @@ import { AgentBatchExecutionRuntime, classifyAgentBatchAdmissionRecovery } from
 import { createAgentRuntimeFactory, planningModelCallReservation } from "./agent/runtime-factory.js";
 import { createE2eAgentRuntime } from "./agent/e2e-fixture-runtime.js";
 import { WorkspacePublicationOwnerResolver } from "./task-session/workspace-publication-owner.js";
-import { ProjectOutputPublisher } from "./project-output-publisher.js";
+import { createTaskOutputCompletion, ProjectOutputPublisher } from "./project-output-publisher.js";
 import {
   AgentTaskResourceUsageRecorder,
   TaskResourceUsageRecorder,
@@ -1030,6 +1030,7 @@ const assetAnalysisTaskServices=createUtilityAssetAnalysisTaskServiceFactory({en
 const audioTranscriptionTaskServices =
   createUtilityAudioTranscriptionTaskServiceFactory({
     standardTaskServices: standard.taskServices,
+    taskRuns: taskStore,
   });
 const fixtureAssetBasedTask = fixtureCapabilities
   ? Object.freeze({
@@ -1206,22 +1207,13 @@ const taskEventPublisher = createUtilityTaskEventPublisher(utilityPort, clock);
 const coreCoordinator = new DefaultTaskCoordinator({
   initialization: creationTaskInitializer,
   clock,
-  completion: {async complete(taskId, verifyRun){
-    const originalSignal = executionOwnership.currentSignal();
-    const revalidate = async () => {
-      originalSignal?.throwIfAborted();
-      await verifyRun();
-      await executionOwnership.verifyTask(taskId);
-      originalSignal?.throwIfAborted();
-    };
-    await revalidate();
-    const run = await taskStore.loadRun(taskId);
-    if (run && await creationCompositionHost.completed.isStagePreviewBeforeCompletion(run, originalSignal ?? new AbortController().signal)) {
-      await revalidate();
-      return;
-    }
-    await projectOutputPublisher.complete(taskId, revalidate);
-  }},
+  completion: createTaskOutputCompletion({
+    loadRun: taskId => taskStore.loadRun(taskId),
+    currentSignal: () => executionOwnership.currentSignal(),
+    verifyTask: taskId => executionOwnership.verifyTask(taskId),
+    isStagePreview: (run, signal) => creationCompositionHost.completed.isStagePreviewBeforeCompletion(run, signal),
+    publisher: projectOutputPublisher,
+  }),
   eventJournal:{read:id=>eventJournal.read(id),async append(id,payload){await executionOwnership.verifyTask(id);return eventJournal.append(id,payload);}},
   execution,
   publisher: {

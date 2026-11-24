@@ -45,6 +45,7 @@ import {
   type NativeArtifactSpecification,
 } from "../src/native-fs-guard/protocol.js";
 import {
+  createTaskOutputCompletion,
   ProjectOutputPublisher,
   type ProjectOutputPublisherDependencies,
   type ProjectOutputWarning,
@@ -941,13 +942,17 @@ describe("ProjectOutputPublisher", () => {
     expect(dispatched).toBe(0);expect((await store.load(TASK_ID))?.state).toBe("committed");
   },120000);
 
-  it("lets TaskCoordinator persist only one failed terminal when native completion is retained", async () => {
-    const entries = [artifact("final.mp4", "video")];
-    const completion = createPublisher({
+  it.each([["standard", "failed"], ["audio-transcription", "completed"]] as const)("projects one %s terminal with status %s", async (pipelineId, expected) => {
+    const entries = pipelineId === "standard" ? [artifact("final.mp4", "video")] : [];
+    const audio = { schema_version: 1, task_id: TASK_ID, id: `res_${"a".repeat(26)}`, digest: "b".repeat(64) };
+    const selection = { profile_id: `provider_profile_${"a".repeat(26)}`, provider_id: "fixture", model_id: "fixture" };
+    const output = pipelineId === "audio-transcription" ? {
+      schema_version: 1, task_id: TASK_ID, pipeline: { id: pipelineId, version: "1.0.0" }, audio, selection, transcript: "The original transcript.",
+    } : null;
+    const publish = vi.fn(async () => { throw new NativeFsGuardClientError("NATIVE_FS_GUARD_RETAINED"); });
+    const projectOutput = createPublisher({
       artifacts: artifactStore(entries),
-      nativeClient: nativeClient(async () => {
-        throw new NativeFsGuardClientError("NATIVE_FS_GUARD_RETAINED");
-      }),
+      nativeClient: nativeClient(publish),
     });
     const saved: TaskRunV1[] = [];
     const published: TaskEventRecordV1[] = [];
@@ -977,7 +982,7 @@ describe("ProjectOutputPublisher", () => {
       ) {
         const payload: TaskEventPayloadV1 = {
           event: {
-            output: null,
+            output,
             schema_version: 1,
             sequence: 0,
             timestamp: NOW,
@@ -986,12 +991,18 @@ describe("ProjectOutputPublisher", () => {
           kind: "pipeline",
         };
         await observer.onEvent(payload);
-        return { output: null, status: "completed" as const };
+        return { output, status: "completed" as const };
       },
     };
     const coordinator = new DefaultTaskCoordinator({
       clock: { now: () => new Date(NOW) },
-      completion,
+      completion: createTaskOutputCompletion({
+        loadRun: taskStore.loadRun,
+        currentSignal: () => undefined,
+        verifyTask: async () => {},
+        isStagePreview: async () => false,
+        publisher: projectOutput,
+      }),
       eventJournal: {
         async append(taskId, payload) {
           return {
@@ -1008,17 +1019,19 @@ describe("ProjectOutputPublisher", () => {
       taskStore,
     });
     const request = {
-      input: { prompt: "test" },
-      pipeline_id: "standard",
+      input: output ? { schema_version: 1, audio, selection, language_hints: [] } : { prompt: "test" },
+      pipeline_id: pipelineId,
       pipeline_version: "1.0.0",
       schema_version: 1,
     } as PipelineRequestV1;
 
     await coordinator.start(TASK_ID, request);
 
-    expect(saved.map(({ status }) => status)).toEqual(["running", "failed"]);
+    expect(saved.map(({ status }) => status)).toEqual(["running", expected]);
     expect(saved.map(({ origin }) => origin)).toEqual([{ kind: "standalone" }, { kind: "standalone" }]);
     expect(published).toHaveLength(1);
-    expect(published[0]).toMatchObject({ event: { type: "pipeline.failed" } });
+    expect(published[0]).toMatchObject({ event: { type: `pipeline.${expected}` } });
+    if (output) expect(published[0]).toMatchObject({ event: { output } });
+    expect(publish).toHaveBeenCalledTimes(pipelineId === "standard" ? 1 : 0);
   });
 });

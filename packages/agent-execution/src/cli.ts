@@ -85,9 +85,21 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
   }catch(error){
     // Host exceptions can contain transport/request secrets: never print their message.
     const code=error!==null&&typeof error==="object"&&"code"in error?String(error.code):"";
+    if (signal?.aborted || code === "NATIVE_FS_GUARD_EXECUTION_LOST") {
+      output("unknown", { command: request.command, error: "OBSERVATION_INTERRUPTED" });
+      return codes.unknown;
+    }
+    if (code === "SKILL_SELECTION_UNAVAILABLE") {
+      output("failed", {
+        command: request.command,
+        error: code,
+        hint: "Reselect the skill's current effective version or remove it from source_selections.skills, then submit the task request again.",
+      });
+      return codes.failed;
+    }
     const conflict=code==="EXECUTION_BUSY"||code==="REVISION_CONFLICT"||code==="IDENTITY_CONFLICT"||code==="OPERATION_ID_REUSED"||code==="REVIEW_CONFLICT";
     const unavailable=code==="HOST_UNAVAILABLE"||code.startsWith("CREDENTIAL_");
-    output(signal?.aborted?"unknown":conflict?"conflict":unavailable?"unavailable":"failed",{command:request.command,error:signal?.aborted?"OBSERVATION_INTERRUPTED":code==="EXECUTION_BUSY"?"EXECUTION_BUSY":conflict?"REVISION_CONFLICT":unavailable?"HOST_UNAVAILABLE":"EXECUTION_FAILED"});
-    return signal?.aborted?13:conflict?3:unavailable?4:5;
+    output(conflict?"conflict":unavailable?"unavailable":"failed",{command:request.command,error:code==="EXECUTION_BUSY"?"EXECUTION_BUSY":conflict?"REVISION_CONFLICT":unavailable?"HOST_UNAVAILABLE":"EXECUTION_FAILED"});
+    return conflict?3:unavailable?4:5;
   }
 }

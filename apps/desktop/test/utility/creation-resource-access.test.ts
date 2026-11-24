@@ -80,6 +80,18 @@ it("observes exact packaged intent before owner publication with a separately pi
  const style=fallback.choices.find(choice=>choice.request.kind==="default"&&choice.request.resource_kind==="style")!;
  expect(style.observation.automatic_context_suppressed).toBe(true);expect(style.observation.observations).toHaveLength(1);
 });
+it("rejects a retired exact skill before observing an intent for publication", async () => {
+  const app = await setup(), host = await app.access.initialize();
+  const task = (await app.options.metadata.get(id))!;
+  const current = (await host.inventory.headers()).find(item => item.metadata.ref.kind === "skill" && item.metadata.ref.id === "short-drama")!.metadata.ref;
+  const selection = (digest: string) => ({
+    ...task,
+    agent_composition: { schema_version: 3 as const, source_selections: { knowledge: [], skills: [{ ...current, kind: "skill" as const, digest }] } },
+  });
+  const ready = await app.access.observe(selection(current.digest));
+  expect(currentCreationResourceChoices(ready).find(choice => choice.observation.selection?.ref.kind === "skill")?.observation.selection?.ref).toEqual(current);
+  await expect(app.access.observe(selection("0".repeat(64)))).rejects.toMatchObject({ code: "SKILL_SELECTION_UNAVAILABLE" });
+}, 90_000);
 it("builtin autonomy: directory and adopted exact resources survive restart with explicit priority",async()=>{
  const f=await setup(),host=await f.access.initialize(),scope={kind:"project" as const,project_id:project};
  const directory=await f.access.directory(scope,new AbortController().signal);

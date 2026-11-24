@@ -2,12 +2,16 @@ import { isStoppedCompositionRun } from "../composition/pipeline.js";
 import { assertCreationAdmissionNotCancelled } from "./creation-cancellation.js";
 import { creationAdmissionIdentity, creationAdmissionAuthorization } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
-import { seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,canonicalCreationValue,creationAssetAnalysisInputSchema,imageToVideoInputSchema,actionTransferInputSchema,standardInputSchema,assetBasedInputSchema,digitalHumanInputSchema,type TaskInitializationPort } from "@onepix/application";
+import { seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,canonicalCreationValue,creationAssetAnalysisInputSchema,imageToVideoInputSchema,actionTransferInputSchema,standardInputSchema,assetBasedInputSchema,digitalHumanInputSchema,audioTranscriptionInputSchema,type TaskInitializationPort } from "@onepix/application";
 import { creationAdmissionSchema } from "@onepix/agent-contracts";
 import { pipelineRequestSchema,taskRunSchema,type PipelineCheckpointV1,type PipelineRequestV1,type TaskRunV1,type ResourceScope } from "@onepix/domain";
 import { FileCreationJournalStore,FileCreationAdmissionStore,FileCreationSessionStore,FileTaskMetadataInitializer,FsTaskStore,FsTaskWorkspaceStore,FsCheckpointStore } from "@onepix/persistence";
 import { isCreationCompositionPipeline,creationCompositionInputSchema,creationCompositionOutputSchema,type CreationCompositionPipelinePort } from "@onepix/pipelines/creation-composition";
 const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
+const metadataInitializedPipelines = [
+  "standard", "asset-based", "asset.analysis", "digital-human", "image-to-video", "action-transfer",
+  "asset-preparation", "short-drama", "series-production", "audio-transcription",
+];
 /** Original direct/approved entry owner, not metadata as an authorization source. */
 export class DesktopCreationTaskInitializer implements TaskInitializationPort{
  readonly #admissions:FileCreationAdmissionStore;readonly #sessions:FileCreationSessionStore;readonly #tasks:FsTaskStore;readonly #workspaces:FsTaskWorkspaceStore;readonly #checkpoints:FsCheckpointStore;
@@ -21,7 +25,7 @@ export class DesktopCreationTaskInitializer implements TaskInitializationPort{
   return this.#original(rawRun,undefined,rawRun.status);
  }
  async #original(rawRun:TaskRunV1,rawRequest:PipelineRequestV1|undefined,status:"running"|"completed"|"failed"|"interrupted",allowFull=false){
-  const run=taskRunSchema.parse(rawRun);if(!(isCreationCompositionPipeline(run.pipeline_id,run.pipeline_version)||allowFull&&["standard","asset-based","asset.analysis","digital-human","image-to-video","action-transfer","asset-preparation","short-drama","series-production"].includes(run.pipeline_id)&&run.pipeline_version==="1.0.0")||run.status!==status)throw Error("Original local composition run is unavailable");
+  const run=taskRunSchema.parse(rawRun);if(!(isCreationCompositionPipeline(run.pipeline_id,run.pipeline_version)||allowFull&&metadataInitializedPipelines.includes(run.pipeline_id)&&run.pipeline_version==="1.0.0")||run.status!==status)throw Error("Original local composition run is unavailable");
   if(run.origin?.kind!=="creation")throw Error("Original composition creation origin is missing");
   const admission=creationAdmissionSchema.parse(await this.#admissions.get(run.origin.operation_id));
   if(admission.operation_id!==run.origin.operation_id||admission.task_session_id!==run.origin.task_session_id)throw Error("Original composition origin differs");
@@ -43,13 +47,13 @@ export class DesktopCreationTaskInitializer implements TaskInitializationPort{
   if(isCreationCompositionPipeline(run.pipeline_id,run.pipeline_version)){
    const original=await this.original(run,request);await this.metadata.initialize(original);return original.request;
   }
-  if(!["standard","asset-based","asset.analysis","digital-human","image-to-video","action-transfer","asset-preparation","short-drama","series-production"].includes(run.pipeline_id)||run.pipeline_version!=="1.0.0")return request;
+  if(!metadataInitializedPipelines.includes(run.pipeline_id)||run.pipeline_version!=="1.0.0")return request;
   const checkpoint=request?undefined:await this.#checkpoints.load(run.task_id);
   const saved=request??checkpoint?.original_request;
   if(!saved||!request&&(!checkpoint||checkpoint.task_id!==run.task_id||checkpoint.request_sha256!==hash(saved)))throw Error("Original full-pipeline request is unavailable");
   const originalRequest=pipelineRequestSchema.parse(saved);
   if(originalRequest.pipeline_id!==run.pipeline_id||originalRequest.pipeline_version!==run.pipeline_version)throw Error("Original full-pipeline request differs");
-  if(run.pipeline_id==="series-production"){if(run.origin?.kind!=="creation")throw Error("Series requires original creation owner");seriesProductionInputSchema.parse(originalRequest.input);}else if(run.pipeline_id==="short-drama"||run.pipeline_id==="asset-preparation"){if(run.origin?.kind!=="creation")throw Error("Production requires original creation owner");(run.pipeline_id==="short-drama"?shortDramaPipelineInputSchema:assetPreparationPipelineInputSchema).parse(originalRequest.input);}else if(run.pipeline_id==="asset.analysis"){if(run.origin?.kind!=="creation")throw Error("Analysis requires original creation owner");creationAssetAnalysisInputSchema.parse(originalRequest.input);}else if(run.pipeline_id==="standard")standardInputSchema.parse(originalRequest.input);else if(run.pipeline_id==="digital-human")digitalHumanInputSchema.parse(originalRequest.input);else if(run.pipeline_id==="image-to-video")imageToVideoInputSchema.parse(originalRequest.input);else if(run.pipeline_id==="action-transfer")actionTransferInputSchema.parse(originalRequest.input);else assetBasedInputSchema.parse(originalRequest.input);
+  if(run.pipeline_id==="series-production"){if(run.origin?.kind!=="creation")throw Error("Series requires original creation owner");seriesProductionInputSchema.parse(originalRequest.input);}else if(run.pipeline_id==="short-drama"||run.pipeline_id==="asset-preparation"){if(run.origin?.kind!=="creation")throw Error("Production requires original creation owner");(run.pipeline_id==="short-drama"?shortDramaPipelineInputSchema:assetPreparationPipelineInputSchema).parse(originalRequest.input);}else if(run.pipeline_id==="asset.analysis"){if(run.origin?.kind!=="creation")throw Error("Analysis requires original creation owner");creationAssetAnalysisInputSchema.parse(originalRequest.input);}else if(run.pipeline_id==="standard")standardInputSchema.parse(originalRequest.input);else if(run.pipeline_id==="digital-human")digitalHumanInputSchema.parse(originalRequest.input);else if(run.pipeline_id==="image-to-video")imageToVideoInputSchema.parse(originalRequest.input);else if(run.pipeline_id==="action-transfer")actionTransferInputSchema.parse(originalRequest.input);else if(run.pipeline_id==="audio-transcription")audioTranscriptionInputSchema.parse(originalRequest.input);else assetBasedInputSchema.parse(originalRequest.input);
   if(run.origin?.kind==="creation"){
    const original=await this.#original(run,originalRequest,"running",true);
    if(run.pipeline_id==="series-production"){const input=seriesProductionInputSchema.parse(original.request.input),document=original.admission.document;if(document.work_kind!=="series"||input.work.id!==document.id||input.work.revision!==document.revision||input.work.digest!==hash(document)||original.admission.scope!=="project")throw Error("Series original work differs");}
