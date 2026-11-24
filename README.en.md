@@ -1,4 +1,4 @@
-<img align="right" src="resources/brand/onepix-icon-1024.png" alt="onePix app icon" width="96" height="96">
+<img align="right" src="resources/brand/onepix-icon.svg" alt="onePix app icon" width="42" height="42">
 
 # onePix / 一素
 

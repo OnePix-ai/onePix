@@ -1,7 +1,7 @@
 import {mkdir,mkdtemp,readFile} from "node:fs/promises";
 import {join,resolve} from "node:path";
 import {createHash} from "node:crypto";
-import {expect,it,vi} from "vitest";
+import {expect,it,onTestFinished,vi} from "vitest";
 import http from "node:http";
 import childProcess from "node:child_process";
 import {PNG} from "pngjs";
@@ -37,19 +37,49 @@ it("encodes real PNG bytes through the current production decoder without HTTP o
  }finally {server.mockRestore();process.mockRestore();}
 });
 
-it.runIf(process.env.ONEPIX_ENTRY_RESPONSE_HTTP==="1")("returns the current provider response contract for the real controlled portrait image",async()=>{
- const output=resolve("test-results/playwright");
- await mkdir(output,{recursive:true});
- const root=await mkdtemp(join(output,"portrait-response-")),model=await listenProductEntryPipelineModel(join(root,"model.jsonl"));
- try{
-  const response=await fetch(`${model.origin}/v1/images/generations`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({model:"gpt-image-2",size:"1088x1920",prompt:"Original brand source",n:1})});
-  expect(response.status).toBe(200);
-  const bytes=Buffer.from(await response.arrayBuffer()),wire=JSON.parse(bytes.toString());
-  expect(wire.created).toBeGreaterThan(0);
-  const parsed=openAiImageResponseSchema.parse(wire);
-  expect(Buffer.from(parsed.data[0]!.b64_json,"base64")).toEqual(await readFile(join(root,"controlled-provider-1088x1920.png")));
-  expect(model.calls).toHaveLength(1);
-  const records=readJsonl(join(root,"model.jsonl")).trim().split("\n").map(line=>JSON.parse(line));
-  expect(records.at(-1).response).toEqual({body_utf8:bytes.toString(),byte_count:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")});
- }finally{await model.close();}
+it.runIf(process.env.ONEPIX_ENTRY_RESPONSE_HTTP === "1").each([
+  ["quick", 1],
+  ["interactive", 2],
+] as const)("%s mode serves %i distinct portrait images from the canonical icon", async (mode, count) => {
+  vi.stubEnv("ONEPIX_PIPELINE_ENTRY", mode);
+  onTestFinished(() => vi.unstubAllEnvs());
+
+  const source = "resources/brand/onepix-icon-1024.png";
+  const sourceDigest = createHash("sha256").update(await readFile(source)).digest("hex");
+  const output = resolve("test-results/playwright");
+  await mkdir(output, { recursive: true });
+  const root = await mkdtemp(join(output, "portrait-response-"));
+  const log = join(root, "model.jsonl");
+  const model = await listenProductEntryPipelineModel(log);
+  onTestFinished(() => model.close());
+
+  const imageDigests = new Set<string>();
+  for (let index = 0; index < count; index += 1) {
+    const response = await fetch(`${model.origin}/v1/images/generations`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "gpt-image-2", size: "1088x1920", prompt: "Original brand source", n: 1 }),
+    });
+    expect(response.status).toBe(200);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const wire = parseOpenAiImageProviderJson(bytes);
+    expect(wire.created).toBeGreaterThan(0);
+    const parsed = openAiImageResponseSchema.parse(wire);
+    const image = Buffer.from(parsed.data[0]!.b64_json, "base64");
+    const png = PNG.sync.read(image);
+    expect([png.width, png.height]).toEqual([1088, 1920]);
+    const suffix = index === 0 ? "" : `-${index}`;
+    expect(image).toEqual(await readFile(join(root, `controlled-provider${suffix}-1088x1920.png`)));
+    imageDigests.add(createHash("sha256").update(image).digest("hex"));
+
+    const record = JSON.parse(readJsonl(log).trim().split("\n").at(-1)!);
+    expect(JSON.parse(record.content)).toMatchObject({ source, source_sha256: sourceDigest });
+    expect(record.response).toEqual({
+      body_utf8: bytes.toString(),
+      byte_count: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+    });
+  }
+  expect(model.calls).toHaveLength(count);
+  expect(imageDigests.size).toBe(count);
 });

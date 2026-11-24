@@ -28,9 +28,3 @@ it("stops the controlled proposal after an actual failed pipeline observation",a
  const current={...envelope(),evidence:{observations:[original.failed_observation]}};
  expect(originalAgentPipelineProposal(current,"Do not retry this original")).toMatchObject({type:"reply",assistant_message:"The original pipeline failed. Its receipt is retained; no new generation was requested."});
 });
-
-it("uses two actually different original image byte sources for the two-shot controlled response",async()=>{
- const {controlledImageSources}=await import("./e2e/fixtures/product-entry-pipeline-model.js"),{readFile}=await import("node:fs/promises"),{createHash}=await import("node:crypto");
- const sources=controlledImageSources(true);expect(sources).toHaveLength(2);expect(controlledImageSources(false)).toEqual(sources.slice(0,1));
- const hashes=await Promise.all(sources.map(async path=>createHash("sha256").update(await readFile(path)).digest("hex")));expect(new Set(hashes).size).toBe(2);
-});
