@@ -2,6 +2,7 @@ import {feedbackStoryboardProofFixture} from "../../../../packages/application/t
 import {expect,it} from "vitest";
 import {DesktopPhaseFeedbackAuthority,assertFeedbackJournalApplication} from "../../src/utility/composition/phase-feedback-authority.js";
 import {compositionDigest as digest} from "../../src/utility/media/creation-composition-authority.js";
+import {resourceRefSchema,type StyleSelection,type TaskFontPin} from "@onepix/domain";
 const hash="a".repeat(64);
 function fixture(){
  const feedback={event_id:"user",sequence:4,payload:{type:"user.message",text:"Change the candidate"}};
@@ -50,6 +51,26 @@ it("authenticates a candidate preview before confirmation and retains original a
  expect(verified.document).toEqual(h.proposed);expect(verified.projection.source_overrides).toEqual([{shot_id:"shot_1",artifact:{id:"image_b",revision:0}}]);expect(h.state.production_phase).not.toHaveProperty("production");
  if(h.originalDecision.payload.type!=="model.decision")throw Error("fixture");h.originalDecision.payload.decision.assistant_message="Changed original admitted decision bytes";
  await expect(h.authority.verify(h.proof as never,"fresh_effect",signal)).rejects.toThrow("original_action_bytes_changed");
+});
+
+it("keeps admitted font pins during phase feedback while allowing typography changes",async()=>{
+ const {phaseFeedbackFixture}=await import("./phase-feedback-fixture.js");
+ const pin=(id:string):TaskFontPin=>({kind:"system",name:"Songti SC",resource:resourceRefSchema.parse({schema_version:1,id:`res_${id.repeat(26)}`,task_id:`task_${id.repeat(26)}`,digest:id.repeat(64)})});
+ const admitted=pin("a"),unadmitted=pin("b"),styleSelection:StyleSelection={schema_version:1,title_font_pin:admitted};
+ const title_typography={color:"#123456",size_px:62,weight:700,italic:true};
+ const subtitle_typography={color:"#FEDCBA",size_px:44};
+ const signal=new AbortController().signal;
+ const valid=phaseFeedbackFixture({styleSelection,revise:document=>{document.style_selection={...styleSelection,title_typography,subtitle_typography};}});
+ const verified=await valid.authority.verify(valid.proof as never,"fresh_effect",signal);
+ expect(verified.document.style_selection).toEqual({...styleSelection,title_typography,subtitle_typography});
+ for(const hostile of [
+  {...styleSelection,subtitle_font_pin:unadmitted},
+  {...styleSelection,title_font_pin:unadmitted},
+  {schema_version:1 as const,subtitle_font_pin:admitted},
+ ]){
+  const forged=phaseFeedbackFixture({styleSelection,revise:document=>{document.style_selection=hostile;}});
+  await expect(forged.authority.verify(forged.proof as never,"fresh_effect",signal)).rejects.toMatchObject({reason:"production_plan_resource_pins_changed"});
+ }
 });
 
 it("keeps a real unknown slot read-only and refuses later intent or from-work drift",async()=>{

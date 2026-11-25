@@ -107,7 +107,7 @@ const admission = z.object({
     command_input_digest: digest,
     model_digest: digest,
     execution_policy: executionPolicySchema,
-    authorization: z.object({ kind: z.enum(["initialization", "approved_plan", "intent"]), operation_id: id, identity_digest: digest, approved_plan_revision: revision.nullable() }).strict(),
+    authorization: z.object({ kind: z.enum(["initialization", "approved_plan", "intent"]), operation_id: id, identity_digest: digest, approved_plan_revision: revision.nullable(), preplan_composition: z.literal(true).optional() }).strict(),
   }).strict(), z.object({
     kind: z.literal("approved_plan"),
     // Missing on retained records; absence cannot prove a standalone planning origin.
@@ -117,7 +117,14 @@ const admission = z.object({
     approval_id: id,
     approved_at: z.iso.datetime()
   }).strict()])
-}).strict().refine(value=>(value.source.kind==="series_child")===Boolean(value.series_parent),"series_child_native_source_required").refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch").refine(value => value.source.kind !== "direct" || !("kind" in value.request), "direct_batch_forbidden");
+}).strict().refine(value=>(value.source.kind==="series_child")===Boolean(value.series_parent),"series_child_native_source_required").refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch").refine(value => value.source.kind !== "direct" || !("kind" in value.request), "direct_batch_forbidden").refine(value => {
+  if (value.source.kind !== "stage" || !value.source.authorization.preplan_composition) return true;
+  const { authorization, execution_policy } = value.source;
+  return authorization.kind === "intent" && authorization.approved_plan_revision === null &&
+    execution_policy.mode === "plan_review" && execution_policy.approved_plan_revision === null &&
+    !("kind" in value.request) && value.request.pipeline_id === "creation.compose" && !value.provider_snapshot &&
+    value.estimated_cost.kind === "known" && value.estimated_cost.microunits === 0;
+}, "preplan_composition_requires_local_intent");
 export const creationAdmissionSchema = z.preprocess((value, ctx) => {
   const result = preflightJsonValue(value, {
     maxSerializedBytes: 8 * 1024 * 1024,
@@ -173,6 +180,7 @@ export const creationInitializationSchema = bounded(z.object({
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
 export const creationIntentGrantSchema = bounded(z.object({
   ...initializationFields,
+  retained_final_composition: z.literal(true).optional(),
   retained_resource_readiness:z.object({owner:z.object({kind:z.enum(["initialization","intent"]),operation_id:id,identity_digest:digest}).strict(),operation_id:id,document_revision:revision}).strict().optional(),
   creation_authorization: creationAuthorizationSchema,
   schema_version:z.literal(2), identity_digest:digest, request_digest:digest,
@@ -180,7 +188,10 @@ export const creationIntentGrantSchema = bounded(z.object({
   user_event_id:id,
   original_metadata: taskSessionSchema,
   original_owner:z.object({source:z.enum(["initialization","admission"]),operation_id:id,identity_digest:digest}).strict(),
-}).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
+}).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch").refine(value =>
+  !value.retained_final_composition || value.document.work_kind === "video" && value.execution_policy.mode === "plan_review" &&
+    value.execution_policy.approved_plan_revision === null && value.creation_authorization.capabilities.includes("creation.compose"),
+"retained_final_composition_requires_local_intent"));
 export type CreationIntentGrantV2 = z.infer<typeof creationIntentGrantSchema>;
 
 export type CreationInitializationInput = z.infer<typeof creationInitializationInputSchema>;
@@ -240,5 +251,5 @@ export function creationAdmissionIdentity(value: CreationAdmissionV2): unknown {
 }
 export function creationAdmissionAuthorization(value: CreationAdmissionV2) {
   const parent_allowance=value.parent_allowance??{schema_version:1 as const,owner_id:value.identity_digest,version:0,...value.budget};
-  return { ...(value.source.kind==="stage"&&value.source.execution_policy.mode==="plan_review"&&value.source.execution_policy.approved_plan_revision===null&&!("kind" in value.request)&&value.request.pipeline_id==="asset.analysis"&&value.analysis_scope?{preplan_analysis:true as const}:{}), parent_allowance, allowance_owner_digest:parent_allowance.owner_id, ...(value.source.kind === "stage" && value.source.authorization.kind === "intent" ? {grant_digest:value.source.authorization.identity_digest} : {}), input_revision: value.input_revision, approved_plan_revision: value.source.kind === "approved_plan" ? value.source.plan_revision : value.source.kind === "stage" ? value.source.authorization.approved_plan_revision : null, ...value.budget };
+  return { ...(value.source.kind==="stage"&&value.source.execution_policy.mode==="plan_review"&&value.source.execution_policy.approved_plan_revision===null&&!("kind" in value.request)&&value.request.pipeline_id==="asset.analysis"&&value.analysis_scope?{preplan_analysis:true as const}:{}), ...(value.source.kind === "stage" && value.source.authorization.preplan_composition ? {preplan_composition:true as const} : {}), parent_allowance, allowance_owner_digest:parent_allowance.owner_id, ...(value.source.kind === "stage" && value.source.authorization.kind === "intent" ? {grant_digest:value.source.authorization.identity_digest} : {}), input_revision: value.input_revision, approved_plan_revision: value.source.kind === "approved_plan" ? value.source.plan_revision : value.source.kind === "stage" ? value.source.authorization.approved_plan_revision : null, ...value.budget };
 }

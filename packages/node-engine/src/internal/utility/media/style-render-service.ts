@@ -6,7 +6,7 @@ import { styleRenderAttemptAdmissionSchema, styleRenderBudgetSchema, type StyleR
 import { compositionRasterPlaneSchema, compositionTextMeasurementSchema, compositionTextRoleSchema, mediaLimits, renderRequestSchema, renderTextMeasurementsSchema, type CompositionRasterPlane, type RenderRequest } from "@onepix/media";
 import { inspectPng } from "@onepix/media/node";
 import type { FileStyleRenderAttemptStore, TaskResourceStore } from "@onepix/persistence";
-import { prepareStyleScene, styleSceneInputSchema, type PreparedStyleTextPlane, type StyleFontLoader, type StylePlanePublisher, type StyleSceneInput } from "@onepix/resources/node";
+import { prepareStyleScene, styleSceneInputSchema, type LoadTaskStyleFont, type PreparedStyleTextPlane, type StyleFontLoader, type StylePlanePublisher, type StyleSceneInput } from "@onepix/resources/node";
 import { TemplateRenderService, type VerifiedTemplateRender } from "./template-render-service.js";
 import { validateStyleTextMeasurement } from "./style-text-validation.js";
 
@@ -57,6 +57,16 @@ type Prepared = { intent: StylePlaneIntent; authority: AuthorizedStylePlane; pla
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 class ExistingAttempt extends Error {}
+
+export function taskStyleFontLoader(resources: Pick<TaskResourceStore, "resolve">): LoadTaskStyleFont {
+  return async (pin, signal) => {
+    const resolved = await resources.resolve(pin.resource, signal);
+    if (resolved.mediaType !== "font/woff" || resolved.displayName !== pin.name || !same(resolved.reference, pin.resource)) {
+      throw new Error("Stored system font identity differs from the admitted work");
+    }
+    return resolved.bytes;
+  };
+}
 
 /** Reconciles real host captures; a matching model-written measurement is not an attestation. */
 export class StylePlaneRenderService {
@@ -140,7 +150,7 @@ export class StylePlaneRenderService {
         overlay.duration_frames !== authority.timing.duration_frames || authority.utterance_id !== undefined)) {
       throw new Error("Style plane does not match its presentation cue");
     }
-    const scene = await prepareStyleScene(authority.context, authority.profile, authority.scene, this.#options.fonts, signal, authority.presentation);
+    const scene = await prepareStyleScene(authority.context, authority.profile, authority.scene, this.#options.fonts, signal, authority.presentation, taskStyleFontLoader(this.#options.resources));
     const plane = scene.text_planes.filter(value => value.role === authority.role).at(0);
     if (!plane) throw new Error("The authorized scene does not contain the requested text plane");
     const binding = hash(JSON.stringify({ schema_version: 1, intent, budget: authority.budget, work: authority.work, profile: scene.profile, scene: scene.input, role: plane.role, ...(authority.utterance_id === undefined ? {} : {utterance_id: authority.utterance_id}), ...(overlay === undefined ? {} : { overlay_id: overlay.id }), timing: authority.timing, bundle: { id: plane.manifest.id, version: plane.manifest.version, digest: plane.manifest.digest } }));

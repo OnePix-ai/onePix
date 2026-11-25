@@ -65,7 +65,8 @@ export function adoptCompletedVideo(document: import("@onepix/domain").VideoCrea
         ...brief.output,
         width: video.width,
         height: video.height,
-        fps: {
+        // With an explicit delivery cadence, the exported rate describes the artifact.
+        fps: document.delivery_fps ? brief.output.fps : {
           numerator: Number(numeratorText),
           denominator: Number(denominatorText)
         }

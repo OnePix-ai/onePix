@@ -78,7 +78,7 @@ export const creationOperationSchema = z.object({
   ...preparationFields,
   provider_id: identifier,
   provider_calls:z.array(creationProviderCallSchema).min(1).optional(),
-  authorization: z.object({ preplan_analysis:z.literal(true).optional(), parent_allowance:creationParentAllowanceSchema.optional(), allowance_owner_digest:z.string().regex(/^[a-f0-9]{64}$/u).optional(), grant_digest:z.string().regex(/^[a-f0-9]{64}$/u).optional(), input_revision: revision, approved_plan_revision: revision.nullable(), max_calls: revision.nullable(), max_tool_calls:revision.min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(), max_cost_microunits: revision, cost_policy: creationCostPolicySchema.optional() }).strict(),
+  authorization: z.object({ preplan_analysis:z.literal(true).optional(), preplan_composition:z.literal(true).optional(), parent_allowance:creationParentAllowanceSchema.optional(), allowance_owner_digest:z.string().regex(/^[a-f0-9]{64}$/u).optional(), grant_digest:z.string().regex(/^[a-f0-9]{64}$/u).optional(), input_revision: revision, approved_plan_revision: revision.nullable(), max_calls: revision.nullable(), max_tool_calls:revision.min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(), max_cost_microunits: revision, cost_policy: creationCostPolicySchema.optional() }).strict(),
   status: z.enum(["prepared", "dispatched", "running", "succeeded", "failed", "cancelled", "unknown"]),
   created_at: timestamp,
   updated_at: timestamp,
@@ -200,6 +200,7 @@ export const prepareCreationOperationInputSchema = z.object({ ...common, ...prep
 export const recordCreationOperationOutcomeInputSchema = z.object({ ...common, outcome: z.unknown() }).strict();
 export const creationOperationAuthorizationSchema = z.object({
   preplan_analysis:z.literal(true).optional(),
+  preplan_composition:z.literal(true).optional(),
   parent_allowance:creationParentAllowanceSchema.optional(),
   allowance_owner_digest:z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   grant_digest:z.string().regex(/^[a-f0-9]{64}$/u).optional(),

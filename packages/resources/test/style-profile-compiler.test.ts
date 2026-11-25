@@ -1,4 +1,5 @@
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -12,7 +13,7 @@ import { ImmutableTemplateBundleLoader } from "../src/node/bundle-loader.js";
 
 import { styleProfileBodySchema, defaultStyleLayout, defaultStyleBrand, type StyleSourceBody } from "@onepix/domain";
 import { resourceContentDigest } from "../../persistence/src/resource-owner-store.js";
-import { context, source, scene, scDigest } from "./style-profile-fixture.js";
+import { context, source, scene, scDigest, systemFontFixture } from "./style-profile-fixture.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -52,6 +53,101 @@ it("prefers a manual title font and keeps the shared dialogue font stack", async
   const characterScene = await prepareStyleScene(context, profile, input, loader, undefined, { overlay: character, content: character.name });
   expect(characterScene.text_planes.find(plane => plane.role === "character")?.font_digests).toEqual(caption.font_digests);
   await expect(prepareStyleScene(context, neutral, { ...input, title_font: "../fonts/untrusted" }, loader)).rejects.toThrow();
+});
+
+it("uses separate pinned faces in compiled title cards and subtitles", async () => {
+  const loader = await fonts();
+  const title = { ...getPackagedStyleFont("smiley-sans"), name: "Smiley Sans" };
+  const titleBytes = await readFile("resources/fonts/smiley-sans.woff2");
+  const subtitle = systemFontFixture();
+  const input = {
+    ...scene(), title_font: "ma-shan-zheng",
+    title_font_pin: title,
+    subtitle_font_pin: subtitle.pin,
+  };
+  const load = async () => subtitle.bytes;
+  const prepared = await prepareStyleScene(context, source(), input, loader, undefined, undefined, load);
+  for (const [role, digest, expected] of [
+    ["title", title.digest, titleBytes], ["caption", subtitle.pin.resource.digest, subtitle.bytes],
+  ] as const) {
+    const plane = prepared.text_planes.find(plane => plane.role === role)!;
+    expect(plane.font_digests).toEqual([digest, scDigest]);
+    const path = plane.manifest.fonts[0]!.path;
+    const file = plane.files.find(file => file.record.path === path)!;
+    expect(Buffer.compare(file.bytes, expected)).toBe(0);
+  }
+  for (const kind of ["opening", "ending"] as const) {
+    const overlay = { kind, id: kind, series_title: input.title, start_frame: 0, duration_frames: 24 };
+    const prepared = await prepareStyleScene(context, source(), input, loader, undefined, { overlay, content: input.title }, load);
+    expect(prepared.text_planes[0]).toMatchObject({ role: kind, font_digests: [title.digest, scDigest] });
+  }
+  const overlay = { kind: "character" as const, id: "character", name: "木木", role_id: "mumu", placement: "right" as const, start_frame: 0, duration_frames: 24 };
+  const character = await prepareStyleScene(context, source(), input, loader, undefined, { overlay, content: overlay.name }, load);
+  expect(character.text_planes[0]).toMatchObject({ role: "character", font_digests: [scDigest] });
+});
+
+it("rejects selected system font bytes that differ from the task pin", async () => {
+  const { pin, bytes } = systemFontFixture();
+  const input = { ...scene(), subtitle_font_pin: pin };
+  const changed = new Uint8Array(bytes);
+  changed[changed.length - 1] = 1;
+  await expect(prepareStyleScene(context, source(), input, await fonts(), undefined, undefined, async () => changed))
+    .rejects.toThrow(/digest/u);
+});
+
+it("rejects malformed WOFF bytes even when they match the font pin", async () => {
+  const { pin } = systemFontFixture();
+  const bytes = Buffer.from("wOFF");
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const input = { ...scene(), subtitle_font_pin: { ...pin, resource: { ...pin.resource, digest } } };
+  await expect(prepareStyleScene(context, source(), input, await fonts(), undefined, undefined, async () => bytes))
+    .rejects.toThrow(/Invalid WOFF/u);
+});
+
+it("applies independent title and subtitle formatting in output pixels", async () => {
+  const original = source();
+  const body: StyleSourceBody = { schema_version: 2, style_type: "layout", description: "Output typography", spec: defaultStyleLayout };
+  const profile = { metadata: { ...original.metadata, ref: {
+    ...original.metadata.ref, digest: resourceContentDigest({ metadata: original.metadata, body }),
+  } }, body };
+  const output = { width: 540, height: 960 };
+  const base = { ...scene(), output, title_font: "smiley-sans" };
+  const input = {
+    ...base,
+    title_typography: { color: "#FEDCBA", size_px: 62, weight: 700, italic: true },
+    subtitle_typography: { color: "#123456", size_px: 44, weight: 500, italic: false },
+  };
+  const loader = await fonts();
+  const prepared = await prepareStyleScene(context, profile, input, loader);
+  const baseline = await prepareStyleScene(context, profile, base, loader);
+  const css = (plane: (typeof prepared.text_planes)[number]) =>
+    new TextDecoder().decode(plane.files.find(file => file.record.path === "styles/text.css")!.bytes);
+  const title = prepared.text_planes.find(plane => plane.role === "title")!;
+  const caption = prepared.text_planes.find(plane => plane.role === "caption")!;
+  expect(css(title)).toContain("font-size:62px");
+  expect(css(title)).toContain("color:#FEDCBA");
+  expect(css(title)).toContain("font-weight:700");
+  expect(css(title)).toContain("font-style:italic");
+  expect(css(title)).toContain("font-synthesis:weight style");
+  expect(title.manifest.fonts[0]).toMatchObject({ style: "normal", weight: 400 });
+  expect(css(caption)).toContain("font-size:44px");
+  expect(css(caption)).toContain("color:#123456");
+  expect(css(caption)).toContain("font-weight:500");
+  expect(css(caption)).toContain("font-style:normal");
+  expect(caption.manifest.fonts[0]).toMatchObject({ style: "normal", weight: 500 });
+  expect(caption.region.height).toBeGreaterThan(baseline.text_planes.find(plane => plane.role === "caption")!.region.height);
+  for (const kind of ["opening", "ending"] as const) {
+    const overlay = { kind, id: kind, series_title: input.title, start_frame: 0, duration_frames: 24 };
+    const presentation = await prepareStyleScene(context, profile, input, loader, undefined, { overlay, content: input.title });
+    expect(css(presentation.text_planes[0]!)).toContain("font-size:62px");
+    expect(css(presentation.text_planes[0]!)).toContain("color:#FEDCBA");
+    expect(css(presentation.text_planes[0]!)).toContain("font-weight:700");
+    expect(css(presentation.text_planes[0]!)).toContain("font-style:italic");
+  }
+  const overlay = { kind: "character" as const, id: "character", name: "木木", role_id: "mumu", placement: "right" as const, start_frame: 0, duration_frames: 24 };
+  const character = await prepareStyleScene(context, profile, input, loader, undefined, { overlay, content: overlay.name });
+  const originalCharacter = await prepareStyleScene(context, profile, base, loader, undefined, { overlay, content: overlay.name });
+  expect(css(character.text_planes[0]!)).toBe(css(originalCharacter.text_planes[0]!));
 });
 
 it("keeps an explicitly authored recipe title when the automatic layout hides titles",async()=>{

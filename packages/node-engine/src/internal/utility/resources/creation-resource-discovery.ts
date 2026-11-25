@@ -1,7 +1,7 @@
 import { creationManagedResourceDirectorySchema, type CreationManagedResourceDirectory } from "@onepix/agent-contracts";
 import {unwrapResource,canonicalCreationValue,requireOwnerScope,snapshotResourceAccessContext,assetCatalogPageSchema,type AssetCatalogPageV1,type ResourceAccessContext} from "@onepix/application";
 import {ResourceSelectionResolver,readSkillGuidance,SkillResourceOwner} from "@onepix/library-management";
-import {creationDocumentSchema,currentTaskComposition,sameResourceRevision,styleSelectionReferences,type CreationDocumentV2,type TaskSessionV1,type ResourceRevisionRef,type ResourceCatalogCursor,type TaskSourceSelections,type CreationStage,type AssetCatalogQueryV1,type ResourceScope,sameResourceScope} from "@onepix/domain";
+import {creationDocumentSchema,currentTaskComposition,sameResourceRevision,styleComponentSelection,styleSelectionReferences,type CreationDocumentV2,type TaskSessionV1,type ResourceRevisionRef,type ResourceCatalogCursor,type TaskSourceSelections,type CreationStage,type AssetCatalogQueryV1,type ResourceScope,sameResourceScope} from "@onepix/domain";
 import {resolveCreationStylePins} from "../task-session/creation-resources.js";
 import type {createDesktopCreationResourceSources} from "./sources.js";
 type Sources=Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
@@ -87,10 +87,7 @@ export async function validateCreationResourceBindings(host:Sources,task:TaskSes
  signal.throwIfAborted();
  const protectedTitleFont = explicit.style?.title_font;
  if (protectedTitleFont !== undefined && proposed.style_selection?.title_font !== protectedTitleFont) throw Error("creation_resource_explicit_title_font");
- const selectionPins = (doc: CreationDocumentV2) => {
-  const { schema_version: _version, title_font: _font, ...pins } = doc.style_selection ?? { schema_version: 1 };
-  return pins;
- };
+ const selectionPins = (doc: CreationDocumentV2) => styleComponentSelection(doc.style_selection);
  const sameSelectionPins = canonicalCreationValue(selectionPins(from)) === canonicalCreationValue(selectionPins(proposed));
  if (sameSelectionPins && canonicalCreationValue(from.resource_bindings) === canonicalCreationValue(proposed.resource_bindings)) return;
  const access={actor:"agent" as const,task_scope:task.project_id?{kind:"project" as const,project_id:task.project_id}:{kind:"global" as const},allow_global:true};

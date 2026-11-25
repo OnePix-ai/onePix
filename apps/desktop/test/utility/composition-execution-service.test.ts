@@ -49,6 +49,20 @@ it("publishes real composed video and portrait thumbnail once, and verifies both
  if(evidenceDir){await mkdir(evidenceDir,{recursive:true});await cp(f.tasksRoot,join(evidenceDir,"tasks"),{recursive:true});await cp(join(f.h.root,"owners"),join(evidenceDir,"owners"),{recursive:true});await writeFile(join(evidenceDir,"index.json"),JSON.stringify({kind:"development-owned-fixture",note:"Real file stores and supervised FFmpeg; representative owner authority is a bounded test fixture, not production style readiness",ready},null,2)+"\n");}
  f.auth.owner.digest="b".repeat(64);await expect(service.reconcile(f.intent,signal())).rejects.toThrow(/conflict/);
 },30000);
+it("publishes and verifies the thumbnail against delivered frame numbers", async () => {
+ const f = await setup();
+ f.auth.document.delivery_fps = { numerator: 60, denominator: 1 };
+ f.auth.document_digest = hash(f.auth.document);
+ f.auth.work_ref = await f.resources.putJson(taskId, f.auth.document);
+ f.auth.thumbnail.frame = 45;
+ const service = new CompositionExecutionService(f.options);
+ const ready = await service.reconcile(f.intent, signal());
+ if (ready.status !== "ready") throw Error("Expected complete publication");
+ expect(ready.video.evidence.video).toMatchObject({ fps: { numerator: 60, denominator: 1 }, frames: 60 });
+ expect(ready.thumbnail.image).toMatchObject({ width: 90, height: 160 });
+ expect(await new CompositionExecutionService(f.options).verify(f.intent, ready.receipt_ref, signal())).toEqual(ready);
+}, 60_000);
+
 it("recovers original capture after committed video acknowledgement failure without re-encoding",async()=>{
  const f=await setup();let fail=true,puts=0;const service=new CompositionExecutionService({...f.options,artifacts:{...f.options.artifacts,put:async req=>{puts++;const r=await f.artifacts.put(req);if(fail){fail=false;throw Error("ack lost");}return r;}}});
  await expect(service.reconcile(f.intent,signal())).rejects.toThrow();expect(puts).toBe(1);

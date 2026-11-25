@@ -49,6 +49,8 @@ const MAX_TASK_DOCUMENT_BYTES=20*1024*1024;
 export const MAX_TASK_RESOURCE_BYTES = 16 * 1_024 * 1_024;
 export const TASK_RESOURCE_CHUNK_BYTES = 64 * 1_024;
 const MAX_TASK_JSON_BYTES = 1_000_000;
+const TASK_FONT_MIME = "font/woff";
+const TASK_FONT_SOURCE_KEY = /^system-font-[a-f0-9]{64}$/u;
 
 const MANIFEST_FILE = "task-resources.json";
 const RESOURCES_DIRECTORY = "resources";
@@ -120,6 +122,7 @@ interface TaskResourceRecord {
 }
 
 interface TaskResourceManifest {
+  readonly font_sources?: Readonly<Record<string, string>>;
   readonly resources: readonly TaskResourceRecord[];
   readonly schema_version: 1;
 }
@@ -188,7 +191,7 @@ export class TaskResourceStore {
         await this.#beforeJsonManifest?.();
         throwIfAborted(signal);
         const resources = [...manifest.resources, record].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
-        await writeAtomicJson(directory.path, MANIFEST_FILE, { resources, schema_version: 1 }, directory.identity, admit);
+        await writeAtomicJson(directory.path, MANIFEST_FILE, { ...manifest, resources }, directory.identity, admit);
         return resourceRefSchema.parse({ id, digest, task_id: taskId, schema_version: 1 });
       });
     } catch (error) {
@@ -199,8 +202,38 @@ export class TaskResourceStore {
 
   /** Trusted decoded worker output, staged through a real file before the shared import owner. */
   async putDerivedMedia(taskIdValue:TaskId,input:{bytes:Uint8Array;mediaType:string;displayName:string},admit:()=>Promise<void>,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{
+    if (!MEDIA_TYPES.has(input.mediaType)) throw new StorageFailure();
+    return this.#putDerivedBytes(taskIdValue, input, admit, signal);
+  }
+
+  /** A native catalog face, retained under the existing task resource owner for future renders. */
+  async putDerivedFont(taskId: TaskId, input: { bytes: Uint8Array; displayName: string; sourceKey: string }, admit: () => Promise<void>, signal = new AbortController().signal): Promise<ResourceRef> {
+    if (!TASK_FONT_SOURCE_KEY.test(input.sourceKey) || !(input.bytes instanceof Uint8Array) || Buffer.from(input.bytes.subarray(0, 4)).toString("ascii") !== "wOFF") throw new StorageFailure();
+    return this.#putDerivedBytes(taskId, { ...input, mediaType: TASK_FONT_MIME }, admit, signal, input.sourceKey);
+  }
+
+  async lookupDerivedFont(taskIdValue: TaskId, sourceKey: string, signal = new AbortController().signal): Promise<{ reference: ResourceRef; displayName: string } | undefined> {
+    const taskId = validateTaskId(taskIdValue);
+    if (!TASK_FONT_SOURCE_KEY.test(sourceKey)) throw new StorageFailure();
+    return withProcessTaskLock(this.#tasksRoot, taskId, async () => {
+      signal.throwIfAborted();
+      const directory = await getExistingTaskDirectory(this.#tasksRoot, taskId);
+      if (!directory) return undefined;
+      const manifest = await loadManifest(directory, taskId);
+      const digest = manifest.font_sources?.[sourceKey];
+      if (digest === undefined) return undefined;
+      const record = manifest.resources.find(resource => resource.digest === digest && resource.media_type === TASK_FONT_MIME);
+      const resources = await getResourceDirectory(directory);
+      if (!record || !resources) throw new StorageFailure();
+      await readResource(resources, record, signal);
+      const reference = resourceRefSchema.parse({ task_id: taskId, schema_version: 1, id: record.id, digest });
+      return { reference, displayName: record.display_name };
+    });
+  }
+
+  async #putDerivedBytes(taskIdValue:TaskId,input:{bytes:Uint8Array;mediaType:string;displayName:string},admit:()=>Promise<void>,signal:AbortSignal,fontSource?:string):Promise<ResourceRef>{
     const taskId=validateTaskId(taskIdValue);
-    if(!(input.bytes instanceof Uint8Array)||input.bytes.byteLength>MAX_TASK_RESOURCE_BYTES||typeof admit!=="function"||!MEDIA_TYPES.has(input.mediaType))throw new StorageFailure();
+    if(!(input.bytes instanceof Uint8Array)||input.bytes.byteLength>MAX_TASK_RESOURCE_BYTES||typeof admit!=="function")throw new StorageFailure();
     const bytes=new Uint8Array(input.bytes);await admit();signal.throwIfAborted();
     return withProcessTaskLock(this.#tasksRoot,taskId,async()=>{
       const directory=await ensureTaskDirectory(this.#tasksRoot,taskId),resources=await ensureResourceDirectory(directory),manifest=await loadManifest(directory,taskId),guard=await DirectoryGuard.tryOpen(resources.path);
@@ -208,8 +241,8 @@ export class TaskResourceStore {
       try{
         handle=await open(path,constants.O_CREAT|constants.O_EXCL|constants.O_RDWR|noFollowFlag(),0o600);await handle.writeFile(bytes);await handle.sync();const held=handle,initial=await held.stat();
         const assertIdentity=async()=>{signal.throwIfAborted();await guard.assertStable();const current=await lstat(path),stat=await held.stat();if(current.isSymbolicLink()||!current.isFile()||current.nlink!==1||current.dev!==initial.dev||current.ino!==initial.ino||stat.dev!==initial.dev||stat.ino!==initial.ino||current.size!==bytes.byteLength||stat.size!==bytes.byteLength)throw new StorageFailure();};
-        const source=parseSource({handle:held,assertIdentity,admit,displayName:input.displayName,mediaType:input.mediaType,expectedDigest:createHash("sha256").update(bytes).digest("hex")},false);
-        return await importResource(directory,resources,manifest,taskId,source,signal,this.#nextResourceId);
+        const source=parseSource({handle:held,assertIdentity,admit,displayName:input.displayName,mediaType:input.mediaType,expectedDigest:createHash("sha256").update(bytes).digest("hex")},false,false,input.mediaType===TASK_FONT_MIME);
+        return await importResource(directory,resources,manifest,taskId,source,signal,this.#nextResourceId,false,fontSource);
       }finally{await handle?.close();try{await guard.assertStable();await unlink(path);}finally{await guard.close();}}
     });
   }
@@ -410,6 +443,7 @@ async function importResource(
   signal: AbortSignal,
   nextResourceId: () => string,
   production=false,
+  fontSource?: string,
 ): Promise<ResourceRef> {
   await source.assertIdentity();
   await source.admit?.();
@@ -476,6 +510,10 @@ async function importResource(
 
     const digest = hash.digest("hex");
     if (source.expectedDigest !== undefined && source.expectedDigest !== digest) throw new StorageFailure();
+    const pinnedFont = fontSource === undefined ? undefined : manifest.font_sources?.[fontSource];
+    if (pinnedFont !== undefined && pinnedFont !== digest) throw new StorageFailure();
+    const fontSources = fontSource === undefined || pinnedFont === digest ? manifest.font_sources
+      : { ...manifest.font_sources, [fontSource]: digest };
     await source.admit?.();
     const existing = manifest.resources.filter((record) =>
       record.digest === digest
@@ -493,6 +531,10 @@ async function importResource(
         for await (const _chunk of resourceChunks(resourceDirectory, record, signal)) { /* verified at EOF */ }
       } else {
         await readResource(resourceDirectory, record, signal);
+      }
+      if (fontSources !== manifest.font_sources) {
+        if (record.display_name !== source.displayName) throw new StorageFailure();
+        await writeAtomicJson(taskDirectory.path, MANIFEST_FILE, { ...manifest, font_sources: fontSources }, taskDirectory.identity, source.admit);
       }
       return resourceRefSchema.parse({
         digest: record.digest,
@@ -543,7 +585,7 @@ async function importResource(
     await writeAtomicJson(
       taskDirectory.path,
       MANIFEST_FILE,
-      { resources, schema_version: 1 },
+      { ...manifest, resources, ...(fontSources ? { font_sources: fontSources } : {}) },
       taskDirectory.identity,
       source.admit,
     );
@@ -566,7 +608,7 @@ async function importResource(
   }
 }
 
-function parseSource(value: TaskResourceImportSource,document:boolean,production=false): TaskResourceImportSource {
+function parseSource(value: TaskResourceImportSource,document:boolean,production=false,nativeFont=false): TaskResourceImportSource {
   if (
     value === null ||
     typeof value !== "object" ||
@@ -580,7 +622,7 @@ function parseSource(value: TaskResourceImportSource,document:boolean,production
     value.displayName.includes("\\") ||
     value.displayName.includes("\u0000") ||
     typeof value.mediaType !== "string" ||
-    !(production?new Set([...MEDIA_TYPES,...DOCUMENT_TYPES,"application/json"]):document?DOCUMENT_TYPES:MEDIA_TYPES).has(value.mediaType)
+    !((production?new Set([...MEDIA_TYPES,...DOCUMENT_TYPES,"application/json"]):document?DOCUMENT_TYPES:MEDIA_TYPES).has(value.mediaType) || nativeFont && value.mediaType === TASK_FONT_MIME)
   ) {
     throw new StorageFailure();
   }
@@ -649,7 +691,8 @@ async function loadManifest(
 }
 
 function parseManifest(value: unknown, taskId: TaskId): TaskResourceManifest {
-  const manifest = exactObject(value, ["resources", "schema_version"]);
+  const hasFontSources = typeof value === "object" && value !== null && Object.hasOwn(value, "font_sources");
+  const manifest = exactObject(value, ["resources", "schema_version", ...(hasFontSources ? ["font_sources"] : [])]);
   if (manifest.schema_version !== 1 || !Array.isArray(manifest.resources)) {
     throw new StorageFailure();
   }
@@ -679,7 +722,7 @@ function parseManifest(value: unknown, taskId: TaskId): TaskResourceManifest {
       record.display_name.includes("/") ||
       record.display_name.includes("\\") ||
       typeof record.media_type !== "string" ||
-      (!MEDIA_TYPES.has(record.media_type) && !DOCUMENT_TYPES.has(record.media_type) && record.media_type !== "application/json") ||
+      (!MEDIA_TYPES.has(record.media_type) && !DOCUMENT_TYPES.has(record.media_type) && record.media_type !== "application/json" && !(record.media_type === TASK_FONT_MIME && !production)) ||
       typeof record.size !== "number" ||
       !Number.isSafeInteger(record.size) ||
       record.size < 0 ||
@@ -708,7 +751,15 @@ function parseManifest(value: unknown, taskId: TaskId): TaskResourceManifest {
     identities.add(record.id);
     digests.add(record.digest);
   }
+  const fontSources = hasFontSources
+    ? z.record(z.string().regex(TASK_FONT_SOURCE_KEY), z.string().regex(/^[a-f0-9]{64}$/u)).parse(manifest.font_sources)
+    : undefined;
+  if (fontSources) {
+    const fontDigests = new Set(resources.filter(record => record.media_type === TASK_FONT_MIME).map(record => record.digest));
+    if (Object.values(fontSources).some(digest => !fontDigests.has(digest))) throw new StorageFailure();
+  }
   return Object.freeze({
+    ...(fontSources ? { font_sources: Object.freeze(fontSources) } : {}),
     resources: Object.freeze(resources),
     schema_version: 1,
   });

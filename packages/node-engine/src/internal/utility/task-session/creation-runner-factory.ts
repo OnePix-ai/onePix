@@ -204,7 +204,7 @@ export class DesktopCreationRunnerFactory {
       });
       const approved = available.filter(command => command.side_effect === "local-write" && command.approval === "conditional" && command.idempotency === "keyed" &&
         [...(policy?.resource_mutations ?? []), ...(policy?.workspace_mutations ?? []), ...(policy?.source_mutations ?? []), ...(policy?.quality_mutations ?? []),...(policy?.asset_mutations ?? [])].some(ref => ref.id === command.id && ref.version === command.version)).map(({ id, version }) => ({ id, version }));
-      if ("creation_authorization" in original && original.creation_authorization) approved.push(...available.filter(command => ["pipeline.execute","creation.compose","creation.asset.analyze"].includes(command.id) && command.version === "1.0.0").map(({id,version})=>({id,version})));
+      if ("creation_authorization" in original && original.creation_authorization) approved.push(...available.filter(command => ["pipeline.execute","creation.compose","creation.asset.analyze","creation.fonts.pin"].includes(command.id) && command.version === "1.0.0").map(({id,version})=>({id,version})));
       approved.push(...available.filter(command=>researchCommands.has(command.id)).map(({id,version})=>({id,version})));
       const skillTools = new ToolRegistry();
       const readSkillGrants = async (access:ResourceAccessContext):Promise<SkillRuntimeGrants> => {
@@ -319,7 +319,7 @@ export class DesktopCreationRunnerFactory {
         executionSignal.throwIfAborted();
         if(!executionOpen)throw Error("creation_resource_execution_closed");
         const owned=snapshotResourceOwnerInput({task:raw.task,approval:raw.approval,autonomy:raw.autonomy,request:raw.request},executionDataSchema);
-        if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !owned.request.command.id.startsWith("assets.") && !["creation.files.read","creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.caption.restore","creation.quality.review","creation.quality.repair","creation.production.samples","creation.series.impact",creationMediaInspectReference.id].includes(owned.request.command.id))throw Error("creation_local_command_required");
+        if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !owned.request.command.id.startsWith("assets.") && !["creation.files.read","creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.caption.restore","creation.quality.review","creation.quality.repair","creation.production.samples","creation.series.impact","creation.fonts.search","creation.fonts.pin",creationMediaInspectReference.id].includes(owned.request.command.id))throw Error("creation_local_command_required");
         const current=await entry.sessions.get(id);
         executionSignal.throwIfAborted();
         if(!current)throw Error("creation_resource_owner_missing");

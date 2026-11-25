@@ -122,6 +122,22 @@ it("preserves a required exact art selection across generic Agent revisions", ()
   expect(() => assertCreationProposal(before, after)).toThrow();
   const titles = { ...before, revision: before.revision + 1, style_selection: { ...before.style_selection, title_font: "zhuque-fangsong" as const } };
   expect(() => assertCreationProposal(before, titles)).not.toThrow();
+  const captions = { ...before, revision: before.revision + 1, style_selection: { ...before.style_selection, subtitle_typography: { size_px: 36, color: "#EEEEEE" } } };
+  expect(() => assertCreationProposal(before, captions)).not.toThrow();
+  expect(() => assertContinuityAuthoring(before, { ...authoring(), style_selection: captions.style_selection })).not.toThrow();
+  expect(() => assertContinuityAuthoring(before, { ...authoring(), style_selection: { schema_version: 1, subtitle_typography: { size_px: 36 } } })).not.toThrow();
+});
+
+it.each(["system", "packaged"] as const)("requires plans to reuse the exact accepted %s font in the same role", kind => {
+  const document = ready();
+  const pin = kind === "system" ? { kind, name: "Songti SC", resource: resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: "task_1", digest: "a".repeat(64) }) }
+    : { kind, name: "Zhuque Fangsong", id: "zhuque-fangsong" as const, digest: "a".repeat(64) };
+  const proposed = { ...authoring(), style_selection: { schema_version: 1 as const, title_font_pin: pin } };
+  expect(() => assertContinuityAuthoring(document, proposed)).toThrow("creation_authoring_font_pin_unaccepted");
+  document.style_selection = { schema_version: 1, subtitle_font_pin: pin };
+  expect(() => assertContinuityAuthoring(document, proposed)).toThrow("creation_authoring_font_pin_unaccepted");
+  document.style_selection.title_font_pin = pin;
+  expect(() => assertContinuityAuthoring(document, proposed)).not.toThrow();
 });
 
 it("allows authoring to name the same simple preset while retaining its required style", () => {

@@ -143,7 +143,7 @@ export function assertFocusedFeedbackRevision(before: VideoCreationDocumentV2, a
   const fail = () => { throw Error("feedback_scope_exceeded"); };
   const targets = new Set(focus.shot_ids);
   const ranges = focus.audio_ranges ?? before.timeline.clips.filter(clip => targets.has(clip.shot_id));
-  if (!same(before.brief, after.brief) || !same(before.continuity, after.continuity) ||
+  if (!same(before.brief, after.brief) || !same(before.delivery_fps, after.delivery_fps) || !same(before.continuity, after.continuity) ||
       !same(before.production, after.production) || !same(before.resource_bindings, after.resource_bindings) ||
       !same(before.style_selection, after.style_selection) ||
       !same(before.shots.map(shot => shot.id), after.shots.map(shot => shot.id)) ||

@@ -144,16 +144,17 @@ describe("TaskRunPanel", () => {
     const control=await screen.findByRole("button",{name:"Check task recovery"});expect(resume).not.toHaveBeenCalled();
     await userEvent.click(control);await waitFor(()=>expect(resume).toHaveBeenCalledExactlyOnceWith(run.task_id));
   });
-  it("captures the version currently playing into a single image with the verified frame clock", async () => {
+  it.each(["30 fps", "59.94 fps", "stale output"] as const)("captures the version currently playing only with a verified frame clock (%s)", async mode => {
     const {artifactRefSchema}=await import("@onepix/domain");
     const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
     const doc=creationFixture();
     doc.revision=11;
     doc.brief.output.fps={numerator:30,denominator:1};
+    if (mode !== "30 fps") doc.delivery_fps={numerator:60000,denominator:1001};
     const artifact=artifactRefSchema.parse({schema_version:1,task_id:older.task_id,id:`art_${"a".repeat(26)}`,kind:"video",digest:"a".repeat(64)});
     const onVideoFeedback=vi.fn();
     const api={history:{get:async()=>({summary:{task_id:older.task_id,status:"completed"},final_media:{...artifact,url:"onepix-media://example/video.mp4"}})},task:{}} as unknown as OnePixApi;
-    const creation={creation_document:doc,creation_production:{final_video:artifact}} as TaskSessionDetailViewV1;
+    const creation={creation_document:doc,creation_production:{final_video:artifact},creation:{phase:mode==="stale output"?"working":"completed"}} as TaskSessionDetailViewV1;
     let present:VideoFrameRequestCallback|undefined;
     const oldFrame=Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype,"requestVideoFrameCallback");
     const oldCancel=Object.getOwnPropertyDescriptor(HTMLVideoElement.prototype,"cancelVideoFrameCallback");
@@ -170,7 +171,13 @@ describe("TaskRunPanel", () => {
       act(()=>present?.(0,{mediaTime:57} as VideoFrameCallbackMetadata));
       fireEvent.click(screen.getByRole("button",{name:"Capture frame for feedback"}));
       await waitFor(()=>expect(onVideoFeedback).toHaveBeenCalledOnce());
-      expect(onVideoFeedback.mock.calls[0]![0]).toMatchObject({file:{name:"Frame 57.000s.png"},frame:{artifact,document_revision:11,timestamp_ms:57000,frame_index:1710,fps:30,width:1920,height:1080}});
+      const captured=onVideoFeedback.mock.calls[0]![0];
+      expect(captured).toMatchObject({file:{name:"Frame 57.000s.png"},frame:{timestamp_ms:57000,width:1920,height:1080}});
+      if(mode==="stale output") {
+        for(const field of ["artifact","document_revision","frame_index","fps"])expect(captured.frame).not.toHaveProperty(field);
+      } else {
+        expect(captured.frame).toMatchObject({artifact,document_revision:11,frame_index:mode==="30 fps"?1710:3417,fps:mode==="30 fps"?30:60000/1001});
+      }
       view.unmount();
     } finally {
       canvas.mockRestore();png.mockRestore();

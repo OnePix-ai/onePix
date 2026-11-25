@@ -325,6 +325,55 @@ it("renders finite music without narration and records rational audio sample ext
   expect(result.evidence.audio!.terminal_padding_samples).toBeLessThan(1024);
 }, 60_000);
 
+it.each([
+  { fps: { numerator: 24, denominator: 1 }, frames: 25 },
+  { fps: { numerator: 60000, denominator: 1001 }, frames: 60 },
+  { fps: { numerator: 1, denominator: 1 }, frames: 2 },
+])("exports $fps.numerator/$fps.denominator CFR and preserves the exact timeline audio", async ({ fps, frames }) => {
+  const h = await harness(); roots.push(h.root);
+  const image = imageBytes([60, 20, 20]);
+  const canonical = { numerator: 30000, denominator: 1001 };
+  const raw = imagePlan([image], canonical);
+  h.values.set(raw.sources[0]!.artifact.digest, image);
+  await addAudio(h, raw, 30);
+  const document = { ...raw.document, delivery_fps: fps };
+  const job = planComposition({ document, sources: raw.sources, output: raw.output });
+  expect(job.output_spec).toMatchObject({ fps: canonical, duration_frames: 30 });
+  expect(job.clips[0]).toMatchObject({ start_frame: 0, duration_frames: 30 });
+  const result = await h.executor.execute(job, context);
+  if (result.kind !== "composition-artifact") throw Error("Expected composition");
+  expect(result.evidence.video).toMatchObject({ fps, frames });
+  expect(result.evidence.decoded_visual?.coverage.total_frames).toBe(frames);
+  expect(result.probe.streams.find(stream => stream.codec_type === "video")?.r_frame_rate).toBe(`${fps.numerator}/${fps.denominator}`);
+  expect(result.evidence.audio).toMatchObject({
+    content_samples: 48048,
+    pre_encode_samples: 48048,
+    mix_windows: [{ clip_id: "clip_1", start_sample: 0, end_sample: 48048 }],
+  });
+}, 60_000);
+
+it("resamples the video after overlay timing at the canonical cadence", async () => {
+  const h = await harness(); roots.push(h.root);
+  const source = imageBytes([240, 0, 0]);
+  const raw = imagePlan([source]);
+  h.values.set(raw.sources[0]!.artifact.digest, source);
+  const overlay = rasterBytes([0, 240, 0], { x: 70, y: 35, width: 20, height: 20 });
+  const artifact = artifactRefSchema.parse({ schema_version: 1, id: `art_${"f".repeat(26)}`, task_id: taskId, kind: "image", digest: digest(overlay) });
+  h.values.set(artifact.digest, overlay);
+  const scenes = [{ ...raw.job.scenes[0]!, layers: [{ kind: "media" }, {
+    kind: "raster", id: "flash", artifact, revision: 0, coordinate_space: "output", start_frame: 2, duration_frames: 2,
+  }] }];
+  const document = { ...raw.document, delivery_fps: { numerator: 60, denominator: 1 } };
+  const result = await h.executor.execute(planComposition({ document, sources: raw.sources, output: raw.output, scenes }), context);
+  if (result.kind !== "composition-artifact") throw Error("Expected composition");
+  const path = join(h.workspace.inputs, "resampled-overlay.mp4");
+  await writeFile(path, h.published.get(result.artifact.digest)!);
+  const decoded = await h.run(["-i", path, "-an", "-frames:v", "9", "-c:v", "rawvideo", "-pix_fmt", "rgb24", "-f", "rawvideo"], "rgb");
+  const greens = Array.from({ length: 9 }, (_, frame) => decoded.bytes[(frame * 160 * 90 + 45 * 160 + 80) * 3 + 1]! > 150);
+  expect(greens).toEqual([false, false, false, false, true, true, true, true, false]);
+  expect(result.evidence.video.frames).toBe(60);
+}, 60_000);
+
 it("records the measured mix in each exact clip window, including deliberate silence", async () => {
   const h = await harness(); roots.push(h.root);
   const bytes = [imageBytes([60, 0, 0]), imageBytes([0, 0, 60])];

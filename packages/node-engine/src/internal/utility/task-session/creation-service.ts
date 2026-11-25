@@ -1269,8 +1269,11 @@ export class CreationTaskSessionService {
         const resource_selection_intent=retainedPreparation?.intent??await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document,authority?.resource_selection_intent));
         const resources=resource_selection_intent?[]:(await entry.dependencies.resources?.resolve(selected,{purpose:"selection",original_metadata:metadata,original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})}))?.pages??[];
         const policy=request.creation_authorization.execution_policy;
+        const retainedComposition=policy.mode==="plan_review"&&readyState.session.phase==="completed"&&
+          state.document.work_kind==="video"&&request.creation_authorization.capabilities.includes("creation.compose")&&
+          !isCreationResourceMaintenance(request.message);
         const analysisScope=await captureCreationAnalysisScope(entry,{task_session_id:request.task_session_id,work_id:state.document.id,scope:state.session.scope==="project"?{kind:"project",project_id:state.session.project_id!}:{kind:"global"},authorization:request.creation_authorization,...(original.analysis_scope?{original:original.analysis_scope}:{})});
-        const input={...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
+        const input={...(retainedComposition?{retained_final_composition:true as const}:{}),...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
           ...(resource_selection_intent?{resource_selection_intent}:{}),
           original_owner:{source:initial?"initialization" as const:"admission" as const,operation_id:original.operation_id,identity_digest:original.identity_digest},
           task_session_id:request.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),

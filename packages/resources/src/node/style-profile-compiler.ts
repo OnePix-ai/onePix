@@ -5,9 +5,9 @@ import {
   sameResourceIdentity, styleLayoutRecipeSchema, styleSourceRevisionSchema,
   assertStyleComponentLocks,defaultStyleBrand,styleBrandColor,materializeStyleSource, styleAssetDependencies, sameResourceRevision, findStyleComponent, defaultStyleLayout,
   styleSlotsSchema, styleAssetBodySchema,
-  styleRuleOverridesSchema, resolveStyleRules, isShortDramaCaptionStyle, taskIdSchema,
+  styleRuleOverridesSchema, resolveStyleRules, isShortDramaCaptionStyle, taskFontPinSchema, taskIdSchema, taskTextStyleSchema,
   shotOverlaySchema, titleFontIdSchema, type ShotOverlay, type ResourceAttachmentRef, type ArtifactRef, type ResourceRevisionRef, type StyleLayoutRecipe,
-  type StyleProfileBody, type StyleSourceBody, type StyleRules, type StyleLayoutSpecV1,
+  type StyleProfileBody, type StyleSourceBody, type StyleRules, type StyleLayoutSpecV1, type TaskFontPin,
 } from "@onepix/domain";
 import {
   requireOwnerScope, snapshotResourceAccessContext, snapshotResourceOwnerInput,
@@ -16,10 +16,13 @@ import {
 import { canonicalJson, computeTemplateBundleDigest } from "../template-bundle/digest.js";
 import { parseLogicalPath } from "../resource-policy/path.js";
 import { parseTemplateManifest, type TemplateBundleManifestV1, type TemplateFileRecord } from "../template-bundle/schema.js";
+import { MAX_TEMPLATE_BLOB_BYTES } from "./blob-store.js";
+import { validateStyleSourceBinary } from "./bundle-loader.js";
 import { getPackagedStyleFont, type LoadedStyleFont, type StyleFontLoader } from "./style-font-loader.js";
 
 const text = z.string().min(1).max(20_000).nullable();
 const dimension = z.number().int().min(16).max(4096).multipleOf(2);
+const variablePackagedFonts = new Set([getPackagedStyleFont("noto-sans").digest, getPackagedStyleFont("noto-sans-sc").digest]);
 export const styleSceneInputSchema = z.object({
   schema_version: z.literal(1),
   task_id: taskIdSchema,
@@ -30,6 +33,10 @@ export const styleSceneInputSchema = z.object({
   title: text,
   caption: text,
   title_font: titleFontIdSchema.optional(),
+  title_font_pin: taskFontPinSchema.optional(),
+  subtitle_font_pin: taskFontPinSchema.optional(),
+  title_typography: taskTextStyleSchema.optional(),
+  subtitle_typography: taskTextStyleSchema.optional(),
   layout: z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("automatic") }).strict(),
     z.object({ kind: z.literal("short-drama") }).strict(),
@@ -41,6 +48,7 @@ export const styleSceneInputSchema = z.object({
   components: styleSlotsSchema.optional(),
 }).strict().refine(value => value.media.task_id === value.task_id, "Scene media must belong to the render task");
 export type StyleSceneInput = z.infer<typeof styleSceneInputSchema>;
+export type LoadTaskStyleFont = (pin: Extract<TaskFontPin, { kind: "system" }>, signal?: AbortSignal) => Promise<Uint8Array>;
 
 export interface StylePixelRect { readonly x: number; readonly y: number; readonly width: number; readonly height: number }
 export interface PreparedStyleTextPlane {
@@ -78,6 +86,7 @@ export async function prepareStyleScene(
   fonts: StyleFontLoader,
   signal?: AbortSignal,
   presentation?: { readonly overlay: ShotOverlay; readonly content: string },
+  loadTaskFont?: LoadTaskStyleFont,
 ): Promise<PreparedStyleScene> {
   signal?.throwIfAborted();
   const context = snapshotResourceAccessContext(rawContext);
@@ -147,13 +156,19 @@ export async function prepareStyleScene(
   const presetFont = effectiveBody.schema_version === 2 && effectiveBody.style_type === "preset"
     ? effectiveBody.spec.title_font : undefined;
   const titleFont = presetFont ?? layout?.title_font ?? (profile.body.locked_rules.includes("fonts") ? undefined : scene.title_font);
-  const titlePlane = presentation ? presentation.overlay.kind !== "character" : renderScene.title !== null;
-  const sharedNeeded = !titleFont || (presentation ? !titlePlane : renderScene.caption !== null);
-  const sharedFonts = sharedNeeded ? await Promise.all(rules.fonts.map(loadFont)) : [];
-  const titleFonts = titleFont && titlePlane ? await Promise.all(
-    (titleFont === "noto-sans-sc" ? [titleFont] : [titleFont, "noto-sans-sc"] as const)
-      .map(id => loadFont(getPackagedStyleFont(id))),
-  ) : sharedFonts;
+  const scFont = getPackagedStyleFont("noto-sans-sc");
+  let sharedFonts: Promise<LoadedStyleFont[]> | undefined;
+  let fallbackFont: Promise<LoadedStyleFont> | undefined;
+  const withFallbackFont = async (font: LoadedStyleFont) => font.digest === scFont.digest
+    ? [font] : [font, await (fallbackFont ??= loadFont(scFont))];
+  const fontsFor = async (role: PreparedStyleTextPlane["role"]) => {
+    const isTitle = role === "title" || role === "opening" || role === "ending";
+    const pin = isTitle ? scene.title_font_pin : role === "caption" ? scene.subtitle_font_pin : undefined;
+    if (pin?.kind === "system") return withFallbackFont(await loadPinnedSystemFont(pin, loadTaskFont, signal));
+    if (pin?.kind === "packaged") return withFallbackFont(await loadFont({ kind: pin.kind, id: pin.id, digest: pin.digest }));
+    if (isTitle && titleFont) return withFallbackFont(await loadFont(getPackagedStyleFont(titleFont)));
+    return sharedFonts ??= Promise.all(rules.fonts.map(loadFont));
+  };
   const planes: PreparedStyleTextPlane[] = [];
   const layers: Array<{ kind: "media" } | { kind: "text"; role: "title" | "caption" } | PreparedStyleShape | PreparedStyleLogo> = [];
   const decorations = (placement: "below-media" | "above-media" | "above-text") => {
@@ -173,7 +188,7 @@ export async function prepareStyleScene(
     } else if (renderScene[role] !== null) {
       if (!presentation) {
         const textRules = role === "title" && layout ? { ...rules, colors: { ...rules.colors, ink: color(layout.title_color) } } : rules;
-        planes.push(await prepareTextPlane(profile, renderScene, textRules, role === "title" ? titleFonts : sharedFonts, role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : color(layout.title_background) : undefined, layout?.typography_scale === "short-edge" ? scale : undefined));
+        planes.push(await prepareTextPlane(profile, renderScene, textRules, await fontsFor(role), role, regions.regions[role]!, safeArea, layout ? layout.title_background === null ? "transparent" : color(layout.title_background) : undefined, layout?.typography_scale === "short-edge" ? scale : undefined));
       }
       layers.push({ kind: "text", role });
     }
@@ -183,7 +198,7 @@ export async function prepareStyleScene(
     const overlay = shotOverlaySchema.parse(presentation.overlay);
     const content = text.unwrap().parse(presentation.content);
     const region = presentationRegion(scene, overlay);
-    planes.push(await prepareTextPlane(profile, renderScene, rules, overlay.kind === "character" ? sharedFonts : titleFonts, overlay.kind, region, region, undefined, Math.min(scene.output.width, scene.output.height) / 1080, { overlay, content }));
+    planes.push(await prepareTextPlane(profile, renderScene, rules, await fontsFor(overlay.kind), overlay.kind, region, region, undefined, Math.min(scene.output.width, scene.output.height) / 1080, { overlay, content }));
   }
 
   if(brand?.logo&&layout?.logo!==null){
@@ -204,6 +219,22 @@ export async function prepareStyleScene(
   };
 }
 
+async function loadPinnedSystemFont(
+  pin: Extract<TaskFontPin, { kind: "system" }>, load: LoadTaskStyleFont | undefined, signal?: AbortSignal,
+): Promise<LoadedStyleFont> {
+  if (!load) throw new TypeError("Pinned system font requires a task font loader");
+  const source = await load(pin, signal);
+  signal?.throwIfAborted();
+  if (!(source instanceof Uint8Array) || source.byteLength === 0 || source.byteLength > MAX_TEMPLATE_BLOB_BYTES) {
+    throw new TypeError("Pinned system font exceeds the render byte boundary");
+  }
+  const bytes = new Uint8Array(source);
+  const digest = hash(bytes);
+  if (digest !== pin.resource.digest) throw new TypeError("Pinned system font bytes differ from the task digest");
+  validateStyleSourceBinary("font/woff", bytes);
+  return { family: pin.name, bytes, digest, media_type: "font/woff", license: "unspecified" };
+}
+
 function layoutRegions(profile: StyleProfileBody, scene: StyleSceneInput, rules: StyleRules, fixed = false) {
   let recipe: StyleLayoutRecipe | undefined;
   if (scene.layout.kind === "regions") recipe = scene.layout.recipe;
@@ -221,7 +252,7 @@ function layoutRegions(profile: StyleProfileBody, scene: StyleSceneInput, rules:
     const padding = { compact: 0.04, balanced: 0.06, spacious: 0.08 }[rules.composition.density];
     const marginX = Math.ceil(width * padding), marginY = Math.ceil(height * padding);
     const safe = captionSafeArea(scene, rules);
-    const size = rules.typography.body_size_px;
+    const size = scene.subtitle_typography?.size_px ?? rules.typography.body_size_px;
     const captionHeight = Math.min(safe.height, Math.ceil(size * rules.typography.body_line_height * rules.caption.max_lines) + 2 * textInset(size));
     const caption = { ...safe, y: safe.y + safe.height - captionHeight, height: captionHeight };
     const titleHeight = Math.max(1, Math.min(Math.floor(height * 0.3), (scene.caption === null ? height - marginY : caption.y) - marginY));
@@ -300,9 +331,10 @@ async function prepareTextPlane(
   if (content === null) throw new TypeError("Text plane has no authored content");
   const { width, height } = scene.output;
   const vertical = presentation?.overlay.kind === "character";
-  const weight = role === "title" || presentation ? rules.typography.title_weight : 400;
-  const size = presentation ? presentationFontSize(content, region, vertical, textScale)
-    : role === "title" ? rules.typography.title_size_px : rules.typography.body_size_px;
+  const custom = role === "caption" ? scene.subtitle_typography : role === "character" ? undefined : scene.title_typography;
+  const weight = custom?.weight ?? (role === "title" || presentation ? rules.typography.title_weight : 400);
+  const size = custom?.size_px ?? (presentation ? presentationFontSize(content, region, vertical, textScale)
+    : role === "title" ? rules.typography.title_size_px : rules.typography.body_size_px);
   const captionFit = role === "caption" && !profile.body.locked_rules.includes("typography") ? {
     policy: "caption-font-1",
     basis: textScale === scene.output.width / 1080 ? "width" : "short-edge",
@@ -324,17 +356,22 @@ async function prepareTextPlane(
   const anchorCss = bottomCaption && panel === undefined ? `height:auto;max-height:${region.height}px;${bottomCss}` : "";
   const lineHeight = presentation ? 1.42 : role === "title" ? rules.typography.title_line_height : rules.typography.body_line_height;
   const background = presentation ? "transparent" : role === "title" ? titleBackground ?? rules.colors.surface : rules.caption.background ?? "transparent";
-  const color = presentation ? "#FFFFFF" : role === "title" ? rules.colors.ink : rules.caption.text_color;
+  const color = custom?.color ?? (presentation ? "#FFFFFF" : role === "title" ? rules.colors.ink : rules.caption.text_color);
   const presentationCss = !presentation ? "" : vertical
     ? "writing-mode:vertical-rl;text-orientation:mixed;text-align:start;letter-spacing:0.06em;"
     : "text-align:center;letter-spacing:0.04em;";
+  const synthesis = [custom?.weight === undefined ? "" : "weight", custom?.italic ? "style" : ""].filter(Boolean).join(" ");
+  const customFontCss = (custom?.italic === undefined ? "" : `font-style:${custom.italic ? "italic" : "normal"};`)
+    + (synthesis ? `font-synthesis:${synthesis};` : "");
   const fontDescriptors = fonts.map((font, index) => ({
-    family: `onePixStyle${index}`, path: parseLogicalPath(`fonts/${font.digest}.${font.media_type === "font/woff2" ? "woff2" : "woff"}`), style: "normal" as const, weight,
+    family: `onePixStyle${index}`, path: parseLogicalPath(`fonts/${font.digest}.${font.media_type === "font/woff2" ? "woff2" : "woff"}`), style: "normal" as const,
+    // A static face needs its regular descriptor for Chromium to synthesize explicit bold.
+    weight: custom?.weight === undefined || variablePackagedFonts.has(font.digest) ? weight : 400,
   }));
   const css = [
-    ...fontDescriptors.map(font => `@font-face{font-family:"${font.family}";src:url("../${font.path}");font-style:normal;font-weight:${weight};font-display:block;}`),
+    ...fontDescriptors.map(font => `@font-face{font-family:"${font.family}";src:url("../${font.path}");font-style:normal;font-weight:${font.weight};font-display:block;}`),
     `html,body{margin:0;width:${width}px;height:${height}px;background:transparent;overflow:hidden;font-synthesis:none;}`,
-    `.text{box-sizing:border-box;position:absolute;left:${region.x}px;top:${region.y}px;width:${region.width}px;height:${region.height}px;margin:0;padding:${inset}px ${strokeInset}px;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${fontDescriptors.map(font => `"${font.family}"`).join(",")};font-size:${size}px;font-weight:${weight};line-height:${lineHeight};letter-spacing:${rules.typography.letter_spacing_em}em;text-align:${rules.composition.text_align};color:${color};background:${background};${outlineCss}${panelCss}${anchorCss}${presentationCss}}`,
+    `.text{box-sizing:border-box;position:absolute;left:${region.x}px;top:${region.y}px;width:${region.width}px;height:${region.height}px;margin:0;padding:${inset}px ${strokeInset}px;overflow:hidden;white-space:pre-wrap;overflow-wrap:anywhere;font-family:${fontDescriptors.map(font => `"${font.family}"`).join(",")};font-size:${size}px;font-weight:${weight};${customFontCss}line-height:${lineHeight};letter-spacing:${rules.typography.letter_spacing_em}em;text-align:${rules.composition.text_align};color:${color};background:${background};${outlineCss}${panelCss}${anchorCss}${presentationCss}}`,
   ].join("\n");
   const files: Array<{ record: TemplateFileRecord; bytes: Uint8Array }> = [];
   const add = (path: string, bytes: Uint8Array, mediaType: TemplateFileRecord["mediaType"], license = "Apache-2.0") => {

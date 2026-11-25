@@ -1,5 +1,5 @@
 import {createStandardInput,defaultProductionPhasePolicy,pipelineRunCompositionRecordSchema,productionPhaseTargets} from "@onepix/application";
-import {pipelineCheckpointSchema,pipelineRequestSchema,templateBundleRefSchema} from "@onepix/domain";
+import {pipelineCheckpointSchema,pipelineRequestSchema,templateBundleRefSchema,type StyleSelection,type VideoCreationDocumentV2} from "@onepix/domain";
 import {creationJournalEventSchema,reduceCreationJournal,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
 import {standardContextSchema} from "@onepix/pipelines";
 import {compositionDigest as digest} from "../../src/utility/media/creation-composition-authority.js";
@@ -7,8 +7,10 @@ import {DesktopPhaseFeedbackAuthority,phaseFeedbackIntentDigest} from "../../src
 import {pipelineRunCompositionFixture} from "../../../../packages/application/test/pipeline-run-composition-fixture.js";
 import {catalogFixture} from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 /** Unit storage/parent reader fixture only; this does not supply native publication evidence. */
-export function phaseFeedbackFixture(){
- const raw=pipelineRunCompositionFixture(),document={...raw.document,revision:1},task_id=raw.run.task_id,session_id=`task_session_${"a".repeat(26)}`,now="2026-10-01T00:00:00Z",policy=defaultProductionPhasePolicy();
+export function phaseFeedbackFixture(options:{styleSelection?:StyleSelection;revise?:(document:VideoCreationDocumentV2)=>void}={}){
+ const raw=pipelineRunCompositionFixture();
+ if(options.styleSelection)raw.document.style_selection=options.styleSelection;
+ const document={...raw.document,revision:1},task_id=raw.run.task_id,session_id=`task_session_${"a".repeat(26)}`,now="2026-10-01T00:00:00Z",policy=defaultProductionPhasePolicy();
  const input=createStandardInput({schema_version:2,mode:"fixed",text:document.brief.objective,title:document.brief.title,visual:{mode:"none"},text_selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"fixture"},authoring:{schema_version:1,narration:false,visual_kind:"image",output:document.brief.output,shots:document.shots.map((shot,index)=>({id:shot.id,visual_kind:index===2?"video":"image",duration_frames:shot.duration_frames}))}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)})});
  const context=standardContextSchema.parse({schema_version:1,task_id,input,template:null,template_category:null,title:document.brief.title,narrations:document.shots.map(shot=>shot.intent),visual_prompts:[null,null,null],provider_snapshot:null,workspace_path:`workspaces/${task_id}`,warnings:[],final_probe:null,final_video:null,progress:{completed_work:0,total_work:1},inventory:[],storyboard:{title:document.brief.title,frames:document.shots.map((shot,index)=>({index,narration:shot.intent})),config:{media_width:1080,media_height:1920,media_workflow:null}}});
  const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input}),checkpoint=pipelineCheckpointSchema.parse({...raw.checkpoint,original_request:request,request_sha256:digest(request),context,completed_stage:"initialize_storyboard",next_stage:"prepare_production"});
@@ -28,6 +30,7 @@ export function phaseFeedbackFixture(){
  const binding={action_event_id:action.event_id,operation_id:parent.operation_id,phase_id:phase.phase_id,phase_proof_digest:digest(phase),work:{id:document.id,revision:1,digest:digest(document)},review_id:review.id,feedback:{event_id:user.event_id,sequence:user.sequence,digest:digest(user)},model_digest:parent.source.model_digest,request_digest:digest(originalRequest),resources_digest:digest([]),intent_digest:phaseFeedbackIntentDigest(events)};
  const feedbackRequest=append({type:"phase.feedback.request",continuation_id:"continuation",binding,applied_resources:[]});
  const proposed=structuredClone(document);proposed.revision=2;proposed.shots[0]!.selected_visual={id:"image_b",revision:0};proposed.timeline.clips[0]!.artifact={id:"image_b",revision:0};
+ options.revise?.(proposed);
  const decision=append({type:"phase.feedback.decision",continuation_id:"continuation",request_event_id:feedbackRequest.event_id,decision:{schema_version:2,type:"revise_document",assistant_message:"Candidate preview",document:proposed}});
  const application=append({type:"phase.feedback.application",continuation_id:"continuation",request_event_id:feedbackRequest.event_id,decision_event_id:decision.event_id,operation_id:"local_application"});
  const target_seal={schema_version:1,selector:policy.automatic_repair.target_selector,request_digest:owner.request_digest,policy_digest:digest(policy),draft_digest:owner.document_digest,targets:productionPhaseTargets(document)};

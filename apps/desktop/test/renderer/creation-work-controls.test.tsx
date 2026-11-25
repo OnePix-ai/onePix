@@ -3,7 +3,7 @@ import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { applyCreationEdit, type CreationEdit } from "@onepix/domain";
+import { applyCreationEdit, resourceRefSchema, type CreationEdit } from "@onepix/domain";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { TaskSessionApi } from "../../src/preload/task-session-api.js";
 import { CreationWork } from "../../src/renderer/src/features/tasks/CreationWork.js";
@@ -214,6 +214,44 @@ it("labels the document's font as a planned choice without claiming it is the ef
 
   view.rerender(<ChineseWork {...props} detail={{ ...detail, creation_document: creationFixture() }} />);
   expect(screen.queryByText(/方案标题字体/)).toBeNull();
+});
+
+it("shows the saved delivery FPS on the current work", () => {
+  const document = creationFixture();
+  document.delivery_fps = { numerator: 30000, denominator: 1001 };
+  const detail = { ...completedPolicyDetail(), creation_document: document };
+  render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} apply={vi.fn()} onFeedback={vi.fn()} />);
+  openCreationDetails();
+  expect(screen.getByText("交付帧率：29.97 fps")).toBeDefined();
+});
+
+it.each([
+  ["zh-CN", "标题文字：PingFang SC · 颜色 #C4A373 · 72 像素 · 字重 700 · 斜体", "对白字幕：Noto Sans SC · 36 像素 · 正体", "对白字幕：颜色 #FFF0AB"],
+  ["en-US", "Title text: PingFang SC · Color #C4A373 · 72 px · Weight 700 · Italic", "Dialogue captions: Noto Sans SC · 36 px · Upright", "Dialogue captions: Color #FFF0AB"],
+] as const)("shows the selected title and dialogue caption typography in %s", async (locale, title, captions, onlyCaptionColor) => {
+  const document = creationFixture();
+  document.style_selection = {
+    schema_version: 1,
+    title_font: "ma-shan-zheng",
+    title_font_pin: { kind: "system", name: "PingFang SC", resource: resourceRefSchema.parse({ schema_version: 1, task_id: `task_${"a".repeat(26)}`, id: `res_${"b".repeat(26)}`, digest: "b".repeat(64) }) },
+    subtitle_font_pin: { kind: "packaged", name: "Noto Sans SC", id: "noto-sans-sc", digest: "c".repeat(64) },
+    title_typography: { color: "#C4A373", size_px: 72, weight: 700, italic: true },
+    subtitle_typography: { size_px: 36, italic: false },
+  };
+  const detail = completedPolicyDetail();
+  const settings = { get: async () => ({ ui_language: locale }), update: async (value: Readonly<Record<string, unknown>>) => ({ ...value }) };
+  const props = { api: {} as TaskSessionApi, busy: false, apply: vi.fn(), onFeedback: vi.fn() };
+  const view = (creation_document: typeof document) => <LocaleProvider settings={settings}><CreationWork {...props} detail={{ ...detail, creation_document }} /></LocaleProvider>;
+  const rendered = render(view(document));
+  openCreationDetails();
+  expect(await screen.findByText(title)).toBeDefined();
+  expect(screen.getByText(captions)).toBeDefined();
+  expect(screen.queryByText(/Planned title font|方案标题字体/u)).toBeNull();
+
+  rendered.rerender(view({ ...document, style_selection: { schema_version: 1, subtitle_typography: { color: "#FFF0AB" } } }));
+  expect(screen.queryByText(title)).toBeNull();
+  expect(screen.queryByText(captions)).toBeNull();
+  expect(screen.getByText(onlyCaptionColor)).toBeDefined();
 });
 
 it.each(["en-US","zh-CN"])("shows localized %s source status after 32 checks and fences old scoped events",async locale=>{

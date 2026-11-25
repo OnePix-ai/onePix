@@ -2,9 +2,9 @@ import { requireVideoCreationDocument } from "@onepix/domain";
 import { currentCreationResourceChoices } from "@onepix/agent-contracts";
 import {DesktopStylePreviewCases} from "./style-preview-cases.js";
 import {CreationResourcePreparationUnavailable} from "./preparation-unavailable.js";
-import { canonicalCreationValue, resolvedStylePlanSchema, buildResolvedStylePlan, readStyleDependencies, pipelineAuthoringSchema, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
+import { assertAcceptedCreationFontPins, canonicalCreationValue, resolvedStylePlanSchema, buildResolvedStylePlan, readStyleDependencies, pipelineAuthoringSchema, pipelineRunCompositionIdentitySchema, pipelineStyleChoiceSchema, resourceOwnerResult, systemStylePreparationSchema, unwrapResource, type CheckpointStore, type ResourceMutationContext, type SystemStylePreparation, type TaskStore } from "@onepix/application";
 import { ResourceSelectionResolver } from "@onepix/library-management";
-import { styleRequiresLocalProjection,pipelineRequestSchema, resourceRevisionRefSchema, styleSelectionReferences, styleSourceRevisionSchema, type StyleSourceRevision, type ResourceRevisionRef } from "@onepix/domain";
+import { styleRequiresLocalProjection, pipelineRequestSchema, resourceRevisionRefSchema, hasStyleComponentSelection, styleComponentSelection, styleFontOverrides, styleSelectionReferences, styleSourceRevisionSchema, type StyleSourceRevision, type ResourceRevisionRef } from "@onepix/domain";
 import { FileStylePreviewTaskOwner, FileSystemResourceAvailabilityStore, FileSystemStylePreparationStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { compositionDigest, type DesktopCreationCompositionAuthority } from "../media/creation-composition-authority.js";
 import { createDesktopStyleResourceServices, type DesktopStyleResourceOwnerOptions } from "./host.js";
@@ -182,9 +182,9 @@ export class DesktopSystemStylePreparation {
     const parent = run.origin.kind === "creation" ? await this.options.creationAuthority?.resolveProducerOwner(run.origin.operation_id, signal) : undefined;
     const workStyle = parent?.parent.document.style_selection;
     const admittedStyle = parent?.parent.resource_selection_intent?.style_selection;
-    const selected = authoring?.style_selection ?? workStyle ?? admittedStyle ?? { schema_version: 1 as const, preset: { ...root, kind: "style" as const } };
-    const titleFont = workStyle?.title_font ?? admittedStyle?.title_font;
-    const selection = titleFont ? { ...selected, title_font: titleFont } : selected;
+    assertAcceptedCreationFontPins(authoring?.style_selection, { schema_version: 1, ...styleFontOverrides(admittedStyle, workStyle) });
+    const selected = [authoring?.style_selection, workStyle, admittedStyle].find(hasStyleComponentSelection) ?? { schema_version: 1 as const, preset: { ...root, kind: "style" as const } };
+    const selection = { ...styleComponentSelection(selected), ...styleFontOverrides(authoring?.style_selection, admittedStyle, workStyle) };
     const sources: StyleSourceRevision[] = [];
     const read = async (ref: ResourceRevisionRef) => {
       const prior = sources.find(source => same(source.metadata.ref, ref)); if (prior) return prior;

@@ -929,6 +929,8 @@ describe("inline Agent planning workspace", () => {
     render(<AgentPlanningWorkspace api={harness.api.agent} resourceApi={harness.api.taskResources} onExecutionStarted={() => undefined} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />);
     const user = userEvent.setup();
     const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    expect(screen.queryByText("Describe what you want to create")).toBeNull();
+    expect(input.getAttribute("placeholder")).toBeTruthy();
     await user.type(input, "Create a launch video.");
     await user.selectOptions(screen.getByRole("combobox", { name: "Send shortcut" }), "enter");
     await user.click(input);

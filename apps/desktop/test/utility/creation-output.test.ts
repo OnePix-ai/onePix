@@ -63,6 +63,13 @@ it("imports the verified original video without inventing frame timing from roun
     duration_frames: document.brief.output.duration_frames
   });
   expect(requireVideoCreationDocument(next).timeline.clips).toEqual([]);
+  const withDelivery = { ...document, delivery_fps: { numerator: 30_000, denominator: 1001 } };
+  const adoptedDelivery = requireVideoCreationDocument(output.adoptCompletedVideo(withDelivery, ref, {
+    format: { duration: 2, format_name: "mp4" },
+    streams: [{ codec_type: "video", codec_name: "h264", width: 1080, height: 1920, r_frame_rate: "30000/1001" }],
+  }));
+  expect(adoptedDelivery.delivery_fps).toEqual(withDelivery.delivery_fps);
+  expect(adoptedDelivery.brief.output).toEqual(document.brief.output);
 });
 it("requires the original transcription task, pipeline, audio and model selection", () => {
   const task_id = "task_transcript";

@@ -21,6 +21,18 @@ function example(adopted=7):CreationStateV2 {
 }
 
 describe("Red Cliff feedback and continuation replay",()=>{
+ it("keeps the work-wide delivery FPS outside timecoded caption feedback",()=>{
+  const before=example().document as VideoCreationDocumentV2;
+  before.delivery_fps={numerator:60000,denominator:1001};
+  const focus=deriveFeedbackFocus(before,{text:"修正 0:57 的字幕"});
+  expect(focus).toMatchObject({frames:[1710],kind:"caption"});
+  const after=structuredClone(before);
+  after.shots[5]!.caption="侣鱼虾而友麋鹿。";
+  expect(()=>assertFocusedFeedbackRevision(before,after,focus)).not.toThrow();
+  after.delivery_fps={numerator:24,denominator:1};
+  expect(()=>assertFocusedFeedbackRevision(before,after,focus)).toThrow("feedback_scope_exceeded");
+ });
+
  it("interprets the 0:57 sound feedback inside shot 04a and confines edits to it",()=>{
   const before=example().document as VideoCreationDocumentV2;
   const focus=deriveFeedbackFocus(before,{text:"把 0:57 的‘侣鱼’读音修正，再复核其他对白"});

@@ -88,6 +88,21 @@ describe("composition planning", () => {
     expect(raw.document.brief.output.duration_frames).toBe(7201);
   });
 
+  it("enforces the frame limit on the delivered cadence", () => {
+    const raw = input();
+    const document = { ...raw.document, delivery_fps: { numerator: 120, denominator: 1 } };
+    document.timeline.clips = document.timeline.clips.slice(0, 1);
+    document.shots = document.shots.slice(0, 1);
+    document.shots[0]!.duration_frames = 1800;
+    document.timeline.clips[0]!.duration_frames = 1800;
+    document.brief.output.duration_frames = 1800;
+    expect(media.planComposition({ ...raw, document }).output_spec.duration_frames).toBe(1800);
+    document.shots[0]!.duration_frames++;
+    document.timeline.clips[0]!.duration_frames++;
+    document.brief.output.duration_frames++;
+    expect(() => media.planComposition({ ...raw, document })).toThrow(expect.objectContaining({ code: "LIMIT", message: expect.stringContaining("Delivery frame rate") }));
+  });
+
   it("bounds envelope compilation before building filter expressions", () => {
     const raw = input(); raw.document.brief.output.duration_frames = 128;
     raw.document.audio_tracks = [{ id: "dense_audio", role: "source", locked: false, clips: [{ id: "dense_clip", artifact: { id: "local_video", revision: 0 }, start_frame: 0, duration_frames: 128, source_in_frame: 0, gain: 1, gain_envelope: Array.from({ length: 65 }, (_, frame) => ({ frame, gain: 1 })) }] }];

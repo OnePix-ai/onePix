@@ -1,8 +1,26 @@
 import { describe, expect, it } from "vitest";
-import { videoCreationDocumentSchema, outputSpecSchema } from "@onepix/domain";
+import { creationDeliveryOutput, videoCreationDocumentSchema, outputSpecSchema } from "@onepix/domain";
 import { creationFixture } from "./creation-fixture.js";
 
 describe("creation document", () => {
+  it("keeps the authored clock and projects the requested rational delivery rate with full coverage", () => {
+    const original = creationFixture();
+    const requested = { numerator: 24000, denominator: 1001 };
+    const document = videoCreationDocumentSchema.parse({ ...original, delivery_fps: requested });
+    const spec = creationDeliveryOutput(document);
+    expect(spec.fps).toEqual(requested);
+    expect(spec.duration_frames).toBe(Math.ceil(original.brief.output.duration_frames * 24000 / (30 * 1001)));
+    expect(document.brief.output).toEqual(original.brief.output);
+    expect(document.timeline).toEqual(original.timeline);
+    expect(creationDeliveryOutput(original)).toEqual(original.brief.output);
+    expect(videoCreationDocumentSchema.safeParse({ ...original, delivery_fps: { numerator: 121, denominator: 1 } }).success).toBe(false);
+    expect(videoCreationDocumentSchema.safeParse({ ...original, delivery_fps: { numerator: 25, denominator: 0 } }).success).toBe(false);
+  });
+  it("rejects a requested cadence whose converted frame limit is unsafe", () => {
+    const original = creationFixture();
+    original.brief.output.duration_tolerance_frames = Number.MAX_SAFE_INTEGER - original.brief.output.duration_frames;
+    expect(videoCreationDocumentSchema.safeParse({ ...original, delivery_fps: { numerator: 60, denominator: 1 } }).success).toBe(false);
+  });
   it("accepts silent work and an empty draft timeline", () => {
     const work = creationFixture();
     expect(videoCreationDocumentSchema.safeParse(work).success).toBe(true);

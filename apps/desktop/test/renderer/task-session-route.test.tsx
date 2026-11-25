@@ -309,6 +309,8 @@ describe("TaskSessionRoute", () => {
     const route = renderRoute(vi.fn(), original);
 
     const composer = await screen.findByRole("textbox", { name: "对话消息" });
+    expect(screen.queryByText("对话消息")).toBeNull();
+    expect(composer.getAttribute("placeholder")).toBeTruthy();
     expect(within(screen.getByRole("log")).getByText("做一条兔子视频")).toBeDefined();
     expect(screen.queryByRole("button", { name: /^(继续编辑|对话编辑)$/u })).toBeNull();
     expect(screen.queryByText("此任务可在右侧预览或保存生成结果。")).toBeNull();

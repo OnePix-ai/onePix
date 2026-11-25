@@ -62,7 +62,7 @@ function deriveTimeline(before:VideoCreationDocumentV2, generated:VideoCreationD
 }
 /** Keep one work identity and immutable alternatives across actual kernel phases. */
 export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:VideoCreationDocumentV2,namespace:string,copies:readonly {generated:CreationArtifactRevisionRef;original:CreationArtifactRevisionRef}[]=[],finalNarration?:FinalNarrationJoin,stylePlan?:ResolvedStylePlanV1,automaticCaptionTiming:readonly string[]=[]):VideoCreationDocumentV2{
- const generated=videoCreationDocumentSchema.parse(raw),refs=new Map<string,CreationArtifactRevisionRef>();
+ const {delivery_fps:_generatedDeliveryRate,...generated}=videoCreationDocumentSchema.parse(raw),refs=new Map<string,CreationArtifactRevisionRef>();
  // Shot IDs are authored ownership boundaries. Media copy mappings authorize
  // media aliases only; they never authorize relocating or discarding custom copy.
  for(const previous of before.shots){
@@ -99,7 +99,7 @@ export function deriveProductionDocument(before:VideoCreationDocumentV2,raw:Vide
   if(binding.ref.kind!=="style"||binding.target_shot_id!==undefined||bindings.some(value=>value.ref.kind==="style"&&value.target_shot_id===binding.target_shot_id))throw Error("production_document_resource_pin_conflict");
   bindings.push(binding);
  }
- const result=videoCreationDocumentSchema.parse({...generated,...(before.continuity?{continuity:before.continuity}:{}),resource_bindings:bindings,id:before.id,revision:before.revision+1,artifacts:[...before.artifacts,...additions],
+ const result=videoCreationDocumentSchema.parse({...generated,...(before.continuity?{continuity:before.continuity}:{}),...(before.delivery_fps?{delivery_fps:before.delivery_fps}:{}),resource_bindings:bindings,id:before.id,revision:before.revision+1,artifacts:[...before.artifacts,...additions],
   shots:generated.shots.map(shot=>{
    const previous=before.shots.find(value=>value.id===shot.id),candidates=[...(previous?.candidates??[]),...shot.candidates.map(map)];
    const selected=generated.artifacts.find(artifact=>shot.selected_visual&&key(artifact)===key(shot.selected_visual));

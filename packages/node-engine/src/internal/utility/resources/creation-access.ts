@@ -1,7 +1,7 @@
 import {readCreationResourceDirectory,readCreationManagedResourceDirectory,validateCreationResourceBindings} from "./creation-resource-discovery.js";
 import {ResourceSelectionResolver} from "@onepix/library-management";
 import {creationResourceSelectionIntentSchema,currentCreationResourceChoices,type CreationResourceSelectionIntent} from "@onepix/agent-contracts";
-import {creationDocumentSchema,currentTaskComposition,taskSessionSchema,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
+import {creationDocumentSchema,currentTaskComposition,taskSessionSchema,hasStyleComponentSelection,styleComponentSelection,styleFontOverrides,styleSelectionReferences,sameResourceRevision,type ResourceRevisionRef} from "@onepix/domain";
 import { creationStyleBindingsFromIntent,loadCreationResources, resolveCreationStylePins, type CreationResourceBoundary } from "../task-session/creation-resources.js";
 import type { TaskSessionV1 } from "@onepix/domain";
 import { createHash } from "node:crypto";
@@ -68,9 +68,8 @@ export function createDesktopCreationResourceAccess(options: DesktopCreationReso
       const choices:ReturnType<typeof currentCreationResourceChoices>[number][]=[];
       let rootChoice:(typeof choices)[number]|undefined;
       const manualStyle=selected.source_selections.style, workStyle=document?.style_selection;
-      const font=manualStyle?.title_font??workStyle?.title_font;
-      const selection=manualStyle??workStyle;
-      const styleSelection=selection&&font?{...selection,title_font:font}:selection;
+      const selection=(hasStyleComponentSelection(manualStyle)?manualStyle:workStyle)??manualStyle;
+      const styleSelection=selection?{...styleComponentSelection(selection),...styleFontOverrides(workStyle,manualStyle)}:undefined;
       const neutral=(await host.inventory.headers()).find(header=>header.metadata.ref.kind==="style"&&header.metadata.ref.id==="onepix-neutral")?.metadata.ref;
       for(const kind of ["style","skill","knowledge"] as const){
         const explicitRefs=kind==="knowledge"?selected.source_selections.knowledge:kind==="skill"?selected.source_selections.skills:[];

@@ -365,7 +365,7 @@ export class CreationController {
       admission.document.work_kind === "series" && admission.document.series.delivery !== undefined;
     if(admission.source.kind==="stage" && !plan && !finalComposition && !replacesSeriesDelivery) await this.dependencies.sessions.reviseDocument(command,beforeCommit,recovery);
     else {
-      const defer=await this.dependencies.adoption.requiresContinuityAnalysis?.(admission,document)===true;
+      const defer=operation.authorization.preplan_composition!==true&&await this.dependencies.adoption.requiresContinuityAnalysis?.(admission,document)===true;
       await this.dependencies.sessions.adoptCompletedDocument({...command,pipeline_operation_id:operation.id,...(defer?{defer_completion:true,adoption_journal_revision:head?.revision??null}:{})},beforeCommit, verifyPhase ? (state, original) => verifyPhase(admission, original, state) : undefined, recovery);
     }
     await checkCreationCommitAdmission(recovery);

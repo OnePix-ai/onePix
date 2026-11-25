@@ -8,7 +8,7 @@ import {creationStageTaskId} from "./cancelled-pipeline-recovery.js";
 import {failedContinueExecutionRoot} from "./creation-failed-continue.js";
 import {prepareCreationExecutionRequest} from "./creation-execution-policy.js";
 import {assertCreationContinuityCapabilities} from "./creation-continuity-capabilities.js";
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { requireVideoCreationDocument, type VideoCreationDocumentV2 } from "@onepix/domain";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
 import {assertContinuityNativeProductionForPlanning,assertContinuityAuthoring,assertCreationContinuityReady,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
 import {providerConfigSnapshotSchema} from "@onepix/model-ports";
@@ -32,11 +32,32 @@ import type { CreationModelIdentityV1 } from "../agent/runtime-factory.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
+type StagePurpose = "production" | "analysis" | "compose";
+
+function retainedMedia(document: VideoCreationDocumentV2) {
+  return {
+    output: document.brief.output,
+    timeline: document.timeline,
+    audio: document.audio_tracks,
+    visuals: document.shots.map(({ id, duration_frames, selected_visual, visual_motion }) => ({ id, duration_frames, selected_visual, visual_motion })),
+    sources: selectedCompositionArtifacts(document),
+  };
+}
+
+function matchesRetainedMedia(before: VideoCreationDocumentV2, current: VideoCreationDocumentV2) {
+  try {
+    compositionDocumentForVariant(current, { id: "authored", revision: 0, kind: "authored", purpose: "export", policy_version: "composition-v1", title_policy: "first_visual_shot" });
+    const media = retainedMedia(current);
+    return media.sources.length > 0 && !media.sources.some(source => "placeholder" in source && source.placeholder) && same(retainedMedia(before), media);
+  } catch {
+    return false;
+  }
+}
 
 /** Original JSON stage admission is also the immutable preparation record. No second effect ledger. */
 export class DesktopCreationLiveStage {
  constructor(readonly entry: DesktopCreationEntry, readonly model: CreationModelIdentityV1, readonly continuationId?:string, readonly executionInputs?:()=>Promise<import("@onepix/agent-contracts").CreationExecutionInputsV1>) {}
- async authorization(state: CreationStateV2, analysis = false) {
+ async authorization(state: CreationStateV2, purpose: StagePurpose = "production") {
   const intent=await currentCreationIntent(this.entry,state.session.task_session_id,this.continuationId);
   const initial = intent?.grant ?? await this.entry.initializations.get(state.session.task_session_id);
   if (!initial?.creation_authorization) throw Error("creation_stage_authorization_required");
@@ -46,17 +67,27 @@ export class DesktopCreationLiveStage {
   const owner=await new FileWorkspaceOwnerStore(this.entry.dependencies.root).get(state.session.task_session_id);
   if(!owner || owner.revoked || owner.original_sha256!==(intent?.grant.original_owner.identity_digest??identity_digest) || owner.scope.kind!==initial.scope || (owner.scope.kind==="project"?owner.scope.project_id:undefined)!==initial.project_id)throw Error("creation_stage_workspace_owner_unavailable");
   const policy=state.session.execution_policy;
+  const before=intent?.grant.document;
+  const unapproved=policy.mode==="plan_review"&&policy.approved_plan_revision===null;
+  const preplanAnalysis=unapproved&&purpose==="analysis"&&Boolean(initial.analysis_scope);
+  const preplanComposition=unapproved&&purpose==="compose"&&intent?.grant.retained_final_composition===true&&
+    initial.creation_authorization.capabilities.includes("creation.compose")&&state.session.phase==="working"&&
+    state.session.current_stage==="final"&&!state.session.pending_review&&before?.work_kind==="video"&&state.document.work_kind==="video"&&
+    state.document.revision>before.revision&&matchesRetainedMedia(before,state.document);
   let original: CreationAdmissionV2 | undefined;
   if(policy.mode==="plan_review") {
-   if(policy.approved_plan_revision===null&&(!analysis||!initial.analysis_scope))throw Error("creation_stage_plan_not_approved");
+   if(unapproved&&!preplanAnalysis&&!preplanComposition)throw Error("creation_stage_plan_not_approved");
    if(policy.approved_plan_revision!==null)original=await this.approvedPlan(state,policy.approved_plan_revision,intent?.activation.sequence);
   }
   const root=await this.entry.initializations.get(state.session.task_session_id)??(intent?.grant.original_owner.source==="admission"?await this.entry.admissions.get(intent.grant.original_owner.operation_id):undefined);
   if(!root||root.identity_digest!==owner.original_sha256)throw Error("creation_allowance_original_missing");
   const parent_allowance=state.parent_allowance??{schema_version:1 as const,owner_id:root.identity_digest,version:0,...root.budget};
   const budget=original?.budget ?? initial.budget;
-  return { initial, owner, original, grant: {...(analysis&&initial.analysis_scope&&policy.mode==="plan_review"&&policy.approved_plan_revision===null?{preplan_analysis:true as const}:{}),parent_allowance,allowance_owner_digest:parent_allowance.owner_id,...(intent?{grant_digest:intent.grant.identity_digest}:{}),scope:initial.scope,...(initial.project_id?{project_id:initial.project_id}:{}),capabilities:analysis&&policy.mode==="plan_review"&&policy.approved_plan_revision===null?["asset.analysis"]:original && !("kind" in original.request) ? [original.request.pipeline_id,...(original.analysis_scope?["asset.analysis"]:[])] : initial.creation_authorization.capabilities,input_revision:policy.mode==="direct"?policy.submitted_input_revision:state.document.revision,approved_plan_revision:policy.mode==="plan_review"?policy.approved_plan_revision:null,...budget},
-   source:{kind:intent?"intent" as const:original?"approved_plan" as const:"initialization" as const,operation_id:intent?.grant.operation_id??original?.operation_id??initial.operation_id,identity_digest:intent?.grant.identity_digest??original?.identity_digest??initial.identity_digest,approved_plan_revision:policy.mode==="plan_review"?policy.approved_plan_revision:null} };
+  const composition=preplanComposition?{preplan_composition:true as const}:{};
+  const capabilities=preplanComposition?["creation.compose"]:preplanAnalysis?["asset.analysis"]:
+    original && !("kind" in original.request) ? [original.request.pipeline_id,...(original.analysis_scope?["asset.analysis"]:[])] : initial.creation_authorization.capabilities;
+  return { initial, owner, original, grant: {...(preplanAnalysis?{preplan_analysis:true as const}:{}),...composition,parent_allowance,allowance_owner_digest:parent_allowance.owner_id,...(intent?{grant_digest:intent.grant.identity_digest}:{}),scope:initial.scope,...(initial.project_id?{project_id:initial.project_id}:{}),capabilities,input_revision:policy.mode==="direct"?policy.submitted_input_revision:state.document.revision,approved_plan_revision:policy.mode==="plan_review"?policy.approved_plan_revision:null,...budget},
+   source:{kind:intent?"intent" as const:original?"approved_plan" as const:"initialization" as const,operation_id:intent?.grant.operation_id??original?.operation_id??initial.operation_id,identity_digest:intent?.grant.identity_digest??original?.identity_digest??initial.identity_digest,approved_plan_revision:policy.mode==="plan_review"?policy.approved_plan_revision:null,...composition} };
  }
  private async approvedPlan(state:CreationStateV2,revision:number,intentSequence:number|undefined){
   const metadata=await this.entry.dependencies.metadata.get(state.session.task_session_id),agent=metadata?.current_agent_session_id;
@@ -92,7 +123,7 @@ export class DesktopCreationLiveStage {
   if(!quality?.analysisSource)return;
   const current=await quality.current(state.session.task_session_id,signal);
   if(!current||current.status!=="current"||current.report.subject!=="video"||current.report.analysis?.length)return;
-  const auth=await this.authorization(state,true),scope=auth.initial.analysis_scope;
+  const auth=await this.authorization(state,"analysis"),scope=auth.initial.analysis_scope;
   if(!scope?.modes.includes("video")||!scope.selections.vision||!scope.snapshot||!auth.grant.capabilities.includes("asset.analysis"))return;
   if(auth.original&&(!auth.original.analysis_scope||!same(auth.original.analysis_scope,scope)))return;
   // Leave explicit not-covered findings when the original allowance cannot fund the check.
@@ -147,7 +178,7 @@ export class DesktopCreationLiveStage {
      boundary=decision.sequence;
     }
     if(latestIntent>boundary)return false;
-    const authorization=await this.authorization(fresh,true);
+    const authorization=await this.authorization(fresh,"analysis");
     for(const owner of [originalProducer,admission])if(owner.source.kind==="stage"&&!same(owner.source.authorization,authorization.source))return false;
     if(originalProducer.source.kind==="approved_plan"&&!same(authorization.original,originalProducer))return false;
     if(outputs.some(ref=>!fresh.document.artifacts.some(item=>same(item.content,ref))))return false;
@@ -191,7 +222,8 @@ export class DesktopCreationLiveStage {
   await this.entry.journal.visit(admission.task_session_id,event=>{if(event.event_id===source.action_event_id)action=event;if(event.event_id===source.decision_event_id)decision=event;if(event.payload.type==="user.message"||event.payload.type==="control.notice")latestIntent=event.sequence;});
   if(!action||action.payload.type!=="action.intent"||!decision||decision.payload.type!=="model.decision"||decision.payload.decision.type!=="command"||action.payload.operation_id!==admission.operation_id||action.payload.continuation_id!==source.continuation_id||action.payload.decision_event_id!==decision.event_id||digest(action)!==source.action_digest||digest(decision)!==source.decision_digest||digest(decision.payload.decision.input)!==source.command_input_digest)throw Error("creation_stage_original_action_mismatch");
   if(fresh) {
-   const auth=await this.authorization(state,!("kind" in admission.request)&&admission.request.pipeline_id==="asset.analysis"),head=await this.entry.journal.readHead(admission.task_session_id);
+   const pipeline="kind" in admission.request?undefined:admission.request.pipeline_id;
+   const auth=await this.authorization(state,pipeline==="asset.analysis"?"analysis":pipeline==="creation.compose"?"compose":"production"),head=await this.entry.journal.readHead(admission.task_session_id);
    if(!same(auth.source,source.authorization)||!same(auth.grant, {scope:admission.scope,...(admission.project_id?{project_id:admission.project_id}:{}),capabilities:auth.grant.capabilities,...creationAdmissionAuthorization(admission)})||!same(state.document,admission.document)||!same(state.session.execution_policy,source.execution_policy)||head?.continuation?.status!=="active"||head.continuation.active_action?.event_id!==action.event_id||latestIntent>decision.sequence)throw Error("creation_stage_authority_changed");
   }
   return admission;
@@ -201,7 +233,7 @@ export class DesktopCreationLiveStage {
   const local=command.tool.id==="creation.compose"&&command.tool.version==="1.0.0";
   if(!local&&!analysis&&(command.tool.id!=="pipeline.execute"||command.tool.version!=="1.0.0"))throw Error("creation_media_command_unsupported");
   const task_id=creationStageTaskId(state.session.task_session_id,binding.operation_id);
-  const auth=await this.authorization(state,analysis);
+  const auth=await this.authorization(state,analysis?"analysis":local?"compose":"production");
   const seriesCommand=command.input!==null&&typeof command.input==="object"&&!Array.isArray(command.input)&&command.input.kind==="series-production";
   const seriesOwner=!auth.original&&!analysis&&!local&&seriesCommand&&state.document.work_kind==="series"?await resolveSeriesAuthoringOwner({read:()=>this.entry.sessions.get(state.session.task_session_id),authorize:async()=>{
    const current=await this.entry.sessions.get(state.session.task_session_id);if(!current)throw Error("series_authoring_owner_changed");
@@ -395,7 +427,7 @@ export class DesktopCreationLiveStage {
    if(!admission||!("provider_receipt" in key)&&admission.task_session_id!==key.task_session_id)throw Error("creation_stage_original_missing");
    return this.verify(admission,false);
   };
-  return new CreationOperationService({store:this.entry.sessions.store,clock:this.entry.dependencies.clock,executionRoot:(state,input)=>this.executionRoot(state,input),authorization:{resolve:async id=>{const state=await this.entry.sessions.get(id);return state?(await this.authorization(state,true)).grant:undefined;}},port:{id:"desktop_pipeline",supports_idempotency_lookup:true,
+  return new CreationOperationService({store:this.entry.sessions.store,clock:this.entry.dependencies.clock,executionRoot:(state,input)=>this.executionRoot(state,input),authorization:{resolve:async (id,capability)=>{const state=await this.entry.sessions.get(id);return state?(await this.authorization(state,capability==="creation.compose"?"compose":capability===undefined||capability==="asset.analysis"?"analysis":"production")).grant:undefined;}},port:{id:"desktop_pipeline",supports_idempotency_lookup:true,
    submit:async({task_session_id,operation})=>{const admission=await resolve({task_session_id,operation_id:operation.id});await this.verify(admission,true);if(operation.admission_digest!==admission.identity_digest||operation.input_digest!==admission.input_digest||operation.command_input_digest!==(admission.source.kind==="stage"?admission.source.command_input_digest:undefined)||!same(operation.authorization,creationAdmissionAuthorization(admission)))throw Error("creation_stage_operation_mismatch");return this.entry.controller.dependencies.kernel.submit(admission);},
    lookup:async key=>this.entry.lookup(await resolve(key)),cancel:async key=>{const admission=await resolve(key);await this.entry.dependencies.kernel.cancel(admission.task_id);return this.entry.lookup(admission);}
   }});

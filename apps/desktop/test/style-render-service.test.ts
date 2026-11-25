@@ -9,6 +9,7 @@ import { ImmutableTemplateBundleLoader, StyleFontLoader, StylePlanePublisher } f
 import { TemplateRenderService } from "../src/utility/media/template-render-service.js";
 import { StyleSceneRenderService } from "../src/utility/media/style-scene-render-service.js";
 import { StylePlaneRenderService, type AuthorizedStylePlane } from "../src/utility/media/style-render-service.js";
+import { scDigest, systemFontFixture } from "../../../packages/resources/test/style-profile-fixture.js";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
@@ -77,6 +78,28 @@ it("persists original measured text and raster identity and verifies them after 
   expect(test.count()).toBe(1);
   const forged = await test.resources.putJson(test.value.budget.task_id, { renderer_id: "onepix.render-window", bounds: measured.bounds });
   await expect(new StylePlaneRenderService(test.options).verify(test.intent, forged, signal())).rejects.toThrow(/receipt/);
+});
+
+it("binds the stored system font to the original scene measurement", async () => {
+  const test = await setup();
+  const { pin, bytes } = systemFontFixture();
+  const resource = await test.resources.putDerivedFont(pin.resource.task_id, { bytes, displayName: pin.name, sourceKey: `system-font-${"a".repeat(64)}` }, async () => {});
+  test.value.scene.title_font_pin = { ...pin, resource };
+  const authority = { resolve: async () => {
+    const value = await test.options.authority.resolve();
+    return { budget: value.budget, context: value.context, profile: value.profile, scene: value.scene, work: value.work, timings: { title: value.timing } };
+  } };
+  const render = new StyleSceneRenderService({ ...test.options, authority });
+  const intent = { budget_id: test.value.budget.id, shot_id: test.value.scene.shot_id };
+  const result = await render.reconcile(intent, signal());
+  expect(result.status).toBe("ready");
+  if (result.status !== "ready") throw new Error("Expected an original scene capture");
+  expect(result.scene.layers.find(layer => layer.kind === "raster")).toMatchObject({
+    text: { measurement: { font_digests: [resource.digest, scDigest] } },
+  });
+  test.value.scene.title_font_pin.name = "Different face";
+  await expect(render.verify(intent, result.manifest_ref, signal())).rejects.toThrow(/font identity/u);
+  expect(test.count()).toBe(1);
 });
 
 it("recovers the original verified capture after artifact publication is interrupted", async () => {

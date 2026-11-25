@@ -2,14 +2,14 @@ import {comparisonPreviewsSchema,prepareAnalysisComparisons,verifyAnalysisCompar
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {canonicalCreationValue,creationAssetAnalysisEvidenceSchema,creationMaterializationProofSchema,sampledVideoJointObservationSchema,sampledVideoContinuityRequirements,sampledVideoShotId,createSampledVideoContinuity,type CreationAssetAnalysisInput,type CreationMaterializationProof,type CreationAssetAnalysisEvidence} from "@onepix/application";
-import {resourceRefSchema,taskIdSchema,requireVideoCreationDocument,type ResourceRef} from "@onepix/domain";
+import {creationDeliveryOutput,resourceRefSchema,taskIdSchema,requireVideoCreationDocument,type ResourceRef} from "@onepix/domain";
 import {sampledFramesSchema,sceneCutCandidatesSchema} from "@onepix/media";
 import {visionAnalysisRequestSchema,visionAnalysisResultSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import type {TaskResourceStore} from "@onepix/persistence";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import type {StandardMediaService} from "../standard/media-service.js";
-import {planTransitionSamples,planVideoFrameRange,verifyTransitionObservations} from "./creation-video-transitions.js";
+import {firstDeliveryFrame,frameTimestampMs,planTransitionSamples,planVideoFrameRange,verifyTransitionObservations} from "./creation-video-transitions.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const nativeSchema=z.object({schema_version:z.literal(3),comparison_previews:comparisonPreviewsSchema,task_id:taskIdSchema,input_digest:z.string(),source:creationMaterializationProofSchema,samples:sampledFramesSchema,cuts:sceneCutCandidatesSchema.optional(),resources:z.array(resourceRefSchema).min(1).max(12)}).strict();
@@ -23,9 +23,19 @@ function compositionDocument(admission:CreationAdmissionV2,input:CreationAssetAn
 function samplingOffsets(admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,cuts:z.infer<typeof sceneCutCandidatesSchema>){
  const document=compositionDocument(admission,input),count=Math.min(input.limits.max_frames,cuts.decoded_frames),durationMs=Number(BigInt(cuts.end_pts)-BigInt(cuts.start_pts))*cuts.time_base.numerator*1000/cuts.time_base.denominator;
  if(document){
-  if(Math.abs(document.brief.output.duration_frames-cuts.decoded_frames)>document.brief.output.duration_tolerance_frames)throw Error("analysis_continuity_output_clock_mismatch");
-  const declared=document.continuity?.requirements,requested=new Set(declared?.length?declared.flatMap(row=>row.shot_ids):document.shots.map(row=>row.id)),fps=document.brief.output.fps;
-  return [...new Set(document.timeline.clips.filter(clip=>requested.has(clip.shot_id)).map(clip=>Math.ceil((clip.start_frame+Math.floor((clip.duration_frames-1)/2))*1000*fps.denominator/fps.numerator)))].filter(ms=>ms<durationMs).slice(0,count);
+  const delivery=creationDeliveryOutput(document),authoredFps=document.brief.output.fps;
+  if(Math.abs(delivery.duration_frames-cuts.decoded_frames)>delivery.duration_tolerance_frames)throw Error("analysis_continuity_output_clock_mismatch");
+  const declared=document.continuity?.requirements,requested=new Set(declared?.length?declared.flatMap(row=>row.shot_ids):document.shots.map(row=>row.id));
+  const offsets=document.timeline.clips.filter(clip=>requested.has(clip.shot_id)).flatMap(clip=>{
+   const midpoint=clip.start_frame+Math.floor((clip.duration_frames-1)/2);
+   if(delivery===document.brief.output)return [frameTimestampMs(midpoint,authoredFps)];
+   const first=firstDeliveryFrame(clip.start_frame,authoredFps,delivery.fps);
+   const end=Math.min(cuts.decoded_frames,firstDeliveryFrame(clip.start_frame+clip.duration_frames,authoredFps,delivery.fps));
+   if(first>=end)return [];
+   const sample=Math.min(end-1,firstDeliveryFrame(midpoint,authoredFps,delivery.fps));
+   return [frameTimestampMs(sample,delivery.fps)];
+  });
+  return [...new Set(offsets)].filter(ms=>ms<durationMs).slice(0,count);
  }
  return Array.from({length:count},(_,index)=>Math.floor(durationMs*index/count));
 }
@@ -33,13 +43,13 @@ function scopedSamplePlan(admission:CreationAdmissionV2,input:CreationAssetAnaly
  if(!input.transition_frames&&!input.video_frame_range)return undefined;
  const document=compositionDocument(admission,input);
  if(!document)throw Error("analysis_video_scope_source_unsupported");
- const output=document.brief.output;
+ const output=creationDeliveryOutput(document);
  return input.transition_frames
-  ? planTransitionSamples(document.timeline.clips,output.fps,input.transition_frames,input.limits.max_frames)
+  ? planTransitionSamples(document.timeline.clips,document.brief.output.fps,input.transition_frames,input.limits.max_frames,output.fps)
   : planVideoFrameRange(input.video_frame_range!,output.fps,output.duration_frames,input.limits.max_frames);
 }
 function assertScopedSampleClock(admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,samples:z.infer<typeof sampledFramesSchema>,plan:NonNullable<ReturnType<typeof scopedSamplePlan>>){
- const output=compositionDocument(admission,input)!.brief.output;
+ const output=creationDeliveryOutput(compositionDocument(admission,input)!);
  if(Math.abs(samples.decoded_frames-output.duration_frames)>output.duration_tolerance_frames||!same(samples.frames.map(frame=>frame.frame_index),plan.frames))throw Error("analysis_scoped_frame_clock_mismatch");
 }
 function transitionPrompt(pairs:NonNullable<ReturnType<typeof scopedSamplePlan>>["pairs"]){

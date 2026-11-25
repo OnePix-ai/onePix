@@ -9,6 +9,22 @@ it("preserves each original logical alias of identical media on locked sound tra
  before.audio_tracks=[{id:"locked_repeated_sound",role:"source",locked:true,clips:[{id:"first_sound",artifact:{id:first.id,revision:first.revision},start_frame:0,duration_frames:30,source_in_frame:0,gain:1},{id:"repeated_sound",artifact:{id:alias.id,revision:alias.revision},start_frame:30,duration_frames:30,source_in_frame:0,gain:1}]}];
  const result=app.deriveProductionDocument(before,structuredClone(before),"preserve_original");expect(result.audio_tracks).toEqual(before.audio_tracks);expect(result.artifacts).toEqual(before.artifacts);
 });
+it("keeps the authored delivery rate when a producer rebuilds the timeline", () => {
+ const original = { ...creationFixture(), delivery_fps: { numerator: 24, denominator: 1 } };
+ const generated = creationFixture();
+ const result = app.deriveProductionDocument(original, generated, "preserve_delivery_rate");
+ expect(result.delivery_fps).toEqual({ numerator: 24, denominator: 1 });
+ expect(result.brief.output).toEqual(original.brief.output);
+ expect(result.timeline).toEqual(original.timeline);
+ expect(result.audio_tracks).toEqual(original.audio_tracks);
+});
+it("does not adopt a delivery rate supplied by the producer", () => {
+ const original = creationFixture();
+ const generated = { ...creationFixture(), delivery_fps: { numerator: 24, denominator: 1 } };
+ const result = app.deriveProductionDocument(original, generated, "keep_implicit_delivery_rate");
+ expect(result.delivery_fps).toBeUndefined();
+ expect(result.brief.output).toEqual(original.brief.output);
+});
 it("preserves the authored mix when production re-emits the same embedded audio source range",()=>{
  const before=creationFixture(),artifact={id:"local_video",revision:0};
  const clip={id:"embedded",artifact,start_frame:400,duration_frames:200,source_in_frame:0,gain:0.65};

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import {originalPipelineStyleBudget,historicalCompositionTitlePolicy,type HistoricalCompositionParent} from "../composition/historical-scene-policy.js";
 import { z } from "zod";
 import { canonicalCreationValue, compositionExecutionBindingSchema, compositionExecutionIntentSchema, compositionExecutionJournalSchema, defaultCompositionInputBytes, shortDramaFinalCompositionBudgetPolicy, snapshotResourceOwnerInput, type CompositionExecutionAttempt, type CompositionExecutionStage } from "@onepix/application";
-import { artifactRecordSchema, artifactRefSchema, findStyleComponent, resourceRefSchema, sha256Schema, styleAssetDependencies, styleSourceRevisionSchema, type ArtifactRecord, type StyleSourceRevision } from "@onepix/domain";
+import { artifactRecordSchema, artifactRefSchema, creationDeliveryOutput, findStyleComponent, resourceRefSchema, sha256Schema, styleAssetDependencies, styleSourceRevisionSchema, type ArtifactRecord, type StyleSourceRevision } from "@onepix/domain";
 import { compositionEvidenceSchema, mediaJobSchema, normalizedProbeSchema, planComposition, type CompositionEvidence, type CompositionJob, type MediaJob, type NormalizedProbe } from "@onepix/media";
 import { FfmpegMediaExecutor, verifiedMediaOutputSchema, type VerifiedMediaOutput } from "@onepix/media/node";
 import type { ArtifactStore, CompositionExecutionBinding, CompositionExecutionBudget, CompositionExecutionIntent, CompositionExecutionStore, CompositionExecutionVariant, CompositionThumbnailPolicy } from "@onepix/application";
@@ -260,7 +260,7 @@ export class CompositionExecutionService{
  #job(prepared:Pick<Prepared,"binding"|"job">,stage:CompositionExecutionStage,parent?:Committed):MediaJob{
   if(stage==="composition")return prepared.job;if(!parent)throw Error("Thumbnail requires verified composition");
   const policy=prepared.binding.thumbnail;
-  return mediaJobSchema.parse({kind:"compositionThumbnail",operation:"extract_verified_frame",video:parent.terminal.artifact,parent_frames:prepared.job.output_spec.duration_frames,frame:policy.frame,width:policy.width,height:policy.height,fit:policy.fit,output:policy.output});
+  return mediaJobSchema.parse({kind:"compositionThumbnail",operation:"extract_verified_frame",video:parent.terminal.artifact,parent_frames:creationDeliveryOutput(prepared.job.document).duration_frames,frame:policy.frame,width:policy.width,height:policy.height,fit:policy.fit,output:policy.output});
  }
  async #revalidate(prepared:Prepared,stage:CompositionExecutionStage,signal:AbortSignal,parent?:Committed):Promise<Prepared>{
   const {binding}=prepared;

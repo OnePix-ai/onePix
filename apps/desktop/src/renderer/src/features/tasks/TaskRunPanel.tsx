@@ -2,7 +2,7 @@ import { makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.
 import { VideoPlayer } from "../media/VideoPlayer.js";
 import {StyleExecutionStatus} from "./StyleExecutionStatus.js";
 import type { HistoryDetailV1, TaskSessionDetailViewV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
-import type { TaskId } from "@onepix/domain";
+import { creationDeliveryOutput, type TaskId } from "@onepix/domain";
 import { Archive, Download, RefreshCw } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 
@@ -214,10 +214,11 @@ export function TaskRunPanel({
   const preview=creation?.creation?.phase_preview;
   const output=creation?.creation_production?.final_video;
   const assessed=quality?.artifacts.find(ref=>ref.kind==="video"&&match(ref));
+  const currentFinal=current?.work_kind!=="video"||current.delivery_fps===undefined||creation?.creation?.phase==="completed";
   const source=assessed && quality ? {artifact:assessed,documentRevision:quality.work.revision} :
     preview&&match(preview.preview) ? {artifact:preview.preview,documentRevision:preview.document_revision} :
-    output&&match(output)&&current ? {artifact:output,documentRevision:current.revision} : undefined;
-  const fps=source&&current?.work_kind==="video"&&source.documentRevision===current.revision?current.brief.output.fps:undefined;
+    output&&match(output)&&current&&currentFinal ? {artifact:output,documentRevision:current.revision} : undefined;
+  const fps=source&&current?.work_kind==="video"&&source.documentRevision===current.revision?creationDeliveryOutput(current).fps:undefined;
   const orderedRuns = useMemo(() => [...runs].reverse(), [runKey]);
   if (runs.length === 0) return null;
 

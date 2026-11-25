@@ -358,8 +358,8 @@ export function AgentPlanningWorkspace({
             </p>
           ) : null}
           <label className="field-label" htmlFor="agent-goal">
-            <span>{t("agent.goal.label")}</span>
             <textarea
+              aria-label={t("agent.goal.label")}
               {...(goalTooLong ? { "aria-describedby": "agent-goal-error" } : {})}
               disabled={busy || executionActive || showReview}
               id="agent-goal"

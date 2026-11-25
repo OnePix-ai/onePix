@@ -8,9 +8,10 @@ import {analyzeCreationVideo,verifyCreationVideoEvidence} from "../../../../pack
 
 const signal=new AbortController().signal,hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const requirements=[{id:"children",kind:"character",shot_ids:["shot_1","shot_3"],invariants:"The same two children, age eight, in yellow jackets.",visual_inputs:[]},{id:"art",kind:"style",shot_ids:["shot_1","shot_2","shot_3"],invariants:"Watercolor cartoon throughout.",visual_inputs:[]}];
-function fixture(maxFrames=3){
+function fixture(maxFrames=3,deliveryFps?:number){
  const task_id="task_joint_analysis",session=`task_session_${"a".repeat(26)}`,document=creationFixture();
  document.brief.output={...document.brief.output,fps:{numerator:4,denominator:1},duration_frames:12};
+ if(deliveryFps!==undefined)document.delivery_fps={numerator:deliveryFps,denominator:1};
  document.shots.forEach((shot,index)=>shot.duration_frames=[1,7,4][index]!);
  document.timeline.clips.forEach((clip,index)=>Object.assign(clip,{start_frame:[0,1,8][index],duration_frames:[1,7,4][index]}));
  Object.assign(document,{continuity:{schema_version:1,visual_pins:[],voice_pins:[],requirements:structuredClone(requirements)}});
@@ -22,8 +23,9 @@ function fixture(maxFrames=3){
  const input=creationAssetAnalysisInputSchema.parse({schema_version:2,source,mode:"video",question:"Check the requested children, wardrobe and art style across their declared shots.",selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"vision"},authorization_digest:hash("scope"),limits:{...DEFAULT_CREATION_ANALYSIS_LIMITS,max_frames:maxFrames,max_provider_calls:1},deadline:"2026-10-02T00:02:00Z"});
  const proof=creationMaterializationProofSchema.parse({schema_version:2,source:input.source,target,task_session_id:session,work_id:document.id,role:"analysis-input",byte_count:3,media_type:"video/mp4",comparisons:[]}),admission={task_id,task_session_id:session,operation_id:"joint",document},calls:Array<Record<string,unknown>>=[],requests:VisionAnalysisRequest[]=[];
  let timestamps:number[]=[],response:unknown;
- const clock={source_digest:target.digest,time_base:{numerator:1,denominator:4},start_pts:"20",end_pts:"32",decoded_frames:12};
- const media={detectSceneCuts:async()=>({kind:"scene-cut-candidates",...clock,coverage:"full-decoded-clock",threshold:0.3,capped:false,candidates:[]}),sampleFrames:async(job:{timestamps_ms:number[];outputs:Array<{id:string}>})=>{timestamps=job.timestamps_ms;const frames=job.timestamps_ms.map((ms,index)=>{const bytes=new Uint8Array([index+10]),digest=createHash("sha256").update(bytes).digest("hex"),path=`samples/${index}.png`,frame_index=Math.floor(ms/250);artifactBytes.set(path,bytes);records.push({path,sha256:digest,size:bytes.length});return{requested_ms:ms,pts:String(20+frame_index),duration_ticks:"1",frame_index,artifact:artifactRefSchema.parse({schema_version:1,id:job.outputs[index]!.id,task_id,kind:"image",digest}),path,width:64,height:48};});return{kind:"sampled-frames",...clock,coverage:"sampled-only",frames};}};
+ const nativeFps=deliveryFps??4,decodedFrames=3*nativeFps;
+ const clock={source_digest:target.digest,time_base:{numerator:1,denominator:nativeFps},start_pts:"20",end_pts:String(20+decodedFrames),decoded_frames:decodedFrames};
+ const media={detectSceneCuts:async()=>({kind:"scene-cut-candidates",...clock,coverage:"full-decoded-clock",threshold:0.3,capped:false,candidates:[]}),sampleFrames:async(job:{timestamps_ms:number[];outputs:Array<{id:string}>})=>{timestamps=job.timestamps_ms;const frames=job.timestamps_ms.map((ms,index)=>{const bytes=new Uint8Array([index+10]),digest=createHash("sha256").update(bytes).digest("hex"),path=`samples/${index}.png`,frame_index=Math.floor(ms*nativeFps/1000);artifactBytes.set(path,bytes);records.push({path,sha256:digest,size:bytes.length});return{requested_ms:ms,pts:String(20+frame_index),duration_ticks:"1",frame_index,artifact:artifactRefSchema.parse({schema_version:1,id:job.outputs[index]!.id,task_id,kind:"image",digest}),path,width:64,height:48};});return{kind:"sampled-frames",...clock,coverage:"sampled-only",frames};}};
  const entry={dependencies:{artifacts:{get:async(_task:string,path:string)=>artifactBytes.get(path),list:async()=>records}},sessions:{get:async()=>({operations:[{id:"joint",provider_calls:calls}]})}};
  const lease={resolveVision:()=>({analyze:async(request:VisionAnalysisRequest)=>{requests.push(request);const output={adapter:{id:"fixture-vision",version:"1.0.0"},diagnostics:[],response_format:"json",response:response??{frames:timestamps.map((_,sample_index)=>({sample_index,description:["Cartoon children in yellow coats","Live action children","Live action adults"][sample_index]})),continuity:[{requirement_id:"children",dimension:"identity-age",status:maxFrames<3?"unavailable":"concern",sample_indices:maxFrames<3?[0]:[0,2],explanation:"The final sampled characters appear adult."},{requirement_id:"children",dimension:"clothing",status:maxFrames<3?"unavailable":"consistent",sample_indices:maxFrames<3?[0]:[0,2],explanation:"Yellow clothing in the examined samples."},{requirement_id:"art",dimension:"style",status:"concern",sample_indices:timestamps.map((_,i)=>i),explanation:"Cartoon and live action styles differ."}]}};const call={id:"call_joint",request_digest:hash(request),provider_task_id:task_id,capability:"vision",status:"succeeded",result_ref:await resources.putJson(task_id,{call_id:"call_joint",request_digest:hash(request),provider_task_id:task_id,output})};calls.push(call);return output;}})} as unknown as ProviderRegistryLease;
  const options={entry:()=>entry as never,resources:resources as never,media:media as never};
@@ -55,6 +57,13 @@ it("compares authenticated shot samples together with one accounted structured v
  expect(evidence.video).toMatchObject({frames:[{frame_index:0},{frame_index:4},{frame_index:9}],continuity:{policy_version:"sampled-continuity-v1",requirements:[{id:"children",shot_ids:["shot_1","shot_3"],sample_indices:[0,2],uncovered_shot_ids:[]},{id:"art",sample_indices:[0,1,2]}],observations:[{dimension:"identity-age",status:"concern",sample_indices:[0,2]},{dimension:"clothing",status:"consistent"},{dimension:"style",status:"concern"}]}});
  expect(evidence.provider_result_refs).toHaveLength(1);
  expect(await verifyCreationVideoEvidence(h.options,h.admission as never,h.input,evidence,signal)).toEqual(evidence);expect(h.requests).toHaveLength(1);
+});
+
+it("attributes actual delivered frames to the corresponding editorial shots",async()=>{
+ const h=fixture(3,2),evidence=await h.run();
+ expect(h.timestamps()).toEqual([0,1000,2500]);
+ expect(evidence.video).toMatchObject({decoded_frames:6,frames:[{frame_index:0},{frame_index:2},{frame_index:5}],continuity:{requirements:[{id:"children",sample_indices:[0,2],uncovered_shot_ids:[]},{id:"art",sample_indices:[0,1,2]}]}});
+ expect(await verifyCreationVideoEvidence(h.options,h.admission as never,h.input,evidence,signal)).toEqual(evidence);
 });
 
 it("retains short-shot coverage and records the shots omitted by the original frame limit",async()=>{
@@ -108,6 +117,22 @@ it("retains only sampled frame coverage for the requested segment",async()=>{
  const evidence=await h.run(original);
  expect(evidence.coverage).toEqual({kind:"sampled-video",sample_count:3,complete:false});
  expect(evidence.video).toMatchObject({frame_range:{start_frame:5,end_frame:8},frames:[{frame_index:5},{frame_index:6},{frame_index:7}],scenes:[{start_pts:"25",end_pts:"28",sample_indices:[0,1,2]}]});
+});
+
+it("reads a scoped frame range in the delivered video's frame clock",async()=>{
+ const h=fixture(3,8),original=h.scoped();h.input.video_frame_range={start_frame:20,end_frame:23};
+ h.response({frames:[0,1,2].map(sample_index=>({sample_index,description:"A sampled pose"})),continuity:[]});
+ const evidence=await h.run(original);
+ expect(h.timestamps()).toEqual([2500,2625,2750]);
+ expect(evidence.video).toMatchObject({decoded_frames:24,frame_range:{start_frame:20,end_frame:23},frames:[{frame_index:20},{frame_index:21},{frame_index:22}]});
+});
+
+it("keeps canonical cut identities while sampling adjacent delivery frames",async()=>{
+ const h=fixture(3,2),original=h.scoped();h.input.transition_frames=[8];
+ h.response({frames:[0,1].map(sample_index=>({sample_index,description:"Observed"})),continuity:[],transitions:[{cut_frame:8,status:"consistent",explanation:"The same cup remains visible."}]});
+ const evidence=await h.run(original);
+ expect(h.timestamps()).toEqual([1500,2000]);
+ expect(evidence.video).toMatchObject({frames:[{frame_index:3},{frame_index:4}],transitions:[{cut_frame:8,left_shot_id:"shot_2",right_shot_id:"shot_3",left_sample:0,right_sample:1,status:"consistent"}]});
 });
 
 it("keeps derived review images within the original provider input byte budget",async()=>{

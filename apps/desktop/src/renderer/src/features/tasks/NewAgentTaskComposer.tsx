@@ -256,7 +256,6 @@ export function NewAgentTaskComposer({
         {contextControls}
         <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
         <label className="field-label" htmlFor="new-agent-task-message">
-          <span>{t("agent.goal.label")}</span>
           <textarea
             aria-label={t("agent.goal.label")}
             disabled={settingsLocked}

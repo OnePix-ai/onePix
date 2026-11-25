@@ -23,6 +23,8 @@ describe("NewAgentTaskComposer", () => {
     const api={...composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send}),project:{importMessageImage} as unknown as OnePixApi["project"]};
     renderComposer(api,vi.fn(),<div><input aria-label="Name" /><select aria-label="Project" /></div>);
     const input=screen.getByRole("textbox",{name:"Describe what you want to create"});
+    expect(screen.queryByText("Describe what you want to create")).toBeNull();
+    expect(input.getAttribute("placeholder")).toBeTruthy();
     expect(fireEvent.paste(input,{clipboardData:{items:[],files:[]}})).toBe(true);
     const file=new File(["clipboard bytes"],"image.png",{type:"image/png"});
     expect(fireEvent.paste(input,{clipboardData:{items:[{kind:"file",type:file.type,getAsFile:()=>file}],files:[file]}})).toBe(false);

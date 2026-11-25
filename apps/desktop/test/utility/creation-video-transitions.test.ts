@@ -36,6 +36,20 @@ it("rejects non-cuts, gaps and windows beyond the authorized frame budget", () =
   expect(() => planTransitionSamples(clips, fps, [168, 1920], 3)).toThrow("analysis_transition_budget_exceeded");
 });
 
+it("rejects either cut around a shot with no frames in the delivery cadence", () => {
+  const brief = [
+    { shot_id: "opening", start_frame: 0, duration_frames: 1 },
+    { shot_id: "flash", start_frame: 1, duration_frames: 1 },
+    { shot_id: "ending", start_frame: 2, duration_frames: 10 },
+  ];
+  const authored = { numerator: 4, denominator: 1 };
+  const delivered = { numerator: 1, denominator: 1 };
+  for (const cut of [1, 2]) {
+    expect(() => planTransitionSamples(brief, authored, [cut], 2, delivered))
+      .toThrow("analysis_transition_delivery_pair_unavailable");
+  }
+});
+
 it("keeps findings tied to host-owned exact cuts and rejects invented or missing evidence", () => {
   const { pairs } = planTransitionSamples(clips, fps, [1920], 2);
   const finding = { cut_frame: 1920, status: "concern" as const, explanation: "The hand holding the cup changes across the cut." };

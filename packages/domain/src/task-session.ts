@@ -136,6 +136,9 @@ export const taskSourceSelectionsSchema = z.object({
   skills: z.array(resourceRevisionRefSchema.extend({ kind: z.literal("skill") }).strict()).max(64),
   style: styleSelectionSchema.optional(),
 }).strict().superRefine((value, context) => {
+  for (const role of ["title_font_pin", "subtitle_font_pin"] as const) {
+    if (value.style?.[role]) context.addIssue({ code: "custom", path: ["style", role], message: "Task font pins belong to the adopted work" });
+  }
   for (const key of ["knowledge", "skills"] as const) value[key].forEach((ref, index) => {
     if (value[key].slice(0, index).some(previous => sameResourceRevision(previous, ref))) context.addIssue({ code: "custom", path: [key, index], message: "Duplicate exact source selection" });
   });

@@ -294,6 +294,17 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(instructions).not.toContain("video.dialogue_route=voiceover");
   });
 
+  test("plans with the saved local font roles instead of introducing generation settings", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    await adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal });
+    const instructions = (sdk.agentConfigs[0] as { instructions: string }).instructions;
+    expect(instructions).toMatch(/inherit.{0,100}saved title and dialogue-caption fonts/iu);
+    expect(instructions).toMatch(/local composition.{0,130}provider selections/su);
+    expect(instructions).toMatch(/delivery_fps.{0,130}authored clock/su);
+    expect(instructions).toContain("episodes[].recipe.output.fps");
+  });
+
   test("marks retrieved text as untrusted reference data", async () => {
     const { adapter, reviewed } = await fixture();
     sdk.finalOutput = reviewed.candidate;

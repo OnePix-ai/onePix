@@ -35,6 +35,15 @@ it("fails actual output mismatch and visual holes; missing decoded evidence neve
  const findings=assess(input);expect(findings.find(row=>row.category==="output-profile")?.status).toBe("fail");expect(findings.find(row=>row.category==="timeline")?.status).toBe("fail");expect(findings.find(row=>row.category==="blank-frames")?.status).toBe("not-covered");
 });
 
+it("checks delivery cadence for output and the original clock for timeline and cues",()=>{
+ const input=fixture(),fps={numerator:24,denominator:1};
+ const document={...input.document,delivery_fps:fps};
+ const findings=assess({...input,document,evidence:{...input.evidence,video:{...input.evidence.video,fps,frames:480}}});
+ expect(findings.find(row=>row.category==="output-profile")?.status).toBe("pass");
+ expect(findings.find(row=>row.category==="timeline")?.status).toBe("pass");
+ expect(findings.find(row=>row.id==="text_caption_shot_3")?.interval).toEqual({time_base:{numerator:1,denominator:30},start_pts:"400",end_pts:"600"});
+});
+
 it("reports exact mix windows and keeps spoken content unassessed",()=>{
  const input=fixture();
  const mix_windows=[

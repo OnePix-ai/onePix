@@ -80,6 +80,14 @@ it("can resolve a retained V1 selection again without inventing new component ov
  expect(retained.title_font).toBe("smiley-sans");
 });
 
+it("retains exact role font pins and typography when resolving a V1 style",async()=>{
+ const {source}=await import("../../resources/test/style-profile-fixture.js"),{pinnedStyleSelection}=await import("../src/creation/resolved-style-plan.js");
+ const legacy=source(),original=fixture();
+ const typography={title_font_pin:{kind:"system" as const,name:"Songti SC",resource:{schema_version:1 as const,task_id:original.task_id,id:`res_${"a".repeat(26)}`,digest:"b".repeat(64)}},title_typography:{size_px:48},subtitle_typography:{italic:true}};
+ const input={...original,root:legacy.metadata.ref,neutral:legacy.metadata.ref,sources:[legacy],selection:{schema_version:1 as const,preset:{...legacy.metadata.ref,kind:"style" as const},...typography}};
+ expect(pinnedStyleSelection(buildResolvedStylePlan(input,digest))).toMatchObject(typography);
+});
+
 it("recompiles a pinned V1 source when the shared editor submits an empty component selection",async()=>{
  const {source}=await import("../../resources/test/style-profile-fixture.js"),{pinnedStyleSelection}=await import("../src/creation/resolved-style-plan.js");
  const legacy=source(),original=fixture();

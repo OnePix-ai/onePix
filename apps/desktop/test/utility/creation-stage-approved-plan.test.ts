@@ -4,7 +4,7 @@ import {creationAdmissionSchema,creationAdmissionIdentity,creationAdmissionAutho
 import {catalogFixture} from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import {authenticateCreationPreparationOwner} from "../../src/utility/resources/creation-preparation-owner.js";
 import {assertProductionPhaseIntent} from "../../src/utility/composition/production-phase-intent.js";
-import {createStandardInput} from "@onepix/application";
+import {createStandardInput,type CreationStateV2} from "@onepix/application";
 import {templateBundleRefSchema} from "@onepix/domain";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {compositionDigest as digest} from "../../src/utility/media/creation-composition-authority.js";
@@ -21,7 +21,7 @@ function fixture(defect="",project=false){
   const operation={id:admission.operation_id,status:"failed",input_digest:admission.input_digest,input_revision:admission.input_revision,document_revision:admission.document.revision,capability:"standard",resource_versions:document.resource_bindings,authorization:creationAdmissionAuthorization(admission)},operation_id=`approve_${digest(admission.operation_id)}`,receipt={operation_id,command_identity:digest({kind:"set_policy",task_session_id:id,operation_id,execution_policy:policy}),revision,document_revision:document.revision};
   return{admission,operation,receipt,binding:creationPlanningBindingSchema.parse({schema_version:2,agent_session_id:admission.source.kind==="approved_plan"?admission.source.bundle.agent_session_id:"",plan_id:`pln_${token.repeat(32)}`,bundle_digest:token.repeat(64),context_digest:"b".repeat(64),created_at:now,attempt:{schema_version:2,operation_id:`planning_${token}`,task_session_id:id,...ownership,document,input_revision:1,aggregate_revision:1,metadata_revision:1,resource_catalog_revision:0,journal_revision:9,request_digest:"a".repeat(64),created_at:now}})};
  };
- const old=approved("a",20),current=approved("b",30),records=[old.admission,current.admission],state={revision:40,document,session:{task_session_id:id,...ownership,execution_policy:policy,current_stage:"final"},operations:[old.operation,current.operation],receipts:[old.receipt,current.receipt]},metadata={task_session_id:id,...(project?{project_id}:{}),output_policy:"global",current_agent_session_id:current.binding.agent_session_id};
+ const old=approved("a",20),current=approved("b",30),records=[old.admission,current.admission],state={revision:40,document,session:{task_session_id:id,...ownership,execution_policy:policy,current_stage:"final",phase:"working"},operations:[old.operation,current.operation],receipts:[old.receipt,current.receipt]},metadata={task_session_id:id,...(project?{project_id}:{}),output_policy:"global",current_agent_session_id:current.binding.agent_session_id};
  if(defect==="duplicate"){const duplicate={...current.admission,operation_id:"duplicate"};duplicate.identity_digest=digest(creationAdmissionIdentity(duplicate));records.push(duplicate);state.operations.push({...current.operation,id:"duplicate",authorization:creationAdmissionAuthorization(duplicate)});const operation_id=`approve_${digest("duplicate")}`;state.receipts.push({...current.receipt,operation_id,command_identity:digest({kind:"set_policy",task_session_id:id,operation_id,execution_policy:policy}),revision:31});}
  if(defect==="stale-pointer")metadata.current_agent_session_id=old.binding.agent_session_id;
  if(defect==="missing-pointer")delete (metadata as Partial<typeof metadata>).current_agent_session_id;
@@ -34,10 +34,32 @@ function fixture(defect="",project=false){
   const grantInput={...initialInput,operation_id:"new_intent",user_event_id:"intent_user",initial_message:"New scope",original_owner:{source:"initialization",operation_id:initial.operation_id,identity_digest:initial.identity_digest}},grant={...grantInput,schema_version:2,created_at:now,identity_digest:digest(grantInput)};
   events.push({sequence:11,event_id:"intent_user",payload:{type:"user.message",text:grant.initial_message}},{sequence:12,event_id:"activation",payload:{type:"control.notice",text:`Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`}});vi.spyOn(FileCreationIntentStore.prototype,"get").mockResolvedValue(grant as never);
  }
+ if(defect==="local-recompose"||defect==="delivery-rate"){
+  const execution_policy={schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null};
+  const grantInput={...initialInput,operation_id:"new_intent",user_event_id:"intent_user",initial_message:"Give the opening title a larger font",document:structuredClone(document),execution_policy,retained_final_composition:true as const,creation_authorization:{...initialInput.creation_authorization,capabilities:["creation.compose","standard"]},original_owner:{source:"initialization",operation_id:initial.operation_id,identity_digest:initial.identity_digest}};
+  const grant={...grantInput,schema_version:2,created_at:now,identity_digest:digest(grantInput)};
+  events.push({sequence:11,event_id:"intent_user",payload:{type:"user.message",text:grant.initial_message}},{sequence:12,event_id:"activation",payload:{type:"control.notice",text:`Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`}});
+  vi.spyOn(FileCreationIntentStore.prototype,"get").mockResolvedValue(grant as never);
+  (state as {session:{execution_policy:CreationStateV2["session"]["execution_policy"]}}).session.execution_policy=execution_policy;
+  document.revision++;
+  if(defect==="delivery-rate")document.delivery_fps={numerator:24000,denominator:1001};
+  else document.style_selection={schema_version:1,title_typography:{size_px:72}};
+ }
  vi.spyOn(FileWorkspaceOwnerStore.prototype,"get").mockResolvedValue({original_sha256:initial.identity_digest,scope:project?{kind:"project",project_id}:{kind:"global"},task_id:"task_owner"} as never);
  const entry={dependencies:{root:"/private/tmp/onepix-current-approved",metadata:{get:async()=>metadata}},initializations:{get:async()=>initial},planning:{getBinding:async(agent:string)=>agent===old.binding.agent_session_id?old.binding:current.binding},admissions:{get:async(operation:string)=>records.find(record=>record.operation_id===operation)},journal:{visit:async(_id:string,visit:(event:unknown)=>void)=>events.forEach(visit)}};
  return{stage:new DesktopCreationLiveStage(entry as never,{} as never),state:state as never,current,metadata};
 }
+it.each(["local-recompose","delivery-rate"])("grants only local recomposition before approval with adopted media (%s)",async defect=>{
+ const h=fixture(defect),state=h.state as CreationStateV2;
+ const result=await h.stage.authorization(state,"compose");
+ expect(result.grant).toMatchObject({preplan_composition:true,approved_plan_revision:null,capabilities:["creation.compose"]});
+ await expect(h.stage.authorization(state)).rejects.toThrow("creation_stage_plan_not_approved");
+ const changed=structuredClone(state);
+ if(changed.document.work_kind!=="video")throw Error("Expected video fixture");
+ changed.document.timeline.clips[0]!.source_in_frame++;
+ await expect(h.stage.authorization(changed,"compose")).rejects.toThrow("creation_stage_plan_not_approved");
+});
+
 it("selects the current immutable approved bundle when historical roots reuse the same numeric revision",async()=>{
  const h=fixture(),result=await h.stage.authorization(h.state);expect(result.original?.operation_id).toBe(h.current.admission.operation_id);expect(result.original?.request).toEqual(h.current.admission.request);const view=await h.stage.approvedExecutionRequest(h.state);expect(view?.request).toEqual({kind:"standard",input:h.current.admission.request.input});expect(view).not.toHaveProperty("approval_id");
 });

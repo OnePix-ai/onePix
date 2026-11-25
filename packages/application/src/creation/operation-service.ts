@@ -27,7 +27,7 @@ import {
 export type { CreationOperationAuthorization, CreationOperationOutcome } from "./contracts.js";
 /** Implemented by trusted application input/approval stores, never by a model tool argument. */
 export interface CreationOperationAuthorizationPort {
-  resolve(taskSessionId: TaskSessionId): Promise<CreationOperationAuthorization | undefined>;
+  resolve(taskSessionId: TaskSessionId, capability?: string): Promise<CreationOperationAuthorization | undefined>;
 }
 /** Idempotency lookup is scoped exactly as submit: task session plus operation ID. */
 export type CreationOperationLookup = {
@@ -210,7 +210,7 @@ export class CreationOperationService {
     return parsed.operations.find(value => value.id === op.id)!;
   }
   private async admit(state: CreationStateV2, input: Omit<PrepareCreationOperationInput, keyof CreationOperationCommand>): Promise<CreationOperationAuthorization> {
-    const result = creationOperationAuthorizationSchema.safeParse(await this.authorization.resolve(state.session.task_session_id));
+    const result = creationOperationAuthorizationSchema.safeParse(await this.authorization.resolve(state.session.task_session_id, input.capability));
     if (!result.success) throw new CreationSessionError("AUTHORIZATION_DENIED");
     const grant = result.data;
     const session = state.session;
@@ -218,7 +218,15 @@ export class CreationOperationService {
     if (grant.scope !== session.scope || grant.project_id !== session.project_id || !grant.capabilities.includes(input.capability) || grant.input_revision !== input.input_revision) throw new CreationSessionError("AUTHORIZATION_DENIED");
     const policy = session.execution_policy;
     if (policy.mode === "direct" && policy.submitted_input_revision !== grant.input_revision) throw new CreationSessionError("AUTHORIZATION_DENIED");
-    if (policy.mode === "plan_review" && !(policy.approved_plan_revision === null && grant.approved_plan_revision === null && input.capability === "asset.analysis" && grant.preplan_analysis === true) && (policy.approved_plan_revision === null || policy.approved_plan_revision !== grant.approved_plan_revision)) throw new CreationSessionError("AUTHORIZATION_DENIED");
+    if (policy.mode === "plan_review") {
+      const localComposition = input.capability === "creation.compose" && grant.preplan_composition === true &&
+        !!grant.grant_digest && this.port.id === "desktop_pipeline" && input.stage === "final" &&
+        !!input.admission_digest && !!input.command_input_digest && input.estimated_cost?.kind === "known" && input.estimated_cost.microunits === 0;
+      const preplan = grant.approved_plan_revision === null && (localComposition || input.capability === "asset.analysis" && grant.preplan_analysis === true);
+      if (policy.approved_plan_revision === null ? !preplan : policy.approved_plan_revision !== grant.approved_plan_revision) {
+        throw new CreationSessionError("AUTHORIZATION_DENIED");
+      }
+    }
     if (canonicalCreationValue(input.resource_versions) !== canonicalCreationValue(state.document.resource_bindings)) throw new CreationSessionError("INVALID_STATE");
     return grant;
   }
@@ -267,7 +275,7 @@ export class CreationOperationService {
   }
   async reserveProviderCall(raw:z.infer<typeof creationProviderCallInputSchema>,verifyLocalUnsent?:(state:CreationStateV2,operation:CreationOperationV1,prior:CreationProviderCallV1)=>Promise<void>):Promise<{dispatch:boolean;call:CreationProviderCallV1}>{
     const input=parse(creationProviderCallInputSchema,raw),state=await this.state(input.task_session_id),op=this.operation(state,input.operation_id);
-    if(input.production_revision)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    if(input.production_revision||op.authorization.preplan_composition)throw new CreationSessionError("AUTHORIZATION_DENIED");
     const prior=op.provider_calls?.find(call=>call.id===input.call_id);
     const {task_session_id:_session,operation_id:_operation,call_id,...identity}=input;
     if(prior){
@@ -503,6 +511,7 @@ export class CreationOperationService {
       provider_id: this.port.id,
       authorization: {
         ...(grant.preplan_analysis?{preplan_analysis:true as const}:{}),
+        ...(grant.preplan_composition && input.capability === "creation.compose" ? {preplan_composition:true as const} : {}),
         ...(grant.parent_allowance?{parent_allowance:grant.parent_allowance}:{}),
         ...(grant.allowance_owner_digest?{allowance_owner_digest:grant.allowance_owner_digest}:{}),
         ...(grant.grant_digest ? {grant_digest:grant.grant_digest} : {}),

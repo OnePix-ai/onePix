@@ -3,7 +3,7 @@ import { captureVerifiedOutput, type VerifiedMediaOutputHook } from "./verified-
 import { createHash } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { artifactRefSchema, relativeArtifactPathSchema } from "@onepix/domain";
+import { artifactRefSchema, creationDeliveryOutput, relativeArtifactPathSchema } from "@onepix/domain";
 import type { ArtifactStore } from "@onepix/application";
 import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextEvidenceSchema, type CompositionAudioMixWindow, type CompositionEvidence } from "../contracts/composition.js";
 import { planComposition, type CompositionJob } from "../planning/composition.js";
@@ -16,17 +16,17 @@ import { mediaLimits } from "../contracts/policy.js";
 const canonical = (value: unknown) => JSON.stringify(value, (_key, item: unknown) => item && typeof item === "object" && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
-function movieTimescale(job: CompositionJob): string {
+function movieTimescale(fps: CompositionJob["output_spec"]["fps"], workId: string): string {
   const gcd = (left: bigint, right: bigint): bigint => {
     while (right) [left, right] = [right, left % right];
     return left;
   };
-  const fps = job.output_spec.fps, numerator = BigInt(fps.numerator), denominator = BigInt(fps.denominator);
+  const numerator = BigInt(fps.numerator), denominator = BigInt(fps.denominator);
   const reduced = numerator / gcd(numerator, denominator);
   // MP4 edit-list durations use the movie clock. Millisecond ticks can shorten
   // AAC content even while its audio track retains a 48 kHz time base.
   const scale = 48000n / gcd(48000n, reduced) * reduced;
-  if (scale > 2147483647n) throw new CompositionError("LIMIT", [job.work.id], "Exact movie clock exceeds the muxer's integer capacity");
+  if (scale > 2147483647n) throw new CompositionError("LIMIT", [workId], "Exact movie clock exceeds the muxer's integer capacity");
   return String(scale);
 }
 
@@ -60,7 +60,8 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   const presentation=io.context.compositionPresentationTitles?{explicitPresentationTitles:io.context.compositionPresentationTitles}:undefined;
   const expected = planComposition({ document: job.document, sources: job.sources, scenes: job.scenes, output: job.output },presentation);
   if (canonical(expected) !== canonical(job)) throw new CompositionError("INVALID", [job.work.id], "Composition numeric fields differ from the admitted document");
-  const movieClock = movieTimescale(job);
+  const delivery = creationDeliveryOutput(job.document);
+  const movieClock = movieTimescale(delivery.fps, job.work.id);
   const inputs = new Map<string, CompositionInput>(); const freshSources = [];
   const maxInputBytes = io.context.compositionMaxInputBytes ?? compositionLimits.maxAggregateInputBytes;
   let sourceBytes = 0;
@@ -153,24 +154,24 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   // The graph already supplies the finite exact video interval. A -frames:v
   // output limit can stop the transcode before the final AAC packet is drained.
   const argv = [...built.argv, ...(controlledAudio ? ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", controlledAudio.path] : []), "-filter_complex_script", graphPath, "-map", "[vout]", ...(controlledAudio ? ["-map", `${built.inputCount}:a:0`, "-c:a", "aac", "-ar", "48000", "-ac", "2"] : ["-an"]),
-    "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-video_track_timescale", String(job.output_spec.fps.numerator), "-movie_timescale", movieClock, "-movflags", "+faststart"];
+    "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-video_track_timescale", String(delivery.fps.numerator), "-movie_timescale", movieClock, "-movflags", "+faststart"];
   // The published owner still caps the whole operation. Give the final encode
   // time proportional to this verified timeline on slower desktop machines.
-  const seconds = job.output_spec.duration_frames * job.output_spec.fps.denominator / job.output_spec.fps.numerator;
+  const seconds = delivery.duration_frames * delivery.fps.denominator / delivery.fps.numerator;
   const path = await compositionProcess(io, argv, "mp4", Math.max(120_000, Math.ceil(seconds * 2_000)));
   const inspection = await new FfmpegProbeAdapter(io.runner).inspect(path, { correlationId: io.context.correlationId, cwd: io.workspace.work, signal: io.context.signal, countFrames: true });
   const video = inspection.probe.streams.find(stream => stream.codec_type === "video"); const audioStreams = inspection.probe.streams.filter(stream => stream.codec_type === "audio");
-  const fps = job.output_spec.fps;
+  const { fps, duration_frames, width, height } = delivery;
   const rate = video?.r_frame_rate?.match(/^(\d+)\/(\d+)$/u);
   const frameClock = await inspectFrameClock(io, path, "v:0", compositionLimits.maxFrames); const tb = inspection.timing.videoExact?.time_base;
   const exactClock = tb && frameClock.every((frame, i) => BigInt(frame.pts) * BigInt(tb.numerator) * BigInt(fps.numerator) === BigInt(i) * BigInt(fps.denominator) * BigInt(tb.denominator) && BigInt(frame.duration) * BigInt(tb.numerator) * BigInt(fps.numerator) === BigInt(fps.denominator) * BigInt(tb.denominator));
-  if (!video || video.width !== job.output_spec.width || video.height !== job.output_spec.height || video.codec_name !== "h264" || video.pixel_format !== "yuv420p" || !rate || BigInt(rate[1]!) * BigInt(fps.denominator) !== BigInt(rate[2]!) * BigInt(fps.numerator) || frameClock.length !== job.output_spec.duration_frames || Number(inspection.timing.videoExact?.decoded_frames) !== job.output_spec.duration_frames || !exactClock || audioStreams.length !== (job.audio.length ? 1 : 0) || inspection.probe.streams.length !== 1 + audioStreams.length) throw new CompositionError("OUTPUT_INVALID", [job.work.id], `Encoded composition profile mismatch (frames ${frameClock.length}/${job.output_spec.duration_frames}, rate ${video?.r_frame_rate}, exact clock ${Boolean(exactClock)}, audio streams ${audioStreams.length})`);
+  if (!video || video.width !== width || video.height !== height || video.codec_name !== "h264" || video.pixel_format !== "yuv420p" || !rate || BigInt(rate[1]!) * BigInt(fps.denominator) !== BigInt(rate[2]!) * BigInt(fps.numerator) || frameClock.length !== duration_frames || Number(inspection.timing.videoExact?.decoded_frames) !== duration_frames || !exactClock || audioStreams.length !== (job.audio.length ? 1 : 0) || inspection.probe.streams.length !== 1 + audioStreams.length) throw new CompositionError("OUTPUT_INVALID", [job.work.id], `Encoded composition profile mismatch (frames ${frameClock.length}/${duration_frames}, rate ${video?.r_frame_rate}, exact clock ${Boolean(exactClock)}, audio streams ${audioStreams.length})`);
   let audio: CompositionEvidence["audio"] = null;
   if (job.audio.length) {
     const stream = audioStreams[0]!;
     if (stream.codec_name !== "aac" || stream.sample_rate !== 48000 || stream.channels !== 2) throw new CompositionError("OUTPUT_INVALID", [job.work.id], "Encoded composition audio profile is invalid");
     const pcmPath = await compositionProcess(io, ["-i", path, "-map", "0:a:0", "-vn", "-c:a", "pcm_f32le", "-f", "f32le"], "f32");
-    const pcm = await boundedCompositionBytes(pcmPath); const content_samples = compositionSampleBoundary(job.output_spec.duration_frames, fps); const decoded_samples = pcm.length / 8;
+    const pcm = await boundedCompositionBytes(pcmPath); const content_samples = compositionSampleBoundary(job.output_spec.duration_frames, job.output_spec.fps); const decoded_samples = pcm.length / 8;
     const padding = decoded_samples - content_samples; let padding_peak = 0; let paddingSquare = 0;
     for (let offset = content_samples * 8; offset < pcm.length; offset += 4) { const sample = pcm.readFloatLE(offset); padding_peak = Math.max(padding_peak, Math.abs(sample)); paddingSquare += sample * sample; }
     const padding_rms = padding > 0 ? Math.sqrt(paddingSquare / (padding * 2)) : 0;
@@ -182,8 +183,8 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
   }
   const bytes = await boundedCompositionBytes(path, 512 * 1024 * 1024);
   const grayPath = await compositionProcess(io, ["-i", path, "-map", "0:v:0", "-an", "-vf", "scale=64:64:flags=area,format=gray", "-fps_mode", "passthrough", "-c:v", "rawvideo", "-pix_fmt", "gray", "-f", "rawvideo"], "gray");
-  const grayBytes = await boundedCompositionBytes(grayPath, job.output_spec.duration_frames * 64 * 64);
-  const decoded_visual = inspectDecodedLuminance({ bytes: grayBytes, clock: frameClock, time_base: tb!, output_digest: hash(bytes), expected_frames: job.output_spec.duration_frames, width: 64, height: 64 });
+  const grayBytes = await boundedCompositionBytes(grayPath, duration_frames * 64 * 64);
+  const decoded_visual = inspectDecodedLuminance({ bytes: grayBytes, clock: frameClock, time_base: tb!, output_digest: hash(bytes), expected_frames: duration_frames, width: 64, height: 64 });
   const evidence = Object.freeze(compositionEvidenceSchema.parse({ decoded_visual, schema_version: 1, work: job.work, video: { width: video.width, height: video.height, frames: frameClock.length, fps }, audio, motion, sources: freshSources, rasters: rasterEvidence }));
   if (io.context.signal.aborted) { const { MediaExecutionError, mediaDiagnostic } = await import("./media-executor.js"); throw new MediaExecutionError(mediaDiagnostic(io.context.correlationId, "MEDIA_CANCELLED", "Media process cancelled")); }
   const artifactPath = relativeArtifactPathSchema.parse(`media/${job.output.id}.mp4`);

@@ -3,7 +3,7 @@ import { creationFixture } from "../../../../packages/application/test/creation-
 import { unwrapResource } from "@onepix/application";
 import { creationStyleBindings, creationStyleBindingsCoverIntent, rebindCreationStyles, retainedCreationStyleRoot, resolveCreationStylePins } from "../../src/utility/task-session/creation-resources.js";
 import { readCreationManagedResourceDirectory, validateCreationResourceBindings } from "../../../../packages/node-engine/src/internal/utility/resources/creation-resource-discovery.js";
-import type { StyleSelection, TaskSessionV1 } from "@onepix/domain";
+import { resourceRefSchema, type StyleSelection, type TaskSessionV1 } from "@onepix/domain";
 const ref=(id:string)=>({kind:"style" as const,id,scope:{kind:"global" as const},revision:0,digest:"a".repeat(64)});
 const previous:StyleSelection={schema_version:1,preset:ref("old"),components:{layout:ref("old.layout"),brand:ref("old.brand"),art:null,camera:null}};
 const metadata={agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}} as unknown as TaskSessionV1;
@@ -40,6 +40,18 @@ it("replaces pinned components when a new preset is selected",()=>{
  expect(changed.style_selection).toEqual(selection);
  expect(changed.resource_bindings[0]?.dependencies).toEqual([ref("new.layout"),ref("new.brand")]);
 });
+it("retains an exact subtitle font and untouched formatting when changing the selected style",()=>{
+ const pin={kind:"system" as const,name:"Songti SC",resource:resourceRefSchema.parse({schema_version:1,id:`res_${"a".repeat(26)}`,task_id:"task_1",digest:"b".repeat(64)})};
+ const document={...creationFixture(),resource_bindings:[{ref:ref("old")}],style_selection:{...previous,subtitle_font_pin:pin,title_typography:{size_px:56},subtitle_typography:{size_px:30,color:"#123456"}}};
+ const selection:StyleSelection={schema_version:1,preset:ref("new"),subtitle_typography:{color:"#654321"}};
+ const changed=rebindCreationStyles(document,{pages:[],diagnostics:[],styleRoot:ref("new"),stylePins:[ref("new")],styleSelection:selection});
+ expect(changed.style_selection).toEqual({...selection,subtitle_font_pin:pin,title_typography:{size_px:56},subtitle_typography:{size_px:30,color:"#654321"}});
+});
+it("preserves the pinned component selection when readiness only edits typography for the same style root",()=>{
+ const document={...creationFixture(),resource_bindings:[{ref:ref("old")}],style_selection:previous};
+ const changed=rebindCreationStyles(document,{pages:[],diagnostics:[],styleRoot:ref("old"),stylePins:[ref("old")],styleSelection:{schema_version:1,subtitle_typography:{size_px:30}}});
+ expect(changed.style_selection).toEqual({...previous,subtitle_typography:{size_px:30}});
+});
 it("does not retain stale components when an older readiness producer supplies a changed root",()=>{
  const changed=rebindCreationStyles({...creationFixture(),resource_bindings:[{ref:ref("old")}],style_selection:previous},{pages:[],diagnostics:[],styleRoot:ref("new"),stylePins:[ref("new")]});
  expect(changed.style_selection).toBeUndefined();
@@ -51,6 +63,13 @@ it("retains the unique work root for unchanged task selections rather than follo
  expect(retainedCreationStyleRoot(metadata,next,document)).toBeUndefined();
  expect(retainedCreationStyleRoot(metadata,metadata,{...document,resource_bindings:[...document.resource_bindings,{ref:ref("ambiguous")}]})).toBeUndefined();
  expect(rebindCreationStyles(document,{pages:[],diagnostics:[],styleRoot:ref("old"),stylePins:[ref("old")]}).style_selection).toEqual(previous);
+});
+
+it("retains an explicit style root when a new intent changes only text formatting",()=>{
+ const document={...creationFixture(),resource_bindings:[{ref:ref("old")}],style_selection:previous};
+ const task={...metadata,agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[],style:previous}}};
+ const next={...task,agent_composition:{...task.agent_composition,source_selections:{...task.agent_composition.source_selections,style:{...previous,subtitle_typography:{italic:true}}}}};
+ expect(retainedCreationStyleRoot(task,next,document)).toEqual(ref("old"));
 });
 
 it("re-observes an inherited automatic style when a fresh creation intent is submitted",()=>{

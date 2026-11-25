@@ -63,6 +63,14 @@ export const outputSpecSchema = z.object({
   { message: "Output frame limit must be safe", path: ["duration_tolerance_frames"], params: { constraint: "output_frame_limit_unsafe" } },
 );
 export type OutputSpecV1 = z.infer<typeof outputSpecSchema>;
+export const deliveryFpsSchema = outputSpecSchema.shape.fps.refine(
+  ({ numerator, denominator }) => numerator <= 2147483647 && denominator <= 2147483647,
+  "Delivery frame rate must fit the video clock",
+);
+
+function deliveryFrameRatio(from: OutputSpecV1["fps"], to: OutputSpecV1["fps"]) {
+  return { numerator: BigInt(to.numerator) * BigInt(from.denominator), denominator: BigInt(to.denominator) * BigInt(from.numerator) };
+}
 
 const artifactBase = {
   id: identity,
@@ -130,6 +138,7 @@ export const creationCommonWorkSchema=z.object({schema_version:z.literal(2),id:i
 const documentShape=creationCommonWorkSchema.extend({
  work_kind:z.literal("video"),continuity:creationContinuitySchema.optional(),production:episodeProductionSchema.optional(),
  brief:creationCommonBriefSchema.extend({output:outputSpecSchema}).strict(),shots:z.array(shotSchema),
+ delivery_fps:deliveryFpsSchema.optional().describe("Frame rate of the rendered preview and export. Keep the authored timeline and audio clock unchanged."),
  timeline:z.object({clips:z.array(z.object({...clipFields,shot_id:identity}).strict()),transitions:z.array(creationTransitionSchema).optional()}).strict(),
  audio_tracks:z.array(creationAudioTrackSchema),
 }).strict();
@@ -166,6 +175,14 @@ export const creationDocumentConstraintSchema = z.enum([
 export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) => {
   const issue = (message: string, path?: (string | number)[], constraint?: z.infer<typeof creationDocumentConstraintSchema>) =>
     ctx.addIssue({ code: "custom", message, ...(path ? { path } : {}), ...(constraint ? { params: { constraint } } : {}) });
+  if (doc.delivery_fps) {
+    const output = doc.brief.output;
+    const { numerator, denominator } = deliveryFrameRatio(output.fps, doc.delivery_fps);
+    const limit = BigInt(output.duration_frames) + BigInt(output.duration_tolerance_frames);
+    if (limit * numerator > BigInt(Number.MAX_SAFE_INTEGER) * denominator) {
+      issue("Delivery frame limit must be safe", ["delivery_fps"], "output_frame_limit_unsafe");
+    }
+  }
   const unique = (ids: string[], label: string, constraint: z.infer<typeof creationDocumentConstraintSchema>, path: (index: number) => (string | number)[]) => {
     const seen = new Set<string>();
     ids.forEach((id, index) => { if (seen.has(id)) issue(`Duplicate ${label} identity`, path(index), constraint); seen.add(id); });
@@ -413,6 +430,19 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
   }
 });
 export type VideoCreationDocumentV2=z.infer<typeof videoCreationDocumentSchema>;
+
+/** Keep a constant delivery clock while covering the entire authored video and audio interval. */
+export function creationDeliveryOutput(document: Pick<VideoCreationDocumentV2, "brief" | "delivery_fps">): OutputSpecV1 {
+  const authored = document.brief.output;
+  const fps = document.delivery_fps;
+  if (!fps) return authored;
+  const { numerator, denominator } = deliveryFrameRatio(authored.fps, fps);
+  if (numerator === denominator) return authored;
+  const frames = (value: number) => Number((BigInt(value) * numerator + denominator - 1n) / denominator);
+  const duration_frames = frames(authored.duration_frames);
+  const duration_tolerance_frames = frames(authored.duration_frames + authored.duration_tolerance_frames) - duration_frames;
+  return outputSpecSchema.parse({ ...authored, fps, duration_frames, duration_tolerance_frames });
+}
 function commonArtifactIssues(doc:z.infer<typeof creationCommonWorkSchema>,ctx:z.RefinementCtx){
  const keys=new Set<string>(),states=new Map<string,number>(),byKey=new Map(doc.artifacts.map(artifact=>[refKey(artifact),artifact]));
  const indices = new Map(doc.artifacts.map((artifact, index) => [refKey(artifact), index]));

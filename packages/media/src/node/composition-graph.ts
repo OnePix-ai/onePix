@@ -1,3 +1,4 @@
+import { creationDeliveryOutput } from "@onepix/domain";
 import { compositionSampleBoundary, compositionLimits, CompositionError, type CompositionSourceEvidence } from "../contracts/composition.js";
 import type { CompositionJob } from "../planning/composition.js";
 
@@ -138,7 +139,10 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
     if (plane.kind !== "raster" || plane.coordinate_space !== "output") continue;
     const next = label(); graph.push(`[${current}][${rasterIndexes.get(plane.id)}:v:0]overlay=x=0:y=0:format=auto:enable='gte(n,${plane.start_frame})*lt(n,${plane.start_frame + plane.duration_frames})'[${next}]`); current = next;
   }
-  graph.push(`[${current}]format=yuv420p[vout]`);
+  const delivery = job.document.delivery_fps && creationDeliveryOutput(job.document);
+  // Sample the completed visual timeline at the delivery clock after every overlay.
+  const cadence = delivery ? `fps=fps=${delivery.fps.numerator}/${delivery.fps.denominator}:start_time=0:round=up:eof_action=pass,trim=end_frame=${delivery.duration_frames},` : "";
+  graph.push(`[${current}]${cadence}format=yuv420p[vout]`);
   const audioGraph: string[] = [];
   if (job.audio.length) appendAudioGraph(job, audioIndexes, audioGraph);
   return { argv, audioArgv, inputCount: index, graph: graph.join(";\n"), audioGraph: audioGraph.join(";\n") };

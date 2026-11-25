@@ -2,7 +2,7 @@ import { readRelevantKnowledge } from "../resources/relevant-knowledge.js";
 import { skillInvocationSources } from "../resources/skill-invocation-sources.js";
 import { creationAppliedResourceProof, parseCreationAppliedResources, creationResourceSelectionIntentSchema, currentCreationResourceChoices, type CreationResourceSelectionIntent, type CreationAppliedResourceV1, type CreationResourceContextIssue } from "@onepix/agent-contracts";
 import { ResourceOwnerError, readStyleDependencies, canonicalCreationValue, creationSessionSchema, snapshotResourceOwnerInput, unwrapResource, type CreationSessionV1, type ResourceOwnedRevision, type TaskSessionStore, type ResourceAccessContext } from "@onepix/application";
-import { currentTaskComposition, styleSelectionReferences, type StyleSelection, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
+import { currentTaskComposition, hasStyleComponentSelection, styleComponentSelection, styleFontOverrides, styleSelectionReferences, type StyleSelection, type TaskSourceSelections, type ResourceScope, type ResourceRevisionRef, sameResourceRevision, taskSessionSchema, type TaskSessionV1, type CreationStage, type CreationResourceSource } from "@onepix/domain";
 import { readSkillGuidance, TaskBoundSkillRuntime, SkillResourceOwner, ResourceSelectionResolver, type SkillRuntimeGrants, CreationResourceSourceReader, CREATION_RESOURCE_DEFAULT_PURPOSE, knowledgeResourceBodySchema } from "@onepix/library-management";
 import type { createDesktopCreationResourceSources } from "../resources/sources.js";
 import { z } from "zod";
@@ -73,15 +73,15 @@ export function rebindCreationStyles(document:CreationDocumentV2, ready:Creation
   const previous=document.resource_bindings.filter(binding=>!binding.target_shot_id&&binding.ref.kind==="style");
   const unchanged=previous.length===1&&bindings.length===1&&sameResourceRevision(previous[0]!.ref,bindings[0]!.ref);
   const {style_selection:oldSelection,...rest}=document;
-  const selection=ready.styleSelection??(unchanged?oldSelection:undefined);
-  const font=selection?.title_font??oldSelection?.title_font;
-  const styleSelection=font?{...(selection??{schema_version:1 as const}),title_font:font}:selection;
+  const selection=(hasStyleComponentSelection(ready.styleSelection)?ready.styleSelection:unchanged?oldSelection:undefined)??ready.styleSelection;
+  const font=styleFontOverrides(oldSelection,ready.styleSelection);
+  const styleSelection=selection||Object.keys(font).length?{...styleComponentSelection(selection),...font}:undefined;
   return {...rest,resource_bindings:[...document.resource_bindings.filter(binding=>binding.ref.kind!=="style"||binding.target_shot_id),...bindings],...(styleSelection?{style_selection:styleSelection}:{})};
 }
 export function retainedCreationStyleRoot(previous:TaskSessionV1,next:TaskSessionV1,document:CreationDocumentV2,original?:CreationResourceSelectionIntent):ResourceRevisionRef|undefined {
   const before=currentTaskComposition(previous.agent_composition)?.source_selections.style;
   const after=currentTaskComposition(next.agent_composition)?.source_selections.style;
-  if(canonicalCreationValue(before??null)!==canonicalCreationValue(after??null))return;
+  if(canonicalCreationValue(styleComponentSelection(before))!==canonicalCreationValue(styleComponentSelection(after)))return;
   const roots=document.resource_bindings.filter(binding=>binding.ref.kind==="style"&&!binding.target_shot_id);
   const root=roots.length===1?roots[0]!.ref:undefined;
   const automatic=currentCreationResourceChoices(original).find(choice=>choice.request.kind==="default"&&choice.request.resource_kind==="style");
@@ -236,11 +236,10 @@ export async function loadCreationResourceGuidance(input: {
     await input.prepareResource(readiness.rendering_fallback);stylePins.push(readiness.rendering_fallback);
   }
   const adopted=input.boundResources??[];
-  const adoptedStyle=!explicit.style?adopted.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id):undefined;
+  const adoptedStyle=!hasStyleComponentSelection(explicit.style)?adopted.find(binding=>binding.ref.kind==="style"&&!binding.target_shot_id):undefined;
   const boundStyle=input.boundStyleSelection;
-  const font=explicit.style?.title_font??boundStyle?.title_font;
-  const selection=explicit.style??boundStyle??(adoptedStyle?{schema_version:1 as const,preset:{...adoptedStyle.ref,kind:"style" as const}}:undefined);
-  const selectedStyle=selection&&font?{...selection,title_font:font}:selection;
+  const selection=[explicit.style,boundStyle].find(hasStyleComponentSelection)??(adoptedStyle?{schema_version:1 as const,preset:{...adoptedStyle.ref,kind:"style" as const}}:undefined)??explicit.style??boundStyle;
+  const selectedStyle=selection?{...styleComponentSelection(selection),...styleFontOverrides(readiness?.style_selection,boundStyle,explicit.style)}:undefined;
   const neutralStyle=selectedStyle?.preset===null?(await host.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral")?.metadata.ref:undefined;
   const requests = (["style", "skill", "knowledge"] as const).flatMap<import("@onepix/library-management").ResourceSelectionRequest>(kind => {
     const explicitRefs=kind==="knowledge"?explicit.knowledge:kind==="skill"?explicit.skills:[];

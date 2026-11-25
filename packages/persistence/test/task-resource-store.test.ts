@@ -129,6 +129,24 @@ describe("TaskResourceStore", () => {
     let checks=0;await expect(store.putDerivedMedia(TASK_B,{bytes:WAV,mediaType:"audio/wav",displayName:"denied.wav"},async()=>{if(++checks>=2)throw Error("revoked");})).rejects.toThrow();
   });
 
+  it("retains native font bytes without adding fonts to user media imports", async () => {
+    const bytes = Buffer.from("wOFF-font");
+    const admit = async () => {};
+    const input = { bytes, displayName: "宋体-简", sourceKey: `system-font-${"a".repeat(64)}` };
+    const reference = await store.putDerivedFont(TASK_A, input, admit);
+    expect(await store.putDerivedFont(TASK_A, input, admit)).toEqual(reference);
+    const alias = `system-font-${"b".repeat(64)}`;
+    expect(await store.putDerivedFont(TASK_A, { ...input, sourceKey: alias }, admit)).toEqual(reference);
+    expect(await store.lookupDerivedFont(TASK_A, input.sourceKey)).toEqual({ reference, displayName: "宋体-简" });
+    expect(await store.lookupDerivedFont(TASK_A, alias)).toEqual({ reference, displayName: "宋体-简" });
+    expect(await store.lookupDerivedFont(TASK_B, input.sourceKey)).toBeUndefined();
+    expect(await store.resolve(reference)).toMatchObject({ bytes: new Uint8Array(bytes), mediaType: "font/woff", displayName: input.displayName });
+    const source = await openedSource(sourcePath, "font/woff");
+    try {
+      await expect(store.import(TASK_A, source.source)).rejects.toThrow();
+    } finally { await source.close(); }
+  });
+
   it("imports a bounded document through the document sibling and preserves media limits",async()=>{
     const bytes=Buffer.alloc(17*1024*1024,32);bytes.write("%PDF-1.7");await writeFile(sourcePath,bytes);
     const opened=await openedSource(sourcePath,"application/pdf");

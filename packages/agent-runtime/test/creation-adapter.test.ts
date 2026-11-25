@@ -875,22 +875,118 @@ it("sends canonical style exclusivity and inheritance semantics in the real pipe
   expect(instructions).toContain("authoring.style and authoring.style_selection are mutually exclusive");
   expect(instructions).toContain("omit both to inherit the current work's complete style selection");
 });
-it.each([
-  [undefined, "得意黑", "smiley-sans"],
-  ["zhuque-fangsong", "马善政毛笔楷体", "ma-shan-zheng"],
-] as const)("persists a scoped title-font proposal with the existing pinned style (previous font: %s)", async (previousFont, fontName, fontId) => {
+it("grounds font comparisons in the available search command and its observed alternatives", async () => {
   const current = turn();
-  const preset = { kind: "style" as const, id: "style_demo", scope: { kind: "global" as const }, revision: 2, digest: "a".repeat(64) };
-  current.messages = [{ role: "user", text: `把片头字体改成${fontName}`, previews: [] }];
-  current.document.style_selection = { schema_version: 1, preset, components: { brand: null, camera: null }, ...(previousFont ? { title_font: previousFont } : {}) };
-  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: `使用${fontName}。`, document: { style_selection: { title_font: fontId } } }]);
-  const decision = await adapter(port).decide(current, options());
-  expect(decision).toMatchObject({ type: "revise_document", document: { style_selection: { schema_version: 1, preset, components: { brand: null, camera: null }, title_font: fontId } } });
-  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
-  for (const id of ["smiley-sans", "zcool-kuaile", "lxgw-marker-gothic", "zhuque-fangsong", "noto-sans-sc"]) expect(instructions).toContain(id);
-  if (fontId === "ma-shan-zheng") expect(instructions).toContain("ma-shan-zheng 马善政毛笔楷体 (brush calligraphy for folklore, period titles, and old maps)");
-  expect(instructions).toContain("Persist the title font with revise_document before requesting a plan or calling pipeline.execute");
+  const tool = { id: "creation.fonts.search", version: "1.0.0" };
+  current.tools = [{ tool, description: "Search renderable local fonts", side_effect: "local-read", input_schema: { type: "object" } }];
+  current.messages = [{ role: "user", text: "片头想用未安装一号，帮我比较几款类似的内置与系统字体", previews: [] }];
+  const input = { schema_version: 1, query: "未安装一号" };
+  const output = {
+    schema_version: 1, query: input.query,
+    matches: [
+      { id: "zhuque-fangsong", name: "朱雀仿宋", source: "packaged", match: "related" },
+      { id: `system-font-${"a".repeat(64)}`, name: "仿宋", source: "system", match: "related" },
+    ],
+  };
+  const proposal = { schema_version: 2, type: "command", tool, input, assistant_message: "查找同名字体和本机替代字体。" };
+  const comparison = { ...reply, assistant_message: "本机未找到未安装一号。可选内置朱雀仿宋或系统仿宋。" };
+  const port = new CountingPort([proposal, comparison]);
+  const creator = adapter(port);
+  await expect(creator.decide(current, options())).resolves.toEqual(proposal);
+  expect(payload(port.calls[0]!.prompt).available_tools).toEqual(current.tools);
+  current.observations = [{ operation_id: "font-search-one", tool, status: "succeeded", output }];
+  await expect(creator.decide(current, options())).resolves.toEqual(comparison);
+  expect(payload(port.calls[1]!.prompt).evidence.observations).toEqual(current.observations);
+  const instructions = port.calls[1]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toMatch(/creation\.fonts\.search.{0,130}exact family names.{0,70}style keywords/su);
+  expect(instructions).toMatch(/alternatives.{0,180}without silently substituting/su);
 });
+it("keeps a pinned opening font when changing the dialogue-caption font and continuing the work", async () => {
+  const current = turn();
+  const tool = { id: "creation.fonts.pin", version: "1.0.0" };
+  const previousSelection = {
+    schema_version: 1 as const,
+    preset: { kind: "style" as const, id: "style_demo", scope: { kind: "global" as const }, revision: 2, digest: "a".repeat(64) },
+    components: { brand: null },
+    title_font_pin: { kind: "packaged" as const, id: "zhuque-fangsong" as const, digest: "b".repeat(64), name: "朱雀仿宋" },
+  };
+  current.document.style_selection = previousSelection;
+  current.messages = [{ role: "user", text: "用苹方给对白字幕，片头字体照旧", previews: [] }];
+  const pin = {
+    kind: "system" as const, name: "苹方",
+    resource: { schema_version: 1 as const, task_id: `task_${"b".repeat(26)}`, id: `res_${"c".repeat(26)}`, digest: "c".repeat(64) },
+  };
+  const receipt = { operation_id: "pin-dialogue", tool, status: "succeeded" as const, output: { schema_version: 1, pin } };
+  current.observations = [receipt];
+  const proposal = { schema_version: 2, type: "revise_document", assistant_message: "将对白字幕设为苹方。", document: { style_selection: { subtitle_font_pin: pin } } };
+  const port = new CountingPort([proposal, { ...proposal, assistant_message: "继续制作。", document: { brief: { title: "雪地" } } }]);
+  const creator = adapter(port);
+  const decision = await creator.decide(current, options());
+  const savedSelection = { ...previousSelection, subtitle_font_pin: pin };
+  expect(decision).toMatchObject({ type: "revise_document", document: { style_selection: savedSelection } });
+  if (decision.type !== "revise_document") throw Error("Expected an edit to the font selection");
+  expect(payload(port.calls[0]!.prompt).evidence.observations).toEqual([receipt]);
+  current.document = decision.document;
+  current.messages.push({ role: "user", text: "继续", previews: [] });
+  current.observations = [];
+  await expect(creator.decide(current, options())).resolves.toMatchObject({ document: { style_selection: savedSelection, brief: { title: "雪地" } } });
+  expect(payload(port.calls[1]!.prompt).current_document.style_selection).toEqual(savedSelection);
+});
+it("updates scoped title and caption typography while retaining the other values", async () => {
+  const current = turn();
+  const previousSelection = {
+    schema_version: 1 as const,
+    title_typography: { color: "#E2C596", size_px: 72, weight: 400 },
+    subtitle_typography: { color: "#FFFFFF", size_px: 36, italic: true },
+  };
+  current.document.style_selection = previousSelection;
+  current.messages = [{ role: "user", text: "片头用 80 像素加粗，字幕用浅黄正体，其他不变", previews: [] }];
+  const port = new CountingPort([{
+    schema_version: 2, type: "revise_document", assistant_message: "片头调整为 80 像素粗体，字幕改为浅黄正体。",
+    document: { style_selection: { title_typography: { size_px: 80, weight: 700 }, subtitle_typography: { color: "#FFF0AB", italic: false } } },
+  }]);
+  await expect(adapter(port).decide(current, options())).resolves.toMatchObject({
+    type: "revise_document", document: { style_selection: {
+      schema_version: 1,
+      title_typography: { color: "#E2C596", size_px: 80, weight: 700 },
+      subtitle_typography: { color: "#FFF0AB", size_px: 36, italic: false },
+    } },
+  });
+  expect(current.document.style_selection).toEqual(previousSelection);
+  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toMatch(/typography-only edits.{0,130}require no font search or pin/isu);
+  expect(instructions).toMatch(/recommendations alone.{0,130}apply.{0,100}user adopts or delegates/isu);
+});
+it.each(["把成片输出帧率改成 29.97 fps", "导出29.97fps"])("persists an exact requested delivery FPS across continuation (%s)", async text => {
+  const current = turn();
+  current.document = creationFixture();
+  current.messages = [{ role: "user", text, previews: [] }];
+  const original = structuredClone(current.document);
+  const delivery_fps = { numerator: 30000, denominator: 1001 };
+  const port = new CountingPort([
+    { schema_version: 2, type: "revise_document", assistant_message: "保存 29.97 fps 交付帧率。", document: { delivery_fps } },
+    { schema_version: 2, type: "revise_document", assistant_message: "更新作品标题。", document: { brief: { title: "山中" } } },
+  ]);
+  const creator = adapter(port);
+  const decision = await creator.decide(current, options());
+  if (decision.type !== "revise_document") throw Error("Expected a delivery frame rate edit");
+  expect(decision.document).toEqual({ ...original, delivery_fps, revision: original.revision + 1 });
+  current.document = decision.document;
+  current.messages = [{ role: "user", text: "继续，作品名为山中", previews: [] }];
+  await expect(creator.decide(current, options())).resolves.toMatchObject({ document: { delivery_fps, brief: { ...original.brief, title: "山中" } } });
+  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toContain("23.976=24000/1001, 29.97=30000/1001, 59.94=60000/1001");
+  expect(instructions).toMatch(/delivery_fps.{0,180}brief\.output\.fps/su);
+  expect(payload(port.calls[1]!.prompt).current_document.delivery_fps).toEqual(delivery_fps);
+});
+
+it.each([null, { numerator: 60 }])("requires a complete delivery rate when explicitly changing it (%j)", async delivery_fps => {
+  const current = turn();
+  current.document = { ...creationFixture(), delivery_fps: { numerator: 24, denominator: 1 } };
+  const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "更新交付帧率。", document: { delivery_fps } }]);
+  await expect(adapter(port).decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+});
+
 it("explains exact workflow identities in real model-visible selections and creation instructions", async () => {
  const noDispatch=async():Promise<never>=>{throw Error("Contract inspection cannot execute");};
  const registry=new AgentCommandRegistry([createPipelineCommandDefinition({start:noDispatch})]);

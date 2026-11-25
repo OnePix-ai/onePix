@@ -27,7 +27,10 @@ export function validateProductionProjection(raw:z.infer<typeof projectionInputS
  if(current.id!==prepared.id||current.shots.length!==prepared.shots.length||current.shots.some((shot,index)=>shot.id!==canonical.shots[index]?.id)||productionPhaseTargets(current).some(target=>!target_seal.targets.some(original=>same(original,target))))throw new ProductionProjectionViolation("production_plan_target_expansion_denied");
  if(current.shots.some((shot,index)=>!same(shot.candidates,prepared.shots[index]?.candidates)))throw new ProductionProjectionViolation("production_plan_candidate_pins_changed");
  if(!same(current.continuity,prepared.continuity)||current.shots.some((shot,index)=>!same(shot.continuity,prepared.shots[index]?.continuity)))throw new ProductionProjectionViolation("production_plan_continuity_pins_changed");
- if(!same(current.resource_bindings,prepared.resource_bindings))throw new ProductionProjectionViolation("production_plan_resource_pins_changed");
+ // A feedback projection can format the admitted faces. Font resources come from the original work.
+ if(!same(current.resource_bindings,prepared.resource_bindings)||
+    !same(current.style_selection?.title_font_pin,prepared.style_selection?.title_font_pin)||
+    !same(current.style_selection?.subtitle_font_pin,prepared.style_selection?.subtitle_font_pin))throw new ProductionProjectionViolation("production_plan_resource_pins_changed");
  if(!same(current.brief.output,canonical.output))throw new ProductionProjectionViolation("production_plan_original_output_changed");
  const changed=!same({...current,revision:prepared.revision},prepared);
  if(changed&&!input.feedback_event_ids.length)throw new ProductionProjectionViolation("production_plan_feedback_authority_required");

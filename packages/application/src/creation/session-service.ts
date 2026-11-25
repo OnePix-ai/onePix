@@ -11,6 +11,8 @@ import {
   canAdvanceCreationStage,
   creationDocumentSchema,
   resourceRefSchema,
+  styleComponentSelection,
+  styleFontOverrides,
   taskSessionIdSchema,
   type CreationDocumentV2,
   type AssetPreparationPlanV1,
@@ -118,8 +120,8 @@ export function assertCreationProposal(before: CreationDocumentV2, after: Creati
     if(scoped&&canonicalCreationValue([...requirement.shot_ids].sort())!==canonicalCreationValue([...next.shot_ids].sort()))throw new CreationSessionError("INVALID_STATE",[requirement.id],"locked_continuity_scope");
     if(nativeRealized&&canonicalCreationValue(requirement.preparation)!==canonicalCreationValue(next.preparation??null)||realized.some(input=>!next.visual_inputs.some(value=>canonicalCreationValue(value)===canonicalCreationValue(input))))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
     if(requirement.kind==="style"&&before.style_selection){
-      const {title_font:_previousFont,...previousPins}=before.style_selection;
-      const {title_font:_currentFont,...currentPins}=after.style_selection??{schema_version:1};
+      const previousPins=styleComponentSelection(before.style_selection);
+      const currentPins=styleComponentSelection(after.style_selection);
       if(canonicalCreationValue(previousPins)!==canonicalCreationValue(currentPins))throw new CreationSessionError("INVALID_STATE",[requirement.id]);
     }
     for(const shotId of scoped?requirement.shot_ids:[]){
@@ -389,8 +391,9 @@ export class CreationSessionService {
       if(state.document.work_kind!=="video")throw new CreationSessionError("INVALID_STATE");
       const { continuity: _continuity, production: _production, style_selection: previousSelection, ...original } = state.document;
       const selected = input.style ? input.style.selection : previousSelection;
+      const font = styleFontOverrides(previousSelection, input.style?.selection);
       // The next generation creates a new shot graph; old per-shot pins have no owner in it.
-      const selection = selected ? { ...selected } : undefined;
+      const selection = selected || Object.keys(font).length ? { ...styleComponentSelection(selected), ...font } : undefined;
       if (selection) delete selection.shots;
       const bindings = original.resource_bindings.filter(binding => binding.target_shot_id === undefined &&
         (input.style === undefined || binding.ref.kind !== "style"));
@@ -438,7 +441,8 @@ export class CreationSessionService {
         if(input.document.work_kind!=="video")throw new CreationSessionError("INVALID_STATE");
         state.session.phase="working";delete state.session.pending_review;
         state.pending_continuity_analysis={pipeline_operation_id:operation.id,document_revision:input.document.revision,...(input.adoption_journal_revision!==undefined?{adoption_journal_revision:input.adoption_journal_revision}:{})};
-      }else if (canAdvanceCreationStage(state.session.execution_policy, "final", input.document.revision)) {
+      }else if (operation.capability === "creation.compose" && operation.authorization.preplan_composition === true ||
+          canAdvanceCreationStage(state.session.execution_policy, "final", input.document.revision)) {
         state.session.phase = "completed";
         delete state.session.pending_review;
       } else {

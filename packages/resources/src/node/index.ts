@@ -21,10 +21,10 @@ export {
   isLocalServiceCapability,
   type LocalServiceSettings,
 } from "./local-service-capability.js";
-export { StyleFontLoader, type LoadedStyleFont } from "./style-font-loader.js";
+export { getPackagedStyleFont, StyleFontLoader, type LoadedStyleFont } from "./style-font-loader.js";
 export {
   prepareStyleScene, styleSceneInputSchema,
-  type PreparedStyleScene, type PreparedStyleTextPlane, type StylePixelRect, type StyleSceneInput,
+  type LoadTaskStyleFont, type PreparedStyleScene, type PreparedStyleTextPlane, type StylePixelRect, type StyleSceneInput,
 } from "./style-profile-compiler.js";
 export { StylePlanePublisher } from "./style-plane-publisher.js";
 export { StyleSourceValidator } from "./style-source-validator.js";

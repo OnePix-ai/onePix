@@ -15,8 +15,17 @@ interface TransitionObservation {
   readonly explanation: string;
 }
 
-function frameTimestamps(frames: readonly number[], fps: FrameRate) {
-  return frames.map(frame => Math.ceil(frame * 1000 * fps.denominator / fps.numerator));
+export function frameTimestampMs(frame: number, fps: FrameRate): number {
+  return ceilRatio(BigInt(frame) * 1000n * BigInt(fps.denominator), BigInt(fps.numerator));
+}
+
+function ceilRatio(numerator: bigint, denominator: bigint): number {
+  return Number((numerator + denominator - 1n) / denominator);
+}
+
+export function firstDeliveryFrame(authoredFrame: number, authored: FrameRate, delivery: FrameRate): number {
+  return ceilRatio(BigInt(authoredFrame) * BigInt(authored.denominator) * BigInt(delivery.numerator),
+    BigInt(authored.numerator) * BigInt(delivery.denominator));
 }
 
 export function planVideoFrameRange(range: { start_frame: number; end_frame: number }, fps: FrameRate, durationFrames: number, maxFrames: number) {
@@ -27,10 +36,10 @@ export function planVideoFrameRange(range: { start_frame: number; end_frame: num
   const count = Math.min(maxFrames, length);
   const frames = Array.from({ length: count }, (_, index) => range.start_frame +
     (count === 1 ? Math.floor((length - 1) / 2) : Math.floor(index * (length - 1) / (count - 1))));
-  return { frames, timestamps_ms: frameTimestamps(frames, fps), pairs: [] as TransitionPair[] };
+  return { frames, timestamps_ms: frames.map(frame => frameTimestampMs(frame, fps)), pairs: [] as TransitionPair[] };
 }
 
-export function planTransitionSamples(clips: readonly Clip[], fps: FrameRate, cuts: readonly number[], maxFrames: number) {
+export function planTransitionSamples(clips: readonly Clip[], fps: FrameRate, cuts: readonly number[], maxFrames: number, delivery: FrameRate = fps) {
   const sortedClips = [...clips].sort((left, right) => left.start_frame - right.start_frame);
   const boundaries = cuts.map(cut => {
     const index = sortedClips.findIndex(clip => clip.start_frame === cut);
@@ -39,18 +48,24 @@ export function planTransitionSamples(clips: readonly Clip[], fps: FrameRate, cu
     if (!left || !right || left.shot_id === right.shot_id || left.start_frame + left.duration_frames !== cut) {
       throw Error("analysis_transition_boundary_unavailable");
     }
-    return { cut_frame: cut, left_shot_id: left.shot_id, right_shot_id: right.shot_id };
+    const rightFrame = firstDeliveryFrame(cut, fps, delivery);
+    const leftFrame = rightFrame - 1;
+    if (leftFrame < firstDeliveryFrame(left.start_frame, fps, delivery) ||
+        rightFrame >= firstDeliveryFrame(right.start_frame + right.duration_frames, fps, delivery)) {
+      throw Error("analysis_transition_delivery_pair_unavailable");
+    }
+    return { cut_frame: cut, left_shot_id: left.shot_id, right_shot_id: right.shot_id, leftFrame, rightFrame };
   });
-  const frames = [...new Set(cuts.flatMap(cut => [cut - 1, cut]))].sort((left, right) => left - right);
+  const frames = [...new Set(boundaries.flatMap(({ leftFrame, rightFrame }) => [leftFrame, rightFrame]))].sort((left, right) => left - right);
   if (frames.length > maxFrames) throw Error("analysis_transition_budget_exceeded");
-  const pairs: TransitionPair[] = boundaries.map(boundary => ({
+  const pairs: TransitionPair[] = boundaries.map(({ leftFrame, rightFrame, ...boundary }) => ({
     ...boundary,
-    left_sample: frames.indexOf(boundary.cut_frame - 1),
-    right_sample: frames.indexOf(boundary.cut_frame),
+    left_sample: frames.indexOf(leftFrame),
+    right_sample: frames.indexOf(rightFrame),
   }));
   return {
     frames,
-    timestamps_ms: frameTimestamps(frames, fps),
+    timestamps_ms: frames.map(frame => frameTimestampMs(frame, delivery)),
     pairs,
   };
 }

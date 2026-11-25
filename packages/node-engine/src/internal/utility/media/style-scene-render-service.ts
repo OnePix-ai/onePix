@@ -5,7 +5,7 @@ import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRev
 import { styleRenderBudgetSchema, type StyleRenderBudget } from "@onepix/library-management";
 import { compositionInputsFit, compositionLimits, compositionSceneSchema, compositionTextEvidenceSchema, compositionTextIdentity, compositionTextRoleSchema, renderRequestSchema, type CompositionScene } from "@onepix/media";
 import { type StyleImageLoader, prepareStyleScene, styleSceneInputSchema } from "@onepix/resources/node";
-import { stylePlaneCaptureSchema, StylePlaneRenderService, type AuthorizedStylePlane, type StylePlaneRenderServiceOptions, type StylePlaneRenderResult } from "./style-render-service.js";
+import { stylePlaneCaptureSchema, StylePlaneRenderService, taskStyleFontLoader, type AuthorizedStylePlane, type StylePlaneRenderServiceOptions, type StylePlaneRenderResult } from "./style-render-service.js";
 
 const intentSchema = z.object({ budget_id: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u), shot_id: z.string().min(1).max(128) }).strict();
 const workSchema = z.object({ id: z.string().min(1).max(128), revision: z.number().int().nonnegative(), digest: sha256Schema }).strict();
@@ -75,7 +75,8 @@ export class StyleSceneRenderService {
   }
   async #layout(intent:StyleSceneIntent,signal:AbortSignal){
     const value = await this.#resolve(intent, signal);
-    const prepared = await prepareStyleScene(value.context, value.profile, value.scene, this.#options.fonts, signal);
+    const loadTaskFont = taskStyleFontLoader(this.#options.resources);
+    const prepared = await prepareStyleScene(value.context, value.profile, value.scene, this.#options.fonts, signal, undefined, loadTaskFont);
     // Automatic layouts may deliberately hide the supplied title. Recipe titles
     // and dialogue captions still require their authorized text templates.
     const showsTitle=prepared.text_planes.some(plane=>plane.role==="title");
@@ -85,7 +86,7 @@ export class StyleSceneRenderService {
       if (cue.role !== "title" && cue.role !== "caption") throw Error("Style presentation cue is missing");
       const input = { ...value.scene, [cue.role]: cue.content };
       const current = value.scene[cue.role] === cue.content ? prepared
-        : await prepareStyleScene(value.context, value.profile, input, this.#options.fonts, signal);
+        : await prepareStyleScene(value.context, value.profile, input, this.#options.fonts, signal, undefined, loadTaskFont);
       const shared=(scene:typeof prepared)=>({background:scene.background,media:scene.media,layers:scene.layers,geometry:scene.text_planes.map(plane=>({role:plane.role,region:plane.region,safe_area:plane.safe_area,max_lines:plane.max_lines,font_digests:plane.font_digests}))});
       if(!same(shared(current),shared(prepared)))throw Error("Style cue templates disagree on shared scene geometry");
       const matching=current.text_planes.filter(plane=>plane.role===cue.role);

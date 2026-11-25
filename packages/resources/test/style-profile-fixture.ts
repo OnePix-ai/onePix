@@ -1,4 +1,5 @@
-import { defaultRenderStyleIntent, defaultRenderStyleSpec, styleProfileBodySchema, resourceRevisionMetadataSchema } from "@onepix/domain";
+import { createHash } from "node:crypto";
+import { defaultRenderStyleIntent, defaultRenderStyleSpec, styleProfileBodySchema, resourceRefSchema, resourceRevisionMetadataSchema } from "@onepix/domain";
 import { resourceContentDigest } from "../../persistence/src/resource-owner-store.js";
 
 export const scope = { kind: "global" } as const;
@@ -36,4 +37,26 @@ export function scene(kind: "image" | "video" = "video") {
     title: "山河 · 一素", caption: "让文字与镜头各自发挥作用。",
     layout: { kind: "automatic" as const },
   };
+}
+
+export function systemFontFixture() {
+  // A structurally valid WOFF container for testing the immutable bundle boundary.
+  const bytes = Buffer.alloc(68);
+  bytes.write("wOFF", 0, "ascii");
+  bytes.writeUInt32BE(0x00010000, 4);
+  bytes.writeUInt32BE(bytes.length, 8);
+  bytes.writeUInt16BE(1, 12);
+  bytes.writeUInt32BE(32, 16);
+  bytes.write("head", 44, "ascii");
+  bytes.writeUInt32BE(64, 48);
+  bytes.writeUInt32BE(4, 52);
+  bytes.writeUInt32BE(4, 56);
+  bytes.writeUInt32BE(0x00010000, 60);
+  bytes.writeUInt32BE(0x00010000, 64);
+  const digest = createHash("sha256").update(bytes).digest("hex");
+  const pin = {
+    kind: "system" as const, name: "Installed face",
+    resource: resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: `task_${"d".repeat(26)}`, digest }),
+  };
+  return { pin, bytes };
 }

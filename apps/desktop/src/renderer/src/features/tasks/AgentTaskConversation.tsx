@@ -583,7 +583,6 @@ export function AgentTaskConversation({
           {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}
           {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
           <label className="field-label" htmlFor="task-session-message">
-            <span>{t("taskSession.message.label")}</span>
             <textarea
               aria-label={t("taskSession.message.label")}
               disabled={composerBusy && !canRecover && !canContinueAdopted}

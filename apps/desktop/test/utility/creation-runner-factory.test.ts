@@ -2140,6 +2140,69 @@ it("admits the authenticated caption restore local write through the original cr
   expect((await f.run()).status).toBe("yielded");expect(writes).toBe(1);expect(f.turns.at(-1)!.observations[0]!.status).toBe("succeeded");expect((await f.entry.sessions.get(f.id))!.operations).toEqual([]);
  }finally{await f.close();}
 });
+
+it("saves a task-owned font and delivery rate through the original Agent and restores them on continuation", async () => {
+  const { CreationFonts, createCreationFontCommands } = await import("../../../../packages/node-engine/src/internal/utility/fonts/creation-fonts.js");
+  const { TaskResourceStore } = await import("@onepix/persistence");
+  const { taskFontPinSchema } = await import("@onepix/domain");
+  const f = await localFixture({ media: true, policy: defaultCreationLocalToolPolicy });
+  try {
+    const face = { id: `system-font-${"a".repeat(64)}`, family: "Songti SC", aliases: ["宋体"], style: "Regular", weight: 400 };
+    const bytes = Buffer.from("wOFF fixture font");
+    let installed = true;
+    const catalog = {
+      async list(input?: { query?: string }) { return input?.query === "宋体" ? [face] : []; },
+      async load() {
+        if (!installed) throw Error("font uninstalled");
+        return { face, bytes, digest: createHash("sha256").update(bytes).digest("hex"), media_type: "font/woff" as const };
+      },
+    };
+    const resources = new TaskResourceStore(join(f.root, "tasks"));
+    const fonts = new CreationFonts(resources, { load: async () => { throw Error("unexpected bundled load"); } }, catalog);
+    const binding: factory.CreationResourceExecutionBinding = {
+      resolve: (...args) => f.state.binding!.resolve(...args),
+      validateInput: (...args) => f.state.binding!.validateInput(...args),
+      skillGrants: original => f.state.binding!.skillGrants(original),
+    };
+    f.state.commands = [...createCreationFontCommands(fonts, binding)];
+    f.entry.dependencies.resources = {
+      resolve: async () => ({ pages: [], diagnostics: [] }),
+      validateBindings: (task, from, proposed, signal) => fonts.verifyChanged(task.task_session_id, from.style_selection, proposed.style_selection, signal),
+    };
+    f.state.decide = async turn => {
+      const search = turn.observations.find(row => row.tool.id === "creation.fonts.search");
+      if (!search) return command("creation.fonts.search", { schema_version: 1, query: "宋体" });
+      expect(search).toMatchObject({ status: "succeeded", output: { matches: [ { id: face.id, source: "system", match: "exact" }, expect.objectContaining({ source: "packaged", match: "related" }), ...Array.from({ length: 6 }, () => expect.anything()) ] } });
+      const pinned = turn.observations.find(row => row.tool.id === "creation.fonts.pin");
+      if (!pinned) return command("creation.fonts.pin", { schema_version: 1, id: face.id });
+      expect(pinned.status).toBe("succeeded");
+      const pin = z.object({ pin: taskFontPinSchema }).parse(pinned.output).pin;
+      if (turn.document.style_selection?.title_font_pin) return reply();
+      return {
+        schema_version: 2, type: "revise_document", assistant_message: "更新字体",
+        document: { ...turn.document, revision: turn.document.revision + 1, delivery_fps: { numerator: 60000, denominator: 1001 }, style_selection: { schema_version: 1, title_font_pin: pin, title_typography: { size_px: 64, color: "#F5E8CE" }, subtitle_typography: { weight: 600, italic: true } } },
+      };
+    };
+    const first = await f.run("choose-font", 8, 8, undefined, "片头用宋体，64 像素，米白色。字幕用半粗斜体。成片用 59.94 fps。");
+    expect(first, JSON.stringify(f.turns.map(turn => ({ observations: turn.observations, output_feedback: turn.output_feedback })))).toMatchObject({ status: "yielded" });
+    const adopted = videoCreationDocumentSchema.parse((await f.entry.sessions.get(f.id))!.document);
+    expect(adopted.delivery_fps).toEqual({ numerator: 60000, denominator: 1001 });
+    expect(adopted.brief.output.fps).toEqual({ numerator: 30, denominator: 1 });
+    const saved = adopted.style_selection!;
+    const pin = saved.title_font_pin!;
+    expect(pin).toMatchObject({ kind: "system", name: "Songti SC" });
+    expect(saved).toMatchObject({ title_typography: { size_px: 64, color: "#F5E8CE" }, subtitle_typography: { weight: 600, italic: true } });
+    await expect(fonts.verify("another-session", pin, new AbortController().signal)).rejects.toThrow("creation_font_not_pinned");
+    installed = false;
+    const restarted = new CreationFonts(resources, { load: async () => { throw Error("unexpected bundled load"); } }, catalog);
+    const localAccess = { actor: "agent", task_scope: { kind: "global" }, allow_global: true } as const;
+    await expect(restarted.lookup(f.id, face.id, localAccess, new AbortController().signal)).resolves.toEqual(pin);
+    f.entry.controller.dependencies.runners = f.open();
+    f.state.decide = async turn => { expect(turn.document).toEqual(adopted); return reply(); };
+    expect((await f.run("keep-font", 8, 8, undefined, "继续")).status).toBe("yielded");
+    expect((await f.entry.sessions.get(f.id))!.document).toEqual(adopted);
+  } finally { await f.close(); }
+}, 120_000);
 it("builtin autonomy: empty catalog delta exposes directory and real read bind reuse after restart",async()=>{
  const f=await localFixture();try{
  const {createDesktopCreationResourceAccess}=await import("../../src/utility/resources/creation-access.js");

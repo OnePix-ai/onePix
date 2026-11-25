@@ -12,7 +12,9 @@ function objectSchema(schema:z.ZodType):z.ZodObject|undefined{
 }
 function partialObject(schema:z.ZodObject):z.ZodObject{
  return z.object(Object.fromEntries(Object.entries(schema.shape).map(([key,field])=>{
-  const original=field as z.ZodType,nested=objectSchema(original);
+  const original=field as z.ZodType;
+  if(key==="delivery_fps")return [key,original];
+  const nested=objectSchema(original);
   let proposal:z.ZodType=nested?partialObject(nested):original;
   if(original.isOptional()&&!original.isNullable())proposal=proposal.nullable();
   return [key,proposal.optional()];

@@ -7,7 +7,7 @@ import type {Translate} from "../../localization/core.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
 import { useEffect, useState } from "react";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
-import { previewMediaExtensions, type ArtifactRef, type PreviewRef, type CreationEdit, type CreationQualityTargetV2, type CreationQualityFindingV2, type ShotOverlay } from "@onepix/domain";
+import { creationDeliveryOutput, previewMediaExtensions, type ArtifactRef, type PreviewRef, type CreationEdit, type CreationQualityTargetV2, type CreationQualityFindingV2, type ShotOverlay, type StyleSelection, type TaskTextStyle } from "@onepix/domain";
 import type {OnePixApi} from "../../../../preload/api.js";
 import type { TaskSessionApi } from "../../../../preload/task-session-api.js";
 import { newTaskSessionOperationId } from "./task-session-identities.js";
@@ -75,8 +75,10 @@ export function CreationPreview({
   };
   const type = ref?.media_type ?? "image/png";
   const doc=detail.creation_document;
-  const rendered=detail.creation?.phase_preview?.preview.digest===artifact.digest||detail.creation?.quality_report?.report.artifacts.some(row=>row.digest===artifact.digest);
-  const fps=rendered&&doc?.work_kind==="video"&&doc.revision===producingRevision?doc.brief.output.fps:undefined;
+  const matches = (source: ArtifactRef | undefined) => source?.id === artifact.id && source.task_id === artifact.task_id && source.digest === artifact.digest;
+  const rendered=matches(detail.creation?.phase_preview?.preview)||detail.creation?.quality_report?.report.artifacts.some(matches)||
+    detail.creation?.phase==="completed"&&matches(detail.creation_production?.final_video);
+  const fps=rendered&&doc?.work_kind==="video"&&doc.revision===producingRevision?creationDeliveryOutput(doc).fps:undefined;
   const sourceMuted=Boolean(detail.creation_production&&artifact.kind==="video"&&artifact.digest!==detail.creation_production.final_video?.digest&&!detail.creation_production.series?.episodes.some(row=>row.content?.final_video?.digest===artifact.digest));
   const url = ref && `onepix-media://${ref.id}/${ref.digest}.${previewMediaExtensions[type]}`;
   return <details className="creation-preview-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
@@ -135,6 +137,29 @@ function artifactLabel(doc: CreationDocument, artifact: CreationDocument["artifa
   return [...new Set(labels)].join(t("creation.source.separator")) || `${artifact.kind === "image" ? t("creation.work.artifact.image") : artifact.kind === "audio" ? t("creation.work.artifact.audio") : t("creation.work.artifact.video")} ${index + 1}`;
 }
 
+function textStyleDetails(t: Translate, style: TaskTextStyle | undefined): string[] {
+  return [
+    style?.color === undefined ? undefined : t("creation.work.textColor", { color: style.color }),
+    style?.size_px === undefined ? undefined : t("creation.work.textSize", { size: style.size_px }),
+    style?.weight === undefined ? undefined : t("creation.work.textWeight", { weight: style.weight }),
+    style?.italic === undefined ? undefined : t(style.italic ? "creation.work.textItalic" : "creation.work.textUpright"),
+  ].filter(item => item !== undefined);
+}
+
+function WorkTextStyle({ selection }: { selection: StyleSelection | undefined }) {
+  const { t } = useI18n();
+  if (!selection) return null;
+  const legacyTitle = selection.title_font && t(`styleAssets.titleFont.${selection.title_font}`);
+  const titleDetails = textStyleDetails(t, selection.title_typography);
+  const title = [selection.title_font_pin?.name ?? legacyTitle, ...titleDetails].filter(Boolean).join(" · ");
+  const captions = [selection.subtitle_font_pin?.name, ...textStyleDetails(t, selection.subtitle_typography)].filter(Boolean).join(" · ");
+  return <>
+    {selection.title_font_pin || titleDetails.length ? <p className="creation-work-status">{t("creation.work.titleTypography", { settings: title })}</p>
+      : legacyTitle ? <p className="creation-work-status">{t("creation.work.plannedTitleFont", { font: legacyTitle })}</p> : null}
+    {captions ? <p className="creation-work-status">{t("creation.work.subtitleTypography", { settings: captions })}</p> : null}
+  </>;
+}
+
 export function CreationWork({
   api,
   detail,
@@ -156,7 +181,7 @@ export function CreationWork({
   onOpenTaskSession?:((id:string)=>void)|undefined;
   workspace?:Pick<OnePixApi["project"],"onFilesChanged">;
 }) {
-  const {t}=useI18n();
+  const {t,locale}=useI18n();
   const work = detail.creation,
     doc = detail.creation_document?.work_kind==="video"?detail.creation_document:undefined;
   const [selected, setSelected] = useState<string[]>([]),
@@ -181,7 +206,6 @@ export function CreationWork({
   // Source adoption can need recovery before it adds anything to the document.
   // Keep the existing work controls available throughout that preparation.
   if (!work || !doc) return null;
-  const plannedTitleFont = doc.style_selection?.title_font;
   const base = () => ({
     schema_version: 1 as const,
     task_session_id: detail.task_session_id,
@@ -235,7 +259,8 @@ export function CreationWork({
    return <section className="creation-work">
  {work.orchestration_budget&&(work.orchestration_budget.remaining_model_calls!==null||work.orchestration_budget.remaining_tool_calls!==null||work.orchestration_budget.remaining_active_ms!=null)?<p className="creation-work-status">{t("creation.remainingCalls",{models:work.orchestration_budget.remaining_model_calls??t("settings.task.unlimited"),tools:work.orchestration_budget.remaining_tool_calls??t("settings.task.unlimited")})}{work.orchestration_budget.remaining_active_ms==null?null:<> · {t("creation.remainingTime",{seconds:Math.ceil(work.orchestration_budget.remaining_active_ms/1000)})}</>}</p>:null}
     {detail.creation_style_provenance?<p className="creation-work-status">{detail.creation_style_provenance.source==="product_fallback"?t("creation.work.styleFallback"):detail.creation_style_provenance.source==="explicit"?t("creation.work.styleExplicit"):t("creation.work.styleDefault")} · {detail.creation_style_provenance.ref.id}{detail.creation_style_provenance.automatic_context_suppressed?t("creation.work.styleSuppressed"):""}</p>:null}
- {plannedTitleFont && <p className="creation-work-status">{t("creation.work.plannedTitleFont", { font: t(`styleAssets.titleFont.${plannedTitleFont}`) })}</p>}
+ <WorkTextStyle selection={doc.style_selection} />
+ {doc.delivery_fps ? <p className="creation-work-status">{t("creation.work.deliveryFps", {fps:(doc.delivery_fps.numerator/doc.delivery_fps.denominator).toLocaleString(locale,{maximumFractionDigits:3})})}</p> : null}
  <ProductionWorkDetails api={api} detail={detail} onOpenTaskSession={onOpenTaskSession}/>
  {showDramaOverlayControls && <ShortDramaTitles document={doc} displayTitle={detail.display_title} episodePresentation={detail.creation_production?.episode_presentation} disabled={overlaysDisabled} save={saveDramaOverlays} />}
  {detail.creation_source_links?.length?<section aria-label={t("creation.source.title")}><h4>{t("creation.source.title")}</h4><p>{t("creation.source.notice")}</p>{detail.creation_source_links.map(source=><details key={source.adoption_id}><summary>{source.path} · {staleSources.has(source.adoption_id)?t("creation.source.stale"):t(`creation.source.${source.status}`)}</summary>{source.checked_at?<p>{t("creation.source.checked",{time:source.checked_at})}</p>:null}<p>{t("creation.source.affected",{shots:source.affected_shots.length?source.affected_shots.map(id=>doc.shots.findIndex(shot=>shot.id===id)+1).join(t("creation.source.separator")):t("creation.source.none")})}</p>{source.snapshot_status==="retained"&&source.artifact?<CreationPreview onCaptureFeedback={captureFromWork} api={api} detail={detail} artifact={source.artifact}/>:<p role="alert">{t("creation.source.repair")}</p>}<button disabled={reviewBusy||source.snapshot_status!=="retained"} onClick={()=>{close();onFeedback(t("creation.source.request",{path:source.path,id:source.adoption_id,revision:source.refresh_revision}));}}>{t("creation.source.refresh")}</button></details>)}{detail.creation_source_links_truncated?<p>{t("creation.source.truncated")}</p>:null}</section>:null}

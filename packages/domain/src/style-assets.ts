@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { defaultRenderStyleSpec } from "./render-style.js";
 import { resourceAttachmentRefSchema } from "./resource-attachment.js";
+import { resourceRefSchema, sha256Schema } from "./media-ref.js";
 import { resourceRevisionRefSchema, resourceRevisionMetadataSchema, sameResourceRevision, type ResourceRevisionRef } from "./resources.js";
-import { styleCaptionRulesSchema, styleLayoutRecipeSchema, styleProfileBodySchema, styleRegionSchema, styleRulesSchema, titleFontIdSchema, type StyleProfileBody } from "./style-profile.js";
+import { packagedStyleFontIdSchema, styleCaptionRulesSchema, styleLayoutRecipeSchema, styleProfileBodySchema, styleRegionSchema, styleRulesSchema, titleFontIdSchema, type StyleProfileBody } from "./style-profile.js";
 
 export const stylePreviewCaseSchema=z.object({schema_version:z.literal(1),id:z.enum(["short-drama-presentation","human-short","scene-long-zh","english-numeric"]),aspect:z.enum(["9:16","16:9","1:1"])}).strict();
 export type StylePreviewCase=z.infer<typeof stylePreviewCaseSchema>;
@@ -84,13 +85,52 @@ export const styleSourceRevisionSchema = z.object({ metadata: resourceRevisionMe
 export type StyleSourceRevision = z.infer<typeof styleSourceRevisionSchema>;
 export interface StyleSourceSnapshot { readonly ref: ResourceRevisionRef; readonly body: StyleSourceBody }
 export const styleSlotsSchema = z.object({ layout: styleRevisionRefSchema.nullable().optional(), brand: styleRevisionRefSchema.nullable().optional(), art: styleRevisionRefSchema.nullable().optional(), camera: styleRevisionRefSchema.nullable().optional() }).strict();
+const fontName = text(256).refine(value => value.trim().length > 0 && !/[\x00-\x1f\x7f]/u.test(value), "Invalid font name");
+export const taskFontPinSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("packaged"), id: packagedStyleFontIdSchema, digest: sha256Schema, name: fontName }).strict(),
+  z.object({ kind: z.literal("system"), name: fontName, resource: resourceRefSchema }).strict(),
+]);
+export type TaskFontPin = z.infer<typeof taskFontPinSchema>;
+export const taskTextStyleSchema = z.object({
+  color: z.string().regex(/^#[A-Fa-f0-9]{6}$/u).optional(),
+  size_px: z.number().int().min(12).max(240).optional(),
+  weight: z.number().int().min(100).max(900).multipleOf(100).optional(),
+  italic: z.boolean().optional(),
+}).strict();
+export type TaskTextStyle = z.infer<typeof taskTextStyleSchema>;
 export const styleSelectionSchema = z.object({ schema_version: z.literal(1), preset: styleRevisionRefSchema.nullable().optional(), components: styleSlotsSchema.optional(),
   title_font: titleFontIdSchema.optional().describe("Local display font for the main title and opening/ending cards. Omit to inherit. A font explicitly set on the template takes precedence."),
+  title_font_pin: taskFontPinSchema.optional().describe("Exact locally resolved font for titles and opening/ending cards."),
+  subtitle_font_pin: taskFontPinSchema.optional().describe("Exact locally resolved font for dialogue subtitles."),
+  title_typography: taskTextStyleSchema.optional().describe("Local title styling overrides in output pixels."),
+  subtitle_typography: taskTextStyleSchema.optional().describe("Local dialogue subtitles styling overrides in output pixels."),
   shots: z.array(z.object({ shot_id: z.string().min(1).max(128), components: styleSlotsSchema }).strict()).max(64).optional() }).strict().superRefine((value, ctx) => {
   if (new Set(value.shots?.map(shot => shot.shot_id)).size !== (value.shots?.length ?? 0)) ctx.addIssue({ code: "custom", path: ["shots"], message: "Style shot identities must be unique" });
   if (new Set(styleSelectionReferences(value).map(ref => JSON.stringify(ref))).size > 64) ctx.addIssue({ code: "custom", message: "A work may reference at most 64 unique style revisions" });
 });
 export type StyleSelection = z.infer<typeof styleSelectionSchema>;
+export function styleFontOverrides(...selections: readonly (StyleSelection | undefined)[]): Pick<StyleSelection, "title_font" | "title_font_pin" | "subtitle_font_pin" | "title_typography" | "subtitle_typography"> {
+  const overrides: ReturnType<typeof styleFontOverrides> = {};
+  for (const selection of selections) {
+    if (!selection) continue;
+    if (selection.title_font !== undefined) overrides.title_font = selection.title_font;
+    if (selection.title_font_pin !== undefined) overrides.title_font_pin = selection.title_font_pin;
+    if (selection.subtitle_font_pin !== undefined) overrides.subtitle_font_pin = selection.subtitle_font_pin;
+    if (selection.title_typography !== undefined) overrides.title_typography = { ...overrides.title_typography, ...selection.title_typography };
+    if (selection.subtitle_typography !== undefined) overrides.subtitle_typography = { ...overrides.subtitle_typography, ...selection.subtitle_typography };
+  }
+  return overrides;
+}
+
+/** Style resource identity stays pinned independently of local text appearance. */
+export function styleComponentSelection(selection?: StyleSelection) {
+  const { title_font, title_font_pin, subtitle_font_pin, title_typography, subtitle_typography, ...components } = selection ?? { schema_version: 1 as const };
+  return components;
+}
+
+export function hasStyleComponentSelection(selection?: StyleSelection): boolean {
+  return selection?.preset !== undefined || Object.values(selection?.components ?? {}).some(ref => ref !== undefined) || selection?.shots !== undefined;
+}
 
 export const defaultStyleBrand: StyleBrandSpecV1 = {
   schema_version: 1, colors: structuredClone(defaultRenderStyleSpec.colors), palette: [],

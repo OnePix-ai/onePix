@@ -7,6 +7,19 @@ const brand = { schema_version: 2 as const, style_type: "brand" as const, descri
 const preset = (id = "layout") => ({ schema_version: 2 as const, style_type: "preset" as const, description: "Preset", spec: { schema_version: 1 as const, layout: ref(id), brand: ref("brand"), art: null, camera: null } });
 
 describe("typed style assets", () => {
+  it("stores distinct exact title and caption fonts without accepting filesystem paths", () => {
+    const title = { kind: "system", name: "宋体-简", resource: { schema_version: 1, task_id: `task_${"a".repeat(26)}`, id: `res_${"b".repeat(26)}`, digest: "c".repeat(64) } };
+    const subtitle = { kind: "packaged", name: "Noto Sans SC", id: "noto-sans-sc", digest: "d".repeat(64) };
+    const selection = { schema_version: 1, title_font_pin: title, subtitle_font_pin: subtitle };
+    expect(styleSelectionSchema.parse(selection)).toEqual(selection);
+    expect(styleSelectionSchema.safeParse({ ...selection, title_font_pin: { ...title, path: "/System/font.ttc" } }).success).toBe(false);
+  });
+
+  it("validates independent local text appearance properties", () => {
+    const selection = { schema_version: 1, title_typography: { color: "#F5E8CE", size_px: 76, weight: 700 }, subtitle_typography: { size_px: 36, italic: true } };
+    expect(styleSelectionSchema.parse(selection)).toEqual(selection);
+    expect(styleSelectionSchema.safeParse({ ...selection, subtitle_typography: { color: "url(file)", weight: 50 } }).success).toBe(false);
+  });
   it("allows deliberate title visibility and bounded typography scaling without changing unspecified layout fields", () => {
     const spec = { ...defaultStyleLayout, title_visible: false, typography_scale: "short-edge" };
     expect(styleAssetBodySchema.parse({ ...layout, spec })).toMatchObject({ spec: { title_visible: false, typography_scale: "short-edge" } });

@@ -10,7 +10,12 @@ const transitionFields={cut_frame:z.number().int().positive(),status:z.enum(["co
 export const sampledVideoTransitionSchema=z.object({...transitionFields,left_shot_id:z.string().min(1).max(128),right_shot_id:z.string().min(1).max(128),left_sample:index,right_sample:index}).strict();
 export const sampledVideoJointObservationSchema=z.object({frames:z.array(z.object({sample_index:index,description:z.string().min(1).max(1024)}).strict()).min(1).max(12),continuity:z.array(sampledVideoContinuityObservationSchema).max(128),transitions:z.array(z.object(transitionFields).strict()).max(6).optional()}).strict();
 type Sample=Readonly<{frame_index:number}>;
-export function sampledVideoShotId(document:VideoCreationDocumentV2,frame:Sample){return document.timeline.clips.find(clip=>frame.frame_index>=clip.start_frame&&frame.frame_index<clip.start_frame+clip.duration_frames)?.shot_id;}
+export function sampledVideoShotId(document:VideoCreationDocumentV2,frame:Sample){
+ const authored=document.brief.output.fps,delivery=document.delivery_fps;
+ // The delivery filter emits the authored frame covering each delivery timestamp.
+ const authoredFrame=delivery?Number(BigInt(frame.frame_index)*BigInt(delivery.denominator)*BigInt(authored.numerator)/(BigInt(delivery.numerator)*BigInt(authored.denominator))):frame.frame_index;
+ return document.timeline.clips.find(clip=>authoredFrame>=clip.start_frame&&authoredFrame<clip.start_frame+clip.duration_frames)?.shot_id;
+}
 export function sampledVideoContinuityRequirements(document:VideoCreationDocumentV2,frames:readonly Sample[]){
  return(document.continuity?.requirements??[]).map(({visual_inputs:_inputs,...row})=>({...row,sample_indices:frames.flatMap((frame,index)=>row.shot_ids.includes(sampledVideoShotId(document,frame)??"")?[index]:[]),uncovered_shot_ids:row.shot_ids.filter(id=>!frames.some(frame=>sampledVideoShotId(document,frame)===id))}));
 }

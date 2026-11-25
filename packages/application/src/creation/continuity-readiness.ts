@@ -1,14 +1,23 @@
-import { assertCreationContinuityReady, type CreationDocumentV2, type ScreenplayV1 } from "@onepix/domain";
+import { assertCreationContinuityReady, hasStyleComponentSelection, styleComponentSelection, styleRevisionRefSchema, type CreationDocumentV2, type ScreenplayV1, type StyleSelection } from "@onepix/domain";
 import type { PipelineAuthoring } from "./pipeline-authoring.js";
 import { canonicalCreationValue } from "./canonical-value.js";
 import type { ShortDramaPipelineInputV2 } from "./production-input.js";
 import { assertCreationNativeContinuityFacts, assertCreationNativeContinuityFactsForPlanning, creationNativeContinuityFacts } from "./native-continuity-facts.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "@onepix/domain";
 
+export function assertAcceptedCreationFontPins(requested?: StyleSelection, accepted?: StyleSelection): void {
+  for (const role of ["title_font_pin", "subtitle_font_pin"] as const) {
+    if (requested?.[role] && canonicalCreationValue(requested[role]) !== canonicalCreationValue(accepted?.[role])) {
+      throw Error("creation_authoring_font_pin_unaccepted");
+    }
+  }
+}
+
 /** Checks all creation workflows against the same original work; this grants no source or spending authority. */
 export function assertContinuityAuthoring(document: CreationDocumentV2, authoring: PipelineAuthoring | undefined): void {
   if (document.work_kind !== "video") return;
   assertCreationContinuityReady(document);
+  assertAcceptedCreationFontPins(authoring?.style_selection, document.style_selection);
   const requirements = document.continuity?.requirements ?? [];
   if(requirements.some(value=>value.preparation&&!value.visual_inputs.length))throw Error("creation_continuity_authoring:native_preparation_required");
   for (const shot of document.shots) {
@@ -32,12 +41,8 @@ export function assertContinuityAuthoring(document: CreationDocumentV2, authorin
     }
   }
   if (requirements.some(value => value.kind === "style") && document.style_selection) {
-    const proposed=authoring?.style?{schema_version:1,preset:authoring.style,title_font:undefined}:authoring?.style_selection;
-    if(proposed){
-      const {title_font:_requestedFont,...requestedPins}=proposed;
-      const {title_font:_workFont,...workPins}=document.style_selection;
-      if(canonicalCreationValue(requestedPins)!==canonicalCreationValue(workPins))throw Error("creation_continuity_authoring:style_selection_changed");
-    }
+    const proposed=authoring?.style?{schema_version:1 as const,preset:styleRevisionRefSchema.parse(authoring.style)}:authoring?.style_selection;
+    if(hasStyleComponentSelection(proposed)&&canonicalCreationValue(styleComponentSelection(proposed))!==canonicalCreationValue(styleComponentSelection(document.style_selection)))throw Error("creation_continuity_authoring:style_selection_changed");
   }
 }
 

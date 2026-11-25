@@ -1,5 +1,5 @@
 import {compositionTextIdentity} from "../contracts/composition.js";
-import {authoredSceneText,creationVisibleTitle} from "@onepix/domain";
+import {authoredSceneText,creationDeliveryOutput,creationVisibleTitle} from "@onepix/domain";
 import { z } from "zod";
 import { sameResourceRevision, creationClipHandles, videoCreationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
 import { compositionJobFields, compositionInputsFit, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
@@ -44,6 +44,12 @@ export function planComposition(raw: unknown, options?:{readonly historicalTitle
   const { width, height, fps, duration_frames } = document.brief.output;
   const output_spec = { width, height, fps, duration_frames };
   if (!compositionJobFields.output_spec.safeParse(output_spec).success || document.timeline.clips.length > compositionLimits.maxClips) fail("LIMIT", [document.id], "Composition exceeds frame, clip or canvas capacity");
+  if (document.delivery_fps) {
+    const delivery = creationDeliveryOutput(document);
+    if (!compositionJobFields.output_spec.safeParse({ width, height, fps: delivery.fps, duration_frames: delivery.duration_frames }).success) {
+      fail("LIMIT", [document.id], "Delivery frame rate exceeds output frame or duration capacity");
+    }
+  }
   if (document.audio_tracks.reduce((sum, track) => sum + track.clips.length, 0) > compositionLimits.maxAudioClips) fail("LIMIT", document.audio_tracks.map(track => track.id), "Composition exceeds finite audio clip capacity");
   for (const track of document.audio_tracks) {
     if ((track.ducking?.ranges.length ?? 0) > compositionLimits.maxDuckingRanges) fail("LIMIT", [track.id], "Scheduled ducking exceeds range capacity");

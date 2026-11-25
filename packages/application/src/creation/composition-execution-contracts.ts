@@ -1,6 +1,6 @@
 import { compositionPlanningLimits } from "./composition-capacity.js";
 import { z } from "zod";
-import { artifactRefSchema, videoCreationDocumentSchema, historyJsonValueSchema, resourceRefSchema, resourceRevisionRefSchema, relativeArtifactPathSchema, resourceScopeSchema, sha256Schema, taskIdSchema, isoDateTimeSchema } from "@onepix/domain";
+import { artifactRefSchema, creationDeliveryOutput, videoCreationDocumentSchema, historyJsonValueSchema, resourceRefSchema, resourceRevisionRefSchema, relativeArtifactPathSchema, resourceScopeSchema, sha256Schema, taskIdSchema, isoDateTimeSchema } from "@onepix/domain";
 const id=z.string().min(1).max(256);
 const bytes=(max:number)=>z.number().int().positive().max(max);
 export const defaultCompositionInputBytes = 256 * 1024 * 1024;
@@ -24,7 +24,7 @@ export const compositionExecutionBindingSchema=z.object({schema_version:z.litera
 }).strict().superRefine((v,c)=>{
  if(v.output_path!==`media/${v.output.id}.mp4`||v.thumbnail_path!==`media/${v.thumbnail.output.id}.png`)c.addIssue({code:"custom",message:"Execution output path differs from intended artifact"});
  if(v.output.id===v.thumbnail.output.id||v.output.task_id!==v.task_id||v.thumbnail.output.task_id!==v.task_id||[v.work_ref,v.job_ref,...v.inputs,...v.source_receipts,...v.scene_receipts].some(ref=>ref.task_id!==v.task_id))c.addIssue({code:"custom",message:"Execution references or output identities differ from task ownership"});
- if(v.thumbnail.frame>=v.document.brief.output.duration_frames)c.addIssue({code:"custom",message:"Thumbnail frame exceeds authored work"});
+ if(v.thumbnail.frame>=creationDeliveryOutput(v.document).duration_frames)c.addIssue({code:"custom",message:"Thumbnail frame exceeds rendered video"});
  if(v.budget.policy_version===shortDramaFinalCompositionBudgetPolicy&&
     (v.intent.owner.kind!=="pipeline-run"||v.intent.owner.task_id!==v.task_id||v.variant.id!=="final"||v.variant.purpose!=="export"||v.retained_export)){
   c.addIssue({code:"custom",message:"Short-drama final allowance requires the original pipeline export"});
