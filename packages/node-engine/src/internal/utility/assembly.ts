@@ -58,7 +58,7 @@ import {NativeDramaEvidenceReaders} from "./short-drama/evidence-readers.js";
 import {NativeProductionStyleOwner} from "./short-drama/style-owner.js";
 import {NativeProductionRequestOwner} from "./short-drama/request-owner.js";
 import {NativeAssetDeliveryOwner} from "./assets/delivery-owner.js";
-import {NativeAdoptedAssetSources} from "./assets/adopted-sources.js";
+import {NativeAdoptedAssetSources,resolveCreationConditioningImage} from "./assets/adopted-sources.js";
 import {createUtilityAssetPreparationTaskServiceFactory} from "./assets/preparation-services.js";
 import {AssetImageTransformer,ProductionCanvasNormalizer} from "@onepix/media/node";
 import {createCreatorAssetCommands} from "./assets/commands.js";
@@ -1696,8 +1696,11 @@ const taskSessionService = new CreationTaskSessionService({
   entry: creationEntry, clock, metadata: taskSessions,
   nativeTemplates:readNativeTemplateReferences,
   batches: batchSummaryStore,
-  async adoptedImageScope(id,ref,revision,signal){
-    return (await resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,ref,signal,revision))?.version.scope;
+  async canConditionImage(input, signal) {
+    return !!await resolveCreationConditioningImage({
+      root: agentRoot, tasksRoot, resources: taskResourceStore, artifacts: artifactStore,
+      sessions: creationEntry.sessions.store, journal: creationEntry.journal,
+    }, input, signal);
   },
   async adoptedImages(id,revision,signal){return resolveCreationAdoptedImages({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},id,revision,signal);},
   async preview(id,ref,revision){return materializeCreationPreview({artifacts:artifactStore,clock,async verifyOwner(){

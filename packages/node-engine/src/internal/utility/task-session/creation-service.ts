@@ -35,7 +35,7 @@ import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application";
 import { canonicalJson, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
-import { artifactRefSchema, creationDocumentSchema, productionIdSchema, sameResourceScope, taskSessionSchema, type ArtifactRef, type ResourceScope, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
+import { artifactRefSchema, creationDocumentSchema, productionIdSchema, sameResourceScope, taskSessionSchema, type ArtifactRef, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
 import { batchCreateOutputSchema, seriesChildIdentity, type BatchCreateOutputV1, type CreationStateV2, type TaskSessionStore } from "@onepix/application";
 import { projectCreationCurrentWork } from "@onepix/agent-execution";
 import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJournalEventSchema, reduceCreationJournal, type CreationJournalHeadV2, defaultCreationLocalToolPolicy, settledCancelledCreationConversation, type CreationAdmissionV2, type CreationContinuationV1, type CreationPlanningAttemptV2, type CreationPlanningBindingV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
@@ -166,7 +166,7 @@ export interface CreationTaskSessionServiceDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">;
   entry: DesktopCreationEntry;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
-  adoptedImageScope?(id: TaskSessionId, artifact: ArtifactRef, documentRevision: number, signal: AbortSignal): Promise<ResourceScope | undefined>;
+  canConditionImage?(input: import("../assets/adopted-sources.js").ConditioningImageInput, signal: AbortSignal): Promise<boolean>;
   adoptedImages?(id:TaskSessionId,documentRevision:number,signal:AbortSignal):Promise<PlanningAdoptedImage[]>;
   nativeTemplates?():Promise<readonly import("@onepix/domain").TemplateBundleRef[]>;
   metadata: TaskSessionStore;
@@ -926,17 +926,18 @@ export class CreationTaskSessionService {
     const planningWork = await creationPlanningWorkSnapshot(state.document);
     const planningPipeline = state.document.work_kind==="asset_preparation"?"asset-preparation":state.document.work_kind==="series"?"series-production":planningWork?.required_pipeline ?? "standard";
     const conditioningReferences: ArtifactRef[] = [];
-    if (this.dependencies.adoptedImageScope && planningWork?.native_continuity && state.document.work_kind === "video") {
+    if (this.dependencies.canConditionImage && planningWork?.native_continuity && state.document.work_kind === "video") {
       const scope = current.project_id ? { kind: "project" as const, project_id: current.project_id } : { kind: "global" as const };
       const locked = new Set(state.document.continuity?.visual_pins.filter(pin => pin.locked && pin.kind === "character").map(pin => pin.id));
       const originals = new Map(planningWork.native_continuity.visuals.filter(visual => visual.role === "reference_image" && locked.has(visual.pin_id))
         .map(visual => [canonicalCreationValue(visual.artifact), visual.artifact]));
       const active = signal ?? new AbortController().signal;
       for (const artifact of originals.values()) {
-        const sourceScope = await this.dependencies.adoptedImageScope(current.task_session_id, artifact, state.document.revision, active);
-        if (sourceScope && (sourceScope.kind === "global" ? original.local_tool_policy?.asset_access?.read_global : sameResourceScope(sourceScope, scope))) {
-          conditioningReferences.push(artifact);
-        }
+        const available = await this.dependencies.canConditionImage({
+          task_session_id: current.task_session_id, artifact, document_revision: state.document.revision, scope,
+          read_global_asset: original.local_tool_policy?.asset_access?.read_global === true,
+        }, active);
+        if (available) conditioningReferences.push(artifact);
       }
       await owner.check();
     }

@@ -11,7 +11,8 @@ import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import { PNG } from "pngjs";
 import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
-import { compositionRequestSchema } from "@onepix/application";
+import { defaultCreationLocalToolPolicy } from "@onepix/agent-contracts";
+import { compositionRequestSchema, shortDramaPipelineInputSchema } from "@onepix/application";
 import { FsArtifactStore, FsProjectRepository, FsTaskStore, FsTaskWorkspaceStore, FileTaskSessionStore, FileWorkspaceOperationStore, FileCreationSourceAdoptionStore, TaskResourceStore } from "@onepix/persistence";
 
 import { WorkspaceAuthority } from "../../src/main/workspace-authority.js";
@@ -28,11 +29,13 @@ import { FileWorkspaceOwnerStore } from "@onepix/persistence";
 import { canonicalCreationValue } from "@onepix/application";
 import { creationModelFixture } from "./creation-model-fixture.js";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
+import { productionAuthoringFixture } from "../../../../packages/application/test/production-authoring-fixture.js";
+import { productionFixture } from "../../../../packages/application/test/production-snapshot-fixture.js";
 const packet = resolve(tmpdir(),"windows-native-source-adoption");
 const clock = { now: () => new Date("2026-10-01T00:00:00.000Z") };
 const forbidden = (): never => { throw Error("Unrelated provider or native mutation"); };
 
-it.each(["complete", "interrupted", "missing", "large video"])("adopts an actual committed workspace import into a work artifact and composition origin (%s)", async mode => {
+it.each(["complete", "interrupted", "missing", "large video", "short drama"])("adopts an actual committed workspace import into a work artifact and composition origin (%s)", async mode => {
  const evidence = await installCleanupNativeEvidence("local-source-first", { evidence_root: packet });
  await runCleanupOwnerOperation(evidence, async signal => {
   const root=await realpath(evidence.path), tasksRoot=join(root,"tasks"), globalRoot=join(root,"global");await mkdir(globalRoot);
@@ -136,12 +139,30 @@ it.each(["complete", "interrupted", "missing", "large video"])("adopts an actual
   // The current pipeline owner is isolated from the real native import/adoption evidence.
   const prepared=await assetHostFixture(),admission=prepared.f.admission,owner=(await new FileWorkspaceOwnerStore(root).get(id))!;
   admission.task_session_id=id;admission.scope="global";delete admission.project_id;
-  admission.document.id=(await entry.sessions.get(id))!.document.id;admission.document.revision=(await entry.sessions.get(id))!.document.revision;
+  const currentDocument = (await entry.sessions.get(id))!.document;
+  admission.document.id=currentDocument.id;admission.document.revision=currentDocument.revision;
   if(admission.document.work_kind!=="asset_preparation"||"kind"in admission.request)throw Error("fixture_asset_document_required");
-  prepared.input.plan.assets[0]!.nodes[0]!.reference_artifact=adopted.artifact;
-  admission.document.preparation=prepared.input.plan;
-  prepared.input.work={id:admission.document.id,revision:admission.document.revision,digest:createHash("sha256").update(canonicalCreationValue(admission.document)).digest("hex")};
-  admission.request.input=JSON.parse(JSON.stringify(prepared.input));
+  if (mode === "short drama") {
+   const drama = shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
+   const document = productionFixture().document;
+   document.id = currentDocument.id;
+   document.revision = currentDocument.revision;
+   const original = { id: "workspace_portrait", revision: 0 };
+   const pin = drama.characters[0]!.role_id;
+   document.artifacts.push({ ...original, kind: "image", digest: adopted.artifact.digest, dependencies: [], content: adopted.artifact });
+   document.continuity = { schema_version: 1, visual_pins: [{ id: pin, kind: "character", artifact: original, locked: true }], voice_pins: [] };
+   document.shots[0]!.continuity = { visuals: [{ pin_id: pin, role: "reference_image" }] };
+   drama.work = { id: document.id, revision: document.revision, digest: createHash("sha256").update(canonicalCreationValue(document)).digest("hex") };
+   drama.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact = adopted.artifact;
+   admission.document = document;
+   admission.request = { ...admission.request, pipeline_id: "short-drama", input: JSON.parse(JSON.stringify(drama)) };
+   admission.local_tool_policy = { ...defaultCreationLocalToolPolicy, asset_access: { read_global: false, write_global: false } };
+  } else {
+   prepared.input.plan.assets[0]!.nodes[0]!.reference_artifact=adopted.artifact;
+   admission.document.preparation=prepared.input.plan;
+   prepared.input.work={id:admission.document.id,revision:admission.document.revision,digest:createHash("sha256").update(canonicalCreationValue(admission.document)).digest("hex")};
+   admission.request.input=JSON.parse(JSON.stringify(prepared.input));
+  }
   admission.workspace_output_owner={schema_version:1,task_session_id:id,task_id:owner.task_id,original_sha256:owner.original_sha256};
   prepared.f.state.document=admission.document;
   const conditioning=new NativeAdoptedAssetSources({root,resources,artifacts,manifest:forbidden,entry:()=>({dependencies:entry.dependencies,originalAdmission:async()=>admission,sessions:{get:async()=>prepared.f.state,store:entry.sessions.store}} as unknown as DesktopCreationEntry)});

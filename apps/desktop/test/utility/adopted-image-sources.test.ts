@@ -117,6 +117,7 @@ it("authenticates both generic library images for short-drama conditioning and r
   workspace_output_owner:{schema_version:1,task_session_id:id,task_id:task,original_sha256:"a".repeat(64)},
  });
  const entry=()=>({
+  dependencies:{sourceTasksRoot:f.tasksRoot},
   originalAdmission:async()=>admission,
   sessions:{get:async()=>({...await f.sessions.get(id),operations:[{id:admission.operation_id,status:"running"}]}),store:f.sessions},
   journal:f.journal,
