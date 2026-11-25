@@ -2601,9 +2601,11 @@ it.each(["global","foreign-project"] as const)("retains only accessible verified
  expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
 });
 
-it("routes prepared continuity work to its native short-drama planner without changing the original grant or frame clock",async()=>{
+it("routes prepared continuity work and its verified template to the native short-drama planner",async()=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"s".repeat(26)}`;
  const source_selections={knowledge:[],skills:[]};
+ const nativeTemplate=templateBundleRefSchema.parse({id:"onepix.1080x1920.actual-caption",version:"1.0.0",digest:"f".repeat(64)});
+ service.dependencies.nativeTemplates=async()=>[nativeTemplate];
  const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Winter continuity",output_policy:"global",initial_message:"Create the two-shot winter film",agent_composition:{schema_version:3,source_selections},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["short-drama"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
  let state=(await f.entry.sessions.get(id))!;
  const initialization=await f.entry.initializations.get(id);
@@ -2620,6 +2622,7 @@ it("routes prepared continuity work to its native short-drama planner without ch
  const failed={agent_session_id:`agt_${"2".repeat(32)}`,status:"failed",failure_code:"agent_unavailable"};
  f.planner.plan=async request=>{captured=request;return failed;};f.planner.get=async()=>failed;
  await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`});
+ expect(captured!.request.constraints?.native_templates).toEqual([nativeTemplate]);
  expect(captured!.request).toMatchObject({preferred_pipeline:{id:"short-drama",version:"1.0.0"},capability_requirements:["short-drama"],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:1830000,max_tool_calls:8},source_guidance:source_selections,constraints:{creation_work:{id:document.id,revision:4,required_pipeline:"short-drama",output:{width:1080,height:1920,duration_frames:150,fps:{numerator:30,denominator:1}},shots:[{id:"shot_snowball_01",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true},{id:"shot_snowball_02",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true}]}}});
  expect(captured!.host_selection.host_request).toMatchObject({kind:"task_session_generate",generate:{task_session_id:id,idempotency_key:`task_session_operation_${"b".repeat(26)}`}});
  expect(await f.entry.initializations.get(id)).toEqual(initialization);

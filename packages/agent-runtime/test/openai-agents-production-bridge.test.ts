@@ -72,13 +72,15 @@ function executionRequestSchemas(): AgentPlanningExecutionSchemaCatalog {
 }
 
 describe("OpenAI Agents production bridge", () => {
-  test("passes the selected execution and creative plan schemas through the real Runner", async () => {
+  test.each([{}, { model_digest: "not-a-digest" }, { model_digest: "a".repeat(64) }])(
+    "binds the planning model digest through the real Runner with provider fields %j", async (providerFields) => {
     const dataset = await createAgentCreationReviewedDataset();
     const reviewed = dataset.valid_cases[0]!;
+    const { model_digest: _hostDigest, ...proposal } = reviewed.candidate;
     const port = new CapturingTextGenerationPort({
       adapter: { id: "fixture-text", version: "1.0.0" },
       diagnostics: [],
-      response: strictJsonRecordSchema.parse(reviewed.candidate),
+      response: strictJsonRecordSchema.parse({ ...proposal, ...providerFields }),
       response_format: "json",
       usage: { input_tokens: 20, output_tokens: 10, total_tokens: 30 },
     });
@@ -90,6 +92,7 @@ describe("OpenAI Agents production bridge", () => {
       text_generation: port,
     });
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: reviewed.candidate.model_digest,
       execution_request_schemas: executionRequestSchemas(),
       model_id: "fixture-model",
       model_provider: modelProvider,
@@ -104,6 +107,7 @@ describe("OpenAI Agents production bridge", () => {
     expect(port.calls[0]!.prompt).toContain("\"oneOf\"");
     expect(port.calls[0]!.prompt).toContain("\"n_scenes\"");
     expect(port.calls[0]!.prompt).toContain("\"approval_points\"");
+    expect(port.calls[0]!.prompt).not.toContain('"model_digest"');
     expect(result).toEqual({
       candidate: reviewed.candidate,
       status: "candidate",
@@ -128,6 +132,7 @@ describe("OpenAI Agents production bridge", () => {
       text_generation: port,
     });
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: reviewed.candidate.model_digest,
       execution_request_schemas: executionRequestSchemas(),
       model_id: "fixture-model",
       model_provider: modelProvider,

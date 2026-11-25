@@ -221,6 +221,7 @@ describe("Desktop Agent planning production bridge", () => {
         text_generation: textPort,
       });
       const adapter = new OpenAiAgentsPlanningAdapter({
+        model_digest: reviewed.candidate.model_digest,
         execution_request_schemas: desktopAgentPlanningExecutionSchemas,
         model_id: EXECUTION_SELECTION.model_id,
         model_provider: modelProvider,
@@ -243,9 +244,62 @@ describe("Desktop Agent planning production bridge", () => {
       expect(retry).toContain("input.mode must be generate or fixed");
       expect(retry).toContain("authoring.narration=false");
       expect(retry).toContain("speech:null alone");
-      expect(retry).toContain("citations, execution_request, model_digest, plan, schema_version, skill");
+      expect(retry).toContain("citations, execution_request, plan, schema_version, skill");
     },
   );
+
+  test.each([30, 121])("retains valid input fields across partial corrections with final frame rate %i", async (videoFps) => {
+    const dataset = await createAgentCreationReviewedDataset();
+    const reviewed = dataset.valid_cases.find((entry) => entry.id === "standard-valid")!;
+    const input = {
+      mode: "fixed",
+      schema_version: 2,
+      text: "A rabbit hops through a meadow in one silent shot.",
+      text_selection: EXECUTION_SELECTION,
+      visual: EXECUTION_SELECTION,
+      speech: null,
+      authoring: { schema_version: 1, narration: false, visual_kind: "video" },
+    };
+    const execution = (parameters: object) => ({ kind: "standard", input: parameters });
+    const replies = [
+      { ...reviewed.candidate, execution_request: execution({ ...input, title: "", video_fps: 121 }) },
+      { execution_request: execution({ title: "Meadow", text: "Unrequested new script." }) },
+      { execution_request: execution({ video_fps: videoFps }) },
+    ];
+    const calls: TextGenerationRequest[] = [];
+    const modelProvider = createOnePixAgentsModelProvider({
+      max_output_tokens: 4_096,
+      ...EXECUTION_SELECTION,
+      text_generation: {
+        async generate(request) {
+          const reply = replies[calls.length];
+          calls.push(request);
+          return { adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [],
+            response: strictJsonRecordSchema.parse(reply), response_format: "json" };
+        },
+      },
+    });
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: desktopAgentPlanningExecutionSchemas,
+      model_digest: reviewed.candidate.model_digest,
+      model_id: EXECUTION_SELECTION.model_id,
+      model_provider: modelProvider,
+      prompt_version: "1.0.0",
+      validate_execution_request: validateDesktopAgentPlanningExecutionRequest,
+    });
+
+    const result = adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal });
+    if (videoFps === 30) {
+      await expect(result).resolves.toMatchObject({ status: "candidate", candidate: {
+        execution_request: execution({ ...input, title: "Meadow", video_fps: 30 }),
+      } });
+    } else {
+      await expect(result).rejects.toMatchObject({ code: "invalid_model_output", diagnostic: {
+        planning_feedback: { boundary: "execution_input", issues: [{ code: "too_big", path: ["execution_request", "input", "video_fps"] }] },
+      } });
+    }
+    expect(calls).toHaveLength(3);
+  });
 
   test("normalizes the reported fresh Standard request through the real Runner", async () => {
     const dataset = await createAgentCreationReviewedDataset();
@@ -288,6 +342,7 @@ describe("Desktop Agent planning production bridge", () => {
       text_generation: textPort,
     });
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: reviewed.candidate.model_digest,
       execution_request_schemas: desktopAgentPlanningExecutionSchemas,
       model_id: EXECUTION_SELECTION.model_id,
       model_provider: modelProvider,
@@ -348,7 +403,7 @@ test("admits the compact formal schema through the real Runner at the same pinne
  const calls:TextGenerationRequest[]=[];const port:TextGenerationPort={async generate(request){calls.push(request);return {adapter:{id:"fixture-text",version:"1.0.0"},diagnostics:[],response:strictJsonRecordSchema.parse(calls.length===1?{...candidate,execution_request:{kind:"standard",input:{...input,mode:"direct"}}}:candidate),response_format:"json"};}};
  const provider=createOnePixAgentsModelProvider({max_output_tokens:32768,context_window_tokens:49152,model_id:EXECUTION_SELECTION.model_id,profile_id:EXECUTION_SELECTION.profile_id,provider_id:EXECUTION_SELECTION.provider_id,text_generation:port});
  const measurements:{full:{fits:boolean;input_bytes:number};compact?:{fits:boolean;input_bytes:number}}[]=[];
- const adapter=new OpenAiAgentsPlanningAdapter({execution_request_schemas:desktopAgentPlanningExecutionSchemas,compact_execution_request_schemas:desktopAgentPlanningCompactExecutionSchemas,model_id:EXECUTION_SELECTION.model_id,model_provider:provider,prompt_version:"1.0.0",validate_execution_request:validateDesktopAgentPlanningExecutionRequest,recordContextMetrics:record=>measurements.push(record)});
+ const adapter=new OpenAiAgentsPlanningAdapter({model_digest: reviewed.candidate.model_digest, execution_request_schemas:desktopAgentPlanningExecutionSchemas,compact_execution_request_schemas:desktopAgentPlanningCompactExecutionSchemas,model_id:EXECUTION_SELECTION.model_id,model_provider:provider,prompt_version:"1.0.0",validate_execution_request:validateDesktopAgentPlanningExecutionRequest,recordContextMetrics:record=>measurements.push(record)});
  expect(await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal})).toMatchObject({status:"candidate",candidate});
  expect(calls).toHaveLength(2);expect(calls.every(call=>call.max_output_tokens===12288)).toBe(true);expect(measurements).toHaveLength(2);
  expect(measurements.every(row=>!row.full.fits&&row.compact?.fits&&row.full.input_bytes-row.compact.input_bytes>20000)).toBe(true);

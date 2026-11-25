@@ -1192,6 +1192,7 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
     execution_request_schemas: input.execution_request_schemas,
     ...(input.compact_execution_request_schemas?{compact_execution_request_schemas:input.compact_execution_request_schemas}:{}),
     ...(input.recordContextMetrics?{recordContextMetrics:input.recordContextMetrics}:{}),
+    model_digest: input.model_digest,
     model_id: input.model_id,
     model_provider: modelProvider,
     prompt_version: input.prompt_version,

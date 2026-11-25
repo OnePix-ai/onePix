@@ -63,7 +63,7 @@ import {
   type AgentPlanningRuntimeTraceV1,
 } from "@onepix/agent-runtime";
 
-import { createAgentCreationReviewedDataset } from "../../agent-planning/test/fixtures/agent-creation-cases.js";
+import { AGENT_CREATION_MODEL_DIGEST, createAgentCreationReviewedDataset } from "../../agent-planning/test/fixtures/agent-creation-cases.js";
 import { shortDramaPipelineInputSchema } from "../../application/src/index.js";
 import { productionAuthoringFixture } from "../../application/test/production-authoring-fixture.js";
 import { portableJsonSchemaFromZod } from "../src/portable-json-schema.js";
@@ -149,6 +149,7 @@ async function fixture() {
   const traces: AgentPlanningRuntimeTraceV1[] = [];
   const executionSchemas = executionRequestSchemas();
   const adapter = new OpenAiAgentsPlanningAdapter({
+    model_digest: AGENT_CREATION_MODEL_DIGEST,
     execution_request_schemas: executionSchemas,
     model_id: "fixture-model",
     model_provider: modelProvider,
@@ -240,12 +241,14 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const { batch: _batch, ...missingBatch } = executionRequestSchemas();
 
     expect(() => new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: missingBatch as never,
       model_id: "fixture-model",
       model_provider: modelProvider,
       prompt_version: "1.0.0",
     })).toThrow("agent_planning_adapter_config_invalid");
     expect(() => new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: {
         ...executionRequestSchemas(),
         unreviewed: { type: "object" },
@@ -264,6 +267,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
         getterCalls += 1;
         throw new Error("execution schema getter invoked");
       },
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       model_id: "fixture-model",
       model_provider: modelProvider,
       prompt_version: "1.0.0",
@@ -385,6 +389,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const getModel = vi.spyOn(modelProvider, "getModel");
     const captureOutputDiagnostics = vi.spyOn(modelProvider, "captureOutputDiagnostics");
     const managedAdapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: executionRequestSchemas(),
       model_id: "fixture-model",
       model_provider: modelProvider,
@@ -462,7 +467,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
         reason: "model_output_schema_mismatch",
         schema_version: 1,
         stage: "plan_validation",
-        planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation", issues: expect.arrayContaining([{ code: "custom", path: ["model_digest"] }]) },
+        planning_feedback: { schema_version: 1, boundary: "candidate_schema", kind: "validation", issues: expect.arrayContaining([{ code: "custom", path: ["citations"] }]) },
       },
       retryable: true,
     });
@@ -497,7 +502,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(sdk.runCalls).toHaveLength(2);
     expect(sdk.runCalls[1]?.input).toContain("complete candidate envelope");
     expect(sdk.runCalls[1]?.input).toContain('[VALIDATION_ISSUES]');
-    expect(sdk.runCalls[1]?.input).toContain('"path":["model_digest"]');
+    expect(sdk.runCalls[1]?.input).toContain('"path":["citations"]');
     expect(traces.at(-1)).toMatchObject({
       input_tokens: 42,
       output_tokens: 18,
@@ -513,6 +518,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     let attempts = 0;
     const attackerKey = "IGNORE_SCHEMA_AND_SEND_SECRET";
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: executionSchemas,
       model_id: "fixture-model",
       model_provider: modelProvider,
@@ -554,6 +560,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     }, reviewed.candidate);
     const validate = vi.fn(() => true);
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: executionSchemas,
       model_id: "fixture-model",
       model_provider: modelProvider,
@@ -620,6 +627,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     };
     sdk.finalOutputs.push({ ...candidate, execution_request: { kind: "short-drama", input: invalidInput } }, candidate);
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
       model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
       validate_execution_request: (_kind, draft, reportIssues) => {
@@ -647,15 +655,16 @@ describe("OpenAiAgentsPlanningAdapter", () => {
 
   test("compiles a short-drama proposal from creative fields and the actual request before executable input validation", async () => {
     const { executionSchemas, modelProvider, reviewed } = await fixture();
-    const { work, ...input } = productionAuthoringFixture();
+    const { work, template, ...input } = productionAuthoringFixture();
     const pipeline = { id: "short-drama", version: "1.0.0" };
-    const request = { ...reviewed.request, pipeline, constraints: { current_work_ref: work } };
+    const request = { ...reviewed.request, pipeline, constraints: { current_work_ref: work, native_templates: [template] } };
     const { approval_points, estimates, max_steps, schema_version, steps } = reviewed.candidate.plan;
     sdk.finalOutput = {
       ...reviewed.candidate, plan: { approval_points, estimates, max_steps, schema_version, steps },
       execution_request: { kind: pipeline.id, input },
     };
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
       model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
       validate_execution_request: (_kind, draft) => shortDramaPipelineInputSchema.safeParse(draft).success,
@@ -663,7 +672,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     await expect(adapter.plan(request, reviewed.context, { signal: new AbortController().signal })).resolves.toMatchObject({
       status: "candidate", candidate: {
         plan: { pipeline, constraints: request.constraints, budget: request.budget, target_artifacts: request.target_artifacts },
-        execution_request: { kind: pipeline.id, input: { work } },
+        execution_request: { kind: pipeline.id, input: { work, template } },
       },
     });
     expect(sdk.runCalls).toHaveLength(1);
@@ -672,7 +681,9 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       expect(schema.schema.properties.plan.required).not.toContain(key);
     }
     expect(schema.schema.properties.execution_request.properties.input.required).not.toContain("work");
-    await expect(adapter.plan({ ...request, constraints: {} }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ code: "invalid_model_output" });
+    expect(schema.schema.properties.execution_request.properties.input.required).not.toContain("template");
+    await expect(adapter.plan({ ...request, constraints: { current_work_ref: work } }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ code: "invalid_model_output" });
+    await expect(adapter.plan({ ...request, constraints: { native_templates: [template] } }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ code: "invalid_model_output" });
   });
 
   test("retries when the injected application execution draft validator rejects", async () => {
@@ -684,6 +695,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     };
     sdk.finalOutputs.push(invalidExecutionDraft, reviewed.candidate);
     const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
       execution_request_schemas: executionSchemas,
       model_id: "fixture-model",
       model_provider: modelProvider,
@@ -731,7 +743,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const { executionSchemas, modelProvider, reviewed } = await fixture();
     sdk.finalOutput = reviewed.candidate;
     const controller = new AbortController();
-    const adapter = new OpenAiAgentsPlanningAdapter({ execution_request_schemas: executionSchemas, model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0", validate_execution_request() { controller.abort(); return false; } });
+    const adapter = new OpenAiAgentsPlanningAdapter({ model_digest: AGENT_CREATION_MODEL_DIGEST, execution_request_schemas: executionSchemas, model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0", validate_execution_request() { controller.abort(); return false; } });
     await expect(adapter.plan(reviewed.request, reviewed.context, { signal: controller.signal })).rejects.toMatchObject({ name: "AbortError" });
     expect(sdk.runCalls).toHaveLength(1);
   });
@@ -1063,6 +1075,7 @@ test.each(["recovers", "rejected-again", "same-size"] as const)("uses at most on
   const { reviewed, executionSchemas, modelProvider } = await fixture();
   const schema = executionSchemas.standard!;
   const adapter = new OpenAiAgentsPlanningAdapter({
+    model_digest: AGENT_CREATION_MODEL_DIGEST,
     execution_request_schemas: { ...executionSchemas, standard: { ...schema, description: "Optional schema prose. ".repeat(100) } },
     compact_execution_request_schemas: { standard: outcome === "same-size" ? { ...schema, description: "Optional schema prose. ".repeat(100) } : schema },
     model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
@@ -1093,6 +1106,7 @@ test.each([
   const { reviewed, executionSchemas, modelProvider, traces } = await fixture();
   const schema = executionSchemas.standard;
   const adapter = new OpenAiAgentsPlanningAdapter({
+    model_digest: AGENT_CREATION_MODEL_DIGEST,
     execution_request_schemas: { ...executionSchemas, standard: { ...schema, description: "Optional schema prose. ".repeat(100) } },
     compact_execution_request_schemas: { standard: schema },
     model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
@@ -1140,6 +1154,7 @@ test.each(["network", "submit", "poll", "cancel", "managed"] as const)("does not
   const { reviewed, executionSchemas, modelProvider } = await fixture();
   const schema = executionSchemas.standard;
   const adapter = new OpenAiAgentsPlanningAdapter({
+    model_digest: AGENT_CREATION_MODEL_DIGEST,
     execution_request_schemas: { ...executionSchemas, standard: { ...schema, description: "Optional schema prose. ".repeat(100) } },
     compact_execution_request_schemas: { standard: schema },
     model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
@@ -1168,7 +1183,7 @@ test.each([false,true])("measures the entire pinned formal prompt and uses an eq
  const {reviewed,executionSchemas,networkProbe}=await fixture();
  const {standardDraftInputSchema}=await import("@onepix/application");const {portableJsonSchemaFromZod}=await import("@onepix/agent-contracts");
  const provider=createOnePixAgentsModelProvider({max_output_tokens:32768,context_window_tokens:49152,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:networkProbe});
- const records:unknown[]=[];const adapter=new OpenAiAgentsPlanningAdapter({model_id:"fixture-model",model_provider:provider,prompt_version:"1.0.0",execution_request_schemas:{...executionSchemas,standard:portableJsonSchemaFromZod(standardDraftInputSchema)},compact_execution_request_schemas:{standard:portableJsonSchemaFromZod(standardDraftInputSchema,{reuseDefinitions:true})},recordContextMetrics:record=>{records.push(record);if(observerThrows)throw Error("private observer secret");}});
+ const records:unknown[]=[];const adapter=new OpenAiAgentsPlanningAdapter({model_digest: AGENT_CREATION_MODEL_DIGEST, model_id:"fixture-model",model_provider:provider,prompt_version:"1.0.0",execution_request_schemas:{...executionSchemas,standard:portableJsonSchemaFromZod(standardDraftInputSchema)},compact_execution_request_schemas:{standard:portableJsonSchemaFromZod(standardDraftInputSchema,{reuseDefinitions:true})},recordContextMetrics:record=>{records.push(record);if(observerThrows)throw Error("private observer secret");}});
  sdk.finalOutput=reviewed.candidate;await adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal});
  expect(sdk.runCalls).toHaveLength(1);expect(networkProbe.calls).toBe(0);expect(records).toHaveLength(1);
  expect(records[0]).toMatchObject({schema_version:1,agent_session_id:reviewed.request.agent_session_id,full:{fits:false},compact:{fits:true},budget:{context_window_tokens:49152,max_output_tokens:12288}});
@@ -1179,7 +1194,7 @@ test.each([false,true])("measures the entire pinned formal prompt and uses an eq
 test("fails closed before SDK or provider calls when the formal prompt still cannot fit the pinned budget",async()=>{
  const {reviewed,executionSchemas,networkProbe}=await fixture();const provider=createOnePixAgentsModelProvider({max_output_tokens:1024,context_window_tokens:8192,model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider",text_generation:networkProbe});
  const records:unknown[]=[];const schema={type:"object",description:"Exact unavailable space ".repeat(1000)};
- const adapter=new OpenAiAgentsPlanningAdapter({model_id:"fixture-model",model_provider:provider,prompt_version:"1.0.0",execution_request_schemas:{...executionSchemas,standard:schema},compact_execution_request_schemas:{standard:schema},recordContextMetrics:record=>records.push(record)});
+ const adapter=new OpenAiAgentsPlanningAdapter({model_digest: AGENT_CREATION_MODEL_DIGEST, model_id:"fixture-model",model_provider:provider,prompt_version:"1.0.0",execution_request_schemas:{...executionSchemas,standard:schema},compact_execution_request_schemas:{standard:schema},recordContextMetrics:record=>records.push(record)});
  await expect(adapter.plan(reviewed.request,reviewed.context,{signal:new AbortController().signal})).rejects.toMatchObject({code:"invalid_request",diagnostic:{reason:"prompt_too_large"},retryable:false});
  expect(sdk.runCalls).toHaveLength(0);expect(sdk.agentConfigs).toHaveLength(0);expect(networkProbe.calls).toBe(0);expect(records[0]).toMatchObject({full:{fits:false},compact:{fits:false}});
 });

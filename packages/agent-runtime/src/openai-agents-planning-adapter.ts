@@ -1,6 +1,6 @@
 import {shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
 import {planningContextMetrics,namespaceExecutionSchema,type AgentPlanningContextMetrics} from "./planning-context-budget.js";
-import {productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages} from "@onepix/domain";
+import {productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages,sha256Schema,templateBundleRefSchema} from "@onepix/domain";
 import {
   Agent,
   Runner,
@@ -79,6 +79,7 @@ export interface OpenAiAgentsPlanningAdapterConfig {
   readonly execution_request_schemas: AgentPlanningExecutionSchemaCatalog;
   readonly compact_execution_request_schemas?: Partial<AgentPlanningExecutionSchemaCatalog>;
   readonly recordContextMetrics?:(record:AgentPlanningContextMetrics)=>void;
+  readonly model_digest: string;
   readonly model_id: string;
   readonly model_provider: OnePixAgentsModelProvider;
   readonly prompt_version: string;
@@ -257,9 +258,9 @@ const authoredPlanSchema = optionalFields(creativePlanOutputSchema, [
 export function buildCandidateOutputSchema(
   executionKind: AgentPlanningExecutionKind,
   executionSchema: PortableJsonSchema,
-  bindCurrentWork = false,
+  hostBoundInputFields: readonly string[] = [],
 ): JsonSchemaDefinition {
-  const embedded=namespaceExecutionSchema(bindCurrentWork ? optionalFields(executionSchema, ["work"]) : executionSchema);
+  const embedded = namespaceExecutionSchema(optionalFields(executionSchema, hostBoundInputFields));
   return {
     name: "onepix_agent_plan_candidate_v2",
     schema: {
@@ -279,7 +280,6 @@ export function buildCandidateOutputSchema(
           required: ["input", "kind"],
           type: "object",
         },
-        model_digest: { pattern: "^[a-f0-9]{64}$", type: "string" },
         plan: authoredPlanSchema,
         schema_version: { const: 2, type: "integer" },
         skill: {
@@ -295,7 +295,6 @@ export function buildCandidateOutputSchema(
       required: [
         "citations",
         "execution_request",
-        "model_digest",
         "plan",
         "schema_version",
         "skill",
@@ -380,6 +379,36 @@ function boundedValidationIssues(
     if (retained.size === 16) break;
   }
   return [...retained.values()];
+}
+
+interface PlanningInputRepair {
+  readonly candidate: AgentPlanCandidateV2;
+  readonly paths: readonly (readonly string[])[];
+}
+
+function replaceInputField(
+  retained: Record<string, unknown>,
+  correction: Record<string, unknown>,
+  [field, ...remaining]: readonly string[],
+): Record<string, unknown> {
+  if (field === undefined || !Object.hasOwn(correction, field)) return retained;
+  if (remaining.length === 0) return { ...retained, [field]: correction[field] };
+  const original = retained[field];
+  const proposed = correction[field];
+  if (!isRecord(original) || !isRecord(proposed)) return retained;
+  const updated = replaceInputField(original, proposed, remaining);
+  return updated === original ? retained : { ...retained, [field]: updated };
+}
+
+function applyInputRepair(repair: PlanningInputRepair, proposal: unknown): unknown {
+  const execution = isRecord(proposal) ? proposal.execution_request : undefined;
+  const retained = repair.candidate.execution_request;
+  if (!isRecord(execution) || execution.kind !== retained.kind ||
+      !isRecord(execution.input) || !isRecord(retained.input)) return;
+  let input: Record<string, unknown> = retained.input;
+  for (const path of repair.paths) input = replaceInputField(input, execution.input, path);
+  if (input === retained.input) return;
+  return { ...repair.candidate, execution_request: { ...retained, input } };
 }
 
 function hasOnlyCanonicalizableDuplicateToolIssues(
@@ -530,6 +559,7 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
     "execution_request_schemas",
     "compact_execution_request_schemas",
     "recordContextMetrics",
+    "model_digest",
     "model_id",
     "model_provider",
     "prompt_version",
@@ -537,7 +567,7 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
     "validate_execution_request",
   ]);
   if (
-    !["execution_request_schemas", "model_id", "model_provider", "prompt_version"]
+    !["execution_request_schemas", "model_digest", "model_id", "model_provider", "prompt_version"]
       .every((key) => keys.includes(key)) ||
     keys.some((key) => !allowed.has(key)) ||
     Object.values(descriptors).some((descriptor) => !("value" in descriptor))
@@ -555,6 +585,7 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
     executionSchemasDescriptor.value,
   );
   if (
+    !sha256Schema.safeParse(value.model_digest).success ||
     typeof value.model_id !== "string" ||
     !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(value.model_id) ||
     typeof value.prompt_version !== "string" ||
@@ -692,6 +723,7 @@ function buildPlanningInstructions(
     "When the user asks for a visible opening or ending title, enable presentation.opening or presentation.ending with bounded duration_frames in the short-drama input or requested series episode recipes. For other video workflows, use the verified recipe's title parameter. Work titles and font selections alone do not create visible copy.",
     "constraints.native_work contains committed native work facts. For asset-preparation, copy its preparation exactly into input.plan; preserve its definitions, sources, recipe, nodes and publication flag. For series, preserve the exact retained manifest/plan references in native_work.series. These facts do not grant source access, publication, execution or approval authority; never invent replacement references or infer completed outputs.",
     "For series episodes, copy an exact native_work.native_templates reference into every recipe.template; never invent a template ID or digest. Declare every layout.scene and instance asset in shared_assets.plan.assets, with the correct category and every requested view. Newly needed scenes/props are project assets, not aliases for the adopted character. Each explicit context's required_facts must already have status=known in its input state; future discoveries belong in expected_changes, never in initial prerequisites. Preserve authored story content: the host seals new initial-state digests only under authenticated fresh-work authority, while retained checkpoints must already verify. Predecessor contexts are rebased by the runtime from the actual prior commit; expected_changes is non-exhaustive and does not grant facts or permission to invent a committed state.",
+    ...(executionKind === "short-drama" ? ["When constraints.native_templates contains one reference, omit input.template and the host will bind it. When it contains multiple references, copy one exact reference into input.template. Never invent a template ID or digest."] : []),
     "For series, native_work.adopted_assets contains exact retained subject definitions, recipes and current view bindings; adopted_images identifies their verified images. Reuse one matching asset group in shared_assets.plan.assets: copy definition and recipe exactly, and use adopt nodes with the exact source_binding_id for every required view. Series shared_assets.plan.publish must be true; the native owner reuses eligible original global versions and publishes newly prepared project assets. Preserve each source binding's identity, image, origin/adoption and angle, including distinct bindings with equal pixels. Original subject=unresolved is not an identity assertion. When the current user explicitly assigns that published asset as the character, set only subject={kind:single,authority:verified-source}; the deterministic owner must independently verify the original published view evidence before execution. Never infer perceptual identity or generation quality from this logical assignment. Missing required views or original evidence cannot be invented or replaced by unauthorized redraws. These facts do not grant execution, global writes or source access.",
     "Copy citations only from context_items entries with an explicit citation. Registry and resource-directory metadata are not file-attachment citations. If no citation was supplied, return an empty citations array.",
     ...(executionKind === "short-drama" || executionKind === "series-production" ? [shortDramaDialogueGuidance,
@@ -825,9 +857,14 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       const nativeWork = ["short-drama", "asset-preparation", "series-production"].includes(executionKind)
         ? productionRevisionRefSchema.safeParse(request.constraints.current_work_ref).data
         : undefined;
-      const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema, nativeWork !== undefined);
+      const nativeTemplates = executionKind === "short-drama"
+        ? z.array(templateBundleRefSchema).safeParse(request.constraints.native_templates).data
+        : undefined;
+      const nativeTemplate = nativeTemplates?.length === 1 ? nativeTemplates[0] : undefined;
+      const hostBoundInputFields = [...(nativeWork ? ["work"] : []), ...(nativeTemplate ? ["template"] : [])];
+      const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema, hostBoundInputFields);
       const compactSchema=this.#config.compact_execution_request_schemas?.[executionKind];
-      const compactOutputType=compactSchema?buildCandidateOutputSchema(executionKind,compactSchema,nativeWork !== undefined):undefined;
+      const compactOutputType=compactSchema?buildCandidateOutputSchema(executionKind,compactSchema,hostBoundInputFields):undefined;
       const instructions=buildPlanningInstructions(request,context,executionKind);
       const runner = new Runner({
         modelProvider: this.#config.model_provider,
@@ -838,6 +875,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       const feedback = options.planning_feedback === undefined ? undefined : agentPlanningFeedbackV1Schema.parse(options.planning_feedback);
       let validationIssues: ReturnType<typeof boundedValidationIssues> = [];
       let validationBoundary: "candidate_schema" | "execution_input" = "candidate_schema";
+      let inputRepair: PlanningInputRepair | undefined;
       let receivedOutputInvalid = false;
       let receivedOutputDiagnostic: TextGenerationOutputDiagnosticV1 | undefined;
       let providerContextRetryInput: string | undefined;
@@ -856,9 +894,12 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
             ? []
             : [
                 receivedOutputInvalid
-                  ? "The previous received response failed JSON decoding. Return one complete JSON candidate object without markdown or surrounding prose, with citations, execution_request, model_digest, plan, schema_version, skill. This is an output contract correction, not evidence of missing user requirements."
-                  : "The previous candidate failed strict schema validation. Return the complete candidate envelope with citations, execution_request, model_digest, plan, schema_version, skill. Correct the listed schema-owned paths while preserving the full output contract.",
+                  ? "The previous received response failed JSON decoding. Return one complete JSON candidate object without markdown or surrounding prose, with citations, execution_request, plan, schema_version, skill. This is an output contract correction, not evidence of missing user requirements."
+                  : "The previous candidate failed strict schema validation. Return the complete candidate envelope with citations, execution_request, plan, schema_version, skill. Correct the listed schema-owned paths while preserving the full output contract.",
                 `[VALIDATION_ISSUES]\n${JSON.stringify(validationIssues)}\n[/VALIDATION_ISSUES]`,
+                ...(inputRepair && !receivedOutputInvalid
+                  ? ["For an input correction, provide the corrected values at the listed execution_request.input paths. The host can keep the other parameters from the previous candidate."]
+                  : []),
                 ...assetPreparationPlanInstructions(validationIssues),
               ]),
         ];
@@ -919,64 +960,81 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         if (options.signal.aborted) throw abortError();
         const snapshot = snapshotAgentPlanProposal(result.finalOutput);
         let authored: unknown = snapshot.ok ? snapshot.value : result.finalOutput;
-        if (snapshot.ok && isRecord(authored) && isRecord(authored.plan)) {
+        if (snapshot.ok && isRecord(authored)) {
           const execution = authored.execution_request;
           authored = {
             ...authored,
-            plan: { ...planFieldsFromRequest(request), ...authored.plan },
-            ...(nativeWork && isRecord(execution) && execution.kind === executionKind &&
-                isRecord(execution.input) && !Object.hasOwn(execution.input, "work")
-              ? { execution_request: { ...execution, input: { ...execution.input, work: nativeWork } } }
+            model_digest: this.#config.model_digest,
+            ...(isRecord(authored.plan) ? { plan: { ...planFieldsFromRequest(request), ...authored.plan } } : {}),
+            ...(hostBoundInputFields.length > 0 && isRecord(execution) && execution.kind === executionKind && isRecord(execution.input)
+              ? { execution_request: { ...execution, input: {
+                ...execution.input,
+                ...(nativeWork && !Object.hasOwn(execution.input, "work") ? { work: nativeWork } : {}),
+                ...(nativeTemplate ? { template: nativeTemplate } : {}),
+              } } }
               : {}),
           };
         }
-        let candidate = agentPlanCandidateV2Schema.safeParse(authored);
-        if (
-          !candidate.success &&
-          hasOnlyCanonicalizableDuplicateToolIssues(candidate.error.issues)
-        ) {
-          candidate = agentPlanCandidateV2Schema.safeParse(
-            canonicalizeDuplicateToolSteps(authored),
-          );
-        }
-        if (!candidate.success) {
-          validationBoundary = "candidate_schema";
-          validationIssues = boundedValidationIssues(candidate.error.issues, outputType.schema);
-        }
-        if (candidate.success) {
+        const repaired = snapshot.ok && inputRepair ? applyInputRepair(inputRepair, authored) : undefined;
+        const proposals = repaired === undefined ? [authored] : [authored, repaired];
+        for (const [index, proposal] of proposals.entries()) {
+          const lastProposal = index === proposals.length - 1;
+          let candidate = agentPlanCandidateV2Schema.safeParse(proposal);
+          if (!candidate.success && hasOnlyCanonicalizableDuplicateToolIssues(candidate.error.issues)) {
+            candidate = agentPlanCandidateV2Schema.safeParse(canonicalizeDuplicateToolSteps(proposal));
+          }
+          if (!candidate.success) {
+            if (lastProposal) {
+              validationBoundary = "candidate_schema";
+              validationIssues = boundedValidationIssues(candidate.error.issues, outputType.schema);
+            }
+            continue;
+          }
           const normalizedCandidate = canonicalizeTrustedPlanFields(
             candidate.data,
             context,
             request,
           );
           const executionRequest = normalizedCandidate.execution_request;
-          if (this.#config.validate_execution_request !== undefined) {
-            validationBoundary = "execution_input";
-            validationIssues = [{
+          const validateExecutionRequest = this.#config.validate_execution_request;
+          if (validateExecutionRequest !== undefined) {
+            let issues: readonly PlanningValidationIssue[] = [{
               code: executionRequest.kind === executionKind ? "custom" : "invalid_value",
               path: ["execution_request", executionRequest.kind === executionKind ? "input" : "kind"],
             }];
-            const accepted = executionRequest !== null &&
-              typeof executionRequest === "object" &&
-              !Array.isArray(executionRequest) &&
+            let repairPaths: readonly (readonly string[])[] = [];
+            const accepted =
               executionRequest.kind === executionKind &&
               (() => {
                 try {
-                  return this.#config.validate_execution_request!(
+                  return validateExecutionRequest(
                     executionKind,
                     executionRequest.input,
-                    issues => {
+                    inputIssues => {
                       const reported = boundedValidationIssues(
-                        issues, executionSchema, ["execution_request", "input"],
+                        inputIssues, executionSchema, ["execution_request", "input"],
                       );
-                      if (reported.length > 0) validationIssues = reported;
+                      if (reported.length > 0) issues = reported;
+                      // An unknown key cannot justify replacing all recognized fields on its parent.
+                      // Array indices also lack a stable identity between replies.
+                      repairPaths = inputIssues.slice(0, 16)
+                        .filter(issue => issue.code !== "unrecognized_keys").map(issue => issue.path).filter(
+                        (path): path is readonly string[] => path.length > 0 && path.length <= 16 &&
+                          path.every(part => typeof part === "string") && schemaOwnsPath(executionSchema, path),
+                      );
                     },
                   );
                 } catch {
                   return false;
                 }
-            })();
+              })();
+            if (options.signal.aborted) throw abortError();
             if (!accepted) {
+              if (lastProposal) {
+                validationBoundary = "execution_input";
+                validationIssues = issues;
+                inputRepair = repairPaths.length ? { candidate: normalizedCandidate, paths: repairPaths } : undefined;
+              }
               continue;
             }
           }
