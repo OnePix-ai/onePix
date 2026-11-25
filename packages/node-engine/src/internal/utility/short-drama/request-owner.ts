@@ -4,7 +4,7 @@ import {imageGenerationRequestSchema,videoGenerationRequestSchema,type ImageGene
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {artifactRecordSchema,taskIdSchema} from "@onepix/domain";
-import {canonicalCreationValue,type ArtifactStore,type CreationStateV2} from "@onepix/application";
+import {assetPreparationCapabilityId,canonicalCreationValue,shortDramaPipelineInputSchema,type ArtifactStore,type CreationStateV2} from "@onepix/application";
 import {creationAdmissionIdentity,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {TaskProviderAccounting} from "../task-resource-usage.js";
 import type {CreationProductionRequestAuthority} from "../task-session/creation-provider-accounting.js";
@@ -94,17 +94,30 @@ export class NativeProductionRequestOwner implements CreationProductionRequestAu
  imageRequestForRecovery(admission:CreationAdmissionV2,call:AccountedCall,signal:AbortSignal,nodeKind:"asset-view"|"storyboard"):Promise<ImageGenerationRequest>{
   return this.readImageRecoveryRequest(admission,call,signal,nodeKind,false);
  }
+ /** Read the original asset label for an unresolved image. This grants no retry or transport access. */
+ async pendingAssetImage(admission:CreationAdmissionV2,call:AccountedCall,signal:AbortSignal){
+  if((call.status!=="dispatched"&&call.status!=="unknown")||"kind" in admission.request||admission.request.pipeline_id!=="short-drama")return undefined;
+  const original=await this.readMatchingImageRequest(admission,call,signal,"asset-view",false);
+  const input=shortDramaPipelineInputSchema.parse(admission.request.input).asset_preparation;
+  if(canonicalCreationValue(input.image?.selection)!==canonicalCreationValue(original.request.selection))return undefined;
+  const matches=input.plan.assets.flatMap(({definition,nodes})=>nodes.flatMap(node=>
+   node.kind==="generate"&&assetPreparationCapabilityId(definition,node,digest)===original.node.node_id?[{name:definition.name,angle:node.angle}]:[]));
+  return matches.length===1?matches[0]:undefined;
+ }
  private async readImageRecoveryRequest(admission:CreationAdmissionV2,call:AccountedCall,signal:AbortSignal,nodeKind:"asset-view"|"storyboard",legacy:boolean):Promise<ImageGenerationRequest>{
+  if(!(legacy&&call.status==="unknown"&&!call.result_ref||call.status==="failed"&&call.result_ref?.task_id===admission.task_id))throw Error("production_recovery_original_image_edit");
+  return (await this.readMatchingImageRequest(admission,call,signal,nodeKind,legacy)).request;
+ }
+ private async readMatchingImageRequest(admission:CreationAdmissionV2,call:AccountedCall,signal:AbortSignal,nodeKind:"asset-view"|"storyboard",legacy:boolean):Promise<{node:Node;request:ImageGenerationRequest}>{
   signal.throwIfAborted();
   await this.assertOriginal(admission);
   const fail=():never=>{throw Error("production_recovery_original_image_edit");};
   const {task_id,operation_id,identity_digest,input_digest}=admission;
   if(call.capability!=="image"||call.provider_task_id!==task_id||call.production_revision||
-     call.provider_snapshot_digest!==admission.provider_snapshot?.digest||
-     !(legacy&&call.status==="unknown"&&!call.result_ref||call.status==="failed"&&call.result_ref?.task_id===task_id))return fail();
+     call.provider_snapshot_digest!==admission.provider_snapshot?.digest)return fail();
   const records=(await this.options.artifacts.list(task_id)).filter(row=>row.path.startsWith("production/requests/"));
   if(records.length>512)return fail();
-  let original:ImageGenerationRequest|undefined;
+  let original:{node:Node;request:ImageGenerationRequest}|undefined;
   for(const row of records){
    const {record,value}=await this.readRecord(task_id,row,signal);
    if(value.capability!=="image"||digest(value.request)!==call.request_digest)continue;
@@ -116,7 +129,7 @@ export class NativeProductionRequestOwner implements CreationProductionRequestAu
       value.admission_digest!==identity_digest||value.snapshot_digest!==call.provider_snapshot_digest||
       this.path({capability:"image",request:request.data}).path!==record.path||
       `provider_${digest({task_id,capability:"image",correlation_id:request.data.correlation_id}).slice(0,48)}`!==call.id)return fail();
-   original=request.data;
+   original={node:value.node,request:request.data};
   }
   signal.throwIfAborted();
   return original??fail();

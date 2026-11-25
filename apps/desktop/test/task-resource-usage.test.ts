@@ -39,6 +39,17 @@ const OBSERVATION_A = `task_usage_observation_${"1".repeat(64)}`;
 const OBSERVATION_B = `task_usage_observation_${"2".repeat(64)}`;
 const OBSERVATION_C = `task_usage_observation_${"3".repeat(64)}`;
 const OBSERVATION_D = `task_usage_observation_${"4".repeat(64)}`;
+const pipelineUsageFailure = {
+  error: { code: "WORKFLOW_FAILED", message: "Pipeline failed", retryable: false },
+  schema_version: 1,
+  sequence: 1,
+  timestamp: "2026-08-12T09:00:00.000Z",
+  type: "pipeline.failed",
+} as const;
+
+function pipelineUsageStart(type: "pipeline.started" | "pipeline.resumed") {
+  return { pipeline_id: "short-drama", pipeline_version: "1.0.0", schema_version: 1, sequence: 0, timestamp: pipelineUsageFailure.timestamp, type } as const;
+}
 
 describe("TaskResourceUsageRecorder", () => {
   let tasksRoot = "";
@@ -210,6 +221,54 @@ describe("TaskResourceUsageRecorder", () => {
     expect(await recorder.load(TASK_ID)).toMatchObject({
       active_execution_ms: 0,
     });
+  });
+
+  it("preserves the active interval when another execution's start and terminal delivery fail", async () => {
+    const original = { id: "original", resume: false };
+    const duplicate = { id: "duplicate", resume: false };
+    const start = pipelineUsageStart("pipeline.started");
+    monotonic = 10;
+    await recorder.observePipelineEvent(TASK_ID, start, original);
+    monotonic = 20;
+    await expect(recorder.observePipelineEvent(TASK_ID, start, duplicate)).rejects.toThrow();
+    await recorder.observePipelineEvent(TASK_ID, pipelineUsageFailure, duplicate);
+    expect(await recorder.load(TASK_ID)).toMatchObject({ active_execution_ms: 0 });
+
+    monotonic = 45;
+    await recorder.observePipelineEvent(TASK_ID, pipelineUsageFailure, original);
+    expect(await recorder.load(TASK_ID)).toMatchObject({ active_execution_ms: 35 });
+  });
+
+  it("starts a verified same-epoch resume without charging an orphan interval or letting its late terminal stop the resume", async () => {
+    const original = { id: "original", resume: false };
+    const resumed = { id: "resumed", resume: true };
+    monotonic = 10;
+    await recorder.observePipelineEvent(TASK_ID, pipelineUsageStart("pipeline.started"), original);
+
+    monotonic = 10_000;
+    await recorder.observePipelineEvent(TASK_ID, pipelineUsageStart("pipeline.resumed"), resumed);
+    monotonic = 10_005;
+    await recorder.observePipelineEvent(TASK_ID, pipelineUsageFailure, original);
+    monotonic = 10_025;
+    await recorder.observePipelineEvent(TASK_ID, pipelineUsageFailure, resumed);
+    expect(await recorder.load(TASK_ID)).toMatchObject({ active_execution_ms: 25 });
+  });
+
+  it("charges separate intervals when verified resumes repeat pipeline sequence zero", async () => {
+    const first = { id: "first-resume", resume: true };
+    const second = { id: "second-resume", resume: true };
+    const start = pipelineUsageStart("pipeline.resumed");
+    monotonic = 10;
+    await recorder.observePipelineEvent(TASK_ID, start, first);
+    monotonic = 25;
+    await recorder.pauseInterruptedExecution(TASK_ID, first);
+    await recorder.pauseInterruptedExecution(TASK_ID, first);
+
+    monotonic = 10_000;
+    await recorder.observePipelineEvent(TASK_ID, start, second);
+    monotonic = 10_020;
+    await recorder.observePipelineEvent(TASK_ID, pipelineUsageFailure, second);
+    expect(await recorder.load(TASK_ID)).toMatchObject({ active_execution_ms: 35 });
   });
 
   it("projects cache rate only from explicit eligible hit or miss observations", async () => {

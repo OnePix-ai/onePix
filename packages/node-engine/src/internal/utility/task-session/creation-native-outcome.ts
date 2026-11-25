@@ -69,6 +69,6 @@ export async function readCreationNativeOutcome(
 
   if (run.status === "completed" && !completed) return {status:"unknown"};
   const error = run.error && ["failed", "interrupted", "cancelled"].includes(run.status)
-    ? {code:run.error.code,retryable:run.error.retryable} : undefined;
+    ? {code:run.error.code,retryable:run.error.retryable,...(run.error.diagnostic ? {diagnostic:run.error.diagnostic} : {})} : undefined;
   return {status:run.status,...(error ? {error} : {})};
 }

@@ -40,6 +40,18 @@ it("exposes manual checkpoint recovery for the original failed creation series w
  expect(stored).toEqual(before);
 });
 
+it("retains the bounded provider diagnostic and specific message in task history", async () => {
+  const stored = await failedSeriesHistoryFixture();
+  const failure = {
+    code: "PROVIDER_TRANSIENT" as const, message: "Vision provider request timed out", retryable: false,
+    diagnostic: { stage: "prepare_assets", provider: {
+      code: "TIMEOUT", correlation_id: `correlation_${"c".repeat(26)}`, phase: "connect", provider_id: "openai-image",
+    } },
+  };
+  const projected = projectHistoryBundle({ ...stored, run: { ...stored.run, error: failure } });
+  expect(projected.terminal_diagnostic).toEqual(failure);
+});
+
 it.each([
  "missing metadata","wrong metadata task","wrong metadata creation time","invalid series input",
  "missing origin","standalone origin","different pipeline","missing progress","started only",

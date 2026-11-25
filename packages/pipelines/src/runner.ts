@@ -35,6 +35,7 @@ import {
   type PipelineStage,
   type TaskId,
 } from "@onepix/domain";
+import { ProviderOperationError, providerFailureToTaskError } from "@onepix/model-ports";
 import { z } from "zod";
 
 import {
@@ -362,6 +363,7 @@ export class PipelineRunner {
     let context = state.context;
     let activeStageIndex: number | undefined;
     let lastAttemptProgress: number | undefined;
+    let diagnosticStage: PipelineStage | undefined;
     let replayThrough: number | undefined;
     const definitionStages = definition.steps.map(({ id }) => id);
     const completedStages = [...definitionStages.slice(0, state.startIndex)];
@@ -564,6 +566,7 @@ export class PipelineRunner {
         throwIfCancelled(signal);
         lastAttemptProgress = undefined;
         replayThrough = undefined;
+        diagnosticStage = step.id;
         await emit({ stage: step.id, type: "stage.started" });
 
         let attempt = 0;let continuations=0;
@@ -606,7 +609,7 @@ export class PipelineRunner {
           await trace.append("stage.retry.scheduled", {
             attempt,
             delay_ms: decision.delay_ms,
-            error: { ...failure.record },
+            error: sanitizeJsonValue(failure.record),
             stage: step.id,
             task_id: taskId,
           });
@@ -632,6 +635,7 @@ export class PipelineRunner {
         completedStages.push(step.id);
         await emit({ stage: step.id, type: "stage.completed" });
         await trace.append("stage.completed", { stage: step.id, task_id: taskId });
+        diagnosticStage = undefined;
         const review = await reviewCheckpoint(checkpoint);
         if (review) return review;
       }
@@ -669,8 +673,11 @@ export class PipelineRunner {
       }
       const failure = normalizeFailure(error, signal);
       const type = failure.record.code === "TASK_CANCELLED" ? "pipeline.cancelled" : "pipeline.failed";
-      await trace.append(type, { error: { ...failure.record }, task_id: taskId });
-      await emit({ error: failure.record, type });
+      const record = diagnosticStage && failure.record.diagnostic?.provider
+        ? { ...failure.record, diagnostic: { ...failure.record.diagnostic, stage: diagnosticStage } }
+        : failure.record;
+      await trace.append(type, { error: sanitizeJsonValue(record), task_id: taskId });
+      await emit({ error: record, type });
       throw failure.rejection;
     }
   }
@@ -785,6 +792,9 @@ function normalizeFailure(error: unknown, signal: AbortSignal): Failure {
     const record = cancellationError();
     return { record, rejection: record };
   }
+  if (error instanceof ProviderOperationError) {
+    return { record: providerFailureToTaskError(error.failure), rejection: error };
+  }
 
   if (typeof error === "object" && error !== null) {
     const candidate = error as Partial<OnePixErrorRecord>;
@@ -793,6 +803,7 @@ function normalizeFailure(error: unknown, signal: AbortSignal): Failure {
         code: candidate.code ?? null,
         message: candidate.message ?? null,
         retryable: candidate.retryable ?? null,
+        ...(candidate.diagnostic === undefined ? {} : { diagnostic: candidate.diagnostic }),
       }),
     );
     if (parsed.success) {

@@ -14,7 +14,7 @@ import {
   creationStageSchema,
   executionPolicySchema,
   projectIdSchema,
-  onePixErrorCodeSchema,
+  onePixErrorRecordSchema,
   taskSessionIdSchema,
   taskStatusSchema,
   toolReferenceSchema,
@@ -199,7 +199,7 @@ export const creationTurnSchema = z.object({
   }).strict().optional(),
   native_outcome: z.object({
     status: z.union([taskStatusSchema, z.literal("unknown")]),
-    error: z.object({code:onePixErrorCodeSchema,retryable:z.boolean()}).strict().optional(),
+    error: onePixErrorRecordSchema.pick({code:true,retryable:true,diagnostic:true}).optional(),
   }).strict().refine(value => !value.error || ["failed", "interrupted", "cancelled"].includes(value.status)).optional(),
   production_continuation: z.object({
     document_revision: revision,

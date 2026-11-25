@@ -166,7 +166,7 @@ export function CreationWork({
   busy,
   reviewBusy = busy,
   apply,
-  onFeedback,workspace,onOpenTaskSession,onContinue,continueDisabled,continueBusy,onCaptureFeedback
+  onFeedback,workspace,onOpenTaskSession,onContinue,continueLabel,continueDisabled,continueBusy,onCaptureFeedback
 }: {
   api: TaskSessionApi;
   detail: TaskSessionDetailViewV1;
@@ -176,6 +176,7 @@ export function CreationWork({
   onFeedback: (text: string) => void;
   onCaptureFeedback?: CaptureFeedback | undefined;
   onContinue?: (() => void) | undefined;
+  continueLabel?: string | undefined;
   continueDisabled?: boolean | undefined;
   continueBusy?: boolean | undefined;
   onOpenTaskSession?:((id:string)=>void)|undefined;
@@ -249,7 +250,7 @@ export function CreationWork({
       shot_ids: order
     });
   };
-  const historyActions = <><button className="secondary-button" disabled={busy} onClick={() => history("creationUndo")}>{t("creation.work.undo")}</button><button className="secondary-button" disabled={busy} onClick={() => history("creationRedo")}>{t("creation.work.redo")}</button><button className="secondary-button" disabled={(continueBusy??busy)||continueDisabled} onClick={() => history("creationContinue")}>{t("creation.work.continue")}</button></>;
+  const historyActions = <><button className="secondary-button" disabled={busy} onClick={() => history("creationUndo")}>{t("creation.work.undo")}</button><button className="secondary-button" disabled={busy} onClick={() => history("creationRedo")}>{t("creation.work.redo")}</button><button className="secondary-button" disabled={(continueBusy??busy)||continueDisabled} onClick={() => history("creationContinue")}>{continueLabel ?? t("creation.work.continue")}</button></>;
   const reviewAction = work.pending_review ? <button className="secondary-button" disabled={reviewBusy} onClick={confirm}>{t("creation.work.confirm")}</button> : null;
   return <ConversationDetails actions={<>{historyActions}{reviewAction}</>} ownerKey={detail.task_session_id} title={t("creation.work.summary",{revision:doc.revision,stage:work.current_stage})} summary={work.pending_review ? t("creation.work.stageReview") : undefined}>{close=>{
    const captureFromWork:CaptureFeedback|undefined=onCaptureFeedback?async(frame,source)=>{

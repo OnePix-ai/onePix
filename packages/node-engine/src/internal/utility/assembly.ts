@@ -773,7 +773,14 @@ const localProductionFence=createLocalProductionFence();
 const productionRequests=new NativeProductionRequestOwner({artifacts:artifactStore,originalAdmission:taskId=>creationEntry.originalAdmission(taskId)});
 const providerRecovery = createCreationProviderRecovery({entry:()=>creationEntry,providers:providerHost,drama:productionRequests,series:{resolve:(...args)=>seriesHost.authority.resolve(...args)}});
 const taskResourceUsageProviderHost = createTaskResourceUsageProviderHost({
-  accounting:createCreationProviderAccounting({outputHandoff:{run:(owner,dispatch)=>directMediaBindings.withOutputHandoff(owner,dispatch)},revisions:{resolve:(...args)=>voiceRevisions.accounting(...args)},series:{resolve:(admission,signal)=>seriesHost.authority.resolve(admission,signal)},production:productionRequests,localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest}}),
+  accounting:createCreationProviderAccounting({outputHandoff:{run:(owner,dispatch)=>directMediaBindings.withOutputHandoff(owner,dispatch)},revisions:{resolve:(...args)=>voiceRevisions.accounting(...args)},series:{resolve:(admission,signal)=>seriesHost.authority.resolve(admission,signal)},production:productionRequests,localProductionFence,entry:()=>creationEntry,resources:taskResourceStore,recovery:providerRecovery,originalArtifacts:{store:artifactStore,manifest:artifactManifest},
+    async observeImageFailure({ task_id, ...attributes }) {
+      await eventJournal.append(task_id, {
+        kind: "trace",
+        event: { schema_version: 1, name: "creation.image.failure", sequence: 0, timestamp: clock.now().toISOString(), attributes },
+      });
+    },
+  }),
   host: providerHost,
   recorder: taskResourceUsageRecorder,
 });

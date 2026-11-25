@@ -1,6 +1,6 @@
 import type {UtilitySeriesProductionTaskServiceFactory} from "./series/services.js";
 import type {UtilityShortDramaTaskServiceFactory} from "./short-drama/services.js";
-import {createHash} from "node:crypto";
+import {createHash,randomUUID} from "node:crypto";
 import type {UtilityAssetPreparationTaskServiceFactory} from "./assets/preparation-services.js";
 import {canonicalCreationValue} from "@onepix/application";
 import type {UtilityAssetAnalysisTaskServiceFactory} from "./task-session/creation-asset-analysis.js";
@@ -58,11 +58,14 @@ import {
   type TaskRunV1,
 } from "@onepix/domain";
 import {
+  ProviderOperationError,
   providerConfigSnapshotSchema,
+  providerFailureToTaskError,
   type ProviderConfigSnapshot,
   type ProviderRegistryLease,
 } from "@onepix/model-ports";
 import { mediaLimits } from "@onepix/media";
+import type { TaskUsageExecutionScope } from "./task-resource-usage.js";
 
 import type { UtilityBridgeMessagePort } from "./media/preview-service.js";
 import type {
@@ -252,7 +255,8 @@ export interface UtilityPipelineExecutionDependencies {
     get(id: string, version: ContractVersion): unknown;
   };
   readonly resourceUsage?: {
-    observePipelineEvent(taskId: TaskId, event: PipelineEventV1): Promise<void>;
+    observePipelineEvent(taskId: TaskId, event: PipelineEventV1, scope?: TaskUsageExecutionScope): Promise<void>;
+    pauseInterruptedExecution?(taskId: TaskId, scope: TaskUsageExecutionScope): Promise<void>;
   };
   readonly providerTasks?: UtilityProviderTaskExecutionDependencies | undefined;
   readonly services: object;
@@ -325,6 +329,11 @@ const pipelineFailure = Object.freeze(onePixErrorRecordSchema.parse({
   message: "Pipeline execution failed",
   retryable: false,
 }));
+const pipelineUsageFailure = Object.freeze(onePixErrorRecordSchema.parse({
+  code: "WORKFLOW_FAILED",
+  message: "Pipeline resource usage could not be recorded",
+  retryable: false,
+}));
 const pipelineNotFound = Object.freeze(onePixErrorRecordSchema.parse({
   code: "PIPELINE_NOT_FOUND",
   message: "Pipeline not found",
@@ -361,6 +370,8 @@ interface ActiveBatch {
 interface ExecutionObserverState {
   nextPipelineSequence: number;
   terminalSeen: boolean;
+  usageActive: boolean;
+  usageFailed: boolean;
 }
 
 interface PinnedProviderLease {
@@ -575,12 +586,14 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     const drained = Promise.withResolvers<void>();
     this.#drains.set(taskId, drained.promise);
     this.#active.set(taskId, controller);
-    const state: ExecutionObserverState = { nextPipelineSequence: 0, terminalSeen: false };
+    const state: ExecutionObserverState = { nextPipelineSequence: 0, terminalSeen: false, usageActive: false, usageFailed: false };
+    const usageScope: TaskUsageExecutionScope = { id: randomUUID(), resume };
     const tracked = trackExecutionObserver(
       observer,
       state,
       taskId,
       this.#dependencies.resourceUsage,
+      usageScope,
     );
     const trackingObserver: PipelineExecutionObserver = {onEvent: async payload => {
       if(controller.signal.reason !== taskInterrupted) await tracked.onEvent(payload);
@@ -674,12 +687,19 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     } catch (error) {
       if (controller.signal.reason === taskInterrupted) {
         cleanupRecovery = false;
+        if (state.usageActive) try {
+          await this.#dependencies.resourceUsage?.pauseInterruptedExecution?.(taskId, usageScope);
+        } catch {
+          // A later verified resume can supersede this execution's open interval.
+        }
         return Object.freeze({status: "interrupted", error: taskInterrupted});
       }
-      const normalized = normalizePipelineFailure(error, controller.signal);
+      const normalized = state.usageFailed && !controller.signal.aborted
+        ? pipelineUsageFailure
+        : normalizePipelineFailure(error, controller.signal);
       failedAfterRunner=runnerStarted&&normalized.code!=="TASK_CANCELLED";
       if (!state.terminalSeen) {
-        await trackingObserver.onEvent({
+        const failure: TaskEventPayloadV1 = {
           event: {
             error: normalized,
             schema_version: 1,
@@ -690,7 +710,9 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
               : "pipeline.failed",
           },
           kind: "pipeline",
-        });
+        };
+        // The journal can still record a terminal result when the usage store is unavailable.
+        await (state.usageFailed ? observer : trackingObserver).onEvent(failure);
       }
       return Object.freeze({
         error: normalized,
@@ -838,6 +860,7 @@ function normalizePipelineFailure(error: unknown, signal: AbortSignal): OnePixEr
   if (signal.aborted) {
     return taskCancelled;
   }
+  if (error instanceof ProviderOperationError) return providerFailureToTaskError(error.failure);
   try {
     const parsed = onePixErrorRecordSchema.safeParse(error);
     if (parsed.success) {
@@ -854,15 +877,29 @@ function trackExecutionObserver(
   state: ExecutionObserverState,
   taskId: TaskId,
   resourceUsage: UtilityPipelineExecutionDependencies["resourceUsage"],
+  scope: TaskUsageExecutionScope,
 ): PipelineExecutionObserver {
   return {
     onEvent: async (payload) => {
       if (payload.kind === "pipeline") {
+        const type = payload.event.type;
+        const starts = type === "pipeline.started" || type === "pipeline.resumed";
+        const stops = type === "pipeline.awaiting_review" || type === "pipeline.completed" ||
+          type === "pipeline.failed" || type === "pipeline.cancelled";
+        if (resourceUsage && (!stops || state.usageActive)) {
+          try {
+            await resourceUsage.observePipelineEvent(taskId, payload.event, scope);
+          } catch (error) {
+            state.usageFailed = true;
+            throw error;
+          }
+          if (starts) state.usageActive = true;
+          if (stops) state.usageActive = false;
+        }
         state.nextPipelineSequence = Math.max(
           state.nextPipelineSequence,
           payload.event.sequence + 1,
         );
-        await resourceUsage?.observePipelineEvent(taskId, payload.event);
       }
       await observer.onEvent(payload);
       if (payload.kind === "pipeline") {

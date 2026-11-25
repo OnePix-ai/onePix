@@ -2833,6 +2833,7 @@ describe("UtilityPipelineExecutionAdapter", () => {
 
   it("records pipeline active lifecycle before publishing each observed event", async () => {
     const ordering: string[] = [];
+    const scopes: unknown[] = [];
     const adapter = new UtilityPipelineExecutionAdapter({
       clock: { now: () => new Date("2026-07-11T12:34:56.000Z") },
       createRunner: (observer) => ({
@@ -2864,8 +2865,9 @@ describe("UtilityPipelineExecutionAdapter", () => {
       }),
       registry: { get: () => ({}) },
       resourceUsage: {
-        async observePipelineEvent(taskId, event) {
+        async observePipelineEvent(taskId, event, scope) {
           ordering.push(`usage:${taskId}:${event.type}`);
+          scopes.push(scope);
         },
       },
       services: {},
@@ -2885,6 +2887,52 @@ describe("UtilityPipelineExecutionAdapter", () => {
       "usage:task_active_usage:pipeline.completed",
       "publish:pipeline.completed",
     ]);
+    expect(scopes).toEqual([
+      { id: expect.any(String), resume: false },
+      scopes[0],
+    ]);
+  });
+
+  it.each(["pipeline.resumed", "pipeline.completed"] as const)("preserves a usage-recording failure at %s", async (failureAt) => {
+    const clock = { now: () => new Date("2026-11-26T00:00:00.000Z") };
+    const observed: string[] = [];
+    const published: TaskEventPayloadV1[] = [];
+    const resumed: TaskEventPayloadV1 = { kind: "pipeline", event: {
+      type: "pipeline.resumed", sequence: 0, schema_version: 1,
+      pipeline_id: failedRun.pipeline_id, pipeline_version: failedRun.pipeline_version,
+      timestamp: clock.now().toISOString(),
+    } };
+    const adapter = new UtilityPipelineExecutionAdapter({
+      clock,
+      createRunner: observer => ({
+        async run() { throw Error("expected resume"); },
+        async resume() {
+          await observer.onEvent(resumed);
+          await observer.onEvent({ kind: "pipeline", event: {
+            type: "pipeline.completed", sequence: 1, schema_version: 1,
+            timestamp: clock.now().toISOString(), output: null,
+          } });
+          return { output: null };
+        },
+      }),
+      registry: { get: () => ({}) },
+      resourceUsage: { async observePipelineEvent(_taskId, event) {
+        observed.push(event.type);
+        if (event.type === failureAt || event.type === "pipeline.failed") throw Error("private usage-store details");
+      } },
+      services: {},
+      taskRuns: { loadRun: async () => failedRun },
+    });
+
+    const error = { code: "WORKFLOW_FAILED", message: "Pipeline resource usage could not be recorded", retryable: false };
+    await expect(adapter.resume(failedRun.task_id, { onEvent: async event => { published.push(event); } }))
+      .resolves.toEqual({ status: "failed", error });
+    const started = failureAt === "pipeline.completed";
+    expect(observed).toEqual(started ? ["pipeline.resumed", "pipeline.completed"] : ["pipeline.resumed"]);
+    expect(published).toEqual([...(started ? [resumed] : []), { kind: "pipeline", event: {
+      type: "pipeline.failed", sequence: started ? 1 : 0, schema_version: 1,
+      timestamp: clock.now().toISOString(), error,
+    } }]);
   });
 
   it("pairs exact local definitions and services with configured providers without accessing any provider dependency", async () => {

@@ -44,6 +44,12 @@ export interface TaskResourceUsageRecorderOptions {
   readonly store: TaskResourceUsageStore;
 }
 
+export interface TaskUsageExecutionScope {
+  readonly id: string;
+  /** A verified resume that owns the same task and fenced its prior execution. */
+  readonly resume: boolean;
+}
+
 interface GenerationStart {
   readonly idempotency_key: string;
   readonly request_key: string;
@@ -66,10 +72,12 @@ interface ActiveStart {
   readonly idempotency_key: string;
   readonly interval_key: string;
   readonly task_id: TaskId;
+  readonly resume_interrupted?: true;
 }
 
 interface ActivePause {
   readonly idempotency_key: string;
+  readonly interval_key?: string;
   readonly task_id: TaskId;
 }
 
@@ -137,6 +145,7 @@ export class TaskResourceUsageRecorder {
       interval_key: input.interval_key,
       kind: "active-start",
       monotonic_ms: this.#now(),
+      ...(input.resume_interrupted ? { resume_interrupted: true as const } : {}),
     });
   }
 
@@ -145,6 +154,7 @@ export class TaskResourceUsageRecorder {
     return this.#store.observe(taskId, {
       epoch_id: this.#epochId,
       idempotency_key: input.idempotency_key,
+      ...(input.interval_key === undefined ? {} : { interval_key: input.interval_key }),
       kind: "active-stop",
       monotonic_ms: this.#now(),
     });
@@ -166,12 +176,14 @@ export class TaskResourceUsageRecorder {
         });
   }
 
-  async observePipelineEvent(taskId: TaskId, event: PipelineEventV1): Promise<void> {
-    const seed = `${taskId}\u0000${event.type}\u0000${event.sequence}`;
+  async observePipelineEvent(taskId: TaskId, event: PipelineEventV1, scope?: TaskUsageExecutionScope): Promise<void> {
+    const execution = scope === undefined ? undefined : pipelineUsageExecutionSeed(taskId, scope);
+    const seed = `${execution ?? taskId}\u0000${event.type}\u0000${event.sequence}`;
     if (event.type === "pipeline.started" || event.type === "pipeline.resumed") {
       await this.startActive({
         idempotency_key: observationKey(`active-start\u0000${seed}`),
-        interval_key: intervalKey(seed),
+        interval_key: intervalKey(execution ?? seed),
+        ...(scope?.resume ? { resume_interrupted: true as const } : {}),
         task_id: taskId,
       });
       return;
@@ -179,9 +191,19 @@ export class TaskResourceUsageRecorder {
     if (["pipeline.awaiting_review", "pipeline.cancelled", "pipeline.completed", "pipeline.failed"].includes(event.type)) {
       await this.pauseActive({
         idempotency_key: observationKey(`active-stop\u0000${seed}`),
+        ...(execution === undefined ? {} : { interval_key: intervalKey(execution) }),
         task_id: taskId,
       });
     }
+  }
+
+  async pauseInterruptedExecution(taskId: TaskId, scope: TaskUsageExecutionScope): Promise<void> {
+    const execution = pipelineUsageExecutionSeed(taskId, scope);
+    await this.pauseActive({
+      idempotency_key: observationKey(`active-interrupt\u0000${execution}`),
+      interval_key: intervalKey(execution),
+      task_id: taskId,
+    });
   }
 
   #now(): number {
@@ -750,6 +772,11 @@ function requestKey(seed: string): string {
 
 function intervalKey(seed: string): string {
   return `task_usage_interval_${digest(seed)}`;
+}
+
+function pipelineUsageExecutionSeed(taskId: TaskId, scope: TaskUsageExecutionScope): string {
+  if (!/^[A-Za-z0-9_-]{1,128}$/u.test(scope.id) || typeof scope.resume !== "boolean") throw new TypeError("Task resource usage execution scope is invalid");
+  return `${taskId}\u0000execution\u0000${scope.id}`;
 }
 
 function parseBundleDigest(value: string): string {

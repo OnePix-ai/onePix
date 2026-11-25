@@ -744,6 +744,22 @@ describe("TaskSessionRoute", () => {
     expect(screen.getByText("等待核对原操作回执")).toBeTruthy();
     expect(screen.queryByText("可继续",{exact:true})).toBeNull();
   });
+  it("checks the original unresolved image without sending a fresh Agent turn",async()=>{
+    const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+    const current=roughCutWaiting();current.phase="idle";current.last_outcome="failed";current.conversation=[];
+    current.runs=current.runs.map(run=>({...run,status:"failed"}));
+    current.creation={...current.creation!,phase:"working",current_stage:"brief",pending_review:undefined,recoverable_status:{code:"execution_result_unknown",label:"Execution result unknown"}};
+    current.creation_document={...creationFixture(),revision:current.creation!.document_revision};
+    current.creation_intent_required=false;
+    current.creation_image_outcome={schema_version:1,code:"IMAGE_RESULT_UNCONFIRMED",task_id:current.runs[0]!.task_id,asset:{name:"小兔子",angle:"front"}};
+    const h=renderRoute(vi.fn(),current);h.api.taskSession.creationContinue=vi.fn(async()=>current);
+    expect(await screen.findByText(/小兔子.*正面/u)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button",{name:"核对图片结果"}));
+    expect(await screen.findByText("已核对，原图片请求的结果仍未确认。")).toBeTruthy();
+    expect(h.api.taskSession.creationContinue).toHaveBeenCalledOnce();
+    expect(h.api.taskSession.creationContinue).toHaveBeenCalledWith(expect.objectContaining({check_image_task_id:current.runs[0]!.task_id}));
+    expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+  });
   it("sends a captured frame once, then shows a real clickable history image after reopening", async () => {
     const {makeVideoFeedbackImage}=await import("../../src/renderer/src/features/tasks/MessageImages.js");
     const {taskAgentFileReferenceSchema,artifactRefSchema}=await import("@onepix/domain");

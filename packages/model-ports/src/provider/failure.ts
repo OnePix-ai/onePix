@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { OnePixErrorCode, OnePixErrorRecord } from "@onepix/domain";
 import {textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "../generation/output-diagnostic.js";
 
 import {
@@ -81,4 +82,44 @@ export class ProviderOperationError extends Error {
     this.name = "ProviderOperationError";
     this.failure = Object.freeze(providerFailureSchema.parse(failure)) as ProviderFailure;
   }
+}
+
+const providerErrorCodes = {
+  AUTHENTICATION_FAILED: "AUTH_FAILED",
+  CANCELLED: "TASK_CANCELLED",
+  CANCEL_UNSAFE: "PROVIDER_REJECTED",
+  CAPABILITY_UNAVAILABLE: "CONFIG_MISSING",
+  CONFIG_INVALID: "CONFIG_MISSING",
+  DOWNLOAD_FAILED: "PROVIDER_TRANSIENT",
+  NETWORK_UNAVAILABLE: "PROVIDER_TRANSIENT",
+  OUTPUT_INVALID: "PROVIDER_REJECTED",
+  OUTPUT_REJECTED: "PROVIDER_REJECTED",
+  PERMISSION_DENIED: "PROVIDER_REJECTED",
+  QUOTA_EXCEEDED: "PROVIDER_REJECTED",
+  RATE_LIMITED: "PROVIDER_RATE_LIMITED",
+  SUBMISSION_UNKNOWN: "PROVIDER_REJECTED",
+  TIMEOUT: "PROVIDER_TRANSIENT",
+  UPSTREAM_REJECTED: "PROVIDER_REJECTED",
+  UPSTREAM_UNAVAILABLE: "PROVIDER_TRANSIENT",
+} as const satisfies Record<ProviderFailureCode, OnePixErrorCode>;
+
+export function providerFailureErrorCode(code: ProviderFailureCode) {
+  return providerErrorCodes[code];
+}
+
+/** Only allowlisted request metadata belongs in persistent task errors. */
+export function providerFailureDiagnostic({ code, correlation_id, phase, provider_id }: ProviderFailure) {
+  return { code, correlation_id, phase, provider_id };
+}
+
+/** Adapter retryability alone cannot authorize retrying an entire pipeline stage. */
+export function providerFailureToTaskError(failure: ProviderFailure): OnePixErrorRecord {
+  return {
+    code: providerFailureErrorCode(failure.code),
+    message: failure.code === "TIMEOUT" ? "Provider request timed out"
+      : failure.code === "SUBMISSION_UNKNOWN" ? "Provider request outcome is unknown"
+        : failure.code === "CANCELLED" ? "Task cancelled" : `Provider operation failed (${failure.code})`,
+    retryable: false,
+    diagnostic: { provider: providerFailureDiagnostic(failure) },
+  };
 }

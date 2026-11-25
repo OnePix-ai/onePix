@@ -185,7 +185,9 @@ export class StandardVisualService {
       providerResult = await registration.image.generate(boundRequest, signal);
     } catch (error) {
       if (error instanceof ProviderOperationError) {
-        throw mapProviderFailure(error.failure, "Vision");
+        const failure = mapProviderFailure(error.failure, "Vision");
+        // A synchronous image request can time out after the provider accepted it.
+        throw error.failure.code === "TIMEOUT" ? Object.freeze({ ...failure, retryable: false }) : failure;
       }
       throw error;
     }

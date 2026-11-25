@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
+import { ProviderOperationError } from "@onepix/model-ports";
 
 import type {
   PipelineCheckpointV1,
@@ -96,6 +97,57 @@ function createRunner(events: PipelineEventV1[] = []): PipelineRunner {
 function createServices(): FixtureServices {
   return { calls: [], signals: [] };
 }
+
+it("records a provider timeout with its stage and correlation without retrying the stage", async () => {
+  const events: PipelineEventV1[] = [];
+  const definition = createDefinition();
+  const failure = new ProviderOperationError({
+    adapter: { id: "openai-image", version: "1.0.0" },
+    code: "TIMEOUT",
+    correlation_id: `correlation_${"a".repeat(26)}`,
+    detail: "upstream detail stays private",
+    phase: "submit",
+    provider_id: "openai-image",
+    retryable: true,
+  });
+  let attempts = 0;
+  const steps = definition.steps.map(step => step.id !== "produce_assets" ? step : {
+    ...step,
+    async execute() { attempts += 1; throw failure; },
+    retryPolicy: { decide: (error: { retryable: boolean }) => attempts === 1 && error.retryable ? { retry: true as const, delay_ms: 1 } : { retry: false as const } },
+  });
+
+  await expect(createRunner(events).run({
+    definition: { ...definition, steps }, input: { seed: 1 }, services: createServices(),
+    signal: new AbortController().signal, taskId: "task_provider_timeout",
+  })).rejects.toBe(failure);
+
+  expect(attempts).toBe(1);
+  expect(events.at(-1)).toMatchObject({ type: "pipeline.failed", error: {
+    code: "PROVIDER_TRANSIENT", message: "Provider request timed out", retryable: false,
+    diagnostic: { stage: "produce_assets", provider: {
+      code: "TIMEOUT", phase: "submit", provider_id: "openai-image", correlation_id: `correlation_${"a".repeat(26)}`,
+    } },
+  } });
+  expect(JSON.stringify(events)).not.toContain("upstream detail stays private");
+});
+
+it("retains an already normalized provider diagnostic at the failed stage", async () => {
+  const events: PipelineEventV1[] = [];
+  const definition = createDefinition();
+  const provider = { code: "SUBMISSION_UNKNOWN", phase: "submit", provider_id: "openai-image", correlation_id: `correlation_${"b".repeat(26)}` };
+  const error = { code: "PROVIDER_REJECTED", message: "Image request outcome is unknown", retryable: false, diagnostic: { provider } };
+  const steps = definition.steps.map(step => step.id === "produce_assets" ? { ...step, async execute() { throw error; } } : step);
+
+  await expect(createRunner(events).run({
+    definition: { ...definition, steps }, input: { seed: 1 }, services: createServices(),
+    signal: new AbortController().signal, taskId: "task_provider_unknown",
+  })).rejects.toMatchObject(error);
+
+  expect(events.at(-1)).toMatchObject({ type: "pipeline.failed", error: {
+    ...error, diagnostic: { stage: "produce_assets", provider },
+  } });
+});
 
 it("retains the final checkpoint and withholds completed when original terminal capture fails", async () => {
   const events: PipelineEventV1[] = [];

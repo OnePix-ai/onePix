@@ -11,7 +11,7 @@ import {
   planningAttachmentSelectionSchema,
 } from "@onepix/agent-contracts";
 import {
-  creationSourceLinkViewSchema, artifactRefSchema, previewRefSchema, creationDocumentSchema,
+  creationSourceLinkViewSchema, artifactRefSchema, previewRefSchema, creationDocumentSchema, assetViewAngleSchema,
   isoDateTimeSchema,
   creationEditSchema,
   currentTaskAgentCompositionSchema,
@@ -275,6 +275,7 @@ export const taskSessionCreationPolicyRequestSchema = z.object({
 
 export const taskSessionCreationContinueRequestSchema = z.object({
   ...taskSessionCreationDocumentRequestFields,
+  check_image_task_id: taskIdSchema.optional(),
 }).strict();
 
 export const taskSessionCreationEditRequestSchema = z.object({
@@ -413,6 +414,12 @@ export const taskSessionDetailViewSchema = z.object({
   /** Edited settings require the existing new-intent admission path; this grants no execution authority. */
   creation_intent_required: z.boolean().optional(),
   creation_intent_blocked: z.literal("reconciliation_required").optional(),
+  creation_image_outcome: z.object({
+    schema_version: z.literal(1),
+    code: z.literal("IMAGE_RESULT_UNCONFIRMED"),
+    task_id: taskIdSchema,
+    asset: z.object({name:z.string().min(1).max(256),angle:assetViewAngleSchema}).strict().optional(),
+  }).strict().optional(),
   creation_parent_allowance:creationParentAllowanceSchema.optional(),
   creation_budget: creationAuthorizationSchema.shape.budget.optional(),
   creation_capabilities: creationAuthorizationSchema.shape.capabilities.optional(),
@@ -466,6 +473,8 @@ export const taskSessionDetailViewSchema = z.object({
   if(detail.planning_request&&(detail.planning_request.task_session_id!==detail.task_session_id||detail.phase!=="planning"))context.addIssue({code:"custom",message:"Planning claim ownership mismatch",path:["planning_request"]});
   if(detail.planning_status&&!detail.planning_request)context.addIssue({code:"custom",message:"Planning status requires original claim",path:["planning_status"]});
   if(detail.planning_failure&&(detail.planning_failure.original_request.task_session_id!==detail.task_session_id||!detail.agent_attempt_ids.includes(detail.planning_failure.agent_session_id)))context.addIssue({code:"custom",message:"Planning failure ownership mismatch",path:["planning_failure"]});
+  const imageOutcome = detail.creation_image_outcome;
+  if(imageOutcome&&!detail.runs.some(run=>run.task_id===imageOutcome.task_id&&run.status==="failed"))context.addIssue({code:"custom",message:"Image outcome requires the failed run",path:["creation_image_outcome"]});
   if (detail.series_episode_versions?.length) {
     const versions = new Set(detail.series_episode_versions.map(version => version.task_session_id));
     if (versions.size !== detail.series_episode_versions.length || !versions.has(detail.task_session_id)) {

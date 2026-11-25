@@ -99,6 +99,7 @@ export function AgentTaskConversation({
   const [revisePlanAfterMessage, setRevisePlanAfterMessage] = useState(false);
   const [retryAction, setRetryAction] = useState<ConversationAction>();
   const [pendingRecoveryMessage, setPendingRecoveryMessage] = useState<RecoveryMessage>();
+  const [checkedImageTask, setCheckedImageTask] = useState<string>();
   const addFeedbackImage = (image: DraftMessageImage) => {
     pendingIntent.current=undefined;
     setImageDrafts(values=>[...values,image].slice(0,8));
@@ -218,6 +219,8 @@ export function AgentTaskConversation({
   } : undefined);
   const canRecover = (conversationRecovery !== undefined || pendingRecoveryMessage !== undefined) && utilityReady && !savingComposition && operation === undefined && !active;
   const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeConfirmed || stoppedUnknownModel && !canRetryUnknownModel;
+  const imageOutcome = detail.creation_image_outcome;
+  const continueChecksImage = imageOutcome !== undefined && !continueNeedsIntent && !pendingRecoveryMessage && !conversationRecovery;
   const canContinueAdopted = !continueNeedsIntent && !detail.creation_history &&
     detail.creation?.phase === "working" && detail.creation_document?.revision === detail.creation.document_revision &&
     utilityReady && !savingComposition && operation === undefined && (canResumeConfirmed ||
@@ -429,9 +432,15 @@ export function AgentTaskConversation({
     const afterSequence = detail.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1);
     const request = {schema_version: 1 as const, task_session_id: detail.task_session_id,
       expected_revision: detail.creation.aggregate_revision, document_revision: detail.creation_document.revision,
-      operation_id: newTaskSessionOperationId()};
+      operation_id: newTaskSessionOperationId(), ...(continueChecksImage ? {check_image_task_id:imageOutcome.task_id} : {})};
     return applyAction({operation: "updating", originalOperationId: request.operation_id, invoke: () => api.taskSession.creationContinue(request),
-      onSuccess: result => handoffPlan(result, {afterSequence})});
+      onSuccess: async result => {
+        if (continueChecksImage) {
+          setCheckedImageTask(result.creation_image_outcome?.task_id === imageOutcome.task_id ? imageOutcome.task_id : undefined);
+          return;
+        }
+        return handoffPlan(result, {afterSequence});
+      }});
   };
 
   const restoreResource = (activity:ResourceActivity):void => {
@@ -563,8 +572,12 @@ export function AgentTaskConversation({
           );
         })}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
+        {imageOutcome ? <p role="status" className="quiet-text">{imageOutcome.asset
+          ? t("taskSession.imageOutcomeUnconfirmedAsset", {name:imageOutcome.asset.name, angle:t(`creation.production.view.${imageOutcome.asset.angle}`)})
+          : t("taskSession.imageOutcomeUnconfirmed")}</p> : null}
+        {imageOutcome && checkedImageTask === imageOutcome.task_id ? <p role="status" className="quiet-text">{t("taskSession.imageOutcomeChecked")}</p> : null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
-        <CreationWork onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueDisabled={continueNeedsIntent && !canSubmit} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
+        <CreationWork onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueLabel={continueChecksImage?t("creation.work.checkImageOutcome"):undefined} continueDisabled={continueNeedsIntent && !canSubmit} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
       </div>
       {detail.plan === undefined || linkedPlanTurn !== undefined ? null : (
         <TaskSessionPlanReview

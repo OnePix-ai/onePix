@@ -1,5 +1,5 @@
 import {taskOwnershipScope} from "@onepix/domain";
-import {workflowSubmitRequestSchema,workflowSubmissionSchema,providerFailureSchema,providerProfileIdSchema} from "@onepix/model-ports";
+import {ProviderOperationError,workflowSubmitRequestSchema,workflowSubmissionSchema,providerFailureSchema,providerProfileIdSchema,type ProviderFailure} from "@onepix/model-ports";
 import {readArkImageSubmitRejection,readArkVideoRateLimitRejection,readDashScopeImageLocalRejection,readDashScopeVideoSubmitRejection,readOpenAiImageLocalRejection,readWaveSpeedVideoSubmitRejection} from "@onepix/provider-adapters";
 import {speechSynthesisResultSchema,videoGenerationResultSchema,imageGenerationResultSchema} from "@onepix/model-ports";
 import {artifactRecordSchema,artifactRefSchema,historyJsonValueSchema} from "@onepix/domain";
@@ -7,8 +7,8 @@ import {assertCreationBatchChildRequest} from "./creation-batch-proof.js";
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {creationAdmissionAuthorization,creationAdmissionIdentity,type CreationAdmissionV2} from "@onepix/agent-contracts";
-import {canonicalCreationValue,CreationOperationService,CreationSessionError,standardInputSchema,capabilitySelectionSchema} from "@onepix/application";
-import {taskIdSchema} from "@onepix/domain";
+import {canonicalCreationValue,checkCreationCommitAdmission,CreationOperationService,CreationSessionError,standardInputSchema,capabilitySelectionSchema} from "@onepix/application";
+import {taskIdSchema,type TaskId} from "@onepix/domain";
 import {FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
 import type {TaskProviderAccounting} from "../task-resource-usage.js";
 import type {DesktopCreationEntry} from "./creation-entry.js";
@@ -21,7 +21,14 @@ import type {StandardArtifactManifestRegistry} from "../standard/media-service.j
 import {speechArtifactRecordCandidates} from "../speech/artifact-record.js";
 import {arkVideoRateLimitReceiptSchema,nativeProviderPreflightFailureReceiptSchema,verifyCreationProviderRetryableRejection} from "./creation-provider-local-unsent.js";
 export interface CreationProductionRequestAuthority {verifyRequest(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;}
-export interface CreationProviderAccountingOptions {outputHandoff?:{run<T>(owner:import("@onepix/provider-adapters").DirectMediaTaskOutputOwner,dispatch:()=>Promise<T>):Promise<T>};revisions?:{resolve:import("../short-drama/voice-revision.js").NativeVoiceRevisions["accounting"]};series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall"|"acknowledgeResult">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};}
+type ImageFailureBoundary = "authorization" | "provider_call" | "result_persistence" | "ledger_settlement";
+export type CreationImageFailureDiagnostic = {
+  task_id: TaskId;
+  call_id: string;
+  request_digest: string;
+  boundary: ImageFailureBoundary;
+} & ({code: ProviderFailure["code"];provider_phase: ProviderFailure["phase"]} | {code:"HOST_FAILURE"});
+export interface CreationProviderAccountingOptions {outputHandoff?:{run<T>(owner:import("@onepix/provider-adapters").DirectMediaTaskOutputOwner,dispatch:()=>Promise<T>):Promise<T>};revisions?:{resolve:import("../short-drama/voice-revision.js").NativeVoiceRevisions["accounting"]};series?:Pick<import("./creation-series-proof.js").NativeSeriesChildAuthority,"resolve">;entry:()=>DesktopCreationEntry;resources:TaskResourceStore;production?:CreationProductionRequestAuthority;recovery?:Pick<CreationProviderRecovery,"prepareCall"|"acknowledgeResult">;localProductionFence?:{assertProviderAllowed(taskId:string):void};originalArtifacts?:{store:Pick<ArtifactStore,"list"|"get"|"getVerified">;manifest:Pick<StandardArtifactManifestRegistry,"restoreProviderResult"|"transferRestoredProviderResult">};observeImageFailure?(diagnostic:CreationImageFailureDiagnostic):Promise<void>;}
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
@@ -203,7 +210,8 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   };
   const originalCall=(await entry.sessions.get(owner.task_session_id))?.operations.find(value=>value.id===owner.operation_id)?.provider_calls?.find(call=>call.id===callId);
   await authority(originalCall===undefined);
-  const service=new CreationOperationService({admission:entry.recoveryAdmission(),verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
+  const commitAdmission=entry.recoveryAdmission();
+  const service=new CreationOperationService({admission:commitAdmission,verifyProviderPhase:async(state,operation)=>{if(operation.id!==owner.operation_id||!entry.dependencies.productionPhase)throw Error("creation_provider_phase_authority_missing");return entry.dependencies.productionPhase.verify(owner,state,"live",signal);},store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>authority(true)},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_provider_outer_submit_forbidden");},lookup:async()=>({status:"unknown"})}});
   const callInput={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,...identity,...(revision?{production_revision:revision.binding}:{})};
   let recovered:AcceptedVideoRecovery|undefined;
   if(input.capability==="video"&&originalCall?.status==="unknown"&&options.recovery){
@@ -239,10 +247,31 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
   }
   }
   const settlement={task_session_id:owner.task_session_id,operation_id:owner.operation_id,call_id:callId,request_digest:identity.request_digest};
+  let boundary:ImageFailureBoundary="authorization";
+  const observeImageFailure=async(boundary:ImageFailureBoundary,error:unknown)=>{
+   if(input.capability!=="image"||!options.observeImageFailure||!commitAdmission)return;
+   const failure=error instanceof ProviderOperationError?error.failure:undefined;
+   const matches=failure?.provider_id===request.selection.provider_id&&failure.correlation_id===request.correlation_id&&
+    (failure.model_id===undefined||failure.model_id===request.selection.model_id);
+   try{
+    const current=await entry.dependencies.tasks.loadRun(run.task_id);
+    if(current?.status!=="running"||current.task_id!==run.task_id||!current.origin||!same(current.origin,run.origin))return;
+    await checkCreationCommitAdmission(commitAdmission);
+    await options.observeImageFailure({
+     task_id:run.task_id,call_id:callId,request_digest:identity.request_digest,boundary,
+     ...(matches?{code:failure.code,provider_phase:failure.phase}:{code:"HOST_FAILURE"}),
+    });
+   }catch{/* Diagnostics cannot replace the original failure or the settlement. */}
+  };
+  const execute=()=>{
+   boundary="provider_call";
+   return dispatch();
+  };
   try{
    await authority(true);signal.throwIfAborted();
    const before=!recovered&&options.originalArtifacts&&["speech","image","video"].includes(input.capability)?(await options.originalArtifacts.store.list(run.task_id)).map(record=>artifactRecordSchema.parse(record)):undefined;
-   const output=recovered?await recovered.execute(signal) as T:options.outputHandoff?await options.outputHandoff.run({task_id:run.task_id,call_id:callId,request_digest:identity.request_digest,provider_snapshot_digest:snapshotDigest},dispatch):await dispatch();
+   const output=recovered?await recovered.execute(signal) as T:options.outputHandoff?await options.outputHandoff.run({task_id:run.task_id,call_id:callId,request_digest:identity.request_digest,provider_snapshot_digest:snapshotDigest},execute):await execute();
+   boundary="result_persistence";
    if(options.originalArtifacts&&["speech","image","video"].includes(input.capability)){
     const {artifact,record}=await verifiedOriginalArtifact(options.originalArtifacts.store,input.capability,output,run.task_id,before);
     if(recovered)options.originalArtifacts.manifest.restoreProviderResult(output as object,artifact,record);
@@ -250,11 +279,13 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    // Retain an observed original response even when the caller cancelled while it ran.
    const proof=resultSchema.parse({schema_version:1,kind:"creation-provider-result",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,output});
    const result_ref=await options.resources.putJson(run.task_id,proof);
+   boundary="ledger_settlement";
    await service.settleProviderCall({...settlement,status:"succeeded",result_ref});
    // Cleanup cannot downgrade the already durable original call outcome.
    await options.recovery?.acknowledgeResult?.({snapshot:input.snapshot,request:input.request,output}).catch(()=>undefined);
    return output;
   }catch(error){
+   await observeImageFailure(boundary,error);
    let failed=false;
    if(input.capability==="image")try{
     const original=hash(input.request)===identity.request_digest;
@@ -280,7 +311,8 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
      await service.settleProviderCall({...settlement,status:"failed",result_ref});failed=true;
     }
    }catch{/* Missing durable original refusal evidence must retain uncertainty. */}
-   if(!failed)await service.settleProviderCall({...settlement,status:"unknown"}).catch(()=>undefined);
+   if(!failed)try{await service.settleProviderCall({...settlement,status:"unknown"});}
+   catch(settlementError){await observeImageFailure("ledger_settlement",settlementError);}
    throw error;
   }finally{recovered?.close();}
  }};

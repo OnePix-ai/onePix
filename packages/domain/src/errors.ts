@@ -20,11 +20,24 @@ export const onePixErrorCodeSchema = z.enum([
   "PIPELINE_NOT_FOUND",
 ]);
 
+const providerDiagnosticSchema = z.object({
+  code: z.string().regex(/^[A-Z][A-Z_]{0,63}$/u),
+  correlation_id: z.string().regex(/^correlation_[a-z0-9]{26}$/u),
+  phase: z.string().regex(/^[a-z][a-z_]{0,31}$/u),
+  provider_id: z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u),
+}).strict();
+
+const errorDiagnosticSchema = z.object({
+  stage: z.string().regex(/^[a-z][a-z_]{0,63}$/u).optional(),
+  provider: providerDiagnosticSchema.optional(),
+}).strict();
+
 export const onePixErrorRecordSchema = z
   .object({
     code: onePixErrorCodeSchema,
     message: historyTextSchema.pipe(z.string().min(1).max(1_024)),
     retryable: z.boolean(),
+    diagnostic: errorDiagnosticSchema.optional(),
   })
   .strict();
 

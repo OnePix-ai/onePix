@@ -29,6 +29,7 @@ import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreatio
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRefSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
 import { defaultCreationLocalToolPolicy, creationPlanInputSchema, matchesCreationAdmissionJournal, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
+import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 import type { captureCreationAnalysisProviderSnapshot } from "./creation-analysis-authority.js";
 import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -88,7 +89,7 @@ export interface DesktopCreationEntryDependencies {
   completedWork?: (taskId:TaskId, signal:AbortSignal)=>Promise<import("@onepix/domain").CreationDocumentV2>;
   compositionPreparation?: import("../composition/preparation.js").DesktopCompositionPreparation;
   productionRequests?: Pick<import("../short-drama/request-owner.js").NativeProductionRequestOwner, "legacyImageEditRequest"> &
-    Partial<Pick<import("../short-drama/request-owner.js").NativeProductionRequestOwner, "imageRequestForRecovery">>;
+    Partial<Pick<import("../short-drama/request-owner.js").NativeProductionRequestOwner, "imageRequestForRecovery"|"pendingAssetImage">>;
   inputs?: {
     verify(ref: ResourceRef): Promise<void>;
     resolve?: CreationLocalUnsentResolver;
@@ -828,6 +829,46 @@ export class DesktopCreationEntry {
       if (resumed) await accepted?.();
       return resumed;
     }));
+  }
+
+  /** Read the exact stopped asset image outcome without reclaiming or retrying its call. */
+  async stoppedAssetImageOutcome(state:import("@onepix/application").CreationStateV2,taskId:TaskId,signal:AbortSignal):Promise<TaskSessionDetailViewV1["creation_image_outcome"]> {
+    signal.throwIfAborted();
+    const { tasks, checkpoints, events, productionRequests } = this.dependencies;
+    const operation = state.operations.at(-1);
+    if (!operation || operation.provider_id !== "desktop_pipeline" || operation.capability !== "short-drama" || operation.provider_receipt !== taskId ||
+        !operation.dispatched_at || operation.cancel_requested_at || !["failed", "unknown"].includes(operation.status) ||
+        operation.outcome?.status !== operation.status || !checkpoints || !events) return undefined;
+    const calls = operation.provider_calls ?? [];
+    const unresolved = calls.filter(call => call.status === "dispatched" || call.status === "unknown");
+    const call = unresolved[0];
+    if (unresolved.length !== 1 || call?.capability !== "image" || calls.some(other => other.provider_task_id !== taskId ||
+        other.provider_snapshot_digest !== call.provider_snapshot_digest || other !== call && (other.status !== "succeeded" || other.result_ref?.task_id !== taskId))) return undefined;
+    const run = await tasks.loadRun(taskId);
+    if (!run?.error || run.task_id !== taskId || run.pipeline_id !== "short-drama" || run.status !== "failed" || run.origin?.kind !== "creation" ||
+        run.origin.task_session_id !== state.session.task_session_id || run.origin.operation_id !== operation.id ||
+        operation.outcome.status === "failed" && operation.outcome.error?.code !== run.error.code) return undefined;
+    const [original, checkpoint] = await Promise.all([this.admissions.get(operation.id), checkpoints.load(taskId)]);
+    if (!original || original.task_id !== taskId || original.task_session_id !== state.session.task_session_id || original.source.kind !== "approved_plan" ||
+        original.scope !== state.session.scope || original.project_id !== state.session.project_id || original.document.id !== state.document.id ||
+        original.identity_digest !== originalDigest(creationAdmissionIdentity(original)) || original.input_digest !== originalDigest(original.request) ||
+        original.input_digest !== operation.input_digest || original.provider_snapshot?.digest !== call.provider_snapshot_digest ||
+        "kind" in original.request || original.request.pipeline_id !== run.pipeline_id || original.request.pipeline_version !== run.pipeline_version ||
+        checkpoint?.task_id !== taskId || checkpoint.pipeline_id !== run.pipeline_id || checkpoint.pipeline_version !== run.pipeline_version ||
+        checkpoint.completed_stage !== "resolve_screenplay" || checkpoint.next_stage !== "prepare_assets" || Object.keys(checkpoint.external_task_refs).length ||
+        checkpoint.request_sha256 !== original.input_digest || hash(checkpoint.original_request) !== hash(original.request) || await this.cancelled(original)) return undefined;
+    const input = shortDramaPipelineInputSchema.safeParse(original.request.input);
+    if (input.data?.asset_preparation.image?.selection.provider_id !== "openai-image") return undefined;
+    const records = (await events.read(taskId)).flatMap(record => record.kind === "pipeline" && record.task_id === taskId ? [record.event] : []);
+    const terminal = records.at(-1), stage = records.findLast(event => event.type === "stage.started" || event.type === "stage.completed");
+    if (terminal?.type !== "pipeline.failed" || hash(terminal.error) !== hash(run.error) || stage?.type !== "stage.started" || stage.stage !== "prepare_assets") return undefined;
+    const asset = await productionRequests?.pendingAssetImage?.(original, call, signal).catch(() => {
+      // When old or damaged evidence cannot identify the asset, keep the original outcome visible.
+      signal.throwIfAborted();
+      return undefined;
+    });
+    signal.throwIfAborted();
+    return {schema_version:1,code:"IMAGE_RESULT_UNCONFIRMED",task_id:taskId,...(asset?{asset}:{})};
   }
 
   /** Resume a pristine setup or prepared checkpoint under its original approval. */

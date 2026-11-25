@@ -5,15 +5,15 @@ import {
 } from "@onepix/application";
 import {
   onePixErrorRecordSchema,
-  type OnePixErrorCode,
   type OnePixErrorRecord,
 } from "@onepix/domain";
 import {
   ProviderOperationError,
+  providerFailureDiagnostic,
+  providerFailureErrorCode,
   textGenerationResultSchema,
   type GenerationDiagnostic,
   type ProviderFailure,
-  type ProviderFailureCode,
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextReasoningMode,
@@ -40,40 +40,8 @@ const textFailure = Object.freeze(onePixErrorRecordSchema.parse({
   retryable: true,
 }));
 
-type ProviderOnePixErrorCode = Extract<
-  OnePixErrorCode,
-  | "AUTH_FAILED"
-  | "CONFIG_MISSING"
-  | "PROVIDER_RATE_LIMITED"
-  | "PROVIDER_REJECTED"
-  | "PROVIDER_TRANSIENT"
-  | "TASK_CANCELLED"
->;
-
-const providerCodeMap: Readonly<Record<
-  ProviderFailureCode,
-  ProviderOnePixErrorCode
->> = Object.freeze({
-  AUTHENTICATION_FAILED: "AUTH_FAILED",
-  CANCELLED: "TASK_CANCELLED",
-  CANCEL_UNSAFE: "PROVIDER_REJECTED",
-  CAPABILITY_UNAVAILABLE: "CONFIG_MISSING",
-  CONFIG_INVALID: "CONFIG_MISSING",
-  DOWNLOAD_FAILED: "PROVIDER_TRANSIENT",
-  NETWORK_UNAVAILABLE: "PROVIDER_TRANSIENT",
-  OUTPUT_INVALID: "PROVIDER_REJECTED",
-  OUTPUT_REJECTED: "PROVIDER_REJECTED",
-  PERMISSION_DENIED: "PROVIDER_REJECTED",
-  QUOTA_EXCEEDED: "PROVIDER_REJECTED",
-  RATE_LIMITED: "PROVIDER_RATE_LIMITED",
-  SUBMISSION_UNKNOWN: "PROVIDER_REJECTED",
-  TIMEOUT: "PROVIDER_TRANSIENT",
-  UPSTREAM_REJECTED: "PROVIDER_REJECTED",
-  UPSTREAM_UNAVAILABLE: "PROVIDER_TRANSIENT",
-});
-
 const providerMessages: Readonly<Record<
-  ProviderOnePixErrorCode,
+  ReturnType<typeof providerFailureErrorCode>,
   string
 >> = Object.freeze({
   AUTH_FAILED: "Text provider authentication failed",
@@ -251,7 +219,7 @@ export function mapProviderFailure(
   failure: ProviderFailure,
   capability: "Speech" | "Text" | "Transcription" | "Video" | "Vision" = "Text",
 ): OnePixErrorRecord {
-  const code = providerCodeMap[failure.code];
+  const code = providerFailureErrorCode(failure.code);
   const limitPrefix = "ARK_VIDEO_RATE_LIMIT:";
   const arkVideoLimit = capability === "Video" && failure.code === "RATE_LIMITED" && failure.phase === "submit" &&
     failure.adapter.version === "1.0.0" && failure.detail.startsWith(limitPrefix) &&
@@ -298,6 +266,10 @@ export function mapProviderFailure(
     ? `Video provider rejected the task (reason: ${videoTerminalReasons[videoTerminalClass]})`
     : failure.code === "CONFIG_INVALID" && visualPhase !== undefined
     ? `${capability} provider configuration or request is invalid (phase: ${visualPhase})`
+    : capability === "Vision" && failure.code === "TIMEOUT"
+    ? "Vision provider request timed out"
+    : capability === "Vision" && failure.code === "SUBMISSION_UNKNOWN"
+    ? "Vision provider request outcome is unknown"
     : imageMaterialization !== undefined
     ? `${capability} result download or validation failed (host: ${imageMaterialization.hostname}${
       imageMaterialization.kind === undefined ? "" : `; kind: ${imageMaterialization.kind}`
@@ -401,7 +373,10 @@ export function mapProviderFailure(
     message: code === "TASK_CANCELLED"
       ? providerMessages[code]
       : `${baseMessage}${safeHttpStatus}`,
-    retryable: failure.retryable,
+    retryable: failure.code !== "SUBMISSION_UNKNOWN" && failure.retryable,
+    ...(capability === "Vision" && failure.code !== "CANCELLED"
+      ? { diagnostic: { provider: providerFailureDiagnostic(failure) } }
+      : {}),
   }));
 }
 

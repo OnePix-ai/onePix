@@ -65,9 +65,11 @@ export type TaskResourceUsageMutationV1 =
       readonly interval_key: string;
       readonly kind: "active-start";
       readonly monotonic_ms: number;
+      readonly resume_interrupted?: true;
     }
   | MutationBase & {
       readonly epoch_id: string;
+      readonly interval_key?: string;
       readonly kind: "active-stop";
       readonly monotonic_ms: number;
     }
@@ -203,6 +205,10 @@ export class FsTaskResourceUsageStore implements TaskResourceUsageStore {
           }
           return replayed.snapshot;
         }
+        if (mutation.kind === "active-stop" && mutation.interval_key !== undefined &&
+            (current.active_interval?.interval_key !== mutation.interval_key || current.active_interval.epoch_id !== mutation.epoch_id)) {
+          return current.snapshot;
+        }
         if (current.applied_observations.length >= MAX_OBSERVATIONS) {
           throw new StorageFailure();
         }
@@ -320,7 +326,7 @@ function applyMutation(
     case "active-start": {
       if (intervalKeys.includes(mutation.interval_key)) throw new StorageFailure();
       if (activeInterval !== null && activeInterval.epoch_id === mutation.epoch_id) {
-        throw new StorageFailure();
+        if (!mutation.resume_interrupted || mutation.monotonic_ms < activeInterval.monotonic_ms) throw new StorageFailure();
       }
       activeInterval = Object.freeze({
         epoch_id: mutation.epoch_id,
@@ -606,27 +612,35 @@ function parseMutation(value: unknown): TaskResourceUsageMutationV1 {
         ...(hasUsage ? { usage: parseUsage(value.usage) } : {}),
       });
     }
-    case "active-start":
+    case "active-start": {
+      const hasResume = "resume_interrupted" in value;
       if (!hasExactKeys(value, [
         "epoch_id", "idempotency_key", "interval_key", "kind", "monotonic_ms",
-      ])) throw new StorageFailure();
+        ...(hasResume ? ["resume_interrupted"] : []),
+      ]) || hasResume && value.resume_interrupted !== true) throw new StorageFailure();
       return Object.freeze({
         epoch_id: parsePattern(value.epoch_id, EPOCH_ID),
         idempotency_key: idempotencyKey,
         interval_key: parsePattern(value.interval_key, INTERVAL_KEY),
         kind: "active-start",
         monotonic_ms: parseCounter(value.monotonic_ms),
+        ...(hasResume ? { resume_interrupted: true as const } : {}),
       });
-    case "active-stop":
+    }
+    case "active-stop": {
+      const hasInterval = "interval_key" in value;
       if (!hasExactKeys(value, [
         "epoch_id", "idempotency_key", "kind", "monotonic_ms",
+        ...(hasInterval ? ["interval_key"] : []),
       ])) throw new StorageFailure();
       return Object.freeze({
         epoch_id: parsePattern(value.epoch_id, EPOCH_ID),
         idempotency_key: idempotencyKey,
+        ...(hasInterval ? { interval_key: parsePattern(value.interval_key, INTERVAL_KEY) } : {}),
         kind: "active-stop",
         monotonic_ms: parseCounter(value.monotonic_ms),
       });
+    }
     case "cache":
       if (value.eligible === false && hasExactKeys(value, [
         "eligible", "idempotency_key", "kind",
@@ -791,10 +805,11 @@ function mutationDigest(mutation: TaskResourceUsageMutationV1): string {
           ...(mutation.usage === undefined ? {} : { usage: mutation.usage }),
         };
       case "active-start":
-        return { interval_key: mutation.interval_key, kind: mutation.kind };
+        return { interval_key: mutation.interval_key, kind: mutation.kind, ...(mutation.resume_interrupted ? { resume_interrupted: true } : {}) };
       case "planning-unavailable":
-      case "active-stop":
         return { kind: mutation.kind };
+      case "active-stop":
+        return { kind: mutation.kind, ...(mutation.interval_key === undefined ? {} : { interval_key: mutation.interval_key }) };
       case "cache":
         return mutation.eligible
           ? { eligible: true, hit: mutation.hit, kind: mutation.kind }

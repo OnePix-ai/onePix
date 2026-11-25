@@ -1721,25 +1721,45 @@ export class CreationTaskSessionService {
     if (previous) {
       if (previous.payload.type !== "control.notice" || previous.payload.text !== text) throw conflict();
     } else {
-      await this.creationDocumentCommand(request);
+      const state = await this.creationDocumentCommand(request);
       const current = await this.required(request.task_session_id);
       const lastRun = current.run_task_ids.at(-1);
+      const checkImageTask = request.check_image_task_id;
       const accepted = () => this.acceptCreationProgress(request.task_session_id, accept);
-      if (lastRun && (await this.dependencies.entry.resumeUnsubmittedApproved(request.task_session_id, lastRun, recoverySignal, accepted) ||
+      if (checkImageTask && (lastRun !== checkImageTask || !await this.readStoppedImageOutcome(state, lastRun, recoverySignal))) {
+        return this.publish(id, undefined, { reconcile: false });
+      }
+      if (lastRun && ((!checkImageTask && await this.dependencies.entry.resumeUnsubmittedApproved(request.task_session_id, lastRun, recoverySignal, accepted)) ||
         await this.dependencies.entry.resumePreparedPipeline(request.task_session_id, lastRun, recoverySignal, accepted) ||
-        await this.resumeLocalProduction(request,lastRun,recoverySignal,accept))) {
+        (!checkImageTask && await this.resumeLocalProduction(request,lastRun,recoverySignal,accept)))) {
         await this.finishNativeCompletion(request.task_session_id, signal);
         return this.publish(request.task_session_id);
       }
       if (approved?.isPreparingApproval?.(request.task_session_id)) {
         return this.publish(request.task_session_id, undefined, { reconcile: false });
       }
+    }
+    if (request.check_image_task_id) return this.publish(id, undefined, { reconcile: false });
+    const lastRun = (await this.required(id)).run_task_ids.at(-1);
+    const state = lastRun ? await this.dependencies.entry.sessions.get(id) : undefined;
+    if (lastRun && state && await this.dependencies.entry.stoppedAssetImageOutcome(state, lastRun, recoverySignal)) {
+      return this.publish(id, undefined, { reconcile: false });
+    }
+    if (!previous) {
       await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text,restart_recovery:true});
     }
     await reconcilePublishedCreationSourceAdoption(this.dependencies.entry,request.task_session_id,signal??new AbortController().signal);
     await this.acceptCreationProgress(request.task_session_id,accept);
     if(!await this.resumeConfirmed(request.task_session_id,signal))await this.runExplicitModelRecovery(request.task_session_id,request.operation_id,{event_id:`control_${hash(request.operation_id)}`,type:"control.notice",text},signal);
     return this.publish(request.task_session_id);
+  }
+  private async readStoppedImageOutcome(state: CreationStateV2, taskId: TaskId, signal?: AbortSignal) {
+    try {
+      return await this.dependencies.entry.stoppedAssetImageOutcome(state, taskId, signal ?? new AbortController().signal);
+    } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
   }
   private completionPending(state: CreationStateV2, operation: CreationStateV2["operations"][number]): boolean {
     if (!operation.dispatched_at || operation.cancel_requested_at) return false;
@@ -2163,6 +2183,9 @@ export class CreationTaskSessionService {
     const planning_failure=!historical&&!plan?await this.planningFailure(metadata,signal):undefined;
     const runRecords = await Promise.all(metadata.run_task_ids.map((_task_id, index) => this.readRunSummary(metadata, index)));
     const runs = runRecords.map(record => record.summary);
+    const imageOutcome = !historical && state && lastRun && runs.some(run => run.task_id === lastRun && run.status === "failed")
+      ? await this.readStoppedImageOutcome(state, lastRun, signal)
+      : undefined;
     const activityTurn = projectActivityTurn(boundary, runRecords.at(-1)?.terminalRunTime);
     const latestCompleted = runs.findLast(run => run.status === "completed" && run.artifact_available);
     const outputReceipt = latestCompleted && await this.dependencies.outputIntents?.load(latestCompleted.task_id).catch(() => undefined);
@@ -2283,6 +2306,7 @@ export class CreationTaskSessionService {
       ...(metadata.kind === "agent" && state ? { creation_planning_ready: planningReady } : {}),
       creation_intent_required,
       ...(creation_intent_blocked?{creation_intent_blocked}:{}),
+      ...(imageOutcome?{creation_image_outcome:imageOutcome}:{}),
       ...(sourceViews?{creation_source_links:sourceViews.links,creation_source_links_truncated:sourceViews.truncated}:{}),
       ...(styleProvenance?{creation_style_provenance:styleProvenance}:{}),
       ...(preview?{creation_preview:preview}:{}),

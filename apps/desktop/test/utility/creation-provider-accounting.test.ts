@@ -6,7 +6,7 @@ import {CreationController} from "@onepix/agent-execution";
 import {canonicalCreationValue,createBatchChildRequest,createStandardInput,CreationPipelineStageReviewService} from "@onepix/application";
 import {join,resolve} from "node:path";
 import {expect,it} from "vitest";
-import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore,FsTaskResourceUsageStore} from "@onepix/persistence";
+import {FsEventStore,FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore,FsTaskResourceUsageStore} from "@onepix/persistence";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
 import {createDirectMediaProtocolBinding,createOpenAiImageBindings,DefaultDirectMediaTaskBindingStore,executeAsyncDirectMedia,OpenAiImageAdapter,openAiImageParameterValidator,ProviderConcurrencyRegistry,type DirectMediaTaskRecovery} from "@onepix/provider-adapters";
 import {imageGenerationRequestSchema,ProviderOperationError,type ModelDescriptor,type ProviderRegistryLease,type SafeProviderProfileV4} from "@onepix/model-ports";
@@ -185,9 +185,14 @@ it("settles an authenticated OpenAI Image local failure and reuses its exact pro
   const providerClock={now:()=>0,setTimeout:()=>0,clearTimeout:()=>{}};
   const image=new OpenAiImageAdapter(profile,model,createOpenAiImageBindings(profile)[0]!,{clock:providerClock,concurrency:new ProviderConcurrencyRegistry(providerClock),materializer:{materialize:forbidden},media:{request:forbidden},resources:{resolve:forbidden},snapshot_id:snapshot.snapshot_id});
   const request=imageGenerationRequestSchema.parse({task_id:taskId,correlation_id:`correlation_${"a".repeat(26)}`,selection,prompt:"Original scene",width:1080,height:1920,inputs:[],parameters:{}});
-  const accounting=createCreationProviderAccounting({entry:()=>entry,resources});
   const admission=(await entry.originalAdmission(taskId))!;
   const latestCalls=async()=>(await entry.sessions.get(admission.task_session_id))!.operations[0]!.provider_calls!;
+  entry.recoveryAdmission=()=>({signal,verify:async()=>{signal.throwIfAborted();}});
+  const events=new FsEventStore(tasksRoot),observedStatuses: string[]=[];
+  const accounting=createCreationProviderAccounting({entry:()=>entry,resources,observeImageFailure:async ({task_id,...attributes})=>{
+   observedStatuses.push((await latestCalls()).find(call=>call.id===attributes.call_id)!.status);
+   await events.append(task_id,{kind:"trace",event:{schema_version:1,name:"creation.image.failure",sequence:0,timestamp:at,attributes}});
+  }});
   const failure=await accounting.run({capability:"image",snapshot,request},signal,()=>image.generate(request,signal)).catch(error=>error as ProviderOperationError);
   expect(failure).toBeInstanceOf(ProviderOperationError);
   const [settled]=await latestCalls();
@@ -203,6 +208,35 @@ it("settles an authenticated OpenAI Image local failure and reuses its exact pro
   await expect(accounting.run({capability:"image",snapshot,request:uncertain},signal,async()=>{throw unproved;})).rejects.toBe(unproved);
   expect((await latestCalls())[1]).toMatchObject({status:"unknown"});
   await expect(accounting.run({capability:"image",snapshot,request:uncertain},signal,async()=>forbidden())).rejects.toThrow("creation_provider_outcome_unknown");
+
+  const deadlineRequest={...request,width:1024,height:1024,correlation_id:`correlation_${"c".repeat(26)}`};
+  const entered=Promise.withResolvers<AbortSignal>();
+  const timers=new Map<number,()=>void>();
+  let now=0,sends=0,nextTimer=0;
+  const deadlineClock={
+   now:()=>now,
+   setTimeout:(callback:()=>void)=>{const id=nextTimer++;timers.set(id,callback);return id;},
+   clearTimeout:(id:unknown)=>{timers.delete(id as number);},
+  };
+  const stalled=new OpenAiImageAdapter(profile,model,createOpenAiImageBindings(profile)[0]!,{
+   clock:deadlineClock,concurrency:new ProviderConcurrencyRegistry(deadlineClock),materializer:{materialize:forbidden},
+   media:{request:async(_request,child)=>{sends++;entered.resolve(child);return new Promise(()=>{});}},
+   resources:{resolve:forbidden},snapshot_id:snapshot.snapshot_id,
+  });
+  const timed=accounting.run({capability:"image",snapshot,request:deadlineRequest},signal,()=>stalled.generate(deadlineRequest,signal));
+  const failureAssertion=expect(timed).rejects.toMatchObject({failure:{code:"TIMEOUT",correlation_id:deadlineRequest.correlation_id}});
+  const child=await entered.promise;
+  now=profile.limits.total_timeout_ms;
+  for(const expire of [...timers.values()])expire();
+  await failureAssertion;
+  expect(child.aborted).toBe(true);
+  const timeoutCall=(await latestCalls()).find(call=>call.request_digest===createHash("sha256").update(canonicalCreationValue(deadlineRequest)).digest("hex"))!;
+  expect(timeoutCall.status).toBe("unknown");
+  expect(timeoutCall.result_ref).toBeUndefined();
+  expect(observedStatuses.at(-1)).toBe("dispatched");
+  expect((await events.read(taskId)).at(-1)).toMatchObject({task_id:taskId,kind:"trace",event:{name:"creation.image.failure",attributes:{call_id:timeoutCall.id,request_digest:timeoutCall.request_digest,boundary:"provider_call",code:"TIMEOUT",provider_phase:"connect"}}});
+  await expect(accounting.run({capability:"image",snapshot,request:deadlineRequest},signal,async()=>{sends++;return forbidden();})).rejects.toThrow("creation_provider_outcome_unknown");
+  expect(sends).toBe(1);
  },{deadline_ms:90000});
 },110000);
 

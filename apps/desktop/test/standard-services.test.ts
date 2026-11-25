@@ -1360,7 +1360,7 @@ describe("Utility Standard service assembly", () => {
     expect(resolved).toEqual([imageSelection, videoSelection]);
   });
 
-  it("maps direct visual provider failures without exposing provider detail", async () => {
+  it.each(["UPSTREAM_UNAVAILABLE", "TIMEOUT"] as const)("maps direct visual failures without exposing provider detail (%s)", async imageCode => {
     const secret = "Authorization: Bearer visual-secret";
     const profileId = "provider_profile_01j00000000000000000000004";
     const selection = (mediaKind: "image" | "video") => ({
@@ -1370,7 +1370,7 @@ describe("Utility Standard service assembly", () => {
     });
     const failure = (
       mediaKind: "image" | "video",
-      code: "UPSTREAM_REJECTED" | "UPSTREAM_UNAVAILABLE",
+      code: "UPSTREAM_REJECTED" | "UPSTREAM_UNAVAILABLE" | "TIMEOUT",
     ) => new ProviderOperationError(createProviderFailure({
       adapter: { id: "fixture-direct", version: "1.0.0" },
       code,
@@ -1379,7 +1379,7 @@ describe("Utility Standard service assembly", () => {
       model_id: `${mediaKind}-failure`,
       phase: mediaKind === "image" ? "download" : "submit",
       provider_id: "provider-visual",
-      retryable: code === "UPSTREAM_UNAVAILABLE",
+      retryable: code !== "UPSTREAM_REJECTED",
     }));
     const descriptor = (mediaKind: "image" | "video") => ({
       adapter: { id: "fixture-direct", version: "1.0.0" },
@@ -1398,7 +1398,7 @@ describe("Utility Standard service assembly", () => {
       registry: new UtilityStandardCapabilityRegistry([
         {
           descriptor: descriptor("image"),
-          image: { async generate() { throw failure("image", "UPSTREAM_UNAVAILABLE"); } },
+          image: { async generate() { throw failure("image", imageCode); } },
           profile_id: profileId,
         },
         {
@@ -1428,8 +1428,12 @@ describe("Utility Standard service assembly", () => {
 
     expect(imageError).toEqual({
       code: "PROVIDER_TRANSIENT",
-      message: "Vision provider is temporarily unavailable",
-      retryable: true,
+      message: imageCode === "TIMEOUT" ? "Vision provider request timed out" : "Vision provider is temporarily unavailable",
+      retryable: imageCode !== "TIMEOUT",
+      diagnostic: { provider: {
+        code: imageCode, correlation_id: "correlation_01k00000000000000000000001",
+        phase: "download", provider_id: "provider-visual",
+      } },
     });
     expect(videoError).toEqual({
       code: "PROVIDER_REJECTED",

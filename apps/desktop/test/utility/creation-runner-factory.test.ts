@@ -266,17 +266,20 @@ it.each(["exact failure", "foreign run", "stale work", "unverified completion"] 
       }]},current.revision)).toBe(true);
       const metadata = (await f.metadata.get(f.id))!;
       await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:[taskId]},metadata.revision);
+      const diagnostic = { stage: "prepare_assets", provider: {
+        code: "TIMEOUT", correlation_id: `correlation_${"z".repeat(26)}`, phase: "submit", provider_id: "openai-image",
+      } };
       const run = taskRunSchema.parse({
         schema_version:1,task_id:taskId,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",
         created_at:now,updated_at:now,origin:{kind:"creation",task_session_id:condition==="foreign run"?`task_session_${"d".repeat(26)}`:f.id,operation_id:operationId},
         ...(condition==="unverified completion"?{status:"completed"}:
-          {status:"failed",error:{code:"MEDIA_ENCODE_FAILED",retryable:true,message:"Internal message must stay private"}}),
+          {status:"failed",error:{code:"PROVIDER_TRANSIENT",retryable:false,diagnostic,message:"Internal message must stay private"}}),
       });
       vi.spyOn(f.entry.dependencies.tasks, "loadRun").mockImplementation(async id => id === taskId ? run : undefined);
       expect((await f.run("native-context",8,8,new AbortController().signal,"What happened with the video?")).status).toBe("yielded");
       expect(f.turns).toHaveLength(1);
       expect(f.turns[0]?.native_outcome).toEqual(condition==="exact failure"?
-        {status:"failed",error:{code:"MEDIA_ENCODE_FAILED",retryable:true}}:condition==="unverified completion"?
+        {status:"failed",error:{code:"PROVIDER_TRANSIENT",retryable:false,diagnostic}}:condition==="unverified completion"?
           {status:"unknown"}:undefined);
       expect(JSON.stringify(f.turns[0])).not.toContain("Internal message must stay private");
       expect(start).not.toHaveBeenCalled();

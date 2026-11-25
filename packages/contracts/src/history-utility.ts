@@ -2,6 +2,7 @@ import {styleExecutionSummarySchema} from "@onepix/domain";
 import { z } from "zod";
 import {
   onePixErrorCodeSchema,
+  onePixErrorRecordSchema,
   relativeArtifactPathSchema,
   sha256Schema,
   taskIdSchema,
@@ -119,6 +120,7 @@ export const historyUtilityErrorSchema = z.object({
   code: onePixErrorCodeSchema,
   message: normalizedRendererTextSchema.pipe(z.string().max(1_024)),
   retryable: z.boolean(),
+  diagnostic: onePixErrorRecordSchema.shape.diagnostic,
 }).strict();
 
 export const historyUtilityFrameSummarySchema = z.object({

@@ -4,15 +4,17 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {afterEach,expect,it,vi} from "vitest";
 import {z} from "zod";
-import {buildProductionPlan,canonicalCreationValue,createStandardInput,defaultProductionPhasePolicy,productionPhaseTargets,shortDramaPipelineInputSchema} from "@onepix/application";
+import {assetPreparationCapabilityId,buildProductionPlan,canonicalCreationValue,createStandardInput,defaultProductionPhasePolicy,productionPhaseTargets,shortDramaPipelineInputSchema,type ArtifactStore} from "@onepix/application";
 import {agentGoalRequestSchema,agentPlanBundleSchema,agentSessionSchema,defaultCreationLocalToolPolicy} from "@onepix/agent-contracts";
-import {pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storyboardSchema,taskEventRecordSchema,templateBundleRefSchema,videoCreationDocumentSchema,type PipelineCheckpointV1,type TaskRunV1} from "@onepix/domain";
+import {artifactRecordSchema,pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storyboardSchema,taskEventRecordSchema,templateBundleRefSchema,videoCreationDocumentSchema,type ArtifactRecord,type PipelineCheckpointV1,type TaskRunV1} from "@onepix/domain";
 import {FileAgentSessionStore,FileCreationIntentStore,FilePipelineRunCompositionStore,FileTaskSessionStore} from "@onepix/persistence";
 import {DesktopCreationCompositionAuthority} from "../../src/utility/media/creation-composition-authority.js";
 import {createProfileFromTemplate,createProviderConfigSnapshot} from "@onepix/provider-adapters";
 import {imageGenerationRequestSchema} from "@onepix/model-ports";
 import {createShortDramaDefinition,standardContextSchema} from "@onepix/pipelines";
 import {DesktopCreationEntry,type DesktopCreationEntryDependencies} from "../../src/utility/task-session/creation-entry.js";
+import {CreationTaskSessionService} from "../../src/utility/task-session/creation-service.js";
+import {NativeProductionRequestOwner} from "../../../../packages/node-engine/src/internal/utility/short-drama/request-owner.js";
 import {DesktopCreationPlanEntry,approvedTaskId} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-plan-entry.js";
 import {productionFixture} from "../../../../packages/application/test/production-snapshot-fixture.js";
 import {productionAuthoringFixture} from "../../../../packages/application/test/production-authoring-fixture.js";
@@ -95,6 +97,70 @@ async function fixture(withSpeech:boolean|"video"|"image"|"alternate-image"=fals
  expect((await entry.sessions.get(id))!.operations.at(-1)).toMatchObject({status:"failed",provider_receipt:taskId});
  return{root,entry,id,taskId,admission,sessions,snapshot,pins,resume,accepted,verifyInput,dependencies,runs,starts:()=>starts,checkpoint:()=>checkpoint!,setCheckpoint:(value:PipelineCheckpointV1)=>{checkpoint=value;}};
 }
+
+it("shows the original unresolved image and never dispatches replacement work on Continue", async () => {
+ const f = await fixture("image"), signalValue = signal();
+ const assets = shortDramaPipelineInputSchema.parse((f.admission.request as {input:unknown}).input).asset_preparation.plan.assets;
+ const {definition,nodes} = assets[0]!, node = nodes.find(value=> value.kind === "generate")!;
+ const nodeId = assetPreparationCapabilityId(definition,node,hash);
+ const stored = new Map<string,{record:ArtifactRecord;bytes:Uint8Array}>();
+ const artifacts: ArtifactStore = {
+  list: async task => [...stored.values()].flatMap(item => item.record.task_id === task ? [item.record] : []),
+  get: async (_task,path) => stored.get(path)?.bytes,
+  async put({bytes,task_id,kind,path,admit}) {
+   await admit?.();
+   const record = artifactRecordSchema.parse({schema_version:1,task_id,kind,path,created_at:now,size:bytes.length,sha256:createHash("sha256").update(bytes).digest("hex")});
+   stored.set(path,{record,bytes});
+   return record;
+  },
+ };
+ const requests = new NativeProductionRequestOwner({artifacts,originalAdmission: task => f.entry.originalAdmission(task)});
+ f.dependencies.productionRequests = requests;
+ const request = imageGenerationRequestSchema.parse({task_id:f.taskId,correlation_id:`correlation_${"r".repeat(26)}`,selection:imageSelection,prompt:"Original asset view",width:1280,height:720,inputs:[],parameters:{}});
+ await requests.retain(f.admission,{kind:"asset-view",node_id:nodeId,input_digest:"b".repeat(64)},{capability:"image",snapshot:f.snapshot,request},signalValue);
+ const prior = resourceRefSchema.parse({schema_version:1,task_id:f.taskId,id:`res_${"p".repeat(26)}`,digest:"c".repeat(64)});
+ const state = (await f.entry.sessions.get(f.id))!, revision = state.revision, operation = state.operations.at(-1)!;
+ const identity = {capability:"image" as const,provider_task_id:f.taskId,provider_snapshot_digest:f.admission.provider_snapshot!.digest,estimated_cost:{kind:"unknown" as const},created_at:now,updated_at:now};
+ const callId = `provider_${hash({task_id:f.taskId,capability:"image",correlation_id:request.correlation_id}).slice(0,48)}`;
+ operation.provider_calls = [
+  {...identity,id:"original_asset_result",request_digest:"a".repeat(64),status:"succeeded",result_ref:prior},
+  {...identity,id:callId,request_digest:hash(request),status:"dispatched"},
+ ];
+ state.revision++;
+ await f.entry.sessions.store.save(state,revision);
+ f.setCheckpoint({...f.checkpoint(),completed_stage:"resolve_screenplay",next_stage:"prepare_assets",context:{...f.checkpoint().context,screenplay:prior}});
+ f.dependencies.events = {read: async () => [
+  {type:"pipeline.started",pipeline_id:"short-drama",pipeline_version:"1.0.0"},
+  {type:"stage.started",stage:"prepare_assets"},
+  {type:"pipeline.failed",error:f.runs.get(f.taskId)!.error!},
+ ].map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,kind:"pipeline",task_id:f.taskId,journal_sequence:sequence,event:{...event,schema_version:1,sequence,timestamp:now}}))};
+ const forbidden = async (): Promise<never> => { throw Error("Unexpected new planning request"); };
+ const service = new CreationTaskSessionService({entry:f.entry,metadata:f.dependencies.metadata,clock,planner:{plan:forbidden,recoverGenerate:forbidden,approve:forbidden,reject:forbidden,cancel:forbidden,get:async()=>undefined}});
+ const status = {schema_version:1,code:"IMAGE_RESULT_UNCONFIRMED",task_id:f.taskId,asset:{name:definition.name,angle:node.angle}};
+ expect(await service.get({schema_version:1,task_session_id:f.id})).toMatchObject({creation_image_outcome:status});
+ const before = await f.entry.journal.readHead(f.id);
+ const continued = await service.creationContinue({schema_version:1,task_session_id:f.id,operation_id:`task_session_operation_${"u".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision},signalValue);
+ expect(continued).toMatchObject({creation_image_outcome:status});
+ expect(await f.entry.journal.readHead(f.id)).toEqual(before);
+ expect(await f.entry.sessions.get(f.id)).toEqual(state);
+ expect(f.starts()).toBe(1);
+ expect(f.resume).not.toHaveBeenCalled();
+ // A stale digest must never identify an unrelated asset.
+ const retained = stored.values().next().value!;
+ retained.bytes = new TextEncoder().encode("{}");
+ const withoutAsset = await service.get({schema_version:1,task_session_id:f.id});
+ expect(withoutAsset).toMatchObject({creation_image_outcome:{code:"IMAGE_RESULT_UNCONFIRMED",task_id:f.taskId}});
+ expect(withoutAsset.creation_image_outcome).not.toHaveProperty("asset");
+ vi.spyOn(f.dependencies.checkpoints!, "load").mockRejectedValue(new Error("Unreadable optional image evidence"));
+ const withoutEvidence = await service.get({schema_version:1,task_session_id:f.id});
+ expect(withoutEvidence.runs).toEqual([expect.objectContaining({task_id:f.taskId,status:"failed"})]);
+ expect(withoutEvidence.creation_image_outcome).toBeUndefined();
+ const checked = await service.creationContinue({schema_version:1,task_session_id:f.id,operation_id:`task_session_operation_${"v".repeat(26)}`,
+  expected_revision:state.revision,document_revision:state.document.revision,check_image_task_id:f.taskId},signalValue);
+ expect(checked.creation_image_outcome).toBeUndefined();
+ expect(await f.entry.journal.readHead(f.id)).toEqual(before);
+ expect(f.resume).not.toHaveBeenCalled();
+});
 
 it.each(["multiline","single-line","changed-terminal","resumed-window","storyboard-overflow","repeated-storyboard"] as const)("resumes only a proved legacy OpenAI multipart refusal (%s)",async mode=>{
  const f=await fixture("image"),records=new Map<string,Uint8Array>();
