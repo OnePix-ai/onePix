@@ -69,6 +69,7 @@ export interface AgentPlanningRuntimeTracePort {
 export interface AgentPlanningValidationIssue {
   readonly code: string;
   readonly path: readonly PropertyKey[];
+  readonly expected?: unknown;
 }
 
 export type AgentPlanningExecutionRequestValidator = (
@@ -364,6 +365,7 @@ function localSchemaReference(root: unknown, ref: string): unknown {
 
 type PlanningValidationIssue = Extract<AgentPlanningFeedbackV1, { kind: "validation" }>["issues"][number];
 const validationIssueCodeSchema = agentPlanningFeedbackV1Schema.options[0].shape.issues.element.shape.code;
+const validationExpectedTypeSchema = agentPlanningFeedbackV1Schema.options[0].shape.issues.element.shape.expected_type.unwrap();
 
 function schemaOwnsPath(
   schema: unknown,
@@ -406,11 +408,24 @@ function boundedValidationIssues(
           !schemaOwnsPath(schema, [...path, segment])) break;
       path.push(segment);
     }
-    const safe = { code: code.data, path: [...prefix, ...path].slice(0, 16) };
+    const expected = code.data === "invalid_type" ? validationExpectedTypeSchema.safeParse(issue.expected) : undefined;
+    const safe = {
+      code: code.data, path: [...prefix, ...path].slice(0, 16),
+      ...(expected?.success ? { expected_type: expected.data } : {}),
+    };
     retained.set(JSON.stringify(safe), safe);
     if (retained.size === 16) break;
   }
   return [...retained.values()];
+}
+
+function locatedCandidateFeedback(
+  boundary: "candidate_schema" | "execution_input",
+  issues: readonly PlanningValidationIssue[],
+): AgentPlanningFeedbackV1 | undefined {
+  const located = issues.filter(({ path }) => path.length > 0 &&
+    !(path.length === 2 && path[0] === "execution_request" && path[1] === "input"));
+  return located.length ? { schema_version: 1, boundary, kind: "validation", issues: located } : undefined;
 }
 
 interface PlanningInputRepair {
@@ -929,6 +944,9 @@ function planningObservationInstructions(feedback: AgentPlanningFeedbackV1): rea
     ...(guard === "continuity_generation_required" ? ["Preserve fresh conditioned generation for required continuity inputs. Do not replace it with graphic, source reuse or animation strategies."] : []),
     ...(guard === "standard_continuity_video_capability_mismatch" ? ["For each generated Standard video shot, choose an authorized model whose exact capability_catalog entry supports every role in that shot's constraints.creation_work.shots[].required_visual_inputs. Preserve all locked inputs. If no allowed model supports them, leave the conflict unresolved."] : []),
     ...(feedback.kind === "validation" ? ["Correct the listed schema-owned fields against the complete output schema. expected_type is a required JSON type, never a default value or evidence that the user omitted information."] : []),
+    ...(feedback.kind === "validation" && feedback.issues.some(issue => issue.code === "invalid_value" && issue.path.at(-1) === "video_size")
+      ? ["For the indicated shot's video_size, use an exact dimensions pair from the exact selected model's advertised direct_video.output_sizes only when compatible with original intent. Preserve the original model selection and delivery requirements. If the native size was explicitly required or no compatible size is advertised, leave the conflict unresolved for Creator clarification."]
+      : []),
     ...(feedback.kind === "validation" ? assetPreparationPlanInstructions(feedback.issues) : []),
   ];
 }
@@ -954,6 +972,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
     const startedAt = performance.now();
     let usage = { inputTokens: 0, outputTokens: 0, requests: 0, totalTokens: 0 };
     let managedRequested = false;
+    let retainedCandidateFeedback: AgentPlanningFeedbackV1 | undefined;
     try {
       const requestResult = agentPlanRequestV2Schema.safeParse(rawRequest);
       const contextResult = agentContextV2Schema.safeParse(rawContext);
@@ -1133,6 +1152,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         if (!candidate.success) {
           validationBoundary = "candidate_schema";
           validationIssues = boundedValidationIssues(candidate.error.issues, outputType.schema);
+          retainedCandidateFeedback = locatedCandidateFeedback(validationBoundary, validationIssues) ?? retainedCandidateFeedback;
           continue;
         }
         const normalizedCandidate = canonicalizeTrustedPlanFields(
@@ -1171,6 +1191,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           if (!accepted) {
             validationBoundary = "execution_input";
             validationIssues = issues;
+            retainedCandidateFeedback = locatedCandidateFeedback(validationBoundary, validationIssues) ?? retainedCandidateFeedback;
             // Once a merged candidate has no safe field paths left, the next
             // existing attempt must supply a complete candidate for validation.
             inputRepair = repairPaths.length ? { candidate: normalizedCandidate, paths: repairPaths } : undefined;
@@ -1215,19 +1236,13 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         );
         throw error;
       }
-      if (error instanceof AgentPlanningFailure) {
-        await this.#recordTrace(
-          traceStatus(error),
-          startedAt,
-          usage,
-          managedRequested
-            ? this.#config.model_provider.consumeManagedToolTrace()
-            : undefined,
-          error.diagnostic.output_diagnostic,
-        );
-        throw error;
-      }
-      const failure = providerPlanningFailure(error);
+      const primary = error instanceof AgentPlanningFailure ? error : providerPlanningFailure(error);
+      const failure = retainedCandidateFeedback && !primary.diagnostic.planning_feedback
+        ? new AgentPlanningFailure({
+          code: primary.code, retryable: primary.retryable,
+          diagnostic: { ...primary.diagnostic, planning_feedback: retainedCandidateFeedback },
+        })
+        : primary;
       await this.#recordTrace(
         traceStatus(failure),
         startedAt,

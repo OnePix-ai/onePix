@@ -60,7 +60,10 @@ export function validateDesktopAgentPlanningExecutionRequest(
   };
   const parsed = schemas[kind].safeParse(input);
   if (!parsed.success) {
-    reportIssues?.(parsed.error.issues.map(({ code, path }) => ({ code, path })));
+    reportIssues?.(parsed.error.issues.map(issue => ({
+      code: issue.code, path: issue.path,
+      ...(issue.code === "invalid_type" ? { expected: issue.expected } : {}),
+    })));
   }
   return parsed.success;
 }

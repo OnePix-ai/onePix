@@ -74,7 +74,12 @@ export interface PlanningValidationFailureDiagnostic {
 export function planningValidationFeedback(error: unknown, boundary: "normalization" | "validation"): AgentPlanningFeedbackV1 {
   const base = { schema_version: 1 as const, boundary };
   const execution = executionInputValidationDiagnostic(error);
-  if (execution) return agentPlanningFeedbackV1Schema.parse({ ...base, kind: "validation", issues: execution.issues.map(issue => ({ code: issue.code, path: ["execution_request", ...issue.path].slice(0, 16) })) });
+  if (execution) return agentPlanningFeedbackV1Schema.parse({
+    ...base, kind: "validation", issues: execution.issues.map(issue => ({
+      code: issue.code, path: ["execution_request", ...issue.path].slice(0, 16),
+      ...(issue.expected_type === undefined ? {} : { expected_type: issue.expected_type }),
+    })),
+  });
   if (error instanceof z.ZodError) return agentPlanningFeedbackV1Schema.parse({ ...base, kind: "validation", issues: error.issues.slice(0, 8).map(issue => ({
     code: issueCodes.has(issue.code) ? issue.code : "custom",
     path: issue.path.slice(0, 8).map(part => typeof part === "number" && Number.isSafeInteger(part) && part >= 0 && part <= 65535 ? part : typeof part === "string" && fields.has(part) ? part : "field"),

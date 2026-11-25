@@ -12,8 +12,11 @@ import {
   ContextAssembler,
   AgentExecutionModelUnavailableError,
   PlanValidator,
+  assertExecutionSelectionsMatchPolicy,
   canonicalSha256,
   creationPlanningWorkSnapshot,
+  executionInputValidationDiagnostic,
+  parseAgentExecutionRequest,
 } from "@onepix/agent-planning";
 import {
   DeterministicTokenRetriever,
@@ -27,6 +30,7 @@ import { z } from "zod";
 
 import { createAgentCreationReviewedDataset } from "./fixtures/agent-creation-cases.js";
 import { creationFixture } from "../../application/test/creation-fixture.js";
+import { planningValidationFeedback } from "../src/planning-validation-diagnostic.js";
 
 const modelDigest = "e".repeat(64);
 const promptDigest = "f".repeat(64);
@@ -434,10 +438,36 @@ describe("Agent PlanValidator", () => {
     const validator = new PlanValidator();
     const review = (video_size:typeof low)=>validator.validate({...candidate,execution_request:{kind:"standard",
       input:{...standardInput,authoring:{schema_version:1,narration:true,visual_kind:"video",shots:[
+        {id:"graphic",visual_kind:"graphic"},
         {id:"low",visual_kind:"video",video_size,selection:exactSelection},
       ]}}}},validation);
     await expect(review(low)).resolves.toMatchObject({status:"awaiting_approval"});
-    await expect(review(high)).rejects.toThrow(/native video size/i);
+    const error=await review(high).catch((failure:unknown)=>failure);
+    expect(error).toMatchObject({code:"invalid_model_output",retryable:true,diagnostic:{stage:"plan_validation",reason:"model_output_schema_mismatch"}});
+    expect(planningValidationFeedback(error,"validation")).toEqual({
+      schema_version:1,boundary:"validation",kind:"validation",
+      issues:[{code:"invalid_value",path:["execution_request","input","authoring","shots",1,"video_size"]}],
+    });
+    expect(executionInputValidationDiagnostic(error)).toMatchObject({
+      issues:[{code:"invalid_value",path:["input","authoring","shots",1,"video_size"]}],
+    });
+  });
+  test("locates an unsupported native size inside the original Batch configuration",async()=>{
+    const {valid_cases}=await createAgentCreationReviewedDataset();
+    const original=valid_cases.find(row=>row.expected_execution_request.kind==="batch")?.expected_execution_request;
+    if(original?.kind!=="batch")throw Error("Batch fixture required");
+    const execution=parseAgentExecutionRequest({...original,input:{...original.input,configuration:{...original.input.configuration,
+      authoring:{schema_version:1,narration:true,visual_kind:"video",shots:[
+        {id:"graphic",visual_kind:"graphic"},
+        {id:"video",visual_kind:"video",video_size:{width:1920,height:1080},selection:exactSelection},
+      ]},
+    }}});
+    let error:unknown;
+    try{assertExecutionSelectionsMatchPolicy(execution,{capability_catalog:capabilityCatalog});}
+    catch(failure){error=failure;}
+    expect(executionInputValidationDiagnostic(error)).toMatchObject({
+      issues:[{code:"invalid_value",path:["input","configuration","authoring","shots",1,"video_size"]}],
+    });
   });
   test("binds a valid candidate into one stable awaiting-approval bundle", async () => {
     const { candidate, validation } = await fixture();

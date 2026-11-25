@@ -14,7 +14,9 @@ import {
   creationStageSchema,
   executionPolicySchema,
   projectIdSchema,
+  onePixErrorCodeSchema,
   taskSessionIdSchema,
+  taskStatusSchema,
   toolReferenceSchema,
 } from "@onepix/domain";
 import { z } from "zod";
@@ -81,6 +83,21 @@ export const creationPlanningObservationSchema = z.object({
   diagnostic: agentPublicDiagnosticV1Schema,
   code: agentPublicErrorCodeSchema,
   retryable: z.boolean(),
+}).strict();
+
+/** A deterministic readiness check made before the planner was dispatched. */
+export const creationPlanningPreflightSchema = z.object({
+  type: z.literal("planning.preflight"),
+  operation_id: identifier,
+  request_digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  user_message_event_id: identifier,
+  work_id: creationDocumentSchema.options[0].shape.id,
+  issues: z.array(z.object({
+    code: z.enum(["declaration_required", "visual_input_required", "shot_missing", "visual_pin_missing", "visual_pin_unlocked", "visual_artifact_missing", "visual_association_missing"]),
+    requirement_id: z.string().min(1).max(128).optional(),
+    shot_id: z.string().min(1).max(128).optional(),
+    pin_id: z.string().min(1).max(128).optional(),
+  }).strict()).min(1).max(16),
 }).strict();
 
 
@@ -159,6 +176,7 @@ export const creationTurnSchema = z.object({
   project_id: projectIdSchema.optional(),
   output_feedback: creationOutputFeedbackSchema.optional(),
   planning_feedback: creationPlanningObservationSchema.extend({ document_revision: revision, stage: creationStageSchema }).strict().optional(),
+  planning_preflight_feedback: creationPlanningPreflightSchema.omit({request_digest:true}).extend({ document_revision: revision, stage: creationStageSchema }).strict().optional(),
   current_stage: creationStageSchema,
   phase: z.enum(["working", "awaiting_review", "completed"]),
   execution_policy: executionPolicySchema,
@@ -179,6 +197,10 @@ export const creationTurnSchema = z.object({
     kind: z.enum(["audio", "caption", "visual", "mixed"]),
     audio_ranges: z.array(z.object({ start_frame: revision, duration_frames: z.number().int().positive() }).strict()).min(1).max(64).optional(),
   }).strict().optional(),
+  native_outcome: z.object({
+    status: z.union([taskStatusSchema, z.literal("unknown")]),
+    error: z.object({code:onePixErrorCodeSchema,retryable:z.boolean()}).strict().optional(),
+  }).strict().refine(value => !value.error || ["failed", "interrupted", "cancelled"].includes(value.status)).optional(),
   production_continuation: z.object({
     document_revision: revision,
     reuse: z.array(continuationShot.extend({
@@ -221,6 +243,10 @@ export const creationTurnSchema = z.object({
   }
   if (turn.planning_feedback && (turn.planning_feedback.user_message_event_id !== turn.current_user_request?.event_id || turn.planning_feedback.document_revision > turn.document.revision || turn.execution_policy.mode !== "plan_review" || turn.execution_policy.approved_plan_revision !== null)) {
     context.addIssue({ code: "custom", path: ["planning_feedback"], message: "Planning feedback must belong to the current original user request and existing unapproved planning work" });
+  }
+  const preflight=turn.planning_preflight_feedback;
+  if (preflight && (preflight.user_message_event_id !== turn.current_user_request?.event_id || preflight.work_id !== turn.document.id || preflight.document_revision !== turn.document.revision || preflight.stage !== turn.current_stage || turn.execution_policy.mode !== "plan_review" || turn.execution_policy.approved_plan_revision !== null)) {
+    context.addIssue({ code: "custom", path: ["planning_preflight_feedback"], message: "Planning preflight must identify the current unapproved work and user request" });
   }
   if(turn.current_work_ref&&(turn.current_work_ref.id!==turn.document.id||turn.current_work_ref.revision!==turn.document.revision))context.addIssue({code:"custom",path:["current_work_ref"],message:"Work reference must identify the current document"});
   const tools = turn.tools.map(({ tool }) => `${tool.id}@${tool.version}`);

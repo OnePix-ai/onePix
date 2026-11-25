@@ -44,6 +44,19 @@ function publicPlanningFailure(
     : fallback;
 }
 
+function retainDeterministicFeedback(
+  failure: AgentPublicErrorV1,
+  feedback: AgentPlanningFeedbackV1 | undefined,
+): AgentPublicErrorV1 {
+  if (!failure.diagnostic || failure.diagnostic.planning_feedback || !feedback || feedback.kind === "unexpected") {
+    return failure;
+  }
+  return {
+    ...failure,
+    diagnostic: { ...failure.diagnostic, planning_feedback: feedback },
+  };
+}
+
 interface InFlightApprovalStart {
   readonly binding: string;
   readonly promise: Promise<AgentSessionV1>;
@@ -279,7 +292,7 @@ export class AgentPlanningCoordinator {
             });
             return current;
           }
-          const failure = publicPlanningFailure(error, {
+          const failure = retainDeterministicFeedback(publicPlanningFailure(error, {
             code: "provider_error",
             diagnostic: {
               reason: "provider_request_failed",
@@ -287,7 +300,7 @@ export class AgentPlanningCoordinator {
               stage: "model_planning",
             },
             retryable: true,
-          });
+          }), planningFeedback);
           await this.#record({
             activity_id: generationActivityId,
             agent_session_id: agentSessionId,
@@ -308,7 +321,7 @@ export class AgentPlanningCoordinator {
           return current;
         }
         if (result.status === "disabled") {
-          const failure: AgentPublicErrorV1 = {
+          const failure = retainDeterministicFeedback({
             code: "agent_disabled",
             diagnostic: {
               reason: "agent_unavailable",
@@ -316,7 +329,7 @@ export class AgentPlanningCoordinator {
               stage: "model_planning",
             },
             retryable: false,
-          };
+          }, planningFeedback);
           await this.#record({
             activity_id: generationActivityId,
             agent_session_id: agentSessionId,

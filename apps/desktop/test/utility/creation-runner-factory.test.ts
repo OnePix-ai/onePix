@@ -3,7 +3,7 @@ import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current
 import { nativeEvidenceRoot } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 import {createDesktopAgentPlanningDefaultTemplateResolver} from "../../src/utility/agent/planning-defaults.js";
 import { productEntryNativeFixture } from "../../../../tests/support/product-entry-native-fixture.js";
-import { creationAppliedResourceProof } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema, creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { loadCreationResources } from "../../src/utility/task-session/creation-resources.js";
 import { creationModelFixture } from "./creation-model-fixture.js";
@@ -30,7 +30,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 import { FileTaskSessionStore } from "@onepix/persistence";
-import { videoCreationDocumentSchema, taskSessionSchema, templateBundleRefSchema } from "@onepix/domain";
+import { videoCreationDocumentSchema, taskRunSchema, taskSessionSchema, templateBundleRefSchema } from "@onepix/domain";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as factory from "../../src/utility/task-session/creation-runner-factory.js";
 import {DesktopCreationLiveStage} from "../../src/utility/task-session/creation-live-stage.js";
@@ -234,6 +234,56 @@ async function localFixture(options: { context?: Pick<import("@onepix/agent-cont
 const localPolicy=()=>({schema_version:1 as const,resource_mutations:[{id:"resources.knowledge.mutate" as const,version:"1.0.0" as const}],max_tool_calls:8,max_time_ms:300000});
 const reply=()=>({schema_version:2 as const,type:"reply" as const,assistant_message:"Done",rolling_summary:"Done"});
 const command=(id:string,input:import("@onepix/agent-contracts").JsonValue={})=>({schema_version:2 as const,type:"command" as const,tool:{id,version:"1.0.0" as const},input,assistant_message:"Use the local resource"});
+it.each(["exact failure", "foreign run", "stale work", "unverified completion"] as const)(
+  "projects only the current native outcome into an authorized turn: %s", async condition => {
+    const f = await localFixture({mode:"direct"});
+    const start = vi.spyOn(f.entry.dependencies.kernel, "startWithAcceptance");
+    try {
+      const hash = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+      const state = (await f.entry.sessions.get(f.id))!;
+      const taskId = `task_${"c".repeat(26)}`, operationId = "native_outcome_operation", now = f.clock.now().toISOString();
+      const request = {schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{}};
+      const base = creationAdmissionSchema.parse({
+        schema_version:2,task_session_id:f.id,task_id:taskId,operation_id:operationId,scope:"global",
+        input_revision:state.document.revision,document:state.document,resource_catalog_revision:0,
+        request,resources:[],models:[],budget:{max_calls:null,max_cost_microunits:0},estimated_cost:{kind:"unknown"},
+        identity_digest:"0".repeat(64),input_digest:hash(request),intent_journal_revision:null,admitted_at:now,
+        source:{kind:"direct"},
+      });
+      const admission = await f.entry.admissions.save({...base,identity_digest:hash(creationAdmissionIdentity(base))});
+      if (condition === "stale work") {
+        if (state.document.work_kind !== "video") throw Error("Expected a video fixture");
+        await f.entry.sessions.reviseDocument({task_session_id:f.id,operation_id:"newer_work",expected_revision:state.revision,
+          document:{...state.document,revision:state.document.revision+1,brief:{...state.document.brief,title:"New title"}}});
+      }
+      const current = (await f.entry.sessions.get(f.id))!;
+      expect(await f.entry.sessions.store.save({...current,revision:current.revision+1,operations:[{
+        id:operationId,provider_id:"desktop_pipeline",stage:"brief",capability:"standard",
+        document_revision:admission.document.revision,input_revision:admission.input_revision,input_digest:admission.input_digest,
+        resource_versions:admission.document.resource_bindings,estimated_cost:admission.estimated_cost,authorization:creationAdmissionAuthorization(admission),
+        status:"unknown",provider_receipt:taskId,outcome:{status:"unknown",provider_receipt:taskId},
+        created_at:now,updated_at:now,dispatched_at:now,
+      }]},current.revision)).toBe(true);
+      const metadata = (await f.metadata.get(f.id))!;
+      await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:[taskId]},metadata.revision);
+      const run = taskRunSchema.parse({
+        schema_version:1,task_id:taskId,pipeline_id:"standard",pipeline_version:"1.0.0",provider_invocation_scope:"direct",
+        created_at:now,updated_at:now,origin:{kind:"creation",task_session_id:condition==="foreign run"?`task_session_${"d".repeat(26)}`:f.id,operation_id:operationId},
+        ...(condition==="unverified completion"?{status:"completed"}:
+          {status:"failed",error:{code:"MEDIA_ENCODE_FAILED",retryable:true,message:"Internal message must stay private"}}),
+      });
+      vi.spyOn(f.entry.dependencies.tasks, "loadRun").mockImplementation(async id => id === taskId ? run : undefined);
+      expect((await f.run("native-context",8,8,new AbortController().signal,"What happened with the video?")).status).toBe("yielded");
+      expect(f.turns).toHaveLength(1);
+      expect(f.turns[0]?.native_outcome).toEqual(condition==="exact failure"?
+        {status:"failed",error:{code:"MEDIA_ENCODE_FAILED",retryable:true}}:condition==="unverified completion"?
+          {status:"unknown"}:undefined);
+      expect(JSON.stringify(f.turns[0])).not.toContain("Internal message must stay private");
+      expect(start).not.toHaveBeenCalled();
+      expect((await f.entry.sessions.get(f.id))?.operations).toMatchObject([{id:operationId,status:"unknown"}]);
+    } finally { await f.close(); }
+  }, 90_000,
+);
 it("continues an existing task with unused retired resource evidence and preserves its original bytes", async () => {
  const f=await localFixture({policy:localPolicy()});
  try {

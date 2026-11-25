@@ -10,7 +10,7 @@ import {prepareCreationExecutionRequest} from "./creation-execution-policy.js";
 import {assertCreationContinuityCapabilities} from "./creation-continuity-capabilities.js";
 import { requireVideoCreationDocument, type VideoCreationDocumentV2 } from "@onepix/domain";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
-import {assertContinuityNativeProductionForPlanning,assertContinuityAuthoring,assertCreationContinuityReady,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
+import {assertContinuityNativeProductionForPlanning,assertContinuityAuthoring,creationContinuityReadiness,NativeContinuityShotError,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
 import {providerConfigSnapshotSchema} from "@onepix/model-ports";
 import {compositionLimits,mediaLimits} from "@onepix/media";
 import { resolveCreationWorkspaceArtifact } from "./creation-source-adoption.js";
@@ -23,7 +23,7 @@ import type { AgentCommandDefinition } from "@onepix/agent-execution";
 import { projectProductionContinuation } from "@onepix/agent-execution";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, inheritPipelineVisualIntent, CreationOperationService, type CreationStateV2, type PrepareCreationOperationInput, type CreationOperationLookup } from "@onepix/application";
-import { CreationExecutionInputFailure,agentExecutionRequestSchema,normalizeCreationNativeStyleAuthoring } from "@onepix/agent-planning";
+import { CreationExecutionInputFailure,agentExecutionRequestSchema,normalizeCreationNativeStyleAuthoring,type CreationExecutionSemanticReason } from "@onepix/agent-planning";
 import { creationAdmissionSchema, creationAdmissionIdentity, creationAdmissionAuthorization, creationAppliedResourceProof, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { pipelineRequestSchema } from "@onepix/domain";
 import { FileWorkspaceOwnerStore } from "@onepix/persistence";
@@ -33,6 +33,56 @@ import type { DesktopCreationEntry } from "./creation-entry.js";
 const digest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonicalCreationValue(b);
 type StagePurpose = "production" | "analysis" | "compose";
+
+function assertLiveContinuityReady(document: VideoCreationDocumentV2): void {
+  const issue = creationContinuityReadiness(document)[0];
+  if (!issue) return;
+  const requirements = ["document", "continuity", "requirements"];
+  const requirement = document.continuity?.requirements?.findIndex(row => row.id === issue.requirement_id) ?? -1;
+  const shot = document.shots.findIndex(row => row.id === issue.shot_id);
+  const pin = document.continuity?.visual_pins.findIndex(row => row.id === issue.pin_id) ?? -1;
+  const path = issue.code === "visual_association_missing" && shot >= 0 ? ["document", "shots", shot, "continuity", "visuals"]
+    : issue.code === "visual_artifact_missing" ? ["document", "artifacts"]
+    : issue.code === "visual_pin_unlocked" && pin >= 0 ? ["document", "continuity", "visual_pins", pin, "locked"]
+    : issue.code === "visual_pin_missing" ? ["document", "continuity", "visual_pins"]
+    : issue.code === "visual_input_required" && requirement >= 0 ? [...requirements, requirement, "visual_inputs"]
+    : issue.code === "shot_missing" && requirement >= 0 ? [...requirements, requirement, "shot_ids"] : requirements;
+  throw new CreationExecutionInputFailure({schema_version:1,issues:[{code:"custom",path,
+    constraint:issue.code==="declaration_required"?"continuity_declaration_required":"continuity_not_ready"}]}, `creation_continuity_not_ready:${issue.code}`);
+}
+
+const continuityPaths = {
+  "creation_authoring_font_pin_unaccepted": ["input", "authoring", "style_selection"],
+  "creation_continuity_authoring:native_preparation_required": ["kind"],
+  "creation_continuity_authoring:shot_missing": ["input", "authoring", "shots"],
+  "creation_continuity_authoring:source_strategy_conflict": ["input", "authoring", "shots"],
+  "creation_continuity_authoring:style_selection_changed": ["input", "authoring", "style_selection"],
+  "creation_continuity_native:recipe_invalid": ["input"],
+  "creation_continuity_native:work_mismatch": ["input", "work"],
+  "creation_continuity_native:shot_identity_mismatch": ["input", "shots"],
+  "creation_continuity_native:subject_missing": ["input", "instances"],
+  "creation_continuity_native:invariants_missing": ["input", "asset_preparation", "plan", "assets"],
+  "creation_continuity_native:reference_missing": ["input", "asset_preparation", "plan", "assets"],
+  "creation_continuity_native:reference_role_unsupported": ["kind"],
+  "creation_continuity_native:voice_mismatch": ["input", "characters"],
+} as const satisfies Partial<Record<CreationExecutionSemanticReason, readonly string[]>>;
+
+function reportLiveContinuityFailure(error: unknown): never {
+  if (!(error instanceof Error)) throw error;
+  const reason = error.message;
+  if (error instanceof NativeContinuityShotError && error.shotNumber > 0 && error.shotNumber <= 128 && (
+      reason === "creation_continuity_native:subject_not_in_shot" || reason === "creation_continuity_native:reference_missing" ||
+      reason === "creation_continuity_native:voice_mismatch" || reason === "creation_continuity_native:voice_pin_ambiguous")) {
+    const path = ["input", "shots", error.shotNumber - 1];
+    if (reason === "creation_continuity_native:voice_pin_ambiguous") path.push("dialogue_cues");
+    throw new CreationExecutionInputFailure({schema_version:1,issues:[{code:"invalid_value",path}]}, reason);
+  }
+  if (Object.hasOwn(continuityPaths, reason)) {
+    const known = reason as keyof typeof continuityPaths;
+    throw new CreationExecutionInputFailure({schema_version:1,issues:[{code:"invalid_value",path:[...continuityPaths[known]]}]}, known);
+  }
+  throw error;
+}
 
 function retainedMedia(document: VideoCreationDocumentV2) {
   return {
@@ -285,9 +335,11 @@ export class DesktopCreationLiveStage {
    }
   }
   if(!local&&!analysis&&state.document.work_kind==="video"){
-   assertCreationContinuityReady(state.document);
-   if(typed.kind==="short-drama")assertContinuityNativeProductionForPlanning(state.document,typed.input);
-   if(typed.kind==="standard"||typed.kind==="asset-based")assertContinuityAuthoring(state.document,typed.input.authoring);
+   assertLiveContinuityReady(state.document);
+   try{
+    if(typed.kind==="short-drama")assertContinuityNativeProductionForPlanning(state.document,typed.input);
+    if(typed.kind==="standard"||typed.kind==="asset-based")assertContinuityAuthoring(state.document,typed.input.authoring);
+   }catch(error){reportLiveContinuityFailure(error);}
    if(typed.kind==="standard"&&state.document.continuity?.visual_pins.some(pin=>pin.locked&&state.document.work_kind==="video"&&state.document.shots.some(shot=>shot.continuity?.visuals.some(input=>input.pin_id===pin.id))))assertCreationContinuityCapabilities(state.document,typed,await this.requireExecutionInputs());
   }
   const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:typed.kind,pipeline_version:"1.0.0",input:typed.input});

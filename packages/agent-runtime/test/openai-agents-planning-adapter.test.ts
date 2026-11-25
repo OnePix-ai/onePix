@@ -518,6 +518,41 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     })).rejects.not.toThrow(/sk-secret-value/u);
   });
 
+  test.each(["candidate_schema", "execution_input"] as const)("retains the last located %s issue when a repair call times out", async (boundary) => {
+    const { adapter, executionSchemas, modelProvider, reviewed } = await fixture();
+    const runtime = boundary === "candidate_schema" ? adapter : new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
+      execution_request_schemas: executionSchemas,
+      model_id: "fixture-model",
+      model_provider: modelProvider,
+      prompt_version: "1.0.0",
+      validate_execution_request(_kind, _input, report) {
+        const issue = { code: "invalid_type", expected: "number", path: ["n_scenes"], message: "private candidate" };
+        report?.([issue]);
+        return false;
+      },
+    });
+    sdk.finalOutput = boundary === "candidate_schema" ? { schema_version: 2 } : reviewed.candidate;
+    sdk.errors.push(undefined, new ProviderOperationError({
+      adapter: { id: "fixture", version: "1.0.0" }, code: "TIMEOUT", phase: "submit",
+      correlation_id: `correlation_${"b".repeat(26)}`, provider_id: "fixture-provider", retryable: false,
+      detail: "private provider timeout",
+    }));
+    const failure = await runtime.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal })
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      code: "provider_error", retryable: false, diagnostic: {
+        schema_version: 1, stage: "model_planning", reason: "provider_timeout",
+        planning_feedback: { schema_version: 1, boundary, kind: "validation", issues: expect.arrayContaining([
+          boundary === "candidate_schema" ? { code: "custom", path: ["citations"] } :
+            { code: "invalid_type", expected_type: "number", path: ["execution_request", "input", "n_scenes"] },
+        ]) },
+      },
+    });
+    expect(JSON.stringify(failure)).not.toContain("private");
+    expect(sdk.runCalls).toHaveLength(2);
+  });
+
   test("retries an unmanaged schema mismatch before returning a valid candidate", async () => {
     const { adapter, reviewed, traces } = await fixture();
     sdk.finalOutputs.push({ schema_version: 2 }, reviewed.candidate);
@@ -637,6 +672,27 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(sdk.runCalls[0]?.input).toContain('[PLANNING_OBSERVATION]');
     expect(sdk.runCalls[0]?.input).toContain('"guard":"native_continuity_shot_identity_mismatch"');
     expect(sdk.runCalls[0]?.input).toContain("exact original shot IDs");
+  });
+
+  test("keeps native video size repair within the original model and delivery requirements", async () => {
+    const { adapter, reviewed } = await fixture();
+    sdk.finalOutput = reviewed.candidate;
+    await expect(adapter.plan(reviewed.request, reviewed.context, {
+      signal: new AbortController().signal,
+      validation_retry: "model_output_schema_mismatch",
+      planning_feedback: {
+        schema_version: 1, boundary: "validation", kind: "validation",
+        issues: [{ code: "invalid_value", path: ["execution_request", "input", "authoring", "shots", 1, "video_size"] }],
+      },
+    })).resolves.toMatchObject({ status: "candidate" });
+    const input = String(sdk.runCalls[0]?.input);
+    const supportsOriginalModel = input.includes("exact selected model's advertised direct_video.output_sizes");
+    const preservesAuthority = input.includes("Preserve the original model selection and delivery requirements");
+    const leavesLockedSize = input.includes("leave the conflict unresolved for Creator clarification");
+    expect({ supportsOriginalModel, preservesAuthority, leavesLockedSize }).toEqual({
+      supportsOriginalModel: true, preservesAuthority: true, leavesLockedSize: true,
+    });
+    expect(sdk.runCalls).toHaveLength(1);
   });
 
   test("directs a short-drama retry to correct the fields inside the required asset plan", async () => {

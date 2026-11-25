@@ -21,7 +21,7 @@ export interface AgentExecutionCapabilityProjection {
   readonly candidate_capabilities: readonly AgentExecutionModelCapability[];
   readonly purpose: AgentExecutionCapabilityPurpose;
   readonly selection: AgentExactModelSelectionV1;
-  readonly video_size?: Readonly<{width:number;height:number}>;
+  readonly video_size?: Readonly<{width:number;height:number;shot_index:number}>;
 }
 
 function projection(
@@ -49,13 +49,17 @@ function authoredCapabilities(input: { readonly authoring?: PipelineAuthoring | 
     if (!input.speech) throw Error("Narration requires original speech capability");
     result.push(projection("speech", ["speech"], input.speech.selection));
   }
-  const shots = input.authoring?.shots ?? [{ visual_kind: input.authoring?.visual_kind ?? "image" }];
-  for (const shot of shots) {
-    if (shot.visual_kind === "graphic" || "source" in shot && shot.source || "source_artifact" in shot && shot.source_artifact || "source_work" in shot && shot.source_work) continue;
-    const selected = "selection" in shot && shot.selection ? shot.selection : "mode" in input.visual ? undefined : input.visual;
+  const shots: readonly Pick<NonNullable<PipelineAuthoring["shots"]>[number],
+    "visual_kind" | "source" | "source_artifact" | "source_work" | "selection" | "video_size">[] =
+    input.authoring?.shots ?? [{ visual_kind: input.authoring?.visual_kind ?? "image" }];
+  for (const [index, shot] of shots.entries()) {
+    if (shot.visual_kind === "graphic" || shot.source || shot.source_artifact || shot.source_work) continue;
+    const selected = shot.selection ?? ("mode" in input.visual ? undefined : input.visual);
     if (!selected) throw Error("Generated shot requires original capability selection");
     const use = projection("visual", [shot.visual_kind], selected);
-    result.push("video_size" in shot && shot.video_size ? {...use,video_size:shot.video_size} : use);
+    result.push(shot.video_size ? {
+      ...use, video_size: { ...shot.video_size, shot_index: index },
+    } : use);
   }
   return result;
 }

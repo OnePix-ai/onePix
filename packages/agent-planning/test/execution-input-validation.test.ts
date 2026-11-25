@@ -9,8 +9,19 @@ it("keeps only finite owned field paths from normalization errors and leaves the
  const failure=executionInputValidationFailure(parsed.error,["input"]),diagnostic=executionInputValidationDiagnostic(failure);
  expect(CreationExecutionInputFailure.fromZod(parsed.error,["input"]).validation).toEqual(diagnostic);
  expect(failure).toBeInstanceOf(AgentPlanningFailure);expect(failure).toMatchObject({code:"invalid_model_output",retryable:true,diagnostic:{reason:"model_output_schema_mismatch"}});
- expect(diagnostic).toEqual({schema_version:1,issues:[{code:"invalid_type",path:["input","template_params","field"]}]});
+ expect(diagnostic).toEqual({schema_version:1,issues:[{code:"invalid_type",path:["input","template_params","field"],expected_type:"number"}]});
  expect(JSON.stringify(diagnostic)).not.toMatch(/private-provider|private rejected/);expect(Object.isFrozen(diagnostic)).toBe(true);expect(executionInputValidationDiagnostic(Error("private error"))).toBeUndefined();
+});
+it("retains only allowlisted custom constraints and semantic reasons",()=>{
+ const parsed=z.object({document:z.object({}).strict()}).superRefine((_value,ctx)=>{
+  ctx.addIssue({code:"custom",path:["document","continuity"],message:"private rejected guidance",params:{constraint:"continuity_not_ready"}});
+  ctx.addIssue({code:"custom",path:["document"],message:"private rejected guidance",params:{constraint:"private constraint"}});
+ }).safeParse({document:{}});
+ if(parsed.success)throw Error("invalid fixture");
+ const diagnostic=CreationExecutionInputFailure.fromZod(parsed.error).validation;
+ expect(diagnostic.issues).toEqual([{code:"custom",path:["document","continuity"],constraint:"continuity_not_ready"},{code:"custom",path:["document"]}]);
+ expect(JSON.stringify(diagnostic)).not.toContain("private");
+ expect(()=>new CreationExecutionInputFailure(diagnostic,"unrecognized profile secret" as never)).toThrow();
 });
 it("bounds execution input repair fields and never echoes raw dictionary names or causes",()=>{
  const error=new CreationExecutionInputFailure({schema_version:1,issues:[{code:"custom",path:["input","template_params","private-key-name",999999]}]});

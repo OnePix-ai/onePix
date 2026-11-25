@@ -77,8 +77,8 @@ export type {
 } from "./ports.js";
 
 export { creationPlanningWorkSnapshot, normalizeCreationNativeStyleAuthoring } from "./creation-work-authoring.js";
-export { assertStandardContinuityVideoCapabilities, requiredCreationVisualInputs } from "./standard-continuity-capabilities.js";
+export { assertStandardContinuityVideoCapabilities, requiredCreationVisualInputs, StandardContinuityVideoCapabilityError } from "./standard-continuity-capabilities.js";
 
 export type { PlanningValidationFailureDiagnostic } from "./planning-validation-diagnostic.js";
 
-export {CreationExecutionInputFailure,executionInputValidationDiagnostic} from "./execution-input-validation.js";
+export {CreationExecutionInputFailure,executionInputValidationDiagnostic,type CreationExecutionSemanticReason} from "./execution-input-validation.js";

@@ -10,7 +10,7 @@ import { z } from "zod";
 import { taskMessageImagesSchema } from "@onepix/domain";
 import { providerFailurePhaseSchema, providerLocalConfigurationIssueSchema } from "@onepix/model-ports";
 import {productionAssessmentSchema} from "@onepix/domain";
-import { creationDecisionSchema, creationPlanningObservationSchema } from "./creation.js";
+import { creationDecisionSchema, creationPlanningObservationSchema, creationPlanningPreflightSchema } from "./creation.js";
 import { preflightJsonValue, type JsonValue } from "./safety.js";
 
 /** Leaves ample room for the guarded JSON record and its digest envelope. */
@@ -39,6 +39,7 @@ const payload = z.discriminatedUnion("type", [
   z.object({type:z.literal("conversation.finish"),...run,conversation_id:id,reason:text,resume_work:z.literal(true).optional(),superseded_by:z.object({event_id:id,sequence:integer}).strict().optional()}).strict(),
   z.object({ type: z.literal("user.message"), text, images: taskMessageImagesSchema.optional(), invalidated_review_id: id.optional() }).strict(),
   creationPlanningObservationSchema,
+  creationPlanningPreflightSchema,
   // These control events are trusted host inputs, never CreationDecision variants.
   z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   z.object({

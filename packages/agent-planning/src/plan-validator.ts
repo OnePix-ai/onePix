@@ -27,6 +27,7 @@ import {
   type AgentExecutionRequestV1,
 } from "./execution-request.js";
 import { validateRegistrySnapshot } from "./registry-snapshot.js";
+import { executionInputValidationFailure } from "./execution-input-validation.js";
 
 const validationContextSafetyOptions: JsonPreflightOptions = {
   maxArrayItems: 8_192,
@@ -185,7 +186,13 @@ export function assertExecutionSelectionsMatchPolicy(
     if (video_size && !context.capability_catalog.some(entry =>
       selectionMatchesCatalogEntry(selection,entry) &&
       entry.direct_video?.output_sizes.some(size => size.width === video_size.width && size.height === video_size.height)
-    )) throw new Error(`Native video size ${video_size.width}×${video_size.height} is unavailable for the selected direct video model`);
+    )) {
+      throw executionInputValidationFailure(new z.ZodError([{
+        code: "invalid_value", values: [],
+        path: ["authoring", "shots", video_size.shot_index, "video_size"],
+        message: "Native video size is unavailable for the selected direct video model",
+      }]), execution.kind === "batch" ? ["input", "configuration"] : ["input"]);
+    }
   }
   if (context.resolved_model_policy === undefined) {
     for (const use of uses) {

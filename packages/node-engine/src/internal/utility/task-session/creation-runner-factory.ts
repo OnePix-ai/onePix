@@ -11,6 +11,7 @@ import { DesktopAgentPlanningTemplateUnavailable } from "../agent/planning-defau
 import { creationExecutionInputsSchema } from "@onepix/agent-contracts";
 import {creationSourceViews} from "./creation-source-views.js";
 import {creationDurableActionEvidence} from "./creation-durable-action-evidence.js";
+import {readCreationNativeOutcome} from "./creation-native-outcome.js";
 import { assertSkillTrialCaseInput, type TrialCommandInputValidator } from "../resources/skill-trial-bindings.js";
 import { currentCreationIntent, intentDigest } from "./creation-intent.js";
 import { FileCreationIntentStore, FileSkillEvaluationTrialStore } from "@onepix/persistence";
@@ -447,7 +448,11 @@ export class DesktopCreationRunnerFactory {
             const file_references=await resolveCreationFileContexts(entry,id,references,signal);
             await verifyOwner(current);
             const durable_observations=await creationDurableActionEvidence({root:entry.dependencies.root,state:current,events:sourceEvents,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts,verifyAdoptedImage:(ref,expected)=>resolveCreationAdoptedImage({root:entry.dependencies.root,resources:new TaskResourceStore(entry.dependencies.sourceTasksRoot??entry.dependencies.root),sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},current.session.task_session_id,ref,signal,undefined,expected),...(entry.dependencies.inputs?{verifyResource:entry.dependencies.inputs.verify.bind(entry.dependencies.inputs)}:{})});
-            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations};
+            const native_outcome=await readCreationNativeOutcome(entry,current,latest,signal);
+            const activated_intent_context=intent?{
+              user_event_id:intent.user.event_id,activation_sequence:intent.activation.sequence,work_id:intent.grant.document.id,
+            }:undefined;
+            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations,...(native_outcome?{native_outcome}:{}),...(activated_intent_context?{activated_intent_context}:{})};
           }
         };
       const modelFailures=new WeakMap<object,CreationRuntimeModelFailureFacts>();

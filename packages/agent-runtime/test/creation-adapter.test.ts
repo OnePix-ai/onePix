@@ -432,6 +432,28 @@ it("identifies the required plan object and its allowed fields in asset preparat
     allowed_keys: ["schema_version", "id", "revision", "assets", "publish"],
   });
 });
+it("keeps earlier rejected plan fields distinct from a terminal provider failure in Creator recovery", async () => {
+  const current = parseCreationTurn({
+    ...turn(),
+    execution_policy: { schema_version: 1, mode: "plan_review", approved_plan_revision: null },
+    current_user_request: { event_id: "original-user", sequence: 1, text: "Create a film" },
+    planning_feedback: {
+      type: "planning.observation", operation_id: "failed-plan", agent_session_id: `agt_${"a".repeat(32)}`,
+      user_message_event_id: "original-user", code: "provider_error", retryable: false, document_revision: 0, stage: "research",
+      diagnostic: {
+        schema_version: 1, stage: "model_planning", reason: "provider_timeout",
+        planning_feedback: { schema_version: 1, boundary: "validation", kind: "validation",
+          issues: [{ code: "invalid_type", path: ["execution_request", "input", "authoring", "shots"], expected_type: "array" }] },
+      },
+    },
+  });
+  const port = new CountingPort([{ ...reply, planning_intent: "ready" }]);
+  await expect(adapter(port).decide(current, options())).resolves.toEqual({ ...reply, planning_intent: "none" });
+  const prompt = port.calls[0]!.prompt;
+  expect(payload(prompt).planning_feedback).toEqual(current.planning_feedback);
+  expect(prompt).toContain("report the terminal provider failure first");
+  expect(prompt).toContain("retained fields describe an earlier rejected candidate");
+});
 it("anchors the latest original user message separately from obsolete pagination requests and assistant proposals",async()=>{
  const latest={role:"user" as const,text:"Save the skill and knowledge in this project. Keep the existing work unchanged.",previews:[]};
  const messages=[{role:"user" as const,text:"Read offset 40 and do not read the first page again",previews:[]},latest,{role:"assistant" as const,text:"Continue reading offset 40 as requested",previews:[]},{role:"user" as const,text:"Creation capability unavailable: creator_unavailable",previews:[]}];
@@ -1264,4 +1286,18 @@ it("gives the next decision quota-specific guidance only for a confirmed refusal
  current.observations[0]={...current.observations[0]!,status:"unknown",disposition:"check_original"};
  await model.decide(current,options());
  expect(payload(port.calls[1]!.prompt)).not.toHaveProperty("provider_recovery_guidance");
+});
+
+it("exposes the verified native outcome as status context separate from the original user request", async () => {
+  const port = new CountingPort([reply]);
+  const model = adapter(port);
+  const current = turn();
+  const native_outcome = {status:"failed",error:{code:"MEDIA_ENCODE_FAILED",retryable:true}} as const;
+  const current_user_request = {event_id:"user-followup",sequence:12,text:"What happened with the video?"};
+  await model.decide({...current,native_outcome,current_user_request},options());
+  const envelope = payload(port.calls[0]!.prompt);
+  expect(envelope.native_outcome).toEqual(native_outcome);
+  expect(envelope.current_user_request).toEqual(current_user_request);
+  expect(envelope.trusted_state).not.toHaveProperty("native_outcome");
+  expect(port.calls[0]!.prompt).toContain("Use verified work and receipts to report available media");
 });

@@ -13,7 +13,7 @@ import {finishNativeCreationCompletion} from "./creation-native-completion.js";
 import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {creationAssetPolicy} from "./creation-asset-policy.js";
 import {creationPlanningContext} from "./creation-planning-context.js";
-import { assertCreationContinuityReady } from "@onepix/domain";
+import { creationContinuityReadiness } from "@onepix/domain";
 import { CreationModelNotDispatchedError, checkCreationCommitAdmission } from "@onepix/application";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
@@ -831,6 +831,29 @@ export class CreationTaskSessionService {
     if(accept)accept(await this.publish(id));
   }
 
+  /** An explicit replay may deliver feedback saved before the Creator was called. */
+  private async continueFromPlanningFeedback(event:CreationJournalEventV2,signal?:AbortSignal,workId?:string) {
+    const {task_session_id:id,payload}=event;
+    if(payload.type!=="planning.preflight"&&payload.type!=="planning.observation"||this.#activeContinuations.has(id))return;
+    const {entry}=this.dependencies;
+    const state=await entry.sessions.get(id),head=await entry.journal.readHead(id),events=await this.events(id);
+    if(!state||!head||head.event_count!==events.length||events[event.sequence]?.event_id!==event.event_id||state.session.phase!=="working"||state.session.pending_review||
+       state.session.execution_policy.mode!=="plan_review"||state.session.execution_policy.approved_plan_revision!==null||
+       event.document_revision!==state.document.revision||event.stage!==state.session.current_stage||workId!==undefined&&workId!==state.document.id||
+       head.continuation?.status==="cancelled"||head.continuation?.status==="finished"||
+       payload.type==="planning.preflight"&&payload.work_id!==state.document.id||
+       events.findLast(row=>row.payload.type==="user.message")?.event_id!==payload.user_message_event_id)return;
+    const later=events.slice(event.sequence+1);
+    if(later.length>1||later.some(row=>row.payload.type!=="continuation.resume"||row.payload.reason!=="authorized_work_progression"||
+       row.payload.continuation_id!==head.continuation?.continuation_id||row.document_revision!==event.document_revision||row.stage!==event.stage))return;
+    if(requiresOperationReconciliation(state)||requiresContinuationReconciliation(head.continuation,events))return;
+    try { await this.requireCurrentCreationIntent(await this.required(id)); }
+    catch(error) { if(error instanceof Error&&error.message==="creation_new_intent_required")return; throw error; }
+    if((await entry.journal.readHead(id))?.revision!==head.revision||this.#activeContinuations.has(id))return;
+    signal?.throwIfAborted();
+    await this.continueCurrent(id,event.event_id,signal);
+  }
+
   async generate(raw: ipc.TaskSessionGenerateHostRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
     if(!ownership)return this.generateOwned(raw,signal);
@@ -856,6 +879,7 @@ export class CreationTaskSessionService {
         const failed=await this.dependencies.planner.get(observed.payload.agent_session_id,signal);
         if(!failed||!current.agent_session_ids.includes(failed.agent_session_id)||previous.scope!==taskOwnershipScope(current).kind||previous.project_id!==current.project_id)throw Error("creation_plan_feedback_identity_conflict");
         assertOriginalPlanningFeedback(observed,previous,request,failed);
+        await this.continueFromPlanningFeedback(observed,signal,previous.document.id);
         return this.publish(request.task_session_id);
       }
       const origin = this.planningGenerateOrigin(previous, hostRequest);
@@ -886,11 +910,19 @@ export class CreationTaskSessionService {
           });
         }
         const feedback=await retainPlanningFeedback({entry:this.dependencies.entry,attempt:previous,request,result:planned,check:origin.check,signal:signal??new AbortController().signal,now:()=>this.dependencies.clock.now()});
-        if(feedback?.respond)await this.continueCurrent(request.task_session_id,feedback.event.event_id,signal);
+        if(feedback?.respond)await this.continueFromPlanningFeedback(feedback.event,signal,previous.document.id);
         return this.publish(request.task_session_id);
       }
       await this.dependencies.entry.planning.saveBinding(result);
       return this.publishPlanningResult(result, planned);
+    }
+    const preflightEventId=`planning_preflight_${hash(request.idempotency_key).slice(0,40)}`;
+    const checkedEvents=current.kind==="agent"?await this.events(request.task_session_id):undefined;
+    const preflight=checkedEvents?.find(event=>event.event_id===preflightEventId);
+    if(preflight){
+      if(preflight.payload.type!=="planning.preflight"||preflight.payload.operation_id!==request.idempotency_key||preflight.payload.request_digest!==intentDigest(request))throw conflict();
+      await this.continueFromPlanningFeedback(preflight,signal);
+      return this.publish(request.task_session_id);
     }
     if (current.revision !== request.expected_revision) throw conflict();
     let state = await this.dependencies.entry.sessions.get(request.task_session_id);
@@ -907,10 +939,28 @@ export class CreationTaskSessionService {
       state = await this.dependencies.entry.sessions.get(request.task_session_id);
       if (!state) throw Error("creation_session_missing");
     }
-    const cursor = (await this.dependencies.entry.journal.readHead(request.task_session_id))?.continuation;
+    const head = await this.dependencies.entry.journal.readHead(request.task_session_id),cursor=head?.continuation;
+    const readinessEvents=checkedEvents&&checkedEvents.length===head?.event_count?checkedEvents:await this.events(request.task_session_id);
     if (cursor?.active_request || cursor?.active_decision || cursor?.active_compaction || cursor?.unknown_compaction || requiresOperationReconciliation(state) ||
-        requiresContinuationReconciliation(cursor, await this.events(request.task_session_id))) throw conflict();
-    assertCreationContinuityReady(state.document);
+        requiresContinuationReconciliation(cursor, readinessEvents)) throw conflict();
+    const issues=creationContinuityReadiness(state.document);
+    if(issues.length){
+      const user=readinessEvents.findLast(event=>event.payload.type==="user.message"),entry=this.dependencies.entry;
+      if(!head||head.event_count!==readinessEvents.length||!user||current.kind!=="agent"||!entry.controller.dependencies.runners||
+         !["idle","conversing","draft"].includes(current.phase)||cursor?.status==="cancelled"||cursor?.status==="finished"||
+         state.session.phase!=="working"||state.session.pending_review||state.session.execution_policy.mode!=="plan_review"||state.session.execution_policy.approved_plan_revision!==null){
+        throw Error(`creation_continuity_not_ready:${issues[0]!.code}`);
+      }
+      if((await entry.sessions.get(request.task_session_id))?.revision!==state.revision)throw conflict();
+      signal?.throwIfAborted();
+      const saved=await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:request.task_session_id,
+        event_id:preflightEventId,sequence:head.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,
+        payload:{type:"planning.preflight",operation_id:request.idempotency_key,request_digest:intentDigest(request),user_message_event_id:user.event_id,work_id:state.document.id,issues:issues.slice(0,16)},
+      }),head.revision);
+      accept?.(await this.publish(request.task_session_id,undefined,{reconcile:false}));
+      await this.continueFromPlanningFeedback(saved.event,signal);
+      return this.publish(request.task_session_id);
+    }
     current = await this.invalidatePlanning(current);
     if (current.phase === "planning") throw Error("creation_plan_result_unknown");
     if (current.current_agent_session_id && current.phase === "awaiting_approval") return this.get({
@@ -1067,7 +1117,7 @@ export class CreationTaskSessionService {
       });
       const activeSignal=signal?AbortSignal.any([signal,active.controller.signal]):active.controller.signal;
       const feedback=await retainPlanningFeedback({entry:this.dependencies.entry,attempt,request,result:planned,check:origin.check,signal:activeSignal,now:()=>this.dependencies.clock.now()});
-      if(feedback?.respond)await this.continueCurrent(current.task_session_id,feedback.event.event_id,activeSignal);
+      if(feedback?.respond)await this.continueFromPlanningFeedback(feedback.event,activeSignal,attempt.document.id);
       return await this.publish(current.task_session_id);
     }
     const binding = await this.dependencies.entry.planning.saveBinding({

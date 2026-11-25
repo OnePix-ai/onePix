@@ -21,12 +21,13 @@ it.each(["unknown","missing","unsupported"] as const)("rejects %s direct-video c
  const h=fixture();h.inputs.capability_catalog=mode==="missing"?[]:[catalog("video",mode==="unknown"?undefined:["first_frame"])];
  // Omit the optional metadata deliberately; the catalog cannot establish any input roles.
  if(mode==="unknown")h.inputs.capability_catalog=[{...catalog(),video_input_roles:undefined}];
- expect(h.assert).toThrow(`creation_continuity_capability:${mode==="missing"?"video_selection_unavailable":mode==="unknown"?"video_roles_unknown":"video_role_unsupported"}`);
+ const reason=`creation_continuity_capability:${mode==="missing"?"video_selection_unavailable":mode==="unknown"?"video_roles_unknown":"video_role_unsupported"}`;
+ expect(h.assert).toThrow(expect.objectContaining({message:reason,validation:{schema_version:1,issues:[{code:"invalid_value",path:["input","visual"]}]}}));
 });
 
 it("uses the per-shot selection without borrowing reference support from the default model",()=>{
  const h=fixture();h.execution.input.authoring!.shots![1]!.selection=select("override");h.inputs.capability_catalog=[catalog(),catalog("override",["first_frame"])];
- expect(h.assert).toThrow(/video_role_unsupported:shot_2/);
+ expect(h.assert).toThrow(expect.objectContaining({message:"creation_continuity_capability:video_role_unsupported",validation:{schema_version:1,issues:[{code:"invalid_value",path:["input","authoring","shots",1,"selection"]}]}}));
  h.inputs.capability_catalog=[catalog("video",["first_frame"]),catalog("override")];h.execution.input.authoring!.shots![0]!.selection=select("override");expect(h.assert).not.toThrow();
 });
 
@@ -36,7 +37,7 @@ it.each(["provider","profile"] as const)("does not borrow roles from a matching 
 
 it.each(["first_frame","last_frame"] as const)("refuses multiple required %s images rather than allowing a later paid rejection",role=>{
  const h=fixture();h.document.continuity!.visual_pins.push({id:"another",kind:"character",artifact:{id:"image_b",revision:0},locked:true});h.document.shots[0]!.continuity!.visuals=[{pin_id:"cast_ref",role},{pin_id:"another",role}];h.inputs.capability_catalog=[catalog("video",[role])];
- expect(h.assert).toThrow(`creation_continuity_capability:singular_role_conflict:shot_1:${role}`);
+ expect(h.assert).toThrow(expect.objectContaining({message:"creation_continuity_capability:singular_role_conflict",validation:{schema_version:1,issues:[{code:"invalid_value",path:["document","shots",0,"continuity","visuals"]}]}}));
 });
 
 it("preserves explicit independent shots when there are no required conditioning inputs",()=>{

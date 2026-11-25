@@ -543,11 +543,51 @@ describe("AgentPlanningCoordinator", () => {
     const error = new z.ZodError([{ code: "invalid_type", expected: "array", path: ["authoring", "shots"], message: "private rejected value" }]);
     fixture.normalizer.failure = executionInputValidationFailure(error, ["input"]);
     const session = await fixture.coordinator.plan(goal);
-    const feedback = { schema_version: 1, boundary: "normalization", kind: "validation", issues: [{ code: "invalid_type", path: ["execution_request", "input", "authoring", "shots"] }] };
+    const feedback = { schema_version: 1, boundary: "normalization", kind: "validation", issues: [{ code: "invalid_type", expected_type: "array", path: ["execution_request", "input", "authoring", "shots"] }] };
     expect(runtime.options[1]).toMatchObject({ planning_feedback: feedback, input_repair_candidate: candidate });
     expect(session).toMatchObject({ status: "failed", error: { diagnostic: { planning_feedback: feedback } } });
     expect(runtime.calls).toBe(2);
     expect(JSON.stringify(session)).not.toContain("private rejected");
+  });
+
+  test.each(["field", "guard", "newer", "disabled"] as const)("retains relevant %s feedback when planning fails after deterministic rejection", async (kind) => {
+    const field = {
+      schema_version: 1 as const, boundary: "validation" as const, kind: "validation" as const,
+      issues: [{ code: "invalid_type" as const, expected_type: "array" as const, path: ["execution_request", "input", "authoring", "shots"] }],
+    };
+    const guard = { schema_version: 1 as const, boundary: "validation" as const, kind: "guard" as const, guard: "candidate_constraints_mismatch" as const };
+    const newer = { schema_version: 1 as const, boundary: "execution_input" as const, kind: "validation" as const, issues: [{ code: "invalid_value" as const, path: ["execution_request", "input", "template"] }] };
+    const provider = new AgentPlanningFailure({
+      code: "provider_error", retryable: false, diagnostic: {
+        schema_version: 1, stage: "model_planning", reason: "provider_timeout",
+        ...(kind === "newer" ? { planning_feedback: newer } : {}),
+      },
+    });
+    const calls: AgentRunOptions[] = [];
+    const fixture = coordinatorFixture({ async plan(_request, _context, options) {
+      calls.push(options);
+      if (calls.length === 1) return { status: "candidate", candidate };
+      if (kind === "disabled") return { status: "disabled", reason: "agent_disabled" };
+      throw provider;
+    } });
+    fixture.validator.failures.push(kind === "guard" || kind === "disabled"
+      ? Error("Candidate constraints do not match the planning request")
+      : new z.ZodError([{ code: "invalid_type", expected: "array", path: field.issues[0]!.path, message: "private candidate" }]));
+    const expected = {
+      code: kind === "disabled" ? "agent_disabled" : "provider_error",
+      retryable: false,
+      diagnostic: {
+        schema_version: 1, stage: "model_planning", reason: kind === "disabled" ? "agent_unavailable" : "provider_timeout",
+        planning_feedback: kind === "newer" ? newer : kind === "field" ? field : guard,
+      },
+    };
+    const session = await fixture.coordinator.plan(goal);
+    expect(session).toMatchObject({ status: "failed", error: expected });
+    expect(fixture.activities.at(-1)).toMatchObject({ kind: "plan_generation", status: "failed", error: expected });
+    expect(JSON.stringify(session)).not.toContain("private candidate");
+    expect(fixture.validator.validateCalls).toBe(1);
+    expect(calls).toHaveLength(2);
+    expect(fixture.starts).toEqual([]);
   });
 
   test("a failing diagnostic sink cannot change the successful existing validation retry", async () => {

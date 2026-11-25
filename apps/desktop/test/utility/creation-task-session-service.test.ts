@@ -3818,13 +3818,13 @@ it("projects a session recovery failure without sending it to the Creator or rer
  release({agent_session_id:`agt_${"2".repeat(32)}`,status:"awaiting_approval",plan:summary("2")});await pending;expect(calls).toBe(2);
 });
 
-it.each(["report","question","restart","internal"] as const)("hands a known exhausted planner failure to the creator once for a conversational %s",async answer=>{
+it.each(["report","question","restart","retained","preflight","preflight-repair","internal"] as const)("hands a known planning blocker to the creator once for a conversational %s",async answer=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"u".repeat(26)}`,turns:import("@onepix/agent-contracts").CreationTurnV2[]=[];
  const entry=service.dependencies.entry;
  let lastPublished: import("@onepix/contracts").TaskSessionDetailViewV1 | undefined;
  let beforeFeedbackReply: typeof lastPublished;
  service.subscribe(event => { if ("detail" in event) lastPublished = event.detail; });
- const reply=answer==="question"?"你希望配音使用中文还是英文？":"已保留角色、冬装、两镜头与五秒时长，当前计划仍未通过校验。";
+ const reply=answer==="question"?"你希望配音使用中文还是英文？":answer==="preflight"?"你希望提供这两镜头共用的冬装参考图，还是按现有描述生成？":"已保留角色、冬装、两镜头与五秒时长，当前计划仍未通过校验。";
  const operations=new CreationOperationService({store:entry.sessions.store,clock:f.clock,authorization:{resolve:async()=>undefined},port:{id:"unused",supports_idempotency_lookup:true,submit:async()=>{throw Error("unexpected_media");},lookup:async()=>{throw Error("unexpected_media");}}});
  entry.controller.dependencies.runners={open:async()=>({release(){},runner:new CreationRunner({
   sessions:entry.sessions,journal:entry.journal,operations,clock:f.clock,registry:new AgentCommandRegistry([]),
@@ -3832,26 +3832,56 @@ it.each(["report","question","restart","internal"] as const)("hands a known exha
   decisions:{capabilities:{structured_json:true,native_tool_calls:false,vision:false},decide:async turn=>{
    turns.push(turn);
    if (turn.planning_feedback) beforeFeedbackReply = lastPublished;
-   return {schema_version:2,type:"reply",assistant_message:turn.planning_feedback?reply:"准备完成",rolling_summary:"",planning_intent:"ready"};
+   if(answer==="preflight-repair"&&turn.planning_preflight_feedback){
+    const work=requireVideoCreationDocument(turn.document);
+    return {schema_version:2,type:"revise_document",assistant_message:"已补齐冬装的共享素材准备",document:videoCreationDocumentSchema.parse({...work,revision:work.revision+1,continuity:{...work.continuity,requirements:work.continuity!.requirements!.map(requirement=>({...requirement,preparation:{pipeline:"short-drama",subject_ids:["winter_wardrobe"]}}))}})};
+   }
+   return {schema_version:2,type:"reply",assistant_message:turn.planning_feedback||"planning_preflight_feedback" in turn?reply:"准备完成",rolling_summary:"",planning_intent:"ready"};
   }},
   resources:{resolve:async(_state,after)=>({catalog:catalogFixture(after,after),applied_resources:[]})},context:{fits:()=>true},artifacts:{verify:async()=>undefined},generation:{prepare:async()=>{throw Error("unexpected_media");}}
  })})};
  const draft=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Planning feedback",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["standard"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
- const created=await service.send({schema_version:1,task_session_id:id,expected_revision:draft.revision,idempotency_key:`task_session_operation_${"c".repeat(26)}`,message:answer==="question"?"Create a voiced film":"Create a silent five-second portrait film with two shots and consistent winter clothing"});
+ const created=await service.send({schema_version:1,task_session_id:id,expected_revision:draft.revision,idempotency_key:`task_session_operation_${"c".repeat(26)}`,message:answer==="question"?"Create a voiced film":answer==="preflight-repair"?"Create a silent five-second portrait film with two shots and generate the same winter costume from the saved description":"Create a silent five-second portrait film with two shots and consistent winter clothing"});
  expect(turns).toHaveLength(1);
  const original={schema_version:1 as const,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ if(answer==="preflight"||answer==="preflight-repair"){
+  const prior=(await entry.sessions.get(id))!,work=requireVideoCreationDocument(prior.document);
+  const shots=["winter_first","winter_second"].map(shotId=>({id:shotId,duration_frames:75,intent:"Same winter clothing",locked:{caption:true,duration:true,visual:false},candidates:[]}));
+  const document=videoCreationDocumentSchema.parse({...work,revision:work.revision+1,shots,brief:{...work.brief,output:{...work.brief.output,duration_frames:150}},continuity:{schema_version:1,visual_pins:[],voice_pins:[],requirements:[{id:"winter_wardrobe",kind:"appearance",shot_ids:shots.map(shot=>shot.id),invariants:"The same winter clothing",visual_inputs:[]}]}});
+  expect(await entry.sessions.store.save({...prior,revision:prior.revision+1,document},prior.revision)).toBe(true);
+  const plan=vi.fn(async()=>{throw Error("unexpected_plan");});f.planner.plan=plan;
+  const blocked=await generateInFixture(service,f.metadata,original);
+  const turnCount=answer==="preflight-repair"?3:2;
+  expect(turns).toHaveLength(turnCount);
+  expect(turns[1]).toMatchObject({document,planning_preflight_feedback:{issues:[{code:"visual_input_required",requirement_id:"winter_wardrobe"}]}});
+  if(answer==="preflight-repair"){
+   expect(turns[2]?.planning_preflight_feedback).toBeUndefined();
+   expect(turns[2]?.document).toMatchObject({shots,continuity:{requirements:[{id:"winter_wardrobe",preparation:{subject_ids:["winter_wardrobe"]}}]}});
+   expect(blocked.creation_planning_ready?.user_event_id).toBe(`task_session_operation_${"c".repeat(26)}`);
+  }else{
+   expect(blocked.conversation.findLast(event=>event.payload.type==="assistant.reply")?.payload).toMatchObject({message:reply,decision:"continue"});
+  }
+  await generateInFixture(f.service(),f.metadata,original);
+  expect(turns).toHaveLength(turnCount);expect(plan).not.toHaveBeenCalled();expect(f.starts).toHaveLength(0);
+  return;
+ }
  const error=answer==="internal"
   ? {code:"internal_error" as const,retryable:true,diagnostic:{schema_version:1 as const,stage:"context_assembly" as const,reason:"unexpected_internal_failure" as const}}
   : {code:"invalid_model_output" as const,retryable:true,diagnostic:{schema_version:1 as const,stage:"plan_validation" as const,reason:"model_output_schema_mismatch" as const,planning_feedback:{schema_version:1 as const,boundary:"validation" as const,kind:"guard" as const,guard:"candidate_pipeline_mismatch" as const}}};
  const failed={agent_session_id:`agt_${"f".repeat(32)}`,status:"failed",original_generate:original,error};
  const plan=vi.fn(async()=>failed);f.planner.plan=plan;f.planner.get=async()=>failed;
  const before=(await entry.journal.readHead(id))!.continuation!;
- if(answer==="restart"){
-  const append=entry.journal.append.bind(entry.journal),crash=vi.spyOn(entry.journal,"append").mockImplementation(async(event,revision)=>{if(event.payload.type==="planning.observation")throw Error("crash_before_feedback");return append(event,revision);});
-  await expect(generateInFixture(service,f.metadata,original)).rejects.toThrow("crash_before_feedback");crash.mockRestore();
+ if(answer==="restart"||answer==="retained"){
+  const append=entry.journal.append.bind(entry.journal),crash=vi.spyOn(entry.journal,"append").mockImplementation(async(event,revision)=>{
+   if(event.payload.type!=="planning.observation")return append(event,revision);
+   if(answer==="retained")await append(event,revision);
+   throw Error("crash_before_response");
+  });
+  await expect(generateInFixture(service,f.metadata,original)).rejects.toThrow("crash_before_response");crash.mockRestore();
+  await f.service().get({schema_version:1,task_session_id:id});expect(turns).toHaveLength(1);
   f.planner.recoverGenerate=async(_request,_signal,origin)=>{await origin?.check();return failed;};
  }
- const result=await generateInFixture(answer==="restart"?new adapter.CreationTaskSessionService(service.dependencies):service,f.metadata,original);
+ const result=await generateInFixture(answer==="restart"||answer==="retained"?new adapter.CreationTaskSessionService(service.dependencies):service,f.metadata,original);
  expect(turns).toHaveLength(2);expect(turns[1]!.planning_feedback).toMatchObject({agent_session_id:failed.agent_session_id,operation_id:original.idempotency_key,diagnostic:failed.error.diagnostic});
  if (answer === "report") {
   expect(beforeFeedbackReply?.phase).toBe("running");

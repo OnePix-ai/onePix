@@ -111,6 +111,143 @@ it("anchors only the durable user message when a later host control notice is pr
  await s.run();expect(s.turns[0]!.current_user_request).toEqual({event_id:"original-user",sequence:1,text:"Save this workflow as a skill"});expect(s.turns[0]!.current_work_ref).toEqual({id:s.turns[0]!.document.id,revision:s.turns[0]!.document.revision,digest:createHash("sha256").update(canonicalCreationValue(s.turns[0]!.document)).digest("hex")});
  expect(s.turns[0]!.messages.at(-1)?.text).toBe("Creation capability unavailable: creator_unavailable");
 });
+it.each(["exact", "unverified", "foreign-user", "foreign-work", "later-continue", "later-cancel"] as const)(
+  "uses native context and the prior reply after the exact authenticated intent activation (%s)", async condition => {
+    const clarification="Use the blue rope or the green rope?";
+    const s=await setup([{...reply(),assistant_message:clarification},reply()]);
+    expect(await s.run()).toMatchObject({reason:"reply"});
+    const userEvent="actual_choice",answer="The second one";
+    await s.runner.message({task_session_id:id,event_id:userEvent,text:answer});
+    const state=(await s.sessions.get(id))!;
+    const control=async(event_id:string,text:string,restart_recovery?:true)=>{
+      const head=(await s.journal.readHead(id))!;
+      return (await s.journal.append(creationJournalEventSchema.parse({
+        schema_version:2,task_session_id:id,event_id,sequence:head.event_count,timestamp:clock.now().toISOString(),
+        stage:state.session.current_stage,document_revision:state.document.revision,
+        payload:{type:"control.notice",text,...(restart_recovery?{restart_recovery}:{})},
+      }),head.revision)).event;
+    };
+    const activation=await control("activated_intent",`Creation intent grant: task_session_operation_${"i".repeat(26)} ${"a".repeat(64)}`);
+    if(condition==="later-continue")await control("later_control","Continue creation: original",true);
+    if(condition==="later-cancel")await control("later_control","The user cancelled future progression.");
+    const resolve=s.dependencies.resources.resolve;
+    const outcome={status:"failed" as const,error:{code:"MEDIA_ENCODE_FAILED" as const,retryable:true}};
+    s.dependencies.resources.resolve=async(...args)=>({
+      ...await resolve(...args),native_outcome:outcome,
+      ...(condition==="unverified"?{}:{activated_intent_context:{
+        user_event_id:condition==="foreign-user"?"user_1":userEvent,
+        activation_sequence:activation.sequence,
+        work_id:condition==="foreign-work"?"foreign_work":state.document.id,
+      }}),
+    });
+    Object.assign(s.dependencies.context,{measure:(turn:CreationTurnV2)=>{
+      const tokens=turn.messages.some(message=>message.text===clarification)?750:690;
+      return {schema_version:1,input_bytes:tokens*2,input_tokens_estimate:tokens,input_budget_tokens:1_000,
+        utilization:tokens/1_000,fits:true,band:tokens>=700?"prepare":"normal",estimation:"utf8-conservative-v1"};
+    }});
+    expect(await s.run("accepted_intent")).toMatchObject({reason:"reply"});
+    const turn=s.turns.at(-1)!;
+    expect(turn.current_user_request).toMatchObject({event_id:userEvent,text:answer});
+    expect(turn.native_outcome).toEqual(condition==="exact"?outcome:undefined);
+    expect(turn.messages.some(message=>message.role==="assistant"&&message.text===clarification)).toBe(condition==="exact");
+    expect(s.counts()).toEqual({reads:0,submits:0});
+  },
+);
+it.each(["fits", "overflow", "compacted"] as const)("retains the exact preceding clarification only within the model budget (%s)", async pressure => {
+  const clarification = "使用蓝色还是绿色的跳绳？";
+  const s = await setup([{...reply(), assistant_message: clarification}, reply()]);
+  const journal = await contextTestJournal(s);
+  expect(await s.run()).toMatchObject({reason:"reply"});
+  const answer = "第二个";
+  await s.runner.message({task_session_id:id,event_id:"clarification_answer",text:answer});
+  const hasClarification = (turn: CreationTurnV2) => turn.messages.some(message => message.text === clarification);
+  const tokensFor = (turn: CreationTurnV2) => {
+    if (pressure === "compacted" && turn.messages.filter(message => message.role === "user").length > 1) return 1_001;
+    return hasClarification(turn) ? (pressure === "overflow" ? 1_001 : 750) : 690;
+  };
+  Object.assign(s.dependencies.context, {
+    fits: (turn: CreationTurnV2) => tokensFor(turn) <= 1_000,
+    measure: (turn: CreationTurnV2) => {
+      const tokens = tokensFor(turn);
+      return {schema_version:1,input_bytes:tokens*2,input_tokens_estimate:tokens,input_budget_tokens:1_000,
+        utilization:tokens/1_000,fits:tokens<=1_000,band:tokens>1_000?"overflow":tokens>=700?"prepare":"normal",estimation:"utf8-conservative-v1"};
+    },
+  });
+  Object.assign(s.dependencies.decisions, {summarizeContext:async () => ({
+    schema_version:1,goal:"Create the film",requirements:[],decisions:[],open_items:[],next_steps:[],
+  })});
+  expect(await s.run("clarification_continue")).toMatchObject({reason:"reply"});
+  const turn = s.turns[1]!;
+  expect(turn.messages.filter(message => message.role === "assistant")).toEqual(
+    pressure === "overflow" ? [] : [{role:"assistant",text:clarification,previews:[]}],
+  );
+  if (pressure === "compacted") {
+    const previousReply = journal.events.find(event => event.payload.type==="assistant.response" && event.payload.text===clarification);
+    expect(turn.context_checkpoint?.through_sequence).toBe(previousReply?.sequence);
+  }
+  expect(turn.messages.at(-1)).toEqual({role:"user",text:answer,previews:[]});
+  expect(turn.current_user_request).toMatchObject({event_id:"clarification_answer",text:answer});
+  expect(s.counts()).toEqual({reads:0,submits:0});
+});
+
+it("keeps an unrelated maintenance reply out of the next production turn", async () => {
+  const productionQuestion = "Which version of the scene should we use?";
+  const maintenanceReply = "The resource was saved as a skill.";
+  const s = await setup([
+    {...reply(),assistant_message:productionQuestion},
+    {...reply(),assistant_message:maintenanceReply},
+    reply(),
+  ]);
+  expect(await s.run()).toMatchObject({reason:"reply"});
+  const maintenance = {event_id:"maintenance_request",type:"user.message" as const,text:"Save current assets without generation"};
+  await s.runner.message({task_session_id:id,event_id:maintenance.event_id,text:maintenance.text});
+  expect(await s.runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:10,tool_call_limit:10,
+    context_retry:maintenance,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+  const events: CreationJournalEventV2[] = [];
+  await s.journal.visit(id, event => events.push(event));
+  expect(events.find(event => event.payload.type==="assistant.response" && event.payload.text===maintenanceReply)?.payload)
+    .toMatchObject({conversation_id:expect.any(String)});
+  await s.runner.message({task_session_id:id,event_id:"new_production_request",text:"Use the scene with the green backdrop."});
+  expect(await s.run("clarification_continue")).toMatchObject({reason:"reply"});
+  expect(s.turns.at(-1)!.messages.filter(message => message.role==="assistant").map(message => message.text))
+    .not.toContain(maintenanceReply);
+  expect(s.turns.at(-1)!.current_user_request).toMatchObject({event_id:"new_production_request"});
+});
+it.each(["related review", "related completed work", "unrelated maintenance", "changed revision"] as const)(
+  "carries an adjacent nested reply only across compatible review answers: %s", async kind => {
+    const question = "Which review preview do you mean, the wide or the close shot?";
+    const completed = kind === "related completed work";
+    const s = await setup([completed?reply():review(), {...reply(),assistant_message:question}, reply()]);
+    const journal = await contextTestJournal(s);
+    expect(await s.run()).toMatchObject({status:completed?"yielded":"awaiting_review"});
+    if (completed) {
+      const state = (await s.sessions.get(id))!;
+      expect(await s.store.save({...state,revision:state.revision+1,session:{...state.session,current_stage:"final",phase:"completed"}},
+        state.revision)).toBe(true);
+    }
+    await s.runner.message({task_session_id:id,event_id:"review_followup",
+      text:kind==="unrelated maintenance"?"Save the current references as a skill":"Show me the two review previews"});
+    expect(await s.run()).toMatchObject({reason:"reply"});
+    if (kind === "changed revision") {
+      const state = (await s.sessions.get(id))!;
+      await s.sessions.edit({task_session_id:id,operation_id:"edit_review_version",expected_revision:state.revision,
+        edit:{type:"set_caption",shot_id:"shot_3",expected_revision:state.document.revision,caption:"New review caption"}});
+      const revised = (await s.sessions.get(id))!;
+      await s.sessions.submitReview({task_session_id:id,operation_id:"replace_review_version",expected_revision:revised.revision,
+        stage:"brief",document_revision:revised.document.revision,artifacts:[{id:"image_a",revision:0}],summary:"Review this new version"});
+    }
+    await s.runner.message({task_session_id:id,event_id:"review_answer",text:"The second one"});
+    expect(await s.run()).toMatchObject({reason:"reply"});
+    const started = journal.events.filter(event => event.payload.type==="conversation.start");
+    expect(started).toHaveLength(2);
+    expect(started[0]?.payload).not.toEqual(started[1]?.payload);
+    const turn = s.turns.at(-1)!;
+    expect(turn.current_user_request).toMatchObject({event_id:"review_answer",text:"The second one"});
+    expect(turn.messages.filter(message => message.role==="assistant").map(message => message.text))
+      .toEqual(kind==="related review"||completed?[question]:[]);
+    expect(s.counts().submits).toBe(0);
+  },
+);
 const review = (revision = 0): CreationDecisionV2 => ({ schema_version: 2, type: "submit_review", assistant_message: "Review this version", stage: "brief", document_revision: revision, artifacts: [{ id: "image_a", revision: 0 }], summary: "Ready" });
 it("returns an exact native continuity-analysis next step before submitting a final review",async()=>{
  const s=await setup([review(),reply()]),video=artifactRefSchema.parse({schema_version:1,id:`art_${"c".repeat(26)}`,task_id:"task_completed",kind:"video",digest:"a".repeat(64)});
@@ -1750,21 +1887,24 @@ it('sizes compaction batches to the pinned model window rather than only the byt
 });
 
 it.each(["creation_execution_model_unavailable:video","creation_speech_voice_unavailable"] as const)("returns pre-admission %s as finite correction feedback and continues without a media dispatch",async reason=>{
+ const {CreationExecutionInputFailure}=await import("@onepix/agent-planning");
+ const validation={schema_version:1 as const,issues:[{code:"invalid_value" as const,path:["input","speech","voice_id"]}]};
+ const feedback=reason==="creation_speech_voice_unavailable"?{reason,validation}:{reason};
  const selected={model_id:"saved-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"configured-provider"};
  const execution_inputs={schema_version:1 as const,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},capability_defaults:{video:selected,speech:selected},capability_catalog:[{...selected,alias:"Saved",model_display_name:"Saved model",provider_display_name:"Configured",capabilities:["speech" as const,"video" as const],speech_configuration:{voice_ids:["saved-voice"],custom_voice_id_allowed:false,speed:{min:0.5,max:2},reference_audio:false}}]};
  const s=await setup([{schema_version:2,type:"command",assistant_message:"Create with chosen settings",tool,input:{query:"Create"}},async turn=>{
-  expect(turn.observations).toContainEqual(expect.objectContaining({tool,status:"failed",output:{reason}}));
+  expect(turn.observations).toContainEqual(expect.objectContaining({tool,status:"failed",output:feedback}));
   expect(turn.execution_inputs).toMatchObject({capability_defaults:{video:selected},capability_catalog:[{speech_configuration:{voice_ids:["saved-voice"]}}]});
   return reply();
  }]);
  s.dependencies.registry=new AgentCommandRegistry([{...tool,approval:"always",description:"Admitted media",idempotency:"keyed",sideEffect:"external-cost",inputSchema:z.object({query:z.string()}),outputSchema:z.unknown(),execute:async()=>{throw Error("Registry media bypass");}}]);
  const resolve=s.dependencies.resources.resolve;
  s.dependencies.resources.resolve=async(...args)=>({...await resolve(...args),execution_inputs});
- s.dependencies.generation.prepare=async()=>{throw Error(reason);};
+ s.dependencies.generation.prepare=async()=>{throw reason==="creation_speech_voice_unavailable"?new CreationExecutionInputFailure(validation,reason):Error(reason);};
  expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
  expect(s.counts().submits).toBe(0);expect((await s.sessions.get(id))!.operations).toHaveLength(0);expect(s.turns).toHaveLength(2);
  const events=(await s.journal.page(id,{limit:100})).items;
- expect(events).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:{reason}})}));
+ expect(events).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:feedback})}));
  expect(events.some(event=>event.payload.type==="action.observation"&&event.payload.status==="unknown")).toBe(false);
 });
 

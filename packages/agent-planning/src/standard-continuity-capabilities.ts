@@ -26,8 +26,11 @@ export function requiredCreationVisualInputs(document: VideoCreationDocumentV2, 
   return { required, hasFirstFrame: associations.some(input => input.role === "first_frame") };
 }
 
+type StandardContinuityCapabilityReason = "shot_selection_unavailable" | "singular_role_conflict" | "video_selection_unavailable" |
+  "video_roles_unknown" | "video_role_unsupported" | "last_frame_requires_first" | "visual_roles_not_retained";
+
 export class StandardContinuityVideoCapabilityError extends Error {
-  constructor(reason: string, shotId: string, role?: z.infer<typeof visualRole>, readonly shotNumber?: number) {
+  constructor(readonly reason: StandardContinuityCapabilityReason, shotId: string, role?: z.infer<typeof visualRole>, readonly shotNumber?: number) {
     super(`creation_continuity_capability:${reason}:${shotId}${role ? `:${role}` : ""}`);
   }
 }
@@ -41,7 +44,7 @@ export function assertStandardContinuityVideoCapabilities(
   shotNumber?: number,
 ): void {
   const planned = standard.authoring?.shots?.find(row => row.id === shotId);
-  const fail = (reason: string, role?: z.infer<typeof visualRole>) => {
+  const fail = (reason: StandardContinuityCapabilityReason, role?: z.infer<typeof visualRole>) => {
     throw new StandardContinuityVideoCapabilityError(reason, shotId, role, shotNumber);
   };
   if (!planned) return fail("shot_selection_unavailable");

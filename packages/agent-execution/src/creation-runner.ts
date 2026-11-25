@@ -43,6 +43,9 @@ export interface CreationResourceContextPort {
     /** Compact original-owner receipts survive optional browser history and model summaries. */
     durable_observations?:{items:CreationTurnV2["observations"];truncated:boolean};
     execution_inputs?:CreationTurnV2["execution_inputs"];
+    native_outcome?:CreationTurnV2["native_outcome"];
+    /** Host-verified activation for the current runner's original intent. */
+    activated_intent_context?:{user_event_id:string;activation_sequence:number;work_id:string};
   }>;
 }
 export interface CreationContextBudgetPort {
@@ -135,6 +138,9 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
   const recovery=new CreationRecoveryTracker();
   const contextReads=new CreationContextReads();
   const head = await journal.readHead(id); const c = head?.continuation;
+  const conversation = c?.conversation;
+  const currentReview = conversation?.conversation_id === conversationId && conversation?.binding.phase !== "working"
+    ? conversation?.binding : undefined;
   const required = new Set([c?.active_decision?.event_id, c?.active_action?.event_id, c?.active_request?.event_id, c?.conversation?.active_request?.event_id, c?.conversation?.active_decision?.event_id, c?.conversation?.active_action?.event_id]);
   const essential = new Map<string, Event>(); const recent = new Map<string, Event[]>();
   const operationTools = new Map<string, Command["tool"]>();
@@ -150,6 +156,9 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
   let contextRetryStop: "provider_context_limit" | "model_request_failed" | undefined;
   let lastModelRequest: Event | undefined;
   let latestUser: Event | undefined; let trustedSequence = -1;
+  let responseBeforeNextUser: Event | undefined;
+  let precedingReply: Event | undefined;
+  let priorReview: {id:string; start:Event; reply?:Event} | undefined;
   let planningObservation: Event | undefined;
   let outputRepair: CreationOutputRepair | undefined; let repairRequest: string | undefined; let feedbackPending = false;
   const size = (e: Event) => new TextEncoder().encode(JSON.stringify(e)).byteLength;
@@ -167,6 +176,37 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     }
     if (p.type === "user.message" || p.type === "control.notice") trustedSequence = event.sequence;
     if (p.type === "control.notice") feedbackPending = false;
+    // Keep one exact question/answer pair even when the historical prefix is compacted.
+    if (p.type === "conversation.start") {
+      const b = p.binding;
+      if (p.conversation_id === conversationId && precedingReply &&
+          (precedingReply.stage !== event.stage || precedingReply.document_revision !== event.document_revision)) precedingReply = undefined;
+      priorReview = currentReview && p.conversation_id !== conversationId && p.continuation_id === c?.continuation_id &&
+        b.phase === currentReview.phase && b.work_digest === currentReview.work_digest && b.review_digest === currentReview.review_digest &&
+        b.policy_digest === currentReview.policy_digest && b.scope_digest === currentReview.scope_digest && b.model_digest === currentReview.model_digest &&
+        canonical(b.outer_action ?? null) === canonical(currentReview.outer_action ?? null) &&
+        latestUser?.payload.type === "user.message" && latestUser.event_id === b.message_event_id &&
+        latestUser.sequence === b.message_sequence && latestUser.sequence === trustedSequence &&
+        latestUser.task_session_id === id && latestUser.stage === event.stage && latestUser.document_revision === event.document_revision &&
+        !isCreationResourceMaintenance(latestUser.payload.text)
+        ? {id:p.conversation_id,start:event} : undefined;
+    } else if (p.type === "assistant.response") {
+      responseBeforeNextUser = p.conversation_id === conversationId ? event : undefined;
+      if (priorReview) {
+        if (priorReview.id === p.conversation_id && p.continuation_id === c?.continuation_id &&
+            event.task_session_id === id && event.stage === priorReview.start.stage &&
+            event.document_revision === priorReview.start.document_revision) priorReview.reply = event;
+        else priorReview = undefined;
+      }
+    } else if (p.type === "conversation.finish") {
+      if (priorReview?.id === p.conversation_id && p.continuation_id === c?.continuation_id && p.reason === "reply") {
+        responseBeforeNextUser = priorReview.reply;
+      }
+      priorReview = undefined;
+    } else if (p.type === "control.notice" || p.type === "phase.feedback.response") {
+      responseBeforeNextUser = undefined;
+      priorReview = undefined;
+    }
     if (("conversation_id" in p ? p.conversation_id : undefined) === conversationId) {
       if (p.type === "model.request") lastModelRequest = event;
       if (p.type === "model.retry" && p.reason === providerContextRetryReason) {
@@ -184,10 +224,21 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
     }
     if (p.type === "user.message" || p.type === "control.notice" && p.restart_recovery === true) {
       contextReads.clear();providerContextRetries=0;contextRetryPending=false;rejectedContextBytes=undefined;contextRetryStop=undefined;
-      if(p.type === "user.message"){latestUser = event;planningObservation = undefined;}
+      if(p.type === "user.message"){
+        latestUser = event;planningObservation = undefined;
+        const candidate = responseBeforeNextUser;
+        const prior = candidate?.payload;
+        precedingReply = prior?.type === "assistant.response" && candidate?.stage === event.stage &&
+          (prior.conversation_id === conversationId ||
+            currentReview?.message_event_id === event.event_id && currentReview.message_sequence === event.sequence &&
+            candidate.document_revision === event.document_revision && !isCreationResourceMaintenance(p.text))
+          ? candidate : undefined;
+        responseBeforeNextUser = undefined;
+        priorReview = undefined;
+      }
       outputRepair = undefined; repairRequest = undefined; feedbackPending = false;
     }
-    if(p.type === "planning.observation" && p.user_message_event_id === latestUser?.event_id) planningObservation = event;
+    if((p.type === "planning.observation" || p.type === "planning.preflight") && p.user_message_event_id === latestUser?.event_id) planningObservation = event;
     if (p.type === "model.retry" && p.output_repair && p.output_repair.message_event_id === latestUser?.event_id) { outputRepair = p.output_repair; feedbackPending = true; repairRequest = undefined; }
     if (p.type === "model.request" && feedbackPending) repairRequest = event.event_id;
     if ((p.type === "model.decision" || p.type === "model.failure") && p.request_event_id === repairRequest) feedbackPending = false;
@@ -226,7 +277,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations() };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, precedingReply, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations() };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -619,7 +670,7 @@ export class CreationRunner {
         if(head?.continuation?.continuation_id===input.continuation_id) {
           if(head.continuation.status!=="yielded")return {status:"yielded",reason:"continuation_finished"};
           let yielded:Event|undefined,latestIntent=-1,latestUserId:string|undefined,planningObservation:Event|undefined;
-          await scan(this.#d.journal,id,event=>{const p=event.payload;if(p.type==="continuation.yield"&&p.continuation_id===input.continuation_id)yielded=event;if(p.type==="user.message"||p.type==="control.notice")latestIntent=event.sequence;if(p.type==="user.message"){latestUserId=event.event_id;planningObservation=undefined;}if(p.type==="planning.observation"&&p.user_message_event_id===latestUserId)planningObservation=event;});
+          await scan(this.#d.journal,id,event=>{const p=event.payload;if(p.type==="continuation.yield"&&p.continuation_id===input.continuation_id)yielded=event;if(p.type==="user.message"||p.type==="control.notice")latestIntent=event.sequence;if(p.type==="user.message"){latestUserId=event.event_id;planningObservation=undefined;}if((p.type==="planning.observation"||p.type==="planning.preflight"&&p.work_id===state.document.id)&&p.user_message_event_id===latestUserId)planningObservation=event;});
           const confirmed=yielded&&state.session.current_stage!==yielded.stage&&state.session.confirmations.some(item=>item.stage===yielded!.stage&&item.document_revision===yielded!.document_revision);
           const planningRecovery=yielded&&planningObservation&&planningObservation.sequence>yielded.sequence&&planningObservation.document_revision===state.document.revision&&planningObservation.stage===state.session.current_stage&&state.session.execution_policy.mode==="plan_review"&&state.session.execution_policy.approved_plan_revision===null;
           const grant=input.context_retry;
@@ -784,22 +835,17 @@ export class CreationRunner {
           const catalogScope = state.session.project_id ? {kind:"project" as const,project_id:state.session.project_id} : {kind:"global" as const};
           if (catalog.after_revision !== cursor || !sameResourceScope(catalog.scope,catalogScope)) throw Error("creation_catalog_binding_mismatch");
           applied = parseCreationAppliedResources(resources.applied_resources);
-          const messageFor=(event:Event):CreationTurnV2["messages"][number]=>{
-            if(event.payload.type!=="user.message"&&event.payload.type!=="control.notice")throw Error("creation_message_projection_mismatch");
-            return {role:"user",text:event.payload.text,previews:[],...(event.sequence===trustedSequence&&event.payload.type==="user.message"&&event.payload.images?.length?{images:event.payload.images}:{})};
-          };
-          // A short confirmation can depend on the options in the preceding reply.
-          const latestUserSequence = retainedHistory.latestUser?.sequence;
-          const precedingReply = retryingContext && latestUserSequence !== undefined
-            ? events.findLast(e => e.sequence < latestUserSequence && e.payload.type === "assistant.response")
-            : undefined;
-          const messages = events.flatMap<CreationTurnV2["messages"][number]>(e => {
-            if (e.payload.type === "user.message" || e.payload.type === "control.notice") return [messageFor(e)];
-            if (e === precedingReply && e.payload.type === "assistant.response") {
-              return [{ role: "assistant", text: e.payload.text, previews: e.payload.verified_previews }];
-            }
-            return [];
-          });
+          const messageEvents = events.filter(event => event.payload.type === "user.message" || event.payload.type === "control.notice");
+          const messagesWith = (responses: readonly Event[]): CreationTurnV2["messages"] =>
+            [...messageEvents, ...responses].sort((a,b) => a.sequence - b.sequence).map(event => {
+              const {payload} = event;
+              if (payload.type === "assistant.response") {
+                return {role:"assistant",text:payload.text,previews:payload.verified_previews};
+              }
+              if (payload.type !== "user.message" && payload.type !== "control.notice") throw Error("creation_message_projection_mismatch");
+              return {role:"user",text:payload.text,previews:[],...(event.sequence===trustedSequence&&payload.type==="user.message"&&payload.images?.length?{images:payload.images}:{})};
+            });
+          const messages = messagesWith([]);
           // Seed evicted exact reads first; ordinary events then restore their real order.
           const observations = new Map<string, CreationTurnV2["observations"][number]>(retainedHistory.contextReadObservations.map(row=>[row.operation_id,row]));
           for (const e of events) if (e.payload.type === "action.observation" || e.payload.type === "action.reconciliation") {
@@ -838,14 +884,21 @@ export class CreationRunner {
           const successes=orderedObservations.filter(row=>row.status==="succeeded"&&!selectedObservations.has(row)).slice(-15);
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           const planningObservation=retainedHistory.planningObservation;
+          const preflight=planningObservation?.payload.type==="planning.preflight" && planningObservation.document_revision===state.document.revision && planningObservation.stage===current_stage && planningObservation.payload.work_id===state.document.id ? planningObservation.payload : undefined;
           const latestUser = retainedHistory.latestUser;
           const currentFeedback = latestUser?.payload.type === "user.message" && latestUser.sequence === trustedSequence
             ? latestUser.payload : undefined;
+          const activation = resources.activated_intent_context;
+          const hasCurrentUserContext = currentFeedback !== undefined || latestUser?.payload.type === "user.message" &&
+            activation?.user_event_id === latestUser.event_id && activation.activation_sequence === trustedSequence &&
+            activation.work_id === state.document.id;
           const feedbackFocus = currentFeedback && await feedbackFocusForState(state, currentFeedback, this.#d.sessions.store);
           const productionContinuation = projectProductionContinuation(state);
           turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: JSON.parse(canonicalCreationValue(state.document)), current_work_ref:{id:state.document.id,revision:state.document.revision,digest:await digest(state.document,canonicalCreationValue)}, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
             ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&planningObservation?.payload.type==="planning.observation"&&planningObservation.document_revision<=state.document.revision?{planning_feedback:{...planningObservation.payload,document_revision:planningObservation.document_revision,stage:planningObservation.stage}}:{}),
+            ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&preflight?{planning_preflight_feedback:{type:preflight.type,operation_id:preflight.operation_id,user_message_event_id:preflight.user_message_event_id,work_id:preflight.work_id,issues:preflight.issues,document_revision:state.document.revision,stage:current_stage}}:{}),
             ...(feedbackFocus ? { feedback_focus: feedbackFocus } : {}),
+            ...(hasCurrentUserContext && resources.native_outcome ? {native_outcome:resources.native_outcome} : {}),
             ...(productionContinuation ? { production_continuation: productionContinuation } : {}),
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
@@ -875,6 +928,20 @@ export class CreationRunner {
             }
           }
           if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
+          const selectedReplies: Event[] = [];
+          const precedingReply = hasCurrentUserContext ? retainedHistory.precedingReply : undefined;
+          if (precedingReply) {
+            try {
+              const candidate = parseCreationTurn({...turn,messages:messagesWith([precedingReply])});
+              const rejectedBytes = retainedHistory.rejectedContextBytes;
+              const candidateBytes = this.#d.context.measure?.(candidate,applied).input_bytes;
+              if (this.#d.context.fits(candidate,applied) &&
+                  (rejectedBytes === undefined || candidateBytes !== undefined && candidateBytes < rejectedBytes)) {
+                turn = candidate;
+                selectedReplies.push(precedingReply);
+              }
+            } catch { /* An oversized prior reply can be omitted independently of the current answer. */ }
+          }
           for (const observation of retryingContext ? [] : successes.reverse()) {
             await recoverySleep(0,input.signal);
             selectedObservations.add(observation);
@@ -885,20 +952,18 @@ export class CreationRunner {
             } catch { selectedObservations.delete(observation); }
           }
           // Optional assistant history only consumes space after all essential state fits.
-          const selected = new Set<string>();
-          for (const e of retryingContext ? [] : events.filter(e => e.payload.type === "assistant.response").slice(-8).reverse()) {
+          const recentReplies = events.filter(event =>
+            event.payload.type === "assistant.response" && event.payload.conversation_id === conversationId && event !== precedingReply).slice(-8);
+          for (const event of retryingContext ? [] : recentReplies.reverse()) {
+            if (selectedReplies.length === 8) break;
             await recoverySleep(0,input.signal);
-            if (e.payload.type !== "assistant.response") continue;
-            selected.add(e.event_id);
             try {
-              const candidate = parseCreationTurn({ ...turn, messages: events.flatMap<CreationTurnV2["messages"][number]>(entry => {
-                const payload = entry.payload;
-                if (payload.type === "user.message" || payload.type === "control.notice") return [messageFor(entry)];
-                if (payload.type === "assistant.response" && selected.has(entry.event_id)) return [{ role: "assistant" as const, text: payload.text, previews: payload.verified_previews }];
-                return [];
-              }) });
-              if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) turn = candidate; else selected.delete(e.event_id);
-            } catch { selected.delete(e.event_id); }
+              const candidate = parseCreationTurn({...turn,messages:messagesWith([...selectedReplies,event])});
+              if (this.#d.context.fits(candidate, applied) && (!this.#d.context.measure || this.#d.context.measure(candidate,applied).utilization < .7)) {
+                turn = candidate;
+                selectedReplies.push(event);
+              }
+            } catch { /* Prior replies are optional. */ }
           }
         } catch { input.signal.throwIfAborted();if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "context_limit" }); return { status: "blocked", reason: "context_limit" }; }
         await recoverySleep(0,input.signal);
@@ -925,9 +990,8 @@ export class CreationRunner {
         let decision: CreationDecisionV2;
         try {
           decision = parseCreationDecision(await this.#d.decisions.decide(turn, { signal: timing?.signal??input.signal, applied_resources: applied }));
-          // Feedback repairs the accepted work; only a new original user message
-          // can authorize a fresh planning episode after its attempts exhausted.
-          if(turn.planning_feedback&&decision.type==="reply"&&decision.planning_intent==="ready")decision={...decision,planning_intent:"none"};
+          // Keep an unchanged preflight blocker or exhausted planning episode out of another plan request.
+          if((turn.planning_feedback||turn.planning_preflight_feedback)&&decision.type==="reply"&&decision.planning_intent==="ready")decision={...decision,planning_intent:"none"};
         }
         catch (error) {
           if(error instanceof CreationModelNotDispatchedError){

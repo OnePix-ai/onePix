@@ -22,7 +22,24 @@ it("rejects a conflicting selected video model before submission instead of subs
  const submit=vi.fn();await expect(prepareCreationExecutionRequest(request("other-video"),inputs()).then(submit)).rejects.toThrow("creation_execution_model_unavailable:video");expect(submit).not.toHaveBeenCalled();
 });
 it("rejects an invented voice while retaining narration and exposes a finite correction reason",async()=>{
- await expect(prepareCreationExecutionRequest(request("selected-video","Cherry"),inputs())).rejects.toThrow("creation_speech_voice_unavailable");
+ const error=await prepareCreationExecutionRequest(request("selected-video","private-unused-voice"),inputs()).catch(error=>error);
+ expect(error).toMatchObject({message:"creation_speech_voice_unavailable",validation:{schema_version:1,issues:[{code:"invalid_value",path:["input","speech","voice_id"]}]}});
+ expect(JSON.stringify(error)).not.toContain("private-unused-voice");
+});
+
+it("identifies each invalid series voice at its episode and character slot",async()=>{
+ const {seriesProductionFixture}=await import("../../../../packages/application/test/series-production-fixture.js");
+ const {input}=await seriesProductionFixture(["E1","E2"]);
+ const configured=inputs();
+ configured.authoring_recipes=[{schema_version:1,policy:"caption-recipe-v1",bundle:template,layout:"video-caption",parameters:{}}];
+ input.episodes.forEach((episode,index)=>episode.recipe.characters.forEach(character=>{
+  if(character.voice){character.voice.selection=select("speech");character.voice.voice_id=index===1?"private-unused-voice":"saved-voice";}
+ }));
+ const characters=input.episodes[1]!.recipe.characters.flatMap((character,index)=>character.voice?[index]:[]);
+ expect(characters.length).toBeGreaterThan(0);
+ const error=await prepareCreationExecutionRequest(JSON.parse(JSON.stringify({kind:"series-production",input})),configured,{work:input.work,fresh:true,check:async()=>{}}).catch(error=>error);
+ expect(error).toMatchObject({message:"creation_speech_voice_unavailable",validation:{schema_version:1,issues:characters.map(index=>({code:"invalid_value",path:["input","episodes",1,"recipe","characters",index,"voice","voice_id"]}))}});
+ expect(JSON.stringify(error)).not.toContain("private-unused-voice");
 });
 it("uses the retained catalogue default for an omitted voice and preserves selected video and spoken brief",async()=>{
  const result=await prepareCreationExecutionRequest(request("selected-video",null),inputs());expect(result).toMatchObject({kind:"standard",input:{text:"Paper boat on a pond",visual:select("selected-video"),speech:{voice_id:"saved-voice"},authoring:{narration:true}}});
@@ -63,8 +80,31 @@ it("accepts an already canonical pipeline command with null template parameters 
 it("reports only finite schema-owned input paths for pre-admission correction",async()=>{
  const raw=JSON.parse(JSON.stringify(request()));raw.input.n_scenes="synthetic-private-invalid-value";
  const error=await prepareCreationExecutionRequest(raw,inputs()).catch(error=>error);
- expect(error).toMatchObject({message:"creation_execution_input_invalid",validation:{schema_version:1,issues:[{code:"invalid_type",path:["input","n_scenes"]}]}});
+ expect(error).toMatchObject({message:"creation_execution_input_invalid",validation:{schema_version:1,issues:[{code:"invalid_type",path:["input","n_scenes"],expected_type:"number"}]}});
  expect(JSON.stringify(error)).not.toContain("synthetic-private-invalid-value");
+});
+
+it("reports the original short-drama shot ordinal when a required visible subject is missing",async()=>{
+ const {DesktopCreationLiveStage}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-live-stage.js");
+ const {productionAuthoringFixture}=await import("../../../../packages/application/test/production-authoring-fixture.js");
+ const {productionFixture,digest}=await import("../../../../packages/application/test/production-snapshot-fixture.js");
+ const {shortDramaPipelineInputSchema}=await import("@onepix/application");
+ const {document}=productionFixture(), input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
+ const invariant="Keep the same navy coat.";
+ document.continuity={schema_version:1,visual_pins:[],voice_pins:[],requirements:[{id:"lead",kind:"character",shot_ids:["S1","S2","S3"],invariants:invariant,visual_inputs:[],preparation:{pipeline:"short-drama",subject_ids:["A"]}}]};
+ input.asset_preparation.plan.assets.find(asset=>asset.definition.asset_id==="A")!.definition.invariants.push({id:"original_coat",kind:"costume",value:invariant,locked:true});
+ input.work={id:document.id,revision:document.revision,digest:digest(document)};input.template=template;
+ input.asset_preparation.image!.selection=select("image");input.storyboard.selection=select("image");input.video.selection=select("selected-video");
+ for(const character of input.characters)if(character.voice){character.voice.selection=select("speech");character.voice.voice_id="saved-voice";}
+ const configured=inputs();configured.capability_catalog=[...configured.capability_catalog,{...select("image"),capabilities:["image"],alias:"Image",model_display_name:"Image",provider_display_name:"Configured"}];
+ configured.authoring_recipes=[{schema_version:1,policy:"caption-recipe-v1",bundle:template,layout:"video-caption",parameters:{}}];
+ const get=vi.fn();const entry={admissions:{get}} as unknown as import("../../src/utility/task-session/creation-entry.js").DesktopCreationEntry;
+ const stage=new DesktopCreationLiveStage(entry,{} as import("../../src/utility/agent/runtime-factory.js").CreationModelIdentityV1,"original",async()=>configured);
+ vi.spyOn(stage,"authorization").mockResolvedValue({} as Awaited<ReturnType<typeof stage.authorization>>);
+ const state={session:{task_session_id:`task_session_${"a".repeat(26)}`},document} as Parameters<typeof stage.prepare>[1];
+ const error=await stage.prepare({schema_version:2,type:"command",tool:{id:"pipeline.execute",version:"1.0.0"},input:JSON.parse(JSON.stringify({kind:"short-drama",input})),assistant_message:"Create"},state,{} as Parameters<typeof stage.prepare>[2]).catch(error=>error);
+ expect(error).toMatchObject({message:"creation_continuity_native:subject_not_in_shot",validation:{schema_version:1,issues:[{code:"invalid_value",path:["input","shots",2]}]}});
+ expect(get).not.toHaveBeenCalled();
 });
 
 it("bridges only the current authenticated work's stable visual intent before native admission without changing spoken text",async()=>{
