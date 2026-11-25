@@ -1,6 +1,6 @@
 import { rendererProviderProfileSchema, type RendererProviderProfile } from "@onepix/contracts";
 import type { ProviderCapability, ProviderTemplate, SafeProviderProfileV4 } from "@onepix/model-ports";
-import { resolveModelCapability, modelCapabilityFingerprint, modelPlanningConfigurations } from "@onepix/provider-adapters";
+import { resolveModelCapability, modelCapabilityFingerprint, modelImageProbeState, modelPlanningConfigurations } from "@onepix/provider-adapters";
 import {
   directMediaOutputPolicyRuleManifest,
   runningHubReviewedOutputOrigins,
@@ -59,6 +59,7 @@ export function sanitizeProviderProfileForRenderer(
       ...model,
       planning_configurations: modelPlanningConfigurations(profile, model),
       planning_capability: resolveModelCapability(profile, model, "json_object"),
+      image_probe_state: modelImageProbeState(profile, model),
       planning_verification_key: modelCapabilityFingerprint(profile, model),
     })),
     ...(connectionMode === undefined ? {} : { connection_mode: connectionMode }),

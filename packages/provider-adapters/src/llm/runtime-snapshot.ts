@@ -1,9 +1,11 @@
 import {
   modelDescriptorSchema,
   safeProviderProfileV4Schema,
+  textGenerationImageRequestSchema,
   textGenerationRequestSchema,
   type ModelDescriptor,
   type SafeProviderProfileV4,
+  type TextGenerationImageRequest,
   type TextGenerationRequest,
 } from "@onepix/model-ports";
 
@@ -29,6 +31,10 @@ export function pinLlmModel(value: unknown): ModelDescriptor {
 
 export function pinLlmTextRequest(value: unknown): TextGenerationRequest {
   return pinWithSchema(value, textGenerationRequestSchema);
+}
+
+export function pinLlmTextImageRequest(value: unknown): TextGenerationImageRequest {
+  return pinWithSchema(value, textGenerationImageRequestSchema);
 }
 
 export function pinLlmBinding(value: unknown): LlmProtocolBinding {

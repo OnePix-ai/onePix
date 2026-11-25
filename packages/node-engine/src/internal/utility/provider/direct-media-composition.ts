@@ -137,7 +137,7 @@ function createRegistration(
   const profile = profileFromSnapshot(input.profile, snapshot);
   if (providerIdentity(profile) === "volcengine-agent-plan@1.0.0") {
     const bindings = createArkAgentPlanBindings(profile);
-    const common = { clock: dependencies.clock, concurrency: input.concurrency, http: input.http, snapshot_id: snapshot.snapshot_id };
+    const common = { clock: dependencies.clock, concurrency: input.concurrency, http: input.http, resources: dependencies.resources, snapshot_id: snapshot.snapshot_id };
     if (!profile.enabled) return createArkAgentPlanRegistration(profile, bindings, common);
     const policyId = outputPolicyFor(bindings);
     validateOutputPolicy(profile, policyId);

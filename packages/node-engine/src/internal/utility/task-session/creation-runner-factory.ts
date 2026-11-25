@@ -8,7 +8,8 @@ import {lookupCancelledResearchAction} from "./cancelled-research-recovery.js";
 import {resourceManagementMutationSlot} from "../resources/creator-mutation-admission.js";
 import { creationManagementEvidence, creationManagementOperation, hasCreationManagementIntent, type CreationManagementEvidence } from "../resources/resource-management-intent.js";
 import { DesktopAgentPlanningTemplateUnavailable } from "../agent/planning-defaults.js";
-import { creationExecutionInputsSchema } from "@onepix/agent-contracts";
+import { creationExecutionInputsSchema, type CreationDecisionOptions } from "@onepix/agent-contracts";
+import { MAX_TEXT_GENERATION_IMAGES, MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES } from "@onepix/model-ports";
 import {creationSourceViews} from "./creation-source-views.js";
 import {creationDurableActionEvidence} from "./creation-durable-action-evidence.js";
 import {readCreationNativeOutcome} from "./creation-native-outcome.js";
@@ -410,6 +411,11 @@ export class DesktopCreationRunnerFactory {
         return undefined;
       };
       // Stage media execution is a separate P3 admission. Existing full-pipeline admissions retain their own owner.
+      let inlineMessage: {
+        event_id: string;
+        sequence: number;
+        images: NonNullable<CreationDecisionOptions["message_images"]>;
+      } | undefined;
       const resourcePort:CreationRunnerDependencies["resources"]={
           validateDocument:async(current,proposed,active)=>{
             active.throwIfAborted();await verifyOwner(current);
@@ -442,10 +448,46 @@ export class DesktopCreationRunnerFactory {
             const approved_execution_request=await stages.approvedExecutionRequest(current);
             const execution_inputs=creationExecutionInputsSchema.parse({...(approved_execution_request?{approved_execution_request}:{}),...model.executionInputs(originalComposition?.model_overrides),...(managedDirectory?{managed_resource_directory:managedDirectory}:{}),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
             const sources=await creationSourceViews(entry.dependencies.root,current,sourceEvents,entry.dependencies.artifacts);
-            const latestMessage=sourceEvents.findLast(event=>event.payload.type==="user.message"||event.payload.type==="control.notice"&&event.payload.text.startsWith("Continue creation: "))?.payload;
-            const messageImages=latestMessage?.type==="user.message"?latestMessage.images??[]:[];
-            const references=[...new Map([...(messageImages.map(image=>image.reference)),...(currentTaskComposition(latest.agent_composition)?.file_references??[])].map(ref=>[ref.id,ref])).values()];
-            const file_references=await resolveCreationFileContexts(entry,id,references,signal);
+            const latestMessage = sourceEvents.findLast(event => event.payload.type === "user.message" ||
+              event.payload.type === "control.notice" && event.payload.text.startsWith("Continue creation: "));
+            const latestBoundary = sourceEvents.findLast(event => event.payload.type === "user.message" || event.payload.type === "control.notice");
+            const hasCurrentAttachment = latestMessage !== undefined && (latestMessage === latestBoundary ||
+              intent?.user.event_id === latestMessage.event_id && intent.activation.sequence === latestBoundary?.sequence);
+            const compositionFiles = await resolveCreationFileContexts(entry, id, currentTaskComposition(latest.agent_composition)?.file_references ?? [], signal);
+            const compositionFilesById = new Map(compositionFiles.map(file => [file.reference.id, file]));
+            const messageFiles = new Map<string, (typeof compositionFiles)[number]>();
+            const analysisScope = original.analysis_scope;
+            const allowsInline = hasCurrentAttachment && model.decisions.capabilities.vision && analysisScope?.modes.includes("vision") &&
+              analysisScope.task_session_id === id && analysisScope.work_id === current.document.id &&
+              canonicalCreationValue(analysisScope.scope) === canonicalCreationValue(scope);
+            const inlineByteLimit = allowsInline && analysisScope ? Math.min(analysisScope.limits.max_source_bytes, MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES) : 0;
+            const inlineImages: Array<NonNullable<CreationDecisionOptions["message_images"]>[number]> = [];
+            let inlineBytes = 0;
+            inlineMessage = undefined;
+            if (latestMessage?.payload.type === "user.message") {
+              for (const image of latestMessage.payload.images ?? []) {
+                let file = compositionFilesById.get(image.reference.id);
+                if (!file) {
+                  try {
+                    [file] = await resolveCreationFileContexts(entry, id, [image.reference], signal);
+                  } catch {
+                    // A missing message attachment still allows a text reply and a request to reattach it.
+                    signal.throwIfAborted();
+                    continue;
+                  }
+                }
+                if (!file || canonicalCreationValue(file.reference) !== canonicalCreationValue(image.reference) ||
+                    file.media_type !== image.media_type || file.media?.artifact.kind !== "image") continue;
+                messageFiles.set(image.reference.id, file);
+                // The normal vision tool retains access to the same file context when inline is unavailable.
+                if (file.byte_count === 0 || inlineImages.length >= MAX_TEXT_GENERATION_IMAGES || inlineBytes + file.byte_count > inlineByteLimit ||
+                    inlineImages[0] && inlineImages[0].resource.task_id !== file.resource.task_id) continue;
+                inlineImages.push({ reference_id: image.reference.id, resource: file.resource });
+                inlineBytes += file.byte_count;
+              }
+              if (inlineImages.length) inlineMessage = { event_id: latestMessage.event_id, sequence: latestMessage.sequence, images: inlineImages };
+            }
+            const file_references = [...messageFiles.values(), ...compositionFiles.filter(file => !messageFiles.has(file.reference.id))];
             await verifyOwner(current);
             const durable_observations=await creationDurableActionEvidence({root:entry.dependencies.root,state:current,events:sourceEvents,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts,verifyAdoptedImage:(ref,expected)=>resolveCreationAdoptedImage({root:entry.dependencies.root,resources:new TaskResourceStore(entry.dependencies.sourceTasksRoot??entry.dependencies.root),sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},current.session.task_session_id,ref,signal,undefined,expected),...(entry.dependencies.inputs?{verifyResource:entry.dependencies.inputs.verify.bind(entry.dependencies.inputs)}:{})});
             const native_outcome=await readCreationNativeOutcome(entry,current,latest,signal);
@@ -495,7 +537,10 @@ export class DesktopCreationRunnerFactory {
             await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(turn),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
             options.signal.throwIfAborted();
             modelStage="adapter";
-            return await model.decisions.decide(turn,options);
+            const currentMessage = turn.current_user_request;
+            const messageImages = inlineMessage && currentMessage && currentMessage.event_id === inlineMessage.event_id &&
+              currentMessage.sequence === inlineMessage.sequence ? inlineMessage.images : undefined;
+            return await model.decisions.decide(turn, messageImages ? { ...options, message_images: messageImages } : options);
           } catch(error) {
             let admission:ReturnType<DesktopCreationEntry["recoveryAdmission"]>;
             try {admission=entry.recoveryAdmission();} catch {/* Admission itself may be unavailable. */}

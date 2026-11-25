@@ -122,7 +122,11 @@ export function createArkAgentPlanRegistration(
     ...(capabilities.includes("text") ? {
       createText(model: ModelDescriptor, context: ProviderAdapterContext) {
         const deps = operational(model, context, "text");
-        return new LlmTextAdapter(profile, model, binding, { ...deps, http: context.http });
+        return new LlmTextAdapter(profile, model, binding, {
+          ...deps,
+          http: context.http,
+          ...(dependencies.resources === undefined ? {} : { resources: dependencies.resources }),
+        });
       },
     } : {}),
     ...(capabilities.includes("image") ? {

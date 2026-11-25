@@ -12,6 +12,7 @@ import {
   managedToolNameSchema,
   managedToolTraceEntrySchema,
   redactGenerationDetail,
+  textGenerationImageRequestSchema,
   textGenerationRequestSchema,
   textGenerationResultSchema,
   textGenerationStreamEventSchema,
@@ -66,6 +67,26 @@ const validTextRequest = {
   task_id: taskId,
   temperature: 0.7,
 };
+
+describe("inline text generation images", () => {
+  it("accepts current-task image references", () => {
+    expect(textGenerationImageRequestSchema.parse({
+      ...validTextRequest,
+      images: [resource(), artifact()],
+    }).images).toEqual([resource(), artifact()]);
+  });
+
+  it("rejects cross-task images, non-image artifacts, raw URLs, and overlong lists", () => {
+    for (const images of [
+      [resource(otherTaskId)],
+      [artifact("video")],
+      ["https://fixture.invalid/image.png"],
+      Array.from({ length: 9 }, () => resource()),
+    ]) {
+      expect(textGenerationImageRequestSchema.safeParse({ ...validTextRequest, images }).success).toBe(false);
+    }
+  });
+});
 
 const validImageRequest = {
   correlation_id: correlationId,

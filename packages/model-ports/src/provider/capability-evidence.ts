@@ -7,7 +7,7 @@ export const modelCapabilityFeatureSchema = z.enum(["json_object", "json_schema"
 export const modelCapabilityStateSchema = z.enum(["unknown", "supported", "unsupported"]);
 export const modelCapabilitySourceSchema = z.enum(["provider", "probe"]);
 export const modelCapabilityReasonSchema = z.enum([
-  "verified-json-object", "provider-declaration", "unsupported-response-format", "authentication",
+  "verified-json-object", "verified-image-input", "unsupported-image-input", "provider-declaration", "unsupported-response-format", "authentication",
   "rate-limited", "timeout", "cancelled", "invalid-output", "request-failed", "protocol-unavailable",
   "parameter-rejected", "model-unavailable", "network-unavailable",
 ]);

@@ -81,6 +81,30 @@ it("removes the last managed tool while preserving thinking intent", async () =>
   expect(saved).toHaveBeenCalledWith({ defaults: {}, agent_defaults: { planning: selection, reasoning_mode: "fast" } });
 });
 
+it("reuses verified planning while checking the saved model's missing image capability", async () => {
+  const template = providerTemplateById("oneapi");
+  const base = createProfileFromTemplate({ alias: "Gateway", profile_id: `provider_profile_${"v".repeat(26)}`, template_id: template.template_id });
+  const model = { ...base.models[0]!, model_id: "gateway-multimodal-model" };
+  const profile = { ...base, enabled: true, models: [model] };
+  const fingerprint = modelCapabilityFingerprint(profile, model);
+  const observation = { schema_version: 1 as const, feature: "json_object" as const, state: "supported" as const, source: "probe" as const,
+    reason: "verified-json-object" as const, observed_at: "2026-10-22T00:00:00.000Z", execution_fingerprint: fingerprint };
+  const projected = sanitizeProviderProfileForRenderer({ ...profile, models: [{ ...model, capability_observations: [observation] }] }, template);
+  let complete!: (value: unknown) => void;
+  const probe = vi.fn(() => new Promise(resolve => { complete = resolve; }));
+  const api = { providers: { probeModelCapabilities: probe, settings: vi.fn(async () => ({ profiles: [projected] })) } } as unknown as Window["onePix"];
+  const selection = { model_id: model.model_id, profile_id: base.profile_id, provider_id: base.provider_id };
+  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[projected]} templates={[template]}
+    settings={{ defaults: {}, agent_defaults: { planning: selection } }} />);
+
+  await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+  expect(probe).toHaveBeenCalledWith(expect.objectContaining({ model_id: model.model_id, reuse_verified: true,
+    probe_authorization: { max_calls: 2, allow_unknown_cost: true } }));
+  expect(screen.queryByText("Verifying planning capability…")).toBeNull();
+  complete({ schema_version: 1, profile_id: base.profile_id, model_id: model.model_id,
+    snapshot_id: `provider_snapshot_${"a".repeat(64)}`, observation });
+});
+
 it("uses the selected small model window for automatic verification", async () => {
   const template = providerTemplateById("openai");
   const base = createProfileFromTemplate({ alias: "Small model", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });

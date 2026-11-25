@@ -1,6 +1,7 @@
+import { inflateSync } from "node:zlib";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProviderOperationError, type SafeProviderProfileV4, type TextExecutionConfigV1 } from "@onepix/model-ports";
-import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, modelCapabilityFingerprint, providerTemplateById, resolveModelCapability, ProviderConcurrencyRegistry, verifyModelJsonObjectCapability, type ProviderSemaphoreClock } from "@onepix/provider-adapters";
+import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, modelCapabilityFingerprint, providerTemplateById, resolveModelCapability, ProviderConcurrencyRegistry, verifyModelJsonObjectCapability, verifyModelVisionCapability, type ProviderSemaphoreClock } from "@onepix/provider-adapters";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "@onepix/provider-adapters/node";
 
 function profileFor(templateId: string): SafeProviderProfileV4 {
@@ -23,9 +24,97 @@ function harness(profile: SafeProviderProfileV4, reply: (input: ProviderHttpRequ
   const calls: ProviderHttpRequestInput[] = [];
   const dependencies = { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"b".repeat(64)}` as const,
     http: { request: async (input: ProviderHttpRequestInput, signal: AbortSignal) => { calls.push(input); return reply(input, signal); } } };
-  return { calls, run: (signal = new AbortController().signal, executionConfig?: TextExecutionConfigV1) => verifyModelJsonObjectCapability(profile, profile.models[0]!, dependencies, signal, executionConfig) };
+  return { calls,
+    run: (signal = new AbortController().signal, executionConfig?: TextExecutionConfigV1) => verifyModelJsonObjectCapability(profile, profile.models[0]!, dependencies, signal, executionConfig),
+    runVision: (signal = new AbortController().signal, executionConfig?: TextExecutionConfigV1) => verifyModelVisionCapability(profile, profile.models[0]!, dependencies, signal, executionConfig),
+  };
 }
 afterEach(() => vi.useRealTimers());
+
+function visionCompletion(colors: readonly string[]): ProviderHttpResponse {
+  return response({ choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: JSON.stringify({ colors }) } }] });
+}
+
+function readProbeColors(url: string): string[] {
+  expect(url).toMatch(/^data:image\/png;base64,/u);
+  const png = Buffer.from(url.slice("data:image/png;base64,".length), "base64");
+  expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+  const width = png.readUInt32BE(16);
+  const height = png.readUInt32BE(20);
+  const chunks: Uint8Array[] = [];
+  for (let offset = 8; offset < png.length;) {
+    const length = png.readUInt32BE(offset);
+    if (png.toString("ascii", offset + 4, offset + 8) === "IDAT") chunks.push(png.subarray(offset + 8, offset + length + 8));
+    offset += length + 12;
+  }
+  const rows = inflateSync(Buffer.concat(chunks));
+  const palette: Readonly<Record<string, string>> = { dc1e2d: "red", "1eaa3c": "green", "1955dc": "blue", f5d519: "yellow" };
+  return [1, 3].flatMap(y => [1, 3, 5, 7].map(x => {
+    const offset = Math.floor(y * height / 4) * (width * 3 + 1) + Math.floor(x * width / 8) * 3 + 1;
+    const color = palette[rows.toString("hex", offset, offset + 3)];
+    expect(color).toBeDefined();
+    return color!;
+  }));
+}
+
+describe("explicit Chat Completions image verification", () => {
+  it.each(["openai", "openai-compatible", "google-gemini", "azure-openai"])("proves a model with an opaque ID on %s using only synthetic pixels", async templateId => {
+    const initial = profileFor(templateId);
+    const profile: SafeProviderProfileV4 = templateId === "azure-openai"
+      ? { ...initial, endpoint: { kind: "https", origin: "https://deployment.openai.azure.com", proxy: null } }
+      : initial;
+    const h = harness(profile, async input => {
+      const wire = JSON.parse(new TextDecoder().decode(input.body));
+      expect(wire).toMatchObject({ model: "arbitrary-image-id", stream: false, response_format: { type: "json_object" } });
+      expect(wire).not.toHaveProperty("tools");
+      expect(wire.messages).toHaveLength(1);
+      const [prompt, image] = wire.messages[0].content;
+      expect(prompt.type).toBe("text");
+      expect(image.type).toBe("image_url");
+      const colors = readProbeColors(image.image_url.url);
+      expect(prompt.text).not.toContain(colors.join(","));
+      expect(prompt.text).not.toContain(colors.join(" "));
+      expect(input.redirectPolicy).toBe("reject");
+      return visionCompletion(colors);
+    });
+    expect(await h.runVision()).toMatchObject({ feature: "vision", state: "supported", reason: "verified-image-input" });
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it("leaves the capability unknown when a successful HTTP response gives an incorrect image answer", async () => {
+    const h = harness(profileFor("openai"), async input => {
+      const wire = JSON.parse(new TextDecoder().decode(input.body));
+      const colors = readProbeColors(wire.messages[0].content[1].image_url.url);
+      colors[0] = colors[0] === "red" ? "green" : "red";
+      return visionCompletion(colors);
+    });
+    expect(await h.runVision()).toMatchObject({ feature: "vision", state: "unknown", reason: "invalid-output" });
+    expect(h.calls).toHaveLength(1);
+  });
+
+  it.each(["aliyun-token-plan-personal", "cloudflare-workers-ai"])("skips image verification when the current text adapter for %s has no reviewed image transport", async templateId => {
+    const h = harness(profileFor(templateId), async () => { throw Error("Unexpected provider request"); });
+    expect(await h.runVision()).toMatchObject({ feature: "vision", state: "unknown", reason: "protocol-unavailable" });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it("skips image verification for a non-JSON execution config", async () => {
+    const h = harness(profileFor("openai"), async () => { throw Error("Unexpected provider request"); });
+    expect(await h.runVision(new AbortController().signal, { schema_version: 1, protocol: "chat-completions", response_format: "text" }))
+      .toMatchObject({ feature: "vision", state: "unknown", reason: "protocol-unavailable" });
+    expect(h.calls).toHaveLength(0);
+  });
+
+  it.each([
+    [{ code: "unsupported_value", param: "messages[0].content[1].type", message: "Image input is not supported by this model" }, "unsupported", "unsupported-image-input"],
+    [{ code: "unsupported_value", param: "response_format", message: "json_object is not supported by this model" }, "unknown", "unsupported-response-format"],
+    [{ code: "invalid_image", param: "messages[0].content[1].image_url", message: "Could not decode the payload" }, "unknown", "request-failed"],
+  ] as const)("records only an explicit image capability rejection as unsupported", async (error, state, reason) => {
+    const h = harness(profileFor("openai"), async () => response({ error }, 400));
+    expect(await h.runVision()).toMatchObject({ feature: "vision", state, reason });
+    expect(h.calls).toHaveLength(1);
+  });
+});
 
 describe("explicit bounded JSON Object verification", () => {
   it("probes the configured credentialless local model through its actual reviewed chat contract", async () => {

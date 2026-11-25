@@ -65,6 +65,7 @@ import {
   type RunningHubHttpTransportPort,
   type RunningHubWorkflowBundle,
   type DirectMediaTaskRecovery,
+  type DirectMediaResourceResolver,
   type DirectSpeechAudioFinalizerPort,
   type DirectSpeechAudioRetrieverPort,
   type DirectTtsHttpTransport,
@@ -100,6 +101,7 @@ export interface UtilityProviderHostDependencies {
   readonly credentialResolver: CredentialResolverPort;
   readonly createHttpTransport?: () => ProviderHttpTransport;
   readonly directMedia?: UtilityDirectMediaHostDependencies;
+  readonly textImageResources?: DirectMediaResourceResolver;
   readonly directSpeech?: {
     readonly createRetriever?: (
       profile: SafeProviderProfileV4,
@@ -176,7 +178,7 @@ export interface UtilityDirectMediaHostDependencies {
 }
 
 interface RegistryBundle {
-  readonly modelCapabilityProbes: ReadonlyMap<string, (modelId: string, signal: AbortSignal, executionConfig?: TextExecutionConfigV1) => Promise<ProviderModelCapabilityProbeResultV1>>;
+  readonly modelCapabilityProbes: ReadonlyMap<string, ReturnType<typeof createUtilityModelCapabilityProbe>>;
   readonly connectionTests: ReadonlyMap<string, ProviderConnectionCapability>;
   readonly modelRefreshers: ReadonlyMap<
     string,
@@ -307,7 +309,14 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     }
   }
 
-  async probeModelCapabilities(profileId: ProviderProfileId, modelId: string, signal: AbortSignal, executionConfig?: TextExecutionConfigV1): Promise<ProviderModelCapabilityProbeResultV1> {
+  async probeModelCapabilities(
+    profileId: ProviderProfileId,
+    modelId: string,
+    signal: AbortSignal,
+    executionConfig?: TextExecutionConfigV1,
+    verifyVision?: boolean,
+    reuseVerified?: boolean,
+  ): Promise<ProviderModelCapabilityProbeResultV1> {
     this.#assertAvailable();
     const active = this.#active;
     const probe = active?.modelCapabilityProbes.get(profileId);
@@ -315,7 +324,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     const lease = this.#trackLease(active.registry.retain());
     try {
       this.#dependencies.verifyCredentialSnapshot?.(lease.snapshot);
-      const result = await probe(modelId, signal, executionConfig);
+      const result = await probe(modelId, signal, executionConfig, verifyVision, reuseVerified);
       if (this.#active !== active) throw new UtilityProviderHostError("CONFIG_INVALID");
       return result;
     } catch (error) { throw normalizeHostError(error, "CONFIG_INVALID"); }
@@ -866,7 +875,7 @@ function buildRegistry(
   const concurrency = new ProviderConcurrencyRegistry(dependencies.clock);
   const http = createHttpTransport(dependencies);
   const connectionTests = new Map<string, ProviderConnectionCapability>();
-  const modelCapabilityProbes = new Map<string, (modelId: string, signal: AbortSignal, executionConfig?: TextExecutionConfigV1) => Promise<ProviderModelCapabilityProbeResultV1>>();
+  const modelCapabilityProbes = new Map<string, ReturnType<typeof createUtilityModelCapabilityProbe>>();
   const modelRefreshers = new Map<
     string,
     (signal: AbortSignal) => Promise<readonly import("@onepix/model-ports").ModelDescriptor[]>
@@ -904,6 +913,7 @@ function buildRegistry(
         concurrency,
         http,
         profile,
+        ...(dependencies.textImageResources ? { resources: dependencies.textImageResources } : {}),
         snapshot,
       };
       registration = createUtilityLlmRegistration(input);
@@ -944,6 +954,7 @@ function buildRegistry(
         clock: dependencies.clock,
         concurrency,
         http,
+        ...(dependencies.textImageResources ? { resources: dependencies.textImageResources } : {}),
         snapshot_id: snapshot.snapshot_id,
       });
       connectionTests.set(profile.profile_id, openAi.connection);

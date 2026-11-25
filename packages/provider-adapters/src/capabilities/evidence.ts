@@ -70,7 +70,7 @@ export function resolveModelCapability(
   const binding = pinExecutionBinding(profile);
   if (feature === "json_object") return resolveJsonExecution(binding, model, executionConfig(model, config)).state;
   const fingerprint = fingerprintForBinding(binding, model, config);
-  return observations?.find(entry => entry.execution_fingerprint === fingerprint)?.state ?? (config?.reasoning === undefined ? "unknown" : verifiedExecutions.get(fingerprint) ?? "unknown");
+  return observations?.find(entry => entry.execution_fingerprint === fingerprint)?.state ?? "unknown";
 }
 
 /** Produces current state only; retained snapshots and caller descriptors remain intact. */

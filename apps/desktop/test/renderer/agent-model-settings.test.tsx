@@ -3,7 +3,7 @@ import { ReasoningModeSelect } from "../../src/renderer/src/features/settings/Re
 
 import { agentAvailabilitySchema } from "@onepix/contracts";
 import type { AgentCapabilityCatalogV1 } from "@onepix/agent-contracts";
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -189,6 +189,21 @@ describe("AgentModelSettings", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry verification" })).toBeNull();
     expect(probe).toHaveBeenCalledOnce();
+  });
+
+  it("uses planning verification for pending screenshot input after JSON is confirmed", async () => {
+    const entry = { ...catalog[0]!, image_probe_state: "unknown" as const };
+    const availability = { available: true as const, capability_catalog: [entry], capability_defaults: {} };
+    const probe = vi.fn(async () => { throw Error("controlled verification failure"); });
+    render(<AgentModelSettings availability={availability} providers={{probeModelCapabilities:probe}} onChange={vi.fn()} />);
+    expect(probe).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", {name:"Model settings"}));
+    await waitFor(() => expect(probe).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      profile_id: PROFILE_ID,
+      model_id: "planning-model",
+      probe_authorization: {allow_unknown_cost: true, max_calls: 2},
+    })));
+    expect(within(screen.getByRole("group", {name:"Planning"})).queryByRole("alert")).toBeNull();
   });
 
   it("uses a task-style collapsed summary and selects defaults on real grouped options", async () => {

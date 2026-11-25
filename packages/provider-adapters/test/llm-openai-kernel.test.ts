@@ -4,11 +4,13 @@ import { describe, expect, it, vi } from "vitest";
 import {
   isModelCapabilityCandidate,
   ProviderOperationError,
+  TextGenerationImagesUnavailableError,
   type ModelDescriptor,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
   type TextGenerationRequest,
 } from "@onepix/model-ports";
+import type { ResourceRef } from "@onepix/domain";
 import {
   buildLlmChatRequest,
   buildLlmChatStreamRequest,
@@ -17,10 +19,12 @@ import {
   LlmTextAdapter,
   llmStreamingDialect,
   listLlmProtocolBindings,
+  modelCapabilityFingerprint,
   parseLlmChatResponse,
   providerTemplateById,
   ProviderConcurrencyRegistry,
   resolveModelCapability,
+  type DirectMediaResourceResolver,
   type LlmProtocolBinding,
   type ProviderSemaphoreClock,
 } from "@onepix/provider-adapters";
@@ -29,6 +33,7 @@ import type {
   ProviderHttpResponse,
   ProviderHttpStreamResponse,
 } from "@onepix/provider-adapters/node";
+import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 
 const ADAPTER = { id: "llm-text", version: "1.0.0" } as const;
 const SNAPSHOT_ID = `provider_snapshot_${"b".repeat(64)}` as ProviderSnapshotId;
@@ -85,14 +90,14 @@ const TEXT_REQUEST: TextGenerationRequest = {
   temperature: 0.2,
 };
 
-function completion(content = "Quiet city"): ProviderHttpResponse {
+function completion(content = "Quiet city", modelId = OPENAI_MODEL.model_id): ProviderHttpResponse {
   return response({
     choices: [{
       finish_reason: "stop",
       index: 0,
       message: { content, role: "assistant" },
     }],
-    model: OPENAI_MODEL.model_id,
+    model: modelId,
     usage: { completion_tokens: 2, prompt_tokens: 4, total_tokens: 6 },
   });
 }
@@ -196,6 +201,7 @@ function adapterFor(
     model?: ModelDescriptor;
     profile?: SafeProviderProfileV4;
     concurrency?: ProviderConcurrencyRegistry;
+    resources?: DirectMediaResourceResolver;
   } = {},
 ): { adapter: LlmTextAdapter; clock: ManualClock } {
   const binding = options.binding ?? OPENAI_BINDING;
@@ -208,10 +214,112 @@ function adapterFor(
       concurrency: options.concurrency ?? new ProviderConcurrencyRegistry(clock),
       http,
       snapshot_id: SNAPSHOT_ID,
+      ...(options.resources ? { resources: options.resources } : {}),
     }),
     clock,
   };
 }
+
+describe("inline image-aware Chat Completions", () => {
+  const textProfile = withJsonObjectEvidence({
+    ...OPENAI_PROFILE,
+    models: [{ ...OPENAI_MODEL, model_id: "arbitrary-vendor-image-model" }],
+  });
+  const provenProfile = {
+    ...textProfile,
+    models: textProfile.models.map(model => ({
+      ...model,
+      capability_observations: [...(model.capability_observations ?? []), {
+        schema_version: 1 as const, feature: "vision" as const, state: "supported" as const, source: "probe" as const,
+        reason: "verified-image-input" as const, observed_at: "2026-10-22T00:00:00.000Z",
+        execution_fingerprint: modelCapabilityFingerprint(textProfile, model),
+      }],
+    })),
+  };
+  const selection = { ...TEXT_REQUEST.selection, model_id: provenProfile.models[0]!.model_id };
+
+  const image = {
+    digest: "a".repeat(64),
+    id: "res_01j10000000000000000000000",
+    schema_version: 1,
+    task_id: TEXT_REQUEST.task_id,
+  } as ResourceRef;
+  const imageBytes = new Uint8Array([1, 2, 3, 4]);
+  const media = createProviderMediaHttpBoundary();
+  const resources: DirectMediaResourceResolver = {
+    async resolve(request) {
+      expect(request).toEqual({ expected_kind: "image", resource: image, task_id: TEXT_REQUEST.task_id });
+      return {
+        content_type: "image/png",
+        filename: "input.png",
+        grant: media.grantIssuer.issue({
+          byte_length: imageBytes.byteLength,
+          content_type: "image/png",
+          filename: "input.png",
+          kind: "image",
+          async *open() { yield imageBytes; },
+        }),
+        size: imageBytes.byteLength,
+      };
+    },
+  };
+
+  it("sends the prompt and the resolved image together in one JSON chat request", async () => {
+    const http = new ScriptedHttp(completion('{"subject":"quiet city"}', selection.model_id));
+    const { adapter } = adapterFor(http, { profile: provenProfile, resources });
+
+    expect(await adapter.generateWithImages!({
+      ...TEXT_REQUEST,
+      images: [image],
+      response_format: "json",
+      selection,
+    }, new AbortController().signal)).toMatchObject({
+      response_format: "json",
+      response: { subject: "quiet city" },
+    });
+    expect(http.requests).toHaveLength(1);
+    expect(JSON.parse(new TextDecoder().decode(http.requests[0]!.body))).toMatchObject({
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "Describe a quiet city." },
+          { type: "image_url", image_url: { url: "data:image/png;base64,AQIDBA==" } },
+        ],
+      }],
+      response_format: { type: "json_object" },
+    });
+    expect(http.requests[0]!.redirectPolicy).toBe("reject");
+  });
+
+  it("requires image evidence even for a familiar model ID and requires an owned resource resolver", () => {
+    const model = { ...OPENAI_MODEL, model_id: "gpt-4.1" };
+    const profile = { ...OPENAI_PROFILE, models: [model] };
+    expect(adapterFor(new ScriptedHttp(), { profile, model, resources }).adapter.generateWithImages).toBeUndefined();
+    expect(adapterFor(new ScriptedHttp(), { profile: provenProfile }).adapter.generateWithImages).toBeUndefined();
+    expect(adapterFor(new ScriptedHttp(), { profile: textProfile, resources }).adapter.generateWithImages).toBeUndefined();
+  });
+
+  it("classifies a missing image as a local fallback before contacting the provider", async () => {
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(http, {
+      profile: provenProfile,
+      resources: { async resolve() { throw new Error("file unavailable"); } },
+    });
+    await expect(adapter.generateWithImages!({ ...TEXT_REQUEST, selection, images: [image] }, new AbortController().signal))
+      .rejects.toBeInstanceOf(TextGenerationImagesUnavailableError);
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("preserves upstream rejection after an inline image was submitted", async () => {
+    const http = new ScriptedHttp(response({ error: "invalid request" }, 400));
+    const { adapter } = adapterFor(http, { profile: provenProfile, resources });
+    await expectFailure(
+      adapter.generateWithImages!({ ...TEXT_REQUEST, selection, images: [image] }, new AbortController().signal),
+      "UPSTREAM_REJECTED",
+    );
+    expect(http.requests).toHaveLength(1);
+  });
+});
 
 async function expectFailure(
   promise: Promise<unknown>,

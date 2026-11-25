@@ -13,6 +13,7 @@ import {
 
   voiceCatalogSchema,
   type CredentialRef,
+  type ModelCapabilityObservationV1,
   type ProviderConfigSnapshot,
   type ProviderProfileDraft,
   type ProviderProfileId,
@@ -65,6 +66,8 @@ interface ProviderConfigurationUtility {
     modelId: string,
     signal: AbortSignal,
     executionConfig?: TextExecutionConfigV1,
+    verifyVision?: boolean,
+    reuseVerified?: boolean,
   ): Promise<ProviderModelCapabilityProbeResultV1>;
   refreshModels?(
     profileId: ProviderProfileId,
@@ -289,6 +292,7 @@ export class ProviderConfigurationCoordinator {
     signal: AbortSignal,
     reuseVerified = false,
     executionConfig?: TextExecutionConfigV1,
+    verifyVision = false,
   ): Promise<ProviderModelCapabilityProbeResultV1> {
     return this.#enqueue(async () => {
       signal.throwIfAborted();
@@ -301,27 +305,43 @@ export class ProviderConfigurationCoordinator {
         throw providerConfigurationFailure();
       }
       if (executionConfig !== undefined) executionConfig = { ...executionConfig, max_output_tokens: textOutputTokenAllowance(executionConfig.max_output_tokens ?? 32768, model.context_window_tokens) };
-      const reusableObservation = model.capability_observations?.find(entry => entry.feature === "json_object" && entry.state !== "unknown" && entry.execution_fingerprint === modelCapabilityFingerprint(profile, model, executionConfig));
-      if (reuseVerified && reusableObservation !== undefined) {
-        const observation = reusableObservation;
+      const fingerprint = modelCapabilityFingerprint(profile, model, executionConfig);
+      const visionFingerprint = verifyVision ? modelCapabilityFingerprint(profile, model) : undefined;
+      const reusableObservation = model.capability_observations?.find(entry => entry.feature === "json_object" && entry.state !== "unknown" && entry.execution_fingerprint === fingerprint);
+      const reusableVision = verifyVision && reuseVerified ? model.capability_observations?.find(entry =>
+        entry.feature === "vision" && entry.state !== "unknown" && entry.execution_fingerprint === visionFingerprint) : undefined;
+      if (reuseVerified && reusableObservation !== undefined && (!verifyVision || reusableVision !== undefined)) {
         return Object.freeze({ schema_version: 1, profile_id: profileId, model_id: modelId,
-          snapshot_id: current.snapshot_id, observation });
+          snapshot_id: current.snapshot_id, observation: reusableObservation,
+          ...(reusableVision === undefined ? {} : { vision_observation: reusableVision }) });
       }
-      const result = await (this.#utility.probeModelCapabilities?.(profileId, modelId, signal, executionConfig)
+      const probeVision = verifyVision && reusableVision === undefined;
+      const probeOptions = !probeVision ? [] as const : reuseVerified && reusableObservation ? [true, true] as const : [true] as const;
+      const result = await (this.#utility.probeModelCapabilities?.(profileId, modelId, signal, executionConfig, ...probeOptions)
         ?? Promise.reject(providerConfigurationFailure()));
       signal.throwIfAborted();
+      const vision = result.vision_observation;
       if (result.schema_version !== 1 || result.profile_id !== profileId ||
           result.model_id !== modelId || result.snapshot_id !== current.snapshot_id ||
           result.observation.source !== "probe" || result.observation.feature !== "json_object" ||
-          result.observation.execution_fingerprint !== modelCapabilityFingerprint(profile, model, executionConfig) ||
+          result.observation.execution_fingerprint !== fingerprint ||
+          (vision !== undefined && (!probeVision || vision.feature !== "vision" || vision.source !== "probe" ||
+            vision.execution_config !== undefined || vision.execution_fingerprint !== visionFingerprint)) ||
           this.#settings.current().snapshot_id !== current.snapshot_id ||
           this.#utility.activeSnapshotId() !== current.snapshot_id) {
         throw providerConfigurationFailure();
       }
-      if (result.observation.state === "unknown") return result;
-      const expected = applyModelCapabilityObservation(profile, modelId, result.observation);
+      const response = reusableVision === undefined ? result : { ...result, vision_observation: reusableVision };
+      const reusedPlanning = reuseVerified && reusableObservation !== undefined &&
+        canonicalProviderJson(reusableObservation) === canonicalProviderJson(result.observation);
+      const observations = [reusedPlanning ? undefined : result.observation, vision].filter(
+        (value): value is ModelCapabilityObservationV1 => value !== undefined && value.state !== "unknown",
+      );
+      const [first, second] = observations;
+      if (!first) return response;
+      const expected = observations.reduce((currentProfile, observation) => applyModelCapabilityObservation(currentProfile, modelId, observation), profile);
       await this.#performMutation(
-        () => this.#settings.prepareModelCapability?.(profileId, modelId, result.observation)
+        () => this.#settings.prepareModelCapability?.(profileId, modelId, first, second)
           ?? Promise.reject(providerConfigurationFailure()),
         "PROVIDER_CONFIGURATION_FAILED",
         undefined,
@@ -342,7 +362,7 @@ export class ProviderConfigurationCoordinator {
         { rollbackSnapshot: current },
         signal,
       );
-      return result;
+      return response;
     });
   }
 

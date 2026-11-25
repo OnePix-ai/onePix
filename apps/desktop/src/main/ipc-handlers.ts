@@ -319,6 +319,7 @@ export interface IpcHandlerDependencies {
       signal: AbortSignal,
       reuseVerified?: boolean,
       executionConfig?: TextExecutionConfigV1,
+      verifyVision?: boolean,
     ): Promise<ProviderModelCapabilityProbeResultV1>;
     refreshModels(
       profileId: ProviderProfileId,
@@ -2378,6 +2379,7 @@ class HandlerRegistration implements Registration {
           controller.signal,
           request.reuse_verified === true,
           request.execution_config,
+          ...(request.probe_authorization.max_calls === 2 ? [true] as const : []),
         );
         this.#requireLiveEntry(entry);
         return result;

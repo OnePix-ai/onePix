@@ -1,4 +1,4 @@
-import { requireVideoCreationDocument, templateBundleRefSchema } from "@onepix/domain";
+import { requireVideoCreationDocument, resourceRefSchema, templateBundleRefSchema } from "@onepix/domain";
 import { creationFixture } from "../../domain/test/creation-fixture.js";
 import { assetFixture } from "../../application/test/asset-preparation-fixture.js";
 import { sourcePage } from "../../agent-contracts/test/creation-source-fixture.js";
@@ -6,7 +6,7 @@ import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixt
 import { describe, expect, it } from "vitest";
 import { artifactRefSchema } from "@onepix/domain";
 import { creationFileContextSchema, parseCreationTurn, type CreationTurnV2, type CreationDecisionV2 } from "@onepix/agent-contracts";
-import { ProviderOperationError, type TextGenerationPort, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
+import { ProviderOperationError, TextGenerationImagesUnavailableError, type TextGenerationImageRequest, type TextGenerationPort, type TextGenerationRequest, type TextGenerationResult } from "@onepix/model-ports";
 import { CreationDecisionOutputFailure } from "@onepix/agent-contracts/creation-output-failure";
 import * as runtime from "../src/index.js";
 import { creationOutputDecisionType } from "../src/creation-adapter.js";
@@ -374,6 +374,76 @@ it("carries host execution input identities separately from authority and conver
 function payload(prompt: string) {
   return JSON.parse(prompt.split("[USER]\n")[1]!.split("\n\n[OUTPUT_JSON_SCHEMA]")[0]!);
 }
+function screenshotTurn() {
+  const screenshot = (letter: string) => ({
+    reference: { schema_version: 1 as const, id: `agent_file_${letter.repeat(32)}`, digest: letter.repeat(64), display_name: `${letter}.png`, kind: "image" as const, scope: { kind: "global" as const } },
+    media_type: "image/png" as const,
+  });
+  const previous = screenshot("a"), latest = screenshot("b");
+  const current = parseCreationTurn({
+    ...turn(),
+    current_user_request: { event_id: "screenshot-request", sequence: 2, text: "Identify this font" },
+    messages: [
+      { role: "user", text: "Old screenshot", previews: [], images: [previous] },
+      { role: "user", text: "Identify this font", previews: [], images: [latest] },
+    ],
+  });
+  const message_images = [previous, latest].map(({ reference }, index) => ({
+    reference_id: reference.id,
+    resource: resourceRefSchema.parse({ schema_version: 1, task_id: "task_screenshot_owner", id: `res_${String(index + 1).repeat(26)}`, digest: reference.digest }),
+  }));
+  return { current, latest, message_images };
+}
+
+it("sends the current screenshot and its text in the same Creator model request", async () => {
+  const { current, latest, message_images } = screenshotTurn();
+  const port = new CountingPort();
+  const imageCalls: TextGenerationImageRequest[] = [];
+  const textPort = Object.assign(port, {
+    async generateWithImages(request: TextGenerationImageRequest, signal: AbortSignal) {
+      signal.throwIfAborted();
+      imageCalls.push(request);
+      return { adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [], response_format: "json", response: reply } as const;
+    },
+  });
+  await expect(adapter(textPort).decide(current, { ...options(), message_images })).resolves.toEqual(reply);
+
+  expect(port.calls).toHaveLength(0);
+  expect(imageCalls).toHaveLength(1);
+  expect(imageCalls[0]).toMatchObject({ images: [message_images[1]!.resource], task_id: "task_screenshot_owner" });
+  expect(payload(imageCalls[0]!.prompt)).toMatchObject({
+    current_user_request: { text: "Identify this font" },
+    inline_message_image_ids: [latest.reference.id],
+  });
+});
+
+it("keeps the screenshot reference available to the visual tool on a text-only Creator route", async () => {
+  const { current, latest, message_images } = screenshotTurn();
+  const port = new CountingPort();
+  await expect(adapter(port).decide(current, { ...options(), message_images })).resolves.toEqual(reply);
+
+  expect(port.calls).toHaveLength(1);
+  expect(port.calls[0]).not.toHaveProperty("images");
+  const sent = payload(port.calls[0]!.prompt);
+  expect(sent).not.toHaveProperty("inline_message_image_ids");
+  expect(sent.conversation[1].images).toEqual([latest]);
+  expect(port.calls[0]!.prompt).toContain("creation.asset.analyze");
+});
+
+it("uses a text request with tool guidance if the inline screenshot preparation fails before dispatch", async () => {
+  const { current, latest, message_images } = screenshotTurn();
+  const port = new CountingPort();
+  const textPort = Object.assign(port, {
+    async generateWithImages() { throw new TextGenerationImagesUnavailableError(); },
+  });
+  await expect(adapter(textPort).decide(current, { ...options(), message_images })).resolves.toEqual(reply);
+
+  expect(port.calls).toHaveLength(1);
+  const sent = payload(port.calls[0]!.prompt);
+  expect(sent).not.toHaveProperty("inline_message_image_ids");
+  expect(sent.conversation[1].images).toEqual([latest]);
+});
+
 it("sends only this turn's images with trusted feedback and adopted continuation anchors",async()=>{
  const image=(letter:string)=>({reference:{schema_version:1,id:`agent_file_${letter.repeat(32)}`,digest:letter.repeat(64),display_name:`${letter}.png`,kind:"image",scope:{kind:"global"}},media_type:"image/png"});
  const focus={kind:"audio",frames:[1710],shot_ids:["chibi-04a"]};

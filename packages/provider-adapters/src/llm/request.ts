@@ -1,8 +1,8 @@
-import type { TextExecutionConfigV1 } from "@onepix/model-ports";
-import { encodeProviderTextBody } from "../http/text-request-body.js";
+import { TextGenerationImagesUnavailableError, type TextExecutionConfigV1 } from "@onepix/model-ports";
+import { encodeProviderTextBody, MAX_MULTIMODAL_GENERATION_BODY_BYTES } from "../http/text-request-body.js";
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { chatCompletionBody, usesOfficialOpenAiChat } from "./chat-completion-body.js";
-import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
+import { jsonObjectProbeBody, visionProbeBody } from "../capabilities/probe-contract.js";
 import { resolveTextExecutionReasoning, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import type {
   CredentialRequest,
@@ -70,12 +70,24 @@ export function buildLlmChatStreamRequest(
   );
 }
 
+/** The image URLs are prepared from verified local resources inside the adapter. */
+export function buildLlmImageChatRequest(
+  binding: LlmProtocolBinding,
+  profile: SafeProviderProfileV4,
+  request: TextGenerationRequest,
+  deadline: LlmRequestDeadline,
+  imageUrls: readonly string[],
+): ProviderHttpRequestInput {
+  return buildLlmChatRequestWithMode(binding, profile, request, deadline, false, imageUrls);
+}
+
 function buildLlmChatRequestWithMode(
   bindingValue: LlmProtocolBinding,
   profileValue: SafeProviderProfileV4,
   requestValue: TextGenerationRequest,
   deadlineValue: LlmRequestDeadline,
   stream: boolean,
+  imageUrls?: readonly string[],
 ): ProviderHttpRequestInput {
   try {
     const authority = validateLlmRequestAuthority(
@@ -90,12 +102,16 @@ function buildLlmChatRequestWithMode(
       contract: usesOfficialOpenAiChat(profile) ? "openai" : "chat-completions",
       modelId: model.model_id,
       prompt: request.prompt,
+      ...(imageUrls === undefined ? {} : { imageUrls }),
       json: request.response_format === "json",
       stream,
       reasoning: resolveTextExecutionReasoning(profile, model, request).parameters,
       maxTokens: request.max_output_tokens,
       temperature: request.temperature,
-    }));
+    }), imageUrls !== undefined);
+    if (imageUrls !== undefined && body.byteLength > MAX_MULTIMODAL_GENERATION_BODY_BYTES) {
+      throw new TextGenerationImagesUnavailableError();
+    }
     return Object.freeze({
       ...common,
       body,
@@ -105,14 +121,15 @@ function buildLlmChatRequestWithMode(
       }),
       method: "POST" as const,
       operation: "non-idempotent-submit" as const,
-      ...(authority.binding.redirect_policy === "reject"
+      ...(imageUrls !== undefined || authority.binding.redirect_policy === "reject"
         ? { redirectPolicy: "reject" as const }
         : {}),
       target: codecFor(authority.binding).chatTarget(
         authority.profile,
       ),
     });
-  } catch {
+  } catch (error) {
+    if (error instanceof TextGenerationImagesUnavailableError) throw error;
     throw invalidChatRequest();
   }
 }
@@ -381,7 +398,7 @@ function invalidChatRequest(): TypeError {
 }
 
 /** Internal fixed probe bypasses only evidence admission, preserving native route/auth policy. */
-export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding, profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: LlmRequestDeadline, executionConfig?: TextExecutionConfigV1): ProviderHttpRequestInput {
+export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding, profileValue: SafeProviderProfileV4, modelId: string, challenge: string | { imageUrl: string }, deadlineValue: LlmRequestDeadline, executionConfig?: TextExecutionConfigV1): ProviderHttpRequestInput {
   const binding = pinLlmBinding(bindingValue);
   const profile = pinLlmProfile(profileValue);
   assertBindingMatchesProfile(binding, profile);
@@ -392,7 +409,9 @@ export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding,
   const contract = usesOfficialOpenAiChat(profile) ? "openai" : "chat-completions";
   return Object.freeze({
     ...buildRequestCommon(binding, profile, snapshotDeadline(deadlineValue)),
-    body: jsonObjectProbeBody(modelId, nonce, contract, executionConfig, reasoning.parameters),
+    body: typeof challenge === "string"
+      ? jsonObjectProbeBody(modelId, challenge, contract, executionConfig, reasoning.parameters)
+      : visionProbeBody(modelId, challenge.imageUrl, contract, executionConfig, reasoning.parameters),
     headers: Object.freeze({ accept: "application/json", "content-type": "application/json" }),
     method: "POST" as const, operation: "non-idempotent-submit" as const, redirectPolicy: "reject" as const,
     target: codecFor(binding).chatTarget(profile),

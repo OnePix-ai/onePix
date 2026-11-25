@@ -18,12 +18,14 @@ import {
   managedTextGenerationRequestSchema,
   managedTextGenerationResultSchema,
   strictJsonValueSchema,
+  textGenerationImageRequestSchema,
   textGenerationRequestSchema,
   textGenerationResultSchema,
   textGenerationOutputDiagnosticV1Schema,
   type TextGenerationOutputDiagnosticV1,
   textGenerationStreamEventSchema,
   type ManagedTextGenerationPort,
+  type GenerationResourceRef,
   type ManagedToolTraceEntry,
   type StrictJsonValue,
   type TextGenerationPort,
@@ -255,6 +257,7 @@ class OnePixTextGenerationModel implements Model {
   private readonly recordManagedTrace?: ((trace: readonly ManagedToolTraceEntry[]) => void) | undefined;
 
   private readonly recordOutputDiagnostic?: ((value: unknown) => void) | undefined;
+  private readonly images: readonly GenerationResourceRef[];
 
   constructor(
     config: ParsedModelBridgeConfig,
@@ -262,12 +265,14 @@ class OnePixTextGenerationModel implements Model {
     managedTools?: ParsedManagedTools,
     recordManagedTrace?: (trace: readonly ManagedToolTraceEntry[]) => void,
     recordOutputDiagnostic?: (value: unknown) => void,
+    images: readonly GenerationResourceRef[] = [],
   ) {
     this.config = config;
     this.parseOutputValue = parseOutputValue;
     this.managedTools = managedTools;
     this.recordManagedTrace = recordManagedTrace;
     this.recordOutputDiagnostic = recordOutputDiagnostic;
+    this.images = images;
   }
 
   async getResponse(request: ModelRequest): Promise<ModelResponse> {
@@ -297,20 +302,25 @@ class OnePixTextGenerationModel implements Model {
         profile_id: this.config.profile_id,
         provider_id: this.config.provider_id,
       },
-      task_id: `task_agent_model_${digest.slice(0, 16)}`,
+      task_id: this.images[0]?.task_id ?? `task_agent_model_${digest.slice(0, 16)}`,
       temperature: request.modelSettings.temperature ?? 0,
     };
     let result;
     if (this.managedTools === undefined) {
-      const generationRequest = textGenerationRequestSchema.safeParse(baseRequest);
-      if (!generationRequest.success) throw new Error("agent_model_request_invalid");
-      const received = await this.config.text_generation.generate(
-        generationRequest.data,
-        signal,
-      );
+      const port = this.config.text_generation;
+      let received;
+      if (this.images.length > 0) {
+        const generationRequest = textGenerationImageRequestSchema.safeParse({ ...baseRequest, images: this.images });
+        if (!generationRequest.success || !port.generateWithImages) throw new Error("agent_model_request_invalid");
+        received = await port.generateWithImages(generationRequest.data, signal);
+      } else {
+        const generationRequest = textGenerationRequestSchema.safeParse(baseRequest);
+        if (!generationRequest.success) throw new Error("agent_model_request_invalid");
+        received = await port.generate(generationRequest.data, signal);
+      }
       throwIfAborted(signal);
       const parsed = textGenerationResultSchema.safeParse(received);
-      if (!parsed.success) throw invalidOutputFailure(this.config, generationRequest.data.correlation_id, rejectedOutputDiagnostic(undefined, maxOutputTokens));
+      if (!parsed.success) throw invalidOutputFailure(this.config, baseRequest.correlation_id, rejectedOutputDiagnostic(undefined, maxOutputTokens));
       result = parsed.data;
     } else {
       const generationRequest = managedTextGenerationRequestSchema.safeParse({
@@ -356,6 +366,7 @@ class OnePixTextGenerationModel implements Model {
     yield { type: "response_started" };
 
     if (
+      this.images.length > 0 ||
       this.managedTools !== undefined ||
       this.config.text_generation.stream === undefined
     ) {
@@ -501,6 +512,15 @@ export class OnePixAgentsModelProvider {
       throw new Error("agent_model_id_mismatch");
     }
     return this.#model;
+  }
+
+  supportsInlineImages(): boolean {
+    return typeof this.#config.text_generation.generateWithImages === "function";
+  }
+
+  /** Bind images to one model invocation without changing the cached text model. */
+  modelWithImages(images: readonly GenerationResourceRef[]): OnePixTextGenerationModel {
+    return new OnePixTextGenerationModel(this.#config, value => this.parseOutput(value), undefined, undefined, undefined, images);
   }
 
   getManagedModel(selectionValue: AgentManagedToolsV1): OnePixTextGenerationModel {

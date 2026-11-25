@@ -14,7 +14,7 @@ const inflight = new WeakMap<PlanningVerificationApi, Map<string, Promise<Provid
 
 // StrictMode and simultaneous surfaces share a request. Durable evidence is owned
 // by Main, where it is checked against the current execution fingerprint.
-function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolean, key: string, executionConfig?: TextExecutionConfigV1) {
+function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolean, key: string, verifyImages: boolean, executionConfig?: TextExecutionConfigV1) {
   let requests = inflight.get(api);
   if (!requests) { requests = new Map(); inflight.set(api, requests); }
   const existing = requests.get(key);
@@ -23,7 +23,7 @@ function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolea
     schema_version: 1, profile_id: selection.profile_id, model_id: selection.model_id,
     ...(executionConfig === undefined ? {} : { execution_config: executionConfig }),
     ...(reuse ? { reuse_verified: true as const } : {}),
-    probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
+    probe_authorization: { allow_unknown_cost: true, max_calls: verifyImages ? 2 : 1 },
   })).then(result => {
     if (result.profile_id !== selection.profile_id || result.model_id !== selection.model_id) {
       throw Error("planning_verification_selection_mismatch");
@@ -35,10 +35,11 @@ function probe(api: PlanningVerificationApi, selection: Selection, reuse: boolea
   return pending;
 }
 
-export function usePlanningModelVerification({ api, selection, capability = "unknown", rejectionReason, bindingKey, executionConfig, disabled = false, onVerified }: {
+export function usePlanningModelVerification({ api, selection, capability = "unknown", imageCapability, rejectionReason, bindingKey, executionConfig, disabled = false, onVerified }: {
   readonly api?: PlanningVerificationApi | undefined;
   readonly selection?: Selection | undefined;
   readonly capability?: Capability | undefined;
+  readonly imageCapability?: Capability | undefined;
   readonly rejectionReason?: ModelCapabilityReason | undefined;
   readonly bindingKey?: string | undefined;
   readonly executionConfig?: TextExecutionConfigV1 | undefined;
@@ -67,29 +68,33 @@ export function usePlanningModelVerification({ api, selection, capability = "unk
     }
     const manual = attempt.key === key && attempt.number !== consumed.current;
     consumed.current = attempt.number;
-    if (!api || !key || disabled || (!manual && (capability !== "unknown" || attempted.current))) return;
+    const verifyImages = imageCapability !== undefined &&
+      (executionConfig === undefined || executionConfig.protocol === "chat-completions" && executionConfig.response_format === "json");
+    const imageOnly = !manual && capability === "supported" && verifyImages && imageCapability === "unknown";
+    if (!api || !key || disabled || (!manual && (attempted.current || capability !== "unknown" && !imageOnly))) return;
     attempted.current = true;
     const requestSequence = ++sequence.current;
     const live = () => mounted.current && sequence.current === requestSequence &&
       context.current.api === api && context.current.key === key && context.current.capability === capability;
     const [profile_id, model_id] = JSON.parse(key) as [string, string, string | null];
-    setResult({ key, capability, status: { phase: "checking" } });
-    void probe(api, { profile_id, model_id }, !manual, key, executionConfig).then(async value => {
+    if (!imageOnly) setResult({ key, capability, status: { phase: "checking" } });
+    void probe(api, { profile_id, model_id }, !manual, key, verifyImages, executionConfig).then(async value => {
       if (!live()) return;
       const matches = bindingKey === undefined || value.observation.execution_fingerprint === bindingKey;
-      if (value.observation.state !== "unknown" || !matches) await refreshed.current?.();
-      if (!live()) return;
+      if (value.observation.state !== "unknown" ||
+          value.vision_observation && value.vision_observation.state !== "unknown" || !matches) await refreshed.current?.();
+      if (!live() || imageOnly) return;
       setResult({ key, capability, status: {
         phase: !matches ? "failed" : value.observation.state === "supported" ? "ready"
           : value.observation.state === "unsupported" ? "unsupported" : "failed",
         reason: matches ? value.observation.reason : "request-failed",
       } });
     }).catch(() => {
-      if (live()) setResult({ key, capability, status: { phase: "failed", reason: "request-failed" } });
+      if (live() && !imageOnly) setResult({ key, capability, status: { phase: "failed", reason: "request-failed" } });
     });
     // Busy controls do not cancel an already authorized call or silently retry
     // it on reenable. Only a new selection/binding/capability or Retry can do so.
-  }, [api, key, capability, bindingKey, disabled, attempt]);
+  }, [api, key, capability, imageCapability, bindingKey, disabled, attempt]);
   const status = result?.key === key && result.capability === capability && result.status.phase !== "ready" ? result.status
     : capability === "unsupported" ? { phase: "unsupported" as const, ...(rejectionReason === undefined ? {} : { reason: rejectionReason }) } : undefined;
   return { status, retry: () => setAttempt(current => ({ key, number: current.number + 1 })) };

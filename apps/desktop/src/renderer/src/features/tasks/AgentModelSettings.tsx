@@ -148,7 +148,8 @@ export function AgentModelSettings({
   const verification = usePlanningModelVerification({
     api: providers, selection: entry?.workflow === undefined && entry?.capabilities.includes("text") ? entry : undefined,
     executionConfig: mode === "auto" && outputAllowance === 32768 ? undefined : { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: outputAllowance },
-    capability: entry?.planning_capability, rejectionReason: entry?.planning_configurations?.[mode].rejection_reason,
+    capability: entry?.planning_capability, imageCapability: entry?.image_probe_state,
+    rejectionReason: entry?.planning_configurations?.[mode].rejection_reason,
     bindingKey: entry?.planning_verification_key, disabled: disabled || !open, onVerified: onPlanningVerified,
   });
 

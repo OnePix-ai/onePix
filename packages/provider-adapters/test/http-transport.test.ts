@@ -602,6 +602,24 @@ describe("provider HTTP transport", () => {
     expect(bodies).toEqual([body.byteLength]);
   });
 
+  it("allows the existing attachment size on the authorized multimodal Chat route", async () => {
+    const origin = "https://provider.example";
+    const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({
+      credentialResolver: { resolve: async () => { throw Error("Unexpected credential"); } },
+      endpointPolicy: new ProviderEndpointPolicy({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+    }, async () => ({ body: (async function* () {})(), headers: {}, statusCode: 204 }) as never));
+    const envelope = { messages: [{ role: "user", content: [{ type: "image_url",
+      image_url: { url: `data:image/png;base64,${"A".repeat(12 * 1024 * 1024)}` } }] }] };
+    const common = { ...requestFor(origin), path: "/v1/chat/completions",
+      headers: { "content-type": "application/json" }, method: "POST", operation: "non-idempotent-submit",
+      redirectPolicy: "reject",
+    } as const;
+    await expect(transport.request({ ...common, body: encodeProviderTextBody(envelope) }, new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    await expect(transport.request({ ...common, body: encodeProviderTextBody(envelope, true) }, new AbortController().signal))
+      .resolves.toMatchObject({ status: 204 });
+  });
+
   it("enforces request body and header byte bounds before sending", async () => {
     let requests = 0;
     const server = await startHttpServer((_request, response) => {

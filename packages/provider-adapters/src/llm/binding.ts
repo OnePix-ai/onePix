@@ -117,6 +117,11 @@ export interface LlmProtocolBinding {
 
 export type LlmStreamingDialect = "openai-chat-completions-sse";
 
+/** These bindings use the Chat Completions content-parts request format. */
+export function supportsLlmImageInput(binding: Pick<LlmProtocolBinding, "codec">): boolean {
+  return binding.codec === "openai-chat" || binding.codec === "azure-openai-v1";
+}
+
 export function llmStreamingDialect(
   binding: Pick<LlmProtocolBinding, "codec">,
 ): LlmStreamingDialect | undefined {

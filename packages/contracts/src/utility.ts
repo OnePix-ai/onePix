@@ -336,7 +336,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
     .strict(),
   z.object({
     ...providerUtilityEnvelope,
-    ...providerModelCapabilityProbeRequestV1Schema.omit({ reuse_verified: true }).shape,
+    ...providerModelCapabilityProbeRequestV1Schema.shape,
     type: z.literal("provider.model-capability-probe"),
   }).strict(),
   z.object({
@@ -904,6 +904,8 @@ export interface ProviderUtilityControl {
     model_id: string,
     signal: AbortSignal,
     executionConfig?: TextExecutionConfigV1,
+    verifyVision?: boolean,
+    reuseVerified?: boolean,
   ): Promise<ProviderModelCapabilityProbeResultV1>;
   refreshModels(
     profile_id: ProviderProfileId,

@@ -27,6 +27,7 @@ export function chatCompletionBody(input: {
   contract: ChatContract;
   modelId: string;
   prompt: string;
+  imageUrls?: readonly string[];
   json: boolean;
   stream: boolean;
   reasoning: StrictJsonRecord;
@@ -36,10 +37,14 @@ export function chatCompletionBody(input: {
   const { contract, modelId, reasoning, maxTokens } = input;
   const official = contract === "openai";
   const limit = official ? openAiCompletionLimit(modelId, maxTokens) : maxTokens;
+  const content = input.imageUrls === undefined ? input.prompt : [
+    { type: "text", text: input.prompt },
+    ...input.imageUrls.map(url => ({ type: "image_url", image_url: { url } })),
+  ];
   return {
     ...reasoning,
     ...(contract === "chat-completions" ? { max_tokens: limit } : { max_completion_tokens: limit }),
-    messages: [{ content: input.prompt, role: "user" }],
+    messages: [{ content, role: "user" }],
     model: modelId,
     ...(official ? {} : { n: 1 }),
     ...(input.json ? { response_format: { type: "json_object" } } : {}),

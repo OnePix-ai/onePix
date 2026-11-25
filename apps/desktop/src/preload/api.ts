@@ -887,7 +887,8 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       ) => {
         const parsed = validateRequest(ipcChannels.providerModelCapabilityProbe, request);
         const result = await invokeValidated(ipcChannels.providerModelCapabilityProbe, parsed);
-        if (result.profile_id !== parsed.profile_id || result.model_id !== parsed.model_id) {
+        if (result.profile_id !== parsed.profile_id || result.model_id !== parsed.model_id ||
+            parsed.probe_authorization.max_calls === 1 && result.vision_observation !== undefined) {
           throw invalidResponse();
         }
         return result;

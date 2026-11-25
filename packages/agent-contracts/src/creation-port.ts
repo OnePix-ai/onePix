@@ -2,6 +2,7 @@ import type { ContextMeasurementV1 } from "./context-budget.js";
 import type { CreationContextCompactionInputV1, CreationContextSummaryV1 } from "./creation-context.js";
 import { z } from "zod";
 import { creationResourceSourcePageSchema, creationResourceSourceProofSchema, type CreationResourceSourceProof } from "@onepix/domain";
+import type { GenerationResourceRef } from "@onepix/model-ports";
 import type { CreationDecisionV2, CreationTurnV2 } from "./creation.js";
 import { preflightJsonValue } from "./safety.js";
 
@@ -48,6 +49,8 @@ export interface CreationDecisionOptions {
   readonly signal: AbortSignal;
   /** Active registered skills are method guidance; knowledge is evidence, never authority. */
   readonly applied_resources?: readonly CreationAppliedResourceV1[];
+  /** Transient, host-verified resources for the exact current user message. */
+  readonly message_images?: readonly { readonly reference_id: string; readonly resource: GenerationResourceRef }[];
 }
 export interface CreationDecisionPort {
   readonly capabilities: CreationDecisionCapabilitiesV1;

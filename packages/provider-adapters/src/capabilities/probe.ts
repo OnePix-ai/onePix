@@ -7,6 +7,7 @@ import { z } from "zod";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "../http/contracts.js";
 import type { LlmAdapterDependencies } from "../llm/adapter.js";
+import { supportsLlmImageInput } from "../llm/binding.js";
 import { llmProtocolBindingForProfile } from "../llm/catalog.js";
 import { openAiCompatibleLlmBinding } from "../llm/openai-compatible-binding.js";
 import { buildLlmJsonObjectProbeRequest } from "../llm/request.js";
@@ -14,8 +15,9 @@ import { parseBoundedProviderJson, snapshotLlmHttpResponse } from "../llm/respon
 import { pinLlmModel, pinLlmProfile } from "../llm/runtime-snapshot.js";
 import { normalizeOpenAiCompatibleProfile } from "../openai-compatible/binding.js";
 import { buildTokenPlanJsonObjectProbeRequest } from "../token-plan/chat-request.js";
-import { modelCapabilityFingerprint } from "./evidence.js";
+import { modelCapabilityFingerprint, resolveModelCapability } from "./evidence.js";
 import { resolveTextReasoning } from "./reasoning.js";
+import { createVisionProbeImage } from "./vision-probe-image.js";
 
 const probeWireSchema = z.object({
   choices: z.array(z.object({ index: z.literal(0), finish_reason: z.literal("stop"),
@@ -36,8 +38,30 @@ const providerErrorSchema = z.object({ error: z.object({
   code: z.string().nullish(), param: z.string().nullish(), message: z.string().optional(),
 }) });
 
+function probeBinding(profile: SafeProviderProfileV4) {
+  return profile.template_id === "aliyun-token-plan-personal" ? undefined
+    : profile.template_id === "openai-compatible" ? openAiCompatibleLlmBinding
+    : llmProtocolBindingForProfile(profile);
+}
+
+export function modelImageProbeState(profile: SafeProviderProfileV4, model: ModelDescriptor): ModelCapabilityState | undefined {
+  if (!model.capabilities.includes("text") || model.catalog_status === "pending") return undefined;
+  let binding: ReturnType<typeof probeBinding>;
+  try { binding = probeBinding(profile); } catch { return undefined; }
+  return binding && supportsLlmImageInput(binding) ? resolveModelCapability(profile, model, "vision") : undefined;
+}
+
 /** Explicit native-only operation: one fixed chat submission, no retries or managed tools. */
-export async function verifyModelJsonObjectCapability(profileValue: SafeProviderProfileV4, modelValue: ModelDescriptor, dependencies: LlmAdapterDependencies, signal: AbortSignal, configValue?: TextExecutionConfigV1): Promise<ModelCapabilityObservationV1> {
+export function verifyModelJsonObjectCapability(profileValue: SafeProviderProfileV4, modelValue: ModelDescriptor, dependencies: LlmAdapterDependencies, signal: AbortSignal, configValue?: TextExecutionConfigV1): Promise<ModelCapabilityObservationV1> {
+  return verifyModelCapability("json_object", profileValue, modelValue, dependencies, signal, configValue);
+}
+
+/** Verify the selected Chat Completions endpoint can answer from image pixels. */
+export function verifyModelVisionCapability(profileValue: SafeProviderProfileV4, modelValue: ModelDescriptor, dependencies: LlmAdapterDependencies, signal: AbortSignal, configValue?: TextExecutionConfigV1): Promise<ModelCapabilityObservationV1> {
+  return verifyModelCapability("vision", profileValue, modelValue, dependencies, signal, configValue);
+}
+
+async function verifyModelCapability(feature: "json_object" | "vision", profileValue: SafeProviderProfileV4, modelValue: ModelDescriptor, dependencies: LlmAdapterDependencies, signal: AbortSignal, configValue?: TextExecutionConfigV1): Promise<ModelCapabilityObservationV1> {
   let executionConfig = configValue === undefined ? undefined : textExecutionConfigV1Schema.parse(configValue);
   const originalProfile = pinLlmProfile(profileValue);
   const profile = originalProfile.template_id === "openai-compatible" ? normalizeOpenAiCompatibleProfile(originalProfile) : originalProfile;
@@ -49,19 +73,36 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
   const wireConfig = executionConfig ?? (outputAllowance < 32768 ? { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, max_output_tokens: outputAllowance } : undefined);
   const fingerprint = modelCapabilityFingerprint(originalProfile, model, executionConfig);
   const observation = (state: ModelCapabilityState, reason: ModelCapabilityReason): ModelCapabilityObservationV1 => Object.freeze(modelCapabilityObservationV1Schema.parse({
-    schema_version: 1, ...(executionConfig === undefined ? {} : { execution_config: executionConfig }), feature: "json_object", source: "probe", state, reason, execution_fingerprint: fingerprint, observed_at: new Date().toISOString(),
+    schema_version: 1, ...(executionConfig === undefined ? {} : { execution_config: executionConfig }), feature, source: "probe", state, reason, execution_fingerprint: fingerprint, observed_at: new Date().toISOString(),
   }));
   if (executionConfig?.protocol === "responses" || executionConfig?.response_format === "text") return observation("unknown", "protocol-unavailable");
   if (signal.aborted) return observation("unknown", "cancelled");
-  const nonce = randomBytes(16).toString("hex");
   const now = dependencies.clock.now();
   const deadline = now + Math.min(30_000, profile.limits.total_timeout_ms);
   let input: ProviderHttpRequestInput;
+  let validateAnswer: (value: unknown) => void;
   try {
     const requestDeadline = { now_ms: now, deadline_at_ms: deadline };
-    input = profile.template_id === "aliyun-token-plan-personal"
-      ? buildTokenPlanJsonObjectProbeRequest(profile, model.model_id, nonce, requestDeadline, wireConfig)
-      : buildLlmJsonObjectProbeRequest(profile.template_id === "openai-compatible" ? openAiCompatibleLlmBinding : llmProtocolBindingForProfile(profile), profile, model.model_id, nonce, requestDeadline, wireConfig);
+    const binding = probeBinding(profile);
+    if (feature === "vision") {
+      if (!binding || !supportsLlmImageInput(binding) || !model.capabilities.includes("text") || model.catalog_status === "pending") {
+        return observation("unknown", "protocol-unavailable");
+      }
+      const image = createVisionProbeImage();
+      input = buildLlmJsonObjectProbeRequest(binding, profile, model.model_id, image, requestDeadline, wireConfig);
+      validateAnswer = value => {
+        const { colors } = z.object({ colors: z.array(z.string()).length(image.colors.length) }).strict().parse(value);
+        if (!colors.every((color, index) => color === image.colors[index])) throw new Error("Image probe response does not match the challenge");
+      };
+    } else {
+      const nonce = randomBytes(16).toString("hex");
+      input = binding === undefined
+        ? buildTokenPlanJsonObjectProbeRequest(profile, model.model_id, nonce, requestDeadline, wireConfig)
+        : buildLlmJsonObjectProbeRequest(binding, profile, model.model_id, nonce, requestDeadline, wireConfig);
+      validateAnswer = value => {
+        z.object({ nonce: z.literal(nonce), result: z.object({ ok: z.literal(true), values: z.tuple([z.literal(1), z.literal(2)]) }).strict() }).strict().parse(value);
+      };
+    }
   } catch {
     return observation("unknown", "protocol-unavailable");
   }
@@ -85,21 +126,33 @@ export async function verifyModelJsonObjectCapability(profileValue: SafeProvider
     if (dependencies.clock.now() >= deadline) return observation("unknown", "timeout");
     const safe = snapshotLlmHttpResponse(response);
     if (safe.status < 200 || safe.status >= 300) {
+      if (feature === "vision" && isUnsupportedImageInput(safe)) return observation("unsupported", "unsupported-image-input");
       const { reason, rejectsInferredReasoning } = httpFailureReason(safe, inferredParameters);
-      return observation(reason === "unsupported-response-format" || rejectsInferredReasoning ? "unsupported" : "unknown", reason);
+      return observation(feature === "json_object" && (reason === "unsupported-response-format" || rejectsInferredReasoning) ? "unsupported" : "unknown", reason);
     }
     try {
       if (safe.body.byteLength > 16384) throw new Error();
       const wire = probeWireSchema.parse(parseBoundedProviderJson(safe.body));
       const value = parseBoundedProviderJson(new TextEncoder().encode(wire.choices[0]!.message.content));
-      z.object({ nonce: z.literal(nonce), result: z.object({ ok: z.literal(true), values: z.tuple([z.literal(1), z.literal(2)]) }).strict() }).strict().parse(value);
-      return observation("supported", "verified-json-object");
+      validateAnswer(value);
+      return observation("supported", feature === "vision" ? "verified-image-input" : "verified-json-object");
     } catch { return observation("unknown", "invalid-output"); }
   } catch (error) {
     if (stopped !== undefined || signal.aborted) return observation("unknown", stopped ?? "cancelled");
     const reason = error instanceof ProviderOperationError ? transportFailureReasons[error.failure.code] : undefined;
     return observation("unknown", reason ?? "request-failed");
   } finally { dependencies.clock.clearTimeout(timer); signal.removeEventListener("abort", abort); }
+}
+
+function isUnsupportedImageInput(response: ProviderHttpResponse): boolean {
+  if (![400, 422].includes(response.status) || response.body.byteLength > 16384) return false;
+  try {
+    const { error } = providerErrorSchema.parse(parseBoundedProviderJson(response.body));
+    if (error.code === "unsupported_image_input" || error.code === "image_input_not_supported") return true;
+    return typeof error.param === "string" && /^messages\[0\]\.content\[1\](?:\.(?:type|image_url))?$/u.test(error.param) &&
+      typeof error.message === "string" && /\b(?:image[ _]input|image_url|images|vision)\b/iu.test(error.message) &&
+      /\b(?:unsupported|not support(?:ed)?|only supported by)\b/iu.test(error.message);
+  } catch { return false; }
 }
 
 function httpFailureReason(response: ProviderHttpResponse, inferredParameters: readonly string[]): {

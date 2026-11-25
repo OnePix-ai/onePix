@@ -12,6 +12,7 @@ import {
   llmProtocolBindingForProfile,
   providerTemplateById,
   verifyProviderConfigSnapshot,
+  type DirectMediaResourceResolver,
   type ProviderAdapterRegistration,
   type ProviderConcurrencyRegistry,
   type ProviderSemaphoreClock,
@@ -23,6 +24,7 @@ export interface UtilityLlmRegistrationInput {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly http: ProviderHttpTransport;
   readonly profile: SafeProviderProfileV4;
+  readonly resources?: DirectMediaResourceResolver;
   readonly snapshot: ProviderConfigSnapshot;
 }
 
@@ -61,6 +63,7 @@ export function createUtilityLlmRegistration(
     clock: input.clock,
     concurrency: input.concurrency,
     http: input.http,
+    ...(input.resources ? { resources: input.resources } : {}),
     snapshot_id: snapshot.snapshot_id,
   };
   return profile.enabled

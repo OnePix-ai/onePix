@@ -1810,15 +1810,18 @@ export function createUtilityRuntime(
             if (host.probeModelCapabilities === undefined) {
               throw { code: "PROVIDER_UNAVAILABLE" };
             }
+            const execution = command.execution_config;
+            const verifyVision = command.probe_authorization.max_calls === 2 &&
+              (execution === undefined || execution.protocol === "chat-completions" && execution.response_format === "json");
+            const selection = [command.profile_id, command.model_id, controller!.signal, execution] as const;
+            const options: [verifyVision?: true, reuseVerified?: true] = !verifyVision
+              ? []
+              : command.reuse_verified ? [true, true] : [true];
             const result = providerModelCapabilityProbeResultV1Schema.parse(
-              await host.probeModelCapabilities(
-                command.profile_id,
-                command.model_id,
-                controller!.signal,
-                command.execution_config,
-              ),
+              await host.probeModelCapabilities(...selection, ...options),
             );
-            if (result.profile_id !== command.profile_id || result.model_id !== command.model_id) {
+            if (result.profile_id !== command.profile_id || result.model_id !== command.model_id ||
+                result.observation.feature !== "json_object" || !verifyVision && result.vision_observation !== undefined) {
               throw { code: "PROVIDER_UTILITY_INVALID_RESPONSE" };
             }
             finishProviderRequest(state, () => {

@@ -1,7 +1,7 @@
 import type {CreationContextMetrics,AgentPlanningContextMetrics} from "@onepix/agent-runtime";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { resolveModelCapability, modelCapabilityFingerprint, modelPlanningConfigurations } from "@onepix/provider-adapters";
+import { resolveModelCapability, modelCapabilityFingerprint, modelImageProbeState, modelPlanningConfigurations } from "@onepix/provider-adapters";
 import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import { textOutputTokenAllowance, isModelCapabilityCandidate, textGenerationRequestSchema, type ProviderConfigSnapshot, type TextReasoningMode, type TextGenerationRequest } from "@onepix/model-ports";
 import { canonicalCreationValue, CreationSessionError } from "@onepix/application";
@@ -1056,6 +1056,11 @@ function capabilityCatalogFromLease(
     const observedState = resolveModelCapability(profile, model, "json_object");
     const pinnedState = resolveModelCapability(profile, pinnedModel, "json_object");
     const planningCapability = observedState === pinnedState ? observedState : "unknown";
+    const pinnedImageState = modelImageProbeState(profile, pinnedModel);
+    const observedImageState = modelImageProbeState(profile, model);
+    const imageProbeState = pinnedImageState === undefined || observedImageState === undefined
+      ? undefined
+      : pinnedImageState === observedImageState ? pinnedImageState : "unknown";
     const planningConfigurations = modelPlanningConfigurations(profile, pinnedModel);
     const leasedConfigurations = modelPlanningConfigurations(profile, model);
     for (const mode of ["auto", "fast", "deep"] as const) {
@@ -1076,6 +1081,7 @@ function capabilityCatalogFromLease(
       alias: profile.alias,
       ...(capabilities.includes("text") ? {
         planning_capability: planningCapability,
+        ...(imageProbeState === undefined ? {} : { image_probe_state: imageProbeState }),
         planning_verification_key: modelCapabilityFingerprint(profile, pinnedModel),
         planning_configurations: planningConfigurations,
         ...(pinnedModel.context_window_tokens === undefined ? {} : { context_window_tokens: pinnedModel.context_window_tokens }),

@@ -29,6 +29,7 @@ export interface PrepareDirectMediaDataUrlsInput {
   readonly deadline_at_ms: number;
   readonly inputs: readonly DirectMediaDataUrlInput[];
   readonly max_decoded_bytes?: number;
+  readonly max_total_decoded_bytes?: number;
   readonly resources: DirectMediaResourceResolver;
   readonly signal: AbortSignal;
   readonly task_id: GenerationTaskId;
@@ -59,7 +60,11 @@ export async function prepareDirectMediaDataUrls(
   input: PrepareDirectMediaDataUrlsInput,
 ): Promise<readonly string[]> {
   const maxDecodedBytes = maxDecodedBytesFor(input.max_decoded_bytes);
+  const maxTotalDecodedBytes = input.max_total_decoded_bytes === undefined
+    ? Infinity
+    : maxDecodedBytesFor(input.max_total_decoded_bytes);
   const resolved: PreparedResolvedResource[] = [];
+  let totalDecodedBytes = 0;
   for (const item of input.inputs) {
     throwIfStopped(input);
     const resource = await withStop(input, (signal) => input.resources.resolve({
@@ -71,6 +76,8 @@ export async function prepareDirectMediaDataUrls(
     if (!matchesResolvedResource(item.expected_kind, prepared, maxDecodedBytes)) {
       throw new TypeError();
     }
+    totalDecodedBytes += prepared.size;
+    if (totalDecodedBytes > maxTotalDecodedBytes) throw new TypeError();
     resolved.push(prepared);
     assertJsonBudget(input.build_json, resolved);
   }

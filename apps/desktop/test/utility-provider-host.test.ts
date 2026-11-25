@@ -22,6 +22,7 @@ import {
   createProviderConfigSnapshot,
   listTtsProviderBindings,
   listLlmProtocolBindings,
+  modelCapabilityFingerprint,
   listTokenPlanReviewedModelDescriptors,
   parseTokenPlanOpenAiModelCatalog,
   ProviderConcurrencyRegistry,
@@ -30,6 +31,7 @@ import {
   type DirectTtsHttpTransport,
   type ProviderAdapterRegistration,
   type ProviderSemaphoreClock,
+  type DirectMediaResourceResolver,
 } from "@onepix/provider-adapters";
 import * as publicProviderAdapters from "@onepix/provider-adapters";
 import type {
@@ -373,6 +375,7 @@ function hostHarness(options: {
   withTokenPlanDirectMedia?: boolean;
   workflows?:UtilityProviderHostDependencies["workflows"];
   directMedia?: UtilityProviderHostDependencies["directMedia"];
+  textImageResources?: DirectMediaResourceResolver;
 } = {}) {
   const clock = options.clock ?? new ManualClock();
   const http = options.http ?? new ScriptedHttp();
@@ -432,6 +435,7 @@ function hostHarness(options: {
         }
       : {}),
     ...(options.directMedia === undefined ? {} : { directMedia: options.directMedia }),
+    ...(options.textImageResources === undefined ? {} : { textImageResources: options.textImageResources }),
     ...(directSpeech === undefined ? {} : { directSpeech }),
     ids: {
       preparedProviderRegistryId: () => PREPARED_IDS[idIndex++]!,
@@ -748,6 +752,33 @@ describe("UtilityProviderHost", () => {
     expect(http.requests).toEqual([]);
     expect(clock.timeoutCalls).toBe(0);
   }, 20_000);
+
+  it("retains the owned image resolver on a Creator text route that supports inline images", async () => {
+    const { host, http } = hostHarness({
+      textImageResources: {
+        async resolve() { throw new Error("Resolving the route must not load an image"); },
+      },
+    });
+    const base = namedLlmProfile(NAMED_LLM_BINDINGS.findIndex(binding => binding.provider_id === "openai"), true);
+    const model = { ...base.models[0]!, model_id: "provider-multimodal-model" };
+    const profile = assertProfileMatchesTemplate({
+      ...base,
+      models: [{ ...model, capability_observations: [{
+        schema_version: 1, feature: "vision", state: "supported", source: "probe", reason: "verified-image-input",
+        observed_at: "2026-10-22T00:00:00.000Z", execution_fingerprint: modelCapabilityFingerprint(base, model),
+      }] }],
+    });
+    const configured = createProviderConfigSnapshot({ defaults: {}, profiles: [profile], revision: 72, agent_defaults: {}, schema_version: 6 });
+    await host.applyStartupSnapshot(configured);
+    const lease = host.retainAgentCurrent();
+    try {
+      const port = lease.resolveText({ model_id: model.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id });
+      expect(port.generateWithImages).toBeTypeOf("function");
+      expect(http.requests).toEqual([]);
+    } finally {
+      lease.release();
+    }
+  });
 
   it("composes every enabled direct TTS profile without replacing existing Speech routing", async () => {
     const profiles = DIRECT_TTS_BINDINGS.map((_, index) => directTtsProfile(index, true));

@@ -477,6 +477,31 @@ describe("createUtilityRuntime", () => {
     runtime.dispose();
   });
 
+  it("forwards planning and vision evidence only for a two-call capability probe", async () => {
+    const port = new FakeUtilityPort();
+    const calls: unknown[] = [];
+    const vision_observation = {
+      ...probeResult.observation,
+      feature: "vision" as const,
+      state: "unknown" as const,
+      reason: "invalid-output" as const,
+    };
+    const result = { ...probeResult, vision_observation };
+    const runtime = createUtilityRuntime(port, clock, { providerHost: probeHost(async (...args) => {
+      calls.push(args); return result;
+    }) });
+    await settleBackground();
+    port.emit({ ...probeCommand, probe_authorization: { allow_unknown_cost: true, max_calls: 2 }, reuse_verified: true });
+    await settleBackground();
+    expect(calls[0]).toEqual([probeCommand.profile_id, probeCommand.model_id, expect.any(AbortSignal), undefined, true, true]);
+    expect(port.posted.at(-1)).toMatchObject({ ...result, type: "provider.model-capabilities-probed" });
+
+    port.emit({ ...probeCommand, request_id: "provider_request_01j00000000000000000000001" });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({ type: "provider.failed", error: { code: "PROVIDER_UTILITY_INVALID_RESPONSE" } });
+    runtime.dispose();
+  });
+
   it("fails capability probes closed when host support or authorization is absent", async () => {
     const port = new FakeUtilityPort();
     const runtime = createUtilityRuntime(port, clock, { providerHost: probeHost() });

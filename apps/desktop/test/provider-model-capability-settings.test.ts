@@ -28,6 +28,53 @@ it("persists an exact native capability result through prepare and activate, the
  expect(resolveModelCapability(reopened.current().profiles[0]!,reopened.current().profiles[0]!.models[0]!,"json_object")).toBe("supported");
  expect(before.profiles[0]!.models[0]!.capability_observations).toBeUndefined();
 });
+it("commits planning and image verification together and reuses both for the same binding", async () => {
+  const h = await fixture(), before = h.service.current(), observation = h.observation();
+  const vision_observation = { ...observation, feature: "vision", reason: "verified-image-input" } as const;
+  h.utility.probeModelCapabilities.mockResolvedValue({ schema_version: 1, profile_id: id,
+    model_id: "any-future-model", snapshot_id: before.snapshot_id, observation, vision_observation });
+  const verify = () => h.coordinator.probeModelCapabilities(id, "any-future-model", new AbortController().signal, true, undefined, true);
+
+  await expect(verify()).resolves.toMatchObject({ observation, vision_observation });
+  const after = h.service.current(), profile = after.profiles[0]!, model = profile.models[0]!;
+  expect(after.revision).toBe(before.revision + 1);
+  expect(h.events).toEqual(["prepare", "activate"]);
+  expect(resolveModelCapability(profile, model, "json_object")).toBe("supported");
+  expect(resolveModelCapability(profile, model, "vision")).toBe("supported");
+  await expect(verify()).resolves.toMatchObject({ observation, vision_observation, snapshot_id: after.snapshot_id });
+  expect(h.utility.probeModelCapabilities).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the successful vision result when the planning probe times out", async () => {
+  const h = await fixture(), before = h.service.current(), observation = h.observation("unknown");
+  const vision_observation = { ...h.observation(), feature: "vision", reason: "verified-image-input" } as const;
+  h.utility.probeModelCapabilities.mockResolvedValue({ schema_version: 1, profile_id: id,
+    model_id: "any-future-model", snapshot_id: before.snapshot_id, observation, vision_observation });
+
+  await h.coordinator.probeModelCapabilities(id, "any-future-model", new AbortController().signal, false, undefined, true);
+  const profile = h.service.current().profiles[0]!, model = profile.models[0]!;
+  expect(resolveModelCapability(profile, model, "json_object")).toBe("unknown");
+  expect(resolveModelCapability(profile, model, "vision")).toBe("supported");
+});
+
+it("does not rewrite reused planning proof if the companion image check is inconclusive", async () => {
+  const h = await fixture(), observation = h.observation();
+  const saved = await h.service.prepareModelCapability(id, "any-future-model", observation);
+  await h.service.commitPrepared(saved.prepared_settings_id);
+  const before = h.service.current();
+  const coordinator = new ProviderConfigurationCoordinator({
+    settings: h.service, utility: { ...h.utility, activeSnapshotId: () => before.snapshot_id }, initialSnapshotId: before.snapshot_id,
+  });
+  const vision_observation = { ...h.observation("unknown"), feature: "vision" } as const;
+  h.utility.probeModelCapabilities.mockResolvedValue({ schema_version: 1, profile_id: id,
+    model_id: "any-future-model", snapshot_id: before.snapshot_id, observation, vision_observation });
+  const signal = new AbortController().signal;
+  await expect(coordinator.probeModelCapabilities(id, "any-future-model", signal, true, undefined, true))
+    .resolves.toMatchObject({ observation, vision_observation });
+  expect(h.utility.probeModelCapabilities).toHaveBeenCalledWith(id, "any-future-model", signal, undefined, true, true);
+  expect(h.service.current()).toBe(before);
+  expect(h.events).toEqual([]);
+});
 it.each(["profile","model","snapshot","fingerprint"])("rejects a %s-mismatched observation without persisting or activating",async mismatch=>{
  const h=await fixture(),before=h.service.current(),observation=h.observation();
  const result={schema_version:1,profile_id:id,model_id:"any-future-model",snapshot_id:before.snapshot_id,observation};

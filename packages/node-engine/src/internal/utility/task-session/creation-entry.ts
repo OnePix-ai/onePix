@@ -29,6 +29,7 @@ import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreatio
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRefSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
 import { defaultCreationLocalToolPolicy, creationPlanInputSchema, matchesCreationAdmissionJournal, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
+import type { captureCreationAnalysisProviderSnapshot } from "./creation-analysis-authority.js";
 import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
@@ -48,7 +49,9 @@ export interface DesktopCreationEntryDependencies {
   assessments?:Pick<import("../short-drama/assessments.js").NativeProductionAssessments,"record"|"current">;
   productionView?:{read(id:string,signal:AbortSignal):Promise<import("@onepix/contracts").ProductionWorkViewV1|undefined>;verifyPreview(id:string,revision:number,artifact:ArtifactRef,signal:AbortSignal):Promise<boolean>};
   production?:{singleAcceptance?(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;verifySeries?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>;verifyDrama?(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<unknown>;verifyAsset(admission:CreationAdmissionV2,output:unknown,signal:AbortSignal):Promise<import("@onepix/domain").CreationDocumentV2>};
-  analysisSnapshot?:()=>Promise<ProviderConfigSnapshot|undefined>;
+  analysisSnapshot?: (
+    options: Parameters<typeof captureCreationAnalysisProviderSnapshot>[1],
+  ) => Promise<ReturnType<typeof captureCreationAnalysisProviderSnapshot> | undefined>;
   sourceTasksRoot?: string;
   clock: {
     now(): Date;

@@ -1,10 +1,14 @@
 import { isContextWindowRejection } from "./context-window-rejection.js";
-import { textJsonExecutionAllowed } from "../capabilities/evidence.js";
+import { resolveModelCapability, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
+  MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES,
   ProviderOperationError,
+  TextGenerationImagesUnavailableError,
   textGenerationStreamEventSchema,
+  type GenerationResourceRef,
   type ModelDescriptor,
   type SafeProviderProfileV4,
+  type TextGenerationImageRequest,
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
@@ -14,6 +18,11 @@ import {
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import { executeProviderOperation } from "../core/operation.js";
+import {
+  DirectMediaDataUrlStopError,
+  prepareDirectMediaDataUrls,
+  type DirectMediaResourceResolver,
+} from "../direct-media/index.js";
 import type {
   ProviderHttpRequestInput,
   ProviderHttpResponse,
@@ -21,12 +30,14 @@ import type {
 } from "../http/contracts.js";
 import {
   llmStreamingDialect,
+  supportsLlmImageInput,
   type LlmProtocolBinding,
 } from "./binding.js";
 import {
   assertBindingMatchesAdapterProfile,
   buildLlmChatRequest,
   buildLlmChatStreamRequest,
+  buildLlmImageChatRequest,
 } from "./request.js";
 import {
   parseLlmChatResponse,
@@ -47,6 +58,7 @@ import {
   pinLlmBinding,
   pinLlmModel,
   pinLlmProfile,
+  pinLlmTextImageRequest,
   pinLlmTextRequest,
 } from "./runtime-snapshot.js";
 
@@ -56,6 +68,7 @@ export {
 } from "./operations.js";
 
 export class LlmTextAdapter implements TextGenerationPort {
+  declare readonly generateWithImages?: NonNullable<TextGenerationPort["generateWithImages"]>;
   readonly #binding: LlmProtocolBinding;
   readonly #dependencies: LlmAdapterDependencies;
   readonly #model: ModelDescriptor;
@@ -86,6 +99,14 @@ export class LlmTextAdapter implements TextGenerationPort {
       this.#binding = binding;
       this.#dependencies = pinnedDependencies;
       this.#operations = new LlmProviderOperations(profile, pinnedDependencies);
+      const resources = pinnedDependencies.resources;
+      if (resources !== undefined && supportsLlmImageInput(binding) &&
+          model.catalog_status !== "pending" && model.capabilities.includes("text")) {
+        const vision = resolveModelCapability(profile, model, "vision");
+        if (vision === "supported" || vision === "unknown" && model.verified && model.input_modalities.includes("image")) {
+          this.generateWithImages = (request, signal) => this.#generateWithImages(request, resources, signal);
+        }
+      }
     } catch {
       throw invalidAdapter();
     }
@@ -107,6 +128,29 @@ export class LlmTextAdapter implements TextGenerationPort {
         false,
       );
     }
+    return this.#generate(request, signal);
+  }
+
+  async #generateWithImages(
+    requestValue: TextGenerationImageRequest,
+    resources: DirectMediaResourceResolver,
+    signal: AbortSignal,
+  ): Promise<TextGenerationResult> {
+    let pinned: TextGenerationImageRequest;
+    try {
+      pinned = pinLlmTextImageRequest(requestValue);
+    } catch {
+      throw new TextGenerationImagesUnavailableError();
+    }
+    const { images, ...request } = pinned;
+    return this.#generate(request, signal, { images, resources });
+  }
+
+  async #generate(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+    inline?: { images: readonly GenerationResourceRef[]; resources: DirectMediaResourceResolver },
+  ): Promise<TextGenerationResult> {
     try {
       this.#assertSelection(request);
       const deadlineAtMs = this.#operations.deadlineAtMs(
@@ -117,19 +161,28 @@ export class LlmTextAdapter implements TextGenerationPort {
         this.#operations.concurrencyKey(),
         this.#profile.limits.concurrency,
         { deadline_at_ms: deadlineAtMs, signal },
-        () => executeProviderOperation({
-          clock: this.#dependencies.clock,
-          operation: () => this.#generateAttempt(request, signal, deadlineAtMs),
-          policy: {
-            deadline_at_ms: deadlineAtMs,
-            initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
-            max_attempts: this.#profile.limits.max_attempts,
-            max_delay_ms: this.#profile.limits.retry_max_delay_ms,
-          },
-          semantics: "non-idempotent-submit",
-          signal,
-          sleeper: createAbortableSleeper(this.#dependencies.clock),
-        }),
+        async () => {
+          const prepared = inline === undefined ? undefined : await this.#prepareImageRequest(
+            request,
+            inline.images,
+            inline.resources,
+            signal,
+            deadlineAtMs,
+          );
+          return executeProviderOperation({
+            clock: this.#dependencies.clock,
+            operation: () => this.#generateAttempt(request, signal, deadlineAtMs, prepared),
+            policy: {
+              deadline_at_ms: deadlineAtMs,
+              initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
+              max_attempts: this.#profile.limits.max_attempts,
+              max_delay_ms: this.#profile.limits.retry_max_delay_ms,
+            },
+            semantics: "non-idempotent-submit",
+            signal,
+            sleeper: createAbortableSleeper(this.#dependencies.clock),
+          });
+        },
       );
     } catch (value) {
       throw this.#operations.remapStopFailure(
@@ -137,6 +190,43 @@ export class LlmTextAdapter implements TextGenerationPort {
         request.correlation_id,
         request.selection.model_id,
       );
+    }
+  }
+
+  async #prepareImageRequest(
+    request: TextGenerationRequest,
+    images: readonly GenerationResourceRef[],
+    resources: DirectMediaResourceResolver,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<ProviderHttpRequestInput> {
+    let urls: readonly string[];
+    try {
+      urls = await prepareDirectMediaDataUrls({
+        build_json: data => ({ prompt: request.prompt, images: [...data] }),
+        clock: this.#dependencies.clock,
+        deadline_at_ms: deadlineAtMs,
+        inputs: images.map(resource => ({ expected_kind: "image", resource })),
+        max_total_decoded_bytes: MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES,
+        resources,
+        signal,
+        task_id: request.task_id,
+      });
+    } catch (error) {
+      if (signal.aborted || error instanceof DirectMediaDataUrlStopError && error.reason === "cancel") {
+        throw this.#operations.failure("CANCELLED", request.correlation_id, request.selection.model_id, "cancel", false);
+      }
+      if (error instanceof DirectMediaDataUrlStopError) {
+        throw this.#operations.failure("TIMEOUT", request.correlation_id, request.selection.model_id, "connect", true);
+      }
+      throw new TextGenerationImagesUnavailableError();
+    }
+    try {
+      return buildLlmImageChatRequest(this.#binding, this.#profile, request,
+        { deadline_at_ms: deadlineAtMs, now_ms: this.#dependencies.clock.now() }, urls);
+    } catch (error) {
+      if (error instanceof TextGenerationImagesUnavailableError) throw error;
+      throw this.#operations.failure("CONFIG_INVALID", request.correlation_id, request.selection.model_id, "configure", false);
     }
   }
 
@@ -271,10 +361,11 @@ export class LlmTextAdapter implements TextGenerationPort {
     request: TextGenerationRequest,
     signal: AbortSignal,
     deadlineAtMs: number,
+    prepared?: ProviderHttpRequestInput,
   ): Promise<TextGenerationResult> {
     let input: ProviderHttpRequestInput;
     try {
-      input = buildLlmChatRequest(
+      input = prepared ?? buildLlmChatRequest(
         this.#binding,
         this.#profile,
         request,

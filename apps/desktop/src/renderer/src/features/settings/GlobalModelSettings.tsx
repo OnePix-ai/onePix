@@ -140,6 +140,7 @@ export function GlobalModelSettings({
     selection: planningChoice?.selection,
     executionConfig: mode === "auto" && outputAllowance === 32768 ? undefined : { schema_version: 1, protocol: "chat-completions", response_format: "json", reasoning: { schema_version: 1, mode, effort: "high" }, max_output_tokens: outputAllowance },
     capability: combination?.state ?? planningChoice?.planning_capability,
+    imageCapability: planningChoice?.image_probe_state,
     rejectionReason: combination?.rejection_reason,
     bindingKey: combination?.execution_fingerprint ?? planningChoice?.planning_verification_key,
     onVerified: async () => {

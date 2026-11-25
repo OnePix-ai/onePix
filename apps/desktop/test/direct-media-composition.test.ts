@@ -22,6 +22,7 @@ import {
   dashScopeVisionParameterValidator,
   klingVideoParameterValidator,
   listTokenPlanReviewedModelDescriptors,
+  modelCapabilityFingerprint,
   openAiImageParameterValidator,
   ProviderConcurrencyRegistry,
   seedanceVideoParameterValidator,
@@ -194,6 +195,30 @@ describe("Utility direct-media composition", () => {
       expect(registration.createVideo!(p.models.find(m => m.capabilities.includes("video"))!, context)).toBeDefined();
       expect(() => registration.createText!(p.models.find(m => m.capabilities.includes("image"))!, context)).toThrow();
     }
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
+  it("composes a verified Agent Plan text model with its image resource resolver", () => {
+    const created = createProfileFromTemplate({ alias: "Agent Plan", profile_id: PROFILE_ID, template_id: "volcengine-agent-plan" });
+    const profile = { ...created, enabled: true, credential_ref: CREDENTIAL_REF };
+    const selected = profile.models.find(model => model.capabilities.includes("text"))!;
+    const snapshot = providerSnapshot({
+      ...profile,
+      models: profile.models.map(model => model !== selected ? model : {
+        ...model,
+        capability_observations: [{
+          schema_version: 1, feature: "vision", state: "supported", source: "probe", reason: "verified-image-input",
+          observed_at: "2026-10-22T00:00:00.000Z", execution_fingerprint: modelCapabilityFingerprint(profile, model),
+        }],
+      }),
+    }, 31);
+    const pinned = snapshot.profiles[0]!;
+    const model = pinned.models.find(entry => entry.model_id === selected.model_id)!;
+    const concurrency = new ProviderConcurrencyRegistry(providerClock());
+    const http = { request: vi.fn() } as unknown as ProviderHttpTransport;
+    const registration = compositionFixture().createRegistration({ profile: pinned, snapshot, concurrency, http });
+    const text = registration.createText!(model, { profile: pinned, snapshot_id: snapshot.snapshot_id, concurrency, http });
+    expect(text.generateWithImages).toBeTypeOf("function");
     expect(http.request).not.toHaveBeenCalled();
   });
 

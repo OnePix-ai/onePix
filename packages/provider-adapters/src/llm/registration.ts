@@ -111,6 +111,7 @@ function createRegistration(
             clock: pinnedDependencies.clock,
             concurrency: context.concurrency,
             http: context.http,
+            ...(pinnedDependencies.resources ? { resources: pinnedDependencies.resources } : {}),
             snapshot_id: context.snapshot_id,
           });
         },

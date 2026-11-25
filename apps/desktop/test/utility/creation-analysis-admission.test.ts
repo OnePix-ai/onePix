@@ -16,7 +16,7 @@ it("pins requested analysis to the original initialization snapshot without retr
   const {snapshot_id:_id,...body}=original,selection=original.agent_defaults.planning!;
   const snapshot=createProviderConfigSnapshot({...body,profiles:body.profiles.map(profile=>({...profile,models:profile.models.map(model=>({...model,capabilities:["text" as const,"vision" as const],input_modalities:["text" as const,"image" as const]}))})),defaults:{vision:selection}});
   let snapshots=0;
-  const entry=new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,metadata,tasks,workspaces,artifacts,analysisSnapshot:async()=>{snapshots++;return snapshot;},kernel:{cancel:async()=>{},startWithAcceptance:forbidden},snapshots:{retainForTasks:forbidden}});
+  const entry=new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,metadata,tasks,workspaces,artifacts,analysisSnapshot:async()=>{snapshots++;return {snapshot};},kernel:{cancel:async()=>{},startWithAcceptance:forbidden},snapshots:{retainForTasks:forbidden}});
   const service=new CreationTaskSessionService({entry,clock,metadata,planner:{approve:forbidden,cancel:forbidden,get:forbidden,plan:forbidden,recoverGenerate:forbidden,reject:forbidden}});
   const request={schema_version:1 as const,task_session_id:`task_session_${"b".repeat(26)}`,idempotency_key:`task_session_operation_${"b".repeat(26)}`,display_title:"Analyze local source",output_policy:"global" as const,creation_authorization:{schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["asset.analysis" as const,"creation.compose" as const],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}},analysis:{schema_version:1 as const,modes:["vision" as const],limits:{...DEFAULT_CREATION_ANALYSIS_LIMITS,max_duration_ms:30000}}}};
   await service.createAgent(request);
@@ -62,11 +62,56 @@ it("pins the current analysis models for a new authorization when the previous c
     budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" as const } },
     analysis: { schema_version: 1 as const, modes: ["vision" as const], limits: DEFAULT_CREATION_ANALYSIS_LIMITS },
   };
-  const entry = { dependencies: { analysisSnapshot: async () => snapshot } } as DesktopCreationEntry;
+  const entry = { dependencies: { analysisSnapshot: async () => ({ snapshot }) } };
   const request = { task_session_id, work_id: original.work_id, scope, authorization, original };
   await expect(captureCreationAnalysisScope(entry, request)).resolves.toMatchObject({
     selections: { vision: selection }, snapshot: { id: snapshot.snapshot_id, value: snapshot },
   });
   expect(original.snapshot?.digest).toBe(intentDigest(original.snapshot?.value));
   await expect(captureCreationAnalysisScope(entry, { ...request, work_id: "different-work" })).rejects.toThrow("creation_analysis_original_scope_changed");
+});
+
+it("pins an automatically resolved vision model without adding a global default", async () => {
+  const { captureCreationAnalysisProviderSnapshot, captureCreationAnalysisScope } = await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-analysis-authority.js");
+  const baseline = creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:forbidden}).state.current;
+  const { snapshot_id: _id, ...body } = baseline;
+  const automaticVision = baseline.agent_defaults.planning!;
+  const snapshot = createProviderConfigSnapshot({
+    ...body, defaults: {}, profiles: body.profiles.map(profile => ({
+      ...profile, models: [
+        { ...profile.models[0]!, model_id: "pending", verified: false, capabilities: ["vision"], input_modalities: ["image"] },
+        ...profile.models.map(model => ({
+          ...model, capabilities: ["text", "vision"] as const, input_modalities: ["text", "image"] as const,
+        })),
+      ],
+    })),
+  });
+  const authorization = {
+    schema_version: 1 as const, execution_policy: { mode: "direct" as const },
+    capabilities: ["asset.analysis" as const],
+    budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" as const } },
+    analysis: { schema_version: 1 as const, modes: ["vision" as const], limits: DEFAULT_CREATION_ANALYSIS_LIMITS },
+  };
+  const catalog = snapshot.profiles.flatMap(profile =>
+    profile.models.map(model => ({ profile_id: profile.profile_id, alias: profile.alias, model })));
+  const attempts: string[] = [];
+  const entry = { dependencies: { analysisSnapshot: async (options: { automaticVision: boolean }) =>
+    captureCreationAnalysisProviderSnapshot({
+      snapshot,
+      catalog: ["pending", "model-a", "model-b"].map(id => catalog.find(row => row.model.model_id === id)!),
+      resolveVision(selection) {
+        attempts.push(selection.model_id);
+        if (selection.model_id !== automaticVision.model_id) throw Error("Vision adapter is unavailable");
+        return { analyze: forbidden };
+      },
+    }, options),
+  } };
+  const scope = await captureCreationAnalysisScope(entry, {
+    task_session_id: `task_session_${"c".repeat(26)}`,
+    work_id: "analysis-work", scope: { kind: "global" }, authorization,
+  });
+  expect(scope?.selections.vision).toEqual(automaticVision);
+  expect(scope?.snapshot?.value).toEqual(snapshot);
+  expect(snapshot.defaults.vision).toBeUndefined();
+  expect(attempts).toEqual(["model-a", "model-b"]);
 });

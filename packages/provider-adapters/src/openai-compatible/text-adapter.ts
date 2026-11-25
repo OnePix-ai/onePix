@@ -20,6 +20,7 @@ export type OpenAiCompatibleAdapterDependencies = LlmAdapterDependencies;
 
 export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
   readonly #delegate: LlmTextAdapter;
+  declare readonly generateWithImages?: NonNullable<TextGenerationPort["generateWithImages"]>;
 
   constructor(
     profile: SafeProviderProfileV4,
@@ -39,6 +40,9 @@ export class OpenAiCompatibleTextAdapter implements TextGenerationPort {
         OPENAI_COMPATIBLE_BINDING,
         pinnedDependencies,
       );
+      if (this.#delegate.generateWithImages !== undefined) {
+        this.generateWithImages = this.#delegate.generateWithImages;
+      }
     } catch {
       throw new TypeError("OpenAI-compatible adapter configuration is invalid");
     }

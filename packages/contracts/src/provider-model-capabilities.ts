@@ -11,7 +11,7 @@ import {
 export const providerModelCapabilityProbeRequestV1Schema = z.object({
   probe_authorization: z.object({
     allow_unknown_cost: z.literal(true),
-    max_calls: z.literal(1),
+    max_calls: z.union([z.literal(1), z.literal(2)]),
   }).strict(),
   execution_config: textExecutionConfigV1Schema.optional(),
   reuse_verified: z.literal(true).optional(),
@@ -23,6 +23,7 @@ export const providerModelCapabilityProbeRequestV1Schema = z.object({
 export const providerModelCapabilityProbeResultV1Schema = z.object({
   model_id: modelIdSchema,
   observation: modelCapabilityObservationV1Schema,
+  vision_observation: modelCapabilityObservationV1Schema.refine(value => value.feature === "vision").optional(),
   profile_id: providerProfileIdSchema,
   schema_version: z.literal(1),
   snapshot_id: providerSnapshotIdSchema,

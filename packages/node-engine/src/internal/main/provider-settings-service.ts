@@ -115,6 +115,7 @@ export interface PersistentProviderSettingsServiceContract {
     profileId: ProviderProfileId,
     modelId: string,
     observation: ModelCapabilityObservationV1,
+    additionalObservation?: ModelCapabilityObservationV1,
   ): Promise<PreparedProviderSettingsUpdate>;
   prepareModelRefresh?(
     profileId: ProviderProfileId,
@@ -269,11 +270,13 @@ implements PersistentProviderSettingsServiceContract {
     profileId: ProviderProfileId,
     modelId: string,
     observation: ModelCapabilityObservationV1,
+    additionalObservation?: ModelCapabilityObservationV1,
   ): Promise<PreparedProviderSettingsUpdate> {
     return this.#enqueue(async () => {
       const current = this.#current.profiles.find((profile) => profile.profile_id === profileId);
       if (current === undefined) throw profileNotFound();
-      const profile = applyModelCapabilityObservation(current, modelId, observation);
+      const observed = applyModelCapabilityObservation(current, modelId, observation);
+      const profile = additionalObservation === undefined ? observed : applyModelCapabilityObservation(observed, modelId, additionalObservation);
       return this.#prepareCandidate(profile, {
         ...snapshotBody(this.#current),
         profiles: this.#current.profiles.map((entry) => entry.profile_id === profileId ? profile : entry),

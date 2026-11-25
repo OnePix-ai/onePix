@@ -487,6 +487,7 @@ export const rendererProviderProfileSchema = z.object({
   ...providerProfileFields,
   models: z.array(modelDescriptorSchema.extend({
     planning_capability: modelCapabilityStateSchema.optional(),
+    image_probe_state: modelCapabilityStateSchema.optional(),
     planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
     planning_configurations: planningVerificationConfigurationsSchema.optional(),
   })).max(10_000),

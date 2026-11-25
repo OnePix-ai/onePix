@@ -835,6 +835,13 @@ export class CreationRunner {
           const catalogScope = state.session.project_id ? {kind:"project" as const,project_id:state.session.project_id} : {kind:"global" as const};
           if (catalog.after_revision !== cursor || !sameResourceScope(catalog.scope,catalogScope)) throw Error("creation_catalog_binding_mismatch");
           applied = parseCreationAppliedResources(resources.applied_resources);
+          const latestUser = retainedHistory.latestUser;
+          const currentFeedback = latestUser?.payload.type === "user.message" && latestUser.sequence === trustedSequence
+            ? latestUser.payload : undefined;
+          const activation = resources.activated_intent_context;
+          const hasCurrentUserContext = currentFeedback !== undefined || latestUser?.payload.type === "user.message" &&
+            activation?.user_event_id === latestUser.event_id && activation.activation_sequence === trustedSequence &&
+            activation.work_id === state.document.id;
           const messageEvents = events.filter(event => event.payload.type === "user.message" || event.payload.type === "control.notice");
           const messagesWith = (responses: readonly Event[]): CreationTurnV2["messages"] =>
             [...messageEvents, ...responses].sort((a,b) => a.sequence - b.sequence).map(event => {
@@ -843,7 +850,9 @@ export class CreationRunner {
                 return {role:"assistant",text:payload.text,previews:payload.verified_previews};
               }
               if (payload.type !== "user.message" && payload.type !== "control.notice") throw Error("creation_message_projection_mismatch");
-              return {role:"user",text:payload.text,previews:[],...(event.sequence===trustedSequence&&payload.type==="user.message"&&payload.images?.length?{images:payload.images}:{})};
+              const currentImages = hasCurrentUserContext && event.event_id === latestUser?.event_id &&
+                payload.type === "user.message" ? payload.images : undefined;
+              return {role:"user",text:payload.text,previews:[],...(currentImages?.length?{images:currentImages}:{})};
             });
           const messages = messagesWith([]);
           // Seed evicted exact reads first; ordinary events then restore their real order.
@@ -885,13 +894,6 @@ export class CreationRunner {
           const { scope, project_id, current_stage, phase, execution_policy } = state.session;
           const planningObservation=retainedHistory.planningObservation;
           const preflight=planningObservation?.payload.type==="planning.preflight" && planningObservation.document_revision===state.document.revision && planningObservation.stage===current_stage && planningObservation.payload.work_id===state.document.id ? planningObservation.payload : undefined;
-          const latestUser = retainedHistory.latestUser;
-          const currentFeedback = latestUser?.payload.type === "user.message" && latestUser.sequence === trustedSequence
-            ? latestUser.payload : undefined;
-          const activation = resources.activated_intent_context;
-          const hasCurrentUserContext = currentFeedback !== undefined || latestUser?.payload.type === "user.message" &&
-            activation?.user_event_id === latestUser.event_id && activation.activation_sequence === trustedSequence &&
-            activation.work_id === state.document.id;
           const feedbackFocus = currentFeedback && await feedbackFocusForState(state, currentFeedback, this.#d.sessions.store);
           const productionContinuation = projectProductionContinuation(state);
           turn = parseCreationTurn({ schema_version: 2, task_session_id: id, ...(feedbackPending && outputRepair && outputRepair.trusted_sequence === trustedSequence && outputRepair.context_digest === await digest(outputContext(state)) ? { output_feedback: outputRepair.feedback } : {}), scope, ...(project_id ? { project_id } : {}), current_stage, phase, execution_policy, document: JSON.parse(canonicalCreationValue(state.document)), current_work_ref:{id:state.document.id,revision:state.document.revision,digest:await digest(state.document,canonicalCreationValue)}, ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),

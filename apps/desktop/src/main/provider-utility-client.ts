@@ -440,6 +440,8 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
     modelId: string,
     signal: AbortSignal,
     executionConfig?: TextExecutionConfigV1,
+    verifyVision?: boolean,
+    reuseVerified?: boolean,
   ): Promise<ProviderModelCapabilityProbeResultV1> {
     if (signal.aborted) throw clientError("CANCELLED");
     let snapshotId: ProviderSnapshotId;
@@ -454,18 +456,19 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       (metadata) => ({
         ...metadata,
         ...(executionConfig === undefined ? {} : { execution_config: executionConfig }),
-        probe_authorization: { allow_unknown_cost: true, max_calls: 1 },
+        ...(verifyVision && reuseVerified ? { reuse_verified: true as const } : {}),
+        probe_authorization: { allow_unknown_cost: true, max_calls: verifyVision ? 2 : 1 },
         model_id: modelId,
         profile_id: profileId,
         type: "provider.model-capability-probe",
       }),
       signal,
-      Math.min(Math.max(this.#dependencies.requestTimeoutMs, 35_000), 60_000),
+      verifyVision ? 65_000 : Math.min(Math.max(this.#dependencies.requestTimeoutMs, 35_000), 60_000),
     );
     if (
       event.type !== "provider.model-capabilities-probed" ||
       event.profile_id !== profileId || event.model_id !== modelId ||
-      event.snapshot_id !== snapshotId
+      event.snapshot_id !== snapshotId || (!verifyVision && event.vision_observation !== undefined)
     ) throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");
     try {
       if (this.#dependencies.currentSnapshot().snapshot_id !== snapshotId) {
@@ -474,10 +477,12 @@ export class ProviderUtilityClient implements ProviderUtilityClientContract {
       const result = providerModelCapabilityProbeResultV1Schema.parse({
         model_id: event.model_id,
         observation: event.observation,
+        ...(event.vision_observation === undefined ? {} : { vision_observation: event.vision_observation }),
         profile_id: event.profile_id,
         schema_version: event.schema_version,
         snapshot_id: event.snapshot_id,
       });
+      if (result.vision_observation) Object.freeze(result.vision_observation);
       return Object.freeze({ ...result, observation: Object.freeze(result.observation) });
     } catch {
       throw clientError("PROVIDER_UTILITY_INVALID_RESPONSE");

@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { assetPreparationDocumentSchema, assetPreparationPlanSchema, taskSessionSchema, videoCreationDocumentSchema } from "@onepix/domain";
+import { assetPreparationDocumentSchema, assetPreparationPlanSchema, DEFAULT_CREATION_ANALYSIS_LIMITS, taskSessionSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import { FileTaskSessionStore, FileWorkspaceOwnerStore, FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
 import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
 import { WorkspaceHost } from "../src/main/workspace-host.js";
@@ -30,7 +30,7 @@ import type {TextGenerationRequest,TextGenerationResult} from "@onepix/model-por
 const scope = { kind: "global" as const };
 const id = `task_session_${"f".repeat(26)}`;
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false,directory=false,asset=false) {
+async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false,directory=false,asset=false, visionByteLimit?: number) {
  const temporary = await realpath(await mkdtemp(join(tmpdir(), "onepix-creation-file-")));
  const root = join(temporary,"agent"), tasksRoot = join(temporary,"tasks"), workspace = join(temporary,"workspace");
  await mkdir(workspace,{recursive:true});
@@ -48,7 +48,7 @@ async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用�
  const entry = new DesktopCreationEntry({root,sourceTasksRoot:tasksRoot,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts,kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("paid calls forbidden");}},snapshots:{retainForTasks:async()=>{throw Error("paid calls forbidden");}}});
  const composition={schema_version:3 as const,source_selections:{knowledge:[],skills:[]},file_references:existing?[]:[reference]};
  const document=asset?assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:"work-files",revision:0,brief:{title:"Views",objective:"Prepare referenced views",language:"en"},artifacts:[],packages:[],resource_bindings:[]}):videoCreationDocumentSchema.parse({schema_version:2,work_kind:"video",id:"work-files",revision:0,brief:{title:"Film",objective:"Read selected source",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
- await entry.controller.create({operation_id:"initialize-files",task_session_id:id,kind:"agent",display_title:"Film",output_policy:"global",scope:"global",document,agent_composition:composition,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:4,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}});
+ await entry.controller.create({operation_id:"initialize-files",task_session_id:id,kind:"agent",display_title:"Film",output_policy:"global",scope:"global",document,agent_composition:composition,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:4,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},...(visionByteLimit===undefined?{}:{analysis_scope:{schema_version:1,task_session_id:id,work_id:document.id,scope,source_policy:"current-work-committed-snapshots",modes:["vision"],selections:{},limits:{...DEFAULT_CREATION_ANALYSIS_LIMITS,max_source_bytes:visionByteLimit}}})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:"global",agent_composition:composition,agent_session_ids:[],run_task_ids:[]}),null);
  if(existing){reference=await service.capture({scope,node_id:node.node_id,task_session_id:id});const current=(await metadata.get(id))!;await metadata.save(taskSessionSchema.parse({...current,revision:current.revision+1,agent_composition:{...composition,file_references:[reference]}}),current.revision);}
  return {temporary,root,tasksRoot,workspace,files,authority,service,reference,resources,artifacts,entry,metadata,bytes};
@@ -199,6 +199,44 @@ it.each(["file picker", "message attachment"] as const)("shares a locked %s port
   await f.authority.updateGrant(id, grant.revision, grant.writable_prefixes, false, false, [{ schema_version: 1, path: "portrait.png", read: false }]);
   await expect(resolvePlanningImage()).rejects.toThrow("file_reference_access_denied");
   await expect(owner.assertConditioningOwner(admission, reference, signal)).rejects.toThrow("file_reference_access_denied");
+ }
+});
+
+it.each(["inline", "partial-budget", "text-only", "no-vision-grant", "unavailable"] as const)("routes only authorized current message screenshots to the Creator decision (%s)", async mode => {
+ const otherImage = mode === "partial-budget" ? createCanvas(2, 1).toBuffer("image/png") : undefined;
+ const visionByteLimit = mode === "no-vision-grant" ? undefined : otherImage ? Math.max(PNG.length, otherImage.length) : DEFAULT_CREATION_ANALYSIS_LIMITS.max_source_bytes;
+ const f = await fixture(undefined, undefined, false, false, false, visionByteLimit);
+ const signal = new AbortController().signal;
+ f.entry.dependencies.fileReferences = { materialize: (session, reference, active) => f.service.materialize(session, reference, active) };
+ const reference = await f.service.importImage({task_session_id:id,media_type:"image/png",base64:PNG.toString("base64")}, signal);
+ const {resource} = await f.service.materialize(id, reference, signal);
+ const images = [{reference,media_type:"image/png" as const}];
+ if (otherImage) images.push({reference:await f.service.importImage({task_session_id:id,media_type:"image/png",base64:otherImage.toString("base64")}, signal),media_type:"image/png"});
+ const calls: { options: import("@onepix/agent-contracts").CreationDecisionOptions; turn: import("@onepix/agent-contracts").CreationTurnV2 }[] = [];
+ const runtime = creationModelFixture({
+  capabilities:{structured_json:true,native_tool_calls:false,vision:mode!=="text-only"},
+  fitsContext:()=>true,
+  async decide(turn, options) {
+   calls.push({turn,options});
+   return {schema_version:2,type:"reply",assistant_message:"Reviewed request",rolling_summary:"Reviewed request"};
+  },
+ }).runtime;
+ const skill = await loadCurrentScriptToVideoSkill();
+ f.entry.controller.dependencies.runners = new DesktopCreationRunnerFactory({entry:f.entry,runtime,catalogChanges:async()=>catalogFixture(0),commands:async()=>[],skills:{resolve:()=>skill},verifyArtifact:async()=>undefined});
+ await f.entry.controller.send({task_session_id:id,event_id:"look-at-screenshot",text:"Read this screenshot",images});
+ if (mode === "unavailable") await rename(join(f.tasksRoot, resource.task_id, "resources", `${resource.digest}.bin`), join(f.temporary, "retained-screenshot.png"));
+ const result = await f.entry.controller.continue({task_session_id:id,continuation_id:"look-at-screenshot",model_call_limit:2,tool_call_limit:0,signal});
+ if ("cause" in result && result.cause) throw result.cause;
+ expect(result).toMatchObject({status:"yielded",reason:"reply"});
+ expect(calls).toHaveLength(1);
+ if (mode === "inline" || mode === "partial-budget") expect(calls[0]!.options.message_images).toEqual([{reference_id:reference.id,resource}]);
+ else expect(calls[0]!.options).not.toHaveProperty("message_images");
+ if (mode !== "unavailable") expect(calls[0]!.turn.file_references).toEqual(expect.arrayContaining(images.map(image => expect.objectContaining({reference:image.reference}))));
+ if (mode === "inline") {
+  await f.entry.controller.send({task_session_id:id,event_id:"plain-follow-up",text:"Continue with a plain message"});
+  await f.entry.controller.continue({task_session_id:id,continuation_id:"plain-follow-up",model_call_limit:2,tool_call_limit:0,signal});
+  expect(calls).toHaveLength(2);
+  expect(calls[1]!.options).not.toHaveProperty("message_images");
  }
 });
 

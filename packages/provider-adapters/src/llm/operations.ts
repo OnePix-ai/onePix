@@ -9,6 +9,7 @@ import {
 
 import { createProviderFailure } from "../core/failure.js";
 import { readTextOutputDiagnostic } from "../core/text-output-diagnostic.js";
+import type { DirectMediaResourceResolver } from "../direct-media/index.js";
 import {
   ProviderConcurrencyRegistry,
   type ProviderSemaphoreClock,
@@ -26,6 +27,7 @@ export interface LlmAdapterDependencies {
   readonly http: Pick<ProviderHttpTransport, "request"> &
     Partial<Pick<ProviderHttpTransport, "consumeStream">>;
   readonly snapshot_id: ProviderSnapshotId;
+  readonly resources?: DirectMediaResourceResolver;
 }
 
 export function snapshotLlmAdapterDependencies(
@@ -44,10 +46,9 @@ export function snapshotLlmAdapterDependencies(
     const expected = ["clock", "concurrency", "http", "snapshot_id"] as const;
     const keys = Reflect.ownKeys(value);
     if (
-      keys.length !== expected.length ||
       keys.some((key) =>
         typeof key !== "string" ||
-        !expected.some((name) => name === key)
+        (key !== "resources" && !expected.some((name) => name === key))
       )
     ) {
       throw invalidAdapter();
@@ -56,10 +57,12 @@ export function snapshotLlmAdapterDependencies(
     const concurrency = ownEnumerableData(value, "concurrency");
     const http = ownEnumerableData(value, "http");
     const snapshotId = ownEnumerableData(value, "snapshot_id");
+    const resources = keys.includes("resources") ? ownEnumerableData(value, "resources") : undefined;
     if (
       !isProviderClock(clock) ||
       !(concurrency instanceof ProviderConcurrencyRegistry) ||
-      !isProviderHttp(http)
+      !isProviderHttp(http) ||
+      (resources !== undefined && !isDirectMediaResourceResolver(resources))
     ) {
       throw invalidAdapter();
     }
@@ -67,6 +70,7 @@ export function snapshotLlmAdapterDependencies(
       clock,
       concurrency,
       http,
+      ...(resources === undefined ? {} : { resources }),
       snapshot_id: providerSnapshotIdSchema.parse(snapshotId),
     });
   } catch {
@@ -236,6 +240,10 @@ function isProviderHttp(
   value: unknown,
 ): value is Pick<ProviderHttpTransport, "request"> {
   return value !== null && typeof value === "object" && hasDataMethod(value, "request");
+}
+
+function isDirectMediaResourceResolver(value: unknown): value is DirectMediaResourceResolver {
+  return value !== null && typeof value === "object" && hasDataMethod(value, "resolve");
 }
 
 function hasDataMethod(value: object, name: string): boolean {

@@ -1,2 +1,2 @@
 export { modelCapabilityFingerprint, resolveModelCapability, normalizeModelCapabilityEvidence } from "./evidence.js";
-export { verifyModelJsonObjectCapability } from "./probe.js";
+export { modelImageProbeState, verifyModelJsonObjectCapability, verifyModelVisionCapability } from "./probe.js";

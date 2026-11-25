@@ -35,8 +35,10 @@ export function applyModelCapabilityObservation(
   const matching = profile.models.filter((model) => model.model_id === modelId);
   const model = matching[0];
   if (matching.length !== 1 || model === undefined ||
-      observation.feature !== "json_object" || observation.source !== "probe" ||
+      (observation.feature !== "json_object" && observation.feature !== "vision") || observation.source !== "probe" ||
       observation.state === "unknown" ||
+      (observation.feature === "vision" && (observation.execution_config !== undefined ||
+        observation.reason !== (observation.state === "supported" ? "verified-image-input" : "unsupported-image-input"))) ||
       observation.execution_fingerprint !== modelCapabilityFingerprint(profile, model, observation.execution_config)) {
     throw new TypeError("Provider capability observation is invalid");
   }

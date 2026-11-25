@@ -8,6 +8,7 @@ import {
   correlationIdSchema,
   generationCapabilitySelectionSchema,
   generationDiagnosticSchema,
+  generationResourceRefSchema,
   generationTaskIdSchema,
   strictJsonValueSchema,
   type StrictJsonValue,
@@ -21,6 +22,8 @@ export { managedToolNameSchema, type ManagedToolName };
 
 const maxPromptBytes = 1_024 * 1_024;
 export const MAX_TEXT_GENERATION_STREAM_DELTA_BYTES = 64 * 1_024;
+export const MAX_TEXT_GENERATION_IMAGES = 8;
+export const MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES = 9 * 1_024 * 1_024;
 const maxOutputTokens = 32_768;
 
 export const textTokenUsageSchema = z.object({
@@ -55,6 +58,29 @@ export const textGenerationRequestSchema = z.object({
   temperature: z.number().finite().min(0).max(2),
 }).strict();
 export type TextGenerationRequest = z.infer<typeof textGenerationRequestSchema>;
+
+export const textGenerationImageRequestSchema = textGenerationRequestSchema.extend({
+  images: z.array(generationResourceRefSchema).min(1).max(MAX_TEXT_GENERATION_IMAGES),
+}).superRefine((request, context) => {
+  for (const [index, image] of request.images.entries()) {
+    if (image.task_id !== request.task_id || ("kind" in image && image.kind !== "image")) {
+      context.addIssue({
+        code: "custom",
+        message: "Inline image resources must be images owned by the generation task",
+        path: ["images", index],
+      });
+    }
+  }
+});
+export type TextGenerationImageRequest = z.infer<typeof textGenerationImageRequestSchema>;
+
+/** Inline image preparation failed locally before any provider request was sent. */
+export class TextGenerationImagesUnavailableError extends Error {
+  constructor() {
+    super("Inline images are unavailable");
+    this.name = "TextGenerationImagesUnavailableError";
+  }
+}
 
 const textGenerationResultShape = {
   reported_model_id: reportedModelIdSchema,
@@ -111,6 +137,10 @@ export interface TextGenerationPort {
     request: TextGenerationRequest,
     signal: AbortSignal,
   ): Promise<TextGenerationResult>;
+  readonly generateWithImages?: ((
+    request: TextGenerationImageRequest,
+    signal: AbortSignal,
+  ) => Promise<TextGenerationResult>) | undefined;
   stream?(
     request: TextGenerationRequest,
     signal: AbortSignal,

@@ -82,7 +82,7 @@ import {createCreationMediaInspectCommand} from "./task-session/creation-media-i
 import {DesktopPipelineProducedOutput} from "./composition/pipeline-produced-output.js";
 import {createCreationArtifactVerifier} from "./task-session/creation-artifact-verifier.js";
 import {UtilityDocumentExtraction} from "./document-runtime.js";
-import {originalCreationAnalysisScope} from "./task-session/creation-analysis-authority.js";
+import {captureCreationAnalysisProviderSnapshot,originalCreationAnalysisScope} from "./task-session/creation-analysis-authority.js";
 import {createUtilityAssetAnalysisTaskServiceFactory,verifyCreationAnalysis} from "./task-session/creation-asset-analysis.js";
 import {createCreationProviderAccounting} from "./task-session/creation-provider-accounting.js";
 import {createCreationProviderRecovery} from "./task-session/creation-provider-recovery.js";
@@ -698,6 +698,7 @@ const providerHost = new UtilityProviderHost({
   createHttpTransport: createProviderHttpTransport,
   credentialResolver: credentialBridge,
   directMedia,
+  textImageResources: directMediaResources,
   directSpeech: {
     finalizer: directSpeechFinalizer,
     http: directSpeechHttp,
@@ -1273,7 +1274,15 @@ const creationEntry = new DesktopCreationEntry({
   fileReferences:{materialize:async(session_id,reference,signal)=>{if(!creatorWorkspace.fileReference)throw Error("file_reference_native_owner_unavailable");return creationFileContextSchema.parse(await creatorWorkspace.fileReference({session_id,reference},signal));}},cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,seriesRecovery,ownership:executionOwnership,series:{resumeSupplement:(...args)=>seriesSupplement.resume(...args),resumeEpisodes:(...args)=>seriesHost.episodeResume.run(...args),resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>!("kind" in admission.request)&&shortDramaPipelineInputSchema.parse(admission.request.input).retained_export
   ? retainedExport.verify(admission,output,signal)
   : dramaDelivery.verify(admission,output,signal),verifyAsset:(admission,output,signal)=>assetDelivery.verify(admission,output,signal)},analysis:{source:async(id,artifact,signal)=>await productionWorkView.analysisSource(id,artifact,signal)??workspaceAssetAnalysis.source(id,artifact,signal),verifySource:async(admission,source,signal,mode)=>await workspaceAssetAnalysis.source(admission.task_session_id,source.artifact,signal)?workspaceAssetAnalysis.verify(admission,source,signal,mode):productionWorkView.verifyAnalysisSource(admission,source,signal,mode),verify:(admission,output)=>verifyCreationAnalysis({entry:()=>creationEntry,resources:taskResourceStore},admission,output)},
-  analysisSnapshot:async()=>{const lease=providerHost.retainCurrent();try{return lease.snapshot;}finally{lease.release();}},root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,productionRequests,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);},resolve:(ref,signal)=>taskResourceResolver.resolve(ref,signal),retain:(taskId,value)=>taskResourceStore.putJson(taskId,value)},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:async(task,from,proposed,signal)=>{await creationFonts.verifyChanged(task.task_session_id,from.style_selection,proposed.style_selection,signal);await creationResourceAccess.validateBindings(task,from,proposed,signal);},get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
+  analysisSnapshot: async (options) => {
+    const lease = providerHost.retainAgentCurrent();
+    try {
+      return captureCreationAnalysisProviderSnapshot(lease, options);
+    } finally {
+      lease.release();
+    }
+  },
+  root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,productionRequests,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);},resolve:(ref,signal)=>taskResourceResolver.resolve(ref,signal),retain:(taskId,value)=>taskResourceStore.putJson(taskId,value)},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:async(task,from,proposed,signal)=>{await creationFonts.verifyChanged(task.task_session_id,from.style_selection,proposed.style_selection,signal);await creationResourceAccess.validateBindings(task,from,proposed,signal);},get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
 creationEntry.dependencies.finalizedComposition = {
   verify: (parent, output, signal) => creationCompositionHost.completed.verifyStoppedPublication(parent, output, signal),
   replay: checkpoint => creationCompositionLocal.replayFinalized(checkpoint, () => coordinator.resume(checkpoint.task_id)),

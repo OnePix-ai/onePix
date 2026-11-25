@@ -112,24 +112,25 @@ it("anchors only the durable user message when a later host control notice is pr
  expect(s.turns[0]!.messages.at(-1)?.text).toBe("Creation capability unavailable: creator_unavailable");
 });
 it.each(["exact", "unverified", "foreign-user", "foreign-work", "later-continue", "later-cancel"] as const)(
-  "uses native context and the prior reply after the exact authenticated intent activation (%s)", async condition => {
+  "uses native context, images and the prior reply after the exact authenticated intent activation (%s)", async condition => {
     const clarification="Use the blue rope or the green rope?";
     const s=await setup([{...reply(),assistant_message:clarification},reply()]);
     expect(await s.run()).toMatchObject({reason:"reply"});
     const userEvent="actual_choice",answer="The second one";
-    await s.runner.message({task_session_id:id,event_id:userEvent,text:answer});
+    const images = [{ reference: { schema_version: 1, id: `agent_file_${"a".repeat(32)}`, digest: "b".repeat(64), display_name: "choice.png", kind: "image", scope: { kind: "global" } }, media_type: "image/png" }] as const;
     const state=(await s.sessions.get(id))!;
-    const control=async(event_id:string,text:string,restart_recovery?:true)=>{
+    const append = async (event_id: string, payload: CreationJournalEventV2["payload"]) => {
       const head=(await s.journal.readHead(id))!;
       return (await s.journal.append(creationJournalEventSchema.parse({
         schema_version:2,task_session_id:id,event_id,sequence:head.event_count,timestamp:clock.now().toISOString(),
         stage:state.session.current_stage,document_revision:state.document.revision,
-        payload:{type:"control.notice",text,...(restart_recovery?{restart_recovery}:{})},
+        payload,
       }),head.revision)).event;
     };
-    const activation=await control("activated_intent",`Creation intent grant: task_session_operation_${"i".repeat(26)} ${"a".repeat(64)}`);
-    if(condition==="later-continue")await control("later_control","Continue creation: original",true);
-    if(condition==="later-cancel")await control("later_control","The user cancelled future progression.");
+    await append(userEvent, {type:"user.message",text:answer,images:[...images]});
+    const activation=await append("activated_intent",{type:"control.notice",text:`Creation intent grant: task_session_operation_${"i".repeat(26)} ${"a".repeat(64)}`});
+    if(condition==="later-continue")await append("later_control",{type:"control.notice",text:"Continue creation: original",restart_recovery:true});
+    if(condition==="later-cancel")await append("later_control",{type:"control.notice",text:"The user cancelled future progression."});
     const resolve=s.dependencies.resources.resolve;
     const outcome={status:"failed" as const,error:{code:"MEDIA_ENCODE_FAILED" as const,retryable:true}};
     s.dependencies.resources.resolve=async(...args)=>({
@@ -148,6 +149,7 @@ it.each(["exact", "unverified", "foreign-user", "foreign-work", "later-continue"
     expect(await s.run("accepted_intent")).toMatchObject({reason:"reply"});
     const turn=s.turns.at(-1)!;
     expect(turn.current_user_request).toMatchObject({event_id:userEvent,text:answer});
+    expect(turn.messages.find(message=>message.role==="user"&&message.text===answer)?.images).toEqual(condition==="exact"?images:undefined);
     expect(turn.native_outcome).toEqual(condition==="exact"?outcome:undefined);
     expect(turn.messages.some(message=>message.role==="assistant"&&message.text===clarification)).toBe(condition==="exact");
     expect(s.counts()).toEqual({reads:0,submits:0});

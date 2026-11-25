@@ -85,6 +85,16 @@ it("keeps Agent planning available with all reviewed default OpenAI Image models
     .toEqual(visual.models.map(model => model.model_id).sort());
 });
 
+it("projects pending screenshot input verification alongside an already verified planning model", async () => {
+  const f = fixture([{id:"entry-model", state:"supported"}], "entry-model");
+  expect(await f.factory.availability()).toMatchObject({ available: true, capability_catalog: [expect.objectContaining({
+    model_id: "entry-model",
+    planning_capability: "supported",
+    image_probe_state: "unknown",
+  })] });
+  expect(f.state.generated).toBe(0);
+});
+
 it.each(["discovered", "stored"] as const)("admits a %s DeepSeek planning default for an actual request while retaining unknown evidence", async source => {
   const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
     object: "list", data: [{ object: "model", id: "deepseek-v4.1-flash-1017" }],

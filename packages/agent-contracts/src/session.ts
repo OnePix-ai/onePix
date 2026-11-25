@@ -1,5 +1,5 @@
 import {directVideoConfigurationSchema, type DirectVideoConfiguration} from "@onepix/model-ports/direct-video-configuration";
-import type { VideoGenerationInput } from "@onepix/model-ports";
+import { modelCapabilityStateSchema, type ModelCapabilityState, type VideoGenerationInput } from "@onepix/model-ports";
 import { speechConfigurationSchema, type SpeechConfiguration } from "@onepix/model-ports/speech-configuration";
 import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports/text-reasoning";
 import {portableJsonSchemaFromZod} from "./portable-json-schema.js";
@@ -159,6 +159,7 @@ export interface AgentCapabilityCatalogEntryV1 {
   readonly video_input_roles?:readonly VideoGenerationInput["kind"][]|undefined;
   readonly supports_structured_json?: boolean | undefined;
   readonly planning_capability?: "unknown" | "supported" | "unsupported" | undefined;
+  readonly image_probe_state?: ModelCapabilityState | undefined;
   readonly planning_verification_key?: string | undefined;
   readonly planning_configurations?: PlanningVerificationConfigurations | undefined;
   readonly alias: string;
@@ -200,6 +201,7 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   video_input_roles:z.array(z.enum(["first_frame","last_frame","first_clip","reference_image","reference_video","reference_audio","driving_audio","driving_audio_left","driving_audio_right"])).max(9).refine(roles=>new Set(roles).size===roles.length,"Video input roles must be unique").optional(),
   supports_structured_json: z.boolean().optional(),
   planning_capability: z.enum(["unknown", "supported", "unsupported"]).optional(),
+  image_probe_state: modelCapabilityStateSchema.optional(),
   planning_verification_key: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   planning_configurations: planningVerificationConfigurationsSchema.optional(),
   alias: capabilityCatalogDisplayNameSchema,
