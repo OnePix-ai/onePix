@@ -1,5 +1,6 @@
 import { Agent, Runner, type JsonSchemaDefinition } from "@openai/agents";
 import {
+  agentCapabilityModelIdSchema,
   agentConfigurationPlanningRequestSchema,
   createAgentConfigurationPlan,
   parseAgentConfigurationPlanCandidate,
@@ -180,8 +181,7 @@ function captureConfig(raw: OpenAiAgentsConfigurationPlanningAdapterConfig): {
   const allowed = new Set(["commands", "model_id", "model_provider"]);
   if (
     Reflect.ownKeys(raw).some((key) => typeof key !== "string" || !allowed.has(key)) ||
-    typeof raw.model_id !== "string" ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(raw.model_id) ||
+    !agentCapabilityModelIdSchema.safeParse(raw.model_id).success ||
     !(raw.model_provider instanceof OnePixAgentsModelProvider) ||
     !Array.isArray(raw.commands) || raw.commands.length === 0 || raw.commands.length > 64
   ) throw new Error("Agent configuration planning adapter config is invalid");

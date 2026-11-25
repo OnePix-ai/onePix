@@ -7,6 +7,7 @@ import {
   type JsonSchemaDefinition,
 } from "@openai/agents";
 import {
+  agentCapabilityModelIdSchema,
   agentContextV2Schema,
   agentPlanCandidateV2Schema,
   snapshotAgentPlanProposal,
@@ -24,6 +25,7 @@ import {
   type AgentRunOptions,
   type AgentRuntimePort,
   type PortableJsonSchema,
+  type JsonValue,
   type AgentPlanningFeedbackV1,
 } from "@onepix/agent-contracts";
 import {
@@ -251,6 +253,30 @@ function optionalFields(schema: PortableJsonSchema, fields: readonly string[]): 
     : schema;
 }
 
+function optionalSeriesEpisodeTemplate(schema: PortableJsonSchema): PortableJsonSchema {
+  const resolve = (value: JsonValue | undefined): PortableJsonSchema | undefined => {
+    if (!isRecord(value)) return undefined;
+    // Compact catalogs reference the episode array and its item. Inline only
+    // this path so other users of the shared definitions keep their contracts.
+    if (typeof value.$ref !== "string" || Object.keys(value).length !== 1) return value;
+    const target = localSchemaReference(schema, value.$ref);
+    return isRecord(target) ? target as PortableJsonSchema : undefined;
+  };
+  const properties = resolve(schema.properties);
+  const episodes = resolve(properties?.episodes);
+  const episode = resolve(episodes?.items);
+  const episodeProperties = resolve(episode?.properties);
+  const recipe = resolve(episodeProperties?.recipe);
+  if (!recipe) return schema;
+  return {
+    ...schema,
+    properties: { ...properties, episodes: {
+      ...episodes,
+      items: { ...episode, properties: { ...episodeProperties, recipe: optionalFields(recipe, ["template"]) } },
+    } },
+  };
+}
+
 const authoredPlanSchema = optionalFields(creativePlanOutputSchema, [
   "budget", "capability_requirements", "constraints", "pipeline", "target_artifacts",
 ]);
@@ -259,8 +285,10 @@ export function buildCandidateOutputSchema(
   executionKind: AgentPlanningExecutionKind,
   executionSchema: PortableJsonSchema,
   hostBoundInputFields: readonly string[] = [],
+  bindEpisodeTemplate = false,
 ): JsonSchemaDefinition {
-  const embedded = namespaceExecutionSchema(optionalFields(executionSchema, hostBoundInputFields));
+  const inputSchema = optionalFields(executionSchema, hostBoundInputFields);
+  const embedded = namespaceExecutionSchema(bindEpisodeTemplate ? optionalSeriesEpisodeTemplate(inputSchema) : inputSchema);
   return {
     name: "onepix_agent_plan_candidate_v2",
     schema: {
@@ -324,6 +352,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+function localSchemaReference(root: unknown, ref: string): unknown {
+  if (!ref.startsWith("#/")) return undefined;
+  let value = root;
+  for (const segment of ref.slice(2).split("/")) {
+    const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
+    value = isRecord(value) && Object.hasOwn(value, key) ? value[key] : undefined;
+  }
+  return value;
+}
+
 type PlanningValidationIssue = Extract<AgentPlanningFeedbackV1, { kind: "validation" }>["issues"][number];
 const validationIssueCodeSchema = agentPlanningFeedbackV1Schema.options[0].shape.issues.element.shape.code;
 
@@ -346,13 +384,7 @@ function schemaOwnsPath(
       schemaOwnsPath(branch, path, root, depth + 1))) return true;
   }
   if (typeof schema.$ref === "string" && schema.$ref.startsWith("#/")) {
-    let resolved: unknown = root;
-    for (const segment of schema.$ref.slice(2).split("/")) {
-      const key = segment.replaceAll("~1", "/").replaceAll("~0", "~");
-      resolved = isRecord(resolved) && Object.prototype.hasOwnProperty.call(resolved, key)
-        ? resolved[key] : undefined;
-    }
-    if (schemaOwnsPath(resolved, path, root, depth + 1)) return true;
+    if (schemaOwnsPath(localSchemaReference(root, schema.$ref), path, root, depth + 1)) return true;
   }
   return false;
 }
@@ -586,8 +618,7 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
   );
   if (
     !sha256Schema.safeParse(value.model_digest).success ||
-    typeof value.model_id !== "string" ||
-    !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(value.model_id) ||
+    !agentCapabilityModelIdSchema.safeParse(value.model_id).success ||
     typeof value.prompt_version !== "string" ||
     !/^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/u.test(value.prompt_version) ||
     !(value.model_provider instanceof OnePixAgentsModelProvider) ||
@@ -723,7 +754,7 @@ function buildPlanningInstructions(
     "For an existing video work, its saved delivery_fps applies during rendering. Preserve the authored clock and frame counts in constraints.creation_work.output. Without a video work snapshot, an explicit FPS goes in authoring.output.fps for Standard or Asset-based and input.output.fps for a fresh short drama. For fresh series recipes use episodes[].recipe.output.fps and preserve sealed recipes. Use matching frame counts for requested durations. Standard rates are 23.976=24000/1001, 29.97=30000/1001, 59.94=60000/1001.",
     "When the user asks for a visible opening or ending title, enable presentation.opening or presentation.ending with bounded duration_frames in the short-drama input or requested series episode recipes. For other video workflows, use the verified recipe's title parameter. Work titles and font selections alone do not create visible copy.",
     "constraints.native_work contains committed native work facts. For asset-preparation, copy its preparation exactly into input.plan; preserve its definitions, sources, recipe, nodes and publication flag. For series, preserve the exact retained manifest/plan references in native_work.series. These facts do not grant source access, publication, execution or approval authority; never invent replacement references or infer completed outputs.",
-    "For series episodes, copy an exact native_work.native_templates reference into every recipe.template; never invent a template ID or digest. Declare every layout.scene and instance asset in shared_assets.plan.assets, with the correct category and every requested view. Newly needed scenes/props are project assets, not aliases for the adopted character. Each explicit context's required_facts must already have status=known in its input state; future discoveries belong in expected_changes, never in initial prerequisites. Preserve authored story content: the host seals new initial-state digests only under authenticated fresh-work authority, while retained checkpoints must already verify. Predecessor contexts are rebased by the runtime from the actual prior commit; expected_changes is non-exhaustive and does not grant facts or permission to invent a committed state.",
+    "For series episodes, omit recipe.template if native_work.native_templates contains one verified reference. The host will bind that template to every episode. When the catalog contains multiple references, copy an exact reference into every recipe.template. Never invent a template ID or digest. Declare every layout.scene and instance asset in shared_assets.plan.assets, with the correct category and every requested view. Newly needed scenes/props are project assets, not aliases for the adopted character. Each explicit context's required_facts must already have status=known in its input state; future discoveries belong in expected_changes, never in initial prerequisites. Preserve authored story content: the host seals new initial-state digests only under authenticated fresh-work authority, while retained checkpoints must already verify. Predecessor contexts are rebased by the runtime from the actual prior commit; expected_changes is non-exhaustive and does not grant facts or permission to invent a committed state.",
     ...(executionKind === "short-drama" ? ["When constraints.native_templates contains one reference, omit input.template and the host will bind it. When it contains multiple references, copy one exact reference into input.template. Never invent a template ID or digest."] : []),
     "For series, native_work.adopted_assets contains exact retained subject definitions, recipes and current view bindings; adopted_images identifies their verified images. Reuse one matching asset group in shared_assets.plan.assets: copy definition and recipe exactly, and use adopt nodes with the exact source_binding_id for every required view. Series shared_assets.plan.publish must be true; the native owner reuses eligible original global versions and publishes newly prepared project assets. Preserve each source binding's identity, image, origin/adoption and angle, including distinct bindings with equal pixels. Original subject=unresolved is not an identity assertion. When the current user explicitly assigns that published asset as the character, set only subject={kind:single,authority:verified-source}; the deterministic owner must independently verify the original published view evidence before execution. Never infer perceptual identity or generation quality from this logical assignment. Missing required views or original evidence cannot be invented or replaced by unauthorized redraws. These facts do not grant execution, global writes or source access.",
     "Copy citations only from context_items entries with an explicit citation. Registry and resource-directory metadata are not file-attachment citations. If no citation was supplied, return an empty citations array.",
@@ -792,6 +823,7 @@ function planningObservationInstructions(feedback: AgentPlanningFeedbackV1): rea
     ...(guard === "native_continuity_voice_pin_ambiguous" ? ["The original shot-level voice pin has no unambiguous role binding when the same continuous shot contains multiple canonical speakers; matching voice settings across roles do not resolve the ambiguity. Preserve the original continuous shot, voice pin, canonical cues, each role's voice and budget. Do not choose the first speaker, share the pinned voice across roles, drop the pin or split an explicitly continuous shot to satisfy validation. Correct only from existing trusted role intent. If the intended role is genuinely unknown, leave this constraint unresolved for existing creator recovery to ask for clarification. This observation grants no additional tools, spending or planning attempts."] : []),
     ...(guard === "native_continuity_voice_mismatch" ? ["Keep the exact original voice selection, speed and reference audio for each bound shot. Do not invent an equivalent voice or silently drop the reference."] : []),
     ...(guard === "continuity_generation_required" ? ["Preserve fresh conditioned generation for required continuity inputs. Do not replace it with graphic, source reuse or animation strategies."] : []),
+    ...(guard === "standard_continuity_video_capability_mismatch" ? ["For each generated Standard video shot, choose an authorized model whose exact capability_catalog entry supports every role in that shot's constraints.creation_work.shots[].required_visual_inputs. Preserve all locked inputs. If no allowed model supports them, leave the conflict unresolved."] : []),
     ...(feedback.kind === "validation" ? ["Correct the listed schema-owned fields against the complete output schema. expected_type is a required JSON type, never a default value or evidence that the user omitted information."] : []),
     ...(feedback.kind === "validation" ? assetPreparationPlanInstructions(feedback.issues) : []),
   ];
@@ -858,14 +890,19 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       const nativeWork = ["short-drama", "asset-preparation", "series-production"].includes(executionKind)
         ? productionRevisionRefSchema.safeParse(request.constraints.current_work_ref).data
         : undefined;
-      const nativeTemplates = executionKind === "short-drama"
-        ? z.array(templateBundleRefSchema).safeParse(request.constraints.native_templates).data
-        : undefined;
+      const nativeWorkFacts = request.constraints.native_work;
+      const templateCatalog = executionKind === "short-drama" ? request.constraints.native_templates
+        : executionKind === "series-production" && isRecord(nativeWorkFacts) && nativeWorkFacts.work_kind === "series"
+          ? nativeWorkFacts.native_templates : undefined;
+      const nativeTemplates = z.array(templateBundleRefSchema).safeParse(templateCatalog).data;
       const nativeTemplate = nativeTemplates?.length === 1 ? nativeTemplates[0] : undefined;
-      const hostBoundInputFields = [...(nativeWork ? ["work"] : []), ...(nativeTemplate ? ["template"] : [])];
-      const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema, hostBoundInputFields);
+      const shortDramaTemplate = executionKind === "short-drama" ? nativeTemplate : undefined;
+      const episodeTemplate = executionKind === "series-production" ? nativeTemplate : undefined;
+      const hostBoundInputFields = [...(nativeWork ? ["work"] : []), ...(shortDramaTemplate ? ["template"] : [])];
+      const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema, hostBoundInputFields, episodeTemplate !== undefined);
       const compactSchema=this.#config.compact_execution_request_schemas?.[executionKind];
-      const compactOutputType=compactSchema?buildCandidateOutputSchema(executionKind,compactSchema,hostBoundInputFields):undefined;
+      const compactOutputType = compactSchema
+        ? buildCandidateOutputSchema(executionKind, compactSchema, hostBoundInputFields, episodeTemplate !== undefined) : undefined;
       const instructions=buildPlanningInstructions(request,context,executionKind);
       const runner = new Runner({
         modelProvider: this.#config.model_provider,
@@ -967,11 +1004,15 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
             ...authored,
             model_digest: this.#config.model_digest,
             ...(isRecord(authored.plan) ? { plan: { ...planFieldsFromRequest(request), ...authored.plan } } : {}),
-            ...(hostBoundInputFields.length > 0 && isRecord(execution) && execution.kind === executionKind && isRecord(execution.input)
+            ...((hostBoundInputFields.length > 0 || episodeTemplate) && isRecord(execution) && execution.kind === executionKind && isRecord(execution.input)
               ? { execution_request: { ...execution, input: {
                 ...execution.input,
                 ...(nativeWork && !Object.hasOwn(execution.input, "work") ? { work: nativeWork } : {}),
-                ...(nativeTemplate ? { template: nativeTemplate } : {}),
+                ...(shortDramaTemplate ? { template: shortDramaTemplate } : {}),
+                ...(episodeTemplate && Array.isArray(execution.input.episodes) ? {
+                  episodes: execution.input.episodes.map(episode => isRecord(episode) && isRecord(episode.recipe)
+                    ? { ...episode, recipe: { ...episode.recipe, template: episodeTemplate } } : episode),
+                } : {}),
               } } }
               : {}),
           };

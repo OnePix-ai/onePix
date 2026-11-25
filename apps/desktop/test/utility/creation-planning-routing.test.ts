@@ -257,7 +257,7 @@ it("refuses a schema-valid native plan that drops an original pin before approva
   const changed = structuredClone(input), asset = changed.asset_preparation.plan.assets[0]!;
   asset.sources = []; asset.definition.source_binding_ids = []; delete asset.nodes[0]!.source_binding_id;
   const failure: unknown = await new PlanValidator().validate({ ...normalized, execution_request: { kind: "short-drama", input: changed } }, prepared.validation).then(() => undefined, error => error);
-  expect(planningValidationFeedback(failure, "validation")).toEqual({ schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_reference_missing" });
+  expect(planningValidationFeedback(failure, "validation")).toEqual({ schema_version: 1, boundary: "validation", kind: "guard", guard: "native_continuity_reference_missing", shot_number: 1 });
 });
 
 it.each(["subject", "invariant"] as const)("refuses a schema-valid native scene %s that differs from the original requirement", async drift => {

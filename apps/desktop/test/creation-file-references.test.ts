@@ -146,6 +146,62 @@ it("authenticates captured portrait conditioning for standalone preparation with
  const grant=await f.authority.viewGrant(id);await f.authority.updateGrant(id,grant.revision,[],false,true);await expect(owner.conditioningReference(admission,reference,signal)).rejects.toThrow(/scope_denied|access_denied/);
 });
 
+it.each(["file picker", "message attachment"] as const)("shares a locked %s portrait between short-drama planning and execution", async (origin) => {
+ const { NativeAdoptedAssetSources, resolveCreationConditioningImage } = await import("../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js");
+ const { productionAuthoringFixture } = await import("../../../packages/application/test/production-authoring-fixture.js");
+ const { productionFixture, digest } = await import("../../../packages/application/test/production-snapshot-fixture.js");
+ const { shortDramaPipelineInputSchema } = await import("@onepix/application");
+ const { creationAdmissionSchema, defaultCreationLocalToolPolicy } = await import("@onepix/agent-contracts");
+ const f = await fixture("portrait.png", PNG);
+ const source = origin === "file picker" ? f.reference : await f.service.importImage({
+  task_session_id: id, media_type: "image/png", display_name: "portrait.png", base64: PNG.toString("base64"),
+ });
+ const { media } = await f.service.materialize(id, source);
+ const reference = media!.artifact;
+ const original = { id: "captured_portrait", revision: 0 };
+ const document = productionFixture().document;
+ document.id = (await f.entry.sessions.get(id))!.document.id;
+ document.revision = 1;
+ document.artifacts.push({ ...original, kind: "image", digest: reference.digest, dependencies: [], content: reference });
+ const drama = shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
+ const pin = drama.characters[0]!.role_id;
+ document.continuity = { schema_version: 1, visual_pins: [{ id: pin, kind: "character", artifact: original, locked: true }], voice_pins: [] };
+ document.shots[0]!.continuity = { visuals: [{ pin_id: pin, role: "reference_image" }] };
+ await f.entry.sessions.reviseDocument({ task_session_id: id, expected_revision: 0, operation_id: "lock_portrait", document });
+ drama.work = { id: document.id, revision: document.revision, digest: digest(document) };
+ drama.asset_preparation.plan.assets[0]!.nodes[0]!.reference_artifact = reference;
+ const sourceOwner = (await new FileWorkspaceOwnerStore(f.root).get(id))!;
+ const admission = creationAdmissionSchema.parse({
+  schema_version: 2, operation_id: "generate_drama", task_id: `task_${"a".repeat(26)}`, task_session_id: id, scope: "global",
+  input_revision: 0, document, resource_catalog_revision: 0,
+  request: { schema_version: 1, pipeline_id: "short-drama", pipeline_version: "1.0.0", input: drama },
+  resources: [], models: [], budget: { max_calls: 3, max_cost_microunits: 0 },
+  estimated_cost: { kind: "known", microunits: 0 }, source: { kind: "direct" }, identity_digest: "a".repeat(64), input_digest: "b".repeat(64),
+  intent_journal_revision: null, admitted_at: "2026-11-02T00:00:00Z",
+  local_tool_policy: { ...defaultCreationLocalToolPolicy, asset_access: { read_global: false, write_global: false } },
+  workspace_output_owner: { schema_version: 1, task_session_id: id, task_id: sourceOwner.task_id, original_sha256: sourceOwner.original_sha256 },
+ });
+ const artifactOptions = { root: f.root, tasksRoot: f.tasksRoot, resources: f.resources, artifacts: f.artifacts, sessions: f.entry.sessions.store };
+ const signal = new AbortController().signal;
+ const resolvePlanningImage = () => resolveCreationConditioningImage(artifactOptions, {
+  task_session_id: id, artifact: reference, document_revision: document.revision, scope, read_global_asset: false,
+ }, signal);
+ const owner = new NativeAdoptedAssetSources({ ...artifactOptions, manifest: async () => { throw Error("Unexpected subject lookup"); },
+  entry: () => ({ dependencies: f.entry.dependencies, originalAdmission: async () => admission, journal: f.entry.journal,
+   sessions: { get: async () => ({ ...await f.entry.sessions.get(id), operations: [{ id: admission.operation_id, status: "running" }] }), store: f.entry.sessions.store },
+  }) as never,
+ });
+ const expected = { record: media!.record, media_type: "image/png" };
+ await expect(resolvePlanningImage()).resolves.toMatchObject(expected);
+ await expect(owner.conditioningReference(admission, reference, signal)).resolves.toMatchObject(expected);
+ if (origin === "file picker") {
+  const grant = await f.authority.viewGrant(id);
+  await f.authority.updateGrant(id, grant.revision, grant.writable_prefixes, false, false, [{ schema_version: 1, path: "portrait.png", read: false }]);
+  await expect(resolvePlanningImage()).rejects.toThrow("file_reference_access_denied");
+  await expect(owner.assertConditioningOwner(admission, reference, signal)).rejects.toThrow("file_reference_access_denied");
+ }
+});
+
 it.each([false,true])("puts actual selected file bytes into durable model requests and reads the immutable remainder (existing=%s)",async existing=>{
  const bytes=Buffer.concat([Buffer.from([0xef,0xbb,0xbf]),Buffer.from(`真实开头${"x".repeat(32768)}真实结尾`)]),f=await fixture("long.md",bytes,existing),requests:TextGenerationRequest[]=[];
  f.entry.dependencies.fileReferences={materialize:(session,reference,signal)=>f.service.materialize(session,reference,signal)};

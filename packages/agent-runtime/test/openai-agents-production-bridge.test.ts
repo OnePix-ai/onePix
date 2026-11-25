@@ -8,11 +8,17 @@ import {
   type TextGenerationResult,
 } from "@onepix/model-ports";
 import {
+  OpenAiAgentsConfigurationPlanningAdapter,
+  OpenAiAgentsConversationAdapter,
   OpenAiAgentsPlanningAdapter,
+  OpenAiAgentsRenderStyleAdapter,
+  OpenAiPlanningResearchAdapter,
   createOnePixAgentsModelProvider,
   type AgentPlanningExecutionSchemaCatalog,
+  type OpenAiAgentsConversationAdapterConfig,
 } from "@onepix/agent-runtime";
 import { describe, expect, test } from "vitest";
+import { z } from "zod";
 
 import { createAgentCreationReviewedDataset } from "../../agent-planning/test/fixtures/agent-creation-cases.js";
 
@@ -112,6 +118,45 @@ describe("OpenAI Agents production bridge", () => {
       candidate: reviewed.candidate,
       status: "candidate",
     });
+  });
+
+  test("uses the exact bound namespaced model through the real planning Runner", async () => {
+    const { valid_cases: [reviewed] } = await createAgentCreationReviewedDataset();
+    const { model_digest, ...proposal } = reviewed!.candidate;
+    const port = new CapturingTextGenerationPort({
+      adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [],
+      response: strictJsonRecordSchema.parse(proposal), response_format: "json",
+    });
+    const model_id = "org/model-name";
+    const model_provider = createOnePixAgentsModelProvider({
+      model_id, max_output_tokens: 4_096, profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "fixture-provider", text_generation: port,
+    });
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      model_id, model_digest, model_provider, prompt_version: "1.0.0", execution_request_schemas: executionRequestSchemas(),
+    });
+    await expect(adapter.plan(reviewed!.request, reviewed!.context, { signal: new AbortController().signal })).resolves.toMatchObject({
+      status: "candidate", candidate: { model_digest },
+    });
+    expect(port.calls.map(call => call.selection.model_id)).toEqual([model_id]);
+  });
+
+  test.each([
+    ["conversation", (config: OpenAiAgentsConversationAdapterConfig) =>
+      new OpenAiAgentsConversationAdapter(config)],
+    ["research planning", (config: OpenAiAgentsConversationAdapterConfig) => new OpenAiPlanningResearchAdapter(config)],
+    ["render style", (config: OpenAiAgentsConversationAdapterConfig) => new OpenAiAgentsRenderStyleAdapter(config)],
+    ["configuration planning", (config: OpenAiAgentsConversationAdapterConfig) => new OpenAiAgentsConfigurationPlanningAdapter({ ...config,
+      commands: [{ command: { id: "fixture.check", version: "1.0.0" }, input_schema: z.object({}).strict() }],
+    })],
+  ] as const)("accepts only the exact namespaced model binding in the %s adapter", (_name, create) => {
+    const model_id = "org/model-name";
+    const model_provider = createOnePixAgentsModelProvider({
+      model_id, max_output_tokens: 4_096, profile_id: "provider_profile_01j00000000000000000000000",
+      provider_id: "fixture-provider", text_generation: { async generate() { throw Error("Unexpected provider request"); } },
+    });
+    expect(() => create({ model_id, model_provider })).not.toThrow();
+    expect(() => create({ model_id: "org/other-model", model_provider })).toThrow("agent_model_id_mismatch");
   });
 
   test("classifies valid JSON missing candidate fields as a plan schema mismatch", async () => {

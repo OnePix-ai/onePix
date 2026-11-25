@@ -13,6 +13,7 @@ import {NativeProductionStageStore} from "../short-drama/records.js";
 import {productionDigest,productionBytesDigest} from "../short-drama/files.js";
 interface Options {reuse?:{authorizeTask(admission:CreationAdmissionV2,task:string,signal:AbortSignal):Promise<boolean>;authorizeReceipt(admission:CreationAdmissionV2,receipt:AssetAdoptionReceiptV1,signal:AbortSignal):Promise<boolean>};workspace?:Pick<NativeWorkspaceAssetSources,"verify"|"projectOne"|"authorizeRedraw">;series?:Pick<import("../series/source-authority.js").NativeSeriesSourceAuthority,"authorizeTask"|"authorizeReceipt">;root:string;entry():DesktopCreationEntry;resources:TaskResourceStore;artifacts:ArtifactStore;manifest(version:AssetAdoptionReceiptV1["version"],signal:AbortSignal):Promise<AssetVersionManifestV1>;inspectImage?:NonNullable<ConstructorParameters<typeof NativeAssetPackageHydration>[0]["inspectImage"]>;}
 const same=(a:unknown,b:unknown)=>productionDigest(a)===productionDigest(b);
+const conditioningImageMediaTypes = ["image/png", "image/jpeg", "image/webp"];
 
 export interface ConditioningImageInput {
  readonly task_session_id: TaskSessionId;
@@ -34,6 +35,19 @@ export async function resolveCreationConditioningImage(
  signal.throwIfAborted();
  const { task_session_id: id, artifact, document_revision, scope, read_global_asset } = input;
  if (artifact.kind !== "image") return undefined;
+ const captured = await resolveCreationFileArtifact(options, id, artifact, signal);
+ if (captured) {
+  const owner = await new FileWorkspaceOwnerStore(options.root).get(id);
+  if (!owner || owner.revoked || owner.source_read_revoked || owner.task_id !== artifact.task_id ||
+      owner.original_sha256 !== captured.original_owner_digest || !sameResourceScope(owner.scope, scope)) {
+   throw Error("asset_conditioning_reference_scope_denied");
+  }
+  if (!captured.record || !captured.artifact || !conditioningImageMediaTypes.includes(captured.media_type)) {
+   throw Error("asset_conditioning_reference_unverified");
+  }
+  signal.throwIfAborted();
+  return { ...captured, record: captured.record };
+ }
  const imported = await resolveCreationWorkspaceArtifact(options, id, artifact, signal);
  if (imported) {
   const { mediaType } = await options.resources.resolve(imported.source.resource, signal);
@@ -43,7 +57,7 @@ export async function resolveCreationConditioningImage(
       !workspacePathAllows(workspaceGrantPathPolicy({ ...owner, output_prefix: `onepix-output/${owner.task_id}` }), imported.source.relative_path, "read")) {
    throw Error("asset_conditioning_reference_scope_denied");
   }
-  if (!["image/png", "image/jpeg", "image/webp"].includes(mediaType)) throw Error("asset_conditioning_reference_unverified");
+  if (!conditioningImageMediaTypes.includes(mediaType)) throw Error("asset_conditioning_reference_unverified");
   signal.throwIfAborted();
   return { record: imported.record, media_type: mediaType };
  }
@@ -109,14 +123,6 @@ export class NativeAdoptedAssetSources {
   await this.conditioningOwner(admission, reference, signal);
   const entry = this.options.entry();
   const scope = admission.scope === "global" ? { kind: "global" as const } : { kind: "project" as const, project_id: admission.project_id! };
-  if (standalone) {
-   const captured = await resolveCreationFileArtifact({ ...this.options, tasksRoot: entry.dependencies.sourceTasksRoot, sessions: entry.sessions.store }, admission.task_session_id, reference, signal);
-   if (captured) {
-    if (!captured.record || !captured.artifact || reference.kind !== "image" || !["image/png", "image/jpeg", "image/webp"].includes(captured.media_type) || !sameResourceScope(captured.reference.scope, scope)) throw Error("asset_conditioning_reference_unverified");
-    await this.conditioningOwner(admission, reference, signal);
-    return { ...captured, record: captured.record };
-   }
-  }
   const original = await resolveCreationConditioningImage({
    ...this.options, tasksRoot: entry.dependencies.sourceTasksRoot, sessions: entry.sessions.store, journal: entry.journal,
   }, {

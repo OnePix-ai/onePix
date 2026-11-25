@@ -5,6 +5,7 @@ import {
 } from "@openai/agents";
 import {
   AgentPlanningFailure,
+  agentCapabilityModelIdSchema,
   planningResearchTurnSchema,
   planningWorkerDecisionSchema,
   type PlanningResearchTurnV1,
@@ -103,8 +104,7 @@ function parseConfig(
     typeof config !== "object" ||
     Array.isArray(config) ||
     Reflect.ownKeys(config).some((key) => key !== "model_id" && key !== "model_provider") ||
-    typeof config.model_id !== "string" ||
-    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(config.model_id) ||
+    !agentCapabilityModelIdSchema.safeParse(config.model_id).success ||
     !(config.model_provider instanceof OnePixAgentsModelProvider)
   ) throw new Error("planning_research_adapter_config_invalid");
   config.model_provider.getModel(config.model_id);

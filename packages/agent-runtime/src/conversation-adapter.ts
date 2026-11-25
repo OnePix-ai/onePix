@@ -1,5 +1,6 @@
 import { Agent, Runner, type JsonSchemaDefinition } from "@openai/agents";
 import {
+  agentCapabilityModelIdSchema,
   agentConversationDecisionSchema,
   agentConversationRequestSchema,
   type AgentConversationDecisionV1,
@@ -133,8 +134,7 @@ function parseConfig(
   if (
     Object.keys(descriptors).sort().join(",") !== "model_id,model_provider" ||
     Object.values(descriptors).some((descriptor) => !("value" in descriptor)) ||
-    typeof value.model_id !== "string" ||
-    !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u.test(value.model_id) ||
+    !agentCapabilityModelIdSchema.safeParse(value.model_id).success ||
     !(value.model_provider instanceof OnePixAgentsModelProvider)
   ) {
     throw new Error("Agent conversation adapter config is invalid");

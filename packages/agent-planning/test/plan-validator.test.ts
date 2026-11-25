@@ -3,6 +3,7 @@ import {
   agentContextV2Schema,
   agentPlanRequestV2Schema,
   agentToolMetadataSchema,
+  constraintsSchema,
   type AgentCapabilityCatalogV1,
 } from "@onepix/agent-contracts";
 import { createStandardInput } from "@onepix/application";
@@ -12,6 +13,7 @@ import {
   AgentExecutionModelUnavailableError,
   PlanValidator,
   canonicalSha256,
+  creationPlanningWorkSnapshot,
 } from "@onepix/agent-planning";
 import {
   DeterministicTokenRetriever,
@@ -24,6 +26,7 @@ import { describe, expect, test } from "vitest";
 import { z } from "zod";
 
 import { createAgentCreationReviewedDataset } from "./fixtures/agent-creation-cases.js";
+import { creationFixture } from "../../application/test/creation-fixture.js";
 
 const modelDigest = "e".repeat(64);
 const promptDigest = "f".repeat(64);
@@ -384,6 +387,43 @@ function withPlan(candidate: Awaited<ReturnType<typeof fixture>>["candidate"], n
 }
 
 describe("Agent PlanValidator", () => {
+  test.each([
+    { role: "reference_image", supported: false, firstFrame: false, error: "video_role_unsupported" },
+    { role: "reference_image", supported: true, firstFrame: false },
+    { role: "last_frame", supported: true, firstFrame: false, error: "last_frame_requires_first" },
+    { role: "last_frame", supported: true, firstFrame: true },
+  ] as const)("validates locked Standard $role with support=$supported and first frame=$firstFrame", async ({ role, supported, firstFrame, ...outcome }) => {
+    const catalog = capabilityCatalog.map((entry, index) => index === 0 ? {
+      ...entry, video_input_roles: supported ? [role, "first_frame" as const] : ["first_frame" as const],
+      ...(role === "last_frame" ? { direct_video: {
+        max_reference_images: 0, max_reference_audio: 0, frames_and_references: "separate" as const,
+        last_frame_requires_first: true, audio_reference_requires_image: false, native_audio: true, default_generate_audio: true,
+        output_sizes: [{ width: 1280, height: 720 }], min_duration_seconds: 1, max_duration_seconds: 20,
+      } } : {}),
+    } : entry);
+    const { candidate, validation } = await fixture(catalog);
+    const document = creationFixture();
+    const shot = document.shots[0]!;
+    document.continuity = { schema_version: 1, requirements: [], voice_pins: [],
+      visual_pins: [{ id: "portrait", kind: "character", artifact: { id: "image_a", revision: 0 }, locked: true }] };
+    shot.continuity = { visuals: [{ pin_id: "portrait", role }] };
+    if (firstFrame) {
+      document.continuity.visual_pins.push({ id: "start", kind: "reference", artifact: { id: "image_a", revision: 0 }, locked: false });
+      shot.continuity.visuals.push({ pin_id: "start", role: "first_frame" });
+    }
+    const constraints = constraintsSchema.parse({ ...validation.request.constraints, creation_work: await creationPlanningWorkSnapshot(document) });
+    const result = new PlanValidator().validate({
+      ...candidate, plan: { ...candidate.plan, constraints },
+      execution_request: { kind: "standard", input: { ...standardInput,
+        authoring: { schema_version: 1, narration: true, visual_kind: "video", shots: [
+          { id: shot.id, visual_kind: "video", selection: exactSelection },
+        ] },
+      } },
+    }, { ...validation, request: { ...validation.request, constraints } });
+    if ("error" in outcome) await expect(result).rejects.toThrow(outcome.error);
+    else await expect(result).resolves.toMatchObject({ status: "awaiting_approval" });
+  });
+
   test("reviews only native video sizes proven for the exact selected direct model",async()=>{
     const low={width:1280,height:720},high={width:1920,height:1080};
     const catalog = capabilityCatalog.map((entry,index) => index===0 ? {...entry,video_input_roles:["reference_image" as const],

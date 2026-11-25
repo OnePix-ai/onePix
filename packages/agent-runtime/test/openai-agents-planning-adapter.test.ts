@@ -64,8 +64,9 @@ import {
 } from "@onepix/agent-runtime";
 
 import { AGENT_CREATION_MODEL_DIGEST, createAgentCreationReviewedDataset } from "../../agent-planning/test/fixtures/agent-creation-cases.js";
-import { shortDramaPipelineInputSchema } from "../../application/src/index.js";
+import { seriesProductionInputSchema, shortDramaPipelineInputSchema } from "../../application/src/index.js";
 import { productionAuthoringFixture } from "../../application/test/production-authoring-fixture.js";
+import { seriesProductionFixture } from "../../application/test/series-production-fixture.js";
 import { portableJsonSchemaFromZod } from "../src/portable-json-schema.js";
 
 class NetworkProbe implements TextGenerationPort {
@@ -695,6 +696,75 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(schema.schema.properties.execution_request.properties.input.required).not.toContain("template");
     await expect(adapter.plan({ ...request, constraints: { current_work_ref: work } }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ code: "invalid_model_output" });
     await expect(adapter.plan({ ...request, constraints: { native_templates: [template] } }, reviewed.context, { signal: new AbortController().signal })).rejects.toMatchObject({ code: "invalid_model_output" });
+  });
+
+  test.each(["full", "compact", "multiple"] as const)("binds series episode templates from the verified catalog in %s planning", async mode => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    const { input: series } = await seriesProductionFixture(["E1", "E2"]);
+    const first = series.episodes[0]!;
+    const second = series.episodes[1]!;
+    const { template, ...firstRecipe } = first.recipe;
+    const otherTemplate = { ...template, id: "onepix.1080x1920.alternate", digest: "b".repeat(64) };
+    const pipeline = { id: "series-production", version: "1.0.0" };
+    const request = { ...reviewed.request, pipeline, constraints: {
+      current_work_ref: series.work,
+      native_work: { schema_version: 1, work_kind: "series", native_templates: mode === "multiple" ? [template, otherTemplate] : [template] },
+    } };
+    const authoredEpisodes = [
+      { ...first, recipe: mode === "multiple" ? first.recipe : firstRecipe },
+      { ...second, recipe: { ...second.recipe, template: otherTemplate } },
+    ];
+    sdk.finalOutput = {
+      ...reviewed.candidate, plan: { ...reviewed.candidate.plan, pipeline },
+      execution_request: { kind: pipeline.id, input: { ...series, episodes: authoredEpisodes } },
+    };
+    if (mode === "compact") sdk.errors.push(new ProviderOperationError({
+      adapter: { id: "fixture", version: "1.0.0" }, code: "UPSTREAM_REJECTED", phase: "submit",
+      correlation_id: `correlation_${"a".repeat(26)}`, detail: "context_window_exceeded", provider_id: "fixture-provider", retryable: false,
+    }));
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
+      execution_request_schemas: { ...executionSchemas, "series-production": portableJsonSchemaFromZod(seriesProductionInputSchema) },
+      compact_execution_request_schemas: { "series-production": portableJsonSchemaFromZod(seriesProductionInputSchema, { reuseDefinitions: true }) },
+      model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+      validate_execution_request: (_kind, draft, reportIssues) => {
+        const result = seriesProductionInputSchema.safeParse(draft);
+        if (!result.success) reportIssues?.(result.error.issues);
+        return result.success;
+      },
+    });
+    const options = { signal: new AbortController().signal };
+    const result = await adapter.plan(request, reviewed.context, options);
+    expect(result).toMatchObject({ status: "candidate", candidate: { execution_request: { input: { episodes: [
+      { ...first, recipe: { ...first.recipe, template } },
+      { ...second, recipe: { ...second.recipe, template: mode === "multiple" ? otherTemplate : template } },
+    ] } } } });
+    expect(sdk.runCalls).toHaveLength(mode === "compact" ? 2 : 1);
+
+    interface SchemaNode {
+      $ref?: string;
+      properties?: Record<string, SchemaNode>;
+      items?: SchemaNode;
+      required?: readonly string[];
+    }
+    const { outputType: { schema } } = sdk.agentConfigs.at(-1) as {
+      outputType: { schema: SchemaNode & { $defs?: Record<string, SchemaNode> } };
+    };
+    const resolve = (node: SchemaNode) => node.$ref ? schema.$defs![node.$ref.slice("#/$defs/".length)]! : node;
+    const episodesSchema = resolve(schema.properties!.execution_request!.properties!.input!.properties!.episodes!);
+    const episodeSchema = resolve(episodesSchema.items!);
+    const recipe = resolve(episodeSchema.properties!.recipe!);
+    expect(recipe.required).toContain("output");
+    if (mode === "multiple") {
+      expect(recipe.required).toContain("template");
+      sdk.finalOutput = {
+        ...reviewed.candidate, plan: { ...reviewed.candidate.plan, pipeline },
+        execution_request: { kind: pipeline.id, input: { ...series, episodes: [{ ...first, recipe: firstRecipe }, second] } },
+      };
+      await expect(adapter.plan(request, reviewed.context, options)).rejects.toMatchObject({ code: "invalid_model_output" });
+    } else {
+      expect(recipe.required).not.toContain("template");
+    }
   });
 
   test("retries when the injected application execution draft validator rejects", async () => {

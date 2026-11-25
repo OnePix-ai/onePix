@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { constraintsSchema, preflightSafeJsonValue } from "@onepix/agent-contracts";
-import { videoCreationDocumentSchema } from "@onepix/domain";
+import { resourceRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import { creationFixture } from "../../application/test/creation-fixture.js";
 import { canonicalSha256, creationPlanningWorkSnapshot } from "../src/index.js";
 import { assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, normalizeCreationPlanningWorkNativeReference } from "../src/creation-work-authoring.js";
@@ -243,7 +243,7 @@ test("requires host-authenticated generic conditioning refs in a short-drama can
   expect(() => assertCreationPlanningWorkNativeContinuity(trusted, input)).toThrow("creation_continuity_native:reference_missing");
 });
 
-test("binds an omitted Standard source to the locked shot's exact selected original before review", async () => {
+test("binds omitted and matching artifact or resource sources to the locked Standard shot's selected original before review", async () => {
   const {normalizeCreationPlanningWorkAuthoring} = await import("../src/creation-work-authoring.js");
   const document = creationFixture();
   const shot = document.shots[2]!;
@@ -261,12 +261,22 @@ test("binds an omitted Standard source to the locked shot's exact selected origi
   const artifact = document.artifacts.find(item=>item.id===shot.selected_visual?.id)!;
   if (artifact.kind!=="video") throw Error("Expected video");
   const explicit = {...proposed,shots:[{...proposed.shots[0]!,source_artifact:artifact.content}]};
-  expect(normalizeCreationPlanningWorkAuthoring(work, explicit, "standard")?.shots?.[0]?.source_artifact).toEqual(artifact.content);
-  for (const alternate of [{source_work:{id:"other",revision:0}}, {selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"model"}}, {visual_kind:"image" as const}, {video_size:{width:854,height:480}}]) {
+  expect(normalizeCreationPlanningWorkAuthoring(work, explicit, "standard")).toEqual(bound);
+  expect(explicit.shots[0]!.source_artifact).toEqual(artifact.content);
+  expect(normalizeCreationPlanningWorkAuthoring(work, explicit, "asset-based")?.shots?.[0]?.source_artifact).toEqual(artifact.content);
+  const resource = resourceRefSchema.parse({ schema_version: 1, id: `res_${"a".repeat(26)}`, task_id: artifact.content.task_id, digest: artifact.digest });
+  const resourceProposal = { ...proposed, shots: [{ ...proposed.shots[0]!, source: resource }] };
+  expect(normalizeCreationPlanningWorkAuthoring(work, resourceProposal, "standard")).toEqual(bound);
+  expect(resourceProposal.shots[0]!.source).toEqual(resource);
+  expect(normalizeCreationPlanningWorkAuthoring(work, resourceProposal, "asset-based")?.shots?.[0]?.source).toEqual(resource);
+  for (const alternate of [{source_work:{id:"other",revision:0}}, {source_artifact:{...artifact.content, digest:"b".repeat(64)}}, {source:resourceRefSchema.parse({...resource,digest:"b".repeat(64)})}, {selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"model"}}, {visual_kind:"image" as const}, {video_size:{width:854,height:480}}]) {
     expect(()=>normalizeCreationPlanningWorkAuthoring(work, {...proposed,shots:[{id:shot.id, visual_kind:"video", ...alternate}]}, "standard")).toThrow("locked visual source");
   }
   expect(()=>normalizeCreationPlanningWorkAuthoring(work, proposed, "asset-based")).toThrow("locked visual source");
   artifact.placeholder={schema_version:1,kind:"storyboard",phase_id:"draft"};
   const pending = (await creationPlanningWorkSnapshot(document))!;
   expect(()=>normalizeCreationPlanningWorkAuthoring(pending, proposed, "standard")).toThrow("locked visual source");
+  shot.locked.visual = false;
+  const unlocked = (await creationPlanningWorkSnapshot(document))!;
+  expect(normalizeCreationPlanningWorkAuthoring(unlocked, explicit, "standard")?.shots?.[0]?.source_artifact).toEqual(artifact.content);
 });

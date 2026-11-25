@@ -77,6 +77,7 @@ export type {
 } from "./ports.js";
 
 export { creationPlanningWorkSnapshot } from "./creation-work-authoring.js";
+export { assertStandardContinuityVideoCapabilities, requiredCreationVisualInputs } from "./standard-continuity-capabilities.js";
 
 export type { PlanningValidationFailureDiagnostic } from "./planning-validation-diagnostic.js";
 

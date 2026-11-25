@@ -1,5 +1,6 @@
 import { Agent, Runner, type JsonSchemaDefinition } from "@openai/agents";
 import {
+  agentCapabilityModelIdSchema,
   renderStyleAgentCatalogSnapshotSchema,
   renderStyleAgentProposalSchema,
   renderStyleAgentRequestSchema,
@@ -229,8 +230,7 @@ export class OpenAiAgentsRenderStyleAdapter {
 
   constructor(config: OpenAiAgentsRenderStyleAdapterConfig) {
     if (
-      typeof config?.model_id !== "string" ||
-      !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/u.test(config.model_id) ||
+      !agentCapabilityModelIdSchema.safeParse(config?.model_id).success ||
       !(config.model_provider instanceof OnePixAgentsModelProvider)
     ) throw new TypeError("Invalid render style Agent adapter config");
     config.model_provider.getModel(config.model_id);

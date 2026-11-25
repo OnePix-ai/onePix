@@ -9,8 +9,12 @@ function expand(schema:PortableJsonSchema):unknown {
   if(!object(node))return node;
   if(typeof node.$ref==="string"){
    let target:unknown=schema;for(const key of node.$ref.slice(2).split('/'))target=(target as Record<string,unknown>)[key.replaceAll('~1','/').replaceAll('~0','~')];
-   if(Object.keys(node).some(key=>key!=="$ref"))throw Error("Reference siblings require explicit test coverage");
-   return visit(target);
+   const {description}=node;
+   if(Object.keys(node).some(key=>key!=="$ref"&&key!=="description"))throw Error("Reference siblings require explicit test coverage");
+   const expanded=visit(target);
+   if(description===undefined)return expanded;
+   if(typeof description!=="string"||!object(expanded)||Object.hasOwn(expanded,"description"))throw Error("Reference description must be a separate annotation");
+   return {...expanded,description};
   }
   return Object.fromEntries(Object.entries(node).filter(([key])=>!['$defs','$schema'].includes(key)).map(([key,value])=>[key,
    ['properties','$defs'].includes(key)&&object(value)?Object.fromEntries(Object.entries(value).map(([name,child])=>[name,visit(child)])):

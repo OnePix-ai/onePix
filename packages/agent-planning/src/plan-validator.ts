@@ -1,4 +1,4 @@
-import { assertCreationPlanningAssetPreparation, assertCreationPlanningWorkReference, assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity } from "./creation-work-authoring.js";
+import { assertCreationPlanningAssetPreparation, assertCreationPlanningWorkReference, assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, assertCreationPlanningWorkStandardContinuity } from "./creation-work-authoring.js";
 import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {
   creationAppliedResourceProof,
@@ -308,6 +308,7 @@ export class PlanValidator {
     if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama")assertCreationPlanningWorkNativeContinuity(validation.request.constraints.creation_work,execution.input);
     if (validation.request.constraints.creation_work !== undefined && (execution.kind === "standard" || execution.kind === "asset-based")) {
       assertCreationPlanningWorkAuthoring(validation.request.constraints.creation_work, execution.input.authoring, execution.kind);
+      if (execution.kind === "standard") assertCreationPlanningWorkStandardContinuity(validation.request.constraints.creation_work, execution.input, validation.context.capability_catalog);
     }
     assertExecutionSelectionsMatchPolicy(execution, validation.context);
     const expectedPipelineId = pipelineForExecution(execution);

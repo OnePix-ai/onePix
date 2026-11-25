@@ -1,7 +1,9 @@
 import { assetPreparationPlanSchema, creationArtifactRevisionRefSchema, artifactRefSchema, productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
-import {assertAssetPreparationRecipe,assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type AssetPreparationPipelineInputV1,type PipelineAuthoring,type ShortDramaPipelineInputV2} from "@onepix/application";
+import {assertAssetPreparationRecipe,assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type AssetPreparationPipelineInputV1,type PipelineAuthoring,type ShortDramaPipelineInputV2,type StandardInputV2} from "@onepix/application";
+import type { AgentCapabilityCatalogV1 } from "@onepix/agent-contracts";
 import {sha256Utf8} from "@onepix/retrieval";
 import { z } from "zod";
+import { assertStandardContinuityVideoCapabilities, requiredCreationVisualInputs, requiredVisualInputsSchema, StandardContinuityVideoCapabilityError } from "./standard-continuity-capabilities.js";
 
 const creationWorkSchema = z.object({
   schema_version: z.literal(1), id: z.string().min(1).max(128), revision: z.number().int().safe().nonnegative(),
@@ -18,6 +20,8 @@ const creationWorkSchema = z.object({
     }).strict().optional(),
     continuity_locked: z.boolean().default(false),
     continuity_generation_required: z.boolean().default(false),
+    required_visual_inputs: requiredVisualInputsSchema.optional(),
+    first_frame_available: z.literal(true).optional(),
     visual_intent:z.string().min(1).max(20000).optional(),visual_requirement:creationVisualRequirementSchema.optional(),
   }).strict()).max(64),
 }).strict().refine(value => new Set(value.shots.map(shot => shot.id)).size === value.shots.length);
@@ -49,8 +53,7 @@ export async function creationPlanningWorkSnapshot(document: CreationDocumentV2,
       const {id, duration_frames, locked, continuity, visual_requirement, selected_visual} = shot;
       const visual_intent = creationShotVisualIntent(shot);
       const requirements = document.continuity?.requirements?.filter(value => value.shot_ids.includes(id)) ?? [];
-      const requiredVisual = Boolean(continuity?.visuals.some(association => document.continuity?.visual_pins.some(pin => pin.locked && pin.id === association.pin_id)) ||
-        requirements.some(value => value.visual_inputs.length));
+      const requiredVisual = requiredCreationVisualInputs(document, shot);
       const selected = locked.visual && selected_visual
         ? document.artifacts.find(value => value.id === selected_visual.id && value.revision === selected_visual.revision) : undefined;
       const clip = selected && document.timeline.clips.find(value => value.shot_id === id);
@@ -62,7 +65,9 @@ export async function creationPlanningWorkSnapshot(document: CreationDocumentV2,
         id, duration_frames, locked, ...(locked_source ? {locked_source} : {}),
         ...(visual_intent ? {visual_intent} : {}), ...(visual_requirement ? {visual_requirement} : {}),
         continuity_locked: Boolean(requirements.length || requiredVisual || continuity?.voice_pin_id && document.continuity?.voice_pins.some(pin => pin.locked && pin.id === continuity.voice_pin_id)),
-        continuity_generation_required: requiredVisual && !locked.visual,
+        continuity_generation_required: requiredVisual !== undefined && !locked.visual,
+        ...(requiredVisual ? { required_visual_inputs: requiredVisual.required } : {}),
+        ...(requiredVisual?.required.last_frame && requiredVisual.hasFirstFrame ? { first_frame_available: true } : {}),
       };
     }),
   });
@@ -71,6 +76,20 @@ export async function creationPlanningWorkSnapshot(document: CreationDocumentV2,
   if(workDigest!==undefined&&productionRevisionRefSchema.shape.digest.parse(workDigest)!==digest)throw Error("Planning must preserve the original work reference");
   const sealed={...snapshot,digest,...(required_pipeline?{native_continuity:creationNativeContinuityFacts(document)}:{})};
   return required_pipeline?{...sealed,required_pipeline}:sealed;
+}
+
+export function assertCreationPlanningWorkStandardContinuity(raw: unknown, standard: StandardInputV2, catalog: AgentCapabilityCatalogV1): void {
+  const work = creationWorkSchema.parse(raw);
+  for (const [index, shot] of work.shots.entries()) {
+    if (shot.required_visual_inputs) {
+      assertStandardContinuityVideoCapabilities(standard, catalog, shot.id, {
+        required: shot.required_visual_inputs, hasFirstFrame: shot.first_frame_available === true,
+      }, index + 1);
+    } else if (shot.continuity_generation_required && standard.authoring?.shots?.find(row => row.id === shot.id)?.visual_kind === "video") {
+      // An older approval snapshot did not retain the roles. Replan from the original work.
+      throw new StandardContinuityVideoCapabilityError("visual_roles_not_retained", shot.id, undefined, index + 1);
+    }
+  }
 }
 
 type NativeWorkClock = Pick<ShortDramaPipelineInputV2,"output"|"work"> & {
@@ -194,18 +213,26 @@ export class MissingPlanningLockedSourceEvidence extends Error {
   constructor() { super("Planning must preserve the original locked visual source"); }
 }
 
-function preserveLockedSource(shot: PlanningShot, planned: AuthoredShot, pipeline: AuthoringPipeline, fillMissing: boolean): AuthoredShot {
+function preserveLockedSource(shot: PlanningShot, planned: AuthoredShot, pipeline: AuthoringPipeline, normalize: boolean): AuthoredShot {
   if (!shot.locked.visual) return planned;
   const source = shot.locked_source;
-  if (!fillMissing && pipeline === "standard" && !source && planned.source_work) throw new MissingPlanningLockedSourceEvidence();
+  if (!normalize && pipeline === "standard" && !source && planned.source_work) throw new MissingPlanningLockedSourceEvidence();
   if (source && planned.visual_kind === source.artifact.kind && !planned.selection && !planned.animation && !planned.image_size && !planned.video_size) {
     if (planned.source_work) {
       if (pipeline === "standard" && canonicalCreationValue(planned.source_work) === canonicalCreationValue(source.original)) return planned;
     } else if (planned.source_artifact) {
-      if (canonicalCreationValue(planned.source_artifact) === canonicalCreationValue(source.artifact)) return planned;
+      if (canonicalCreationValue(planned.source_artifact) === canonicalCreationValue(source.artifact)) {
+        if (!normalize || pipeline !== "standard") return planned;
+        const { source_artifact: _artifact, ...authoring } = planned;
+        return { ...authoring, source_work: source.original };
+      }
     } else if (planned.source) {
-      if (planned.source.digest === source.artifact.digest) return planned;
-    } else if (fillMissing && pipeline === "standard") {
+      if (planned.source.digest === source.artifact.digest) {
+        if (!normalize || pipeline !== "standard") return planned;
+        const { source: _resource, ...authoring } = planned;
+        return { ...authoring, source_work: source.original };
+      }
+    } else if (normalize && pipeline === "standard") {
       return {...planned, source_work:source.original};
     }
   }
