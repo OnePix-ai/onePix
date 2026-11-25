@@ -1,4 +1,4 @@
-import { assertCreationPlanningAssetPreparation, assertCreationPlanningWorkReference, assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, assertCreationPlanningWorkStandardContinuity } from "./creation-work-authoring.js";
+import { assertCreationPlanningAssetPreparation, assertCreationPlanningWorkReference, assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, assertCreationPlanningWorkNativeStyle, assertCreationPlanningWorkStandardContinuity } from "./creation-work-authoring.js";
 import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {
   creationAppliedResourceProof,
@@ -255,6 +255,7 @@ export class PlanValidator {
     const requestPolicy = parsedValidation.request.resolved_model_policy;
     const contextPolicy = parsedValidation.context.resolved_model_policy;
     if (
+      canonicalJson(bundle.plan.budget) !== canonicalJson(parsedValidation.request.budget) ||
       (persistedPolicy === undefined) !== (requestPolicy === undefined) ||
       (persistedPolicy === undefined) !== (contextPolicy === undefined) ||
       (persistedPolicy !== undefined && (
@@ -287,7 +288,14 @@ export class PlanValidator {
     if (!candidateResult.success) {
       throw new Error("Invalid Agent planning candidate");
     }
-    const candidate = candidateResult.data;
+    const proposed = candidateResult.data;
+    const candidate = {
+      ...proposed,
+      plan: {
+        ...proposed.plan,
+        budget: { ...proposed.plan.budget, max_cost_microunits: validation.request.budget.max_cost_microunits },
+      },
+    };
     assertRequestAndContextMatch(validation.request, validation.context);
     await validateRegistrySnapshot(validation.context);
 
@@ -305,7 +313,10 @@ export class PlanValidator {
     if(validation.request.constraints.current_work_ref!==undefined)assertCreationPlanningWorkReference(validation.request.constraints.current_work_ref,execution.kind,execution.kind==="short-drama"||execution.kind==="asset-preparation"||execution.kind==="series-production"?execution.input.work:undefined);
     if(execution.kind==="asset-preparation"&&(validation.request.constraints.native_work!==undefined||validation.request.constraints.current_work_ref!==undefined))assertCreationPlanningAssetPreparation(validation.request.constraints.native_work,validation.request.constraints.current_work_ref,execution.input);
     if(validation.request.constraints.creation_work!==undefined)assertCreationPlanningWorkPipeline(validation.request.constraints.creation_work,execution.kind,execution.kind==="short-drama"?execution.input:undefined,execution.kind==="short-drama"||execution.kind==="asset-preparation"||execution.kind==="series-production"?execution.input.work:undefined);
-    if(validation.request.constraints.creation_work!==undefined&&execution.kind==="short-drama")assertCreationPlanningWorkNativeContinuity(validation.request.constraints.creation_work,execution.input);
+    if (validation.request.constraints.creation_work !== undefined && execution.kind === "short-drama") {
+      assertCreationPlanningWorkNativeStyle(validation.request.constraints.creation_work, execution.input);
+      assertCreationPlanningWorkNativeContinuity(validation.request.constraints.creation_work, execution.input);
+    }
     if (validation.request.constraints.creation_work !== undefined && (execution.kind === "standard" || execution.kind === "asset-based")) {
       assertCreationPlanningWorkAuthoring(validation.request.constraints.creation_work, execution.input.authoring, execution.kind);
       if (execution.kind === "standard") assertCreationPlanningWorkStandardContinuity(validation.request.constraints.creation_work, execution.input, validation.context.capability_catalog);

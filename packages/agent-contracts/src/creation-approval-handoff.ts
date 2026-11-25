@@ -3,6 +3,115 @@ import type { CreationJournalEventV2, CreationJournalHeadV2, CreationJournalStor
 
 export const creationModelNotDispatchedMessage = "Model request was not sent: execution ownership lost";
 const handoffReason = "approved_plan_after_unsent_model";
+const blockedContinueHandoff = "approved_plan_after_blocked_continue";
+const continuePrefix = "Continue creation: ";
+const unavailablePlan = "creation_stage_plan_original_missing";
+type ControlIdentity = { readonly eventId: string; readonly operationId: string };
+
+function continueCommand(event: CreationJournalEventV2, admission: CreationAdmissionV2, aggregateRevision?: number) {
+  const payload = event.payload;
+  if (payload.type !== "control.notice" || !payload.restart_recovery || !payload.text.startsWith(continuePrefix) || payload.text.length > 2048) return;
+  try {
+    const { expected_revision, operation_id } = JSON.parse(payload.text.slice(continuePrefix.length));
+    if (!Number.isSafeInteger(expected_revision) || expected_revision < 0 || (aggregateRevision !== undefined && aggregateRevision !== expected_revision) ||
+        typeof operation_id !== "string" || !/^task_session_operation_[a-z0-9]{26}$/u.test(operation_id)) return;
+    const expected = { document_revision: admission.document.revision, expected_revision, operation_id, schema_version: 1, task_session_id: admission.task_session_id };
+    if (payload.text === `${continuePrefix}${JSON.stringify(expected)}`) return expected;
+  } catch { /* Corrupt or unrelated journal text cannot authorize a handoff. */ }
+}
+
+/** Only exact same-work Continue attempts ending in the no-plan guard can be consumed. */
+function blockedContinueControls(
+  admission: CreationAdmissionV2, events: readonly CreationJournalEventV2[], continuationId: string,
+  aggregateRevision?: number, stage = events[0]?.stage,
+): ControlIdentity[] | undefined {
+  const frozen = admission.intent_journal_revision;
+  if (admission.source.kind !== "approved_plan" || frozen === null || events.length < 3 || !stage ||
+      events.some((event, index) => event.sequence !== frozen + index || event.task_session_id !== admission.task_session_id ||
+        event.document_revision !== admission.document.revision || event.stage !== stage || event.timestamp < admission.admitted_at)) return;
+  const identities: ControlIdentity[] = [];
+  for (let index = 0; index < events.length; index += 2) {
+    const control = events[index]!;
+    const request = continueCommand(control, admission, aggregateRevision);
+    if (!request) return;
+    aggregateRevision = request.expected_revision;
+    if (index === 0) {
+      const resumed = events[++index]?.payload;
+      if (resumed?.type !== "continuation.resume" || resumed.reason !== "authorized_work_progression" || resumed.continuation_id !== continuationId) return;
+    }
+    const blocked = events[index + 1];
+    if (blocked?.payload.type !== "control.notice" || blocked.payload.restart_recovery || blocked.payload.text !== `Creation capability unavailable: ${unavailablePlan}`) return;
+    identities.push(
+      { eventId: control.event_id, operationId: request.operation_id },
+      { eventId: blocked.event_id, operationId: `${request.operation_id}:blocked:${unavailablePlan}` },
+    );
+  }
+  return identities;
+}
+
+const blockedContinueHandoffId = (admission: CreationAdmissionV2) => `approval_continue_recovery_${admission.identity_digest}`;
+
+function findBlockedContinueHandoff(admission: CreationAdmissionV2, events: readonly CreationJournalEventV2[], aggregateRevision?: number, stage?: CreationJournalEventV2["stage"]) {
+  const index = events.findIndex(event => event.event_id === blockedContinueHandoffId(admission));
+  const marker = events[index];
+  const tailEnd = events[index - 1];
+  if (!marker || !tailEnd || marker.payload.type !== "continuation.yield" || marker.payload.reason !== blockedContinueHandoff ||
+      marker.task_session_id !== admission.task_session_id || marker.sequence !== tailEnd.sequence + 1 || marker.timestamp !== tailEnd.timestamp ||
+      marker.document_revision !== tailEnd.document_revision || marker.stage !== tailEnd.stage) return;
+  const controls = blockedContinueControls(admission, events.slice(0, index), marker.payload.continuation_id, aggregateRevision, stage);
+  return controls ? { controls, length: index + 1, continuationId: marker.payload.continuation_id } : undefined;
+}
+
+export function approvedContinueRecoveryPrefixLength(
+  admission: CreationAdmissionV2, events: readonly CreationJournalEventV2[], aggregateRevision: number,
+  stage: CreationJournalEventV2["stage"], digest: (input: string) => string,
+): number {
+  const handoff = findBlockedContinueHandoff(admission, events, aggregateRevision, stage);
+  return handoff && handoff.controls.every(({ eventId, operationId }) => eventId === `control_${digest(operationId)}`) ? handoff.length : 0;
+}
+
+async function verifyContinueControlIdentities(controls: readonly ControlIdentity[]): Promise<boolean> {
+  const results = await Promise.all(controls.map(async ({ eventId, operationId }) => {
+    const bytes = new TextEncoder().encode(JSON.stringify(operationId));
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    const digest = Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
+    return eventId === `control_${digest}`;
+  }));
+  return results.every(Boolean);
+}
+
+async function readApprovalTail(journal: CreationJournalStore, admission: CreationAdmissionV2, head: CreationJournalHeadV2) {
+  const frozen = admission.intent_journal_revision;
+  if (frozen === null || head.revision !== head.event_count || head.revision <= frozen) return;
+  const events: CreationJournalEventV2[] = [];
+  let after_sequence: number | undefined = frozen - 1;
+  do {
+    const { items, next_cursor } = await journal.page(admission.task_session_id, { after_sequence, limit: 100 });
+    events.push(...items);
+    if (events.length > head.event_count - frozen) return;
+    after_sequence = next_cursor;
+  } while (after_sequence !== undefined);
+  return events.length === head.event_count - frozen ? events : undefined;
+}
+
+export async function creationApprovalContinueHandoffEvent(
+  journal: CreationJournalStore, admission: CreationAdmissionV2, head: CreationJournalHeadV2,
+  aggregateRevision: number, stage: CreationJournalEventV2["stage"],
+): Promise<CreationJournalEventV2 | undefined> {
+  const continuation = head.continuation;
+  if (continuation?.status !== "active" || continuation.active_request || continuation.active_action || continuation.active_decision ||
+      continuation.active_compaction || continuation.unknown_compaction || continuation.conversation || continuation.phase_feedback ||
+      continuation.execution_time?.reservations.some(reservation => reservation.elapsed_ms === undefined || reservation.retained)) return;
+  const events = await readApprovalTail(journal, admission, head);
+  if (!events) return;
+  const controls = blockedContinueControls(admission, events, continuation.continuation_id, aggregateRevision, stage);
+  if (!controls || !await verifyContinueControlIdentities(controls)) return;
+  return {
+    schema_version: 2, task_session_id: admission.task_session_id, event_id: blockedContinueHandoffId(admission),
+    sequence: head.event_count, timestamp: events.at(-1)!.timestamp, document_revision: admission.document.revision, stage,
+    payload: { type: "continuation.yield", continuation_id: continuation.continuation_id, reason: blockedContinueHandoff },
+  };
+}
 
 export function creationApprovalHandoffEvent(admission: CreationAdmissionV2, failure: CreationJournalEventV2): CreationJournalEventV2 {
   if (admission.source.kind !== "approved_plan" || failure.payload.type !== "model.failure") throw Error("approval_handoff_invalid");
@@ -23,7 +132,15 @@ export function isCreationApprovalHandoffEvent(admission: CreationAdmissionV2, e
 export async function matchesCreationAdmissionJournal(journal: CreationJournalStore, admission: CreationAdmissionV2, head: CreationJournalHeadV2 | undefined): Promise<boolean> {
   const frozen = admission.intent_journal_revision;
   if ((head?.revision ?? null) === frozen) return true;
-  if (admission.source.kind !== "approved_plan" || frozen === null || head?.revision !== frozen + 1 || head.continuation?.status !== "yielded") return false;
+  if (admission.source.kind !== "approved_plan" || frozen === null || !head || head.continuation?.status !== "yielded") return false;
+  if (head.revision > frozen + 1) {
+    const events = await readApprovalTail(journal, admission, head);
+    if (!events) return false;
+    const handoff = findBlockedContinueHandoff(admission, events);
+    return handoff !== undefined && handoff.length === events.length && handoff.continuationId === head.continuation.continuation_id &&
+      await verifyContinueControlIdentities(handoff.controls);
+  }
+  if (head.revision !== frozen + 1) return false;
   const {items, next_cursor} = await journal.page(admission.task_session_id, {after_sequence: frozen - 1, limit: 1});
   const marker = items[0];
   return next_cursor === undefined && !!marker && isCreationApprovalHandoffEvent(admission, marker) &&

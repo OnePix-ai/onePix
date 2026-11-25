@@ -29,20 +29,20 @@ it("detaches only the current quality selection atomically with a new execution 
  const newer={...after,current_quality:before.current_quality!,revision:after.revision+1};await f.store.save(newer,after.revision);await f.operations.prepare(f.request);expect(await f.get()).toEqual(newer);expect(f.port.submit).not.toHaveBeenCalled();
 });
 
-it.each(["remaining","calls-exhausted","cost-exhausted","retryable","unknown-provider"] as const)("admits only an exact failed-Continue root within the original remaining allowance: %s",async mode=>{
+it.each(["remaining","calls-exhausted","legacy-zero-cost","retryable","unknown-provider"] as const)("admits only an exact failed-Continue root within the original remaining call allowance: %s",async mode=>{
  const {CreationOperationService}=await import("../src/creation/index.js"),{oldGrant}=await import("./creation-execution-root-fixture.js");
  const f=await fixture(),state=await f.get();
  if(mode==="calls-exhausted")state.parent_allowance!.max_calls=1;
- if(mode==="cost-exhausted"){state.parent_allowance!.max_cost_microunits=5;state.parent_allowance!.cost_policy={kind:"bounded",max_cost_microunits:5};}
+ if(mode==="legacy-zero-cost"){state.parent_allowance!.max_cost_microunits=0;state.parent_allowance!.cost_policy={kind:"bounded",max_cost_microunits:0};}
  if(mode==="retryable"&&state.operations[0]!.outcome?.status==="failed")state.operations[0]!.outcome.error!.retryable=true;
  if(mode==="unknown-provider")state.operations[0]!.provider_calls=[{id:"unknown_media",provider_task_id:"task_old",capability:"video",request_digest:oldGrant,provider_snapshot_digest:oldGrant,estimated_cost:{kind:"known",microunits:0},status:"unknown",created_at:now,updated_at:now}];
  state.revision++;await f.store.save(state,state.revision-1);f.request.expected_revision=state.revision;
  const before=await f.get(),operations=new CreationOperationService({...f.options,authorization:{resolve:async()=>({scope:"global",capabilities:["standard"],input_revision:1,approved_plan_revision:null,max_calls:10,max_cost_microunits:100,grant_digest:oldGrant})},executionRoot:async()=>({kind:"explicit_failed_continue" as const,previous_operation_id:"old_pipeline",admission_digest:f.proof.admission_digest,grant_digest:oldGrant})});
- if(mode==="remaining"){
+ if(mode==="remaining"||mode==="legacy-zero-cost"){
   await operations.prepare(f.request,async()=>{expect(await f.get()).toEqual(before);});const after=await f.get();
   expect(after.production_phase).toBeUndefined();expect(after.operations[0]).toEqual(before.operations[0]);expect(after.parent_allowance).toEqual(before.parent_allowance);expect(after.document).toEqual(before.document);expect(after.operations[1]!.authorization.grant_digest).toBe(oldGrant);
  }else{
-  if(mode==="calls-exhausted"||mode==="cost-exhausted")await expect(operations.prepare(f.request)).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+  if(mode==="calls-exhausted")await expect(operations.prepare(f.request)).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
   else await expect(operations.prepare(f.request)).rejects.toBeDefined();
   expect(await f.get()).toEqual(before);
  }

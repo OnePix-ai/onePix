@@ -1,5 +1,5 @@
 import {taskSessionCreationContinueRequestSchema} from "@onepix/contracts";
-import {isCreationApprovalHandoffEvent,type CreationAdmissionV2,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
+import {approvedContinueRecoveryPrefixLength,isCreationApprovalHandoffEvent,type CreationAdmissionV2,type CreationJournalEventV2,type CreationJournalHeadV2} from "@onepix/agent-contracts";
 import {canonicalCreationValue,ProductionProjectionViolation,type CreationStateV2} from "@onepix/application";
 import {compositionDigest} from "../media/creation-composition-authority.js";
 /** Only the exact host command at the original phase confirmation is consumed.
@@ -35,6 +35,24 @@ function approvedDramaCheckpointContinue(parent:CreationAdmissionV2,state:Creati
    request.task_session_id===parent.task_session_id&&event.task_session_id===parent.task_session_id&&
    request.document_revision===parent.input_revision&&event.document_revision===parent.input_revision&&event.stage===operation.stage&&
    event.event_id===`control_${compositionDigest(request.operation_id)}`&&payload.text===`Continue creation: ${canonicalCreationValue(request)}`;
+}
+/** A local handoff records an existing native operation without creating a new model intent. */
+function originalLocalDramaResume(parent:CreationAdmissionV2,state:CreationStateV2,event:CreationJournalEventV2){
+ const payload=event.payload,phase=state.production_phase;
+ if(payload.type!=="local.production.resume.accepted"||(parent.source.kind!=="approved_plan"&&parent.source.kind!=="direct")||
+    "kind" in parent.request||parent.request.pipeline_id!=="short-drama"||!phase?.production||
+    event.task_session_id!==parent.task_session_id||payload.task_id!==parent.task_id||payload.pipeline_operation_id!==parent.operation_id||
+    payload.admission_digest!==compositionDigest(parent)||phase.proof.pipeline_operation_id!==parent.operation_id||
+    phase.proof.task_id!==parent.task_id||phase.proof.request_digest!==parent.input_digest||
+    phase.production.work.id!==parent.document.id||phase.production.work.revision!==event.document_revision||
+    state.document.id!==parent.document.id||event.document_revision>state.document.revision||
+    payload.expected_revision>state.revision||!/^[a-f0-9]{64}$/u.test(payload.position_digest))return false;
+ const operation=state.operations.find(row=>row.id===parent.operation_id);
+ if(!operation?.dispatched_at||operation.cancel_requested_at||event.timestamp<operation.dispatched_at)return false;
+ const request=taskSessionCreationContinueRequestSchema.safeParse({schema_version:1,task_session_id:event.task_session_id,
+  operation_id:payload.operation_id,expected_revision:payload.expected_revision,document_revision:event.document_revision});
+ return request.success&&event.event_id===`control_${compositionDigest(request.data.operation_id)}`&&
+   payload.request_digest===compositionDigest(request.data);
 }
 /** A failed application has no derived work; only the original deterministic rejection closes its intent. */
 function closedFeedbackRejection(
@@ -109,8 +127,13 @@ export function assertProductionPhaseIntent(parent:CreationAdmissionV2,state:Cre
  if(parent.source.kind!=="stage"){
   if((head?.revision??null)!==parent.intent_journal_revision){
    const boundary=parent.intent_journal_revision??0,remaining=events.filter(event=>event.sequence>=boundary),terminal=state.operations.some(operation=>operation.id===parent.operation_id&&operation.status==="succeeded");
+   const approvalId=`approve_${compositionDigest(parent.operation_id)}`;
+   const approval=parent.source.kind==="approved_plan"?state.receipts.find(receipt=>receipt.operation_id===approvalId&&receipt.document_revision===parent.document.revision&&
+     receipt.command_identity===compositionDigest({kind:"set_policy",task_session_id:parent.task_session_id,operation_id:approvalId,
+       execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:parent.source.kind==="approved_plan"?parent.source.plan_revision:null}})):undefined;
+   const recovered=approval?approvedContinueRecoveryPrefixLength(parent,remaining,approval.revision,approval.current_stage,compositionDigest):0;
    if(!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||
-     !(index===0&&isCreationApprovalHandoffEvent(parent,event)||approvedDramaCheckpointContinue(parent,state,event)||terminal&&["user.production_assessment","user.series_assessment"].includes(event.payload.type))))throw Error("production_phase_unconsumed_intent");
+     !(index<recovered||index===0&&isCreationApprovalHandoffEvent(parent,event)||approvedDramaCheckpointContinue(parent,state,event)||originalLocalDramaResume(parent,state,event)||terminal&&["user.production_assessment","user.series_assessment"].includes(event.payload.type))))throw Error("production_phase_unconsumed_intent");
   }
   return;
  }

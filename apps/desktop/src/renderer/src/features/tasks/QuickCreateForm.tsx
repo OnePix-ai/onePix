@@ -677,7 +677,7 @@ export function QuickCreateForm({
         </div>
       </details>
 
-      <p className="quiet-text">{t("creation.directCost")}</p>
+      <p className="quiet-text">{t("creation.directAuthorization")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button className="action-button" disabled={!utilityReady || capabilityCatalogLoading || loading || preparedTaskId === undefined || effectiveTemplate === undefined || textSelection === undefined || (narrationEnabled && (speechSelection === undefined || voice.blocking)) || (visualMode === "registered" && visualSelection === undefined) || controlsDisabled} type="submit">

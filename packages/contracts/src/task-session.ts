@@ -439,6 +439,11 @@ export const taskSessionDetailViewSchema = z.object({
   persistence_warning: z.boolean().optional(),
   phase: taskSessionPhaseSchema,
   plan: agentPlanSummarySchema.optional(),
+  creation_planning_ready: z.object({
+    reply_sequence: expectedRevisionSchema,
+    user_event_id: creationIdentifierSchema,
+    request: taskSessionGenerateRequestSchema
+  }).strict().nullable().optional(),
   planning_request: taskSessionGenerateRequestSchema.optional(),
   planning_status: z.enum(["running","recovery_required"]).optional(),
   creation_model_retry_available: z.literal(true).optional(),
@@ -454,6 +459,10 @@ export const taskSessionDetailViewSchema = z.object({
   task_session_id: taskSessionIdSchema,
   updated_at: isoDateTimeSchema,
 }).strict().superRefine((detail, context) => {
+  const ready = detail.creation_planning_ready?.request;
+  if (ready && (ready.task_session_id !== detail.task_session_id || ready.expected_revision !== detail.revision || detail.plan || detail.planning_request)) {
+    context.addIssue({code:"custom",message:"Planning readiness ownership mismatch",path:["creation_planning_ready"]});
+  }
   if(detail.planning_request&&(detail.planning_request.task_session_id!==detail.task_session_id||detail.phase!=="planning"))context.addIssue({code:"custom",message:"Planning claim ownership mismatch",path:["planning_request"]});
   if(detail.planning_status&&!detail.planning_request)context.addIssue({code:"custom",message:"Planning status requires original claim",path:["planning_status"]});
   if(detail.planning_failure&&(detail.planning_failure.original_request.task_session_id!==detail.task_session_id||!detail.agent_attempt_ids.includes(detail.planning_failure.agent_session_id)))context.addIssue({code:"custom",message:"Planning failure ownership mismatch",path:["planning_failure"]});

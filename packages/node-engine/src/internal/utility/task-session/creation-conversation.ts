@@ -2,7 +2,7 @@ import { projectCreationResourceReceipt, projectCreationResourceApplication } fr
 import { createHash } from "node:crypto";
 import { projectCreationJournalPage } from "@onepix/agent-execution";
 import { creationJournalEventSchema, type CreationJournalEventV2, type CreationJournalStore } from "@onepix/agent-contracts";
-import { taskConversationEventSchema, taskSessionIdSchema, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
+import { isCreationResourceMaintenance, taskConversationEventSchema, taskSessionIdSchema, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
 import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationStore } from "@onepix/application";
 
 type ConversationFailure = Extract<TaskConversationEventV1["payload"], { type: "assistant.failure" }>;
@@ -50,6 +50,25 @@ function originalPlanningReadiness(response: CreationJournalEventV2, decision: C
     decision!.event_id === payload.decision_event_id && decision!.task_session_id === response.task_session_id &&
     proposed.continuation_id === payload.continuation_id && decision!.sequence < response.sequence &&
     decision!.document_revision === response.document_revision && decision!.stage === response.stage;
+}
+
+export function currentCreationPlanningReply(events: readonly CreationJournalEventV2[], documentRevision: number, stage: CreationJournalEventV2["stage"]) {
+  const yielded = events.at(-1), response = events.at(-2);
+  if (yielded?.payload.type !== "continuation.yield" || yielded.payload.reason !== "reply" ||
+      response?.payload.type !== "assistant.response" || response.payload.continuation_id !== yielded.payload.continuation_id ||
+      response.document_revision !== documentRevision || response.stage !== stage) return;
+  const decisionId = response.payload.decision_event_id;
+  const decision = events.findLast(event => event.event_id === decisionId);
+  if (decision?.payload.type !== "model.decision" || !originalPlanningReadiness(response, decision)) return;
+  const requestId = decision.payload.request_event_id;
+  const request = events.findLast(event => event.event_id === requestId);
+  const user = events.findLast(event => event.payload.type === "user.message");
+  if (request?.payload.type !== "model.request" || request.payload.conversation_id !== undefined ||
+      request.payload.continuation_id !== response.payload.continuation_id || request.sequence >= decision.sequence ||
+      user?.payload.type !== "user.message" || user.sequence >= request.sequence || isCreationResourceMaintenance(user.payload.text) ||
+      events.some(event => event.sequence > user.sequence && event.payload.type === "control.notice" &&
+        event.payload.text.startsWith("Continue creation: "))) return;
+  return { response, user };
 }
 
 /** Shared by page presentation and original-message evidence; internal notices are not user messages. */

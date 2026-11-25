@@ -53,7 +53,7 @@ function reserveClaim(api: TaskSessionApi, cache: ClaimCache, key: string, reque
 
 /** A complete durable reply is authority to plan once, never authority to approve. */
 export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionDetailViewV1, options: { expectedTaskSessionId: string; afterSequence?: number; management?: boolean }): AutomaticPlanningClaim | undefined {
-  if (detail.task_session_id !== options.expectedTaskSessionId || hasTaskSessionPages(detail) || options.management ||
+  if (detail.task_session_id !== options.expectedTaskSessionId || options.management ||
     !detail.creation || detail.creation.task_session_id !== detail.task_session_id || detail.creation.current_mode !== "plan_review" || detail.creation.phase !== "working" ||
     detail.creation.recoverable_status.code !== "awaiting_plan_approval" ||
     detail.creation_history || detail.creation_intent_required || detail.creation_intent_blocked || detail.planning_failure || detail.plan || detail.planning_request ||
@@ -61,6 +61,13 @@ export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionD
     !["conversing", "idle", "draft"].includes(detail.phase) ||
     ["model_result_unknown", "execution_result_unknown", "cancelled"].includes(detail.creation.recoverable_status.code) ||
     detail.conversation.some(event => event.task_session_id !== detail.task_session_id)) return undefined;
+  const readiness = detail.creation_planning_ready;
+  if (readiness !== undefined) {
+    if (!readiness || readiness.reply_sequence <= (options.afterSequence ?? -1) ||
+        readiness.request.task_session_id !== detail.task_session_id || readiness.request.expected_revision !== detail.revision) return;
+    return claimFor(api, readiness.request.idempotency_key, readiness.request);
+  }
+  if (hasTaskSessionPages(detail)) return;
   const turn = projectTaskConversation(detail.conversation).at(-1);
   if (!turn || turn.continued || isCreationResourceMaintenance(turn.user.message)) return undefined;
   const reply = turn.items.findLast(event => event.payload.type === "assistant.reply");
@@ -72,12 +79,15 @@ export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionD
     sequence > reply.sequence && (payload.type === "assistant.failure" || payload.type === "plan.linked" || payload.type === "run.linked" ||
       payload.type === "system.notice" && ["process_unavailable", "creation_no_progress", "planning_failed", "planning_interrupted", "task_cancelled"].includes(payload.notice) ||
       payload.type === "creation.stage" && payload.status === "failed"))) return undefined;
+  const request = Object.freeze({ schema_version: 1 as const, task_session_id: detail.task_session_id, expected_revision: detail.revision, idempotency_key: newTaskSessionOperationId() });
+  return claimFor(api, `${detail.task_session_id}:${reply.event_id}`, request);
+}
+
+function claimFor(api: TaskSessionApi, key: string, request: TaskSessionGenerateRequestV1) {
   let cache = claims.get(api);
   if (!cache) { cache = { active: new Map(), retained: new Map() }; claims.set(api, cache); }
-  const key = `${detail.task_session_id}:${reply.event_id}`;
   const retained = cache.active.get(key) ?? cache.retained.get(key);
   if (retained) return retained;
   if (cache.active.size >= MAX_ACTIVE_CLAIMS) return undefined;
-  const request = Object.freeze({ schema_version: 1 as const, task_session_id: detail.task_session_id, expected_revision: detail.revision, idempotency_key: newTaskSessionOperationId() });
   return reserveClaim(api, cache, key, request);
 }

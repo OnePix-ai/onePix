@@ -133,11 +133,11 @@ export function NewAgentTaskComposer({
     try {
       if(!pendingAttempt && !taskConfiguration.configuration)throw Error("Invalid task configuration");
       const budget=taskConfiguration.configuration!;
-      const researchAuthorization=!pendingAttempt&&researchEnabled?await taskResearchAuthorization(api.searchConnectors,budget.cost_policy):undefined;
+      const researchAuthorization=!pendingAttempt&&researchEnabled?await taskResearchAuthorization(api.searchConnectors):undefined;
       attempt = pendingAttempt ?? {
       composition,
       ...(researchAuthorization ? {researchAuthorization} : {}),
-      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:true,read_project_ids:readProjectIds},capabilities:conversationCapabilities(),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries,cost_policy:budget.cost_policy}},
+      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:true,read_project_ids:readProjectIds},capabilities:conversationCapabilities(),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries}},
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
       ...(workspacePermissions?.length?{workspacePermissions:structuredClone(workspacePermissions)}:{}),

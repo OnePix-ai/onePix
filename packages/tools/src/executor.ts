@@ -481,7 +481,6 @@ function assertPolicyWithinApprovedPlan(
 ): void {
   const fields = [
     "max_approval_points",
-    "max_cost_microunits",
     "max_time_ms",
     "max_tool_calls",
   ] as const;

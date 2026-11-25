@@ -52,7 +52,7 @@ import {
 
 const DEFAULT_BUDGET = Object.freeze({
   max_approval_points: 4,
-  max_cost_microunits: 100_000_000,
+  max_cost_microunits: 0,
   max_time_ms: 900_000,
   max_tool_calls: 32,
 });

@@ -87,7 +87,9 @@ export class DesktopCreationPlanEntry {
         };
       },
       lookup: admission => "kind" in admission.request ? dependencies.batch.lookup(admission) : entry.lookup(admission),
+      isPreparingApproval: taskSessionId => Array.from(this.#prepared.values()).some(prepared => prepared.input.task_session_id === taskSessionId),
       verifyResume,
+      replayUnsubmitted: (admission, signal) => this.replayUnsubmitted(admission, signal),
       revalidateUnstarted: (admission,signal) => this.restoreUnstarted(admission,signal),
       resume: async admission => {
         await verifyResume(admission);
@@ -114,6 +116,26 @@ export class DesktopCreationPlanEntry {
     const current=await this.originalStartedSession(admission);
     await this.dependencies.restore?.(current,signal);
     signal.throwIfAborted();
+  }
+  private async replayUnsubmitted(admission: CreationAdmissionV2, signal: AbortSignal): Promise<boolean> {
+    const source = admission.source;
+    if (source.kind !== "approved_plan" || approvedTaskId(source.bundle.bundle_digest) !== admission.task_id ||
+        `plan_${hash(admission.task_id).slice(0, 40)}` !== admission.operation_id) return false;
+    const current = await this.dependencies.sessions.get(source.bundle.agent_session_id);
+    if (current?.status !== "awaiting_approval" || current.revision !== source.plan_revision ||
+        canonicalJson(current.bundle) !== canonicalJson(source.bundle)) return false;
+    const decision = agentApprovalDecisionV1Schema.parse({
+      schema_version: 1, decision: "approved", agent_session_id: current.agent_session_id,
+      plan_id: source.bundle.plan_id, bundle_digest: source.bundle.bundle_digest, context_digest: source.bundle.context_digest,
+      budget: source.bundle.plan.budget, approval_id: source.approval_id,
+    });
+    try {
+      const result = await this.approveOwned(decision, admission.task_session_id, signal);
+      if (result.status !== "started" || result.pipeline_task_id !== admission.task_id) throw Error("creation_approval_binding_mismatch");
+      return true;
+    } finally {
+      await this.dependencies.entry.releaseUnusedApprovalPin(admission.task_id);
+    }
   }
   async hasApproval(agentSessionId: string) {
     const session = await this.dependencies.sessions.get(agentSessionId);
@@ -199,8 +221,7 @@ export class DesktopCreationPlanEntry {
       const analysisScope=binding?await originalCreationAnalysisScope(this.dependencies.entry,binding):undefined;
       if(canonicalJson(bundle.analysis_scope??null)!==canonicalJson(analysisScope??null))throw Error("creation_plan_analysis_scope_mismatch");
       const originalBudget=binding?await resolveCreationPlanBudget(this.dependencies.entry,binding):undefined;
-      if(binding&&!originalBudget?.cost_policy)throw Error("creation_plan_authorization_missing");
-      const costPolicy=originalBudget?.cost_policy??{kind:"unknown_allowed" as const};
+      if(binding&&!originalBudget)throw Error("creation_plan_authorization_missing");
       await this.dependencies.workspace.bindBeforeStart(bundle.bundle_digest, task_id);
       signal.throwIfAborted();
       const input = await this.dependencies.entry.prepareApproved({
@@ -221,8 +242,7 @@ export class DesktopCreationPlanEntry {
         }),
         budget: {
           max_calls: originalBudget?.max_calls === null ? null : Math.min(originalBudget?.max_calls??bundle.plan.budget.max_tool_calls,bundle.plan.budget.max_tool_calls),
-          max_cost_microunits:costPolicy.kind==="bounded"?Math.min(costPolicy.max_cost_microunits,bundle.plan.budget.max_cost_microunits):0,
-          cost_policy:costPolicy.kind==="bounded"?{kind:"bounded",max_cost_microunits:Math.min(costPolicy.max_cost_microunits,bundle.plan.budget.max_cost_microunits)}:costPolicy
+          max_cost_microunits:0,
         },
         estimated_cost: {kind:"unknown"}
       });

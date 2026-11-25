@@ -179,6 +179,35 @@ describe("creation current-work projection", () => {
     });
     expect(JSON.stringify(executionView)).not.toMatch(/SENTINEL_PROVIDER_RECEIPT|authorization|provider_id/u);
 
+    const providerCall = {
+      id: "image-call",
+      provider_task_id: "task_fixture",
+      capability: "image",
+      estimated_cost: { kind: "unknown" },
+      request_digest: "a".repeat(64),
+      provider_snapshot_digest: "b".repeat(64),
+      status: "unknown",
+      created_at: now,
+      updated_at: now,
+    };
+    for (const [operationStatus, callStatus, expected] of [
+      ["failed", "unknown", "execution_result_unknown"],
+      ["failed", "dispatched", "execution_result_unknown"],
+      ["failed", "failed", "ready_to_continue"],
+      ["running", "dispatched", "ready_to_continue"],
+    ]) {
+      const withProviderCall = creationStateSchema.parse({
+        ...execution,
+        operations: [{
+          ...execution.operations[0],
+          status: operationStatus,
+          outcome: { status: operationStatus, provider_receipt: "SENTINEL_PROVIDER_RECEIPT" },
+          provider_calls: [{ ...providerCall, status: callStatus }],
+        }],
+      });
+      expect(projectCreationCurrentWork(withProviderCall).recoverable_status.code).toBe(expected);
+    }
+
     const model = state();
     model.session.phase = "working";
     delete model.session.pending_review;

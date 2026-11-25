@@ -364,7 +364,7 @@ it.each(["pipeline", "batch", "invalid_batch"])("admits the stored %s approval t
     expect(state.operations).toHaveLength(1);
     expect(state.session.confirmations).toEqual([]);
     const admission = await entry.admissions.get(state.operations[0]!.id);
-    expect(admission?.budget.cost_policy).toEqual({kind:"unknown_allowed"});
+    expect(admission?.budget).toEqual({max_calls:decision.budget.max_tool_calls,max_cost_microunits:0});
     expect(admission?.estimated_cost).toEqual({kind:"unknown"});
     expect(admission?.source).toMatchObject({
       kind: "approved_plan",
@@ -406,7 +406,7 @@ it.each(["pipeline", "batch", "invalid_batch"])("admits the stored %s approval t
     });
   }
 });
-it.each(["before", "during", "interrupted_stale", "interrupted_current", "pre_admission_retry", "legacy_prebinding", "stale_source_projection"])("preserves task plan ownership across %s approval validation", async when => {
+it.each(["before", "during", "continue_during", "interrupted_stale", "interrupted_current", "pre_admission_retry", "legacy_prebinding", "stale_source_projection"])("preserves task plan ownership across %s approval validation", async when => {
   const {
     CreationTaskSessionService
   } = await import("../../src/utility/task-session/creation-service.js");
@@ -665,8 +665,24 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current", "pre_ad
       expect(await entry.originalAdmission(taskId)).toBeUndefined();
       return;
     }
+    if (when === "continue_during") {
+      const setPolicy = entry.sessions.setPolicy.bind(entry.sessions);
+      vi.spyOn(entry.sessions, "setPolicy").mockImplementationOnce(async (...args) => {
+        const receipt = await setPolicy(...args);
+        const state = (await entry.sessions.get(id))!;
+        const before = await entry.journal.readHead(id);
+        const progress = await service.creationContinue({
+          schema_version: 1, task_session_id: id, operation_id: `task_session_operation_${"c".repeat(26)}`,
+          expected_revision: state.revision, document_revision: state.document.revision,
+        });
+        expect(progress.task_session_id).toBe(id);
+        expect(await entry.journal.readHead(id)).toEqual(before);
+        return receipt;
+      });
+    }
     const approving = adapter.approve(decision);
-    if (["interrupted_current","pre_admission_retry","legacy_prebinding"].includes(when)) {
+    const shouldStart = ["continue_during", "interrupted_current", "pre_admission_retry", "legacy_prebinding"].includes(when);
+    if (shouldStart) {
       await expect(approving).resolves.toMatchObject({ status: "started" });
       expect(starts).toBe(1);
       const state = (await entry.sessions.get(id))!;
@@ -682,7 +698,7 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current", "pre_ad
     expect(await entry.planning.getResult(`task_session_operation_${"b".repeat(26)}`)).toEqual(originalResult);
     expect((await metadata.list({ limit: 10 })).items.map(item => item.task_session_id)).toEqual([id]);
     expect((await sessions.get(session.agent_session_id))?.bundle).toEqual(bundle);
-    expect((await entry.sessions.get(id))?.document.revision).toBe(["interrupted_current","pre_admission_retry","legacy_prebinding"].includes(when) ? 0 : 1);
+    expect((await entry.sessions.get(id))?.document.revision).toBe(shouldStart ? 0 : 1);
   } finally {
     vi.restoreAllMocks();
     await rm(root, {
@@ -693,7 +709,7 @@ it.each(["before", "during", "interrupted_stale", "interrupted_current", "pre_ad
 });
 
 it("prepares fresh approved work through actual Access only after the original approval admission",async()=>{
- const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture();let passed=false;
+ const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture({originalDeadlineMs:120_000});let passed=false;
  try{
   const {DesktopAgentExecutionStartPort}=await import("../../src/utility/agent/execution-start-port.js");
   const sessions=new FileAgentSessionStore(f.root),reviewed=agentSessionSchema.parse({...reviewedSession("fixture"),revision:0});expect(await sessions.save(reviewed,null)).toBe(true);
@@ -709,7 +725,7 @@ it("prepares fresh approved work through actual Access only after the original a
   expect(admission.source).toMatchObject({kind:"approved_plan",approval_id:decision.approval_id,bundle});expect(admission.resource_selection_intent).toBeDefined();expect(state.operations[0]!.resource_versions).toEqual(admission.document.resource_bindings);expect(state.session.confirmations).toEqual([]);expect(f.submissions[0]!.options).toMatchObject({provider_invocation_scope:"agent-interactive"});
   const counts=f.stats();await plans.approve(decision);expect(f.stats()).toEqual(counts);expect(await f.entry.admissions.get(admission.operation_id)).toEqual(admission);passed=true;
  }finally{await f.close(passed);}
-},60000);
+},150_000);
 
 it.each(["exact", "cold_admission", "cold_unknown", "missing", "changed_goal", "foreign_selection"])("restores %s durable approval binding through original attachment authority", async mode => {
  const {canonicalJson}=await import("@onepix/agent-planning");
@@ -801,12 +817,26 @@ it.each(["exact", "cold_admission", "cold_unknown", "missing", "changed_goal", "
       expect((await entry.sessions.get(frozen.task_session_id))?.operations[0]?.status).toBe("unknown");
     }finally{await rm(trace);}
    }
-   const accepted=await adapter.approve(decision);expect(accepted.status).toBe("started");expect(starts).toBe(1);
+   if(mode==="cold_admission"){
+    const frozen=(await entry.originalAdmission(taskId))!;
+    const replay=entry.resume(taskId,frozen.task_session_id);
+    try{
+      await Promise.race([replay,expect.poll(()=>starts,{timeout:10000}).toBe(1)]);
+      await expect(other.withTask(taskId,new AbortController().signal,async()=>{})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+    }finally{finish.resolve();await replay;}
+    expect(await entry.originalAdmission(taskId)).toEqual(frozen);
+   }else{
+    const accepted=await adapter.approve(decision);expect(accepted.status).toBe("started");
+   }
+   expect(await sessions.get(session.agent_session_id)).toMatchObject({status:"started",pipeline_task_id:taskId});
+   expect(starts).toBe(1);
    expect(restorations).toBeGreaterThanOrEqual(mode==="exact"?1:2);
    expect(await usage.load(taskId)).toBeDefined();expect(saved).toHaveLength(1);
    const metadata=(await entry.dependencies.metadata.list({limit:10})).items[0]!;
-   await expect(other.withTask(taskId,new AbortController().signal,async()=>{})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
-   await expect(other.withSession(metadata.task_session_id,new AbortController().signal,async()=>{})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+   if(mode!=="cold_admission"){
+    await expect(other.withTask(taskId,new AbortController().signal,async()=>{})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+    await expect(other.withSession(metadata.task_session_id,new AbortController().signal,async()=>{})).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+   }
   }finally{finish.resolve();await executionOwner.settle();}
   await expect(other.withTask(taskId,new AbortController().signal,async()=>"released")).resolves.toBe("released");
   if(mode==="cold_unknown"){

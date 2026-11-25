@@ -102,7 +102,9 @@ function recoverableStatus(
   state: CreationStateV2,
   head: CreationJournalHeadV2 | undefined,
 ): CreationCurrentWorkViewV2["recoverable_status"] {
-  if (state.operations.some((operation) => operation.status === "unknown")) {
+  if (state.operations.some((operation) => operation.status === "unknown" ||
+      operation.provider_calls?.some(call => call.status === "unknown" ||
+        call.status === "dispatched" && ["failed", "cancelled", "succeeded"].includes(operation.status)))) {
     return { code: "execution_result_unknown", label: "Execution result unknown" };
   }
   if (head?.continuation?.active_request?.status === "unknown" ||

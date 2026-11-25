@@ -31,6 +31,7 @@ vi.mock("@openai/agents", async (importOriginal) => {
 
 import {
   createAgentConfigurationPlan,
+  verifyAgentConfigurationPlanDigest,
   type AgentConfigurationPlanningRequestV1,
 } from "@onepix/agent-contracts";
 import type { TextGenerationPort } from "@onepix/model-ports";
@@ -209,6 +210,24 @@ describe("OpenAiAgentsConfigurationPlanningAdapter", () => {
     const expected = await createAgentConfigurationPlan(proposedInput("knowledge.proposed"));
     expect(plan).toEqual(expected);
     expect(sdk.finalOutput).toEqual(proposedInput("  knowledge.proposed  "));
+  });
+
+  test("writes the original legacy amount into a fresh configuration proposal", async () => {
+    const { adapter } = fixture();
+    const original = { ...request(), budget: { ...budget, max_cost_microunits: 75 } };
+    sdk.finalOutput = proposedInput();
+    const plan = await adapter.propose(original, { signal: new AbortController().signal });
+    const expected = await createAgentConfigurationPlan({ ...proposedInput(), budget: original.budget });
+    expect(plan).toEqual(expected);
+    expect(sdk.finalOutput).toEqual(proposedInput());
+    await expect(verifyAgentConfigurationPlanDigest(plan)).resolves.toEqual(plan);
+    await expect(verifyAgentConfigurationPlanDigest({ ...plan, budget })).rejects.toThrow(/digest/i);
+  });
+
+  test.each(["max_approval_points", "max_time_ms", "max_tool_calls"] as const)("rejects a fresh configuration proposal that widens %s", async field => {
+    const { adapter } = fixture();
+    sdk.finalOutput = { ...proposedInput(), budget: { ...budget, [field]: budget[field] + 1 } };
+    await expect(adapter.propose(request(), { signal: new AbortController().signal })).rejects.toThrow(/proposal is invalid/i);
   });
 
   test("rejects a proposal whose deterministic command count exceeds its tool budget", async () => {

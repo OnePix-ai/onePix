@@ -3,13 +3,16 @@ import {setTimeout as sleep} from "node:timers/promises";
 import {z} from "zod";
 import {taskIdSchema,type ResourceRef} from "@onepix/domain";
 import {canonicalCreationValue,type CreationStateV2} from "@onepix/application";
-import {ProviderOperationError,providerFailureSchema,providerProfileIdSchema,type ProviderConfigSnapshot} from "@onepix/model-ports";
-import {arkVideoRateLimitReasonSchema} from "@onepix/provider-adapters";
+import {imageGenerationRequestSchema,ProviderOperationError,providerFailureSchema,providerLocalConfigurationIssueSchema,providerProfileIdSchema,type ImageGenerationRequest,type ProviderConfigSnapshot} from "@onepix/model-ports";
+import {arkVideoRateLimitReasonSchema,hasLegacyOpenAiImageMultipartPromptLineFeed,hasLegacyOpenAiImageMultipartPromptOverflow} from "@onepix/provider-adapters";
 
 const digest=z.string().regex(/^[a-f0-9]{64}$/u);
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const selection=z.object({profile_id:providerProfileIdSchema,provider_id:providerFailureSchema.shape.provider_id,model_id:z.string().min(1).max(128)}).strict();
 const owner=z.object({task_id:taskIdSchema,correlation_id:providerFailureSchema.shape.correlation_id,selection});
+const legacyMultipartReason=z.enum(["legacy-openai-image-multipart-line-feed","legacy-openai-image-multipart-overflow"]);
+type LegacyMultipartReason=z.infer<typeof legacyMultipartReason>;
+const openAiImageReason=z.union([providerLocalConfigurationIssueSchema,z.literal("openai-image-request-configuration")]);
 /** Host-written proof of rejection before transport; supplier errors cannot create this receipt. */
 export const nativeProviderPreflightFailureReceiptSchema=z.object({
  schema_version:z.literal(1),kind:z.literal("creation-provider-local-failure"),call_id:z.string().min(1).max(128),
@@ -17,7 +20,7 @@ export const nativeProviderPreflightFailureReceiptSchema=z.object({
  rejection:providerFailureSchema.omit({detail:true,retry_after_ms:true}).extend({
   schema_version:z.literal(1),kind:z.literal("native-provider-preflight-rejection"),disposition:z.literal("local-unsent"),
   capability:z.enum(["speech","image","video"]),profile_id:providerProfileIdSchema,model_id:z.string().min(1).max(128),
-  phase:z.literal("configure"),code:z.literal("CONFIG_INVALID"),retryable:z.literal(false),reason:z.literal("http-target-policy"),request_digest:digest,task_id:taskIdSchema,
+  phase:z.literal("configure"),code:z.literal("CONFIG_INVALID"),retryable:z.literal(false),reason:z.union([z.literal("http-target-policy"),legacyMultipartReason,openAiImageReason]),request_digest:digest,task_id:taskIdSchema,
  }).strict(),
 }).strict();
 export const arkVideoRateLimitReceiptSchema=nativeProviderPreflightFailureReceiptSchema.extend({
@@ -34,8 +37,23 @@ const retryableReceiptSchema=z.discriminatedUnion("kind",[nativeProviderPrefligh
 export type CreationLocalUnsentResolver=(ref:ResourceRef,signal:AbortSignal)=>Promise<{bytes:Uint8Array}>;
 type ProviderCall=NonNullable<CreationStateV2["operations"][number]["provider_calls"]>[number];
 
+/** The caller must authenticate the stopped native run and independently retained request. */
+export function legacyOpenAiImageMultipartFailure(call:ProviderCall,snapshot:ProviderConfigSnapshot,request:ImageGenerationRequest,reason:LegacyMultipartReason){
+ const {selection,task_id,correlation_id}=request,adapter={id:"openai-image",version:"1.0.0"};
+ const profile=snapshot.profiles.find(row=>row.enabled&&row.profile_id===selection.profile_id&&row.provider_id===adapter.id&&canonicalCreationValue(row.adapter)===canonicalCreationValue(adapter));
+ const refused=reason==="legacy-openai-image-multipart-overflow"?hasLegacyOpenAiImageMultipartPromptOverflow(request):hasLegacyOpenAiImageMultipartPromptLineFeed(request);
+ if(call.capability!=="image"||selection.provider_id!==adapter.id||call.provider_task_id!==task_id||hash(snapshot)!==call.provider_snapshot_digest||
+    call.request_digest!==hash(request)||call.id!==`provider_${hash({task_id,capability:"image",correlation_id}).slice(0,48)}`||
+    !refused||!profile?.models.some(model=>model.verified&&model.model_id===selection.model_id&&
+      model.provider_id===adapter.id&&canonicalCreationValue(model.adapter)===canonicalCreationValue(adapter)&&model.capabilities.includes("image")))throw Error("creation_provider_local_unsent_unproven");
+ return nativeProviderPreflightFailureReceiptSchema.parse({schema_version:1,kind:"creation-provider-local-failure",call_id:call.id,request_digest:call.request_digest,
+  provider_task_id:task_id,provider_snapshot_digest:call.provider_snapshot_digest,rejection:{schema_version:1,kind:"native-provider-preflight-rejection",
+   disposition:"local-unsent",capability:"image",adapter,...selection,correlation_id,phase:"configure",code:"CONFIG_INVALID",retryable:false,
+   reason,request_digest:call.request_digest,task_id}});
+}
+
 /** Observation only. A failed durable ledger and exact original identity are mandatory. */
-type RejectionVerification = {call:ProviderCall;snapshot:ProviderConfigSnapshot;resolve:CreationLocalUnsentResolver;request?:unknown};
+type RejectionVerification = {call:ProviderCall;snapshot:ProviderConfigSnapshot;resolve:CreationLocalUnsentResolver;request?:unknown;expectedLegacyReason?:LegacyMultipartReason;expectedOpenAiImage?:true};
 export function verifyCreationProviderLocalUnsent(input:RejectionVerification,signal:AbortSignal):Promise<void>{
  return verifyOriginalRejection(input,signal,nativeProviderPreflightFailureReceiptSchema);
 }
@@ -61,6 +79,16 @@ async function verifyOriginalRejection(input:RejectionVerification,signal:AbortS
  const profiles=input.snapshot.profiles.filter(profile=>profile.enabled&&profile.profile_id===rejection.profile_id&&profile.provider_id===rejection.provider_id&&canonicalCreationValue(profile.adapter)===canonicalCreationValue(rejection.adapter));
  const models=profiles.length===1?profiles[0]!.models.filter(model=>model.verified&&model.model_id===rejection.model_id&&model.provider_id===rejection.provider_id&&canonicalCreationValue(model.adapter)===canonicalCreationValue(rejection.adapter)&&model.capabilities.includes(capability)):[];
  if(models.length!==1)fail();
+ if(input.expectedLegacyReason&&(rejection.kind!=="native-provider-preflight-rejection"||rejection.reason!==input.expectedLegacyReason))return fail();
+ const openAiImage=rejection.kind==="native-provider-preflight-rejection"&&openAiImageReason.safeParse(rejection.reason).success;
+ if(input.expectedOpenAiImage&&!openAiImage)return fail();
+ if(openAiImage&&(capability!=="image"||rejection.provider_id!=="openai-image"||rejection.adapter.id!=="openai-image"||
+    rejection.adapter.version!=="1.0.0"||!imageGenerationRequestSchema.safeParse(input.request).success))return fail();
+ const legacy=rejection.kind==="native-provider-preflight-rejection"?legacyMultipartReason.safeParse(rejection.reason).data:undefined;
+ if(legacy){
+  const request=imageGenerationRequestSchema.safeParse(input.request);
+  if(!request.success||canonicalCreationValue(legacyOpenAiImageMultipartFailure(call,input.snapshot,request.data,legacy))!==canonicalCreationValue(receipt))return fail();
+ }
  if(input.request!==undefined){
   let request:z.infer<typeof owner>;try{request=owner.parse(input.request);}catch{return fail();}
   if(hash(input.request)!==call.request_digest||request.task_id!==rejection.task_id||request.correlation_id!==rejection.correlation_id||request.selection.profile_id!==rejection.profile_id||request.selection.provider_id!==rejection.provider_id||request.selection.model_id!==rejection.model_id)fail();

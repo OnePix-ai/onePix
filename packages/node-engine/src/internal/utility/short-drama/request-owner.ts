@@ -1,6 +1,6 @@
 import {NativeProductionStageStore} from "./records.js";
 import {resourceRefSchema} from "@onepix/domain";
-import {videoGenerationRequestSchema,type VideoGenerationRequest} from "@onepix/model-ports";
+import {imageGenerationRequestSchema,videoGenerationRequestSchema,type ImageGenerationRequest,type VideoGenerationRequest} from "@onepix/model-ports";
 import {createHash} from "node:crypto";
 import {z} from "zod";
 import {artifactRecordSchema,taskIdSchema} from "@onepix/domain";
@@ -10,8 +10,9 @@ import type {TaskProviderAccounting} from "../task-resource-usage.js";
 import type {CreationProductionRequestAuthority} from "../task-session/creation-provider-accounting.js";
 const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const nodeSchema=z.object({kind:z.enum(["asset-view","dialogue","storyboard","shot-video","lip-sync"]),node_id:z.string().min(1).max(128),input_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict();
-const recordSchema=z.object({schema_version:z.literal(1),kind:z.literal("production-request"),task_id:taskIdSchema,operation_id:z.string(),admission_digest:z.string().regex(/^[a-f0-9]{64}$/u),input_digest:z.string().regex(/^[a-f0-9]{64}$/u),node:nodeSchema,capability:z.string().min(1).max(32),snapshot_digest:z.string().regex(/^[a-f0-9]{64}$/u),request:z.record(z.string(),z.json())}).strict();
+const recordSchema=z.object({schema_version:z.literal(1),kind:z.literal("production-request"),task_id:taskIdSchema,operation_id:z.string(),admission_digest:z.string().regex(/^[a-f0-9]{64}$/u),input_digest:z.string().regex(/^[a-f0-9]{64}$/u),node:nodeSchema,capability:z.string().min(1).max(32),snapshot_digest:z.string().regex(/^[a-f0-9]{64}$/u),request:z.record(z.string(),z.json()),image_edit_prompt_format:z.enum(["lf-multipart","full-prompt-multipart"]).optional()}).strict();
 type Call=Parameters<TaskProviderAccounting["run"]>[0];
+type AccountedCall=NonNullable<CreationStateV2["operations"][number]["provider_calls"]>[number];
 type Node=z.infer<typeof nodeSchema>;
 interface Options {artifacts:ArtifactStore;originalAdmission(taskId:string):Promise<CreationAdmissionV2|undefined>;}
 /** Only native producers can retain these artifact transactions. Workspace JSON is never request authority. */
@@ -25,17 +26,33 @@ export class NativeProductionRequestOwner implements CreationProductionRequestAu
  }
  private async read(call:Pick<Call,"request"|"capability">,signal:AbortSignal){
   signal.throwIfAborted();const {task_id,path}=this.path(call),records=(await this.options.artifacts.list(task_id)).filter(row=>row.path===path);if(!records.length)return undefined;
-  if(records.length!==1)throw Error("production_request_ambiguous");const record=artifactRecordSchema.parse(records[0]);
+  if(records.length!==1)throw Error("production_request_ambiguous");
+  return (await this.readRecord(task_id,records[0],signal)).value;
+ }
+ private async readRecord(task_id:string,raw:unknown,signal:AbortSignal){
+  signal.throwIfAborted();const record=artifactRecordSchema.parse(raw);
   if(record.task_id!==task_id||record.kind!=="production-request"||record.size>1_000_000)throw Error("production_request_record");
-  const bytes=this.options.artifacts.getVerified?await this.options.artifacts.getVerified(record):await this.options.artifacts.get(task_id,path);
+  const bytes=this.options.artifacts.getVerified?await this.options.artifacts.getVerified(record):await this.options.artifacts.get(task_id,record.path);
   if(!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==record.sha256)throw Error("production_request_digest");
-  signal.throwIfAborted();return recordSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));
+  signal.throwIfAborted();const value=recordSchema.parse(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)));
+  return {record,value};
  }
  async retain(admission:CreationAdmissionV2,node:Node,call:Call,signal:AbortSignal){
   signal.throwIfAborted();await this.assertOriginal(admission);const target=this.path(call);if(target.task_id!==admission.task_id)throw Error("production_request_owner");
-  const value=recordSchema.parse({schema_version:1,kind:"production-request",task_id:admission.task_id,operation_id:admission.operation_id,admission_digest:admission.identity_digest,input_digest:admission.input_digest,node,capability:call.capability,snapshot_digest:digest(call.snapshot),request:call.request});
+  const image=call.capability==="image"?imageGenerationRequestSchema.safeParse(call.request):undefined;
+  const openAiImageEdit=image?.success&&image.data.selection.provider_id==="openai-image"&&image.data.inputs.length>0;
+  const value=recordSchema.parse({schema_version:1,kind:"production-request",task_id:admission.task_id,operation_id:admission.operation_id,admission_digest:admission.identity_digest,input_digest:admission.input_digest,node,capability:call.capability,snapshot_digest:digest(call.snapshot),request:call.request,
+   ...(openAiImageEdit?{image_edit_prompt_format:"full-prompt-multipart"}:{})});
   if(admission.provider_snapshot?.digest!==value.snapshot_digest)throw Error("production_request_snapshot");
-  const prior=await this.read(call,signal);if(prior){if(canonicalCreationValue(prior)!==canonicalCreationValue(value))throw Error("production_request_conflict");return;}
+  const prior=await this.read(call,signal);
+  if(prior){
+   // Retain the original transport evidence on an exact checkpoint replay.
+   const expected={...value};
+   if(prior.image_edit_prompt_format===undefined)delete expected.image_edit_prompt_format;
+   else if(openAiImageEdit&&prior.image_edit_prompt_format==="lf-multipart")expected.image_edit_prompt_format=prior.image_edit_prompt_format;
+   if(canonicalCreationValue(prior)!==canonicalCreationValue(expected))throw Error("production_request_conflict");
+   return;
+  }
   const bytes=new TextEncoder().encode(canonicalCreationValue(value));if(bytes.byteLength>1_000_000)throw Error("production_request_capacity");
   await this.options.artifacts.put({...target,kind:"production-request",bytes,admit:async()=>{signal.throwIfAborted();await this.assertOriginal(admission);}});
  }
@@ -69,6 +86,40 @@ export class NativeProductionRequestOwner implements CreationProductionRequestAu
  async findNode(admission:CreationAdmissionV2,nodeId:string,capability:string,signal:AbortSignal){
   const found=await this.lookupNode(admission,nodeId,capability,signal);
   if(!found)throw Error("production_request_original_node");return found;
+ }
+ /** Recover the exact original task-owned image edit. Accounting and failure evidence retain their own owners. */
+ legacyImageEditRequest(admission:CreationAdmissionV2,call:AccountedCall,signal:AbortSignal,nodeKind:"asset-view"|"storyboard"="asset-view"):Promise<ImageGenerationRequest>{
+  return this.readImageRecoveryRequest(admission,call,signal,nodeKind,true);
+ }
+ imageRequestForRecovery(admission:CreationAdmissionV2,call:AccountedCall,signal:AbortSignal,nodeKind:"asset-view"|"storyboard"):Promise<ImageGenerationRequest>{
+  return this.readImageRecoveryRequest(admission,call,signal,nodeKind,false);
+ }
+ private async readImageRecoveryRequest(admission:CreationAdmissionV2,call:AccountedCall,signal:AbortSignal,nodeKind:"asset-view"|"storyboard",legacy:boolean):Promise<ImageGenerationRequest>{
+  signal.throwIfAborted();
+  await this.assertOriginal(admission);
+  const fail=():never=>{throw Error("production_recovery_original_image_edit");};
+  const {task_id,operation_id,identity_digest,input_digest}=admission;
+  if(call.capability!=="image"||call.provider_task_id!==task_id||call.production_revision||
+     call.provider_snapshot_digest!==admission.provider_snapshot?.digest||
+     !(legacy&&call.status==="unknown"&&!call.result_ref||call.status==="failed"&&call.result_ref?.task_id===task_id))return fail();
+  const records=(await this.options.artifacts.list(task_id)).filter(row=>row.path.startsWith("production/requests/"));
+  if(records.length>512)return fail();
+  let original:ImageGenerationRequest|undefined;
+  for(const row of records){
+   const {record,value}=await this.readRecord(task_id,row,signal);
+   if(value.capability!=="image"||digest(value.request)!==call.request_digest)continue;
+   const request=imageGenerationRequestSchema.safeParse(value.request);
+   const wasSupported=value.image_edit_prompt_format==="full-prompt-multipart"||nodeKind==="asset-view"&&value.image_edit_prompt_format==="lf-multipart";
+   if(original||!request.success||legacy&&(wasSupported||!request.data.inputs.length)||request.data.task_id!==task_id||
+      request.data.selection.provider_id!=="openai-image"||value.node.kind!==nodeKind||
+      value.task_id!==task_id||value.operation_id!==operation_id||value.input_digest!==input_digest||
+      value.admission_digest!==identity_digest||value.snapshot_digest!==call.provider_snapshot_digest||
+      this.path({capability:"image",request:request.data}).path!==record.path||
+      `provider_${digest({task_id,capability:"image",correlation_id:request.data.correlation_id}).slice(0,48)}`!==call.id)return fail();
+   original=request.data;
+  }
+  signal.throwIfAborted();
+  return original??fail();
  }
  /** Resolve only a retained request matching the original operation's sole unresolved accounted call. */
  async request(admission:CreationAdmissionV2,state:CreationStateV2,mode:"live"|"recovery",active:VideoGenerationRequest|undefined,signal:AbortSignal){

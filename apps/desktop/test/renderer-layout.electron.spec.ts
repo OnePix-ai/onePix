@@ -1022,11 +1022,12 @@ describe("onePix renderer Electron layout fixture", () => {
       if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
         await page.locator("main").screenshot({ path: join(tmpdir(), `onepix-creation-${locale}-${width}.png`) });
       }
-      expect(await page.locator(".new-agent-task-composer").getByRole("spinbutton").count()).toBe(0);
-      expect(await page.locator(".new-agent-task-composer").getByRole("checkbox",{name:t("creation.limitCost")}).count()).toBe(0);
+      const composer = page.locator(".new-agent-task-composer");
+      expect(await composer.getByRole("spinbutton").count()).toBe(0);
+      expect(await composer.getByRole("checkbox").count()).toBe(1);
       await research.uncheck();
       await research.check();
-      expect(await page.locator(".new-agent-task-composer").getByRole("spinbutton").count()).toBe(0);
+      expect(await composer.getByRole("spinbutton").count()).toBe(0);
       expect(await overlappingRects(page, [".new-agent-task-composer .field-label", ".creation-checkbox"])).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 

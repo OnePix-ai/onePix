@@ -20,6 +20,27 @@ import { FileTaskSessionStore, FileCreationIntentStore, FsHistoryDeletion, FsTas
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as adapter from "../../src/utility/task-session/creation-service.js";
 const roots: string[] = [];
+originalIt.each(["approved_plan","stage"] as const)("suppresses the %s automatic completion follow-up after local-only recovery",async source=>{
+ const taskId="task_local_delivery",id=`task_session_${"a".repeat(26)}`,operationId="original_drama";
+ const admission={task_id:taskId,operation_id:operationId,source:{kind:source,continuation_id:"original-continuation",action_event_id:"original-action"}};
+ let locallyRecovered=true;
+ const isLocalProductionRecovery=vi.fn(async()=>locallyRecovered),recover=vi.fn(async()=>({status:"succeeded"}));
+ const entry={isLocalProductionRecovery,controller:{recover},recoveryAdmission:()=>undefined,admissions:{get:async()=>admission},
+  sessions:{get:async()=>({session:{phase:"working"},operations:[{id:operationId}]})},
+  journal:{readHead:async()=>({continuation:{status:"active",continuation_id:"original-continuation",active_action:{operation_id:operationId}}}),
+   visit:async(_id:string,record:(event:unknown)=>void)=>record({sequence:1,event_id:"original-action",payload:{type:"action.intent"}})}};
+ const metadata={list:async()=>({items:[{task_session_id:id,run_task_ids:[taskId]}]})},service=new adapter.CreationTaskSessionService({entry,metadata} as never);
+ const native=service as unknown as {continueCurrent():Promise<void>;resumeApprovedContinuityAnalysis():Promise<void>;finishNativeCompletion():Promise<boolean>;publish():Promise<void>};
+ const continueCurrent=vi.spyOn(native,"continueCurrent").mockResolvedValue(undefined),resumeAnalysis=vi.spyOn(native,"resumeApprovedContinuityAnalysis").mockResolvedValue(undefined);
+ const finish=vi.spyOn(native,"finishNativeCompletion").mockResolvedValue(false);vi.spyOn(native,"publish").mockResolvedValue(undefined);
+ await service.observeRunOutcome(taskId,"completed");
+ expect(recover).toHaveBeenCalledOnce();
+ expect(continueCurrent).not.toHaveBeenCalled();expect(resumeAnalysis).not.toHaveBeenCalled();
+ expect(finish).toHaveBeenCalledTimes(source==="stage"?1:0);
+ locallyRecovered=false;
+ await service.observeRunOutcome(taskId,"completed");
+ expect(source==="stage"?continueCurrent:resumeAnalysis).toHaveBeenCalledOnce();
+});
 let activeFixtureRoot: string;
 const it = originalIt.extend<{ ownedEvidence: Awaited<ReturnType<typeof installCleanupNativeEvidence>> }>({
   ownedEvidence: [async ({}, use) => {
@@ -634,6 +655,80 @@ it.each(["confirm", "continue", "plan-review continue"] as const)("accepts durab
     else expect((await f.entry.journal.page(id)).items.some(event => event.payload.type === "control.notice" && event.payload.text.startsWith("Continue creation:"))).toBe(true);
     expect(lifetimes).toHaveLength(1);
   } finally { finish.resolve(); await pending; await Promise.all(lifetimes); }
+});
+
+it.each(["settled", "interrupted", "foreign-owner", "in-flight"] as const)("replays only the exact accepted local short-drama Continue (%s)", async disposition => {
+  const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry;
+  const id=`task_session_${"k".repeat(26)}`,task=`task_${"k".repeat(26)}`,nativeOperation="original_drama_kernel";
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"k".repeat(26)}`,display_title:"Local short-drama recovery",output_policy:"global"});
+  const metadata=(await f.metadata.get(id))!;
+  expect(await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:[task]},metadata.revision)).toBe(true);
+  const initial=(await entry.sessions.get(id))!;
+  const request={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"l".repeat(26)}`,expected_revision:initial.revision,document_revision:initial.document.revision};
+  f.runs.set(task,{schema_version:1,task_id:task,pipeline_id:"short-drama",pipeline_version:"1.0.0",provider_invocation_scope:"direct",status:"failed",created_at:f.now,updated_at:f.now,origin:{kind:"creation",task_session_id:id,operation_id:nativeOperation}});
+  f.dependencies.checkpoints={load:async()=>({schema_version:1,task_id:task,pipeline_id:"short-drama",pipeline_version:"1.0.0",completed_stage:"produce_assets",next_stage:"post_production",context:{},external_task_refs:{},updated_at:f.now,request_sha256:"b".repeat(64)})};
+
+  let owner=id;
+  const setLocalOwner=(target:DesktopCreationEntry)=>vi.spyOn(target.admissions,"get").mockImplementation(async operation=>operation===nativeOperation?{
+    task_id:task,task_session_id:owner,operation_id:nativeOperation,identity_digest:"c".repeat(64),source:{kind:"direct"},request:{pipeline_id:"short-drama"},
+  } as Awaited<ReturnType<DesktopCreationEntry["originalAdmission"]>>:undefined);
+  setLocalOwner(entry);
+  let acceptedReceipt:unknown;
+  const release=Promise.withResolvers<void>();
+  const resume=vi.spyOn(entry,"resumeStoppedDramaLocal").mockImplementationOnce(async (_id,_task,_signal,accept)=>{
+    expect(await entry.sessions.store.save({...initial,revision:initial.revision+1},initial.revision)).toBe(true);
+    await accept();
+    acceptedReceipt=(await entry.journal.page(id)).items.find(event=>event.payload.type==="local.production.resume.accepted");
+    if(disposition==="in-flight")await release.promise;
+    if(disposition==="interrupted"||disposition==="foreign-owner")throw Error("local_kernel_not_started");
+    f.runs.set(task,{...f.runs.get(task)!,status:"completed"});
+    return true;
+  });
+  if(disposition==="in-flight"){
+    const lifetimes=retainFixtureOwnership(service);
+    const first=service.creationContinue(request);
+    try{
+      const accepted=await first;
+      expect((await entry.journal.page(id)).items).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"local.production.resume.accepted",operation_id:request.operation_id})}));
+      const replay=await service.creationContinue(request);
+      expect(replay.task_session_id).toBe(accepted.task_session_id);
+      expect(f.runs.get(task)?.status).toBe("failed");
+      expect(resume).toHaveBeenCalledOnce();
+    }finally{release.resolve();await first;await Promise.all(lifetimes);}
+    return;
+  }
+  if(disposition==="settled")await service.creationContinue(request);
+  else await expect(service.creationContinue(request)).rejects.toThrow("local_kernel_not_started");
+  if(disposition==="foreign-owner")owner=`task_session_${"m".repeat(26)}`;
+
+  const restarted=f.service(),next=restarted.dependencies.entry;
+  setLocalOwner(next);
+  const local=vi.spyOn(next,"resumeStoppedDramaLocal").mockImplementation(async (_id,_task,_signal,accept)=>{
+    await accept();
+    f.runs.set(task,{...f.runs.get(task)!,status:"completed"});
+    return true;
+  });
+  const unsubmitted=vi.spyOn(next,"resumeUnsubmittedApproved");
+  const prepared=vi.spyOn(next,"resumePreparedPipeline");
+  const generic=vi.spyOn(next,"resume");
+  const model=vi.spyOn(next.controller,"continue");
+  const replay=await restarted.creationContinue(request);
+  expect(acceptedReceipt).toMatchObject({payload:{type:"local.production.resume.accepted"}});
+  expect(JSON.stringify(replay.conversation)).not.toContain("local.production.resume.accepted");
+  expect(local).toHaveBeenCalledTimes(disposition==="interrupted"?1:0);
+  expect(unsubmitted).not.toHaveBeenCalled();
+  expect(prepared).not.toHaveBeenCalled();
+  expect(generic).not.toHaveBeenCalled();
+  expect(model).not.toHaveBeenCalled();
+  await expect(restarted.creationContinue({...request,expected_revision:request.expected_revision+1})).rejects.toThrow("task_session_conflict");
+  expect((await next.journal.page(id)).items.filter(event=>event.payload.type==="local.production.resume.accepted")).toHaveLength(1);
+  if(disposition==="settled"){
+    const message=await restarted.send({schema_version:1,task_session_id:id,expected_revision:replay.revision,
+      idempotency_key:`task_session_operation_${"n".repeat(26)}`,message:"Continue",
+      recovery_control:{original_operation_id:request.operation_id,after_sequence:-1}});
+    expect(message.recovery_messages).toMatchObject([{original_operation_id:request.operation_id,message:"Continue"}]);
+    expect(model).not.toHaveBeenCalled();
+  }
 });
 
 it("resumes the original producer task after its stage confirmation",async()=>{
@@ -2082,6 +2177,14 @@ it("publishes ready new-intent and budget-control results after real conversatio
  continuation.mockRestore();
  const result=await service.get({schema_version:1,task_session_id:id});
  expect(result.phase).toBe("conversing");
+ const page=await service.get({schema_version:1,task_session_id:id,conversation_page_size:1});
+ expect(page.conversation_next_cursor).toBeDefined();
+ expect(page.creation_planning_ready).toEqual(result.creation_planning_ready);
+ expect(page.creation_planning_ready).toMatchObject({
+   reply_sequence: expect.any(Number),
+   user_event_id: `task_session_operation_${"b".repeat(26)}`,
+   request:{schema_version:1,task_session_id:id,expected_revision:page.revision,idempotency_key:expect.stringMatching(/^task_session_operation_[a-z0-9]{26}$/u)}
+ });
  const ready=published.filter(detail=>detail.conversation.some(event=>event.payload.type==="assistant.reply"&&event.payload.decision==="plan"));
  expect(ready.length).toBeGreaterThan(0);expect(ready.every(detail=>detail.phase!=="running")).toBe(true);
  const initial=(await f.entry.initializations.get(id))!,current=(await f.entry.sessions.get(id))!;
@@ -2601,7 +2704,7 @@ it.each(["global","foreign-project"] as const)("retains only accessible verified
  expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
 });
 
-it("routes prepared continuity, verified image references and template to the native short-drama planner",async()=>{
+it.each(["omitted","bounded"] as const)("routes prepared continuity to native planning independent of legacy monetary data (%s)",async cost=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"s".repeat(26)}`;
  const source_selections={knowledge:[],skills:[]};
  const nativeTemplate=templateBundleRefSchema.parse({id:"onepix.1080x1920.actual-caption",version:"1.0.0",digest:"f".repeat(64)});
@@ -2612,7 +2715,7 @@ it("routes prepared continuity, verified image references and template to the na
   async ({ artifact }) => artifact.id === reference.id,
  );
  service.dependencies.canConditionImage = canConditionImage;
- const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Winter continuity",output_policy:"global",initial_message:"Create the two-shot winter film",agent_composition:{schema_version:3,source_selections},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["short-drama"],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed"}}}});
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Winter continuity",output_policy:"global",initial_message:"Create the two-shot winter film",agent_composition:{schema_version:3,source_selections},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["short-drama"],budget:{max_calls:8,...(cost==="bounded"?{cost_policy:{kind:cost,max_cost_microunits:0}}:{})}}});
  let state=(await f.entry.sessions.get(id))!;
  const initialization=await f.entry.initializations.get(id);
  while(state.document.revision<3){
@@ -2636,7 +2739,7 @@ it("routes prepared continuity, verified image references and template to the na
  expect(canConditionImage.mock.calls.map(([input])=>input)).toEqual([reference,unverified].map(artifact=>({
   task_session_id:id,artifact,document_revision:document.revision,scope:{kind:"global"},read_global_asset:initialization?.local_tool_policy?.asset_access?.read_global===true,
  })));
- expect(captured!.request).toMatchObject({preferred_pipeline:{id:"short-drama",version:"1.0.0"},capability_requirements:["short-drama"],budget:{max_approval_points:3,max_cost_microunits:5000000,max_time_ms:1830000,max_tool_calls:8},source_guidance:source_selections,constraints:{creation_work:{id:document.id,revision:4,required_pipeline:"short-drama",output:{width:1080,height:1920,duration_frames:150,fps:{numerator:30,denominator:1}},shots:[{id:"shot_snowball_01",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true},{id:"shot_snowball_02",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true}]}}});
+ expect(captured!.request).toMatchObject({preferred_pipeline:{id:"short-drama",version:"1.0.0"},capability_requirements:["short-drama"],budget:{max_approval_points:3,max_cost_microunits:0,max_time_ms:1830000,max_tool_calls:8},source_guidance:source_selections,constraints:{creation_work:{id:document.id,revision:4,required_pipeline:"short-drama",output:{width:1080,height:1920,duration_frames:150,fps:{numerator:30,denominator:1}},shots:[{id:"shot_snowball_01",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true},{id:"shot_snowball_02",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true}]}}});
  expect(captured!.host_selection.host_request).toMatchObject({kind:"task_session_generate",generate:{task_session_id:id,idempotency_key:`task_session_operation_${"b".repeat(26)}`}});
  expect(await f.entry.initializations.get(id)).toEqual(initialization);
  expect((await f.entry.sessions.get(id))!.document).toEqual(document);
@@ -2659,7 +2762,9 @@ it.each(["direct","plan_review","interactive"] as const)("derives trusted %s pol
  const state=(await f.entry.sessions.get(id))!;
  expect(state.session.execution_policy).toEqual({schema_version:1,mode,...(mode==="direct"?{submitted_input_revision:state.document.revision}:mode==="plan_review"?{approved_plan_revision:null}:{})});
  expect((await f.entry.initializations.get(id))!.budget).toMatchObject({max_calls:2,cost_policy:{kind:"unknown_allowed"}});
- expect(await f.service().get({schema_version:1,task_session_id:id})).toMatchObject({creation_budget:{max_calls:2,cost_policy:{kind:"unknown_allowed"}},creation_capabilities:["standard"]});
+ const detail=await f.service().get({schema_version:1,task_session_id:id});
+ expect(detail.creation_budget).toEqual({max_calls:2});
+ expect(detail.creation_capabilities).toEqual(["standard"]);
  expect(f.starts).toEqual([]);
 });
 

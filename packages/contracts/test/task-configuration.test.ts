@@ -1,23 +1,29 @@
 import { expect, it } from "vitest";
 import { DEFAULT_TASK_CONFIGURATION, taskConfigurationSchema } from "../src/settings.js";
 
-it("defaults model calls, tool calls, and money to unrestricted independent dimensions", () => {
+it("defaults model and tool calls to unlimited with bounded recovery", () => {
   expect(taskConfigurationSchema.parse(DEFAULT_TASK_CONFIGURATION)).toEqual({
     schema_version: 2, max_calls: null, max_tool_calls: null,
-    max_no_progress_retries: 2, cost_policy: {kind: "unknown_allowed"},
+    max_no_progress_retries: 2,
   });
   expect(taskConfigurationSchema.parse({...DEFAULT_TASK_CONFIGURATION, max_calls: 3}))
     .toEqual({...DEFAULT_TASK_CONFIGURATION, max_calls: 3});
   expect(taskConfigurationSchema.parse({...DEFAULT_TASK_CONFIGURATION, max_tool_calls: 7}))
     .toEqual({...DEFAULT_TASK_CONFIGURATION, max_tool_calls: 7});
-  expect(taskConfigurationSchema.parse({...DEFAULT_TASK_CONFIGURATION, cost_policy: {kind: "bounded", max_cost_microunits: 0}}))
-    .toEqual({...DEFAULT_TASK_CONFIGURATION, cost_policy: {kind: "bounded", max_cost_microunits: 0}});
   for (const field of ["max_calls", "max_tool_calls"] as const) {
     for (const limit of [0, -1, 1.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1]) {
       expect(taskConfigurationSchema.safeParse({...DEFAULT_TASK_CONFIGURATION, [field]: limit}).success).toBe(false);
     }
   }
 });
+
+it.each([{kind: "bounded", max_cost_microunits: 0}, {kind: "unknown_allowed"}, "invalid legacy amount"])(
+  "discards a legacy cost setting while preserving current limits (%j)",
+  cost_policy => {
+    const current = {schema_version: 2, max_calls: 3, max_tool_calls: 7, max_no_progress_retries: 1};
+    expect(taskConfigurationSchema.parse({...current,cost_policy})).toEqual(current);
+  },
+);
 
 it("bounds automatic no-progress recovery independently of task limits", () => {
   for (const max_no_progress_retries of [0, 10]) {

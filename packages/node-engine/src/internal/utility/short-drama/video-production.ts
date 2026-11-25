@@ -4,7 +4,7 @@ import {dramaVideoNodeId,dramaVideoDirectRequest,type DramaVideoRequestV1,type D
 import {videoGenerationRequestSchema,workflowSubmitRequestSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import {parseStandardCapabilityResolveRequest,parseStandardCapabilityResolution} from "@onepix/pipelines";
 import {videoCoverage,compositionSourceEvidenceSchema,compositionLimits,mediaLimits} from "@onepix/media";
-import {FfmpegMediaExecutor,inspectDialogueWav,inspectPng} from "@onepix/media/node";
+import {FfmpegMediaExecutor,inspectDialogueWav,inspectPng,inspectStoryboardPng} from "@onepix/media/node";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {UtilityStandardTaskServiceFactory} from "../standard/services.js";
 import type {FilePipelineSourceStore} from "@onepix/persistence";
@@ -14,6 +14,7 @@ import {invokeTalkingVideo} from "../media/talking-video.js";
 import type {NativeDramaScreenplayOptions} from "./screenplay-owner.js";
 import type {NativeDramaSnapshotOwner} from "./snapshot-production.js";
 import type {NativeProductionRequestOwner} from "./request-owner.js";
+import {rejectDramaStoryboardContactSheet} from "./storyboard-production.js";
 import {NativeProductionFiles,productionDigest,productionBytesDigest} from "./files.js";
 import {NativeProductionStageStore} from "./records.js";
 import {NativeDramaVideoStore,DramaVideoOwner,dramaVideoSourceMediaSchema,type DramaVideoNodeStore} from "./video-owner.js";
@@ -90,6 +91,7 @@ export class NativeDramaVideoHost {
   if(!same(plan.document,frozen.document)||!same(plan.work,{id:frozen.document.id,revision:frozen.document.revision,digest:productionDigest(frozen.document)})||plan.effective.pipeline_id!=="short-drama"||plan.request_digest!==admission.input_digest||!sameNativeDramaRoutes(frozen.capability_plan.value,resolveNativeDramaCapabilities(input,options.lease,frozen.screenplay.value,frozen.capability_plan.value)))throw Error("drama_video_exact_plan_required");
   const files=new NativeProductionFiles({...options,task_id:admission.task_id,admit:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_video_original_owner");}}),nativeStore=new NativeDramaVideoStore({task_id:admission.task_id,artifacts:options.artifacts,admitRetention:async()=>{if(!same(await options.originalAdmission(admission.task_id),admission))throw Error("drama_video_original_owner");}}),store:DramaVideoNodeStore=readOnly?{read:(...args)=>nativeStore.read(...args),retain:async()=>{throw Error("drama_video_readonly_cache_required");}}:nativeStore,standard=readOnly?undefined:options.standardTaskServices.create(options.lease).services,receipts=[];
   const stages=new NativeProductionStageStore({...options,admission}),planDigest=productionDigest(plan);
+  const completedWorkflowRefs=new Map<string,string>();
   const retained=readOnly?manifestSchema.parse(await files.readJson(readOnly,signal)):undefined;
   if(retained&&(!same(await stages.read("videos",signal),readOnly)||!same(retained.snapshot,reference)||retained.plan_digest!==planDigest))throw Error("drama_video_original_manifest_changed");
   const probe:DramaVideoPorts["probe"]=async(artifact,active)=>{
@@ -155,7 +157,13 @@ export class NativeDramaVideoHost {
    const workflowAuthority=async(request:Record<string,unknown>,key:string,artifact:ArtifactRef,active:AbortSignal)=>{
     const collections=options.workflowCollections;if(!collections)throw Error("drama_video_workflow_authority_required");const context=await collections.context(admission,active),id=`collection_${productionDigest([context.run,admission.input_digest,shot.shot_id,"animation",0])}`,saved=await collections.store.workflowCollection(id),terminal=await collections.store.workflowCollectionTerminal(id);
     if(!saved||!terminal||!same(saved,await workflowOwner(request,key,saved.submit.external_task_ref,saved.descriptor,active))||terminal.owner_digest!==productionDigest(saved)||!same(terminal.artifact,artifact))throw Error("drama_video_original_workflow_result");
-    const record=await files.resolveRecord(artifact,active,512*1024*1024);if(!same(record,terminal.record))throw Error("drama_video_original_workflow_result");return{kind:"workflow-collection" as const,id,terminal_digest:productionDigest(terminal)};
+    const record=await files.resolveRecord(artifact,active,512*1024*1024);if(!same(record,terminal.record))throw Error("drama_video_original_workflow_result");
+    if(readOnly){
+     const ref=saved.submit.external_task_ref,prior=completedWorkflowRefs.get(key);
+     if(prior!==undefined&&prior!==ref)throw Error("drama_video_original_workflow_result");
+     completedWorkflowRefs.set(key,ref);
+    }
+    return{kind:"workflow-collection" as const,id,terminal_digest:productionDigest(terminal)};
    };
    const verifyGenerated=async(value:z.infer<typeof resultSchema>,request:Record<string,unknown>,key:string,kind:"direct"|"workflow",active:AbortSignal)=>{
     const role=kind==="direct"?(key===`drama_${productionDigest([baseKey,"fallback"])}`?"fallback":"base"):"lip-sync",nodeId=dramaVideoNodeId(shot.shot_id,role),node=bundle.capability_plan.nodes.find(row=>row.requirement.id===nodeId),expectedNode={kind:kind==="direct"?"shot-video":"lip-sync",node_id:nodeId,input_digest:productionDigest({snapshot:reference,request})},call={capability:kind==="direct"?"video":"workflow",request,snapshot:options.lease.snapshot};
@@ -185,9 +193,19 @@ export class NativeDramaVideoHost {
     },generate:async(value,active)=>{
      if(readOnly||!runtime||!standard)throw Error("drama_video_readonly_cache_required");
      const request=value.kind==="direct"?videoGenerationRequestSchema.parse(value.request):workflowSubmitRequestSchema.parse(value.request),capability=value.kind==="direct"?"video":"workflow",call={capability,snapshot:options.lease.snapshot,request};
-     await options.requests.retain(admission,{kind:value.kind==="direct"?"shot-video":"lip-sync",node_id:dramaVideoNodeId(shot.shot_id,value.kind==="direct"?value.key===`drama_${productionDigest([baseKey,"fallback"])}`?"fallback":"base":"lip-sync"),input_digest:productionDigest({snapshot:reference,request})},call,active);
+     const role=value.kind==="direct"?value.key===`drama_${productionDigest([baseKey,"fallback"])}`?"fallback":"base":"lip-sync";
+     const nodeId=dramaVideoNodeId(shot.shot_id,role),cached=await store.read(value.key,"raw-result",active);
+     // Older snapshots can contain a contact sheet accepted before layout inspection.
+     // Screen it only before the first accounted submission, preserving an existing request's recovery path.
+     if(role==="base"&&cached===undefined&&!await options.requests.lookupNode(admission,nodeId,"video",active)){
+      const board=bundle.snapshot.storyboards.find(row=>row.shot_id===shot.shot_id)!;
+      const {bytes}=await files.readArtifact(board.media,active);
+      const {layout}=inspectStoryboardPng(bytes,{width:bundle.clock.output.width,height:bundle.clock.output.height,maxBytes:16*1024*1024});
+      if(layout==="regular-grid")rejectDramaStoryboardContactSheet(shot.shot_id);
+     }
+     await options.requests.retain(admission,{kind:value.kind==="direct"?"shot-video":"lip-sync",node_id:nodeId,input_digest:productionDigest({snapshot:reference,request})},call,active);
      await runtime.emitProgress((performanceIndex+(value.kind==="direct"?0.25:0.75))/frozen.performances.length,JSON.stringify({kind:"production-node",shot_id:shot.shot_id,operation:value.kind==="direct"?"video":"lip-sync",completed_shots:receipts.length}));
-     const cached=await store.read(value.key,"raw-result",active);if(cached!==undefined){const retained=resultSchema.parse(cached);await verifyGenerated(retained,request,value.key,value.kind,active);return retained;}
+     if(cached!==undefined){const retained=resultSchema.parse(cached);await verifyGenerated(retained,request,value.key,value.kind,active);return retained;}
      let generated;if(value.kind==="direct")generated=await invokeTalkingVideo({kind:"direct",request:videoGenerationRequestSchema.parse(request)},standard,active,runtime);
      else{const selected=workflowSubmitRequestSchema.parse(request),resolve=parseStandardCapabilityResolveRequest({media_kind:"video",registry_identity:selected.selection.workflow_id,selection:selected.selection}),descriptor=parseStandardCapabilityResolution(resolve,await standard.capabilities.resolve(resolve,active));workflowDescriptor(selected,descriptor);if(descriptor.execution!=="workflow")throw Error("drama_video_original_workflow_required");const collections=options.workflowCollections;if(!collections)throw Error("drama_video_workflow_authority_required");const knownContext=await collections.context(admission,active),id=`collection_${productionDigest([knownContext.run,admission.input_digest,shot.shot_id,"animation",0])}`,known=await collections.store.workflowCollection(id);let external=known?.submit.external_task_ref??runtime.externalTaskRef(value.key);if(knownContext.run.task_id!==admission.task_id||knownContext.run.pipeline_id!=="short-drama"||knownContext.run.origin.kind!=="creation"||knownContext.run.origin.operation_id!==admission.operation_id||!same(knownContext.checkpoint.original_request,admission.request)||productionDigest(knownContext.checkpoint)!==plan.checkpoint_digest)throw Error("drama_video_original_workflow_result");
       try{
@@ -228,6 +246,7 @@ export class NativeDramaVideoHost {
    }
    await current(signal);receipts.push(receipt);
   }
-  const manifest=manifestSchema.parse({schema_version:2,kind:"drama-videos",snapshot:reference,plan_digest:planDigest,receipts}),publication=readOnly??await files.putJson(manifest,signal);if(readOnly){if(!same(await stages.read("videos",signal),readOnly)||!same(manifestSchema.parse(await files.readJson(readOnly,signal)),manifest))throw Error("drama_video_original_manifest_changed");}else await stages.retain("videos",publication,signal);return{reference:publication,receipts};
+  const manifest=manifestSchema.parse({schema_version:2,kind:"drama-videos",snapshot:reference,plan_digest:planDigest,receipts}),publication=readOnly??await files.putJson(manifest,signal);if(readOnly){if(!same(await stages.read("videos",signal),readOnly)||!same(manifestSchema.parse(await files.readJson(readOnly,signal)),manifest))throw Error("drama_video_original_manifest_changed");}else await stages.retain("videos",publication,signal);
+  return{reference:publication,receipts,...(completedWorkflowRefs.size?{completedWorkflowRefs}:{})};
  }
 }

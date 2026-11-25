@@ -88,6 +88,19 @@ describe("PersistentSettingsService", () => {
       .toEqual(updated);
   });
 
+  it("reads and saves existing task settings without the retired amount limit", async () => {
+    const file = new GateFile();
+    const config = {schema_version: 2, max_calls: 3, max_tool_calls: 7, max_no_progress_retries: 1};
+    const legacy = {theme: "dark", task_configuration: {...config, cost_policy: {kind: "bounded", max_cost_microunits: 2_000_000}}};
+    file.value = new TextEncoder().encode(JSON.stringify(legacy));
+    const service = createService(file);
+
+    await expect(service.get()).resolves.toEqual({theme: "dark", task_configuration: config});
+    expect(file.writes).toHaveLength(0);
+    await expect(service.update(legacy)).resolves.toEqual({theme: "dark", task_configuration: config});
+    expect(JSON.parse(new TextDecoder().decode(file.value))).toEqual({theme: "dark", task_configuration: config});
+  });
+
   it("preserves reminder counts across ordinary setting writes and reconstruction", async () => {
     const service = createService();
     const version = "1.0.0";

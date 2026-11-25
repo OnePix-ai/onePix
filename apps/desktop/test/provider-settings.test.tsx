@@ -682,7 +682,7 @@ it("places the localized provider heading in the add-provider row", async () => 
   const heading = screen.getByRole("heading", { name: "服务商", level: 3 });
   const add = screen.getByRole("button", { name: "添加服务商" });
   expect(heading.parentElement).toBe(add.parentElement);
-  expect(screen.getAllByRole("heading", { name: "服务商", exact: true })).toEqual([heading]);
+  expect(screen.getAllByRole("heading", { name: /^服务商$/u })).toEqual([heading]);
 });
 
 describe("ProviderSettings Ark Agent Plan", () => {

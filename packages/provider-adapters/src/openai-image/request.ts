@@ -1,6 +1,24 @@
-import type { CredentialRequest, SafeProviderProfileV4 } from "@onepix/model-ports";
+import type { CredentialRequest, ImageGenerationRequest, SafeProviderProfileV4 } from "@onepix/model-ports";
+import { imageGenerationRequestSchema } from "@onepix/model-ports";
 
 import type { ProviderHttpRequest } from "../http/contracts.js";
+
+export const OPENAI_IMAGE_EDIT_PATH = "/v1/images/edits";
+
+export function isValidOpenAiImageEditMultipartPrompt(prompt: string): boolean {
+  return imageGenerationRequestSchema.shape.prompt.safeParse(prompt).success &&
+    !/[\u0000-\u0009\u000b-\u001f\u007f]/u.test(prompt);
+}
+
+/** Identifies the former local multipart rejection for an exact retained edit request. */
+export function hasLegacyOpenAiImageMultipartPromptLineFeed(request: Pick<ImageGenerationRequest, "inputs" | "prompt">): boolean {
+  return request.inputs.length > 0 && request.prompt.includes("\n") && isValidOpenAiImageEditMultipartPrompt(request.prompt);
+}
+
+/** Identifies edit prompts the former generic field length limit rejected locally. */
+export function hasLegacyOpenAiImageMultipartPromptOverflow(request: Pick<ImageGenerationRequest, "inputs" | "prompt">): boolean {
+  return request.inputs.length > 0 && request.prompt.length > 4_096 && isValidOpenAiImageEditMultipartPrompt(request.prompt);
+}
 
 export function openAiImageCredential(profile: SafeProviderProfileV4): CredentialRequest {
   if (profile.credential_ref === undefined || profile.credential_kind !== "bearer") {

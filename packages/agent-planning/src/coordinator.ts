@@ -12,6 +12,7 @@ import {
   type AgentApprovalDecisionV1,
   type AgentGoalRequestV1,
   type AgentPlanBundleV1,
+  type AgentPlanCandidateV2,
   type AgentPublicErrorV1,
   type AgentSessionV1,
   type AgentPlanningFeedbackV1,
@@ -238,6 +239,7 @@ export class AgentPlanningCoordinator {
       }
 
       let planningFeedback: AgentPlanningFeedbackV1 | undefined;
+      let inputRepairCandidate: AgentPlanCandidateV2 | undefined;
       for (
         let validationAttempt = 1;
         validationAttempt <= MAX_DETERMINISTIC_VALIDATION_ATTEMPTS;
@@ -263,7 +265,7 @@ export class AgentPlanningCoordinator {
               signal: controller.signal,
               ...(validationAttempt === 1
                 ? {}
-                : { validation_retry: "model_output_schema_mismatch" as const, planning_feedback: planningFeedback }),
+                : { validation_retry: "model_output_schema_mismatch" as const, planning_feedback: planningFeedback, input_repair_candidate: inputRepairCandidate }),
             },
           );
         } catch (error) {
@@ -344,12 +346,14 @@ export class AgentPlanningCoordinator {
         });
 
         let bundle;
+        let repairCandidate = result.candidate;
         let validationBoundary: PlanningValidationFailureDiagnostic["boundary"] = "normalization";
         try {
           const normalized = await this.#dependencies.normalizer.normalize(
             result.candidate,
             prepared.validation,
           );
+          repairCandidate = normalized;
           validationBoundary = "validation";
           bundle = await this.#dependencies.validator.validate(
             normalized,
@@ -357,6 +361,10 @@ export class AgentPlanningCoordinator {
           );
         } catch (error) {
           planningFeedback = planningValidationFeedback(error, validationBoundary);
+          if (planningFeedback.kind === "validation" && planningFeedback.issues.some(issue =>
+            issue.path[0] === "execution_request" && issue.path[1] === "input" && issue.path.length > 2)) {
+            inputRepairCandidate = repairCandidate;
+          }
           try {
             if (this.#dependencies.recordValidationFailure) {
               const diagnostic = planningValidationFailureDiagnostic(error, agentSessionId, validationAttempt, validationBoundary);

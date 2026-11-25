@@ -131,7 +131,7 @@ export const creationMutationReceiptSchema = z.object({
   phase,
   pending_review: creationReviewSchema.optional()
 }).strict();
-export const expandCreationAllowanceSchema=z.object({task_session_id:taskSessionIdSchema,operation_id:identifier,expected_revision:revision,expected_allowance_version:revision,max_calls:revision.min(1).nullable(),max_tool_calls:revision.min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(),cost_policy:creationCostPolicySchema}).strict();
+export const expandCreationAllowanceSchema=z.object({task_session_id:taskSessionIdSchema,operation_id:identifier,expected_revision:revision,expected_allowance_version:revision,max_calls:revision.min(1).nullable(),max_tool_calls:revision.min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(),cost_policy:creationCostPolicySchema.optional()}).strict();
 export const creationAllowanceChangeSchema=z.object({schema_version:z.literal(1),operation_id:identifier,request:expandCreationAllowanceSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u),at:timestamp,before:creationParentAllowanceSchema,after:creationParentAllowanceSchema}).strict();
 export const creationStateSchema = z.object({
   schema_version: z.literal(2),
@@ -169,7 +169,8 @@ export const creationStateSchema = z.object({
   if(new Set(changes.map(change=>change.operation_id)).size!==changes.length)issue("Duplicate allowance change");
   for(const [index,change] of changes.entries()){
     const request=change.request;
-    if(request.task_session_id!==state.session.task_session_id||request.operation_id!==change.operation_id||request.expected_allowance_version!==change.before.version||request.expected_revision>=state.revision||index>0&&request.expected_revision<=changes[index-1]!.request.expected_revision||request.max_calls!==change.after.max_calls||request.max_tool_calls!==undefined&&request.max_tool_calls!==change.after.max_tool_calls||canonicalCreationValue(request.cost_policy)!==canonicalCreationValue(change.after.cost_policy))issue("Allowance request proof mismatch");
+    const expectedCostPolicy=request.cost_policy??change.before.cost_policy;
+    if(request.task_session_id!==state.session.task_session_id||request.operation_id!==change.operation_id||request.expected_allowance_version!==change.before.version||request.expected_revision>=state.revision||index>0&&request.expected_revision<=changes[index-1]!.request.expected_revision||request.max_calls!==change.after.max_calls||request.max_tool_calls!==undefined&&request.max_tool_calls!==change.after.max_tool_calls||canonicalCreationValue(expectedCostPolicy)!==canonicalCreationValue(change.after.cost_policy)||request.cost_policy===undefined&&change.before.max_cost_microunits!==change.after.max_cost_microunits)issue("Allowance request proof mismatch");
     if(change.after.max_tool_calls!==undefined&&change.after.max_tool_calls!==null&&((change.before.max_tool_calls??null)===null||change.after.max_tool_calls<change.before.max_tool_calls!)||change.after.owner_id!==change.before.owner_id||change.after.version!==change.before.version+1||change.after.max_calls!==null&&(change.before.max_calls===null||change.after.max_calls<change.before.max_calls)||index>0&&canonicalCreationValue(changes[index-1]!.after)!==canonicalCreationValue(change.before))issue("Allowance audit is discontinuous");
   }
   for (const revisions of [state.undo_stack, state.redo_stack]) {

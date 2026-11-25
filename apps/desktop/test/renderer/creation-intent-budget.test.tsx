@@ -26,7 +26,7 @@ function fixture(extra:Partial<TaskSessionDetailViewV1>={}) {
   if(current.creation)current.creation={...current.creation,artifact_previews:current.creation.artifact_previews??{items:[],offset:0,total_count:0},confirmations:current.creation.confirmations??{items:[],offset:0,total_count:0}};
   return current;
 }
-function mount(detail=fixture(),configuration:import("@onepix/contracts").TaskConfigurationV2=DEFAULT_TASK_CONFIGURATION) {
+function mount(detail=fixture(),configuration:unknown=DEFAULT_TASK_CONFIGURATION) {
  const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn<OnePixApi["taskSession"]["send"]>(async()=>detail),creationContinue=vi.fn(async(_request:unknown)=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail),reject=vi.fn(async()=>detail);
  const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject}} as unknown as OnePixApi;
  const settings={get:async()=>({task_configuration:configuration}),update:async (value:Readonly<Record<string,unknown>>)=>({...value})};
@@ -45,17 +45,21 @@ it("keeps budgets in settings and removes redundant opt-outs from continued task
  expect(screen.getByLabelText<HTMLInputElement>("研究探索").checked).toBe(true);
  expect(screen.getByLabelText("创作方式").closest(".agent-composer-toolbar")).toBeTruthy();
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
- expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"调整字幕",creation_authorization:{budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{budget:{max_operations:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"调整字幕",creation_authorization:{budget:{max_calls:null,max_tool_calls:null,max_no_progress_retries:2}},research_authorization:{budget:{max_operations:null,max_time_ms:null}}});
+ expect(h.creationNewIntent.mock.calls[0]![0]).not.toHaveProperty("creation_authorization.budget.cost_policy");
+ expect(h.creationNewIntent.mock.calls[0]![0]).not.toHaveProperty("research_authorization.budget.cost_policy");
  expect(h.send).not.toHaveBeenCalled();
 });
-it("uses a persisted finite setting on a new explicit creation round",async()=>{
+it("uses persisted finite call limits while discarding the retired amount on a new round",async()=>{
  const h=mount(fixture(),{...DEFAULT_TASK_CONFIGURATION,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
- expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}});
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({creation_authorization:{budget:{max_calls:17}}});
+ expect(h.creationNewIntent.mock.calls[0]![0]).not.toHaveProperty("creation_authorization.budget.cost_policy");
 });
-it("offers explicit tool-only expansion without clearing the task budget",()=>{
- const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_tool_calls:3,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};
- expect(creationBudgetExpansion(fixture({creation_parent_allowance:parent}),{max_calls:23,max_tool_calls:30,cost_policy:parent.cost_policy})).toMatchObject({max_calls:23,max_tool_calls:30});
+it("offers explicit tool-only expansion using the saved counts",()=>{
+ const cost_policy={kind:"bounded" as const,max_cost_microunits:2500000};
+ const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_tool_calls:3,max_cost_microunits:2500000,cost_policy};
+ expect(creationBudgetExpansion(fixture({creation_parent_allowance:parent}),{max_calls:23,max_tool_calls:30,cost_policy})).toEqual({max_calls:23,max_tool_calls:30});
 });
 it("uses the same explicit submit action to expand a saved ceiling when global limits are relaxed",async()=>{
  const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:2,max_calls:23,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed" as const}};
@@ -63,7 +67,8 @@ it("uses the same explicit submit action to expand a saved ceiling when global l
  expect(h.creationBudgetExpand).not.toHaveBeenCalled();
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationBudgetExpand).toHaveBeenCalledOnce();
- expect(h.creationBudgetExpand.mock.calls[0]![0]).toMatchObject({expected_revision:2,expected_allowance_version:2,max_calls:null,cost_policy:{kind:"unknown_allowed"}});
+ expect(h.creationBudgetExpand.mock.calls[0]![0]).toMatchObject({expected_revision:2,expected_allowance_version:2,max_calls:null});
+ expect(h.creationBudgetExpand.mock.calls[0]![0]).not.toHaveProperty("cost_policy");
  expect(h.creationBudgetExpand.mock.invocationCallOrder[0]).toBeLessThan(h.creationNewIntent.mock.invocationCallOrder[0]!);
 });
 it.each(["working","completed"] as const)("retains narrow analysis and the current model on an explicit %s work intent",async phase=>{
@@ -394,6 +399,16 @@ it("approves the current plan revision from its summary and blocks repeated acti
  fireEvent.click(approve);expect(h.approve).toHaveBeenCalledOnce();expect(h.generate).not.toHaveBeenCalled();expect(screen.queryByRole("dialog")).toBeNull();expect(screen.queryByText("Original visible plan")).toBeNull();
  await act(async()=>{release();});
 });
+it("shows model call limits in task plan approval after loading legacy amounts",()=>{
+ const current=unplannedReviewFixture();current.phase="awaiting_approval";
+ const plan=reviewedPlan();
+ current.plan={...plan,estimates:{...plan.estimates,cost_microunits:1234567}};
+ current.creation_budget={max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:2000000}};
+ mount(current);
+ const review=within(openPlanDetails());
+ expect(review.getByText(/模型服务调用次数上限:\s*17/u)).toBeTruthy();
+ expect(review.queryByText(/金额|费用|1\.23|2\.00/u)).toBeNull();
+});
 it.each(["continue","plan"] as const)("requires fresh Agent readiness for a rejected creation plan with a %s revision reply",async decision=>{
  const current=unplannedReviewFixture();current.phase="awaiting_approval";current.plan=reviewedPlan();
  const h=mount(current),rejected={...current,revision:2,phase:"conversing" as const};h.reject.mockResolvedValueOnce(rejected);
@@ -420,11 +435,11 @@ function reviewedPlan(){return agentPlanSummarySchema.parse({approval_points:[],
 it("keeps an old planning failure conversational and resumes through the ordinary message path",async()=>{
  const current=planningFailureDetail(),h=mount(current);
  const timeline=await screen.findByRole("log");
- expect(within(timeline).queryByText(/上次规划未完成/)).toBeNull();
- expect(within(timeline).queryByText("规划未完成")).toBeNull();
- expect(within(screen.getByRole("group",{name:"Agent 创作区"})).queryByText("规划未完成")).not.toBeNull();
+ const composer=within(screen.getByRole("group",{name:"Agent 创作区"}));
+ const diagnostic="上下文整理失败：发生了意外的内部错误。重试或选择其他规划模型（unexpected_internal_failure）";
+ expect(within(timeline).queryByText(/规划未完成|unexpected_internal_failure/u)).toBeNull();
+ expect(composer.getByText(diagnostic).getAttribute("role")).toBe("status");
  expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();
- expect(screen.queryByText(/unexpected_internal_failure/)).toBeNull();
  expect(h.generate).not.toHaveBeenCalled();
  await start("继续，保持两个镜头的冬装一致");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
  expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,message:"继续，保持两个镜头的冬装一致"}));
@@ -507,15 +522,31 @@ it("reauthorizes Continue when a host-proven stopped model no longer matches the
  expect(h.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
 
-it.each([false,true])("enables only the existing Continue control for a host-proved confirmed paused original with former opt-out %s",async formerOptOut=>{
+it.each([
+ {formerOptOut:false,source:"button"},
+ {formerOptOut:true,source:"button"},
+ {formerOptOut:false,source:"message"},
+ {formerOptOut:true,source:"message"},
+])("resumes a host-confirmed paused original from the $source with former opt-out $formerOptOut",async({formerOptOut,source})=>{
  const document=creationFixture();document.revision=3;
  const current=fixture({phase:"running",creation_resume_available:true,creation_document:document,runs:[{task_id:"task_original",ordinal:1,selected:true,status:"awaiting_review",artifact_available:false,updated_at:"2026-09-02T00:00:00Z"}],creation:{schema_version:2,creation_id:document.id,task_session_id:`task_session_${"a".repeat(26)}`,aggregate_revision:7,document_revision:3,current_stage:"final",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}});
  if(formerOptOut){current.creation_assets={publish_global:false};current.creation_capabilities=["standard"];}
  const h=mount(current);
- await waitFor(()=>expect((within(openCreationDetails()).getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(false));
- expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).disabled).toBe(true);
- await act(async()=>fireEvent.click(within(openCreationDetails()).getByRole("button",{name:"继续制作"})));
+ expect(screen.getByText("评审已确认，可继续制作以恢复原任务。").getAttribute("role")).toBe("status");
+ const composer=screen.getByLabelText("对话消息");
+ expect(composer).toHaveProperty("disabled",false);
+ fireEvent.change(composer,{target:{value:"修改片尾"}});
+ expect(screen.getByRole("button",{name:"开始"})).toHaveProperty("disabled",true);
+ expect(h.creationContinue).not.toHaveBeenCalled();
+ if(source==="message") {
+  await start("继续制作");
+ } else {
+  const button=await creationControl("继续制作");
+  expect(button).toHaveProperty("disabled",false);
+  await act(async()=>fireEvent.click(button));
+ }
  expect(h.creationContinue).toHaveBeenCalledOnce();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+ expect(h.creationContinue).toHaveBeenCalledWith({schema_version:1,task_session_id:current.task_session_id,expected_revision:7,document_revision:3,operation_id:expect.stringMatching(/^task_session_operation_/u)});
 });
 it.each([false,true])("keeps a paused-looking or genuinely active run busy without a matching host resume proof (%s)",async activeRun=>{
  const document=creationFixture();document.revision=3;

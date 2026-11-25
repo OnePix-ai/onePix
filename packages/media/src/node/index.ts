@@ -123,6 +123,7 @@ export {
 } from "./local-output-materializer.js";
 export {
   inspectPng,
+  inspectStoryboardPng,
   type ExpectedPng,
   type PngInspection,
 } from "./png-inspection.js";

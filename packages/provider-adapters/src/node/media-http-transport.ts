@@ -30,10 +30,12 @@ import {
   assertCanonicalKlingJpegBase64,
   isAuthorizedKlingMediaSubmission,
 } from "../kling/media-submission.js";
+import { isValidOpenAiImageEditMultipartPrompt, OPENAI_IMAGE_EDIT_PATH } from "../openai-image/request.js";
 import {
   MAX_PROVIDER_REQUEST_BODY_BYTES,
   ProviderHttpTransportRuntime,
   configInvalid,
+  readProviderHttpLocalRejection,
   snapshotProviderHttpRequest,
   timeout,
   type PreparedProviderHttpRequestBody,
@@ -75,6 +77,15 @@ const MAX_MEDIA_FIELD_VALUE_LENGTH = 4_096;
 const MAX_MEDIA_JSON_VALUES = 100_000;
 const SAFE_PART_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/u;
 const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
+type LocalMediaRejectionReason = NonNullable<ReturnType<typeof readProviderHttpLocalRejection>> | "request-configuration";
+const localMediaRejections = new WeakMap<ProviderOperationError, { request: ProviderMediaHttpRequest; reason: LocalMediaRejectionReason }>();
+
+/** Bridge the exact media input to the runtime's private request snapshot. */
+export function readProviderMediaLocalRejection(error: ProviderOperationError, request: ProviderMediaHttpRequest): LocalMediaRejectionReason | undefined {
+  const rejection = localMediaRejections.get(error);
+  return rejection?.request === request ? rejection.reason : undefined;
+}
+
 const MIME_BY_KIND = Object.freeze({
   audio: new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]),
   image: new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]),
@@ -272,11 +283,13 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
     signal: AbortSignal,
   ): Promise<ProviderHttpResponse> {
     let snapshot: SnapshotMediaRequest | undefined;
+    let creatingSnapshot = false;
     try {
       const candidate = snapshotExactOwnDataRecord(input,
         ["deadline_at_ms", "headers", "limits", "method", "operation", "origin", "path", "proxy"],
         ["credential", "json", "klingMediaSubmission", "multipart", "query", "redirectPolicy", "waveSpeedUpload", "waveSpeedUploadSource", "waveSpeedUploadAuthority"]);
       if (candidate.waveSpeedUpload !== undefined) return await this.#uploadWaveSpeed({ ...candidate } as unknown as ProviderMediaHttpRequest, signal);
+      creatingSnapshot = true;
       snapshot = snapshotMediaRequest(
         { ...candidate } as unknown as ProviderMediaHttpRequest,
         this.#clock,
@@ -284,6 +297,7 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
         this.#grants,
         this.#bodyObserver,
       );
+      creatingSnapshot = false;
       const source = candidate.waveSpeedUploadSource as DirectMediaUploadGrant | undefined;
       if (source === undefined && (snapshot.request.path === "/api/v3/media/uploads" || candidate.waveSpeedUploadAuthority !== undefined)) throw configInvalid();
       const declaration = source === undefined ? undefined : this.#waveSpeedDeclaration(snapshot.request, source, candidate.waveSpeedUploadAuthority);
@@ -298,7 +312,13 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
       }
       return response;
     } catch (error) {
-      if (error instanceof ProviderOperationError) throw error;
+      if (error instanceof ProviderOperationError) {
+        const reason = creatingSnapshot && error.failure.code === "CONFIG_INVALID" && error.failure.phase === "configure" &&
+            !error.failure.retryable ? "request-configuration"
+          : snapshot && readProviderHttpLocalRejection(error, snapshot.request);
+        if (reason) localMediaRejections.set(error, { request: input, reason });
+        throw error;
+      }
       throw configInvalid();
     } finally {
       await snapshot?.cleanup();
@@ -501,7 +521,10 @@ function snapshotMediaRequest(
         request,
       });
     }
-    const multipart = snapshotMultipart(multipartValue, grants);
+    const openAiImageEdit = request.method === "POST" && request.path === OPENAI_IMAGE_EDIT_PATH &&
+      request.operation === "non-idempotent-submit" && credential?.purpose.provider_id === "openai-image" &&
+      credential.placements.length === 1 && credential.placements[0]?.kind === "bearer";
+    const multipart = snapshotMultipart(multipartValue, grants, openAiImageEdit);
     return Object.freeze({
       body: (signal: AbortSignal) => encodeMediaMultipart(multipart, signal),
       cleanup() {},
@@ -895,6 +918,7 @@ async function nextWithMediaSignal(
 function snapshotMultipart(
   input: unknown,
   grants: WeakMap<object, DirectMediaUploadGrantState>,
+  openAiImageEdit: boolean,
 ): SnapshotMultipart {
   const multipart = snapshotExactOwnDataRecord(input, ["fields", "files"]);
   const filesInput = snapshotExactOwnDataArray(multipart.files);
@@ -908,8 +932,9 @@ function snapshotMultipart(
     if (
       !SAFE_PART_NAME.test(name) ||
       typeof value !== "string" ||
-      value.length > MAX_MEDIA_FIELD_VALUE_LENGTH ||
-      /[\u0000-\u001f\u007f]/u.test(value)
+      (openAiImageEdit && name === "prompt"
+        ? !isValidOpenAiImageEditMultipartPrompt(value)
+        : value.length > MAX_MEDIA_FIELD_VALUE_LENGTH || /[\u0000-\u001f\u007f]/u.test(value))
     ) {
       throw configInvalid();
     }

@@ -11,6 +11,16 @@ it("reports the actual failed planning attempt and preserves unknown precedence"
  expect(creationCliStatus({...emptyPlan(),creation:{recoverable_status:{code:"model_result_unknown"}} as never},{status:"failed"})).toBe("unknown");
 });
 
+it("reports a saved plan-ready handoff with the next command", () => {
+  const request = { schema_version: 1 as const, task_session_id: `task_session_${"b".repeat(26)}`, expected_revision: 4, idempotency_key: `task_session_operation_${"c".repeat(26)}` };
+  const detail = { ...emptyPlan(), task_session_id: request.task_session_id, revision: 4,
+    creation_planning_ready: { reply_sequence: 12, user_event_id: "original-user-event", request } };
+  expect(creationCliProgress(detail, creationCliStatus(detail))).toMatchObject({
+    state: "ready", reason: "planning_ready", next_action: "generate",
+  });
+  expect(creationCliStatus({ ...detail, last_outcome: "failed" })).toBe("ready");
+});
+
 it("never suggests re-dispatching an operation with unknown results", () => {
   const current = {
     ...emptyPlan(),

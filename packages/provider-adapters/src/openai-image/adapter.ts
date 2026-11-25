@@ -1,9 +1,11 @@
-import { readReportedModelId } from "../core/reported-model.js";
+import { createHash } from "node:crypto";
+import { canonicalCreationValue } from "@onepix/application";
 import {
   imageGenerationRequestSchema,
   imageGenerationResultSchema,
   modelDescriptorSchema,
   ProviderOperationError,
+  providerLocalConfigurationIssueSchema,
   providerSnapshotIdSchema,
   safeProviderProfileV4Schema,
   selectImageGenerationSize,
@@ -20,6 +22,7 @@ import {
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import { executeProviderOperation } from "../core/operation.js";
+import { readReportedModelId } from "../core/reported-model.js";
 import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
 import {
   directMediaModelBindingMatchesModel,
@@ -35,12 +38,13 @@ import type { ProviderHttpTransport } from "../node/http-transport.js";
 import {
   MAX_PROVIDER_MEDIA_IMAGE_BYTES,
   MAX_PROVIDER_MEDIA_IMAGE_TOTAL_BYTES,
+  readProviderMediaLocalRejection,
   type ProviderMediaHttpMultipartFile,
   type ProviderMediaHttpRequest,
   type ProviderMediaHttpTransport,
 } from "../node/media-http-transport.js";
 import { OPENAI_IMAGE_MODEL_DESCRIPTOR_VERSION, openAiImageConfigurationFor } from "./configuration.js";
-import { buildOpenAiImageModelsRequest, openAiImageCredential } from "./request.js";
+import { buildOpenAiImageModelsRequest, OPENAI_IMAGE_EDIT_PATH, openAiImageCredential } from "./request.js";
 import {
   openAiImageModelResponseSchema,
   openAiImageParameterValidator,
@@ -48,14 +52,50 @@ import {
   parseOpenAiImageProviderJson,
 } from "./schemas.js";
 
-const ADAPTER = { id: "openai-image", version: "1.0.0" } as const;
+const ADAPTER = Object.freeze({ id: "openai-image", version: "1.0.0" } as const);
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
 const CORE_PROVIDER_ID = "provider-core";
 const PROTOCOL = "openai-image-v1-sync";
 const GENERATION_PATH = "/v1/images/generations";
-const EDIT_PATH = "/v1/images/edits";
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
 const IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
+
+type OpenAiImageLocalRejectionReason = ReturnType<typeof providerLocalConfigurationIssueSchema.parse> | "openai-image-request-configuration";
+type OpenAiImageLocalRejection = Readonly<{
+  schema_version: 1;
+  kind: "native-provider-preflight-rejection";
+  disposition: "local-unsent";
+  capability: "image";
+  adapter: typeof ADAPTER;
+  provider_id: "openai-image";
+  task_id: ImageGenerationRequest["task_id"];
+  correlation_id: string;
+  profile_id: string;
+  model_id: string;
+  request_digest: string;
+  code: "CONFIG_INVALID";
+  phase: "configure";
+  retryable: false;
+  reason: OpenAiImageLocalRejectionReason;
+}>;
+const localRejections = new WeakMap<ProviderOperationError, { proof: OpenAiImageLocalRejection; failure: string }>();
+
+function imageRequestDigest(request: ImageGenerationRequest): string {
+  return createHash("sha256").update(canonicalCreationValue(request)).digest("hex");
+}
+
+/** Only the exact adapter error and typed request can expose an unsent proof. */
+export function readOpenAiImageLocalRejection(error: unknown, request: unknown): OpenAiImageLocalRejection | undefined {
+  if (!(error instanceof ProviderOperationError)) return undefined;
+  const rejection = localRejections.get(error);
+  if (!rejection) return undefined;
+  try {
+    const parsed = imageGenerationRequestSchema.safeParse(request);
+    if (parsed.success && rejection.proof.request_digest === imageRequestDigest(parsed.data) &&
+        rejection.failure === canonicalProviderJson(error.failure)) return rejection.proof;
+  } catch { /* Invalid request data cannot authenticate the refusal. */ }
+  return undefined;
+}
 
 type OpenAiImageParameters = {
   readonly background?: "auto" | "opaque";
@@ -140,10 +180,11 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       }
       assertParameterCombination(parameters);
     } catch {
-      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+      throw this.#localRejection(request, "openai-image-request-configuration");
     }
 
     const deadlineAtMs = this.#deadlineAtMs(request.correlation_id);
+    let localRejection: ReturnType<typeof localRejections.get>;
     try {
       return await this.#dependencies.concurrency.run(
         this.#concurrencyKey(),
@@ -151,7 +192,14 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
         { deadline_at_ms: deadlineAtMs, signal },
         () => executeProviderOperation({
           clock: this.#dependencies.clock,
-          operation: () => this.#attempt(request, parameters, signal, deadlineAtMs),
+          operation: async () => {
+            try {
+              return await this.#attempt(request, parameters, signal, deadlineAtMs);
+            } catch (error) {
+              if (error instanceof ProviderOperationError) localRejection = localRejections.get(error);
+              throw error;
+            }
+          },
           policy: {
             deadline_at_ms: deadlineAtMs,
             initial_delay_ms: this.#profile.limits.retry_base_delay_ms,
@@ -164,7 +212,10 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
         }),
       );
     } catch (value) {
-      throw this.#remapFailure(value, request.correlation_id);
+      const error = this.#remapFailure(value, request.correlation_id);
+      // Core normalization copies errors. A timeout or cancellation replaces the failure.
+      if (localRejection?.failure === canonicalProviderJson(error.failure)) localRejections.set(error, localRejection);
+      throw error;
     }
   }
 
@@ -179,7 +230,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       ? this.#generationRequest(request, parameters, deadlineAtMs)
       : await this.#editRequest(request, parameters, signal, deadlineAtMs);
     this.#throwIfStopped(signal, deadlineAtMs, request.correlation_id);
-    const response = await this.#request(transportRequest, signal, deadlineAtMs, request.correlation_id);
+    const response = await this.#request(transportRequest, signal, deadlineAtMs, request);
     this.#throwForStatus(response, request.correlation_id);
 
     let reportedModelId: string | undefined;
@@ -283,14 +334,14 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
         );
       } catch (value) {
         if (value instanceof MediaStopError) throw this.#stopFailure(value, request.correlation_id);
-        throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+        throw this.#localRejection(request, "openai-image-request-configuration");
       }
       if (!matchesImageResource(resolved)) {
-        throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+        throw this.#localRejection(request, "openai-image-request-configuration");
       }
       totalBytes += resolved.size;
       if (!Number.isSafeInteger(totalBytes) || totalBytes > MAX_PROVIDER_MEDIA_IMAGE_TOTAL_BYTES) {
-        throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+        throw this.#localRejection(request, "openai-image-request-configuration");
       }
       files.push(Object.freeze({ field: "image[]", grant: resolved.grant }));
     }
@@ -301,7 +352,7 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       size: `${request.width}x${request.height}`,
     };
     assignMultipartParameters(fields, parameters);
-    return this.#baseRequest(EDIT_PATH, deadlineAtMs, request.correlation_id, undefined, {
+    return this.#baseRequest(OPENAI_IMAGE_EDIT_PATH, deadlineAtMs, request.correlation_id, undefined, {
       fields: Object.freeze(fields),
       files: Object.freeze(files),
     });
@@ -334,8 +385,9 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
     input: ProviderMediaHttpRequest,
     signal: AbortSignal,
     deadlineAtMs: number,
-    correlationId: string,
+    request: ImageGenerationRequest,
   ): Promise<ProviderHttpResponse> {
+    const correlationId = request.correlation_id;
     try {
       return await this.#withStop(
         (childSignal) => this.#dependencies.media.request(input, childSignal),
@@ -347,15 +399,42 @@ export class OpenAiImageAdapter implements ImageGenerationPort {
       if (value instanceof ProviderOperationError && value.failure.adapter.id === ADAPTER.id) throw value;
       if (signal.aborted) throw this.#failure("CANCELLED", correlationId, "cancel", false);
       if (value instanceof ProviderOperationError) {
+        const confirmedLocalIssue = readProviderMediaLocalRejection(value, input);
+        if (confirmedLocalIssue) {
+          throw this.#localRejection(request,
+            confirmedLocalIssue === "request-configuration" ? "openai-image-request-configuration" : confirmedLocalIssue);
+        }
+        const failure = value.failure;
+        const localIssue = failure.code === "CONFIG_INVALID" && failure.phase === "configure" &&
+          failure.adapter.id === CORE_ADAPTER.id && failure.adapter.version === CORE_ADAPTER.version &&
+          failure.provider_id === CORE_PROVIDER_ID
+          ? providerLocalConfigurationIssueSchema.safeParse(failure.detail).data
+          : undefined;
         throw this.#failure(
-          transportFailureCode(value.failure.code),
+          transportFailureCode(failure.code),
           correlationId,
-          "connect",
-          value.failure.retryable,
+          localIssue === undefined ? "connect" : "configure",
+          failure.retryable,
+          localIssue,
         );
       }
       throw this.#failure("UPSTREAM_UNAVAILABLE", correlationId, "connect", true);
     }
+  }
+
+  #localRejection(request: ImageGenerationRequest, reason: OpenAiImageLocalRejectionReason): ProviderOperationError {
+    const error = this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false,
+      reason === "openai-image-request-configuration" ? undefined : reason);
+    localRejections.set(error, {
+      proof: Object.freeze({
+        schema_version: 1, kind: "native-provider-preflight-rejection", disposition: "local-unsent", capability: "image",
+        adapter: ADAPTER, provider_id: "openai-image", phase: "configure", code: "CONFIG_INVALID", retryable: false,
+        task_id: request.task_id, correlation_id: request.correlation_id, profile_id: request.selection.profile_id,
+        model_id: request.selection.model_id, request_digest: imageRequestDigest(request), reason,
+      }),
+      failure: canonicalProviderJson(error.failure),
+    });
+    return error;
   }
 
   async #withStop<T>(

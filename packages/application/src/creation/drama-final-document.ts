@@ -9,7 +9,7 @@ import {dialogueClockSchema} from "./dialogue-clock.js";
 import {captionFramesForShot} from "./dialogue-caption.js";
 const schema=z.object({task_id:taskIdSchema,intent:z.object({document:videoCreationDocumentSchema,work:productionRevisionRefSchema}).strict(),prepared:videoCreationDocumentSchema,screenplay:screenplaySchema,clock:dialogueClockSchema,snapshot:z.object({reference:resourceRefSchema,value:productionSnapshotSchema}).strict(),receipts:z.array(dramaVideoReceiptSchema).min(1).max(128)}).strict();
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-/** The shared kernel receives native videos and canonical dialogue tracks. Provider audio is never added as an implicit source track. */
+/** The shared kernel receives native videos, canonical dialogue, and original authored audio. */
 export async function buildDramaFinalDocument(raw:z.input<typeof schema>){
  const input=schema.parse(raw),{prepared,snapshot,receipts,clock}=input;
  if(input.intent.document.id!==prepared.id||!same(input.intent.work,{id:input.intent.document.id,revision:input.intent.document.revision,digest:await productionValueDigest(input.intent.document)}))throw Error("drama_final_original_intent");
@@ -29,12 +29,22 @@ export async function buildDramaFinalDocument(raw:z.input<typeof schema>){
   }
   return rows.map(row=>({...row,shot_id}));
  });
- for(const track of prepared.audio_tracks)for(const clip of track.clips){
-  if(track.role!=="dialogue"||!clip.dialogue_binding)throw Error("drama_final_canonical_dialogue_changed");
+ const independent=(track:typeof prepared.audio_tracks[number])=>track.role==="music"||track.role==="effect";
+ const authored=input.intent.document.audio_tracks.filter(independent);
+ if(!same(authored,prepared.audio_tracks.filter(independent)))throw Error("drama_final_authored_audio_changed");
+ for(const track of authored)for(const clip of track.clips){
+  const matches=(artifact:{id:string;revision:number})=>artifact.id===clip.artifact.id&&artifact.revision===clip.artifact.revision;
+  const original=input.intent.document.artifacts.find(matches),current=prepared.artifacts.find(matches);
+  if(clip.dialogue_binding||clip.narration_binding||original?.kind!=="audio"||!same(original,current))throw Error("drama_final_authored_audio_changed");
+ }
+ const dialogue=prepared.audio_tracks.filter(track=>track.role==="dialogue");
+ if(prepared.audio_tracks.some(track=>track.clips.length&&track.role!=="dialogue"&&!independent(track)))throw Error("drama_final_canonical_dialogue_changed");
+ for(const track of dialogue)for(const clip of track.clips){
+  if(!clip.dialogue_binding)throw Error("drama_final_canonical_dialogue_changed");
   const row=resolved.find(row=>row.cue.utterance_id===clip.dialogue_binding?.utterance_id),binding=snapshot.value.dialogue.find(binding=>binding.utterance_id===row?.cue.utterance_id),artifact=prepared.artifacts.find(artifact=>artifact.id===clip.artifact.id&&artifact.revision===clip.artifact.revision);
   if(!row||!binding||clip.dialogue_binding.role_id!==row.utterance.role_id||clip.dialogue_binding.binding_digest!==await productionValueDigest(binding)||binding.utterance_digest!==await productionValueDigest(row.utterance)||binding.character_binding_digest!==await productionValueDigest(row.character)||!same(binding.voice,row.character.voice)||!same(artifact?.content,binding.canonical_audio))throw Error("drama_final_canonical_dialogue_changed");
  }
- const logical=prepared.audio_tracks.flatMap(track=>track.clips.map(clip=>clip.dialogue_binding?.utterance_id));
+ const logical=dialogue.flatMap(track=>track.clips.map(clip=>clip.dialogue_binding?.utterance_id));
  if(!same(logical.slice().sort(),resolved.map(row=>row.cue.utterance_id).sort()))throw Error("drama_final_canonical_dialogue_changed");
  const generated=structuredClone(prepared);
  for(const [index,shot]of generated.shots.entries()){

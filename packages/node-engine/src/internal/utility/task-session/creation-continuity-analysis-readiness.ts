@@ -17,6 +17,6 @@ export function requiresCreationContinuityAnalysis(admission:CreationAdmissionV2
  let calls=BigInt(state.model_calls?.length??0);
  for(const row of state.operations){if(row.status==="cancelled"&&!row.dispatched_at)continue;calls+=BigInt(row.provider_calls?.length??(["creation.compose","asset.analysis"].includes(row.capability)?0:1));}
  const budgets=[admission.budget,admission.parent_allowance,state.parent_allowance].filter(value=>value!==undefined);
- if(budgets.some(budget=>budget.cost_policy?.kind!=="unknown_allowed"||budget.max_calls!==null&&calls+3n>BigInt(budget.max_calls)||budget.max_tool_calls!==undefined&&budget.max_tool_calls!==null&&(state.tool_calls?.length??0)+1>budget.max_tool_calls))return false;
+ if(budgets.some(budget=>budget.max_calls!==null&&calls+3n>BigInt(budget.max_calls)||budget.max_tool_calls!==undefined&&budget.max_tool_calls!==null&&(state.tool_calls?.length??0)+1>budget.max_tool_calls))return false;
  return true;
 }

@@ -18,9 +18,9 @@ const roots: string[] = [];
 
 async function failedLocalCall(){
  const f=await setup({submit:async()=>({status:"running",provider_receipt:"original",actual_cost_microunits:20})});
- f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:100});
+ f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:0,cost_policy:{kind:"bounded",max_cost_microunits:0}});
  await f.operations.prepare(f.request);await f.operations.execute(await f.command());
- const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"original-local-call",provider_task_id:"task_original_provider",capability:"speech",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"known" as const,microunits:30}},receipt=resourceRefSchema.parse({schema_version:1,task_id:call.provider_task_id,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)});
+ const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"original-local-call",provider_task_id:"task_original_provider",capability:"speech",request_digest:"c".repeat(64),provider_snapshot_digest:"d".repeat(64),estimated_cost:{kind:"unknown" as const}},receipt=resourceRefSchema.parse({schema_version:1,task_id:call.provider_task_id,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)});
  await f.operations.reserveProviderCall(call);await f.operations.settleProviderCall({task_session_id:id,operation_id:call.operation_id,call_id:call.call_id,request_digest:call.request_digest,status:"failed",result_ref:receipt,actual_cost_microunits:0});
  return{...f,call,receipt};
 }
@@ -495,8 +495,9 @@ it("revocation between preparation and execution prevents dispatch", async () =>
   expect((await x.store.get(id))!.operations[0]!.status).toBe("prepared");
   expect(x.submissions()).toBe(0);
 });
-it("reserves concurrent budgets atomically and releases undispatched cancellation", async () => {
+it("reserves concurrent call slots atomically and releases undispatched cancellation", async () => {
   const x = await setup();
+  x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:100});
   const results = await Promise.allSettled([x.operations.prepare(x.request), x.operations.prepare({
     ...x.request,
     operation_id: "parallel"
@@ -504,14 +505,7 @@ it("reserves concurrent budgets atomically and releases undispatched cancellatio
   expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
   const operation = (await x.store.get(id))!.operations[0]!;
   await x.operations.cancel(await x.command(operation.id));
-  await x.operations.prepare({
-    ...x.request,
-    ...(await x.command("second")),
-    estimated_cost: {
-      kind: "known",
-      microunits: 100
-    }
-  });
+  await x.operations.prepare({...x.request,...await x.command("second")});
   await expect(x.operations.prepare({
     ...x.request,
     ...(await x.command("third"))
@@ -537,7 +531,7 @@ it("accepts only finite vendor-neutral provider refusal metadata on failed provi
  for(const status of ["unknown","running","cancelled"])expect(creationOperationOutcomeSchema.safeParse({status,error:{...error,provider_rejection:{category:"permission"}}}).success).toBe(false);
  expect(creationOperationOutcomeSchema.safeParse({status:"failed",error:{code:"WORKFLOW_FAILED",retryable:false,provider_rejection:{category:"permission"}}}).success).toBe(false);
 });
-it("records honest over-estimate costs and preserves call charges for failures", async () => {
+it("records actual cost above the old cap and counts failed calls", async () => {
   const x = await setup({
     submit: async () => ({
       status: "failed",
@@ -549,12 +543,8 @@ it("records honest over-estimate costs and preserves call charges for failures",
   expect(result.outcome).toMatchObject({
     actual_cost_microunits: 120
   });
-  await expect(x.operations.prepare({
-    ...x.request,
-    ...(await x.command("second"))
-  })).rejects.toMatchObject({
-    code: "BUDGET_EXCEEDED"
-  });
+  await expect(x.operations.prepare({...x.request,...await x.command("second")})).resolves.toMatchObject({status:"prepared"});
+  await expect(x.operations.prepare({...x.request,...await x.command("third")})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
 });
 it("unknown estimates remain explicit and consume the finite call limit", async () => {
   const x = await setup({
@@ -761,20 +751,15 @@ it("an in-flight submission cancelled locally retains its late returned receipt 
     }
   });
 });
-it("a running or unknown partial cost cannot release the admitted reservation", async () => {
+it("an unknown operation still occupies its call slot after a zero cost observation", async () => {
   const x = await setup({
     submit: async () => ({
       status: "unknown",
       actual_cost_microunits: 0
     })
   });
-  await x.operations.prepare({
-    ...x.request,
-    estimated_cost: {
-      kind: "known",
-      microunits: 100
-    }
-  });
+  x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:100});
+  await x.operations.prepare(x.request);
   await x.operations.execute(await x.command());
   await expect(x.operations.prepare({
     ...x.request,
@@ -891,13 +876,13 @@ it("concurrent unresolved lookup cannot drop a cancellation reply receipt or its
   await x.operations.reconcile(await x.command());
   finish({ status: "cancelled", provider_receipt: "cancel-receipt", actual_cost_microunits: 120 });
   expect(await cancelling).toMatchObject({ status: "cancelled", provider_receipt: "cancel-receipt", observed_cost_microunits: 120 });
-  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).resolves.toMatchObject({status:"prepared"});
 });
 it.each([
   { status: "succeeded", artifacts: "malformed", provider_receipt: "paid" },
   { status: "malformed", provider_receipt: "paid" },
   { status: "malformed", provider_receipt: 42 }
-])("retains valid over-budget cost independently of malformed outcome fields: %j", async malformed => {
+])("retains valid actual cost independently of malformed outcome fields: %j", async malformed => {
   const x = await setup({ submit: async () => ({ ...malformed, actual_cost_microunits: 120 }) });
   await x.operations.prepare(x.request);
   const result = await x.operations.execute(await x.command());
@@ -909,7 +894,7 @@ it.each([
   if (typeof malformed.provider_receipt === "string") expect(result.provider_receipt).toBe("paid");
   else expect(result.provider_receipt).toBeUndefined();
   expect((await new FileCreationSessionStore(x.root).get(id))!.operations[0]).toEqual(result);
-  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).resolves.toMatchObject({status:"prepared"});
 });
 it.each([-1, 0.1, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN, "120"])("discards invalid malformed-reply cost %j without losing the receipt", async actual_cost_microunits => {
   const x = await setup({ submit: async () => ({ status: "malformed", provider_receipt: "paid", actual_cost_microunits }) });
@@ -941,7 +926,7 @@ it.each(["submit-exception", "lookup-exception", "cancel-reply", "cancel-excepti
   expect(result.observed_cost_microunits).toBe(120);
   expect(result.late_outcome ?? result.outcome).toMatchObject({ status: "unknown", actual_cost_microunits: 120 });
   expect(result.status).toBe(route.startsWith("cancel") ? "cancelled" : "unknown");
-  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+  await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).resolves.toMatchObject({status:"prepared"});
 });
 it("rejects owner admission before reserving new generation", async () => {
   const s = await setup();
@@ -980,11 +965,58 @@ it("keeps unknown costs under explicit operation count authorization and records
   await expect(x.operations.prepare({...x.request,operation_id:"second",expected_revision:(await x.store.get(id))!.revision,estimated_cost:{kind:"unknown"}})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
   expect(x.submissions()).toBe(1);
 });
-it("pauses unknown-cost generation under monetary bounds before durable dispatch",async()=>{
+it.each([{kind:"known",microunits:30},{kind:"unknown"}] as const)("legacy monetary caps never block %j production while its call count remains finite",async estimated_cost=>{
   const x=await setup();
-  x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:2,max_cost_microunits:100,cost_policy:{kind:"bounded",max_cost_microunits:100}});
-  await expect(x.operations.prepare({...x.request,estimated_cost:{kind:"unknown"}})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
-  expect((await x.store.get(id))!.operations).toEqual([]);expect(x.submissions()).toBe(0);
+  const cost_policy={kind:"bounded" as const,max_cost_microunits:0};
+  x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:0,cost_policy});
+  const prepared=await x.operations.prepare({...x.request,estimated_cost});
+  expect(prepared).toMatchObject({estimated_cost,authorization:{cost_policy}});
+  expect(await x.operations.execute(await x.command())).toMatchObject({status:"succeeded",outcome:{actual_cost_microunits:20}});
+  await expect(x.operations.prepare({...x.request,...await x.command("legacy_over_count"),estimated_cost})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+  expect(x.submissions()).toBe(1);
+});
+
+it.each([{kind:"known",microunits:10},{kind:"unknown"}] as const)("legacy monetary caps admit %j model estimates while sharing the actual call count with provider reservations",async estimated_cost=>{
+ const f=await setup({submit:async()=>({status:"running",provider_receipt:"original"})});
+ const parent={schema_version:1 as const,owner_id:"a".repeat(64),version:0,max_calls:3,max_cost_microunits:0,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}};
+ f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:3,max_cost_microunits:0,cost_policy:parent.cost_policy,parent_allowance:parent,allowance_owner_digest:parent.owner_id});
+ const model={task_session_id:id,call_id:"legacy_model",kind:"main" as const,request_digest:"b".repeat(64),model_digest:"c".repeat(64),estimated_cost};
+ await f.operations.reserveModelCall(model);
+ await f.operations.prepare({...f.request,...await f.command()});
+ await f.operations.execute(await f.command());
+ const call={task_session_id:id,operation_id:f.request.operation_id,call_id:"legacy_provider_unknown",provider_task_id:"task_provider",capability:"vision",request_digest:"d".repeat(64),provider_snapshot_digest:"e".repeat(64),estimated_cost:{kind:"unknown" as const}};
+ expect(await f.operations.reserveProviderCall(call)).toMatchObject({dispatch:true});
+ expect(await f.operations.reserveProviderCall({...call,call_id:"legacy_provider_known",estimated_cost:{kind:"known",microunits:50}})).toMatchObject({dispatch:true});
+ await expect(f.operations.reserveModelCall({...model,call_id:"legacy_over_count"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ expect((await f.store.get(id))!.parent_allowance).toEqual(parent);
+});
+
+it("count-only allowance expansion retains legacy monetary fields and original receipts",async()=>{
+  const f=await setup();
+  f.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:0,cost_policy:{kind:"bounded",max_cost_microunits:0}});
+  await f.operations.prepare({...f.request,estimated_cost:{kind:"known",microunits:0}});
+  const before=(await f.store.get(id))!;
+  const request={task_session_id:id,operation_id:"increase_count_only",expected_revision:before.revision,expected_allowance_version:before.parent_allowance!.version,max_calls:2};
+  await expect(f.sessions.expandAllowance({...request,operation_id:"change_legacy_amount_only",max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:500}})).rejects.toMatchObject({code:"AUTHORIZATION_DENIED"});
+  const expanded=await f.sessions.expandAllowance(request);
+  expect(expanded.parent_allowance).toEqual({...before.parent_allowance,version:1,max_calls:2});
+  expect(expanded.allowance_changes?.[0]?.request).toEqual(request);
+  expect(expanded.operations).toEqual(before.operations);
+  expect(await f.sessions.expandAllowance(request)).toEqual(expanded);
+});
+
+it("replays a persisted historical amount-only change while expanding counts with a legacy wire request",async()=>{
+ const f=await setup();await f.operations.prepare(f.request);
+ const before=(await f.store.get(id))!,legacy=before.parent_allowance!;
+ const historic={task_session_id:id,operation_id:"old_amount_only",expected_revision:before.revision,expected_allowance_version:legacy.version,max_calls:legacy.max_calls,cost_policy:{kind:"bounded" as const,max_cost_microunits:300}};
+ const after={...legacy,version:legacy.version+1,max_cost_microunits:300,cost_policy:historic.cost_policy};
+ const stored={...before,revision:before.revision+1,parent_allowance:after,allowance_changes:[{schema_version:1 as const,operation_id:historic.operation_id,request:historic,request_digest:createHash("sha256").update(canonicalCreationValue(historic)).digest("hex"),at:clock.now().toISOString(),before:legacy,after}]};
+ await f.store.save(stored,before.revision);
+ expect(await f.sessions.expandAllowance(historic)).toEqual(stored);
+ await expect(f.sessions.expandAllowance({...historic,cost_policy:{kind:"bounded",max_cost_microunits:0}})).rejects.toMatchObject({code:"OPERATION_ID_REUSED"});
+ const expanded=await f.sessions.expandAllowance({...historic,operation_id:"legacy_wire_expansion",expected_revision:stored.revision,expected_allowance_version:after.version,max_calls:3,cost_policy:{kind:"bounded",max_cost_microunits:0}});
+ expect(expanded.parent_allowance?.max_calls).toBe(3);
+ expect(expanded.allowance_changes?.[0]).toEqual(stored.allowance_changes[0]);
 });
 
 it.each(["succeeded","unknown"] as const)("retains cumulative %s spend under a new intent grant without resetting the original ceiling", async status => {
@@ -1079,8 +1111,7 @@ it.each(["accounting", "terminal"] as const)("reconciles a concurrent %s winner 
   else {
     expect((await x.store.get(id))!.revision).toBe(current.revision + 1);
     expect(result.late_outcome).toEqual({ status: "unknown", provider_receipt: "concurrent-receipt", actual_cost_microunits: 20 });
-    // The lower latest observation is retained, but cannot refund the maximum charge.
-    await expect(x.operations.prepare({ ...x.request, ...await x.command("second") })).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    expect((await x.store.get(id))!.operations[0]!.observed_cost_microunits).toBe(120);
   }
   expect(x.submissions()).toBe(0);
 });
@@ -1179,22 +1210,20 @@ it("shares one cumulative call ceiling across main, auxiliary and actual media r
  await expect(x.operations.reserveModelCall({...call,call_id:"fourth_request"})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
  expect((await x.store.get(id))!.model_calls).toHaveLength(2);
 });
-it("atomically admits at most one concurrent model reservation at the shared ceiling and rejects unpriced bounded calls",async()=>{
+it("atomically admits at most one concurrent model reservation at the shared call ceiling",async()=>{
  const x=await setup();x.setGrant({scope:"global",capabilities:[],input_revision:0,approved_plan_revision:null,max_calls:1,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}});
  const call={task_session_id:id,call_id:"model_a",kind:"main" as const,request_digest:"a".repeat(64),model_digest:"b".repeat(64),estimated_cost:{kind:"unknown" as const}};
  const results=await Promise.allSettled([x.operations.reserveModelCall(call),x.operations.reserveModelCall({...call,call_id:"model_b"})]);
  expect(results.filter(result=>result.status==="fulfilled")).toHaveLength(1);
  expect((await x.store.get(id))!.model_calls).toHaveLength(1);
- const bounded=await setup();bounded.setGrant({scope:"global",capabilities:[],input_revision:0,approved_plan_revision:null,max_calls:null,max_cost_microunits:5,cost_policy:{kind:"bounded",max_cost_microunits:5}});
- await expect(bounded.operations.reserveModelCall(call)).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
 });
 
-it("enforces money when call count is unrestricted and only expands a finite count to unrestricted",async()=>{
+it("expands a finite call count to unrestricted and keeps old monetary metadata observational",async()=>{
  const x=await setup();x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:2,max_cost_microunits:30,cost_policy:{kind:"bounded",max_cost_microunits:30}});
  await x.operations.prepare(x.request);const before=(await x.store.get(id))!;
  const expanded=await x.sessions.expandAllowance({task_session_id:id,operation_id:"unlimit_calls",expected_revision:before.revision,expected_allowance_version:0,max_calls:null,cost_policy:{kind:"bounded",max_cost_microunits:30}});
  expect(expanded.parent_allowance?.max_calls).toBeNull();
  await expect(x.sessions.expandAllowance({task_session_id:id,operation_id:"restrict_again",expected_revision:expanded.revision,expected_allowance_version:1,max_calls:3,cost_policy:{kind:"bounded",max_cost_microunits:30}})).rejects.toMatchObject({code:"AUTHORIZATION_DENIED"});
  x.setGrant({scope:"global",capabilities:["image.generate"],input_revision:0,approved_plan_revision:null,max_calls:null,max_cost_microunits:30,cost_policy:{kind:"bounded",max_cost_microunits:30}});
- await expect(x.operations.prepare({...x.request,operation_id:"over_money",expected_revision:expanded.revision,estimated_cost:{kind:"known",microunits:1}})).rejects.toMatchObject({code:"BUDGET_EXCEEDED"});
+ await expect(x.operations.prepare({...x.request,operation_id:"beyond_legacy_amount",expected_revision:expanded.revision,estimated_cost:{kind:"known",microunits:1}})).resolves.toMatchObject({status:"prepared"});
 });

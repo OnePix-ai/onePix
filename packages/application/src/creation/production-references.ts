@@ -10,7 +10,7 @@ export async function productionValueDigest(value:unknown,newline=false){return 
 export async function productionByteDigest(bytes:Uint8Array){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new Uint8Array(bytes)))).map(value=>value.toString(16).padStart(2,"0")).join("");}
 export async function productionAssetViewNodeId(scope:ResourceScope,assetId:string,angle:AssetViewAngleV1,customAngle?:{yaw_degrees:number;pitch_degrees:number}){return `asset_${(await productionValueDigest([scope,assetId,angle,customAngle??null])).slice(0,40)}`;}
 /** Only selected views become provider inputs. Instances remain separate even when their physical bytes are shared. */
-export async function compileProductionReferences(raw:unknown):Promise<ProductionReferenceProjectionV1>{
+export async function compileProductionReferences(raw:unknown,retainedPrompt?:string):Promise<ProductionReferenceProjectionV1>{
  const input=productionReferenceInputSchema.parse(raw),performance=input.performance,layout=input.layout,same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
  if(performance.layout.id!==layout.id||performance.layout.revision!==layout.revision||performance.layout.digest!==await productionValueDigest(layout)||performance.axis_id!==layout.axis.id)throw Error("production_reference_layout_mismatch");
  if(performance.views.some(view=>!performance.visible_instance_ids.includes(view.instance_id))||performance.visible_instance_ids.some(id=>!performance.views.some(view=>view.instance_id===id))||new Set(performance.views.map(view=>canonicalCreationValue(view))).size!==performance.views.length)throw Error("production_reference_instance_views_missing");
@@ -33,9 +33,30 @@ export async function compileProductionReferences(raw:unknown):Promise<Productio
  const style=compileProductionStyle({schema_version:1,...input.style,purpose:"storyboard",locked_invariants:[...(input.style?.locked_invariants??[]),...definitions.flatMap(item=>item.invariants)]});
  const {scene:_scene,...sceneBody}=layout,{layout:_layout,views:_views,start_states,end_states,...performanceBody}=performance;
  const startRef=same(start_states,layout.initial_states)?"Scene layout.initial_states":undefined;
- const promptStates={...(startRef?{start_states_ref:startRef}:{start_states}),...(same(end_states,start_states)?{end_states_ref:startRef??"Performance.start_states"}:{end_states})};
- prompts.push(`Scene layout: ${canonicalCreationValue({...sceneBody,scene:{asset_id:layout.scene.definition.asset_id,input_index:bindings.find(row=>row.purpose==="layout"&&row.instance_id===`scene_${layout.id}`)?.input_index}})}`,`Performance: ${canonicalCreationValue({...performanceBody,...promptStates,layout_id:layout.id,views:bindings.filter(row=>row.instance_id!==`scene_${layout.id}`).map(row=>({instance_id:row.instance_id,purpose:row.purpose,input_index:row.input_index}))})}`,`Speaker composition intent: ${canonicalCreationValue(performance.speaker_targets)}. Place these exact visible instances on the indicated image sides while preserving the scene axis and selected reference identity. These slots are not verified visual localization or output observation.`,"Preserve subject-relative left/right and asymmetric markings. Do not mirror reference views.",style.prompt);
- return productionReferenceProjectionSchema.parse({schema_version:1,compiler_version:"production-references-4",shot_id:performance.shot_id,performance_digest:await productionValueDigest(performance),layout_digest:await productionValueDigest(layout),capability_digest:await productionValueDigest(plan.nodes[0]),selection:original.requirement.selection,adapter:original.descriptor.adapter,route_id:original.route_id,inputs,bindings,style_consumed:style.consumed_projection,prompt:prompts.filter(Boolean).join("\n"),visual_assessment:"not-assessed"});
+ const openingState=startRef?{start_states_ref:startRef}:{start_states};
+ const views=bindings.filter(row=>row.instance_id!==`scene_${layout.id}`).map(row=>({instance_id:row.instance_id,purpose:row.purpose,input_index:row.input_index}));
+ const scenePrompt=`Scene layout: ${canonicalCreationValue({...sceneBody,scene:{asset_id:layout.scene.definition.asset_id,input_index:bindings.find(row=>row.purpose==="layout"&&row.instance_id===`scene_${layout.id}`)?.input_index}})}`;
+ const compositionPrompt=[
+  `Speaker composition intent: ${canonicalCreationValue(performance.speaker_targets)}. Place these exact visible instances on the indicated image sides while preserving the scene axis and selected reference identity. These slots are not verified visual localization or output observation.`,
+  "Preserve subject-relative left/right and asymmetric markings. Do not mirror reference views.",
+  style.prompt,
+ ];
+ const {action:_action,gaze:_gaze,dialogue_cues:_dialogue,...openingPerformance}=performanceBody;
+ let prompt=[
+  "Generate exactly one full-frame still image of the opening moment. Compose one continuous scene from a single camera, based on the opening poses. Use each reference image only to condition its subject or scene. The image has no grid, contact sheet, collage, split screen, panels, frame numbers, labels, captions, or other text.",
+  ...prompts,
+  scenePrompt,
+  `Performance: ${canonicalCreationValue({...openingPerformance,...openingState,layout_id:layout.id,views})}`,
+  ...compositionPrompt,
+ ].filter(Boolean).join("\n");
+ if(retainedPrompt!==undefined&&retainedPrompt!==prompt){
+  // Preserve the exact request identity when verifying or resuming already retained work.
+  const endingState=same(end_states,start_states)?{end_states_ref:startRef??"Performance.start_states"}:{end_states};
+  const originalPrompt=[...prompts,scenePrompt,`Performance: ${canonicalCreationValue({...performanceBody,...openingState,...endingState,layout_id:layout.id,views})}`,...compositionPrompt].filter(Boolean).join("\n");
+  if(retainedPrompt!==originalPrompt)throw Error("production_reference_retained_prompt_changed");
+  prompt=originalPrompt;
+ }
+ return productionReferenceProjectionSchema.parse({schema_version:1,compiler_version:"production-references-4",shot_id:performance.shot_id,performance_digest:await productionValueDigest(performance),layout_digest:await productionValueDigest(layout),capability_digest:await productionValueDigest(plan.nodes[0]),selection:original.requirement.selection,adapter:original.descriptor.adapter,route_id:original.route_id,inputs,bindings,style_consumed:style.consumed_projection,prompt,visual_assessment:"not-assessed"});
 }
 
 const videoStyleInputSchema=productionReferenceInputSchema.omit({task_id:true,capability:true}).extend({packages:z.array(productionPackageInputSchema.omit({media:true})).max(64)});

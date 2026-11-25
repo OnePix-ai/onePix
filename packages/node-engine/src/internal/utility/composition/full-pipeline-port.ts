@@ -158,6 +158,7 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
   resolveFinalTiming(request:Parameters<NonNullable<FullPipelineCompositionPort["resolveFinalTiming"]>>[0],signal:AbortSignal){return resolveFinalProductionTiming(this.options,request,signal);}
   async verifyCompletedProduction(taskId:string,signal:AbortSignal){
     const active=await this.options.checkpoints.load(taskId);
+    if(active?.pipeline_id==="short-drama")return this.#verifyCompletedDramaProduction(taskId,active,signal);
     if(active?.completed_stage!=="post_production"||active.next_stage!=="finalize")return verifyCompletedProduction(this.options,taskId,signal);
     const run=await this.options.tasks.loadRun(taskId);if(!run?.origin||run.origin.kind!=="creation")throw Error("pipeline_local_finalization_owner_missing");
     const identity=pipelineRunCompositionIdentitySchema.parse({task_id:run.task_id,created_at:run.created_at,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,provider_invocation_scope:run.provider_invocation_scope,origin:run.origin}),owner=await this.#owners.get(`pipeline_${compositionDigest(identity)}`),terminal=owner&&await this.#owners.getPublication(owner.id);
@@ -170,6 +171,74 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const expected={...original.checkpoint,completed_stage:"post_production",next_stage:"finalize",updated_at:active.updated_at,context:{...owner.checkpoint.context,final_probe:publication.probe,final_video:publication.artifact,composition:{...(publication.style_effects?{style_effects:publication.style_effects}:{}),document:owner.document,owner_id:publication.owner_id,receipt_ref:publication.receipt_ref,work_ref:publication.work_ref},inventory:[...(owner.checkpoint.context.inventory as unknown[]),{artifact:publication.artifact,frame_index:null,operation:"final",path:publication.path,size_bytes:publication.size}],progress:{completed_work:1,total_work:1}}};
     if(!same(active,expected)||!same(active,await this.options.checkpoints.load(taskId)))throw Error("pipeline_local_finalization_checkpoint_mismatch");
     return {...proof,checkpoint_digest:compositionDigest(active),context_digest:compositionDigest(active.context)};
+  }
+  async #verifyCompletedDramaProduction(taskId: string, checkpoint: PipelineCheckpointV1, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const finalizing = checkpoint.completed_stage === "post_production" && checkpoint.next_stage === "finalize";
+    if (checkpoint.task_id !== taskId || !finalizing &&
+        !(checkpoint.completed_stage === "produce_assets" && checkpoint.next_stage === "post_production")) throw Error("drama_local_original_checkpoint");
+    const context = shortDramaContextSchema.parse(checkpoint.context);
+    if (context.task_id !== taskId || context.input.retained_export || !context.production_preparation ||
+        !context.production_work || !context.snapshot || !context.videos || context.output || context.verified ||
+        (context.composition !== null) !== finalizing) throw Error("drama_local_original_checkpoint");
+
+    const sealed = await readSealedProductionPlan(this.options, taskId, signal);
+    const { run, plan, creation } = sealed;
+    const authority = this.options.creationAuthority;
+    if (!creation || !authority?.verifyProducerPhaseIntent || !this.options.dramaFinal ||
+        run.origin?.kind !== "creation" || !["failed","interrupted"].includes(run.status)) throw Error("drama_local_original_owner");
+    const { state } = creation;
+    const { parent, run: originalRun } = await authority.resolveProducerOwner(run.origin.operation_id, signal);
+    const operation = state.operations.find(row => row.id === parent.operation_id);
+    if (!same(run, originalRun) || parent.task_id !== taskId || parent.task_session_id !== run.origin.task_session_id ||
+        "kind" in parent.request || parent.request.pipeline_id !== "short-drama" || !parent.provider_snapshot ||
+        checkpoint.pipeline_version !== parent.request.pipeline_version ||
+        checkpoint.request_sha256 !== parent.input_digest || !same(checkpoint.original_request, parent.request) ||
+        !same(context.input, parent.request.input) || context.provider_snapshot?.provider_snapshot_id !== parent.provider_snapshot.id ||
+        !operation || !same(plan.document, state.document) || !same(plan, context.production_plan)) throw Error("drama_local_original_owner");
+    await authority.verifyProducerPhaseIntent(parent, state, signal);
+    const workspace = await this.#workspace(taskId);
+    if (!same(workspace.workspace, sealed.owner.workspace) || workspace.root_digest !== sealed.owner.workspace_root_digest)
+      throw Error("drama_local_original_workspace");
+
+    const document = videoCreationDocumentSchema.parse(await this.#readOriginalJson(context.production_work, taskId, signal));
+    const producedContext = { ...shortDramaContextSchema.parse(sealed.checkpoint.context),
+      snapshot: context.snapshot, videos: context.videos, production_plan: plan,
+      production_work: context.production_work, inventory: context.inventory };
+    if (!same(checkpoint.context, { ...producedContext, composition: context.composition })) throw Error("drama_local_original_checkpoint");
+    let sourceCheckpoint = checkpoint;
+    if (context.composition) {
+      const identity = pipelineRunCompositionIdentitySchema.parse({
+        task_id: taskId, created_at: run.created_at, pipeline_id: run.pipeline_id, pipeline_version: run.pipeline_version,
+        provider_invocation_scope: run.provider_invocation_scope, origin: run.origin,
+      });
+      const owner = await this.#owners.get(`pipeline_${compositionDigest(identity)}`);
+      const terminal = owner && await this.#owners.getPublication(owner.id);
+      if (!owner || !terminal || owner.phase.kind !== "final" ||
+          owner.checkpoint.completed_stage !== "produce_assets" || owner.checkpoint.next_stage !== "post_production" ||
+          !same(owner.checkpoint.context, producedContext)) throw Error("drama_local_original_publication");
+      if (!same(owner.checkpoint.external_task_refs, checkpoint.external_task_refs)) throw Error("drama_local_original_workflow_refs");
+      const original = await this.#original({ task_id: taskId, pipeline_id: "short-drama",
+        context: owner.checkpoint.context, document }, signal, true);
+      const stages = new NativeProductionStageStore({ artifacts: this.options.artifacts, admission: parent,
+        originalAdmission: async () => (await authority.resolveProducerOwner(parent.operation_id, signal)).parent });
+      if (!same(original.owner, owner) || !same(original.run, run) ||
+          !same(await stages.read("composition", signal), context.composition)) throw Error("drama_local_original_publication");
+      const { publication } = await this.#readVerifiedPublication(owner, terminal, signal);
+      const originalPublication = await this.#readOriginalJson(context.composition, taskId, signal, 1_000_000);
+      if (!same(originalPublication, await this.#publication(owner, publication, signal))) throw Error("drama_local_original_publication");
+      sourceCheckpoint = owner.checkpoint;
+    }
+    const { completedWorkflowRefs } = await this.options.dramaFinal.read(sourceCheckpoint, document, signal);
+    if (Object.entries(checkpoint.external_task_refs).some(([key, ref]) => completedWorkflowRefs?.get(key) !== ref)) {
+      throw Error("drama_local_original_workflow_refs");
+    }
+    if (!same(run, await this.options.tasks.loadRun(taskId)) || !same(state, await this.options.sessions?.get(parent.task_session_id)) ||
+        !same(checkpoint, await this.options.checkpoints.load(taskId))) throw Error("drama_local_original_changed");
+    signal.throwIfAborted();
+    return { task_id: taskId, admission_digest: compositionDigest(parent), state_revision: state.revision,
+      checkpoint_digest: compositionDigest(checkpoint), context_digest: compositionDigest(checkpoint.context),
+      provider_calls_digest: compositionDigest(operation.provider_calls), work_digest: compositionDigest(state.document) };
   }
   async #repairParent(owner:PipelineRunCompositionRecord,signal:AbortSignal){
     const parent=await this.#executions.lookup(intentOf(owner));signal.throwIfAborted();if(!parent)throw Error("local_repair_parent_missing");return parent;
@@ -320,7 +389,11 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
     const trace = checkpoint.context.provider_snapshot;
     if (!trace || typeof trace !== "object" || Array.isArray(trace)) throw Error("pipeline_composition_provider_snapshot_missing");
     const document = videoCreationDocumentSchema.parse(request.document), selected = selectedCompositionArtifacts(document);
-    if(run.pipeline_id==="short-drama"){if(!this.options.dramaFinal)throw Error("pipeline_composition_drama_source_authority_required");await this.options.dramaFinal.read(checkpoint,document,signal);}
+    let authoredAudio:import("../short-drama/final-sources.js").NativeDramaFinalInputs["authoredAudio"];
+    if(run.pipeline_id==="short-drama"){
+      if(!this.options.dramaFinal)throw Error("pipeline_composition_drama_source_authority_required");
+      authoredAudio=(await this.options.dramaFinal.read(checkpoint,document,signal)).authoredAudio;
+    }
     const inventorySchema = run.pipeline_id === "standard" ? standardArtifactInventoryItemSchema : run.pipeline_id==="short-drama"?shortDramaSourceInventoryItemSchema:assetBasedArtifactInventoryItemSchema;
     if (!Array.isArray(checkpoint.context.inventory)) throw Error("pipeline_composition_inventory_missing");
     const inventory = checkpoint.context.inventory.map(item => inventorySchema.parse(item));
@@ -334,7 +407,9 @@ export class DesktopPipelineRunCompositionPort implements FullPipelineCompositio
         const proof="source_receipt"in item&&item.source_receipt&&materializations.get(canonicalCreationValue(item.source_receipt));
         return proof&&proof.selection.kind==="creation-artifact"&&same(proof.selection.original,{id:source.id,revision:source.revision})&&same(proof.selection.artifact,source.content)&&same(proof.intended.artifact,item.artifact);
       });
-      const item = inventory.find(item => same(item.artifact, source.content))??copied[0];
+      const nativeAudio=authoredAudio?.find(item=>same(item.original,{id:source.id,revision:source.revision,digest:source.digest}));
+      const item=nativeAudio?inventory.find(item=>same(item,nativeAudio.inventory)):
+        inventory.find(item=>item.operation!=="authored_audio"&&same(item.artifact,source.content))??copied[0];
       const retained=sealed&&!item&&retainedAudioTargets(sealed.plan.document,{id:source.id,revision:source.revision}).length?retainedAudioSource(document,source,sealed.owner):undefined;
       if(retained&&sealed){
         if(retained.original.digest!==source.digest||item&&item.artifact.digest!==retained.artifact.digest)throw Error("pipeline_composition_retained_audio_conflict");

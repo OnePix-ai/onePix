@@ -340,6 +340,11 @@ describe("Agent-ready planning contracts", () => {
     },
   );
 
+  test("retains estimates above the legacy plan amount", () => {
+    const plan = { ...validPlan, budget: { ...validPlan.budget, max_cost_microunits: 0 } };
+    expect(creativePlanSchema.parse(plan)).toEqual(plan);
+  });
+
   test("rejects unsafe creative plan shapes and limits", () => {
     expect(() => creativePlanSchema.parse({ ...validPlan, unexpected: true })).toThrow();
     expect(() => creativePlanSchema.parse({ ...validPlan, max_steps: 999 })).toThrow();
@@ -806,7 +811,8 @@ describe("Agent-ready planning contracts", () => {
       tool_calls: 1,
     });
     expect(() => validateBudgetConsumptionAgainstPolicy(validPlan.budget, { approval_requests: 2, cost_microunits: 0, time_ms: 0, tool_calls: 0 })).toThrow();
-    expect(() => validateBudgetConsumptionAgainstPolicy(validPlan.budget, { approval_requests: 0, cost_microunits: 25_001, time_ms: 0, tool_calls: 0 })).toThrow();
+    const aboveLegacyAmount = { approval_requests: 0, cost_microunits: 25_001, time_ms: 0, tool_calls: 0 };
+    expect(validateBudgetConsumptionAgainstPolicy(validPlan.budget, aboveLegacyAmount)).toEqual(aboveLegacyAmount);
     expect(() => validateBudgetConsumptionAgainstPolicy(validPlan.budget, { approval_requests: 0, cost_microunits: 0, time_ms: 60_001, tool_calls: 0 })).toThrow();
     expect(() => validateBudgetConsumptionAgainstPolicy(validPlan.budget, { approval_requests: 0, cost_microunits: 0, time_ms: 0, tool_calls: 3 })).toThrow();
   });

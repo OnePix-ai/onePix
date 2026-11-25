@@ -2,7 +2,7 @@ import {z} from "zod";
 import {artifactRefSchema,resourceRefSchema,productionSnapshotSchema,type ScreenplayV1} from "@onepix/domain";
 import {shortDramaPipelineInputSchema,resolveProductionAuthoringBindings,compileProductionReferences,compileProductionStyle,canonicalCreationValue,productionPackageInputSchema,type ProductionPackageRecordV1} from "@onepix/application";
 import {imageGenerationRequestSchema,selectImageGenerationSize,type ProviderRegistryLease} from "@onepix/model-ports";
-import {inspectPng,type ProductionCanvasNormalizer} from "@onepix/media/node";
+import {inspectPng,inspectStoryboardPng,type ProductionCanvasNormalizer} from "@onepix/media/node";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 import type {StandardAssetPort} from "@onepix/pipelines";
 import {NativeDramaScreenplayOwner,type NativeDramaScreenplayOptions} from "./screenplay-owner.js";
@@ -20,6 +20,12 @@ export interface NativeDramaStoryboardOptions extends NativeDramaScreenplayOptio
 const boardSchema=productionSnapshotSchema.shape.storyboards.element;
 const retainedSchema=z.object({board:boardSchema,request:imageGenerationRequestSchema,original:artifactRefSchema,projection:resourceRefSchema,receipt:z.record(z.string(),z.json())}).strict();
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
+const storyboardLayoutEvidence = "seams-and-panel-repetition";
+export function rejectDramaStoryboardContactSheet(shotId: string): never {
+ throw Object.assign(Error(`Storyboard for shot ${shotId} contains a contact sheet. It needs one full-frame opening image before video generation.`), {
+  code:"PROVIDER_REJECTED",retryable:false,
+ });
+}
 /** Actual selected bytes become conditional image inputs. Canonical screenplay and measured clocks remain unchanged. */
 export class NativeDramaStoryboardOwner {
  private readonly options:NativeDramaStoryboardOptions;
@@ -50,7 +56,10 @@ export class NativeDramaStoryboardOwner {
    const style=options.styles?await options.styles.resolve(admission,input.style,signal,performance.shot_id):{value:input.style??{schema_version:1 as const,locked_invariants:[]},sources:[]};
    if(!options.styles&&admission.document.resource_bindings.some(row=>row.ref.kind==="style"))throw Error("production_style_owner_unavailable");
    const node=capabilityPlan.nodes.find(row=>row.requirement.id===`storyboard_${performance.shot_id}`);if(!node)throw Error("drama_storyboard_capability_missing");
-   const value=await compileProductionReferences({schema_version:1,task_id:admission.task_id,performance,layout:bindings.layouts.find(row=>row.id===performance.layout.id),instances:bindings.instances,characters:bindings.characters,packages,capability:node,style:style.value});
+   const original=await options.requests.lookupNode(admission,`storyboard_${performance.shot_id}`,"image",signal);
+   const retainedPrompt=original&&imageGenerationRequestSchema.parse(original.request).prompt;
+   const value=await compileProductionReferences({schema_version:1,task_id:admission.task_id,performance,layout:bindings.layouts.find(row=>row.id===performance.layout.id),instances:bindings.instances,characters:bindings.characters,packages,capability:node,style:style.value},retainedPrompt);
+   if(original&&(original.node.kind!=="storyboard"||original.node.input_digest!==productionDigest(value)))throw Error("drama_storyboard_original_binding");
    projections.push({value,reference:await files.putJson(value,signal),style:await files.putJson({schema_version:1,kind:"production-style-resolution",...style},signal)});
   }
   const storyboards=[];
@@ -63,13 +72,17 @@ export class NativeDramaStoryboardOwner {
    else{
     await options.requests.retain(admission,{kind:"storyboard",node_id:`storyboard_${value.shot_id}`,input_digest:productionDigest(value)},{capability:"image",snapshot:options.lease.snapshot,request},signal);
     const generated=await options.images.generateImage(request,signal),archive=signal.aborted?new AbortController().signal:signal;await files.retainArtifact(generated.artifact,archive);const original=await files.readArtifact(generated.artifact,archive);let media=generated.artifact,transformation:unknown;
-    if(size.width!==input.output.width||size.height!==input.output.height||original.bytes[0]!==137){const normalized=await options.canvas.normalize({task_id:admission.task_id,correlation_id:request.correlation_id,bytes:original.bytes,source_digest:generated.artifact.digest,width:input.output.width,height:input.output.height},archive);media=(await files.putArtifact(normalized.bytes,"image","png",archive)).artifact;transformation=normalized.evidence;}else inspectPng(original.bytes,{width:input.output.width,height:input.output.height,maxBytes:16*1024*1024});
-    const receipt={schema_version:1,kind:"drama-storyboard-generation",execution:await options.requests.execution(admission,request,archive),operation_id:admission.operation_id,shot_id:value.shot_id,request,request_digest:productionDigest(request),projection:reference,style_resolution:row.style,original:generated.artifact,output:media,...(transformation?{transformation}:{}),visual_assessment:"not-assessed"},generation_receipt=await files.putJson(receipt,archive);
+    let canvasBytes=original.bytes;
+    if(size.width!==input.output.width||size.height!==input.output.height||original.bytes[0]!==137){const normalized=await options.canvas.normalize({task_id:admission.task_id,correlation_id:request.correlation_id,bytes:original.bytes,source_digest:generated.artifact.digest,width:input.output.width,height:input.output.height},archive);media=(await files.putArtifact(normalized.bytes,"image","png",archive)).artifact;canvasBytes=normalized.bytes;transformation=normalized.evidence;}
+    const {layout:frame_layout}=inspectStoryboardPng(canvasBytes,{width:input.output.width,height:input.output.height,maxBytes:16*1024*1024});
+    const receipt={schema_version:1,kind:"drama-storyboard-generation",execution:await options.requests.execution(admission,request,archive),operation_id:admission.operation_id,shot_id:value.shot_id,request,request_digest:productionDigest(request),projection:reference,style_resolution:row.style,original:generated.artifact,output:media,...(transformation?{transformation}:{}),frame_layout,...(frame_layout==="regular-grid"?{frame_layout_evidence:storyboardLayoutEvidence}:{}),visual_assessment:"not-assessed"},generation_receipt=await files.putJson(receipt,archive);
     retained=retainedSchema.parse({board:{shot_id:value.shot_id,media,generation_receipt},request,original:generated.artifact,projection:reference,receipt});await stages.retain(key,retained,archive);
    }
    if(!same(await files.readJson(retained.board.generation_receipt,signal),retained.receipt)||!same(retained.receipt.request,request)||!same(retained.receipt.projection,reference)||!same(retained.receipt.style_resolution,row.style)||!same(retained.receipt.output,retained.board.media)||!same(retained.receipt.original,retained.original))throw Error("drama_storyboard_original_binding");
    const originalRequest=await options.requests.originalRequest(admission,{capability:"image",snapshot:options.lease.snapshot,request},signal);if(!same(originalRequest,request))throw Error("drama_storyboard_original_binding");
-   await files.readArtifact(retained.original,signal);const actual=await files.readArtifact(retained.board.media,signal);inspectPng(actual.bytes,{width:input.output.width,height:input.output.height,maxBytes:16*1024*1024});storyboards.push(retained.board);
+   await files.readArtifact(retained.original,signal);const actual=await files.readArtifact(retained.board.media,signal);inspectPng(actual.bytes,{width:input.output.width,height:input.output.height,maxBytes:16*1024*1024});
+   if (retained.receipt.frame_layout === "regular-grid" && retained.receipt.frame_layout_evidence === storyboardLayoutEvidence) rejectDramaStoryboardContactSheet(value.shot_id);
+   storyboards.push(retained.board);
   }
   await current(signal);const capabilityReference=await files.putJson(capabilityPlan,signal),manifest={schema_version:1,kind:"drama-storyboards",screenplay:screenplay.reference,assets:prepared.reference,dialogue:dialogue.reference,capability_plan:capabilityReference,storyboards,references:projections.map(row=>({shot_id:row.value.shot_id,projection:row.reference,style_resolution:row.style}))},reference=await files.putJson(manifest,signal);await stages.retain("storyboards",reference,signal);
   return{reference,screenplay,packages:prepared.packages,bindings,dialogue,capability_plan:{reference:capabilityReference,value:capabilityPlan},storyboards,references:projections};

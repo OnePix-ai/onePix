@@ -18,10 +18,12 @@ import {
   createOpenAiImageRegistration,
   createProviderConfigSnapshot,
   directMediaMaterializedResultSchema,
+  hasLegacyOpenAiImageMultipartPromptOverflow,
   ImmutableProviderRegistrySnapshot,
   OpenAiImageAdapter,
   openAiImageParameterValidator,
   probeOpenAiImageModel,
+  readOpenAiImageLocalRejection,
   ProviderConcurrencyRegistry,
   type DirectMediaResourceResolver,
   type DirectMediaResultMaterializer,
@@ -962,7 +964,10 @@ describe("OpenAI Image edits", () => {
     expect(hash.digest("hex")).toBe("639ff2ff6a717d18d9582c00e6af93de11f89752ae6e40b0711cc27c462942f6");
   });
 
-  it("sends an adapter edit through the real media transport as repeated image[] parts", async () => {
+  it.each([
+    ["ordinary", REQUEST.prompt],
+    ["long multiline", "海".repeat(1_140) + "\n" + "a".repeat(3_169)],
+  ])("sends an adapter edit with a %s prompt through the real media transport as repeated image[] parts", async (_kind, prompt) => {
     let executorCalls = 0;
     let observedBody: Uint8Array | undefined;
     let observedHeaders: Readonly<Record<string, string>> | undefined;
@@ -1006,7 +1011,7 @@ describe("OpenAI Image edits", () => {
     const http = mediaBoundary.createTransport(options);
     const { adapter } = adapterFor(http);
 
-    await expect(adapter.generate(editRequest(2), new AbortController().signal))
+    await expect(adapter.generate({ ...editRequest(2), prompt }, new AbortController().signal))
       .resolves.toMatchObject({ task_id: TASK_ID });
 
     expect(executorCalls).toBe(1);
@@ -1019,8 +1024,19 @@ describe("OpenAI Image edits", () => {
     );
     expect(body).toContain("Content-Type: image/png\r\n\r\nimage-0");
     expect(body).toContain("Content-Type: image/jpeg\r\n\r\nimage-1");
+    expect(body).toContain(`Content-Disposition: form-data; name="prompt"\r\n\r\n${prompt}\r\n`);
     expect(body).not.toContain('name="response_format"');
     expect(body).not.toContain('name="input_fidelity"');
+  });
+
+  it("recognizes only previously over-limit edit prompts that are now valid", () => {
+    const { inputs } = editRequest();
+    expect(hasLegacyOpenAiImageMultipartPromptOverflow({ inputs, prompt: "a".repeat(4_096) })).toBe(false);
+    expect(hasLegacyOpenAiImageMultipartPromptOverflow({ inputs, prompt: "a".repeat(4_097) })).toBe(true);
+    expect(hasLegacyOpenAiImageMultipartPromptOverflow({ inputs, prompt: "a".repeat(4_096) + "\n" })).toBe(true);
+    expect(hasLegacyOpenAiImageMultipartPromptOverflow({ inputs, prompt: "a".repeat(4_096) + "\r" })).toBe(false);
+    expect(hasLegacyOpenAiImageMultipartPromptOverflow({ inputs, prompt: "a".repeat(20_001) })).toBe(false);
+    expect(hasLegacyOpenAiImageMultipartPromptOverflow({ inputs: [], prompt: "a".repeat(4_097) })).toBe(false);
   });
 
   it("rejects resolver metadata disagreement before networking", async () => {
@@ -1033,7 +1049,9 @@ describe("OpenAI Image edits", () => {
     for (const resolved of cases) {
       const http = new ScriptedMediaHttp(imageReply());
       const { adapter } = adapterFor(http, { resources: { resolve: async () => resolved } });
-      await expectFailure(adapter.generate(editRequest(1), new AbortController().signal), "CONFIG_INVALID", false);
+      const request = editRequest(1);
+      const error = await expectFailure(adapter.generate(request, new AbortController().signal), "CONFIG_INVALID", false);
+      expect(readOpenAiImageLocalRejection(error, request)?.reason).toBe("openai-image-request-configuration");
       expect(http.requests).toHaveLength(0);
     }
   });
@@ -1141,6 +1159,101 @@ describe("OpenAI Image input validation", () => {
 });
 
 describe("OpenAI Image output and failure boundaries", () => {
+  it("proves a parsed but unsupported image configuration never reached transport", async () => {
+    const request = { ...editRequest(), width: 1080, height: 1920 };
+    const media = new ScriptedMediaHttp(imageReply());
+    const { adapter } = adapterFor(media);
+    const error = await expectFailure(adapter.generate(request, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(readOpenAiImageLocalRejection(error, request)?.reason).toBe("openai-image-request-configuration");
+    expect(media.requests).toHaveLength(0);
+  });
+
+  it("proves invalid multipart content was refused before the provider HTTP call", async () => {
+    const request = { ...editRequest(), prompt: "Bad carriage return\rNow refused" };
+    const clock = new ManualClock();
+    const executor = vi.fn(async () => { throw new Error("unexpected provider dispatch"); });
+    const media = mediaBoundary.createTransport(withProviderHttpTransportRequestExecutor({
+      clock,
+      credentialResolver: { async resolve() { throw new Error("unexpected credential read"); } },
+      endpointPolicy: new ProviderEndpointPolicy({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+    }, executor));
+    const { adapter } = adapterFor(media, { clock });
+    const error = await expectFailure(adapter.generate(request, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(readOpenAiImageLocalRejection(error, request)?.reason).toBe("openai-image-request-configuration");
+    expect(executor).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    "provider_endpoint_rejected",
+    "provider_credential_unavailable",
+  ] as const)("proves %s belongs to the exact unsent image request", async reason => {
+    const request = editRequest();
+    const clock = new ManualClock();
+    const executor = vi.fn(async () => { throw new Error("unexpected provider dispatch"); });
+    const media = mediaBoundary.createTransport(withProviderHttpTransportRequestExecutor({
+      clock,
+      credentialResolver: { async resolve() { throw new Error("local credential unavailable"); } },
+      endpointPolicy: new ProviderEndpointPolicy({
+        lookup: async () => [{ address: reason === "provider_endpoint_rejected" ? "127.0.0.1" : "93.184.216.34", family: 4 }],
+      }),
+    }, executor));
+    const { adapter } = adapterFor(media, { clock });
+    const error = await expectFailure(adapter.generate(request, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(readOpenAiImageLocalRejection(error, request)).toMatchObject({
+      adapter: ADAPTER, reason, phase: "configure", code: "CONFIG_INVALID", retryable: false,
+      disposition: "local-unsent", task_id: TASK_ID, profile_id: PROFILE.profile_id,
+      request_digest: expect.stringMatching(/^[a-f0-9]{64}$/u),
+    });
+    expect(readOpenAiImageLocalRejection(error, { ...request, prompt: "different original" })).toBeUndefined();
+    expect(readOpenAiImageLocalRejection(new ProviderOperationError(error.failure), request)).toBeUndefined();
+    expect(executor).not.toHaveBeenCalled();
+  });
+
+  it("keeps post-dispatch image transport errors unverifiable even with a safe local diagnostic", async () => {
+    const request = editRequest();
+    const clock = new ManualClock();
+    const executor = vi.fn(async () => {
+      throw new ProviderOperationError({
+        adapter: { id: "provider-core", version: "1.0.0" }, code: "CONFIG_INVALID",
+        correlation_id: CORRELATION_ID, detail: "provider_credential_unavailable", phase: "configure",
+        provider_id: "provider-core", retryable: false,
+      });
+    });
+    const media = mediaBoundary.createTransport(withProviderHttpTransportRequestExecutor({
+      clock,
+      credentialResolver: { async resolve() {
+        return { async use<T>(consumer: (secret: Uint8Array) => Promise<T>): Promise<T> {
+          const secret = new TextEncoder().encode("fixture-bearer");
+          try { return await consumer(secret); }
+          finally { secret.fill(0); }
+        } };
+      } },
+      endpointPolicy: new ProviderEndpointPolicy({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }),
+    }, executor));
+    const { adapter } = adapterFor(media, { clock });
+    const error = await expectFailure(adapter.generate(request, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(readOpenAiImageLocalRejection(error, request)).toBeUndefined();
+    expect(executor).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ["provider_endpoint_rejected", "provider_endpoint_rejected"],
+    ["provider_credential_unavailable", "provider_credential_unavailable"],
+    ["trace contains internal route details", "Provider operation failed"],
+  ])("preserves only the approved local transport reason for %s", async (transportDetail, expectedDetail) => {
+    const http = new ScriptedMediaHttp(async () => {
+      throw new ProviderOperationError({
+        adapter: { id: "provider-core", version: "1.0.0" }, code: "CONFIG_INVALID",
+        correlation_id: CORRELATION_ID, detail: transportDetail, phase: "configure",
+        provider_id: "provider-core", retryable: false,
+      });
+    });
+    const { adapter } = adapterFor(http);
+    const error = await expectFailure(adapter.generate(editRequest(), new AbortController().signal), "CONFIG_INVALID", false);
+    expect(error.failure.detail).toBe(expectedDetail);
+    expect(error.failure.phase).toBe(expectedDetail === "Provider operation failed" ? "connect" : "configure");
+  });
+
   it("preserves provider-core CONFIG_INVALID semantics", async () => {
     const clock = new ManualClock();
     const concurrency = new ProviderConcurrencyRegistry(clock);

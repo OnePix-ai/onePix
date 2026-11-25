@@ -1,4 +1,4 @@
-import { creationAdmissionAuthorization, creationAdmissionIdentity, creationApprovalHandoffEvent, matchesCreationAdmissionJournal, settledUnsentCreationRequest } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationApprovalContinueHandoffEvent, creationApprovalHandoffEvent, matchesCreationAdmissionJournal, settledUnsentCreationRequest } from "@onepix/agent-contracts";
 import type { CreationRunner, CreationRunInput } from "./creation-runner.js";
 import { creationPlanInputSchema, type CreationPlanInput, creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationInput, type CreationInitializationStore, agentPlanBundleSchema, creationJournalEventSchema, creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionStore, type CreationAdmissionV2, type CreationDirectInput, type CreationJournalStore, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { checkCreationCommitAdmission, type CreationCommitAdmission, CreationOperationService, type CreationSessionService, type CreationOperationLookup, type CreationOperationV1, type CreationStateV2, type ProductionPlan } from "@onepix/application";
@@ -200,6 +200,7 @@ export class CreationController {
     if (previous) {
       if (previous.task_session_id !== intent.task_session_id || previous.source.kind !== "approved_plan" || previous.source.plan_revision !== intent.plan_revision || previous.source.bundle.plan_id !== intent.plan_id || previous.source.approval_id !== intent.approval_id) throw Error("admission_identity_conflict");
       let state = await this.state(intent.task_session_id);
+      await this.yieldBlockedContinue(previous, state);
       if (!state.operations.some(op => op.id === intent.operation_id) && canonicalCreationValue(state.document) === canonicalCreationValue(previous.document) && await matchesCreationAdmissionJournal(this.dependencies.journal, previous, await this.dependencies.journal.readHead(intent.task_session_id))) {
         await this.dependencies.sessions.setPolicy({
           task_session_id: intent.task_session_id,
@@ -221,7 +222,7 @@ export class CreationController {
     const resolved = await this.dependencies.plans.resolve(intent);
     const input = creationPlanInputSchema.parse(resolved.input);
     const bundle = agentPlanBundleSchema.parse(resolved.bundle);
-    if (resolved.plan_revision !== intent.plan_revision || input.task_session_id !== intent.task_session_id || input.operation_id !== intent.operation_id || bundle.plan_id !== intent.plan_id || bundle.execution_request.kind !== ("kind" in input.request ? input.request.kind : input.request.pipeline_id) || canonicalCreationValue(bundle.execution_request.input) !== canonicalCreationValue(input.request.input) || input.budget.max_cost_microunits > bundle.plan.budget.max_cost_microunits || input.budget.max_calls !== null && input.budget.max_calls > bundle.plan.budget.max_tool_calls || (await this.state(intent.task_session_id)).revision !== before.revision || (await this.dependencies.journal.readHead(intent.task_session_id))?.revision !== head?.revision) throw Error("plan_approval_mismatch");
+    if (resolved.plan_revision !== intent.plan_revision || input.task_session_id !== intent.task_session_id || input.operation_id !== intent.operation_id || bundle.plan_id !== intent.plan_id || bundle.execution_request.kind !== ("kind" in input.request ? input.request.kind : input.request.pipeline_id) || canonicalCreationValue(bundle.execution_request.input) !== canonicalCreationValue(input.request.input) || input.budget.max_calls !== null && input.budget.max_calls > bundle.plan.budget.max_tool_calls || (await this.state(intent.task_session_id)).revision !== before.revision || (await this.dependencies.journal.readHead(intent.task_session_id))?.revision !== head?.revision) throw Error("plan_approval_mismatch");
     const source = {
       kind: "approved_plan" as const,
       ...(resolved.planning_origin?{planning_origin:resolved.planning_origin}:{}),
@@ -254,21 +255,41 @@ export class CreationController {
     });
     return this.dispatch(admission, await this.state(intent.task_session_id));
   }
-  private async yieldUnsentCreator(admission: CreationAdmissionV2, state: CreationStateV2) {
+  private canHandoffApproval(admission: CreationAdmissionV2, state: CreationStateV2) {
     if (admission.source.kind !== "approved_plan" || state.session.execution_policy.mode !== "plan_review" ||
         state.session.execution_policy.approved_plan_revision !== admission.source.plan_revision || state.session.phase !== "working" ||
         state.session.pending_review || state.pending_continuity_analysis || state.pipeline_stage_review || state.production_phase ||
-        canonicalCreationValue(state.document) !== canonicalCreationValue(admission.document)) return;
-    const journal = this.dependencies.journal;
-    const head = await journal.readHead(admission.task_session_id);
-    if (head?.continuation?.status !== "active" || head.revision !== admission.intent_journal_revision) return;
-    const pending = state.operations.some(operation => {
+        canonicalCreationValue(state.document) !== canonicalCreationValue(admission.document)) return false;
+    return !state.operations.some(operation => {
       const outcome = operation.late_outcome ?? operation.outcome;
       return ["prepared","dispatched","running","unknown"].includes(operation.status) ||
         operation.status === "cancelled" && operation.dispatched_at !== undefined && !["succeeded","failed","cancelled"].includes(outcome?.status ?? "") ||
         operation.provider_calls?.some(call => call.status === "dispatched" || call.status === "unknown");
     });
-    if (pending) return;
+  }
+  private async yieldBlockedContinue(admission: CreationAdmissionV2, state: CreationStateV2) {
+    if (!this.canHandoffApproval(admission, state) || state.operations.some(operation => operation.id === admission.operation_id) ||
+        state.session.scope !== admission.scope || state.session.project_id !== admission.project_id ||
+        await digest(creationAdmissionIdentity(admission)) !== admission.identity_digest || await digest(admission.request) !== admission.input_digest) return;
+    const approvalId = `approve_${await digest(admission.operation_id)}`;
+    const receipt = state.receipts.find(row => row.operation_id === approvalId);
+    if (!receipt || receipt.revision !== state.revision || receipt.document_revision !== state.document.revision ||
+        receipt.current_stage !== state.session.current_stage || receipt.command_identity !== await digest({
+          kind: "set_policy", task_session_id: admission.task_session_id, operation_id: approvalId, execution_policy: state.session.execution_policy,
+        })) return;
+    const journal = this.dependencies.journal;
+    const head = await journal.readHead(admission.task_session_id);
+    if (!head) return;
+    const marker = await creationApprovalContinueHandoffEvent(journal, admission, head, receipt.revision, receipt.current_stage);
+    if (!marker) return;
+    if ((await this.state(admission.task_session_id)).revision !== state.revision) throw Error("admission_preparation_owner_changed");
+    await journal.append(marker, head.revision);
+  }
+  private async yieldUnsentCreator(admission: CreationAdmissionV2, state: CreationStateV2) {
+    if (!this.canHandoffApproval(admission, state)) return;
+    const journal = this.dependencies.journal;
+    const head = await journal.readHead(admission.task_session_id);
+    if (head?.continuation?.status !== "active" || head.revision !== admission.intent_journal_revision) return;
     const failure = await settledUnsentCreationRequest(journal, head);
     if (!failure || failure.document_revision !== admission.document.revision || failure.stage !== state.session.current_stage) return;
     if ((await this.state(admission.task_session_id)).revision !== state.revision) throw Error("admission_preparation_owner_changed");

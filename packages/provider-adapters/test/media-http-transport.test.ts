@@ -298,7 +298,7 @@ describe("provider media HTTP transport", () => {
     expect(response.status).toBe(201);
   });
 
-  it("streams repeated image[] files in order with exact wire bytes and content length", async () => {
+  it("preserves a multiline OpenAI Image edit prompt and streams repeated image[] files in order", async () => {
     let executorCalls = 0;
     let observedBody: Uint8Array | undefined;
     let observedHeaders: Readonly<Record<string, string>> | undefined;
@@ -321,12 +321,15 @@ describe("provider media HTTP transport", () => {
       observedHeaders = candidate.headers;
       observedBody = await consumeBody(candidate.body);
       return emptyResponse(200);
-    });
+    }, { credentialResolver: resolverForEnvelope("fixture-credential") });
+    const credential = bearerCredential();
 
     await expect(transport.request({
       ...requestFor(),
+      path: "/v1/images/edits",
+      credential: { ...credential, purpose: { ...credential.purpose, provider_id: "openai-image" } },
       multipart: {
-        fields: { model: "gpt-image-2", prompt: "edit" },
+        fields: { model: "gpt-image-2", prompt: "保留角色外观\nUse the reference image." },
         files: [
           { field: "image[]", grant: first.grant },
           { field: "image[]", grant: second.grant },
@@ -345,7 +348,7 @@ describe("provider media HTTP transport", () => {
       "gpt-image-2\r\n" +
       `--${boundary}\r\n` +
       "Content-Disposition: form-data; name=\"prompt\"\r\n\r\n" +
-      "edit\r\n" +
+      "保留角色外观\nUse the reference image.\r\n" +
       `--${boundary}\r\n` +
       "Content-Disposition: form-data; name=\"image[]\"; filename=\"first.png\"\r\n" +
       "Content-Type: image/png\r\n\r\n" +
@@ -358,6 +361,80 @@ describe("provider media HTTP transport", () => {
     );
     expect(first.state()).toEqual({ opens: 1, returns: 0 });
     expect(second.state()).toEqual({ opens: 1, returns: 0 });
+  });
+
+  it("rejects other multipart control characters and keeps multiline fields scoped to the OpenAI Image edit prompt", async () => {
+    const executor = vi.fn(async () => emptyResponse());
+    const transport = transportFor(executor);
+    const credential = bearerCredential();
+    const upload = grantFor({ bytes: [Uint8Array.of(1)] });
+    for (const [path, provider_id, field, value] of [
+      ["/submit", "openai-image", "prompt", "one\ntwo"],
+      ["/v1/images/edits", "test-provider", "prompt", "one\ntwo"],
+      ["/v1/images/edits", "openai-image", "model", "one\ntwo"],
+      ["/v1/images/edits", "openai-image", "prompt", "one\r\ntwo"],
+    ] as const) {
+      await expect(transport.request({
+        ...requestFor(),
+        path,
+        credential: { ...credential, purpose: { ...credential.purpose, provider_id } },
+        multipart: { fields: { [field]: value }, files: [{ field: "image[]", grant: upload.grant }] },
+      }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    }
+    expect(upload.state().opens).toBe(0);
+    expect(executor).not.toHaveBeenCalled();
+  });
+
+  it.each([4_310, 20_000])("streams an unchanged OpenAI Image edit prompt of %i characters with four references", async (length) => {
+    const prompt = "海".repeat(1_140) + "\n" + "a".repeat(length - 1_141);
+    const uploads = Array.from({ length: 4 }, () => grantFor({ bytes: [Uint8Array.of(1)] }));
+    let observedBody: Uint8Array | undefined;
+    let observedHeaders: Readonly<Record<string, string>> | undefined;
+    const transport = transportFor(async (_url, options) => {
+      const candidate = options as {
+        readonly body?: AsyncIterable<Uint8Array>;
+        readonly headers?: Readonly<Record<string, string>>;
+      };
+      observedHeaders = candidate.headers;
+      observedBody = await consumeBody(candidate.body);
+      return emptyResponse();
+    }, { credentialResolver: resolverForEnvelope("fixture-credential") });
+    const credential = bearerCredential();
+
+    await expect(transport.request({
+      ...requestFor(),
+      path: "/v1/images/edits",
+      credential: { ...credential, purpose: { ...credential.purpose, provider_id: "openai-image" } },
+      multipart: { fields: { prompt }, files: uploads.map(({ grant }) => ({ field: "image[]", grant })) },
+    }, new AbortController().signal)).resolves.toMatchObject({ status: 200 });
+
+    expect(observedHeaders?.["content-length"]).toBe(String(observedBody?.byteLength));
+    expect(new TextDecoder().decode(observedBody)).toContain(
+      `Content-Disposition: form-data; name="prompt"\r\n\r\n${prompt}\r\n`,
+    );
+    expect(uploads.map((upload) => upload.state().opens)).toEqual([1, 1, 1, 1]);
+  });
+
+  it("keeps the generic multipart limit and bounds the OpenAI Image edit prompt", async () => {
+    const executor = vi.fn(async () => emptyResponse());
+    const transport = transportFor(executor);
+    const credential = bearerCredential();
+    const upload = grantFor({ bytes: [Uint8Array.of(1)] });
+    for (const [path, provider_id, field, length] of [
+      ["/submit", "openai-image", "prompt", 4_097],
+      ["/v1/images/edits", "test-provider", "prompt", 4_097],
+      ["/v1/images/edits", "openai-image", "model", 4_097],
+      ["/v1/images/edits", "openai-image", "prompt", 20_001],
+    ] as const) {
+      await expect(transport.request({
+        ...requestFor(),
+        path,
+        credential: { ...credential, purpose: { ...credential.purpose, provider_id } },
+        multipart: { fields: { [field]: "a".repeat(length) }, files: [{ field: "image[]", grant: upload.grant }] },
+      }, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    }
+    expect(upload.state().opens).toBe(0);
+    expect(executor).not.toHaveBeenCalled();
   });
 
   it("allows image[] only for authentic image grants and rejects other array spellings", async () => {

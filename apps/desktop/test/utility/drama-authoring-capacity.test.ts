@@ -1,5 +1,5 @@
 import {expect,it} from "vitest";
-import {creationShotRecipeSchema} from "@onepix/domain";
+import {artifactRefSchema,creationShotRecipeSchema} from "@onepix/domain";
 import {productionAuthoringFixture} from "../../../../packages/application/test/production-authoring-fixture.js";
 import {productionFixture} from "../../../../packages/application/test/production-snapshot-fixture.js";
 import {assertDramaAuthoringCapacity} from "../../../../packages/node-engine/src/internal/utility/short-drama/authoring-capacity.js";
@@ -46,6 +46,18 @@ it("rejects known layer or argument capacity before any provider/media preparati
  expect(()=>{const f=fixture(16);assertDramaAuthoringCapacity(f.document,f.input,f.script);}).toThrow("drama_authoring_composition_capacity");
  const f=fixture(23);f.input.shots[1]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(0,11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));f.input.shots[2]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));
  expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_composition_capacity");
+});
+it("counts distinct retained audio inputs separately from repeated clips",()=>{
+ const f=fixture(),clips=Array.from({length:22},(_,index)=>{
+  const ref={id:`effect_${index}`,revision:0},digest=String(index).padStart(64,"0");
+  const content=artifactRefSchema.parse({schema_version:1,task_id:"task_authored",id:`art_${String(index).padStart(26,"0")}`,kind:"audio",digest});
+  f.document.artifacts.push({...ref,kind:"audio",content,digest,dependencies:[]});
+  return{id:`effect_clip_${index}`,artifact:ref,start_frame:index,duration_frames:1,source_in_frame:0,gain:1};
+ });
+ f.document.audio_tracks.push({id:"effect_track",locked:false,role:"effect",clips});
+ expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_composition_capacity");
+ for(const clip of clips)clip.artifact=clips[0]!.artifact;
+ expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();
 });
 it("refuses to discard an ordinary authored caption or removed custom cue before media effects",()=>{
  const f=fixture();f.document.shots[0]!.caption="keep my words";expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_caption_conflict");

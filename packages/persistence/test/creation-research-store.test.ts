@@ -11,7 +11,7 @@ const action={operation_id:"f".repeat(64),action_id:"original_action",input_dige
 it("admits research beyond old cumulative caps while preserving each trusted action timeout",async()=>{
  const root=await mkdtemp(join(tmpdir(),"research-unrestricted-"));roots.push(root);const clock={now:()=>new Date(grant.created_at)};
  const store=new stores.FileCreationResearchStore(root,clock);
- const unrestricted={...grant,authorization:{...grant.authorization,budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed" as const}}}};
+ const unrestricted={...grant,authorization:{...grant.authorization,budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null}}};
  const first=await store.reserve(unrestricted,action,async()=>{},60000);expect(first.reservation.time_reserved_ms).toBe(60000);
  const ledger=(await store.get(grant.id))!;
  ledger.operations=Array.from({length:1000},(_,i)=>({...first.reservation,operation_id:i.toString(16).padStart(64,"0"),status:"succeeded" as const}));
@@ -19,7 +19,8 @@ it("admits research beyond old cumulative caps while preserving each trusted act
  await records.writeAgentRecord(root,"creation-research-v1",grant.id,ledger);
  const next=await store.reserve(unrestricted,action,async()=>{},60000);expect(next.created).toBe(true);expect(next.reservation.time_reserved_ms).toBe(60000);
  await store.consume(grant.id,action.operation_id,{network_requests:1,bytes:1});
- expect((await store.get(grant.id))?.usage).toMatchObject({operations:1001,network_requests:10002,bytes:1073741826});
+ expect(await store.get(grant.id)).toMatchObject({grant:unrestricted,usage:{operations:1001,network_requests:10002,bytes:1073741826}});
+ expect((await store.get(grant.id))?.grant.authorization.budget).toEqual(unrestricted.authorization.budget);
 });
 it("persists original research reservations and completed receipts without replaying a lost effect",async()=>{
  expect(stores.FileCreationResearchStore).toBeTypeOf("function");
@@ -34,18 +35,33 @@ it("persists original research reservations and completed receipts without repla
  await expect(restored.reserve(grant,{...action,input_digest:"1".repeat(64)},async()=>{})).rejects.toThrow("research_operation_conflict");
  expect((await restored.get(grant.id))?.usage).toMatchObject({operations:1,network_requests:1,bytes:4,time_ms:100});
 });
-it("retains an unknown reservation across restart and enforces original budgets and costs",async()=>{
+it("retains an unknown reservation across restart and enforces original usage limits",async()=>{
  expect(stores.FileCreationResearchStore).toBeTypeOf("function");
  const root=await mkdtemp(join(tmpdir(),"research-budget-"));roots.push(root);const clock={now:()=>new Date(grant.created_at)};
  const store=new stores.FileCreationResearchStore(root,clock);
- await expect(store.reserve(grant,{...action,cost:{kind:"unknown"}},async()=>{})).rejects.toThrow("research_cost_not_authorized");
- await store.reserve(grant,action,async()=>{});
+ const unknown={...action,cost:{kind:"unknown" as const}};
+ expect((await store.reserve(grant,unknown,async()=>{})).created).toBe(true);
  await expect(store.consume(grant.id,action.operation_id,{network_requests:3,bytes:0})).rejects.toThrow("research_budget_exhausted");
  await expect(store.consume(grant.id,action.operation_id,{network_requests:0,bytes:17})).rejects.toThrow("research_budget_exhausted");
  const restarted=new stores.FileCreationResearchStore(root,{now:()=>new Date(Date.parse(grant.created_at)+500000)});
- expect((await restarted.reserve(grant,action,async()=>{throw Error("not a new action");})).created).toBe(false);
+ expect((await restarted.reserve(grant,unknown,async()=>{throw Error("not a new action");})).created).toBe(false);
  expect(await restarted.lookup(grant.id,action.operation_id)).toMatchObject({status:"unknown"});
+ expect(await restarted.get(grant.id)).toMatchObject({grant,usage:{cost_microunits:0,unknown_cost_operations:1}});
  await expect(restarted.reserve(grant,{...action,operation_id:"1".repeat(64)},async()=>{})).rejects.toThrow("research_budget_exhausted");
+});
+
+it("admits known research costs above the legacy amount and preserves the exact action receipts",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"research-observed-cost-"));roots.push(root);
+ const store=new stores.FileCreationResearchStore(root,{now:()=>new Date(grant.created_at)});
+ const first={...action,cost:{kind:"known" as const,microunits:Number.MAX_SAFE_INTEGER}};
+ const second={...action,operation_id:"2".repeat(64),cost:{kind:"known" as const,microunits:42}};
+ for(const priced of [first,second]){
+  const admitted=await store.reserve(grant,priced,async()=>{},100);
+  expect(admitted.reservation.cost).toEqual(priced.cost);
+  await store.finish(grant.id,priced.operation_id,{status:"succeeded",output:{}});
+ }
+ expect((await store.get(grant.id))?.usage).toMatchObject({operations:2,cost_microunits:Number.MAX_SAFE_INTEGER});
+ await expect(store.reserve(grant,{...action,operation_id:"3".repeat(64)},async()=>{})).rejects.toThrow("research_budget_exhausted");
 });
 
 it("recovers completed time from the immutable receipt on the next reserve after the ledger write was lost",async()=>{

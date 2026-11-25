@@ -41,9 +41,6 @@ export function validateBudgetConsumptionAgainstPolicy(
   if (parsedConsumption.approval_requests > parsedPolicy.max_approval_points) {
     overages.push("approval_requests");
   }
-  if (parsedConsumption.cost_microunits > parsedPolicy.max_cost_microunits) {
-    overages.push("cost_microunits");
-  }
   if (parsedConsumption.time_ms > parsedPolicy.max_time_ms) {
     overages.push("time_ms");
   }

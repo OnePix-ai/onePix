@@ -1,4 +1,4 @@
-import {ProviderOperationError,type ProviderFailureCode,type ProviderFailurePhase} from "@onepix/model-ports";
+import {ProviderOperationError,providerLocalConfigurationIssueSchema,type ProviderFailureCode,type ProviderFailurePhase} from "@onepix/model-ports";
 import {z} from "zod";
 import {nativeCodeSchema} from "../../native-fs-guard/protocol.js";
 import {NativeFsGuardClientError,type NativeExecutionLeaseLoss} from "../../native-fs-guard/client.js";
@@ -20,6 +20,7 @@ export interface CreationRuntimeFailureDiagnostic {
  readonly signals?:CreationRuntimeSignalFacts&{readonly source:"caller"|"dispatch_timer"|"adapter_or_internal"};
  readonly category?:"output_limit"|"output_rejected"|"invalid_json"|"invalid_output"|"provider_error";
  readonly code?:ProviderFailureCode;readonly phase?:ProviderFailurePhase;readonly retryable?:boolean;
+ readonly configuration_issue?:z.infer<typeof providerLocalConfigurationIssueSchema>;
  readonly guard?:string;readonly error_type?:"Error"|"TypeError"|"RangeError"|"AbortError"|"Other";
  readonly issues?:readonly{readonly code:string;readonly path:readonly(string|number)[]}[];
 }
@@ -59,8 +60,9 @@ export function creationRuntimeFailureDiagnostic(error:unknown,id:string,stage:C
  if(error instanceof StorageFailure){const cause=ownData(error,"cause"),errno=filesystemCode.safeParse(cause instanceof Error?ownData(cause,"code"):undefined);return {...base,kind:"storage",storage:{category:"atomic_json",...(errno.success?{errno:errno.data}:{})}};}
  if(error instanceof ProviderOperationError){
   const code=error.failure.code,detail=error.failure.detail;
+  const configurationIssue=code==="CONFIG_INVALID"?providerLocalConfigurationIssueSchema.safeParse(detail).data:undefined;
   const category=code==="OUTPUT_INVALID"?detail==="provider_output_incomplete"?"output_limit" as const:detail==="provider_output_rejected"?"output_rejected" as const:detail==="provider_json_content_invalid"?"invalid_json" as const:"invalid_output" as const:code==="OUTPUT_REJECTED"?"output_rejected" as const:"provider_error" as const;
-  return {...base,kind:"provider",code,phase:error.failure.phase,retryable:error.failure.retryable,...(stage==="compaction"?{category}:{})};
+  return {...base,kind:"provider",code,phase:error.failure.phase,retryable:error.failure.retryable,...(configurationIssue?{configuration_issue:configurationIssue}:{}),...(stage==="compaction"?{category}:{})};
  }
  if(error instanceof z.ZodError)return {...base,kind:"validation",issues:error.issues.slice(0,8).map(issue=>({code:issue.code,path:issue.path.slice(0,8).map(part=>typeof part==="number"&&Number.isSafeInteger(part)&&part>=0&&part<=65535?part:typeof part==="string"&&fields.has(part)?part:"field")}))};
  const messageDescriptor=error instanceof Error?Object.getOwnPropertyDescriptor(error,"message"):undefined;

@@ -73,6 +73,20 @@ it("reports only finite summary output termination categories without raw provid
 });
 
 it.each([
+ ["provider_endpoint_rejected", "provider_endpoint_rejected"],
+ ["provider_credential_unavailable", "provider_credential_unavailable"],
+ ["Bearer synthetic-private-route", undefined],
+])("projects a finite creation provider configuration reason for %s", async (detail, expected) => {
+ const {ProviderOperationError}=await import("@onepix/model-ports");
+ const error=new ProviderOperationError({adapter:{id:"openai-image",version:"1.0.0"},code:"CONFIG_INVALID",phase:"configure",provider_id:"openai-image",correlation_id:`correlation_${"a".repeat(26)}`,retryable:false,detail});
+ const record=creationRuntimeFailureDiagnostic(error,id,"direct",undefined,undefined,direct);
+ expect(record).toMatchObject({kind:"provider",code:"CONFIG_INVALID",phase:"configure"});
+ if(expected)expect(record).toHaveProperty("configuration_issue",expected);
+ else expect(record).not.toHaveProperty("configuration_issue");
+ expect(JSON.stringify(record)).not.toMatch(/Bearer|synthetic-private-route/);
+});
+
+it.each([
  {caller_aborted:false,dispatch_aborted:false,source:"adapter_or_internal"},
  {caller_aborted:false,dispatch_aborted:true,source:"dispatch_timer"},
  {caller_aborted:true,dispatch_aborted:true,source:"caller"},

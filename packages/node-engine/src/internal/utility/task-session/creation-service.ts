@@ -42,9 +42,14 @@ import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJour
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
-import { CreationConversationReader } from "./creation-conversation.js";
+import { CreationConversationReader, currentCreationPlanningReply } from "./creation-conversation.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "../project-output-publisher.js";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+function creationPlanningPipeline(document: CreationStateV2["document"]) {
+  if (document.work_kind === "asset_preparation") return "asset-preparation";
+  if (document.work_kind === "series") return "series-production";
+  return document.continuity?.requirements?.some(requirement => requirement.preparation) ? "short-drama" : "standard";
+}
 const completedPublication = (detail: ipc.TaskSessionDetailViewV1) => {
   const run = detail.runs.find(row => row.selected && row.status === "completed" && row.artifact_available);
   const document = detail.creation_document;
@@ -194,6 +199,7 @@ export class CreationTaskSessionService {
   readonly #continuations = new Map<TaskSessionId, Promise<unknown>>();
   readonly #activeContinuations = new Set<TaskSessionId>();
   readonly #resuming = new Set<TaskSessionId>();
+  readonly #localProductionResumes = new Set<TaskSessionId>();
   readonly #planningRuns = new Map<TaskSessionId,{operation_id:string;request:ipc.TaskSessionGenerateHostRequestV1;origin:PlanningGenerateOrigin;controller:AbortController;finished:ReturnType<typeof Promise.withResolvers<void>>}>();
   readonly #batchActivities = new Map<TaskId, ipc.BatchActivityV1>();
   readonly #automaticRecovery=new AbortController();
@@ -420,7 +426,7 @@ export class CreationTaskSessionService {
       ...(observedIntent?{resource_selection_intent:observedIntent}:{}),
       resources: original?.resources ?? resources.map(creationAppliedResourceProof),
       models: original?.models ?? [],
-      budget: original?.budget ?? ("creation_authorization" in request && request.creation_authorization ? { ...request.creation_authorization.budget, max_cost_microunits: request.creation_authorization.budget.cost_policy.kind === "bounded" ? request.creation_authorization.budget.cost_policy.max_cost_microunits : 0 } : { max_calls: ONE_CLICK_PROVIDER_CALL_LIMIT, max_cost_microunits: 0, cost_policy:{kind:"unknown_allowed"} })
+      budget: original?.budget ?? ("creation_authorization" in request && request.creation_authorization ? { ...request.creation_authorization.budget, max_cost_microunits: request.creation_authorization.budget.cost_policy?.kind === "bounded" ? request.creation_authorization.budget.cost_policy.max_cost_microunits : 0 } : { max_calls: ONE_CLICK_PROVIDER_CALL_LIMIT, max_cost_microunits: 0, cost_policy:{kind:"unknown_allowed"} })
     });
     const existing = await this.dependencies.metadata.get(request.task_session_id);
     if (!existing && !(await this.dependencies.metadata.save(metadata, null))) {
@@ -767,7 +773,9 @@ export class CreationTaskSessionService {
       state?.operations.some(operation => operation.id === recovery.original_operation_id) ||
       events.some(event => (event.payload.type === "user.production_assessment" || event.payload.type === "user.series_assessment") && event.payload.request.operation_id === recovery.original_operation_id) ||
       events.some(event => {
-        if (event.task_session_id !== metadata.task_session_id || event.event_id !== `control_${hash(recovery.original_operation_id)}` || event.payload.type !== "control.notice" || event.payload.restart_recovery !== true || !event.payload.text.startsWith("Continue creation: ")) return false;
+        if (event.task_session_id !== metadata.task_session_id || event.event_id !== `control_${hash(recovery.original_operation_id)}`) return false;
+        if (event.payload.type === "local.production.resume.accepted") return event.payload.operation_id === recovery.original_operation_id;
+        if (event.payload.type !== "control.notice" || event.payload.restart_recovery !== true || !event.payload.text.startsWith("Continue creation: ")) return false;
         try {
           const original = ipc.taskSessionCreationContinueRequestSchema.parse(JSON.parse(event.payload.text.slice("Continue creation: ".length)));
           return original.task_session_id === metadata.task_session_id && original.operation_id === recovery.original_operation_id && event.payload.text === `Continue creation: ${canonicalJson(original)}`;
@@ -924,7 +932,7 @@ export class CreationTaskSessionService {
     const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls??MAX_TOOL_CALLS,state.parent_allowance?.max_calls??MAX_TOOL_CALLS);
     await owner.check();
     const planningWork = await creationPlanningWorkSnapshot(state.document);
-    const planningPipeline = state.document.work_kind==="asset_preparation"?"asset-preparation":state.document.work_kind==="series"?"series-production":planningWork?.required_pipeline ?? "standard";
+    const planningPipeline = creationPlanningPipeline(state.document);
     const conditioningReferences: ArtifactRef[] = [];
     if (this.dependencies.canConditionImage && planningWork?.native_continuity && state.document.work_kind === "video") {
       const scope = current.project_id ? { kind: "project" as const, project_id: current.project_id } : { kind: "global" as const };
@@ -974,7 +982,7 @@ export class CreationTaskSessionService {
         goal: planningContext.goal,
         budget: {
           max_approval_points: 3,
-          max_cost_microunits: 5_000_000,
+          max_cost_microunits: 0,
           // Contain the shared maximum provider request and its settlement.
           max_time_ms: providerRequestTimeoutPolicy.max_ms + providerRequestTimeoutPolicy.settlement_ms,
           max_tool_calls: planCalls
@@ -1285,7 +1293,7 @@ export class CreationTaskSessionService {
           ...(request.research_authorization ? {research_authorization:request.research_authorization} : {}),
           execution_policy:policy.mode==="direct"?{schema_version:1 as const,mode:"direct" as const,submitted_input_revision:state.document.revision}:policy.mode==="plan_review"?{schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null}:{schema_version:1 as const,...policy},
           resource_catalog_revision:state.session.resource_catalog_revision,resources:resources.map(creationAppliedResourceProof),models:[],
-          budget:{...request.creation_authorization.budget,max_cost_microunits:request.creation_authorization.budget.cost_policy.kind==="bounded"?request.creation_authorization.budget.cost_policy.max_cost_microunits:0}};
+          budget:{...request.creation_authorization.budget,max_cost_microunits:request.creation_authorization.budget.cost_policy?.kind==="bounded"?request.creation_authorization.budget.cost_policy.max_cost_microunits:0}};
         if (canonicalJson(await this.required(request.task_session_id)) !== canonicalJson(metadata)) throw conflict();
         grant=await store.save(creationIntentGrantSchema.parse({...input,schema_version:2,created_at:this.dependencies.clock.now().toISOString(),identity_digest:intentDigest(input)}));
         if (canonicalJson(await this.required(request.task_session_id)) !== canonicalJson(metadata)) throw conflict();
@@ -1576,15 +1584,89 @@ export class CreationTaskSessionService {
       accept(result);
     })):this.creationContinueOwned(raw,signal);
   }
+  private async localProductionResumePosition(id:TaskSessionId, documentRevision:number) {
+    const entry=this.dependencies.entry,metadata=await this.dependencies.metadata.get(id);
+    const task=metadata?.run_task_ids.at(-1);
+    if(!metadata||!task)return;
+    const [state,run,checkpoint]=await Promise.all([
+      entry.sessions.get(id),
+      entry.dependencies.tasks.loadRun(task),
+      entry.dependencies.checkpoints?.load(task),
+    ]);
+    if(!state||state.document.revision!==documentRevision||
+      run?.task_id!==task||run.pipeline_id!=="short-drama"||!["failed","interrupted"].includes(run.status)||
+      run.origin?.kind!=="creation"||run.origin.task_session_id!==id||
+      checkpoint?.task_id!==task||checkpoint.pipeline_id!=="short-drama")return;
+    const admission=await entry.admissions.get(run.origin.operation_id);
+    if(admission?.task_session_id!==id||admission.task_id!==task||admission.operation_id!==run.origin.operation_id)return;
+    return {task,state,admission,digest:intentDigest({metadata,state,admission,run,checkpoint})};
+  }
+  private async resumeLocalProduction(
+    request:ipc.TaskSessionCreationContinueRequestV1,task:TaskId,signal:AbortSignal,
+    accept?: (detail:ipc.TaskSessionDetailViewV1)=>void,previous?:{sequence:number;position_digest:string},
+  ) {
+    const entry=this.dependencies.entry,id=request.task_session_id;
+    let acceptedHere=false;
+    try {
+      return await entry.resumeStoppedDramaLocal(id,task,signal,async()=>{
+        if(this.#localProductionResumes.has(id))throw conflict();
+        this.#localProductionResumes.add(id);
+        acceptedHere=true;
+        const owner=entry.recoveryAdmission();
+        const position=await this.localProductionResumePosition(id,request.document_revision);
+        const head=await entry.journal.readHead(id);
+        if(!position||position.task!==task||previous&&(previous.position_digest!==position.digest||head?.event_count!==previous.sequence+1))throw conflict();
+        signal.throwIfAborted();
+        await checkCreationCommitAdmission(owner);
+        if(!previous)await entry.journal.append(creationJournalEventSchema.parse({
+          schema_version:2,task_session_id:id,event_id:`control_${hash(request.operation_id)}`,sequence:head?.event_count??0,
+          timestamp:this.dependencies.clock.now().toISOString(),document_revision:position.state.document.revision,stage:position.state.session.current_stage,
+          payload:{
+            type:"local.production.resume.accepted",operation_id:request.operation_id,expected_revision:request.expected_revision,
+            task_id:task,pipeline_operation_id:position.admission.operation_id,admission_digest:intentDigest(position.admission),
+            request_digest:intentDigest(request),position_digest:position.digest,
+          },
+        }),head?.revision??null);
+        if(accept)accept(await this.publish(id,undefined,{reconcile:false}));
+      });
+    } finally {
+      if(acceptedHere)this.#localProductionResumes.delete(id);
+    }
+  }
   private async creationContinueOwned(raw: ipc.TaskSessionCreationContinueRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionCreationContinueRequestSchema.parse(raw);
     signal?.throwIfAborted();
+    const id=request.task_session_id,recoverySignal=signal??new AbortController().signal;
+    const events=await this.events(id);
+    const previous=events.find(event=>event.event_id===`control_${hash(request.operation_id)}`);
+    if(previous?.payload.type==="local.production.resume.accepted") {
+      const receipt=previous.payload;
+      if(receipt.request_digest!==intentDigest(request)||receipt.operation_id!==request.operation_id||
+        receipt.expected_revision!==request.expected_revision||previous.document_revision!==request.document_revision)throw conflict();
+      // Only the original stopped checkpoint can still need its local kernel handoff.
+      if(events.at(-1)===previous&&!this.#localProductionResumes.has(id)) {
+        const position=await this.localProductionResumePosition(id,request.document_revision);
+        if(position?.digest===receipt.position_digest&&position.task===receipt.task_id&&
+          position.admission.operation_id===receipt.pipeline_operation_id&&intentDigest(position.admission)===receipt.admission_digest) {
+          try {
+            if(await this.resumeLocalProduction(request,position.task,recoverySignal,accept,{sequence:previous.sequence,position_digest:receipt.position_digest})) {
+              await this.finishNativeCompletion(id,signal);
+            }
+          } catch(error) {
+            if(!error||typeof error!=="object"||!("code" in error)||!["EXECUTION_BUSY","REVISION_CONFLICT"].includes(String(error.code)))throw error;
+          }
+        }
+      }
+      return this.publish(id,undefined,{reconcile:false});
+    }
+    const approved = this.dependencies.entry.dependencies.approved;
+    if (approved?.isPreparingApproval?.(request.task_session_id)) {
+      return this.publish(request.task_session_id, undefined, { reconcile: false });
+    }
     await this.reconcileRejectedFeedback(request.task_session_id,signal);
     await this.reconcileCancelledResearch(request.task_session_id,signal);
     await this.finishNativeCompletion(request.task_session_id,signal);
     await this.requireCurrentCreationIntent(await this.required(request.task_session_id));
-    const events = await this.events(request.task_session_id);
-    const previous = events.find(event => event.event_id === `control_${hash(request.operation_id)}`);
     const text = `Continue creation: ${canonicalJson(request)}`;
     if (previous) {
       if (previous.payload.type !== "control.notice" || previous.payload.text !== text) throw conflict();
@@ -1592,10 +1674,15 @@ export class CreationTaskSessionService {
       await this.creationDocumentCommand(request);
       const current = await this.required(request.task_session_id);
       const lastRun = current.run_task_ids.at(-1);
-      if (lastRun && await this.dependencies.entry.resumePreparedPipeline(request.task_session_id, lastRun,
-        signal ?? new AbortController().signal, () => this.acceptCreationProgress(request.task_session_id, accept))) {
+      const accepted = () => this.acceptCreationProgress(request.task_session_id, accept);
+      if (lastRun && (await this.dependencies.entry.resumeUnsubmittedApproved(request.task_session_id, lastRun, recoverySignal, accepted) ||
+        await this.dependencies.entry.resumePreparedPipeline(request.task_session_id, lastRun, recoverySignal, accepted) ||
+        await this.resumeLocalProduction(request,lastRun,recoverySignal,accept))) {
         await this.finishNativeCompletion(request.task_session_id, signal);
         return this.publish(request.task_session_id);
+      }
+      if (approved?.isPreparingApproval?.(request.task_session_id)) {
+        return this.publish(request.task_session_id, undefined, { reconcile: false });
       }
       await this.dependencies.entry.controller.recordIntent({task_session_id:request.task_session_id,operation_id:request.operation_id,text,restart_recovery:true});
     }
@@ -2097,6 +2184,25 @@ export class CreationTaskSessionService {
       }
     }
     const creation_readiness={schema_version:1 as const,status:initializationReady?"ready" as const:"resource_preparation_pending" as const,issues:initializationReady?[]:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue" as const]};
+    const policy = state?.session.execution_policy;
+    const canPlan = state && metadata.kind === "agent" && !historical && !plan && !pendingPlanning &&
+      ["conversing", "idle", "draft"].includes(phase) && state.session.phase === "working" && !state.session.pending_review &&
+      policy?.mode === "plan_review" && policy.approved_plan_revision === null;
+    const planningReply = state && canPlan && !creation_intent_required && initializationReady &&
+      !planning_failure && !metadata.current_planning_operation_id && !metadata.current_agent_session_id &&
+      continuation?.status === "yielded" && !continuation.conversation &&
+      !requiresOperationReconciliation(state) && !requiresContinuationReconciliation(continuation, events)
+      ? currentCreationPlanningReply(events, state.document.revision, state.session.current_stage) : undefined;
+    const planningReady = planningReply ? {
+      reply_sequence: planningReply.response.sequence,
+      user_event_id: planningReply.user.event_id,
+      request: {
+        schema_version: 1 as const,
+        task_session_id: metadata.task_session_id,
+        expected_revision: metadata.revision,
+        idempotency_key: `task_session_operation_${hash(["planning-ready", metadata.task_session_id, metadata.revision, planningReply.response.event_id]).slice(0, 26)}`
+      }
+    } : null;
     const styleObservation=currentCreationResourceChoices(originalSelection).find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style")?.observation;
     const styleRef=styleObservation?.selection?.ref??originalSelection?.rendering_fallback;
     const styleProvenance=styleRef&&state?.document.resource_bindings.some(binding=>canonicalJson(binding.ref)===canonicalJson(styleRef))?{ref:styleRef,source:styleObservation?.selection?(styleObservation.selection.from.kind==="exact"?"explicit" as const:"default" as const):"product_fallback" as const,automatic_context_suppressed:styleObservation?.automatic_context_suppressed??false}:undefined;
@@ -2124,6 +2230,7 @@ export class CreationTaskSessionService {
       ...(modelRecovery?.stopped?{creation_model_unknown_stopped:true}:{}),
       ...(modelRecovery?.retry_available?{creation_model_retry_available:true}:{}),
       creation_readiness,
+      ...(metadata.kind === "agent" && state ? { creation_planning_ready: planningReady } : {}),
       creation_intent_required,
       ...(creation_intent_blocked?{creation_intent_blocked}:{}),
       ...(sourceViews?{creation_source_links:sourceViews.links,creation_source_links_truncated:sourceViews.truncated}:{}),
@@ -2131,7 +2238,7 @@ export class CreationTaskSessionService {
       ...(preview?{creation_preview:preview}:{}),
       ...(state?.parent_allowance?{creation_parent_allowance:state.parent_allowance}:{}),
       ...(originalAnalysis?{creation_analysis:{schema_version:1,modes:originalAnalysis.modes,limits:originalAnalysis.limits}}:{}),
-      ...(originalBudget?.cost_policy?{creation_budget:{max_calls:originalBudget.max_calls,cost_policy:originalBudget.cost_policy}}:{}),
+      ...(originalBudget?{creation_budget:{max_calls:originalBudget.max_calls}}:{}),
       ...(originalCapabilities?{creation_capabilities:originalCapabilities}:{}),
       creation_assets:(activeIntent?.grant??initialization)?.creation_authorization?.assets??{publish_global:(activeIntent?.grant??initialization)?.local_tool_policy?.asset_publication?.write_global??false},
       phase,
@@ -2315,9 +2422,11 @@ export class CreationTaskSessionService {
             const admission=await entry.admissions.get(op.id);
             if(admission?.task_id!==taskId)continue;
             const recovered=await entry.controller.recover(current.task_session_id,op.id,entry.recoveryAdmission());
-            if(admission.source.kind==="approved_plan"&&recovered.status==="succeeded")await this.resumeApprovedContinuityAnalysis(current,admission);
+            const localOnly=await entry.isLocalProductionRecovery(admission);
+            if(admission.source.kind==="approved_plan"&&recovered.status==="succeeded"&&!localOnly)await this.resumeApprovedContinuityAnalysis(current,admission);
             if(admission.source.kind!=="stage"||!["succeeded","failed"].includes(recovered.status))continue;
             await this.finishNativeCompletion(current.task_session_id);
+            if(localOnly)continue;
             const latest=await entry.sessions.get(current.task_session_id),cursor=(await entry.journal.readHead(current.task_session_id))?.continuation;
             if(latest?.session.phase!=="working"||latest.session.pending_review||cursor?.status!=="active"||cursor.continuation_id!==admission.source.continuation_id||cursor.active_action?.operation_id!==op.id)continue;
             const source=admission.source;let actionSequence=-1,controlSequence=-1;

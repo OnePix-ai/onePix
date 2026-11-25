@@ -9,7 +9,7 @@ import {creationCliSchemas,type CreationCliHost,type CreationCliRequest} from "@
 import {creationCliProgress,creationCliStatus} from "./cli-status.js";
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
 import {createCliWorkspace} from "./cli-workspace.js";
-import type {TaskSessionDetailViewV1} from "@onepix/contracts";
+import type {TaskSessionDetailViewV1, TaskSessionGenerateRequestV1} from "@onepix/contracts";
 import {FileDocumentStore,FilePlanningAttachmentStore,FileTaskSessionStore,FileWorkspaceOperationStore,type DocumentCreationReceipt} from "@onepix/persistence";
 import {CreationResourceSourceReader} from "@onepix/library-management";
 import {unwrapResource} from "@onepix/application";
@@ -43,6 +43,18 @@ const absolute=z.string().min(1).max(4096).refine(value=>isAbsolute(value)&&norm
 export const standaloneInstallationSchema=z.object({schema_version:z.literal(1),onePixRoot:absolute.refine(value=>value.endsWith("/.onepix")||value.endsWith("\\.onepix")),resourcesRoot:absolute,nativeFsGuardResourcesRoot:absolute,repositoryRoot:absolute,documentRuntimeRoot:absolute,executionMode:z.enum(["development","packaged"]),render:z.object({executablePath:absolute,assetsRoot:absolute}).strict().optional()}).strict();
 export function parseStandaloneInstallation(text:string){return standaloneInstallationSchema.parse(parseWithoutDuplicateKeys(text,false));}
 export type StandaloneInstallation=z.infer<typeof standaloneInstallationSchema>;
+
+export async function completeStandaloneCreationAction(
+  readSettled: () => Promise<TaskSessionDetailViewV1>,
+  startPlan: (request: TaskSessionGenerateRequestV1, detail: TaskSessionDetailViewV1) => Promise<unknown>,
+  userEventId: string,
+): Promise<TaskSessionDetailViewV1> {
+  const detail = await readSettled();
+  const ready = detail.creation_planning_ready;
+  if (ready?.user_event_id !== userEventId) return detail;
+  await startPlan(ready.request, detail);
+  return readSettled();
+}
 const id=(prefix:string)=>`${prefix}_${randomUUID().replaceAll("-","").slice(0,26)}`;
 const unavailable=()=>Object.assign(Error("host_unavailable"),{code:"HOST_UNAVAILABLE"});
 const refuse=async():Promise<never>=>{throw unavailable();};
@@ -120,11 +132,18 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     const planning = attempt ? await host.runtimeOptions.agentService.getForTask(attempt) : undefined;
     return { status: creationCliStatus(value, planning), value };
    };
-   const settled = async (taskSessionId: string) => {
-    await host.settleOwnedWork();
-    return detailResult(await service.get({ schema_version: 1, task_session_id: taskSessionId }, signal));
+   const startPlan = async (request: TaskSessionGenerateRequestV1, task: TaskSessionDetailViewV1) => {
+    const admitted=await importer.admitTaskGenerateRequest({generate:request,workspace:{display_title:task.display_title,output_policy:task.output_policy,...(task.project_id?{project_id:task.project_id}:{})}},signal);
+    return service.generate({...request,host_selection:admitted},signal);
    };
-   const done = (value: TaskSessionDetailViewV1) => settled(value.task_session_id);
+   const settled = async (taskSessionId: string, planningUserEventId?: string) => {
+    const read = async () => {
+     await host.settleOwnedWork();
+     return service.get({ schema_version: 1, task_session_id: taskSessionId }, signal);
+    };
+    return detailResult(planningUserEventId ? await completeStandaloneCreationAction(read, startPlan, planningUserEventId) : await read());
+   };
+   const done = (value: TaskSessionDetailViewV1, planningUserEventId?: string) => settled(value.task_session_id, planningUserEventId);
    switch(command.command){
     case "capabilities":{
      const renderAvailable=renderer?await renderer.available():false;
@@ -167,9 +186,11 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      if(command.command==="resource-read")return{status:"ready",value:unwrapResource(await new CreationResourceSourceReader({toolkit:sources.toolkit,bytesDigest:sources.bytesDigest}).read(context,command.input.page))};
      const {describeSelectedResource}=await import("./internal/utility/resources/task-selection.js");return{status:"ready",value:await describeSelectedResource(sources,context,command.input.ref)};
     }
-    case "create":return done(command.input.kind==="agent"?await service.createAgent(command.input.request,signal):await service.createManual(command.input.request,signal));
+    case "create":return command.input.kind==="agent"
+     ? done(await service.createAgent(command.input.request,signal), command.input.request.initial_message ? command.input.request.idempotency_key : undefined)
+     : done(await service.createManual(command.input.request,signal));
     case "update":return done(await service.update(command.input,signal));
-    case "new-intent":return done(await service.creationNewIntent(command.input,signal));
+    case "new-intent":return done(await service.creationNewIntent(command.input,signal), command.input.operation_id);
     case "start":{
      const {task_id,input,workspace,task_session_id,creation_authorization}=command.input;
      if(task_session_id){const session=await service.get({schema_version:1,task_session_id},signal);if(session.output_policy!==workspace.output_policy||session.project_id!==workspace.project_id)throw Object.assign(Error("workspace_conflict"),{code:"REVISION_CONFLICT"});}
@@ -184,8 +205,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     }
     case "generate":{
      const task=await service.get({schema_version:1,task_session_id:command.input.task_session_id},signal);
-     const admitted=await importer.admitTaskGenerateRequest({generate:command.input,workspace:{display_title:task.display_title,output_policy:task.output_policy,...(task.project_id?{project_id:task.project_id}:{})}},signal);
-     return done(await service.generate({...command.input,host_selection:admitted},signal));
+     return done(await startPlan(command.input,task));
     }
     case "approve":{
      const task=await service.get({schema_version:1,task_session_id:command.input.request.task_session_id},signal);
@@ -193,7 +213,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      return done(await service.approve(command.input.request,signal));
     }
     case "reject":return done(await service.reject(command.input,signal));
-    case "feedback":return done(await service.send(command.input,signal));
+    case "feedback":return done(await service.send(command.input,signal), command.input.recovery_control ? undefined : command.input.idempotency_key);
     case "continue":return done(await service.creationContinue(command.input,signal));
     case "resume": {
      const {task_id,task_session_id} = command.input;

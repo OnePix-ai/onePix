@@ -38,6 +38,21 @@ async function fixture(voiceover=false){const f=await dramaVideoFixture(false,{v
 it("selects actual measured video ranges while preserving canonical dialogue once and discarding implicit provider audio",async()=>{
  const input=await fixture(),result=await buildDramaFinalDocument(input);expect(result.id).toBe(input.prepared.id);expect(result.revision).toBe(input.prepared.revision+1);expect(result.brief.output.duration_frames).toBe(276);expect(result.timeline.clips.map(row=>row.duration_frames)).toEqual([60,90,126]);expect(result.shots.every(shot=>shot.visual_motion?.kind==="native_video"&&result.artifacts.find(row=>row.id===shot.selected_visual?.id)?.kind==="video")).toBe(true);expect(result.audio_tracks).toEqual(input.prepared.audio_tracks);expect(result.audio_tracks.flatMap(row=>row.clips)).toHaveLength(2);expect(result.audio_tracks.some(row=>row.role==="source")).toBe(false);expect(result.production?.snapshot).toEqual(input.snapshot.reference);for(const artifact of input.prepared.artifacts)expect(result.artifacts).toContainEqual(artifact);
 });
+it.each(["music","effect"] as const)("retains frozen authored %s without accepting changed audio bindings",async role=>{
+ const input=await fixture(),original=structuredClone(input.prepared);
+ const binding={id:"authored_audio",revision:0},content={...input.snapshot.value.dialogue[0]!.canonical_audio,task_id:"task_authoring",id:`art_${"a".repeat(26)}`};
+ const artifact={...binding,kind:"audio" as const,content,digest:content.digest,dependencies:[]};
+ const track={id:"authored_track",role,locked:false,clips:[{id:"authored_clip",artifact:binding,start_frame:0,duration_frames:50,source_in_frame:0,gain:0.5}]};
+ original.audio_tracks.push(track);original.artifacts.push(artifact);input.prepared.audio_tracks.push(structuredClone(track));input.prepared.artifacts.push(structuredClone(artifact));
+ input.intent={document:original,work:{id:original.id,revision:original.revision,digest:digest(original)}};
+ const seal=()=>{input.snapshot.value.work.digest=digest(input.prepared);input.snapshot.reference=json(input.snapshot.value);for(const receipt of input.receipts)receipt.snapshot=input.snapshot.reference;};
+ seal();
+ const result=await buildDramaFinalDocument(input);
+ expect(result.audio_tracks).toEqual(input.prepared.audio_tracks);
+ expect(result.artifacts).toContainEqual(artifact);
+ input.prepared.audio_tracks.at(-1)!.clips[0]={...track.clips[0]!,source_in_frame:1};seal();
+ await expect(buildDramaFinalDocument(input)).rejects.toThrow("drama_final_authored_audio_changed");
+});
 it("rejects another snapshot, a changed requested range, or a foreign clip before shared composition",async()=>{
  const input=await fixture();await expect(buildDramaFinalDocument({...input,snapshot:{...input.snapshot,reference:{...input.snapshot.reference,digest:"f".repeat(64)}}})).rejects.toThrow();const changed=structuredClone(input);changed.receipts[1]!.range.duration_frames--;await expect(buildDramaFinalDocument(changed)).rejects.toThrow("drama_final_clip_mismatch");changed.receipts[1]!.range.duration_frames++;changed.receipts[2]!.output={...changed.receipts[2]!.output,task_id:"task_other"};await expect(buildDramaFinalDocument(changed)).rejects.toThrow("drama_final_clip_mismatch");
 });

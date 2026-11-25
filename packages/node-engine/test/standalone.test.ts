@@ -3,7 +3,8 @@ import { mkdtemp, mkdir } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { taskSessionSchema } from "@onepix/domain";
 import { FilePlanningAttachmentStore, FileTaskSessionStore } from "@onepix/persistence";
-import { createStandaloneCreationHost } from "../src/standalone.js";
+import { completeStandaloneCreationAction, createStandaloneCreationHost } from "../src/standalone.js";
+import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import { prepareOnePixUserDataLayout } from "../src/internal/main/onepix-user-data-bootstrap.js";
 import { AgentDocumentImportService } from "../src/internal/main/agent-document-import-service.js";
 import { CreationTaskSessionService } from "../src/internal/utility/task-session/creation-service.js";
@@ -17,6 +18,23 @@ it("requires explicit host installation and never supplies a replacement user ro
  const {standaloneInstallationSchema}=await import("../src/standalone.js");
  expect(standaloneInstallationSchema.safeParse({schema_version:1}).success).toBe(false);
  expect(standaloneInstallationSchema.safeParse({schema_version:1,onePixRoot:"relative/.onepix"}).success).toBe(false);
+});
+
+it("advances a durable planning-ready reply once through its original host request", async () => {
+  const task_session_id = `task_session_${"a".repeat(26)}`;
+  const request = { schema_version: 1 as const, task_session_id, expected_revision: 4, idempotency_key: `task_session_operation_${"c".repeat(26)}` };
+  const userEventId = `task_session_operation_${"b".repeat(26)}`;
+  const waiting = { task_session_id, revision: 4, creation_planning_ready: { reply_sequence: 55, user_event_id: userEventId, request } } as TaskSessionDetailViewV1;
+  const started = { ...waiting, revision: 5, creation_planning_ready: null, phase: "planning" as const };
+  const dispatch = vi.fn();
+  const read = vi.fn().mockResolvedValueOnce(waiting).mockResolvedValueOnce(started);
+  expect(await completeStandaloneCreationAction(read, dispatch, userEventId)).toEqual(started);
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(request, waiting);
+  expect(read).toHaveBeenCalledTimes(2);
+  const noClaim = { ...started, creation_planning_ready: null };
+  expect(await completeStandaloneCreationAction(async () => noClaim, dispatch, userEventId)).toBe(noClaim);
+  expect(await completeStandaloneCreationAction(async () => waiting, dispatch, "older-user-event")).toBe(waiting);
+  expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
 it.each(["admitted", "missing", "foreign-scope"] as const)(

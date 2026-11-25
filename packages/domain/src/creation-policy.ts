@@ -32,7 +32,7 @@ export const executionPolicySchema = z.discriminatedUnion("mode", [
   }).strict(),
 ]);
 export type ExecutionPolicyV1 = z.infer<typeof executionPolicySchema>;
-/** Unknown costs never imply a monetary guarantee. A bounded policy requires a trusted upper bound. */
+/** Legacy budget metadata kept for reading and verifying existing records. */
 export const creationCostPolicySchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("unknown_allowed") }).strict(),
   z.object({ kind: z.literal("bounded"), max_cost_microunits: revisionSchema }).strict(),
@@ -49,7 +49,7 @@ export const creationAuthorizationSchema = z.object({
   analysis:creationAnalysisRequestAuthorizationSchema.optional(),
   assets:z.object({publish_global:z.boolean(),read_project_ids:z.array(projectIdSchema).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
   capabilities: z.array(z.enum(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "creation.compose", "asset.analysis", "asset-preparation", "short-drama", "series-production"])).min(1).max(11),
-  budget: z.object({ max_calls: z.number().int().safe().min(1).nullable(),max_tool_calls:z.number().int().safe().min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(), cost_policy: creationCostPolicySchema }).strict(),
+  budget: z.object({ max_calls: z.number().int().safe().min(1).nullable(),max_tool_calls:z.number().int().safe().min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(), cost_policy: creationCostPolicySchema.optional() }).strict(),
 }).strict().refine(value=>value.capabilities.includes("asset.analysis") === (value.analysis!==undefined),"analysis_authorization_required");
 export type CreationAuthorizationV1 = z.infer<typeof creationAuthorizationSchema>;
 

@@ -251,9 +251,10 @@ export class CreationSessionService {
     if(state.revision!==input.expected_revision||before.version!==input.expected_allowance_version)throw new CreationSessionError("REVISION_CONFLICT");
     const oldTools=before.max_tool_calls??null,newTools=input.max_tool_calls===undefined?oldTools:input.max_tool_calls;
     if(newTools!==null&&(oldTools===null||newTools<oldTools))throw new CreationSessionError("AUTHORIZATION_DENIED");
-    const oldCost=before.cost_policy??{kind:"bounded" as const,max_cost_microunits:before.max_cost_microunits};
-    if(input.max_calls!==null&&(before.max_calls===null||input.max_calls<before.max_calls)||oldCost.kind==="unknown_allowed"&&input.cost_policy.kind!=="unknown_allowed"||oldCost.kind==="bounded"&&input.cost_policy.kind==="bounded"&&input.cost_policy.max_cost_microunits<oldCost.max_cost_microunits||input.max_calls===before.max_calls&&newTools===oldTools&&canonicalCreationValue(oldCost)===canonicalCreationValue(input.cost_policy))throw new CreationSessionError("AUTHORIZATION_DENIED");
-    const after={...before,version:before.version+1,max_calls:input.max_calls,...(input.max_tool_calls!==undefined?{max_tool_calls:newTools}:{}),cost_policy:input.cost_policy,max_cost_microunits:input.cost_policy.kind==="bounded"?input.cost_policy.max_cost_microunits:before.max_cost_microunits};
+    if(input.max_calls!==null&&(before.max_calls===null||input.max_calls<before.max_calls)||input.max_calls===before.max_calls&&newTools===oldTools)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    const after={...before,version:before.version+1,max_calls:input.max_calls,
+      ...(input.max_tool_calls!==undefined?{max_tool_calls:newTools}:{}),
+      ...(input.cost_policy?{cost_policy:input.cost_policy,max_cost_microunits:input.cost_policy.kind==="bounded"?input.cost_policy.max_cost_microunits:before.max_cost_microunits}:{})};
     state.parent_allowance=after;state.allowance_changes=[...(state.allowance_changes??[]),{schema_version:1,operation_id:input.operation_id,request:input,request_digest,at:this.clock.now().toISOString(),before,after}];
     state.revision++;state.session.updated_at=this.clock.now().toISOString();const next=parse(creationStateSchema,state);
     await beforeCommit?.();if(!await this.store.save(next,input.expected_revision))throw new CreationSessionError("REVISION_CONFLICT");return next;

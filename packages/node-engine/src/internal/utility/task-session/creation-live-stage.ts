@@ -1,4 +1,4 @@
-import {taskOwnershipScope} from "@onepix/domain";
+import {defaultStyleLayout, styleComponentTypes, taskOwnershipScope} from "@onepix/domain";
 import {resolveSeriesAuthoringOwner} from "../series/authoring-owner.js";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
@@ -23,7 +23,7 @@ import type { AgentCommandDefinition } from "@onepix/agent-execution";
 import { projectProductionContinuation } from "@onepix/agent-execution";
 import { createHash } from "node:crypto";
 import { canonicalCreationValue, inheritPipelineVisualIntent, CreationOperationService, type CreationStateV2, type PrepareCreationOperationInput, type CreationOperationLookup } from "@onepix/application";
-import { CreationExecutionInputFailure,agentExecutionRequestSchema } from "@onepix/agent-planning";
+import { CreationExecutionInputFailure,agentExecutionRequestSchema,normalizeCreationNativeStyleAuthoring } from "@onepix/agent-planning";
 import { creationAdmissionSchema, creationAdmissionIdentity, creationAdmissionAuthorization, creationAppliedResourceProof, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import { pipelineRequestSchema } from "@onepix/domain";
 import { FileWorkspaceOwnerStore } from "@onepix/persistence";
@@ -129,7 +129,7 @@ export class DesktopCreationLiveStage {
   // Leave explicit not-covered findings when the original allowance cannot fund the check.
   const calls=(state.model_calls?.length??0)+state.operations.reduce((sum,op)=>sum+(op.provider_calls?.length??0),0);
   const budgets=[auth.grant,state.parent_allowance].filter(value=>value!==undefined);
-  if(budgets.some(budget=>budget.max_calls!==null&&calls+3>budget.max_calls||budget.max_tool_calls!==undefined&&budget.max_tool_calls!==null&&(state.tool_calls?.length??0)>=budget.max_tool_calls||budget.cost_policy?.kind==="bounded"))return;
+  if(budgets.some(budget=>budget.max_calls!==null&&calls+3>budget.max_calls||budget.max_tool_calls!==undefined&&budget.max_tool_calls!==null&&(state.tool_calls?.length??0)>=budget.max_tool_calls))return;
   const artifact=current.publication.output;
   for(const operation of state.operations.filter(op=>op.capability==="asset.analysis"&&op.status==="failed"&&op.document_revision===state.document.revision)){
    const original=await this.entry.admissions.get(operation.id);
@@ -259,12 +259,19 @@ export class DesktopCreationLiveStage {
   if(typed.kind==="short-drama"||typed.kind==="asset-preparation"||typed.kind==="series-production"){
    const reference={id:state.document.id,revision:state.document.revision,digest:digest(state.document)};
    if(!same(typed.input.work,reference))throw new CreationExecutionInputFailure({schema_version:1,issues:[{code:"custom",path:["input","work"]}]});
+   if (typed.kind === "short-drama" && !auth.original) {
+    typed = { ...typed, input: normalizeCreationNativeStyleAuthoring(state.document, typed.input) };
+   }
    const fail=(path:(string|number)[])=>{throw new CreationExecutionInputFailure({schema_version:1,issues:[{code:"custom",path}]});};
    const checkStyle=(value:import("@onepix/application").AssetPreparationPipelineInputV1["style"],path:(string|number)[],shotId?:string)=>{
     const bindings=state.document.resource_bindings.filter(row=>row.ref.kind==="style");
     if(!(shotId&&bindings.some(row=>row.target_shot_id===shotId))&&!bindings.some(row=>row.target_shot_id===undefined))return;
     const selection=state.document.style_selection,override=shotId?selection?.shots?.find(row=>row.shot_id===shotId):undefined;
-    for(const slot of ["art","brand","camera"] as const){const selected=override?.components[slot]!==undefined?override.components[slot]:selection?.components?.[slot];if(selected===null&&value?.[slot]!==undefined)fail([...path,"style",slot]);}
+    for (const slot of styleComponentTypes) {
+     const selected = override?.components[slot] !== undefined ? override.components[slot] : selection?.components?.[slot];
+     if (selected === null && value?.[slot] !== undefined &&
+         (slot !== "layout" || !same(value.layout, defaultStyleLayout))) fail([...path, "style", slot]);
+    }
    };
    if(typed.kind==="asset-preparation")checkStyle(typed.input.style,["input"]);
    else{

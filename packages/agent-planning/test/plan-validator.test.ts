@@ -457,6 +457,26 @@ describe("Agent PlanValidator", () => {
     await expect(validator.revalidateBundle(first, validation)).resolves.toEqual(first);
   });
 
+  test("binds fresh legacy amounts to the request while rejecting stored budget changes", async () => {
+    const { candidate, validation } = await fixture();
+    const validator = new PlanValidator();
+    const original = await validator.validate(candidate, validation);
+    const changedAmount = { ...candidate.plan.budget, max_cost_microunits: 30_000 };
+
+    await expect(validator.validate(withPlan(candidate, {
+      ...candidate.plan,
+      budget: changedAmount,
+    }), validation)).resolves.toEqual(original);
+    expect(original.plan.budget).toEqual(validation.request.budget);
+
+    const { bundle_digest: _digest, ...retained } = original;
+    const tampered = { ...retained, plan: { ...retained.plan, budget: changedAmount } };
+    await expect(validator.revalidateBundle({
+      ...tampered,
+      bundle_digest: await canonicalSha256(tampered),
+    }, validation)).rejects.toThrow(/stale/i);
+  });
+
   test.each(["identity", "duration", "fps", "omitted", "oversized"] as const)("rejects %s drift from the original work before approval", async drift => {
     const { candidate, validation } = await fixture();
     const output = { schema_version: 1 as const, width: 720, height: 1280, fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0 };
@@ -1011,10 +1031,12 @@ describe("Agent PlanValidator", () => {
       ...candidate.plan,
       target_artifacts: [{ kind: "video", path: "other/output.mp4" }],
     }), validation)).rejects.toThrow(/artifact/i);
-    await expect(validator.validate(withPlan(candidate, {
-      ...candidate.plan,
-      budget: { ...candidate.plan.budget, max_cost_microunits: 30_000 },
-    }), validation)).rejects.toThrow(/budget/i);
+    for (const field of ["max_approval_points", "max_time_ms", "max_tool_calls"] as const) {
+      await expect(validator.validate(withPlan(candidate, {
+        ...candidate.plan,
+        budget: { ...candidate.plan.budget, [field]: candidate.plan.budget[field] + 1 },
+      }), validation)).rejects.toThrow(/budget/i);
+    }
     await expect(validator.validate(withPlan(candidate, {
       ...candidate.plan,
       steps: [{

@@ -27,6 +27,8 @@ export interface AgentRunOptions {
   readonly signal: AbortSignal;
   readonly validation_retry?: "model_output_schema_mismatch" | undefined;
   readonly planning_feedback?: AgentPlanningFeedbackV1 | undefined;
+  /** In-memory draft for field-scoped repair. It is never part of the model prompt. */
+  readonly input_repair_candidate?: AgentPlanCandidateV2 | undefined;
 }
 
 /** Current planning boundary; candidates require deterministic validation before admission. */

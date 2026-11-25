@@ -79,6 +79,19 @@ it("plans an unconsumed ready reply after opening a saved task without resending
   expect(h.send).not.toHaveBeenCalled(); expect(h.approve).not.toHaveBeenCalled();
 });
 
+it("uses the host's original planning request even when the ready reply is on another page", async () => {
+  const request = { schema_version: 1 as const, task_session_id: ID, expected_revision: 1, idempotency_key: `task_session_operation_${"k".repeat(26)}` };
+  const detail = { ...initial(), conversation_next_cursor: 0, creation_planning_ready: { reply_sequence: 83, user_event_id: "latest-user-message", request } };
+  const h = fixture(detail);
+  const claim = automaticPlanningClaim(h.api.taskSession, detail, { expectedTaskSessionId: ID });
+  expect(claim?.request).toEqual(request);
+  expect(automaticPlanningClaim(h.api.taskSession, detail, { expectedTaskSessionId: ID })).toBe(claim);
+  await claim?.start();
+  expect(h.generate).toHaveBeenCalledExactlyOnceWith(request);
+  expect(h.approve).not.toHaveBeenCalled();
+  expect(automaticPlanningClaim(h.api.taskSession, { ...ready(initial()), creation_planning_ready: null }, { expectedTaskSessionId: ID })).toBeUndefined();
+});
+
 it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "planning-observation", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
   let current = ready(initial());
   if (kind === "maintenance") current.conversation[0] = { ...current.conversation[0]!, payload: { type: "user.message", message: "Save this as a global asset" } };

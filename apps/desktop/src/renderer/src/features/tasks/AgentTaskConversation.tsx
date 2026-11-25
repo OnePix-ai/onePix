@@ -180,6 +180,8 @@ export function AgentTaskConversation({
   const stoppedUnknownModel = detail.creation_model_unknown_stopped === true &&
     ["conversing", "idle", "draft"].includes(detail.phase) && detail.creation?.recoverable_status.code === "model_result_unknown";
   const canRetryUnknownModel = stoppedUnknownModel && detail.creation_model_retry_available === true;
+  const needsExecutionReconciliation = detail.creation_intent_blocked === "reconciliation_required" ||
+    detail.creation?.recoverable_status.code === "execution_result_unknown";
   const active = operation === "sending" || operation === "generating" ||
     operation === "cancelling" || (detail.phase === "planning" && !planningRecovery) || (detail.phase === "running" && !waitingForCurrentReview) ||
     !stoppedUnknownModel && turns.at(-1)?.activities.some(({ status }) => status === "running") === true;
@@ -331,7 +333,7 @@ export function AgentTaskConversation({
           const expansion=creationBudgetExpansion(current,creationAuthorization.budget);
           if(expansion&&pendingBudget.current===undefined)pendingBudget.current={schema_version:1,task_session_id:current.task_session_id,operation_id:newTaskSessionOperationId(),expected_revision:current.creation.aggregate_revision,expected_allowance_version:current.creation_parent_allowance!.version,...expansion};
           if(pendingBudget.current)current=await api.taskSession.creationBudgetExpand(pendingBudget.current);
-          const research=intent.value.research?await taskResearchAuthorization(api.searchConnectors,configuration.cost_policy):undefined;
+          const research=intent.value.research?await taskResearchAuthorization(api.searchConnectors):undefined;
           pendingIntent.current = {
           schema_version: 1, task_session_id: current.task_session_id,
           expected_revision: current.creation!.aggregate_revision, document_revision: current.creation!.document_revision,
@@ -579,7 +581,7 @@ export function AgentTaskConversation({
           <DraftImageTray items={imageDrafts} disabled={composerBusy} onRemove={index=>{pendingIntent.current=undefined;setImageDrafts(values=>values.filter((_,i)=>i!==index));}}/>
           {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
           {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
-          {detail.creation_intent_blocked === "reconciliation_required" ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
+          {needsExecutionReconciliation ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
           {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}
           {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
           <label className="field-label" htmlFor="task-session-message">
@@ -724,12 +726,11 @@ function TaskSessionPlanReview({
         {plan.steps.map((step) => <li key={step.id}><strong>{step.description}</strong></li>)}
       </ol>
       <dl className="agent-plan-metrics">
-        <div><dt>{t("agent.review.cost")}</dt><dd>{plan.estimates.cost_microunits.toLocaleString()}</dd></div>
         <div><dt>{t("agent.review.time")}</dt><dd>{Math.ceil(plan.estimates.time_ms / 1_000)} {t("taskSession.seconds")}</dd></div>
         <div><dt>{t("agent.review.tools")}</dt><dd>{plan.estimates.tool_calls}</dd></div>
         <div><dt>{t("agent.review.approvals")}</dt><dd>{plan.estimates.approval_points}</dd></div>
       </dl>
-      <p className="quiet-text">{budget?.cost_policy.kind==="bounded"?`${t("creation.boundedCost")}: ${budget.cost_policy.max_cost_microunits/1000000}. ${t("creation.boundedHint")}`:t("creation.unknownCost")} · {t("creation.maxCalls")}: {budget?.max_calls===null?t("settings.task.unlimited"):Math.min(budget?.max_calls??plan.budget.max_tool_calls,plan.budget.max_tool_calls)}</p>
+      {budget ? <p className="quiet-text">{t("creation.maxCalls")}: {budget.max_calls===null?t("settings.task.unlimited"):budget.max_calls}</p> : null}
       <p className="quiet-text agent-plan-estimate-note">{t("agent.review.estimateNote")}</p>
       {actions(close)}
     </section>}</ConversationDetails>

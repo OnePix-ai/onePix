@@ -7,6 +7,7 @@ import {
   credentialPlacementSchema,
   credentialPurposeSchema,
   credentialRefSchema,
+  providerLocalConfigurationIssueSchema,
   strictJsonRecordSchema,
   type CredentialResolverPort,
   type StrictJsonRecord,
@@ -105,6 +106,15 @@ export type ProviderHttpRequestBodyFactory = (
   signal: AbortSignal,
 ) => PreparedProviderHttpRequestBody;
 
+type LocalConfigurationIssue = ReturnType<typeof providerLocalConfigurationIssueSchema.parse>;
+const localHttpRejections = new WeakMap<ProviderOperationError, { request: ProviderHttpRequest; reason: LocalConfigurationIssue }>();
+
+/** The runtime only records a refusal while its request still cannot have reached transport. */
+export function readProviderHttpLocalRejection(error: ProviderOperationError, request: ProviderHttpRequest): LocalConfigurationIssue | undefined {
+  const rejection = localHttpRejections.get(error);
+  return rejection?.request === request ? rejection.reason : undefined;
+}
+
 export class ProviderHttpTransport {
   readonly #runtime: ProviderHttpTransportRuntime;
 
@@ -173,6 +183,7 @@ export class ProviderHttpTransportRuntime {
     bodyFactory: ProviderHttpRequestBodyFactory,
   ): Promise<ProviderHttpResponse> {
     const scope = createRequestScope(signal, input.limits.total_timeout_ms);
+    let sendEntered = false;
     let completeSubmitResponse: ProviderHttpResponse | undefined;
     const observeCompleteResponse = (response: ProviderHttpResponse) => {
       // An already-read submit receipt is evidence even when cleanup observes a stop.
@@ -185,6 +196,7 @@ export class ProviderHttpTransportRuntime {
         : undefined;
       const route = await this.#authorizeRoute(input, scope.signal);
       const send = async (secret?: Uint8Array): Promise<ProviderHttpResponse> => {
+        sendEntered = true;
         const encoded = bodyFactory(secret, scope.signal);
         try {
           if (issuedAtSeconds !== undefined) {
@@ -237,7 +249,14 @@ export class ProviderHttpTransportRuntime {
       return result;
     } catch (value) {
       if (completeSubmitResponse !== undefined) return completeSubmitResponse;
-      throw mapTransportError(value, scope);
+      const error = mapTransportError(value, scope);
+      const failure = error.failure;
+      if (!sendEntered && failure.code === "CONFIG_INVALID" && failure.phase === "configure" && !failure.retryable &&
+          failure.adapter.id === "provider-core" && failure.adapter.version === "1.0.0" && failure.provider_id === "provider-core") {
+        const reason = providerLocalConfigurationIssueSchema.safeParse(failure.detail);
+        if (reason.success) localHttpRejections.set(error, { request: input, reason: reason.data });
+      }
+      throw error;
     } finally {
       scope.close();
     }

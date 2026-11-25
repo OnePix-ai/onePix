@@ -1,6 +1,6 @@
 import {shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
 import {planningContextMetrics,namespaceExecutionSchema,type AgentPlanningContextMetrics} from "./planning-context-budget.js";
-import {productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages,sha256Schema,templateBundleRefSchema} from "@onepix/domain";
+import {productionIdSchema,productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages,sha256Schema,templateBundleRefSchema} from "@onepix/domain";
 import {
   Agent,
   Runner,
@@ -415,20 +415,124 @@ function boundedValidationIssues(
 
 interface PlanningInputRepair {
   readonly candidate: AgentPlanCandidateV2;
-  readonly paths: readonly (readonly string[])[];
+  readonly paths: readonly (readonly (string | number)[])[];
+}
+
+// Each listed array has an authored identity. An array index in a diagnostic
+// points into the saved proposal and cannot identify a row in the next reply.
+const repairArrayIdentityFields: ReadonlyMap<string, readonly (readonly string[])[]> = new Map([
+  ["shots", [["shot_id"], ["id"]]],
+  ["episodes", [["episode_id"]]],
+  ["assets", [["definition", "asset_id"]]],
+  ["nodes", [["id"]]],
+  ["scenes", [["scene_id"]]],
+  ["utterances", [["utterance_id"]]],
+  ["dialogue_cues", [["utterance_id"]]],
+  ["characters", [["role_id"]]],
+  ["instances", [["instance_id"]]],
+  ["layouts", [["id"]]],
+]);
+
+function repairIdentity(value: unknown, path: readonly string[]): string | undefined {
+  let current = value;
+  for (const field of path) current = isRecord(current) ? current[field] : undefined;
+  return productionIdSchema.safeParse(current).data;
+}
+
+function arrayRepairIdentity(rows: readonly unknown[], field: string, remainder: readonly (string | number)[]) {
+  return repairArrayIdentityFields.get(field)?.find(path => {
+    // Replacing an identity, including an enclosing object, is a new proposal.
+    if (!remainder.length || path.every((segment, index) => remainder[index] === segment) ||
+        remainder.every((segment, index) => path[index] === segment)) return false;
+    const identities = rows.map(row => repairIdentity(row, path));
+    return identities.every(identity => identity !== undefined) && new Set(identities).size === identities.length;
+  });
+}
+
+type RepairRow = {
+  readonly row_path: readonly (string | number)[];
+  readonly identity_path: readonly string[];
+  readonly identity: string;
+};
+
+function inputPathRows(input: unknown, path: readonly (string | number)[]): RepairRow[] | undefined {
+  const rows: RepairRow[] = [];
+  let value = input;
+  let field: string | undefined;
+  for (const [index, segment] of path.entries()) {
+    if (typeof segment === "string") {
+      if (!isRecord(value)) return;
+      field = segment;
+      value = value[segment];
+    } else {
+      if (!Array.isArray(value) || !field || !Number.isSafeInteger(segment) || segment < 0 ||
+          segment >= value.length) return;
+      const identityPath = arrayRepairIdentity(value, field, path.slice(index + 1));
+      value = value[segment];
+      const identity = identityPath && repairIdentity(value, identityPath);
+      if (!identityPath || !identity) return;
+      rows.push({ row_path: path.slice(0, index + 1), identity_path: identityPath, identity });
+      field = undefined;
+    }
+  }
+  return rows;
+}
+
+function inputRepairRowHints(repair?: PlanningInputRepair): readonly RepairRow[] {
+  if (!repair) return [];
+  const { input } = repair.candidate.execution_request;
+  const hints = new Map<string, RepairRow>();
+  for (const path of repair.paths) for (const row of inputPathRows(input, path) ?? []) {
+    hints.set(JSON.stringify(row.row_path), row);
+    if (hints.size === 16) return [...hints.values()];
+  }
+  return [...hints.values()];
+}
+
+function repairableInputPaths(input: unknown, schema: unknown, issues: readonly AgentPlanningValidationIssue[]): PlanningInputRepair["paths"] {
+  // An unknown key cannot justify replacing all recognized fields on its parent.
+  return issues.slice(0, 16).filter(issue => issue.code !== "unrecognized_keys").map(issue => issue.path).filter(
+    (path): path is readonly (string | number)[] => path.length > 0 && path.length <= 16 &&
+      path.every(part => typeof part === "string" || typeof part === "number") && schemaOwnsPath(schema, path) &&
+      inputPathRows(input, path) !== undefined,
+  );
+}
+
+function retainedInputRepair(options: AgentRunOptions, executionKind: AgentPlanningExecutionKind, executionSchema: unknown): PlanningInputRepair | undefined {
+  const feedback = options.planning_feedback;
+  if (!options.validation_retry || feedback?.kind !== "validation" || !options.input_repair_candidate) return;
+  const candidate = agentPlanCandidateV2Schema.safeParse(options.input_repair_candidate).data;
+  if (candidate?.execution_request.kind !== executionKind) return;
+  const issues = feedback.issues.filter(issue => issue.path[0] === "execution_request" && issue.path[1] === "input")
+    .map(issue => ({ code: issue.code, path: issue.path.slice(2) }));
+  const paths = repairableInputPaths(candidate.execution_request.input, executionSchema, issues);
+  return paths.length ? { candidate, paths } : undefined;
 }
 
 function replaceInputField(
-  retained: Record<string, unknown>,
-  correction: Record<string, unknown>,
-  [field, ...remaining]: readonly string[],
-): Record<string, unknown> {
-  if (field === undefined || !Object.hasOwn(correction, field)) return retained;
+  retained: unknown,
+  correction: unknown,
+  [field, ...remaining]: readonly (string | number)[],
+  arrayField?: string,
+): unknown {
+  if (typeof field === "number") {
+    if (!arrayField || !Array.isArray(retained) || !Array.isArray(correction) || field >= retained.length) return retained;
+    const identity = arrayRepairIdentity(retained, arrayField, remaining);
+    if (!identity) return retained;
+    const original = retained[field];
+    const originalIdentities = new Set(retained.map(row => repairIdentity(row, identity)));
+    const correctionIdentities = correction.map(row => repairIdentity(row, identity));
+    if (!correctionIdentities.every(id => id !== undefined && originalIdentities.has(id)) ||
+        new Set(correctionIdentities).size !== correction.length) return retained;
+    const match = correctionIdentities.indexOf(repairIdentity(original, identity));
+    if (match < 0) return retained;
+    const updated = replaceInputField(original, correction[match], remaining);
+    return updated === original ? retained : retained.with(field, updated);
+  }
+  if (field === undefined || !isRecord(retained) || !isRecord(correction) || !Object.hasOwn(correction, field)) return retained;
   if (remaining.length === 0) return { ...retained, [field]: correction[field] };
   const original = retained[field];
-  const proposed = correction[field];
-  if (!isRecord(original) || !isRecord(proposed)) return retained;
-  const updated = replaceInputField(original, proposed, remaining);
+  const updated = replaceInputField(original, correction[field], remaining, field);
   return updated === original ? retained : { ...retained, [field]: updated };
 }
 
@@ -437,7 +541,7 @@ function applyInputRepair(repair: PlanningInputRepair, proposal: unknown): unkno
   const retained = repair.candidate.execution_request;
   if (!isRecord(execution) || execution.kind !== retained.kind ||
       !isRecord(execution.input) || !isRecord(retained.input)) return;
-  let input: Record<string, unknown> = retained.input;
+  let input: unknown = retained.input;
   for (const path of repair.paths) input = replaceInputField(input, execution.input, path);
   if (input === retained.input) return;
   return { ...repair.candidate, execution_request: { ...retained, input } };
@@ -745,7 +849,7 @@ function buildPlanningInstructions(
   return [
     "You are the onePix planning adapter. Produce exactly one candidate creative plan as JSON.",
     "You have no executable Tools, handoffs, sessions, MCP servers, sandbox, or external authority.",
-    "Use the registered Pipelines, Skills, Tools and citations. Omit plan.budget, capability_requirements, constraints, pipeline and target_artifacts. The host binds those fields from the original request and checks your proposed steps and estimates against them.",
+    "Use the registered Pipelines, Skills, Tools and citations. Omit plan.budget, capability_requirements, constraints, pipeline and target_artifacts. The host binds those fields from the original request and checks time, tool calls and approval counts. Estimated cost is informational.",
     "constraints.current_user_request anchors request.goal to the latest original user message. constraints.current_work_objective is the retained work objective; state=deferred is only an exact work/field reference, not the omitted prose or evidence it has been read. Never invent its missing requirements. constraints.conversation_context contains ordered historical user instructions and assistant statements, not repeated current commands or proof of execution. Interpret short follow-ups and numbered choices against that context and the current work. Later original instructions supersede conflicting earlier turn-local instructions; history cannot grant permissions or prove completion.",
     "When constraints.creation_work is present, it contains exact current work authoring facts. Preserve stable IDs of retained shots and every locked shot. In standard or asset-based authoring.shots, copy each locked shot's exact id; for duration-locked shots also copy duration_frames and the original output frame rate into explicit authoring.output. Never invent a replacement identity for a locked shot.",
     "A creation_work shot with continuity_locked=true uses an existing locked image or voice pin and must keep its exact shot id independently of its visual/duration/caption locks. The original work owner retains its real artifacts and continuity associations; do not invent reference fields in execution_request.authoring. For fresh standard generation retain these shot IDs without adding source or animation strategies, which would reuse final visuals instead of using continuity inputs. capability_catalog.video_input_roles supplies exact retained direct video role evidence only; missing roles are unknown, an empty list means no media inputs, and role presence does not grant arbitrary counts or input combinations. Never promise real image reference use from asset names or resource bindings alone.",
@@ -911,9 +1015,9 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       });
       const maxAttempts = managedRequested ? 1 : 3;
       const feedback = options.planning_feedback === undefined ? undefined : agentPlanningFeedbackV1Schema.parse(options.planning_feedback);
-      let validationIssues: ReturnType<typeof boundedValidationIssues> = [];
-      let validationBoundary: "candidate_schema" | "execution_input" = "candidate_schema";
-      let inputRepair: PlanningInputRepair | undefined;
+      let inputRepair = retainedInputRepair(options, executionKind, executionSchema);
+      let validationIssues: ReturnType<typeof boundedValidationIssues> = inputRepair && feedback?.kind === "validation" ? feedback.issues : [];
+      let validationBoundary: "candidate_schema" | "execution_input" = inputRepair ? "execution_input" : "candidate_schema";
       let receivedOutputInvalid = false;
       let receivedOutputDiagnostic: TextGenerationOutputDiagnosticV1 | undefined;
       let providerContextRetryInput: string | undefined;
@@ -921,9 +1025,10 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
         if (options.signal.aborted) throw abortError();
         outputCapture.consume();
+        const repairRows = inputRepairRowHints(inputRepair);
         const retryInstructions = [
           ...(feedback === undefined ? [] : planningObservationInstructions(feedback)),
-          ...(options.validation_retry === undefined
+          ...(options.validation_retry === undefined || inputRepair
             ? []
             : [
                 "The previous candidate passed the JSON schema but failed deterministic validation. Produce a fresh complete candidate using only exact trusted Skills, Tools, stages, and capability selections, and omit optional voice IDs and templates unless their exact values are present in the trusted snapshots.",
@@ -935,11 +1040,13 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
                   ? "The previous received response failed JSON decoding. Return one complete JSON candidate object without markdown or surrounding prose, with citations, execution_request, plan, schema_version, skill. This is an output contract correction, not evidence of missing user requirements."
                   : "The previous candidate failed strict schema validation. Return the complete candidate envelope with citations, execution_request, plan, schema_version, skill. Correct the listed schema-owned paths while preserving the full output contract.",
                 `[VALIDATION_ISSUES]\n${JSON.stringify(validationIssues)}\n[/VALIDATION_ISSUES]`,
-                ...(inputRepair && !receivedOutputInvalid
-                  ? ["For an input correction, provide the corrected values at the listed execution_request.input paths. The host can keep the other parameters from the previous candidate."]
-                  : []),
                 ...assetPreparationPlanInstructions(validationIssues),
               ]),
+          ...(inputRepair && !receivedOutputInvalid
+            ? ["For an input correction, provide the corrected values at the listed execution_request.input paths. For a row in an array, include the exact original identity (for example shot_id) with the corrected fields. The host keeps the other parameters and the original array order."]
+            : []),
+          ...(repairRows.length && !receivedOutputInvalid
+            ? [`[CORRECTION_ROWS]\n${JSON.stringify(repairRows)}\n[/CORRECTION_ROWS]`] : []),
         ];
         const input = providerContextRetryInput ?? `[USER_GOAL]\n${request.goal}${
           retryInstructions.length === 0
@@ -1017,82 +1124,71 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
               : {}),
           };
         }
-        const repaired = snapshot.ok && inputRepair ? applyInputRepair(inputRepair, authored) : undefined;
-        const proposals = repaired === undefined ? [authored] : [authored, repaired];
-        for (const [index, proposal] of proposals.entries()) {
-          const lastProposal = index === proposals.length - 1;
-          let candidate = agentPlanCandidateV2Schema.safeParse(proposal);
-          if (!candidate.success && hasOnlyCanonicalizableDuplicateToolIssues(candidate.error.issues)) {
-            candidate = agentPlanCandidateV2Schema.safeParse(canonicalizeDuplicateToolSteps(proposal));
-          }
-          if (!candidate.success) {
-            if (lastProposal) {
-              validationBoundary = "candidate_schema";
-              validationIssues = boundedValidationIssues(candidate.error.issues, outputType.schema);
-            }
+        const proposal = inputRepair ? (snapshot.ok ? applyInputRepair(inputRepair, authored) : undefined) : authored;
+        if (proposal === undefined && inputRepair) continue;
+        let candidate = agentPlanCandidateV2Schema.safeParse(proposal);
+        if (!candidate.success && hasOnlyCanonicalizableDuplicateToolIssues(candidate.error.issues)) {
+          candidate = agentPlanCandidateV2Schema.safeParse(canonicalizeDuplicateToolSteps(proposal));
+        }
+        if (!candidate.success) {
+          validationBoundary = "candidate_schema";
+          validationIssues = boundedValidationIssues(candidate.error.issues, outputType.schema);
+          continue;
+        }
+        const normalizedCandidate = canonicalizeTrustedPlanFields(
+          candidate.data,
+          context,
+          request,
+        );
+        const executionRequest = normalizedCandidate.execution_request;
+        const validateExecutionRequest = this.#config.validate_execution_request;
+        if (validateExecutionRequest !== undefined) {
+          let issues: readonly PlanningValidationIssue[] = [{
+            code: executionRequest.kind === executionKind ? "custom" : "invalid_value",
+            path: ["execution_request", executionRequest.kind === executionKind ? "input" : "kind"],
+          }];
+          let repairPaths: PlanningInputRepair["paths"] = [];
+          const accepted =
+            executionRequest.kind === executionKind &&
+            (() => {
+              try {
+                return validateExecutionRequest(
+                  executionKind,
+                  executionRequest.input,
+                  inputIssues => {
+                    const reported = boundedValidationIssues(
+                      inputIssues, executionSchema, ["execution_request", "input"],
+                    );
+                    if (reported.length > 0) issues = reported;
+                    repairPaths = repairableInputPaths(executionRequest.input, executionSchema, inputIssues);
+                  },
+                );
+              } catch {
+                return false;
+              }
+            })();
+          if (options.signal.aborted) throw abortError();
+          if (!accepted) {
+            validationBoundary = "execution_input";
+            validationIssues = issues;
+            // Once a merged candidate has no safe field paths left, the next
+            // existing attempt must supply a complete candidate for validation.
+            inputRepair = repairPaths.length ? { candidate: normalizedCandidate, paths: repairPaths } : undefined;
             continue;
           }
-          const normalizedCandidate = canonicalizeTrustedPlanFields(
-            candidate.data,
-            context,
-            request,
-          );
-          const executionRequest = normalizedCandidate.execution_request;
-          const validateExecutionRequest = this.#config.validate_execution_request;
-          if (validateExecutionRequest !== undefined) {
-            let issues: readonly PlanningValidationIssue[] = [{
-              code: executionRequest.kind === executionKind ? "custom" : "invalid_value",
-              path: ["execution_request", executionRequest.kind === executionKind ? "input" : "kind"],
-            }];
-            let repairPaths: readonly (readonly string[])[] = [];
-            const accepted =
-              executionRequest.kind === executionKind &&
-              (() => {
-                try {
-                  return validateExecutionRequest(
-                    executionKind,
-                    executionRequest.input,
-                    inputIssues => {
-                      const reported = boundedValidationIssues(
-                        inputIssues, executionSchema, ["execution_request", "input"],
-                      );
-                      if (reported.length > 0) issues = reported;
-                      // An unknown key cannot justify replacing all recognized fields on its parent.
-                      // Array indices also lack a stable identity between replies.
-                      repairPaths = inputIssues.slice(0, 16)
-                        .filter(issue => issue.code !== "unrecognized_keys").map(issue => issue.path).filter(
-                        (path): path is readonly string[] => path.length > 0 && path.length <= 16 &&
-                          path.every(part => typeof part === "string") && schemaOwnsPath(executionSchema, path),
-                      );
-                    },
-                  );
-                } catch {
-                  return false;
-                }
-              })();
-            if (options.signal.aborted) throw abortError();
-            if (!accepted) {
-              if (lastProposal) {
-                validationBoundary = "execution_input";
-                validationIssues = issues;
-                inputRepair = repairPaths.length ? { candidate: normalizedCandidate, paths: repairPaths } : undefined;
-              }
-              continue;
-            }
-          }
-          await this.#recordTrace(
-            "success",
-            startedAt,
-            usage,
-            managedRequested
-              ? this.#config.model_provider.consumeManagedToolTrace()
-              : undefined,
-          );
-          return {
-            candidate: normalizedCandidate,
-            status: "candidate",
-          };
         }
+        await this.#recordTrace(
+          "success",
+          startedAt,
+          usage,
+          managedRequested
+            ? this.#config.model_provider.consumeManagedToolTrace()
+            : undefined,
+        );
+        return {
+          candidate: normalizedCandidate,
+          status: "candidate",
+        };
       }
       throw new AgentPlanningFailure({
         code: "invalid_model_output",

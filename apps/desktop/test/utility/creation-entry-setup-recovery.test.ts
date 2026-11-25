@@ -10,6 +10,7 @@ import {pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storybo
 import {FileAgentSessionStore,FileCreationIntentStore,FilePipelineRunCompositionStore,FileTaskSessionStore} from "@onepix/persistence";
 import {DesktopCreationCompositionAuthority} from "../../src/utility/media/creation-composition-authority.js";
 import {createProfileFromTemplate,createProviderConfigSnapshot} from "@onepix/provider-adapters";
+import {imageGenerationRequestSchema} from "@onepix/model-ports";
 import {createShortDramaDefinition,standardContextSchema} from "@onepix/pipelines";
 import {DesktopCreationEntry,type DesktopCreationEntryDependencies} from "../../src/utility/task-session/creation-entry.js";
 import {DesktopCreationPlanEntry,approvedTaskId} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-plan-entry.js";
@@ -24,6 +25,12 @@ const speechSelection={profile_id:"provider_profile_01jv0000000000000000000000",
 const speechAdapter={id:"ark-speech",version:"1.0.0"};
 function speechProfile(){return{profile_id:speechSelection.profile_id,provider_id:speechSelection.provider_id,adapter:speechAdapter,alias:"Speech",display_name:"Speech",enabled:true,config:{},credential_kind:"bearer" as const,credential_ref:"credential_01jv0000000000000000000000",endpoint:{kind:"https" as const,origin:"https://speech.example",proxy:null},limits:{concurrency:1,connect_timeout_ms:100,first_byte_timeout_ms:100,idle_timeout_ms:100,max_attempts:1,retry_base_delay_ms:1,retry_max_delay_ms:1,total_timeout_ms:1000},models:[{adapter:speechAdapter,provider_id:speechSelection.provider_id,model_id:speechSelection.model_id,version:"1",verified:true,capabilities:["speech" as const],input_modalities:["text" as const],output_modalities:["audio" as const],parameter_schema:{}}],result_origins:[],template_id:"speech-original",template_version:1};}
 const videoSelection = {profile_id:speechSelection.profile_id, provider_id:"volcengine-agent-plan", model_id:"doubao-seedance-2.5"};
+const imageSelection = {profile_id:speechSelection.profile_id, provider_id:"openai-image", model_id:"gpt-image-2.6-sunburst"};
+const alternateImageSelection = {...imageSelection, provider_id:"aliyun-token-plan", model_id:"wan2.7-image"};
+function imageProfile(selection = imageSelection) {
+ const profile=createProfileFromTemplate({profile_id:selection.profile_id,template_id:selection.provider_id==="openai-image"?"openai-image":"aliyun-token-plan-personal",alias:"Original image"});
+ return {...profile,enabled:true,credential_ref:"credential_01jv0000000000000000000000",models:profile.models.filter(model=>model.model_id===selection.model_id)};
+}
 function videoProfile() {
  const profile = createProfileFromTemplate({profile_id:videoSelection.profile_id,template_id:"volcengine-agent-plan",alias:"Original video"});
  return {...profile,enabled:true,credential_ref:"credential_01jv0000000000000000000000",models:profile.models.filter(model=>model.model_id===videoSelection.model_id)};
@@ -54,10 +61,15 @@ function failedPreparationEvents(taskId:string) {
  return events.map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,kind:"pipeline",task_id:taskId,journal_sequence:sequence,
   event:{...(event as object),schema_version:1,sequence,timestamp:now}}));
 }
-async function fixture(withSpeech:boolean|"video"=false,pipeline:"short-drama"|"standard"="short-drama"){
+async function fixture(withSpeech:boolean|"video"|"image"|"alternate-image"=false,pipeline:"short-drama"|"standard"="short-drama"){
  const root=await mkdtemp(join(tmpdir(),"onepix-setup-recovery-"));roots.push(root);
- const sessions=new FileAgentSessionStore(root),metadata=new FileTaskSessionStore(root),runs=new Map<string,TaskRunV1>(),snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:withSpeech==="video"?[videoProfile()]:withSpeech?[speechProfile()]:[],defaults:{},agent_defaults:{}}),pins:unknown[]=[],resume=vi.fn(async(task:string)=>{runs.set(task,{...runs.get(task)!,status:"running"});}),accepted=vi.fn(async()=>{}),verifyInput=vi.fn(async()=>{throw Error("No produced media to verify at setup");});let starts=0;
+ const useImage=withSpeech==="image"||withSpeech==="alternate-image",selectedImage=withSpeech==="alternate-image"?alternateImageSelection:imageSelection;
+ const sessions=new FileAgentSessionStore(root),metadata=new FileTaskSessionStore(root),runs=new Map<string,TaskRunV1>(),snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:withSpeech==="video"?[videoProfile()]:useImage?[imageProfile(selectedImage)]:withSpeech?[speechProfile()]:[],defaults:{},agent_defaults:{}}),pins:unknown[]=[],resume=vi.fn(async(task:string)=>{runs.set(task,{...runs.get(task)!,status:"running"});}),accepted=vi.fn(async()=>{}),verifyInput=vi.fn(async()=>{throw Error("No produced media to verify at setup");});let starts=0;
  const document=videoCreationDocumentSchema.parse({...productionFixture().document,revision:2}),dramaInput=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());dramaInput.work={id:document.id,revision:document.revision,digest:hash(document)};
+ if(useImage){
+  dramaInput.asset_preparation.image={route_id:"reference-image",selection:selectedImage};
+  dramaInput.storyboard={route_id:"reference-image",selection:selectedImage};
+ }
  const visual=withSpeech==="video"?videoSelection:speechSelection;
  const input=pipeline==="standard"?standardInput(visual):dramaInput;
  const budget={max_approval_points:0,max_cost_microunits:0,max_time_ms:300000,max_tool_calls:8},bundle=agentPlanBundleSchema.parse({schema_version:1,agent_session_id:`agt_${"a".repeat(32)}`,bundle_digest:"b".repeat(64),context_digest:"c".repeat(64),model_digest:"d".repeat(64),prompt_digest:"e".repeat(64),registry_digest:"f".repeat(64),skill_set_digest:"a".repeat(64),plan_id:`pln_${"a".repeat(32)}`,status:"awaiting_approval",citations:[],skill:{id:pipeline,version:"1.0.0"},execution_request:{kind:pipeline,input},plan:{schema_version:1,pipeline:{id:pipeline,version:"1.0.0"},budget,capability_requirements:[pipeline],constraints:{},approval_points:[],max_steps:1,estimates:{approval_points:0,cost_microunits:0,time_ms:1,tool_calls:pipeline==="standard"?1:0},steps:[{id:"produce",version:"1.0.0",stage:pipeline==="standard"?"produce_assets":"setup_environment",description:"Produce the approved film",tools:pipeline==="standard"?[{id:"media.process",version:"1.0.0"}]:[]}],target_artifacts:[{kind:"video",path:"agent/film.mp4"}]}}),taskId=approvedTaskId(bundle.bundle_digest);
@@ -84,6 +96,46 @@ async function fixture(withSpeech:boolean|"video"=false,pipeline:"short-drama"|"
  return{root,entry,id,taskId,admission,sessions,snapshot,pins,resume,accepted,verifyInput,dependencies,runs,starts:()=>starts,checkpoint:()=>checkpoint!,setCheckpoint:(value:PipelineCheckpointV1)=>{checkpoint=value;}};
 }
 
+it.each(["multiline","single-line","changed-terminal","resumed-window","storyboard-overflow","repeated-storyboard"] as const)("resumes only a proved legacy OpenAI multipart refusal (%s)",async mode=>{
+ const f=await fixture("image"),records=new Map<string,Uint8Array>();
+ const storyboard=mode==="storyboard-overflow"||mode==="repeated-storyboard",stage=storyboard?"plan_storyboards":"prepare_assets";
+ const retain=async(task_id:string,value:unknown)=>{const digest=hash(value),id=`res_${digest.slice(0,26)}`;records.set(id,new TextEncoder().encode(canonicalCreationValue(value)));return resourceRefSchema.parse({schema_version:1,task_id,id,digest});};
+ const resolve=async(ref:import("@onepix/domain").ResourceRef)=>{const bytes=records.get(ref.id);if(!bytes)throw Error("missing fixture resource");return{bytes};};
+ const resource=await retain(f.taskId,{original:"reference"}),screenplay=await retain(f.taskId,{original:"screenplay"});
+ const request=imageGenerationRequestSchema.parse({task_id:f.taskId,correlation_id:`correlation_${"a".repeat(26)}`,selection:imageSelection,
+  prompt:storyboard?`${"Original shot ".repeat(330)}\nKeep the reference`:mode==="single-line"?"Original shot with locked reference":"Original shot\nKeep the locked reference",width:1280,height:720,inputs:[{kind:"reference_image",resource}],parameters:{}});
+ const request_digest=hash(request),id=`provider_${hash({task_id:f.taskId,capability:"image",correlation_id:request.correlation_id}).slice(0,48)}`;
+ const error={code:"CONFIG_MISSING" as const,message:"Vision provider configuration or request is invalid (phase: connect)",retryable:false};
+ f.dependencies.inputs={verify:async ref=>{await resolve(ref);},resolve,retain};
+ f.dependencies.productionRequests={legacyImageEditRequest:async()=>request};
+ const started={pipeline_id:"short-drama",pipeline_version:"1.0.0"};
+ f.dependencies.events={read:async()=>[{type:"pipeline.started",...started},
+  ...(mode==="resumed-window"||storyboard?[{type:"pipeline.resumed",...started}]:[]),...(mode==="repeated-storyboard"?[{type:"stage.started",stage}]:[]),
+  {type:"stage.started",stage},{type:"pipeline.failed",error:mode==="changed-terminal"?{...error,message:"Different failure"}:error}].map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,kind:"pipeline",task_id:f.taskId,journal_sequence:sequence,event:{...event,schema_version:1,sequence,timestamp:now}}))};
+ const state=(await f.entry.sessions.get(f.id))!,revision=state.revision,operation=state.operations.at(-1)!;
+ const failedImage={id,capability:"image" as const,request_digest,provider_task_id:f.taskId,provider_snapshot_digest:f.admission.provider_snapshot!.digest,
+  estimated_cost:{kind:"unknown" as const},status:"unknown" as const,created_at:now,updated_at:now};
+ const savedImage={...failedImage,id:"original_asset_image",request_digest:"a".repeat(64),status:"succeeded" as const,result_ref:resource};
+ operation.provider_calls=storyboard?[savedImage,failedImage]:[failedImage];
+ operation.outcome={status:"failed",error:{code:error.code,retryable:false}};state.revision++;await f.entry.sessions.store.save(state,revision);
+ f.runs.set(f.taskId,{...f.runs.get(f.taskId)!,error});
+ f.setCheckpoint({...f.checkpoint(),completed_stage:storyboard?"synthesize_dialogue":"resolve_screenplay",next_stage:stage,
+  context:{...f.checkpoint().context,screenplay,...(storyboard?{assets:resource,dialogue:resource}:{})}});
+ const result=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((problem:unknown)=>problem);
+ const after=(await f.entry.sessions.get(f.id))!;
+ if(mode!=="multiline"&&mode!=="storyboard-overflow"){
+  expect(result).not.toBe(true);expect(after).toEqual(state);expect(f.resume).not.toHaveBeenCalled();return;
+ }
+ expect(result).toBe(true);expect(f.resume).toHaveBeenCalledExactlyOnceWith(f.taskId);expect(f.starts()).toBe(1);
+ expect(after.document).toEqual(state.document);expect(after.parent_allowance).toEqual(state.parent_allowance);
+ const recovered=after.operations.at(-1)!.provider_calls!.at(-1)!;
+ expect(recovered).toMatchObject({id,request_digest,status:"failed"});
+ if(storyboard)expect(after.operations.at(-1)!.provider_calls![0]).toEqual(savedImage);
+ expect(JSON.parse(new TextDecoder().decode((await resolve(recovered.result_ref!)).bytes))).toMatchObject({
+  kind:"creation-provider-local-failure",call_id:id,rejection:{reason:storyboard?"legacy-openai-image-multipart-overflow":"legacy-openai-image-multipart-line-feed",disposition:"local-unsent"},
+ });
+});
+
 it.each(["exact","unknown","forged","drift"] as const)("resumes prepared assets only with proven local-unsent speech (%s)",async mode=>{
  const f=await fixture(true),records=new Map<string,Uint8Array>(),resources={putJson:async(task_id:string,value:unknown)=>{const digest=hash(value),id=`res_${digest.slice(0,26)}`;records.set(id,new TextEncoder().encode(canonicalCreationValue(value)));return resourceRefSchema.parse({schema_version:1,task_id,id,digest});},resolve:async(ref:import("@onepix/domain").ResourceRef,_active:AbortSignal)=>{const bytes=records.get(ref.id);if(!bytes)throw Error("missing fixture receipt");return{bytes};}},correlation_id=`correlation_${"s".repeat(26)}`;
  const result=await resources.putJson(f.taskId,{original:"image-result"}),request_digest="d".repeat(64),call_id=`provider_${hash({task_id:f.taskId,capability:"speech",correlation_id}).slice(0,48)}`;
@@ -99,6 +151,76 @@ it.each(["exact","unknown","forged","drift"] as const)("resumes prepared assets 
  const before=(await f.entry.sessions.get(f.id))!,checkpoint=structuredClone(f.checkpoint()),resumed=await f.entry.resumePreparedPipeline(f.id,f.taskId,signal(),f.accepted).catch((error:unknown)=>error);
  if(mode==="exact"){expect(resumed).toBe(true);expect(f.resume).toHaveBeenCalledExactlyOnceWith(f.taskId);const after=(await f.entry.sessions.get(f.id))!;expect(after.operations.at(-1)!.provider_calls).toEqual(before.operations.at(-1)!.provider_calls);expect(after.parent_allowance).toEqual(before.parent_allowance);expect(after.document).toEqual(before.document);expect(f.checkpoint()).toEqual(checkpoint);expect(f.starts()).toBe(1);}
  else{expect(resumed).not.toBe(true);expect(f.resume).not.toHaveBeenCalled();expect(await f.entry.sessions.get(f.id)).toEqual(before);}
+});
+
+it.each(["asset", "storyboard", "unknown", "changed-proof", "interrupted-handoff", "other-provider"] as const)("resumes the original image stage only with a modern local refusal (%s)", async mode => {
+ const selectedImage = mode === "other-provider" ? alternateImageSelection : imageSelection;
+ const f = await fixture(mode === "other-provider" ? "alternate-image" : "image"), resources = new Map<string, Uint8Array>();
+ const retain = (value: unknown) => {
+  const digest = hash(value), id = `res_${digest.slice(0, 26)}`;
+  resources.set(id, new TextEncoder().encode(canonicalCreationValue(value)));
+  return resourceRefSchema.parse({ schema_version: 1, id, digest, task_id: f.taskId });
+ };
+ const resolve = async (ref: import("@onepix/domain").ResourceRef) => {
+  const bytes = resources.get(ref.id);
+  if (!bytes) throw Error("No original image resource");
+  return { bytes };
+ };
+ f.dependencies.inputs = { resolve, verify: async ref => { await resolve(ref); } };
+ const prior = retain({ asset: "original" });
+ const request = imageGenerationRequestSchema.parse({
+  task_id: f.taskId, correlation_id: `correlation_${"x".repeat(26)}`, selection: selectedImage,
+  prompt: "Original opening view", width: 1280, height: 720, inputs: [{ kind: "reference_image", resource: prior }], parameters: {},
+ });
+ const request_digest = hash(request), provider_snapshot_digest = f.admission.provider_snapshot!.digest;
+ const id = `provider_${hash({ task_id: f.taskId, capability: "image", correlation_id: request.correlation_id }).slice(0, 48)}`;
+ const refusal = retain({
+  schema_version: 1, kind: "creation-provider-local-failure", call_id: id, request_digest, provider_task_id: f.taskId, provider_snapshot_digest,
+  rejection: { schema_version: 1, kind: "native-provider-preflight-rejection", disposition: "local-unsent", capability: "image",
+   adapter: { id: "openai-image", version: "1.0.0" }, ...selectedImage, correlation_id: request.correlation_id,
+   phase: "configure", code: "CONFIG_INVALID", retryable: false, reason: "provider_credential_unavailable",
+   request_digest: mode === "changed-proof" ? "d".repeat(64) : request_digest, task_id: f.taskId },
+ });
+ const error = { code: "CONFIG_MISSING" as const, message: "Vision provider configuration or request is invalid (phase: configure)", retryable: false };
+ const storyboard = mode === "storyboard", stage = storyboard ? "plan_storyboards" : "prepare_assets";
+ const imageRequestForRecovery = vi.fn(async () => request);
+ f.dependencies.productionRequests = { legacyImageEditRequest: async () => { throw Error("Legacy request path"); }, imageRequestForRecovery };
+ const started = { pipeline_id: "short-drama", pipeline_version: "1.0.0" };
+ f.dependencies.events = { read: async () => [
+  { type: "pipeline.started", ...started }, { type: "stage.started", stage }, { type: "pipeline.failed", error },
+ ].map((event, sequence) => taskEventRecordSchema.parse({ schema_version: 1, kind: "pipeline", task_id: f.taskId,
+  journal_sequence: sequence, event: { ...event, schema_version: 1, sequence, timestamp: now },
+ })) };
+ const state = (await f.entry.sessions.get(f.id))!, revision = state.revision, operation = state.operations.at(-1)!;
+ const identity = { capability: "image" as const, provider_task_id: f.taskId, provider_snapshot_digest, estimated_cost: { kind: "unknown" as const }, created_at: now, updated_at: now };
+ operation.provider_calls = [
+  { ...identity, id: "previous_asset", request_digest: "a".repeat(64), status: "succeeded", result_ref: prior },
+  { ...identity, id, request_digest, ...(mode === "unknown" ? { status: "unknown" } : { status: "failed", result_ref: refusal }) },
+ ];
+ operation.outcome = { status: "failed", error: { code: error.code, retryable: false } };
+ state.revision++;
+ await f.entry.sessions.store.save(state, revision);
+ f.runs.set(f.taskId, { ...f.runs.get(f.taskId)!, error });
+ f.setCheckpoint({ ...f.checkpoint(), completed_stage: storyboard ? "synthesize_dialogue" : "resolve_screenplay", next_stage: stage,
+  context: { ...f.checkpoint().context, screenplay: prior, ...(storyboard ? { assets: prior, dialogue: prior } : {}) },
+ });
+ if (mode === "interrupted-handoff") {
+  await expect(f.entry.resumePreparedPipeline(f.id, f.taskId, signal(), async () => { throw Error("Interrupted before the kernel resumed"); })).rejects.toThrow("Interrupted before the kernel resumed");
+  expect(f.runs.get(f.taskId)?.status).toBe("failed");
+  expect((await f.entry.sessions.get(f.id))?.operations.at(-1)?.status).toBe("running");
+ }
+ const result = await f.entry.resumePreparedPipeline(f.id, f.taskId, signal(), f.accepted).catch((cause: unknown) => cause);
+ if (mode === "asset" || mode === "storyboard" || mode === "interrupted-handoff") {
+  expect(result).toBe(true);
+  expect(f.resume).toHaveBeenCalledExactlyOnceWith(f.taskId);
+  expect(imageRequestForRecovery.mock.calls.length).toBeGreaterThan(0);
+  expect((await f.entry.sessions.get(f.id))?.operations.at(-1)?.provider_calls).toEqual(operation.provider_calls);
+ } else {
+  expect(result).not.toBe(true);
+  if (mode === "other-provider") expect(imageRequestForRecovery).not.toHaveBeenCalled();
+  expect(f.resume).not.toHaveBeenCalled();
+  expect(await f.entry.sessions.get(f.id)).toEqual(state);
+ }
 });
 
 it("resumes the same approved native setup checkpoint without provider effects or replacement authority",async()=>{

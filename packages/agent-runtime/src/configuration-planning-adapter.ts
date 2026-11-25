@@ -147,7 +147,7 @@ export class OpenAiAgentsConfigurationPlanningAdapter implements AgentConfigurat
       if (candidate.budget.max_tool_calls < candidate.steps.length) {
         throw new Error("Agent configuration proposal has an insufficient tool budget");
       }
-      return await createAgentConfigurationPlan({ ...candidate, steps: normalizedSteps });
+      return await createAgentConfigurationPlan({ ...candidate, budget: request.budget, steps: normalizedSteps });
     } catch (error) {
       if (isAbortError(error)) throw error;
       if (
@@ -227,10 +227,11 @@ function assertRequestBinding(
   },
   request: AgentConfigurationPlanningRequestV1,
 ): void {
+  const budget = { ...candidate.budget, max_cost_microunits: request.budget.max_cost_microunits };
   if (
     candidate.catalog_digest !== request.catalog.catalog_digest ||
     candidate.goal !== request.goal ||
-    JSON.stringify(candidate.budget) !== JSON.stringify(request.budget)
+    JSON.stringify(budget) !== JSON.stringify(request.budget)
   ) throw new Error("Agent configuration proposal drifted from its trusted request");
 }
 

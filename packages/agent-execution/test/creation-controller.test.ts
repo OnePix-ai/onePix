@@ -6,6 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import * as execution from "../src/index.js";
 import * as persistence from "../../persistence/src/index.js";
 import { CreationSessionService } from "@onepix/application";
+import { matchesCreationAdmissionJournal } from "@onepix/agent-contracts";
 import { catalogFixture } from "../../agent-contracts/test/creation-catalog-fixture.js";
 import { creationFixture } from "../../application/test/creation-fixture.js";
 const roots: string[] = [];
@@ -319,7 +320,7 @@ it("replaying a delivered message cannot invalidate a later review", async () =>
   await controller.send(input);
   expect((await sessions.get(id))?.session.pending_review?.id).toBe("new_review");
 });
-it.each(["idle","not-sent","ordinary-failure","unknown","later-intent","interleaved-edit","charged-time","concurrent","superseded-approval"] as const)("executes the exact stored displayed plan only after a settled, unchanged creator (%s)", async situation => {
+it.each(["idle","legacy monetary caps","call-count-overflow","not-sent","ordinary-failure","unknown","later-intent","interleaved-edit","charged-time","concurrent","superseded-approval","blocked-continue","changed-continue","superseded-continue"] as const)("executes the exact stored displayed plan only after a settled, unchanged creator (%s)", async situation => {
   const root = await mkdtemp(join(tmpdir(), "creation-plan-"));
   roots.push(root);
   const sessions = new CreationSessionService({
@@ -409,15 +410,19 @@ it.each(["idle","not-sent","ordinary-failure","unknown","later-intent","interlea
     return journal.append({schema_version:2,task_session_id:id,document_revision:document.revision,stage:"brief",event_id,
       sequence:head?.event_count??0,timestamp:clock.now().toISOString(),payload},head?.revision??null);
   };
+  const continueRecovery = ["blocked-continue", "changed-continue", "superseded-continue"].includes(situation);
   if (situation !== "idle") {
     await write("start",{type:"continuation.start",continuation_id,model_call_limit:2,tool_call_limit:2,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
-    await write("req",{type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
-    await write("reserve",{type:"execution.time.reserve",continuation_id,call_event_id:"req",kind:"model",reserved_ms:5000});
-    if(situation==="interleaved-edit") await write("edit",{type:"control.notice",text:"Stop the current step"});
-    await write("settle",{type:"execution.time.settle",continuation_id,call_event_id:"req",elapsed_ms:situation==="charged-time"?1:0});
-    await write("fail",{type:situation==="unknown"?"model.unknown":"model.failure",continuation_id,request_event_id:"req",
-      message:situation==="ordinary-failure"?"Provider unavailable":"Model request was not sent: execution ownership lost"});
-    if(situation==="later-intent") await write("edit",{type:"user.message",text:"Changed the scene"});
+    if (continueRecovery) await write("reply", { type: "continuation.yield", continuation_id, reason: "reply" });
+    else {
+      await write("req",{type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
+      await write("reserve",{type:"execution.time.reserve",continuation_id,call_event_id:"req",kind:"model",reserved_ms:5000});
+      if(situation==="interleaved-edit") await write("edit",{type:"control.notice",text:"Stop the current step"});
+      await write("settle",{type:"execution.time.settle",continuation_id,call_event_id:"req",elapsed_ms:situation==="charged-time"?1:0});
+      await write("fail",{type:situation==="unknown"?"model.unknown":"model.failure",continuation_id,request_event_id:"req",
+        message:situation==="ordinary-failure"?"Provider unavailable":"Model request was not sent: execution ownership lost"});
+      if(situation==="later-intent") await write("edit",{type:"user.message",text:"Changed the scene"});
+    }
   }
   const controller = new execution.CreationController({
     sessions,clock,admissions,journal,
@@ -438,8 +443,8 @@ it.each(["idle","not-sent","ordinary-failure","unknown","later-intent","interlea
             resources: [],
             models: [],
             budget: {
-              max_calls: 1,
-              max_cost_microunits: 100
+              max_calls: situation === "call-count-overflow" ? 2 : 1,
+              max_cost_microunits: situation === "legacy monetary caps" ? 101 : 100
             },
             estimated_cost: {
               kind: "known",
@@ -491,6 +496,37 @@ it.each(["idle","not-sent","ordinary-failure","unknown","later-intent","interlea
     ...request,
     plan_revision: 4
   })).rejects.toThrow("plan_approval_mismatch");
+  if(situation==="call-count-overflow"){
+    await expect(controller.approvePlan(request)).rejects.toThrow("plan_approval_mismatch");
+    expect(submits).toBe(0);
+    return;
+  }
+  if (continueRecovery) {
+    const setPolicy = sessions.setPolicy.bind(sessions);
+    sessions.setPolicy = async (...args) => { await setPolicy(...args); throw Error("host_stopped"); };
+    await expect(controller.approvePlan(request)).rejects.toThrow("host_stopped");
+    sessions.setPolicy = setPolicy;
+    const approved = (await sessions.get(id))!;
+    expect(approved.operations).toEqual([]);
+    for (const [index, suffix] of ["x", "y"].entries()) {
+      const operation_id = `task_session_operation_${suffix.repeat(26)}`;
+      const continueRequest = { document_revision: document.revision, expected_revision: approved.revision + Number(situation === "changed-continue"), operation_id, schema_version: 1, task_session_id: id };
+      await controller.recordIntent({ task_session_id: id, operation_id, text: `Continue creation: ${JSON.stringify(continueRequest)}`, restart_recovery: true });
+      if (index === 0) await write("resume", { type: "continuation.resume", continuation_id, reason: "authorized_work_progression" });
+      await controller.recordIntent({ task_session_id: id, operation_id: `${operation_id}:blocked:creation_stage_plan_original_missing`, text: "Creation capability unavailable: creation_stage_plan_original_missing" });
+    }
+    if (situation === "superseded-continue") await write("new_edit", { type: "user.message", text: "Changed the approved scene" });
+    if (situation !== "blocked-continue") {
+      await expect(controller.approvePlan(request)).rejects.toThrow("admission_intent_changed");
+      expect(submits).toBe(0);
+      return;
+    }
+    await expect(controller.approvePlan(request)).resolves.toMatchObject({ id: request.operation_id, status: "running" });
+    await controller.approvePlan(request);
+    expect(submits).toBe(1);
+    expect(await matchesCreationAdmissionJournal(journal, (await admissions.get(request.operation_id))!, await journal.readHead(id))).toBe(true);
+    return;
+  }
   if (situation === "ordinary-failure" || situation === "unknown" || situation === "later-intent" || situation === "interleaved-edit" || situation === "charged-time") {
     await expect(controller.approvePlan(request)).rejects.toThrow("creation_continuation_active");
     expect(submits).toBe(0);
@@ -534,6 +570,9 @@ it.each(["idle","not-sent","ordinary-failure","unknown","later-intent","interlea
         }
       }
     }
+  });
+  if(situation==="legacy monetary caps")expect(await admissions.get("plan_1")).toMatchObject({
+    budget:{max_calls:1,max_cost_microunits:101},source:{bundle:{plan:{budget:{max_cost_microunits:100}}}}
   });
 });
 it("continues the real creator loop and switches future review policy without fabricating an approval", async () => {

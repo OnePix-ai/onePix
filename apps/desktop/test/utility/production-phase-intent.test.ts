@@ -198,3 +198,38 @@ it("retains approved short-drama checkpoint authority for the exact original Con
     payload: { type: "user.message", text: "Change the scene" },
   }], state, { ...head, revision: 2, event_count: 2 })).toThrow("production_phase_unconsumed_intent");
 });
+
+it.each(["approved_plan","direct"] as const)("retains %s short-drama production only for the original local resume receipt", async kind => {
+  const {compositionDigest:digest}=await import("../../src/utility/media/creation-composition-authority.js");
+  const h=phaseFeedbackFixture();
+  const pipelineRequest={...h.parent.request,pipeline_id:"short-drama"};
+  const parent={...h.parent,source:{kind},request:pipelineRequest,input_digest:digest(pipelineRequest),intent_journal_revision:0};
+  const state={...h.state,revision:9,
+    operations:[{id:parent.operation_id,status:"running",dispatched_at:"2026-10-01T00:00:01Z"}],
+    production_phase:{...h.state.production_phase,
+      proof:{...h.state.production_phase.proof,request_digest:parent.input_digest},
+      production:{work:{id:h.state.document.id,revision:h.state.document.revision}},
+    },
+  };
+  const request={schema_version:1,task_session_id:parent.task_session_id,operation_id:`task_session_operation_${"d".repeat(26)}`,
+    expected_revision:8,document_revision:state.document.revision};
+  const receipt={...h.events[0]!,event_id:`control_${digest(request.operation_id)}`,timestamp:"2026-10-01T00:00:02Z",
+    payload:{type:"local.production.resume.accepted" as const,request_digest:digest(request),position_digest:digest("stopped"),
+      operation_id:request.operation_id,expected_revision:request.expected_revision,task_id:parent.task_id,
+      pipeline_operation_id:parent.operation_id,admission_digest:digest(parent)},
+  };
+  const verify=(events:typeof h.events)=>api.assertProductionPhaseIntent(parent as never,state as never,events,
+    {...h.head(),revision:events.length,event_count:events.length});
+  expect(()=>verify([receipt])).not.toThrow();
+  for(const invalid of [
+    {...receipt,event_id:"different_receipt"},
+    {...receipt,document_revision:receipt.document_revision+1},
+    {...receipt,payload:{...receipt.payload,task_id:"task_foreign"}},
+    {...receipt,payload:{...receipt.payload,pipeline_operation_id:"foreign_pipeline"}},
+    {...receipt,payload:{...receipt.payload,admission_digest:digest("foreign")}},
+    {...receipt,payload:{...receipt.payload,request_digest:digest("changed")}},
+    {...receipt,payload:{...receipt.payload,position_digest:"malformed"}},
+  ])expect(()=>verify([invalid])).toThrow("production_phase_unconsumed_intent");
+  expect(()=>verify([receipt,{...receipt,sequence:1,event_id:"new_intent",payload:{type:"user.message",text:"Change the scene"}}]))
+    .toThrow("production_phase_unconsumed_intent");
+});

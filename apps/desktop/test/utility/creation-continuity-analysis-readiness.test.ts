@@ -26,13 +26,17 @@ function nativeFixture(){
  return{...h,entry,records,verify,list,read,cursor,checkNative:()=>entry.controller.dependencies.adoption!.requiresContinuityAnalysis!(h.admission as never,h.document)};
 }
 it("defers only an originally admitted visual review with three remaining original calls",()=>{const h=fixture();expect(h.check()).toBe(true);h.admission.budget.max_calls=7;expect(h.check()).toBe(false);});
-it.each(["scope","vision","snapshot","declaration","bounded","parent-limit","tool-limit","unverified-vision"] as const)("keeps normal completion when %s makes automatic continuity analysis unavailable",fault=>{
+it("keeps an authenticated continuity review eligible with legacy zero monetary fields",()=>{
+ const h=fixture(),legacy={cost_policy:{kind:"bounded",max_cost_microunits:0}};
+ Object.assign(h.admission.budget,legacy);Object.assign(h.state.parent_allowance,legacy);
+ expect(h.check()).toBe(true);
+});
+it.each(["scope","vision","snapshot","declaration","parent-limit","tool-limit","unverified-vision"] as const)("keeps normal completion when %s makes automatic continuity analysis unavailable",fault=>{
  const h=fixture();
  if(fault==="scope")Object.assign(h.admission,{analysis_scope:undefined});
  if(fault==="vision")Object.assign(h.admission.analysis_scope.selections,{vision:undefined});
  if(fault==="snapshot")h.admission.analysis_scope.snapshot.digest="f".repeat(64);
  if(fault==="declaration")h.document.continuity!.requirements=[];
- if(fault==="bounded")Object.assign(h.admission.budget,{cost_policy:{kind:"bounded",max_cost_microunits:100}});
  if(fault==="parent-limit")h.state.parent_allowance.max_calls=7;
  if(fault==="tool-limit")Object.assign(h.state.parent_allowance,{max_tool_calls:1}),Object.assign(h.state,{tool_calls:[{}]});
  if(fault==="unverified-vision"){Object.assign(h.admission.analysis_scope.snapshot.value.profiles[0]!.models[0]!,{verified:false});h.admission.analysis_scope.snapshot.digest=hash(h.admission.analysis_scope.snapshot.value);}
@@ -41,6 +45,19 @@ it.each(["scope","vision","snapshot","declaration","bounded","parent-limit","too
 it("wires the native adoption decision to the original admission without dispatching any effect",async()=>{
  const h=nativeFixture();expect(await h.checkNative()).toBe(true);expect(h.read).toHaveBeenCalledOnce();
  Object.assign(h.admission,{analysis_scope:undefined});expect(await h.checkNative()).toBe(false);
+});
+it("suppresses automatic continuity analysis for the locally recovered short-drama output",async()=>{
+ const h=nativeFixture(),video=h.document.artifacts.find(item=>item.kind==="video")!.content;
+ Object.assign(h.admission,{source:{kind:"approved_plan"},request:{pipeline_id:"short-drama",pipeline_version:"1.0.0"}});
+ const completedVideo=vi.spyOn(h.entry as unknown as {completedVideo(admission:unknown):Promise<{ref:unknown}>},"completedVideo").mockResolvedValue({ref:video});
+ const isLocalOnly=vi.fn(async()=>false);
+ Object.assign(h.entry.dependencies,{localProductionRecovery:{isLocalOnly}});
+ expect(await h.checkNative()).toBe(true);
+ isLocalOnly.mockResolvedValue(true);
+ completedVideo.mockClear();
+ expect(await h.checkNative()).toBe(false);
+ expect(isLocalOnly).toHaveBeenLastCalledWith(h.admission,expect.any(AbortSignal));
+ expect(completedVideo).not.toHaveBeenCalled();
 });
 it("keeps manual one-click completion on its existing path when no Agent runner can perform a follow-up",async()=>{
  const h=fixture(),forbidden=()=>{throw Error("No provider or quality effect");},entry=new DesktopCreationEntry({root:"/unused-continuity-readiness",clock:{now:()=>new Date("2026-10-02T00:00:00Z")},metadata:{get:async()=>({kind:"manual"})},analysis:{verify:forbidden},quality:{analysisSource:forbidden,publishAnalysis:forbidden}} as never);vi.spyOn(entry.sessions,"get").mockResolvedValue(h.state as never);

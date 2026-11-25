@@ -18,7 +18,7 @@ import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import type { DesktopCompletedCompositionPublication } from "../composition/completed-publication.js";
 import { creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
 import {createShortDramaDefinition,shortDramaContextSchema,standardContextSchema} from "@onepix/pipelines";
-import {verifyCreationProviderLocalUnsent,verifyCreationProviderRetryableRejection,type CreationLocalUnsentResolver} from "./creation-provider-local-unsent.js";
+import {legacyOpenAiImageMultipartFailure,verifyCreationProviderLocalUnsent,verifyCreationProviderRetryableRejection,type CreationLocalUnsentResolver} from "./creation-provider-local-unsent.js";
 import { canonicalJson } from "@onepix/agent-planning";
 import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, completedCreationVideo, completedCreationTranscription } from "./creation-output.js";
 import { createHash } from "node:crypto";
@@ -26,7 +26,7 @@ import { CreationController } from "@onepix/agent-execution";
 import { approvedTaskId } from "./creation-plan-entry.js";
 import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort, type CheckpointStore } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
-import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
+import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRefSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
 import { defaultCreationLocalToolPolicy, creationPlanInputSchema, matchesCreationAdmissionJournal, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import type { DefaultTaskCoordinator } from "@onepix/application";
@@ -61,7 +61,9 @@ export interface DesktopCreationEntryDependencies {
     submit(admission: CreationAdmissionV2): Promise<unknown>;
     lookup(admission: CreationAdmissionV2): Promise<unknown>;
     cancel(admission: CreationAdmissionV2): Promise<unknown>;
+    isPreparingApproval?(taskSessionId: string): boolean;
     verifyResume?(admission: CreationAdmissionV2): Promise<void>;
+    replayUnsubmitted?(admission: CreationAdmissionV2, signal: AbortSignal): Promise<boolean>;
     revalidateUnstarted?(admission: CreationAdmissionV2,signal:AbortSignal): Promise<void>;
     resume?(admission: CreationAdmissionV2): Promise<void>;
   };
@@ -74,7 +76,7 @@ export interface DesktopCreationEntryDependencies {
   };
   productionPhase?: {verifyVoice?(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,mode:"live"|"terminal"|"recovery",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
   providerRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
-  localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
+  localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;isLocalOnly(admission:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>};
   producerStageResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV2,signal:AbortSignal)=>Promise<void>;
   phaseResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV2,signal:AbortSignal)=>Promise<void>;
   phaseFeedbackReconcile?: (sessionId:import("@onepix/domain").TaskSessionId,signal:AbortSignal)=>Promise<boolean>;
@@ -82,9 +84,12 @@ export interface DesktopCreationEntryDependencies {
   quality?:Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"completed"|"current">&Partial<Pick<import("../composition/creation-quality.js").DesktopCreationQuality,"analysisSource"|"verifyAnalysisSource"|"publishAnalysis">>;
   completedWork?: (taskId:TaskId, signal:AbortSignal)=>Promise<import("@onepix/domain").CreationDocumentV2>;
   compositionPreparation?: import("../composition/preparation.js").DesktopCompositionPreparation;
+  productionRequests?: Pick<import("../short-drama/request-owner.js").NativeProductionRequestOwner, "legacyImageEditRequest"> &
+    Partial<Pick<import("../short-drama/request-owner.js").NativeProductionRequestOwner, "imageRequestForRecovery">>;
   inputs?: {
     verify(ref: ResourceRef): Promise<void>;
     resolve?: CreationLocalUnsentResolver;
+    retain?(taskId: TaskId, value: unknown): Promise<ResourceRef>;
   };
   resources?: {
     readonly signal?:AbortSignal;
@@ -164,6 +169,7 @@ export class DesktopCreationEntry {
       adoption: {
         requiresContinuityAnalysis:async(admission,document)=>{
           if(!this.controller.dependencies.runners||!d.analysis||!d.quality?.analysisSource||!d.quality.publishAnalysis)return false;
+          if(await this.isLocalProductionRecovery(admission))return false;
           if((await d.metadata.get(admission.task_session_id))?.kind!=="agent")return false;
           const cursor=(await this.journal.readHead(admission.task_session_id))?.continuation;
           if(!cursor||cursor.active_request||cursor.active_compaction||cursor.unknown_compaction||cursor.phase_feedback||cursor.conversation||cursor.model_call_limit!==null&&cursor.model_call_limit-cursor.model_calls<3||cursor.tool_call_limit!==null&&cursor.tool_call_limit-cursor.tool_calls<1)return false;
@@ -792,33 +798,82 @@ export class DesktopCreationEntry {
       this.#approvedPins.delete(admission.task_id);
     }
   }
+  /** Replay a retained approval that did not create a pipeline operation. */
+  async resumeUnsubmittedApproved(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted?: () => Promise<void>): Promise<boolean> {
+    const { tasks, ownership, approved } = this.dependencies;
+    const replay = approved?.replayUnsubmitted?.bind(approved);
+    const isPristine = tasks.isUnstartedApprovedWorkspace?.bind(tasks);
+    if (!ownership || !replay || !isPristine) return false;
+    return ownership.withSession(taskSessionId, signal, active => ownership.withTask(taskId, active, async owned => {
+      const admission = await this.originalAdmission(taskId);
+      if (admission?.source.kind !== "approved_plan" || admission.task_session_id !== taskSessionId ||
+          "kind" in admission.request || admission.series_parent || await tasks.loadRun(taskId) ||
+          !await isPristine(taskId)) return false;
+      const state = await this.sessions.get(taskSessionId);
+      if (!state || state.operations.some(row => row.id === admission.operation_id || ["prepared", "dispatched", "running", "unknown"].includes(row.status)) ||
+          state.session.scope !== admission.scope || state.session.project_id !== admission.project_id ||
+          originalDigest(state.document) !== originalDigest(admission.document) || await this.cancelled(admission)) return false;
+      const metadata = await this.dependencies.metadata.get(taskSessionId);
+      const workspace = await this.dependencies.workspaces.load(taskId);
+      if (metadata?.run_task_ids.at(-1) !== taskId || workspace?.task_id !== taskId ||
+          metadata.project_id !== admission.project_id || workspace.project_id !== admission.project_id ||
+          workspace.output_policy !== metadata.output_policy ||
+          (metadata.current_agent_session_id !== admission.source.bundle.agent_session_id &&
+            (admission.source.planning_origin !== "standalone" || metadata.current_agent_session_id !== undefined))) return false;
+      owned.throwIfAborted();
+      const resumed = await replay(admission, owned);
+      if (resumed) await accepted?.();
+      return resumed;
+    }));
+  }
+
   /** Resume a pristine setup or prepared checkpoint under its original approval. */
   async resumePreparedPipeline(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
     const { checkpoints, approved, tasks, inputs, productionPhase } = this.dependencies;
     if (!checkpoints || !approved?.resume || !inputs) return false;
     const run = await tasks.loadRun(taskId);
-    if (run?.status !== "failed" || !["standard","short-drama"].includes(run.pipeline_id) || !["WORKFLOW_FAILED","PROVIDER_REJECTED","PROVIDER_RATE_LIMITED"].includes(run.error?.code??"") ||
+    if (run?.status !== "failed" || !["standard","short-drama"].includes(run.pipeline_id) ||
         run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId) return false;
     const original = await this.originalAdmission(taskId);
     const checkpoint = await checkpoints.load(taskId);
     const standardPreparation = run.pipeline_id === "standard" && checkpoint?.completed_stage === "initialize_storyboard" && checkpoint.next_stage === "prepare_production";
     const beforeSetup = checkpoint?.completed_stage === null && checkpoint.next_stage === "setup_environment";
+    const imageStage = run.pipeline_id === "short-drama" && run.error?.code === "CONFIG_MISSING" && !run.error.retryable &&
+      ["Vision provider configuration or request is invalid (phase: connect)",
+       "Vision provider configuration or request is invalid (phase: configure)"].includes(run.error.message)
+      ? checkpoint?.completed_stage === "resolve_screenplay" && checkpoint.next_stage === "prepare_assets" ? "prepare_assets"
+        : checkpoint?.completed_stage === "synthesize_dialogue" && checkpoint.next_stage === "plan_storyboards" ? "plan_storyboards" : undefined
+      : undefined;
+    const legacyImage = imageStage && run.error?.message === "Vision provider configuration or request is invalid (phase: connect)";
     const beforeDialogue = checkpoint?.completed_stage === "prepare_assets" && checkpoint.next_stage === "synthesize_dialogue";
     const beforeProduction = checkpoint?.completed_stage === "plan_storyboards" && checkpoint.next_stage === "prepare_production";
     const beforeVideo = checkpoint?.completed_stage === "prepare_production" && checkpoint.next_stage === "produce_assets";
     const standardProduction = run.pipeline_id === "standard" && beforeVideo;
     if (run.pipeline_id === "standard" && !standardPreparation && !standardProduction) return false;
-    const expectedErrors = standardProduction ? ["WORKFLOW_FAILED", "PROVIDER_RATE_LIMITED"] : [beforeDialogue ? "PROVIDER_REJECTED" : "WORKFLOW_FAILED"];
+    const expectedErrors = standardProduction ? ["WORKFLOW_FAILED", "PROVIDER_RATE_LIMITED"] : [imageStage ? "CONFIG_MISSING" : beforeDialogue ? "PROVIDER_REJECTED" : "WORKFLOW_FAILED"];
     if (!original || original.source.kind !== "approved_plan" || original.series_parent || !checkpoint?.original_request ||
-        !standardPreparation && !beforeSetup && !beforeDialogue && !beforeProduction && !beforeVideo || Object.keys(checkpoint.external_task_refs).length ||
+        !standardPreparation && !beforeSetup && !imageStage && !beforeDialogue && !beforeProduction && !beforeVideo || Object.keys(checkpoint.external_task_refs).length ||
         !expectedErrors.includes(run.error?.code ?? "") ||
         checkpoint.request_sha256 !== original.input_digest || hash(checkpoint.original_request) !== hash(original.request)) return false;
-    const state = await this.sessions.get(taskSessionId);
-    const operation = state?.operations.at(-1);
+    let state = await this.sessions.get(taskSessionId);
+    let operation = state?.operations.at(-1);
     const calls = operation?.provider_calls;
-    if (!state || !operation || operation.id !== original.operation_id || operation.status !== "failed" ||
+    // The original run can still be stopped when the host exits after accepting recovery.
+    const interruptedImageHandoff = Boolean(imageStage && !legacyImage && operation?.status === "running" &&
+      operation.outcome?.status === "running" && operation.outcome.provider_receipt === taskId);
+    if (!state || !operation || operation.id !== original.operation_id || operation.status !== "failed" && !interruptedImageHandoff ||
         (beforeVideo ? !productionPhase || !state.production_phase?.production : hash(state.document) !== hash(original.document))) return false;
-    if (standardPreparation || beforeSetup) {
+    const unresolved=imageStage?calls?.filter(call=>call.status!=="succeeded"):undefined;
+    const refusedImageCall=unresolved?.[0];
+    if (imageStage) {
+      if (!refusedImageCall || unresolved?.length!==1 || legacyImage&&imageStage==="prepare_assets"&&calls?.length!==1 ||
+          refusedImageCall.capability!=="image" || refusedImageCall.provider_task_id!==taskId ||
+          refusedImageCall.provider_snapshot_digest !== original.provider_snapshot?.digest || refusedImageCall.actual_cost_microunits !== undefined ||
+          !(legacyImage && refusedImageCall.status === "unknown" && !refusedImageCall.result_ref ||
+            refusedImageCall.status === "failed" && refusedImageCall.result_ref?.task_id === taskId) ||
+          calls?.some(call=>call!==refusedImageCall&&(!["image","speech"].includes(call.capability)||call.provider_task_id!==taskId||
+            call.provider_snapshot_digest!==original.provider_snapshot?.digest||call.result_ref?.task_id!==taskId))) return false;
+    } else if (standardPreparation || beforeSetup) {
       if (calls?.length) return false;
     } else {
       const recoverableCalls = calls?.length && calls.every(call => {
@@ -834,12 +889,14 @@ export class DesktopCreationEntry {
     if (standardProduction && ((!textOnlyPreflight && (!inputs.resolve || !calls?.some(call => call.status === "failed"))) || !state.production_phase?.checkpoint ||
         hash(state.production_phase.checkpoint) !== hash(checkpoint))) return false;
     let verifyPreparation: (() => Promise<void>) | undefined;
-    if (standardPreparation || standardProduction || beforeSetup || beforeDialogue) {
+    let legacyImageRejection: ReturnType<typeof legacyOpenAiImageMultipartFailure> | undefined;
+    if (standardPreparation || standardProduction || beforeSetup || imageStage || beforeDialogue) {
       if (!approved.verifyResume || !original.provider_snapshot || "kind" in original.request || original.request.pipeline_id !== run.pipeline_id ||
           run.task_id !== taskId || run.origin.operation_id !== operation.id || original.task_id !== taskId || original.task_session_id !== taskSessionId ||
           checkpoint.task_id !== taskId || checkpoint.pipeline_id !== run.pipeline_id || checkpoint.pipeline_version !== run.pipeline_version ||
-          run.pipeline_version !== original.request.pipeline_version || operation.outcome?.status !== "failed" || operation.outcome.error?.code !== run.error?.code ||
-          state.operations.some(row => row.id !== operation.id && (["dispatched", "running", "unknown"].includes(row.status) ||
+          run.pipeline_version !== original.request.pipeline_version ||
+          !interruptedImageHandoff && (operation.outcome?.status !== "failed" || operation.outcome.error?.code !== run.error?.code) ||
+          state.operations.some(row => row.id !== original.operation_id && (["dispatched", "running", "unknown"].includes(row.status) ||
             row.provider_calls?.some(call => call.provider_task_id === taskId)))) return false;
       const reference = original.provider_snapshot;
       let verifyCheckpoint: ((snapshot: ProviderConfigSnapshot) => Promise<void>) | undefined;
@@ -870,9 +927,40 @@ export class DesktopCreationEntry {
       } else {
         const context = shortDramaContextSchema.safeParse(checkpoint.context);
         if (!context.success) return false;
+        const drama=shortDramaPipelineInputSchema.parse(original.request.input);
         const initial = await createShortDramaDefinition({provider_snapshot:{provider_snapshot_id:reference.id,provider_snapshot_sha256:reference.id.slice("provider_snapshot_".length)}})
-          .createContext(shortDramaPipelineInputSchema.parse(original.request.input), {taskId} as never);
+          .createContext(drama, {taskId} as never);
         if(beforeSetup){if(hash(context.data)!==hash(initial))return false;}
+        else if(imageStage && refusedImageCall){
+          const storyboard=imageStage==="plan_storyboards";
+          const reason=storyboard?"legacy-openai-image-multipart-overflow":"legacy-openai-image-multipart-line-feed";
+          const {prepared_style:_style,prepared_recipes:_recipes,screenplay,assets,dialogue,...remaining}=context.data;
+          const events=this.dependencies.events,requests=this.dependencies.productionRequests;
+          if(!screenplay||(storyboard?!assets||!dialogue:assets||dialogue)||hash({...remaining,screenplay:null,assets:null,dialogue:null})!==hash(initial)||
+              !events||!requests||!inputs.resolve||legacyImage&&!inputs.retain||!legacyImage&&!requests.imageRequestForRecovery)return false;
+          const selected=(storyboard?drama.storyboard:drama.asset_preparation.image)?.selection;
+          if(selected?.provider_id !== "openai-image")return false;
+          verifyCheckpoint=async snapshot=>{
+            const records=(await events.read(taskId)).filter(record=>record.task_id===taskId&&record.kind==="pipeline");
+            const end=records.at(-1),stage=records.findLast(record=>record.kind==="pipeline"&&(record.event.type==="stage.started"||record.event.type==="stage.completed"));
+            const start=records[0],stageEvents=records.filter(record=>record.kind==="pipeline"&&
+              (record.event.type==="stage.started"||record.event.type==="stage.completed")&&record.event.stage===imageStage);
+            if(start?.kind!=="pipeline"||start.event.type!=="pipeline.started"||start.event.pipeline_id!==run.pipeline_id||start.event.pipeline_version!==run.pipeline_version||
+                legacyImage&&(!storyboard&&records.some(record=>record.kind==="pipeline"&&record.event.type==="pipeline.resumed")||stageEvents.length!==1)||
+                end?.kind!=="pipeline"||end.event.type!=="pipeline.failed"||hash(end.event.error)!==hash(run.error)||stage?.kind!=="pipeline"||stage.event.type!=="stage.started"||stage.event.stage!==imageStage)throw Error("creation_original_run_not_resumable");
+            const nodeKind=storyboard?"storyboard":"asset-view";
+            const request=legacyImage ? await requests.legacyImageEditRequest(original,refusedImageCall,signal,nodeKind)
+              : await requests.imageRequestForRecovery!(original,refusedImageCall,signal,nodeKind);
+            if(hash(request.selection)!==hash(selected))throw Error("creation_provider_selection_invalid");
+            if(legacyImage)legacyImageRejection=legacyOpenAiImageMultipartFailure(refusedImageCall,snapshot,request,reason);
+            if(refusedImageCall.status==="failed")await verifyCreationProviderLocalUnsent({call:refusedImageCall,snapshot,request,resolve:inputs.resolve!,...(legacyImage?{expectedLegacyReason:reason}:{expectedOpenAiImage:true})},signal);
+            await inputs.verify(screenplay);
+            if(assets)await inputs.verify(assets);
+            if(dialogue)await inputs.verify(dialogue);
+            for(const call of calls??[])if(call!==refusedImageCall)await inputs.verify(call.result_ref!);
+            for(const input of request.inputs)await inputs.verify(resourceRefSchema.parse(input.resource));
+          };
+        }
         else{
           const {prepared_style:_style,prepared_recipes:_recipes,...remaining}=context.data;
           if(!remaining.screenplay||!remaining.assets||hash({...remaining,screenplay:null,assets:null})!==hash(initial))return false;
@@ -895,21 +983,33 @@ export class DesktopCreationEntry {
       };
       await verifyPreparation();
     }
+    const capability=operation.capability;
     const service = new CreationOperationService({ admission: this.recoveryAdmission(), store: this.sessions.store, clock: this.dependencies.clock,
       ...(beforeVideo && productionPhase ? { verifyProviderPhase: (state: import("@onepix/application").CreationStateV2) => productionPhase.verify(original, state, "recovery", signal) } : {}),
       authorization: { resolve: async () => ({ scope: original.scope, ...(original.project_id ? { project_id: original.project_id } : {}),
-        capabilities: [operation.capability], ...creationAdmissionAuthorization(original) }) },
+        capabilities: [capability], ...creationAdmissionAuthorization(original) }) },
       port: { id: "desktop_pipeline", supports_idempotency_lookup: false, submit: async () => { throw Error("creation_provider_outer_submit_forbidden"); }, lookup: async () => ({ status: "unknown" }) },
     });
+    if(refusedImageCall?.status==="unknown"){
+      if(!legacyImageRejection||!inputs.retain||await this.cancelled(original)||
+          (await this.sessions.get(taskSessionId))?.revision!==state.revision||hash(await tasks.loadRun(taskId))!==hash(run)||hash(await checkpoints.load(taskId))!==hash(checkpoint))return false;
+      const result_ref=await inputs.retain(taskId,legacyImageRejection);
+      await service.settleProviderCall({task_session_id:taskSessionId,operation_id:operation.id,call_id:refusedImageCall.id,request_digest:refusedImageCall.request_digest,status:"failed",result_ref});
+      state=await this.sessions.get(taskSessionId);
+      operation=state?.operations.at(-1);
+      if(!state||operation?.id!==original.operation_id)return false;
+    }
+    const stoppedRevision=state.revision;
+    const stoppedOperation=operation;
     await service.beginNativePipelineRecovery({ task_session_id: taskSessionId, operation_id: operation.id, provider_task_id: taskId }, async (current, owned) => {
       signal.throwIfAborted();
-      if (current.revision !== state.revision || originalDigest(owned) !== originalDigest(operation) || hash(await tasks.loadRun(taskId)) !== hash(run) ||
+      if (current.revision !== stoppedRevision || originalDigest(owned) !== originalDigest(stoppedOperation) || hash(await tasks.loadRun(taskId)) !== hash(run) ||
           hash(await checkpoints.load(taskId)) !== hash(checkpoint) || await this.cancelled(original)) throw Error("creation_original_run_not_resumable");
       if (verifyPreparation) {
         if (hash(await this.originalAdmission(taskId)) !== hash(original)) throw Error("creation_original_run_not_resumable");
         await verifyPreparation();
       }
-      if(!beforeDialogue && !standardProduction)for (const call of calls ?? []) await inputs.verify(call.result_ref!);
+      if(!imageStage && !beforeDialogue && !standardProduction)for (const call of calls ?? []) await inputs.verify(call.result_ref!);
       signal.throwIfAborted();
     });
     await accepted();
@@ -1127,6 +1227,63 @@ export class DesktopCreationEntry {
     const admission=await this.originalAdmission(taskId);if(!admission)throw Error("creation_original_operation_unavailable");
     return owner.withSession(admission.task_session_id,new AbortController().signal,signal=>owner.withTask(taskId,signal,active=>this.resumeOwned(taskId,expectedSessionId,active)));
   }
+  /** An unreadable original recovery marker cannot grant a new automatic model dispatch. */
+  async isLocalProductionRecovery(admission:CreationAdmissionV2,signal=this.dependencies.resources?.signal??new AbortController().signal):Promise<boolean>{
+    if("kind" in admission.request||admission.request.pipeline_id!=="short-drama")return false;
+    try{return await this.dependencies.localProductionRecovery?.isLocalOnly(admission,signal)??false;}
+    catch{signal.throwIfAborted();return true;}
+  }
+  async resumeStoppedDramaLocal(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
+    const { ownership } = this.dependencies;
+    const resume = async (active: AbortSignal) => {
+      const admission = await this.originalAdmission(taskId);
+      return admission?.task_session_id === taskSessionId && await this.resumeStoppedDramaLocalOwned(admission, active, accepted);
+    };
+    return ownership ? ownership.withSession(taskSessionId, signal, active => ownership.withTask(taskId, active, resume)) : resume(signal);
+  }
+  private async resumeStoppedDramaLocalOwned(admission: CreationAdmissionV2, signal: AbortSignal, accepted?: () => Promise<void>): Promise<boolean> {
+    const { task_id: taskId, task_session_id: sessionId, operation_id: operationId } = admission;
+    if ("kind" in admission.request || admission.request.pipeline_id !== "short-drama" ||
+        !["approved_plan", "stage", "direct"].includes(admission.source.kind) ||
+        admission.batch_parent || admission.batch_budget_owner || admission.series_parent) return false;
+    const { tasks, checkpoints, localProductionRecovery, approved, kernel } = this.dependencies;
+    const checkpoint = await checkpoints?.load(taskId);
+    if (checkpoint?.task_id !== taskId || checkpoint.pipeline_id !== "short-drama" ||
+        !(checkpoint.completed_stage === "produce_assets" && checkpoint.next_stage === "post_production" ||
+          checkpoint.completed_stage === "post_production" && checkpoint.next_stage === "finalize")) return false;
+    const run = await tasks.loadRun(taskId);
+    if (!run || run.task_id !== taskId || run.pipeline_id !== "short-drama" ||
+        run.pipeline_version !== admission.request.pipeline_version || !["failed", "interrupted"].includes(run.status) || run.origin?.kind !== "creation" ||
+        run.origin.operation_id !== operationId || run.origin.task_session_id !== sessionId) return false;
+    const operation = (await this.sessions.get(sessionId))?.operations.find(row => row.id === operationId);
+    const calls = operation?.provider_calls;
+    if (!operation?.dispatched_at || operation.cancel_requested_at || !["failed", "unknown", "running", "dispatched"].includes(operation.status) ||
+        !calls?.some(call => call.capability === "video") ||
+        !calls.every(call => call.provider_task_id === taskId && call.status === "succeeded" && call.result_ref?.task_id === taskId)) return false;
+    const resume = admission.source.kind === "approved_plan"
+      ? (approved?.resume ? () => approved.resume!(admission) : undefined)
+      : (kernel.resume ? () => kernel.resume!(taskId) : undefined);
+    if (!resume) throw Error("creation_original_resume_unavailable");
+    if (!localProductionRecovery) throw Error("creation_local_production_recovery_unavailable");
+    await localProductionRecovery.resumeOwner(admission, signal);
+    const state = await this.sessions.get(sessionId);
+    const current = state?.operations.find(row => row.id === operationId);
+    if (!current?.dispatched_at || !["running", "dispatched"].includes(current.status) || current.cancel_requested_at ||
+        hash(current.provider_calls) !== hash(calls) || await this.cancelled(admission) ||
+        hash(await tasks.loadRun(taskId)) !== hash(run) || hash(await checkpoints?.load(taskId)) !== hash(checkpoint)) {
+      throw Error("creation_original_run_not_resumable");
+    }
+    signal.throwIfAborted();
+    await accepted?.();
+    if (accepted && (hash(await this.sessions.get(sessionId)) !== hash(state) || await this.cancelled(admission) ||
+        hash(await tasks.loadRun(taskId)) !== hash(run) || hash(await checkpoints?.load(taskId)) !== hash(checkpoint))) {
+      throw Error("creation_original_run_not_resumable");
+    }
+    signal.throwIfAborted();
+    await resume();
+    await this.controller.recover(sessionId, operationId, this.recoveryAdmission());
+    return true;
+  }
   private async resumeOwned(taskId: TaskId, expectedSessionId?: string, signal = new AbortController().signal): Promise<void> {
     const admission = await this.originalAdmission(taskId);
     if (!admission) throw Error("creation_original_operation_unavailable");
@@ -1141,6 +1298,10 @@ export class DesktopCreationEntry {
       if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
     }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
+    if (await this.resumeStoppedDramaLocalOwned(admission, signal)) return;
+    if (!waiting && await this.resumeUnsubmittedApproved(admission.task_session_id, taskId, signal)) return;
+    if (waiting?.status === "failed" && waiting.pipeline_id === "short-drama" && waiting.error?.code === "CONFIG_MISSING" &&
+        await this.resumePreparedPipeline(admission.task_session_id, taskId, signal, async () => {})) return;
     const revalidate=this.dependencies.approved?.revalidateUnstarted;
     if(!waiting&&revalidate&&await this.resumeUnstartedApprovedStandard(admission,signal,()=>revalidate(admission,signal)))return;
     if (waiting?.status === "completed" && await this.dependencies.series?.resumeSupplement?.(admission, signal)) return;
@@ -1424,7 +1585,7 @@ export class DesktopCreationEntry {
         resources: resources.map(creationAppliedResourceProof),
         models,
         ...(parentAllowance?{parent_allowance:parentAllowance}:{}),
-        budget: authorization?{...authorization.budget,max_cost_microunits:authorization.budget.cost_policy.kind==="bounded"?authorization.budget.cost_policy.max_cost_microunits:0}:(parentAllowance?{max_calls:parentAllowance.max_calls,max_cost_microunits:parentAllowance.max_cost_microunits,...(parentAllowance.cost_policy?{cost_policy:parentAllowance.cost_policy}:{})}:{max_calls:ONE_CLICK_PROVIDER_CALL_LIMIT,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}),
+        budget: authorization?{...authorization.budget,max_cost_microunits:authorization.budget.cost_policy?.kind==="bounded"?authorization.budget.cost_policy.max_cost_microunits:0}:(parentAllowance?{max_calls:parentAllowance.max_calls,max_cost_microunits:parentAllowance.max_cost_microunits,...(parentAllowance.cost_policy?{cost_policy:parentAllowance.cost_policy}:{})}:{max_calls:ONE_CLICK_PROVIDER_CALL_LIMIT,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}),
         estimated_cost: {
           kind: "unknown"
         },

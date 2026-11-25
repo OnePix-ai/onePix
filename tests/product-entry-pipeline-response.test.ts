@@ -42,7 +42,7 @@ it.runIf(process.env.ONEPIX_ENTRY_RESPONSE_HTTP === "1").each([
   ["interactive", 2],
 ] as const)("%s mode serves %i distinct portrait images from the canonical icon", async (mode, count) => {
   vi.stubEnv("ONEPIX_PIPELINE_ENTRY", mode);
-  onTestFinished(() => vi.unstubAllEnvs());
+  onTestFinished(() => { vi.unstubAllEnvs(); });
 
   const source = "resources/brand/onepix-icon-1024.png";
   const sourceDigest = createHash("sha256").update(await readFile(source)).digest("hex");
@@ -63,7 +63,8 @@ it.runIf(process.env.ONEPIX_ENTRY_RESPONSE_HTTP === "1").each([
     expect(response.status).toBe(200);
     const bytes = Buffer.from(await response.arrayBuffer());
     const wire = parseOpenAiImageProviderJson(bytes);
-    expect(wire.created).toBeGreaterThan(0);
+    expect(wire).toHaveProperty("created", expect.toSatisfy((timestamp: unknown) =>
+      typeof timestamp === "number" && timestamp > 0));
     const parsed = openAiImageResponseSchema.parse(wire);
     const image = Buffer.from(parsed.data[0]!.b64_json, "base64");
     const png = PNG.sync.read(image);

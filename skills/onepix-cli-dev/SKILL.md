@@ -24,6 +24,6 @@ When a required choice or setting is missing or uncertain, explain what is missi
 4. Keep the original IDs before dispatch. Check the JSON `status` and exit code. Save `value.task_session_id` and poll `status`; use `inspect` for current revisions, details, and review references. Exit `10` awaits plan approval, `11` awaits stage review, `12` is pending, and `13` is unknown or interrupted. After an unknown result, inspect the original session and use its current recovery state. Preserve the original IDs. If `start` used no explicit session ID and returned none, derive it from `task_session_` plus the first 26 lowercase hex digits of the SHA-256 of `JSON.stringify(task_id)`.
 5. Use `artifacts` to discover current results and `artifact-preview` to read verified media bytes within the current revision. Export with the exact artifact reference and revision. Give the user the committed absolute path and SHA-256 returned by `export`.
 
-For `start`, supply the model selections supported by that pipeline. Use `creation_authorization` when the task requires explicit model, tool, or cost limits.
+For `start`, supply the model selections supported by that pipeline. Use `creation_authorization` when the task requires explicit model or tool call limits.
 
 Report the project or global location, task ID, and completion state. In an open desktop, use **Refresh projects and tasks** in the project sidebar and find the task by its title.

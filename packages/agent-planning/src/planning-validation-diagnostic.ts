@@ -57,7 +57,7 @@ const toolGuards = [
 type Guard = typeof guards[keyof typeof guards] | typeof toolGuards[number][1] | "execution_model_unavailable" | "standard_continuity_video_capability_mismatch" | "model_output_schema_mismatch" | "unexpected_internal_failure";
 const fields = new Set(["schema_version", "execution_request", "input", "kind", "model_digest", "plan", "skill", "citations", "id", "version", "pipeline", "budget", "constraints", "capability_requirements", "target_artifacts", "approval_points", "estimates", "max_steps", "steps", "description", "stage", "tools", "tool_calls", "cost_microunits", "time_ms", "max_tool_calls", "max_cost_microunits", "max_time_ms", "max_approval_points", "authoring", "output", "fps", "numerator", "denominator", "width", "height", "duration_frames", "duration_tolerance_frames", "shots", "locked", "visual", "duration", "caption", "revision", "creation_work", "resources", "template", "speech", "selection", "provider_id", "model_id", "mode", "voice_id", "speed", "language", "narration", "audio_tracks", "timeline", "clips"]);
 const issueCodes = new Set(["invalid_type", "too_big", "too_small", "invalid_format", "not_multiple_of", "unrecognized_keys", "invalid_union", "invalid_key", "invalid_element", "invalid_value", "custom"]);
-for (const field of ["video", "dialogue_route", "speaking_role_id", "utterances", "route_id", "postprocess", "lip_sync", "role_id", "utterance_id"]) fields.add(field);
+for (const field of ["video", "dialogue_route", "speaking_role_id", "utterances", "route_id", "postprocess", "lip_sync", "role_id", "utterance_id", "asset_preparation", "style", "art", "brand", "camera", "layout"]) fields.add(field);
 
 export interface PlanningValidationFailureDiagnostic {
   readonly schema_version: 1;

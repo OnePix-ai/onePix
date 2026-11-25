@@ -8,8 +8,8 @@ import {join,resolve} from "node:path";
 import {expect,it} from "vitest";
 import {FsTaskStore,FsTaskWorkspaceStore,FileTaskSessionStore,FileTaskMetadataInitializer,TaskResourceStore,FsTaskResourceUsageStore} from "@onepix/persistence";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters/snapshot";
-import {createDirectMediaProtocolBinding,DefaultDirectMediaTaskBindingStore,executeAsyncDirectMedia,type DirectMediaTaskRecovery} from "@onepix/provider-adapters";
-import type {ProviderRegistryLease} from "@onepix/model-ports";
+import {createDirectMediaProtocolBinding,createOpenAiImageBindings,DefaultDirectMediaTaskBindingStore,executeAsyncDirectMedia,OpenAiImageAdapter,openAiImageParameterValidator,ProviderConcurrencyRegistry,type DirectMediaTaskRecovery} from "@onepix/provider-adapters";
+import {imageGenerationRequestSchema,ProviderOperationError,type ModelDescriptor,type ProviderRegistryLease,type SafeProviderProfileV4} from "@onepix/model-ports";
 import {DesktopCreationEntry} from "../../src/utility/task-session/creation-entry.js";
 import {createCreationProviderAccounting} from "../../src/utility/task-session/creation-provider-accounting.js";
 import {TaskResourceUsageRecorder,createTaskResourceUsageProviderHost} from "../../src/utility/task-resource-usage.js";
@@ -163,6 +163,46 @@ it("admits the explicit Standard visual identity with prompt bounds and no image
   for(const foreign of [{...selection,profile_id:`provider_profile_${"f".repeat(26)}`},{...selection,model_id:"not-admitted"}])await expect(accounting.run({capability:"image",snapshot,request:{...request,correlation_id:"foreign_selection",selection:foreign}},signal,async()=>{dispatched++;return {};})).rejects.toThrow("creation_provider_selection_invalid");
   const {snapshot_id:_id,...originalSnapshot}=snapshot,changed=createProviderConfigSnapshot({...originalSnapshot,revision:snapshot.revision+1});
   await expect(accounting.run({capability:"image",snapshot:changed,request:{...request,correlation_id:"changed_snapshot"}},signal,async()=>{dispatched++;return {};})).rejects.toThrow("creation_provider_snapshot_changed");expect(dispatched).toBe(1);
+ },{deadline_ms:90000});
+},110000);
+
+it("settles an authenticated OpenAI Image local failure and reuses its exact proof for a retry",async()=>{
+ const evidence=await installCleanupNativeEvidence("openai-image-pre-dispatch-accounting");
+ await runCleanupOwnerOperation(evidence,async signal=>{
+  const root=evidence.path,tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot);
+  const {snapshot_id:_snapshot,...body}=creationModelFixture({decide:forbidden,capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true}).state.current;
+  const adapter={id:"openai-image",version:"1.0.0"};
+  const model:ModelDescriptor={adapter,capabilities:["image"],input_modalities:["text","image"],output_modalities:["image"],model_id:"gpt-image-2",parameter_schema:openAiImageParameterValidator.parameter_schema,provider_id:"openai-image",verified:true,version:"2026-04-21"};
+  const profile:SafeProviderProfileV4={...body.profiles[0]!,adapter,alias:"OpenAI Image",display_name:"OpenAI Image",config:{},endpoint:{kind:"https",origin:"https://api.openai.com",proxy:null},models:[model],profile_id:`provider_profile_${"b".repeat(26)}`,provider_id:"openai-image",result_origins:[],template_id:"openai-image",template_version:1};
+  const selection={profile_id:profile.profile_id,provider_id:profile.provider_id,model_id:model.model_id};
+  const snapshot=createProviderConfigSnapshot({...body,defaults:{image:selection},profiles:[...body.profiles,profile]});
+  const taskId="task_openai_image_accounting",at=clock.now().toISOString();
+  await workspaces.create({schema_version:1,task_id:taskId,display_title:"Image configuration",output_policy:"global",created_at:at,updated_at:at});
+  const entry=new DesktopCreationEntry({root,clock,tasks,workspaces,metadata,artifacts:{list:async()=>[],get:async()=>undefined},snapshots:{retainForTasks:async()=>({snapshot,activate:async()=>{},release:async()=>{}})},kernel:{cancel:async()=>{},startWithAcceptance:(task_id,request,options)=>{
+   const accepted=(async()=>{const run={schema_version:1 as const,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running" as const,origin:options?.origin,provider_invocation_scope:"direct" as const,created_at:at,updated_at:at};await tasks.saveRun(run);await new FileTaskMetadataInitializer(tasksRoot).initialize({run,request,scope:{kind:"global"}});})();return{accepted,completion:accepted};
+  }}});
+  await entry.start(taskId,{schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input:{selection}});
+  const providerClock={now:()=>0,setTimeout:()=>0,clearTimeout:()=>{}};
+  const image=new OpenAiImageAdapter(profile,model,createOpenAiImageBindings(profile)[0]!,{clock:providerClock,concurrency:new ProviderConcurrencyRegistry(providerClock),materializer:{materialize:forbidden},media:{request:forbidden},resources:{resolve:forbidden},snapshot_id:snapshot.snapshot_id});
+  const request=imageGenerationRequestSchema.parse({task_id:taskId,correlation_id:`correlation_${"a".repeat(26)}`,selection,prompt:"Original scene",width:1080,height:1920,inputs:[],parameters:{}});
+  const accounting=createCreationProviderAccounting({entry:()=>entry,resources});
+  const admission=(await entry.originalAdmission(taskId))!;
+  const latestCalls=async()=>(await entry.sessions.get(admission.task_session_id))!.operations[0]!.provider_calls!;
+  const failure=await accounting.run({capability:"image",snapshot,request},signal,()=>image.generate(request,signal)).catch(error=>error as ProviderOperationError);
+  expect(failure).toBeInstanceOf(ProviderOperationError);
+  const [settled]=await latestCalls();
+  expect(settled).toMatchObject({status:"failed",result_ref:{task_id:taskId}});
+  const proof=JSON.parse(new TextDecoder().decode((await resources.resolve(settled!.result_ref!,signal)).bytes));
+  expect(proof).toMatchObject({kind:"creation-provider-local-failure",call_id:settled!.id,request_digest:settled!.request_digest,
+   rejection:{capability:"image",reason:"openai-image-request-configuration",disposition:"local-unsent"}});
+  expect(await accounting.run({capability:"image",snapshot,request},signal,async()=>({replayed:"same original"}))).toEqual({replayed:"same original"});
+  expect(await latestCalls()).toMatchObject([{id:settled!.id,status:"succeeded"}]);
+
+  const uncertain={...request,correlation_id:`correlation_${"b".repeat(26)}`};
+  const unproved=new ProviderOperationError({...((failure as ProviderOperationError).failure),correlation_id:uncertain.correlation_id});
+  await expect(accounting.run({capability:"image",snapshot,request:uncertain},signal,async()=>{throw unproved;})).rejects.toBe(unproved);
+  expect((await latestCalls())[1]).toMatchObject({status:"unknown"});
+  await expect(accounting.run({capability:"image",snapshot,request:uncertain},signal,async()=>forbidden())).rejects.toThrow("creation_provider_outcome_unknown");
  },{deadline_ms:90000});
 },110000);
 

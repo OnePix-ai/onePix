@@ -7,28 +7,27 @@ import {TaskConfigurationSettings} from "../../src/renderer/src/features/setting
 import {DEFAULT_TASK_CONFIGURATION} from "@onepix/contracts/settings";
 
 afterEach(cleanup);
-it("defaults both limits to off and persists enabled limits without replacing other settings",async()=>{
+it("keeps call and tool limits and removes the amount controls from legacy settings",async()=>{
  let saved:Record<string,unknown>={ui_language:"en-US",theme:"dark"};
+ saved.task_configuration={...DEFAULT_TASK_CONFIGURATION,cost_policy:{kind:"bounded",max_cost_microunits:2_500_000}};
  const update=vi.fn(async(value:Record<string,unknown>)=>{saved=value;return value;});
  const settings={get:async()=>saved,update},user=userEvent.setup();
  const view=render(<LocaleProvider settings={settings} systemLanguages={["en-US"]}><TaskConfigurationSettings/></LocaleProvider>);
  const calls=await screen.findByRole<HTMLInputElement>("checkbox",{name:"Limit model service calls"});
  await waitFor(()=>expect(calls.disabled).toBe(false));
  expect(calls.checked).toBe(false);
- expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Limit generation cost"}).checked).toBe(false);
+ expect(screen.queryByRole("checkbox",{name:"Limit generation cost"})).toBeNull();
+ expect(screen.queryByRole("spinbutton",{name:"Maximum cost (accounting units)"})).toBeNull();
+ expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Limit tool calls"}).checked).toBe(false);
  expect(screen.queryByRole("spinbutton",{name:"Model service call limit"})).toBeNull();
  await user.click(calls);
  const count=await screen.findByRole("spinbutton",{name:"Model service call limit"});
  await user.clear(count);await user.type(count,"17");
- await user.click(screen.getByRole("checkbox",{name:"Limit generation cost"}));
- const amount=await screen.findByRole("spinbutton",{name:"Maximum cost (accounting units)"});
- await user.clear(amount);await user.type(amount,"2.5");
- await waitFor(()=>expect(saved).toMatchObject({ui_language:"en-US",theme:"dark",task_configuration:{...DEFAULT_TASK_CONFIGURATION,max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:2500000}}}));
+ await waitFor(()=>expect(saved).toEqual({ui_language:"en-US",theme:"dark",task_configuration:{schema_version:2,max_calls:17,max_tool_calls:null,max_no_progress_retries:2}}));
  view.unmount();
  render(<LocaleProvider settings={settings} systemLanguages={["en-US"]}><TaskConfigurationSettings/></LocaleProvider>);
  await waitFor(()=>expect(screen.getByRole<HTMLInputElement>("spinbutton",{name:"Model service call limit"}).value).toBe("17"));
  await user.click(screen.getByRole("checkbox",{name:"Limit model service calls"}));
- await user.click(screen.getByRole("checkbox",{name:"Limit generation cost"}));
  await waitFor(()=>expect(saved.task_configuration).toEqual(DEFAULT_TASK_CONFIGURATION));
 });
 it("does not save an invalid enabled limit",async()=>{

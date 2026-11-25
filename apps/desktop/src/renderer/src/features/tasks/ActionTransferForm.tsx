@@ -407,7 +407,7 @@ export function ActionTransferForm({
           {t("tasks.transfer.durationNote")}
         </p>
       </div>
-      <p className="quiet-text">{t("creation.directCost")}</p>
+      <p className="quiet-text">{t("creation.directAuthorization")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}
         <button

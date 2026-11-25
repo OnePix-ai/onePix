@@ -91,8 +91,7 @@ export class FileCreationResearchStore {
    const existing=current?.operations.find(value=>value.operation_id===action.operation_id);
    if(existing){if(!same(actionOf(existing),action))throw Error("research_operation_conflict");return {created:false,reservation:existing};}
    if(!grant.authorization.allowed_actions.includes(action.tool_id))throw Error("research_action_not_authorized");
-   const budget=grant.authorization.budget,policy=budget.cost_policy;
-   if(policy.kind==="bounded"&&action.cost.kind==="unknown")throw Error("research_cost_not_authorized");
+   const budget=grant.authorization.budget;
    const ledger=current??creationResearchLedgerSchema.parse({schema_version:1,grant,usage:{operations:0,network_requests:0,bytes:0,time_ms:0,cost_microunits:0,unknown_cost_operations:0},operations:[]});
    // A completed receipt can survive a lost accounting write. Reconcile only at
    // this next mutation admission; read-only lookup never repairs the ledger.
@@ -109,11 +108,14 @@ export class FileCreationResearchStore {
    }
    const cost=action.cost.kind==="known"?action.cost.microunits:0;
    const duration=budget.max_time_ms===null?timeout:Math.min(timeout,budget.max_time_ms-ledger.usage.time_ms);
-   if(budget.max_operations!==null&&ledger.usage.operations>=budget.max_operations||duration<=0||budget.max_network_requests!==null&&ledger.usage.network_requests>=budget.max_network_requests||budget.max_bytes!==null&&ledger.usage.bytes>=budget.max_bytes||policy.kind==="bounded"&&ledger.usage.cost_microunits+cost>policy.max_cost_microunits)throw Error("research_budget_exhausted");
+   if(budget.max_operations!==null&&ledger.usage.operations>=budget.max_operations||duration<=0||budget.max_network_requests!==null&&ledger.usage.network_requests>=budget.max_network_requests||budget.max_bytes!==null&&ledger.usage.bytes>=budget.max_bytes)throw Error("research_budget_exhausted");
    await admit();
    const now=this.clock.now().getTime();if(!Number.isFinite(now))throw Error("research_clock_invalid");
    const reservation:CreationResearchReservationV1={...action,started_at:new Date(now).toISOString(),deadline:new Date(now+duration).toISOString(),time_reserved_ms:duration,status:"reserved"};
-   ledger.operations.push(reservation);ledger.usage.operations++;ledger.usage.time_ms+=duration;ledger.usage.cost_microunits+=cost;if(action.cost.kind==="unknown")ledger.usage.unknown_cost_operations++;
+   ledger.operations.push(reservation);ledger.usage.operations++;ledger.usage.time_ms+=duration;
+   // Keep the existing summary representable. Every reservation retains its exact amount.
+   ledger.usage.cost_microunits=Math.min(Number.MAX_SAFE_INTEGER,ledger.usage.cost_microunits+cost);
+   if(action.cost.kind==="unknown")ledger.usage.unknown_cost_operations++;
    await writeAgentRecord(this.root,namespace,grant.id,creationResearchLedgerSchema.parse(ledger));
    return {created:true,reservation};
   });

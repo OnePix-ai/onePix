@@ -1,16 +1,19 @@
-import { assetPreparationPlanSchema, creationArtifactRevisionRefSchema, artifactRefSchema, productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, type CreationDocumentV2 } from "@onepix/domain";
+import { assetPreparationPlanSchema, creationArtifactRevisionRefSchema, artifactRefSchema, productionRevisionRefSchema, outputSpecSchema, creationVisualRequirementSchema, styleComponentTypes, type CreationDocumentV2, type StyleComponentType } from "@onepix/domain";
 import {assertAssetPreparationRecipe,assertCreationNativeContinuityFactsForPlanning,creationNativeContinuityFacts,creationNativeContinuityFactsSchema,canonicalCreationValue,creationShotVisualIntent,inheritPipelineVisualIntent,type AssetPreparationPipelineInputV1,type PipelineAuthoring,type ShortDramaPipelineInputV2,type StandardInputV2} from "@onepix/application";
 import type { AgentCapabilityCatalogV1 } from "@onepix/agent-contracts";
 import {sha256Utf8} from "@onepix/retrieval";
 import { z } from "zod";
 import { assertStandardContinuityVideoCapabilities, requiredCreationVisualInputs, requiredVisualInputsSchema, StandardContinuityVideoCapabilityError } from "./standard-continuity-capabilities.js";
 
+const nativeStyleSlotsSchema = z.array(z.enum(styleComponentTypes)).max(styleComponentTypes.length);
+const nativeStyleSchema = z.object({ asset_view_slots: nativeStyleSlotsSchema, production_slots: nativeStyleSlotsSchema }).strict();
 const creationWorkSchema = z.object({
   schema_version: z.literal(1), id: z.string().min(1).max(128), revision: z.number().int().safe().nonnegative(),
   digest: productionRevisionRefSchema.shape.digest.optional(),
   output: outputSpecSchema,
   required_pipeline:z.literal("short-drama").optional(),
   native_continuity:creationNativeContinuityFactsSchema.optional(),
+  native_style: nativeStyleSchema.optional(),
   asset_conditioning_references: z.array(artifactRefSchema.refine(ref => ref.kind === "image")).max(128).optional(),
   shots: z.array(z.object({
     id: z.string().min(1).max(128), duration_frames: z.number().int().safe().positive(),
@@ -44,11 +47,27 @@ export function assertCreationPlanningAssetPreparation(raw:unknown,reference:unk
   if(canonicalCreationValue(normalized.plan)!==canonicalCreationValue(input.plan))throw Error("Planning must preserve the original work reference");
 }
 
+function creationNativeStyleSlots(document: Extract<CreationDocumentV2, { work_kind: "video" }>) {
+  const selection = document.style_selection;
+  const styleTargets = new Set(document.resource_bindings.filter(binding => binding.ref.kind === "style").map(binding => binding.target_shot_id));
+  const hasTaskStyle = styleTargets.has(undefined);
+  const boundShots = new Set(document.shots.filter(shot => hasTaskStyle || styleTargets.has(shot.id)).map(shot => shot.id));
+  const shotStyleSelections = selection?.shots?.filter(shot => boundShots.has(shot.shot_id));
+  const taskSlots = styleComponentTypes.filter(slot => selection?.components?.[slot] !== undefined);
+  const assetViewSlots = hasTaskStyle ? taskSlots : [];
+  const productionSlots = styleComponentTypes.filter(slot =>
+    ((hasTaskStyle || boundShots.size > 0) && taskSlots.includes(slot)) || shotStyleSelections?.some(shot => shot.components[slot] !== undefined),
+  );
+  return productionSlots.length ? { asset_view_slots: assetViewSlots, production_slots: productionSlots } : undefined;
+}
+
 /** Exact work clocks, native requirements and source references from the authenticated current work. */
 export async function creationPlanningWorkSnapshot(document: CreationDocumentV2, workDigest?:string):Promise<CreationPlanningWorkSnapshot|undefined> {
   if (document.work_kind !== "video") return undefined;
+  const nativeStyle = creationNativeStyleSlots(document);
   const parsed=creationWorkSchema.parse({ schema_version: 1, id: document.id, revision: document.revision,
     ...(document.continuity?.requirements?.some(value=>value.preparation)?{required_pipeline:"short-drama"}:{}),
+    ...(nativeStyle ? { native_style: nativeStyle } : {}),
     output: document.brief.output, shots: document.shots.map(shot => {
       const {id, duration_frames, locked, continuity, visual_requirement, selected_visual} = shot;
       const visual_intent = creationShotVisualIntent(shot);
@@ -120,14 +139,53 @@ function nativeWorkReference(work:z.infer<typeof creationWorkSchema>,candidate:S
   return{id:work.id,revision:work.revision,digest:work.digest};
 }
 
+/** A named component or an explicit disable belongs to the frozen style selection. */
+function omitFrozenStyleSlots(style: NonNullable<ShortDramaPipelineInputV2["style"]>, slots: readonly StyleComponentType[]) {
+  const authoring = { ...style };
+  for (const slot of slots) delete authoring[slot];
+  return authoring;
+}
+
+function normalizeNativeStyleFields(input: ShortDramaPipelineInputV2, frozen: z.infer<typeof nativeStyleSchema> | undefined): ShortDramaPipelineInputV2 {
+  if (!frozen) return input;
+  return {
+    ...input,
+    ...(input.style ? { style: omitFrozenStyleSlots(input.style, frozen.production_slots) } : {}),
+    ...(input.asset_preparation.style && frozen.asset_view_slots.length ? {
+      asset_preparation: { ...input.asset_preparation, style: omitFrozenStyleSlots(input.asset_preparation.style, frozen.asset_view_slots) },
+    } : {}),
+  };
+}
+
+/** Interactive and direct drafts use the same selected-component authority as formal planning. */
+export function normalizeCreationNativeStyleAuthoring(document: CreationDocumentV2, input: ShortDramaPipelineInputV2): ShortDramaPipelineInputV2 {
+  return document.work_kind === "video" ? normalizeNativeStyleFields(input, creationNativeStyleSlots(document)) : input;
+}
+
+export function assertCreationPlanningWorkNativeStyle(raw: unknown, input: ShortDramaPipelineInputV2): void {
+  const { native_style: frozen } = creationWorkSchema.parse(raw);
+  if (!frozen) return;
+  const styles = [
+    { style: input.style, path: ["style"], slots: frozen.production_slots },
+    { style: input.asset_preparation.style, path: ["asset_preparation", "style"], slots: frozen.asset_view_slots },
+  ];
+  const issues = styles.flatMap(({ style, path, slots }) => slots.filter(slot => style?.[slot] !== undefined).map(slot => ({
+    code: "custom" as const,
+    path: ["execution_request", "input", ...path, slot],
+    message: "Omit the inline component to preserve the frozen style selection",
+  })));
+  if (issues.length) throw new z.ZodError(issues);
+}
+
 export function normalizeCreationPlanningWorkNativeReference(raw: unknown, input: ShortDramaPipelineInputV2): ShortDramaPipelineInputV2 {
   const work = creationWorkSchema.parse(raw);
   const workReference = nativeWorkReference(work, input.work);
   const facts = work.native_continuity;
-  if (!facts) return { ...input, work: workReference };
+  if (!facts && !work.native_style) return { ...input, work: workReference };
 
-  const normalized = structuredClone(input);
+  const normalized = normalizeNativeStyleFields(structuredClone(input), work.native_style);
   normalized.work = workReference;
+  if (!facts) return normalized;
   const assets = normalized.asset_preparation.plan.assets;
   const verified = new Set(work.asset_conditioning_references?.map(canonicalCreationValue));
   const same = (left: unknown, right: unknown) => canonicalCreationValue(left) === canonicalCreationValue(right);

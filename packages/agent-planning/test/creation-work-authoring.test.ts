@@ -1,9 +1,10 @@
 import { expect, test } from "vitest";
 import { constraintsSchema, preflightSafeJsonValue } from "@onepix/agent-contracts";
-import { resourceRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
+import { defaultStyleBrand, resourceRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import { creationFixture } from "../../application/test/creation-fixture.js";
 import { canonicalSha256, creationPlanningWorkSnapshot } from "../src/index.js";
-import { assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, normalizeCreationPlanningWorkNativeReference } from "../src/creation-work-authoring.js";
+import { assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, assertCreationPlanningWorkNativeStyle, normalizeCreationPlanningWorkNativeReference } from "../src/creation-work-authoring.js";
+import { planningValidationFeedback } from "../src/planning-validation-diagnostic.js";
 
 async function pendingSubjectFixture(kind:"character"|"appearance"="character",custom=false){
  const {shortDramaPipelineInputSchema}=await import("@onepix/application"),{productionAuthoringFixture}=await import("../../application/test/production-authoring-fixture.js"),{productionFixture,digest}=await import("../../application/test/production-snapshot-fixture.js"),input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture()),document=productionFixture().document;
@@ -16,8 +17,55 @@ async function pendingSubjectFixture(kind:"character"|"appearance"="character",c
   {id:"pending_scene",kind:"scene",shot_ids:["S1","S2"],visual_inputs:[],invariants:sceneInvariant,preparation:{pipeline:"short-drama",subject_ids:["room"]}},
   {id:"global_look",kind:"style",shot_ids:["S1","S2"],visual_inputs:[],invariants:styleInvariant},
  ]};input.work={id:document.id,revision:document.revision,digest:digest(document)};
- return{input,snapshot:(await creationPlanningWorkSnapshot(document))!,invariant,styleInvariant,assetId:asset.definition.asset_id,instanceId:instance.instance_id};
+ return{document,input,snapshot:(await creationPlanningWorkSnapshot(document))!,invariant,styleInvariant,assetId:asset.definition.asset_id,instanceId:instance.instance_id};
 }
+
+test.each(["task", "shot", "unbound"] as const)("preserves frozen %s style authority while carrying unrelated native authoring into the plan", async binding => {
+  const { document, input } = await pendingSubjectFixture();
+  const preset = { kind: "style" as const, id: "onepix-neutral", scope: { kind: "global" as const }, revision: 1, digest: "a".repeat(64) };
+  const camera = { ...preset, id: "selected-camera", digest: "b".repeat(64) };
+  const components = { art: null, camera: binding === "task" ? null : camera };
+  document.style_selection = binding === "shot" ? { schema_version: 1, preset, shots: [{ shot_id: "S1", components }] } : { schema_version: 1, preset, components };
+  document.resource_bindings = binding === "unbound" ? [] : [{ ref: preset, dependencies: [camera], ...(binding === "shot" ? { target_shot_id: "S1" } : {}) }];
+  if (binding === "task") delete document.continuity;
+  const proposed: NonNullable<typeof input.style> = {
+    schema_version: 1,
+    locked_invariants: [{ id: "keep_outfit", kind: "costume", value: "Keep the original green sweater", locked: true }],
+    brand: defaultStyleBrand,
+    art: { schema_version: 1, medium: "3d-animation", palette: "pastels", texture: "clean", lighting: "dusk", details: "", reference_images: [], native_preset: null, policy: { importance: "preferred", mechanisms: ["prompt-guidance"] } },
+    camera: { schema_version: 1, framing: "wide", angle: "eye-level", focal_intent: "", motion: "still", strength: 0, pacing: "balanced", transition: "cut", applies_to: ["image", "video"], policy: { importance: "preferred", mechanisms: ["prompt-guidance"] } },
+  };
+  input.style = proposed;
+  input.asset_preparation.style = proposed;
+  const snapshot = (await creationPlanningWorkSnapshot(document))!;
+  const before = structuredClone(input);
+  const normalized = normalizeCreationPlanningWorkNativeReference(snapshot, input);
+  const { art: _art, camera: _camera, ...unowned } = proposed;
+  expect(normalized.style).toEqual(binding === "unbound" ? proposed : unowned);
+  expect(normalized.asset_preparation.style).toEqual(binding === "task" ? unowned : proposed);
+  expect(normalized.output).toEqual(input.output);
+  expect(normalized.storyboard).toEqual(input.storyboard);
+  expect(normalized.asset_preparation.image).toEqual(input.asset_preparation.image);
+  expect(input).toEqual(before);
+  expect(() => assertCreationPlanningWorkNativeStyle(snapshot, normalized)).not.toThrow();
+  if (binding === "unbound") {
+    expect(() => assertCreationPlanningWorkNativeStyle(snapshot, input)).not.toThrow();
+  } else {
+    const expected = [
+      { code: "custom", path: ["execution_request", "input", "style", "art"] },
+      { code: "custom", path: ["execution_request", "input", "style", "camera"] },
+      ...(binding === "task" ? [
+        { code: "custom", path: ["execution_request", "input", "asset_preparation", "style", "art"] },
+        { code: "custom", path: ["execution_request", "input", "asset_preparation", "style", "camera"] },
+      ] : []),
+    ];
+    expect(() => assertCreationPlanningWorkNativeStyle(snapshot, input)).toThrow("Omit the inline component to preserve the frozen style selection");
+    try { assertCreationPlanningWorkNativeStyle(snapshot, input); } catch (error) {
+      expect(planningValidationFeedback(error, "validation")).toMatchObject({ kind: "validation", issues: expected });
+    }
+  }
+  expect(normalizeCreationPlanningWorkNativeReference(snapshot, normalized)).toEqual(normalized);
+});
 
 test.each(["character","appearance"] as const)("carries pending %s invariants from host facts through exact scoped generated views without source pins",async kind=>{
  for(const custom of [false,true]){

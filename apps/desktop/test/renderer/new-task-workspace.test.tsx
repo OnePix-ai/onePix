@@ -281,7 +281,10 @@ describe("NewTaskWorkspace", () => {
     if(target?.kind!=="creation")throw Error("Missing visible receiver");
     const receiver=target;
     await act(async()=>receiver.receive({schema_version:1,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text",scope:{kind:"global"}}));
-    expect(screen.getByRole("group",{name:"引用文件"}).textContent).toContain("剧本.md");
+    const composer=screen.getByRole("group",{name:"Agent 创作区"});
+    const attachments=within(composer).getByRole("group",{name:"已添加的内容"});
+    expect(within(attachments).getByText("剧本.md")).toBeTruthy();
+    expect(within(attachments).getByRole("button",{name:"移除引用 剧本.md"})).toBeTruthy();
   });
   it("does not offer the legacy Agent reference receiver when the durable conversation owns the composer", async () => {
     const onFileReferenceTargetChange=vi.fn();
@@ -1014,7 +1017,7 @@ describe("scopedOnePixApi", () => {
       output_policy: "global",
     }, {
       draft: () => ({ kind: "motion", prompt: "兔子跳舞" }),
-      creationAuthorization:()=>({schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}),
+      creationAuthorization:()=>({schema_version:1,execution_policy:{mode:"direct"},capabilities:["image-to-video"],budget:{max_calls:17}}),
       persisted,
       workspacePermissions:()=>rules,
     });
@@ -1024,12 +1027,13 @@ describe("scopedOnePixApi", () => {
     expect(createManual).toHaveBeenCalledTimes(1);
     expect(updateWorkspaceGrant).toHaveBeenCalledWith(createManual.mock.calls[0]![0].task_session_id,0,[],false,undefined,rules);
     expect(updateWorkspaceGrant.mock.invocationCallOrder[0]).toBeLessThan(harness.taskStart.mock.invocationCallOrder[0]!);
-    expect(createManual.mock.calls[0]![0].creation_authorization).toMatchObject({budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}});
+    expect(createManual.mock.calls[0]![0].creation_authorization).toMatchObject({budget:{max_calls:17}});
+    expect(createManual.mock.calls[0]![0].creation_authorization).not.toHaveProperty("budget.cost_policy");
     expect(createManual.mock.invocationCallOrder[0]).toBeLessThan(
       harness.taskStart.mock.invocationCallOrder[0]!,
     );
     expect(persisted).toHaveBeenCalledWith(expect.stringMatching(/^task_session_/u));
-    expect(harness.taskStart).toHaveBeenCalledWith("task_workspace_direct",expect.anything(),expect.anything(),expect.stringMatching(/^task_session_/u),expect.objectContaining({budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}));
+    expect(harness.taskStart).toHaveBeenCalledWith("task_workspace_direct",expect.anything(),expect.anything(),expect.stringMatching(/^task_session_/u),expect.objectContaining({budget:{max_calls:17}}));
     expect(update).not.toHaveBeenCalled();
     expect(harness.api.task.cancel).not.toHaveBeenCalled();
     expect(sessionId).toMatch(/^task_session_/u);
@@ -1038,7 +1042,7 @@ describe("scopedOnePixApi", () => {
   it("passes one immutable budget owner and authorization to the complete ordinary batch",async()=>{
     const harness=apiHarness(),id=`task_session_${"b".repeat(26)}` as const;
     const draft={...defaultTaskCreationDraft("batch"),topics:"One\nTwo"};
-    const authorization={schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["standard" as const],budget:{max_calls:2,cost_policy:{kind:"bounded" as const,max_cost_microunits:0}}};
+    const authorization={schema_version:1 as const,execution_policy:{mode:"direct" as const},capabilities:["standard" as const],budget:{max_calls:2}};
     const created={schema_version:1 as const,task_session_id:id,kind:"manual" as const,phase:"draft" as const,revision:0,display_title:"Batch",manual_draft:draft,output_policy:"global" as const,agent_attempt_ids:[],conversation:[],runs:[],created_at:"2026-09-02T00:00:00Z",updated_at:"2026-09-02T00:00:00Z"};
     const createManual=vi.fn(async()=>created),update=vi.fn(async()=>({...created,revision:1}));
     Object.assign(harness.api,{taskSession:{createManual,update}});

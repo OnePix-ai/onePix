@@ -96,6 +96,7 @@ export class PersistentSettingsService {
     if (!isPlainRecord(sanitized)) {
       throw invalidSettings();
     }
+    removeLegacyTaskCost(sanitized);
 
     let encoded: Uint8Array;
     const reminderCounts = (await this.#loadOrdinarySettings())[UPDATE_REMINDER_COUNTS];
@@ -138,8 +139,14 @@ export class PersistentSettingsService {
     }
     delete sanitized[API_KEY_CONFIGURED];
     delete sanitized[API_KEY];
+    removeLegacyTaskCost(sanitized);
     return sanitized;
   }
+}
+
+function removeLegacyTaskCost(settings: Record<string, unknown>): void {
+  const configuration = settings.task_configuration;
+  if (isPlainRecord(configuration)) delete configuration.cost_policy;
 }
 
 function reminderCount(counts: unknown, version: string): number {

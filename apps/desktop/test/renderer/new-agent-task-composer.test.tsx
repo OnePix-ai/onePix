@@ -295,19 +295,25 @@ describe("NewAgentTaskComposer", () => {
     await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my local material");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
-    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{assets:{publish_global:true},analysis:expect.objectContaining({modes:["vision","transcription","document","video"]}),capabilities:expect.arrayContaining(["asset.analysis","asset-preparation","short-drama"]),budget:{max_calls:null,cost_policy:{kind:"unknown_allowed"}}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null,cost_policy:{kind:"unknown_allowed"}}}});
+    const request=createAgent.mock.calls[0]![0];
+    expect(request).toMatchObject({creation_authorization:{assets:{publish_global:true},analysis:expect.objectContaining({modes:["vision","transcription","document","video"]}),capabilities:expect.arrayContaining(["asset.analysis","asset-preparation","short-drama"]),budget:{max_calls:null,max_tool_calls:null,max_no_progress_retries:2}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null}}});
+    expect(request).not.toHaveProperty("creation_authorization.budget.cost_policy");
+    expect(request).not.toHaveProperty("research_authorization.budget.cost_policy");
   });
 
   it("grants asset reads only for explicitly selected source projects in the existing task controls",async()=>{const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),id=`project_${"a".repeat(26)}`,api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{list:vi.fn(async()=>[{project_id:id,display_name:"Project A",availability:"available"},{project_id:`project_${"b".repeat(26)}`,display_name:"Project B",availability:"available"}])} as unknown as OnePixApi["project"]};renderComposer(api,vi.fn());const reference=await screen.findByRole("button",{name:"Reference other project materials"});expect(screen.queryByRole("checkbox",{name:"Allow saving global assets"})).toBeNull();await userEvent.click(reference);await userEvent.click(await screen.findByRole("checkbox",{name:"Project A"}));expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Project B"}).checked).toBe(false);await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Reuse project A's published materials");await userEvent.click(screen.getByRole("button",{name:"Start"}));await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());expect(createAgent.mock.calls[0]![0].creation_authorization.assets).toEqual({publish_global:true,read_project_ids:[id]});});
 
-  it("uses persisted task limits and only grants configured enabled search connectors",async()=>{
+  it("preserves persisted counts and enabled search connectors when loading legacy amount settings",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),searchConnectors:{get:vi.fn(async()=>({schema_version:1,connectors:[{id:"exa",enabled:true,configured:true,primary:true},{id:"tavily",enabled:false,configured:true,primary:false}]}))}};
     renderComposer(api as Parameters<typeof renderComposer>[0],vi.fn(),undefined,undefined,{schema_version:2,max_calls:17,max_tool_calls:null,max_no_progress_retries:2,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
     await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create within the configured limits");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
-    expect(createAgent.mock.calls[0]![0]).toMatchObject({creation_authorization:{budget:{max_calls:17,cost_policy:{kind:"bounded",max_cost_microunits:1250000}}},research_authorization:{connectors:["exa"],allowed_actions:expect.arrayContaining(["web.search"]),budget:{cost_policy:{kind:"bounded",max_cost_microunits:1250000}}}});
+    const request=createAgent.mock.calls[0]![0];
+    expect(request).toMatchObject({creation_authorization:{budget:{max_calls:17}},research_authorization:{connectors:["exa"],allowed_actions:expect.arrayContaining(["web.search"])}});
+    expect(request).not.toHaveProperty("creation_authorization.budget.cost_policy");
+    expect(request).not.toHaveProperty("research_authorization.budget.cost_policy");
   });
 
   it("persists the exact StyleProfile revision passed from Style Use before the first conversation", async () => {
@@ -487,7 +493,7 @@ function renderComposer(
   onCreated: (id: Parameters<OnePixApi["taskSession"]["get"]>[0]["task_session_id"]) => void,
   contextControls?: React.ReactNode,
   initialStyleRef?: import("@onepix/domain").StyleRevisionRef,
-  taskConfiguration?: import("@onepix/contracts").TaskConfigurationV2,
+  taskConfiguration?: unknown,
   workspacePermissions?: readonly import("@onepix/agent-contracts").WorkspacePathPermissionV1[],
   onFileReferenceTargetChange?: (target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined)=>void,
 ): void {

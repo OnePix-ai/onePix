@@ -735,6 +735,15 @@ describe("TaskSessionRoute", () => {
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
     expect(h.api.taskSession.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:7,document_revision:3}));expect(screen.queryByRole("dialog")).toBeNull();
   });
+  it("shows the unresolved execution notice without a pending settings change",async()=>{
+    const current=roughCutWaiting();current.phase="idle";current.last_outcome="failed";current.runs=[];current.conversation=[];
+    current.creation={...current.creation!,phase:"working",pending_review:undefined,recoverable_status:{code:"execution_result_unknown",label:"Execution result unknown"}};
+    current.creation_intent_required=false;
+    renderRoute(vi.fn(),current);
+    expect(await screen.findByText(/上一轮操作的结果尚未确认/u)).toBeTruthy();
+    expect(screen.getByText("等待核对原操作回执")).toBeTruthy();
+    expect(screen.queryByText("可继续",{exact:true})).toBeNull();
+  });
   it("sends a captured frame once, then shows a real clickable history image after reopening", async () => {
     const {makeVideoFeedbackImage}=await import("../../src/renderer/src/features/tasks/MessageImages.js");
     const {taskAgentFileReferenceSchema,artifactRefSchema}=await import("@onepix/domain");

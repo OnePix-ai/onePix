@@ -544,7 +544,7 @@ describe("AgentPlanningCoordinator", () => {
     fixture.normalizer.failure = executionInputValidationFailure(error, ["input"]);
     const session = await fixture.coordinator.plan(goal);
     const feedback = { schema_version: 1, boundary: "normalization", kind: "validation", issues: [{ code: "invalid_type", path: ["execution_request", "input", "authoring", "shots"] }] };
-    expect(runtime.options[1]).toMatchObject({ planning_feedback: feedback });
+    expect(runtime.options[1]).toMatchObject({ planning_feedback: feedback, input_repair_candidate: candidate });
     expect(session).toMatchObject({ status: "failed", error: { diagnostic: { planning_feedback: feedback } } });
     expect(runtime.calls).toBe(2);
     expect(JSON.stringify(session)).not.toContain("private rejected");

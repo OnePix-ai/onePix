@@ -48,6 +48,7 @@ vi.mock("@openai/agents", async (importOriginal) => {
 });
 
 import {
+  agentPlanCandidateV2Schema,
   agentPlanRequestV2Schema,
   type PortableJsonSchema,
 } from "@onepix/agent-contracts";
@@ -235,6 +236,20 @@ describe("OpenAiAgentsPlanningAdapter", () => {
       total_tokens: 30,
     })]);
     expect(traces[0]?.duration_ms).toBeGreaterThanOrEqual(0);
+  });
+
+  test("accepts and retains a planning estimate above the legacy amount", async () => {
+    const { adapter, reviewed } = await fixture();
+    const plan = {
+      ...reviewed.candidate.plan,
+      estimates: { ...reviewed.candidate.plan.estimates, cost_microunits: reviewed.request.budget.max_cost_microunits + 1 },
+    };
+    sdk.finalOutput = { ...reviewed.candidate, plan };
+
+    await expect(adapter.plan(reviewed.request, reviewed.context, { signal: new AbortController().signal }))
+      .resolves.toEqual({ candidate: { ...reviewed.candidate, plan }, status: "candidate" });
+    expect(sdk.runCalls).toHaveLength(1);
+    expect((sdk.agentConfigs[0] as { instructions: string }).instructions).toContain("Estimated cost is informational");
   });
 
   test("requires an exact independently captured seven-schema catalog", async () => {
@@ -663,6 +678,159 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     expect(retry).toContain("unexpected fields inside the required object");
     expect(retry).toContain('"allowed_keys":["schema_version","id","revision","assets","publish"]');
     expect(retry).not.toContain("privateExtraKey");
+  });
+
+  test("applies a field-scoped correction after coordinator validation retains the proposal", async () => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    const pipeline = { id: "short-drama", version: "1.0.0" };
+    const request = { ...reviewed.request, pipeline };
+    const input = productionAuthoringFixture();
+    const candidate = agentPlanCandidateV2Schema.parse({
+      ...reviewed.candidate, plan: { ...reviewed.candidate.plan, pipeline }, execution_request: { kind: pipeline.id, input },
+    });
+    const first = input.shots[0]!;
+    const action = "Corrected action on the original shot.";
+    sdk.finalOutput = { execution_request: { kind: pipeline.id, input: { shots: [{ shot_id: first.shot_id, action }] } } };
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
+      execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
+      model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+      validate_execution_request: (_kind, draft) => shortDramaPipelineInputSchema.safeParse(draft).success,
+    });
+    const result = adapter.plan(request, reviewed.context, {
+      signal: new AbortController().signal,
+      validation_retry: "model_output_schema_mismatch",
+      planning_feedback: { schema_version: 1, boundary: "validation", kind: "validation", issues: [
+        { code: "custom", path: ["execution_request", "input", "shots", 0, "action"] },
+      ] },
+      input_repair_candidate: candidate,
+    });
+    await expect(result).resolves.toMatchObject({
+      status: "candidate", candidate: { execution_request: { input: { ...input, shots: [{ ...first, action }, ...input.shots.slice(1)] } } },
+    });
+    expect(sdk.runCalls).toHaveLength(1);
+    expect(String(sdk.runCalls[0]?.input)).toContain(`"identity":${JSON.stringify(first.shot_id)}`);
+  });
+
+  test.each(["full", "reordered", "foreign", "duplicate"] as const)(
+    "retains accepted short-drama input when repairing a shot from a %s correction",
+    async correctionKind => {
+      const { executionSchemas, modelProvider, reviewed } = await fixture();
+      const pipeline = { id: "short-drama", version: "1.0.0" };
+      const request = { ...reviewed.request, pipeline };
+      const input = productionAuthoringFixture();
+      const [first, second, ...remaining] = input.shots;
+      const execution = (value: unknown) => ({ kind: pipeline.id, input: value });
+      const candidate = {
+        ...reviewed.candidate,
+        plan: { ...reviewed.candidate.plan, pipeline },
+        execution_request: execution({ ...input, shots: [{ ...first, action: 42 }, second, ...remaining] }),
+      };
+      const action = "The original cast moves together.";
+      const changed = { ...first, action };
+      const correction = correctionKind === "full"
+        ? { ...candidate, execution_request: execution({
+          ...input,
+          shots: [changed, { ...second, action: "An unrelated rewrite." }, ...remaining],
+        }) }
+        : { execution_request: execution({ shots: correctionKind === "reordered"
+          ? [{ shot_id: second!.shot_id, action: "An unrelated rewrite." }, changed]
+          : [{ ...changed, shot_id: correctionKind === "foreign" ? "foreign-shot" : first!.shot_id },
+            ...(correctionKind === "duplicate" ? [changed] : [])] }) };
+      sdk.finalOutputs.push(candidate, correction, correction);
+      const adapter = new OpenAiAgentsPlanningAdapter({
+        model_digest: AGENT_CREATION_MODEL_DIGEST,
+        execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
+        model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+        validate_execution_request: (_kind, draft, reportIssues) => {
+          const result = shortDramaPipelineInputSchema.safeParse(draft);
+          if (!result.success) reportIssues?.(result.error.issues);
+          return result.success;
+        },
+      });
+      const result = adapter.plan(request, reviewed.context, { signal: new AbortController().signal });
+      if (correctionKind === "full" || correctionKind === "reordered") {
+        await expect(result).resolves.toMatchObject({
+          status: "candidate", candidate: { execution_request: execution({ ...input, shots: [changed, second, ...remaining] }) },
+        });
+        expect(sdk.runCalls).toHaveLength(2);
+        const retry = String(sdk.runCalls[1]?.input);
+        expect(retry).toContain(`"identity":${JSON.stringify(first!.shot_id)}`);
+        expect(retry).not.toContain(second!.action);
+      } else {
+        await expect(result).rejects.toMatchObject({ code: "invalid_model_output" });
+        expect(sdk.runCalls).toHaveLength(3);
+      }
+    },
+  );
+
+  test("accepts a full correction when a merged field repair leaves only nonlocatable issues", async () => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    const pipeline = { id: "short-drama", version: "1.0.0" };
+    const request = { ...reviewed.request, pipeline };
+    const input = productionAuthoringFixture(), [first, ...remaining] = input.shots;
+    const envelope = { ...reviewed.candidate, plan: { ...reviewed.candidate.plan, pipeline } };
+    const action = "Correct only the original shot action.";
+    const corrected = { ...input, shots: [{ ...first, action }, ...remaining] };
+    sdk.finalOutputs.push({
+      ...envelope, execution_request: { kind: pipeline.id, input: {
+        ...input, unexpectedPrivateField: true, shots: [{ ...first, action: 42 }, ...remaining],
+      } },
+    }, {
+      execution_request: { kind: pipeline.id, input: { shots: [{ shot_id: first!.shot_id, action }] } },
+    }, {
+      ...envelope, execution_request: { kind: pipeline.id, input: corrected },
+    });
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
+      execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
+      model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+      validate_execution_request: (_kind, draft, reportIssues) => {
+        const result = shortDramaPipelineInputSchema.safeParse(draft);
+        if (!result.success) reportIssues?.(result.error.issues);
+        return result.success;
+      },
+    });
+    await expect(adapter.plan(request, reviewed.context, { signal: new AbortController().signal }))
+      .resolves.toMatchObject({ status: "candidate", candidate: { execution_request: { input: corrected } } });
+    expect(sdk.runCalls).toHaveLength(3);
+    expect(String(sdk.runCalls[2]?.input)).toContain('"code":"unrecognized_keys","path":["execution_request","input"]');
+    expect(String(sdk.runCalls[2]?.input)).not.toContain("unexpectedPrivateField");
+  });
+
+  test("matches a nested asset node by both asset and node identity", async () => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    const pipeline = { id: "short-drama", version: "1.0.0" };
+    const request = { ...reviewed.request, pipeline };
+    const input = productionAuthoringFixture(), plan = input.asset_preparation.plan;
+    const [asset, ...otherAssets] = plan.assets;
+    const [node, ...otherNodes] = asset!.nodes;
+    const invalid = { ...asset, nodes: [{ ...node, depends_on: "invalid" }, ...otherNodes] };
+    sdk.finalOutputs.push({
+      ...reviewed.candidate, plan: { ...reviewed.candidate.plan, pipeline },
+      execution_request: { kind: pipeline.id, input: {
+        ...input, asset_preparation: { ...input.asset_preparation, plan: { ...plan, assets: [invalid, ...otherAssets] } },
+      } },
+    }, {
+      execution_request: { kind: pipeline.id, input: { asset_preparation: { plan: { assets: [{
+        definition: { asset_id: asset!.definition.asset_id }, nodes: [{ id: node!.id, depends_on: [] }],
+      }] } } } },
+    });
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
+      execution_request_schemas: { ...executionSchemas, "short-drama": portableJsonSchemaFromZod(shortDramaPipelineInputSchema, { reuseDefinitions: true }) },
+      model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+      validate_execution_request: (_kind, draft, reportIssues) => {
+        const result = shortDramaPipelineInputSchema.safeParse(draft);
+        if (!result.success) reportIssues?.(result.error.issues);
+        return result.success;
+      },
+    });
+    await expect(adapter.plan(request, reviewed.context, { signal: new AbortController().signal }))
+      .resolves.toMatchObject({ status: "candidate", candidate: { execution_request: { input } } });
+    const retry = String(sdk.runCalls[1]?.input);
+    expect(retry).toContain(`"identity_path":["definition","asset_id"],"identity":${JSON.stringify(asset!.definition.asset_id)}`);
+    expect(retry).toContain(`"identity_path":["id"],"identity":${JSON.stringify(node!.id)}`);
   });
 
   test("compiles a short-drama proposal from creative fields and the actual request before executable input validation", async () => {

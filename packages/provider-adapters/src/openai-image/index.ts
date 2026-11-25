@@ -1,10 +1,12 @@
 export {
   OpenAiImageAdapter,
+  readOpenAiImageLocalRejection,
   probeOpenAiImageModel,
   type OpenAiImageAdapterDependencies,
   type OpenAiImageProbeDependencies,
 } from "./adapter.js";
 export { createOpenAiImageModelCatalogRefresher } from "./model-catalog.js";
+export { hasLegacyOpenAiImageMultipartPromptLineFeed, hasLegacyOpenAiImageMultipartPromptOverflow } from "./request.js";
 export {
   createOpenAiImageBindings,
   createOpenAiImageRegistration,

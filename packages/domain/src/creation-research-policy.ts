@@ -22,7 +22,7 @@ export const creationResearchAuthorizationSchema = z.object({
     max_network_requests: z.number().int().min(1).max(10000).nullable(),
     max_bytes: z.number().int().min(1).max(1073741824).nullable(),
     max_time_ms: z.number().int().min(1).max(3600000).nullable(),
-    cost_policy: creationCostPolicySchema,
+    cost_policy: creationCostPolicySchema.optional(),
   }).strict(),
 }).strict().superRefine((value, context) => {
   if (new Set(value.allowed_actions).size !== value.allowed_actions.length || new Set(value.connectors).size !== value.connectors.length) {

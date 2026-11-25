@@ -662,6 +662,28 @@ describe("ToolExecutor", () => {
     }))).resolves.toEqual({ image: "generated:sunrise" });
   });
 
+  test("keeps approval and non-monetary tool limits when legacy amounts differ", async () => {
+    const { counters, executor } = fixtures();
+    const approved = request({
+      approval: externalCostApproval,
+      approval_id: "approval-1",
+      input: { prompt: "sunrise" },
+      tool: { id: "image.generate", version: "1.0.0" },
+      budget: {
+        policy: { ...validBudget.policy, max_cost_microunits: 30_000 },
+        consumption: { ...validBudget.consumption, cost_microunits: 31_000 },
+      },
+    });
+    await expect(executor.execute(approved)).resolves.toEqual({ image: "generated:sunrise" });
+    expect([counters.approvals, counters.budgetCharges, counters.executes]).toEqual([1, 1, 1]);
+
+    await expect(executor.execute({ ...approved, budget: {
+      ...approved.budget,
+      policy: { ...approved.budget.policy, max_time_ms: externalCostPlan.budget.max_time_ms + 1 },
+    } })).rejects.toMatchObject({ code: "WORKFLOW_FAILED" });
+    expect([counters.approvals, counters.budgetCharges, counters.executes]).toEqual([1, 1, 1]);
+  });
+
   test("binds approval plans to the exact Tool version and approval stage before policy", async () => {
     const wrongStageApproval = {
       approval_point: externalCostPlan.approval_points[0],

@@ -284,7 +284,7 @@ export {
   type CreationReviewArtifactPageCursorV2,
   type CreationViewPageCursorV2,
 } from "./creation-view.js";
-export { creationModelNotDispatchedMessage, settledUnsentCreationRequest, creationApprovalHandoffEvent, isCreationApprovalHandoffEvent, matchesCreationAdmissionJournal } from "./creation-approval-handoff.js";
+export { creationModelNotDispatchedMessage, settledUnsentCreationRequest, creationApprovalHandoffEvent, isCreationApprovalHandoffEvent, matchesCreationAdmissionJournal, creationApprovalContinueHandoffEvent, approvedContinueRecoveryPrefixLength } from "./creation-approval-handoff.js";
 export { creationAdmissionSchema, creationDirectInputSchema, type CreationAdmissionV2, type CreationDirectInput, type CreationAdmissionStore } from "./creation-admission.js";
 export { creationInitializationSchema, creationInitializationInputSchema, type CreationInitializationV2, type CreationInitializationInput, type CreationInitializationStore } from "./creation-admission.js";
 

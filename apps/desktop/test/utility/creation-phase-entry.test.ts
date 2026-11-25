@@ -159,7 +159,7 @@ it.each(["stage","explicit","existing","chat","bgm","effects","shot-source"] as 
  if(kind==="bgm")Object.assign(h.admission.request.input,{bgm:{mode:"loop",music:resourceRefSchema.parse({schema_version:1,task_id:h.task_id,id:`res_${"m".repeat(26)}`,digest:"e".repeat(64)}),volume:0.2}});
  if(kind==="effects")Object.assign(h.admission.request.input,{authoring:{...(h.admission.request.input as {authoring:object}).authoring,effect_tracks:[{id:"ambient",locked:false,clips:[{id:"rain",source:resourceRefSchema.parse({schema_version:1,task_id:h.task_id,id:`res_${"e".repeat(26)}`,digest:"e".repeat(64)}),start_frame:0,duration_frames:150,source_in_frame:0,gain:1}]}]}});
  if(kind==="shot-source")Object.assign(h.admission.request.input,{authoring:{...(h.admission.request.input as {authoring:object}).authoring,shots:[{id:"shot_0",visual_kind:"video",source:resourceRefSchema.parse({schema_version:1,task_id:h.task_id,id:`res_${"v".repeat(26)}`,digest:"e".repeat(64)})}]}});
- const real=createLocalProductionRecovery({entry:()=>h.entry,production:{verifyCompletedProduction:async()=>{throw Error("unsupported_local_proof_called");}},fence:createLocalProductionFence()}),local=vi.spyOn(real,"resumeOwner");
+ const real=createLocalProductionRecovery({entry:()=>h.entry,production:{verifyCompletedProduction:async()=>{throw Error("unsupported_local_proof_called");}},fence:createLocalProductionFence(),artifacts:{list:async()=>[],get:async()=>undefined,put:async()=>{throw Error("unsupported_local_marker_called");}}}),local=vi.spyOn(real,"resumeOwner");
  Object.assign(h.dependencies,{localProductionRecovery:real});
  await h.entry.resume(h.task_id,h.session_id);
  expect(local).not.toHaveBeenCalled();expect(h.resumeOwner).not.toHaveBeenCalled();
@@ -178,6 +178,31 @@ it.each(["failed","unknown","running","dispatched"])("authenticates the complete
  expect(h.resumeOwner).not.toHaveBeenCalled();expect(h.start).not.toHaveBeenCalled();
  expect(h.dependencies.kernel.resume).toHaveBeenCalledWith(h.task_id);
  expect(h.original.provider_calls).toEqual(calls);expect(h.state.operations).toHaveLength(1);
+});
+it.each([
+ ["approved_plan","produce_assets","post_production","failed"],
+ ["stage","post_production","finalize","interrupted"],
+] as const)("resumes the exact %s short-drama local tail after %s",async(source,completed_stage,next_stage,status)=>{
+ const h=completedProviderEntry("failed",status);
+ Object.assign(h.admission,{source:{kind:source},request:{schema_version:1,pipeline_id:"short-drama",pipeline_version:"1.0.0",input:{}}});
+ Object.assign(h.run,{pipeline_id:"short-drama",pipeline_version:"1.0.0"});
+ const checkpoint={task_id:h.task_id,pipeline_id:"short-drama",completed_stage,next_stage};
+ const approved=vi.fn(async()=>{h.order.push("approved-resume");});
+ Object.assign(h.dependencies,{checkpoints:{load:async()=>checkpoint},approved:{resume:approved}});
+ const calls=structuredClone(h.original.provider_calls);
+ await h.entry.resume(h.task_id,h.session_id);
+ expect(h.order).toEqual(["authenticate-local",source==="approved_plan"?"approved-resume":"resume","reconcile"]);
+ expect(h.localResumeOwner).toHaveBeenCalledExactlyOnceWith(h.admission,expect.any(AbortSignal));
+ expect(h.resumeOwner).not.toHaveBeenCalled();expect(h.start).not.toHaveBeenCalled();
+ expect(h.original.provider_calls).toEqual(calls);
+});
+it("does not turn a stopped short-drama generation checkpoint into local post-production",async()=>{
+ const h=completedProviderEntry();
+ Object.assign(h.admission,{source:{kind:"stage"},request:{schema_version:1,pipeline_id:"short-drama",pipeline_version:"1.0.0",input:{}}});
+ Object.assign(h.run,{pipeline_id:"short-drama",pipeline_version:"1.0.0"});
+ Object.assign(h.dependencies,{checkpoints:{load:async()=>({task_id:h.task_id,pipeline_id:"short-drama",completed_stage:"prepare_production",next_stage:"produce_assets"})}});
+ await expect(h.entry.resume(h.task_id,h.session_id)).rejects.toThrow("creation_original_operation_not_resumable");
+ expect(h.localResumeOwner).not.toHaveBeenCalled();expect(h.dependencies.kernel.resume).not.toHaveBeenCalled();
 });
 it.each(["failed","running"])("requires a trusted local proof port for completed-provider %s owners",async status=>{
  const h=completedProviderEntry(status);Object.assign(h.dependencies,{localProductionRecovery:undefined});

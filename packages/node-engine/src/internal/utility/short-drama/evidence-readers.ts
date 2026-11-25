@@ -10,6 +10,7 @@ import {NativeDramaSnapshotOwner} from "./snapshot-production.js";
 import {NativeDramaPhaseSources} from "./phase-sources.js";
 import {NativeDramaVideoHost} from "./video-production.js";
 import {NativeDramaFinalSources} from "./final-sources.js";
+import {NativeDramaAuthoredAudio} from "./authored-audio.js";
 import {readDramaEnvironment} from "./environment.js";
 import {readSealedProductionPlan} from "../composition/production-plan-owner.js";
 /** Cold native evidence adapters. Their constructors and reads cannot resolve a model, publish media or repair missing facts. */
@@ -32,6 +33,7 @@ export class NativeDramaEvidenceReaders {
   const snapshots=new NativeDramaSnapshotOwner({...storyboard,storyboards:{produce:deny},plans,
    ...(options.dialogueRecovery?{dialogueRecovery:options.dialogueRecovery}:{})});
   const videos=new NativeDramaVideoHost({...base,...(options.supplement?{supplement:options.supplement}:{}),authenticateGeneration:options.authenticateGeneration,...(options.readPrimaryOutcome?{readPrimaryOutcome:options.readPrimaryOutcome}:{}),...(options.workflowCollections?{workflowCollections:options.workflowCollections}:{}),lease,requests:options.requests,snapshots,plans,audio:options.audio,standardTaskServices:{create:()=>{throw Error("drama_evidence_readonly");}},runtime:native.runtime,utilityRoot:native.utilityRoot,materializeVideo:deny});
-  return{snapshots,videos,phase:new NativeDramaPhaseSources({...storyboard,snapshots,runtime:native.runtime,utilityRoot:native.utilityRoot}),final:new NativeDramaFinalSources({...base,snapshots,videos,plans})};
+  const authoredAudio=new NativeDramaAuthoredAudio({...base,sourceAuthority:composition.sourceAuthority});
+  return{snapshots,videos,phase:new NativeDramaPhaseSources({...storyboard,snapshots,authoredAudio,runtime:native.runtime,utilityRoot:native.utilityRoot}),final:new NativeDramaFinalSources({...base,snapshots,videos,plans,authoredAudio})};
  }
 }

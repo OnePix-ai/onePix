@@ -1359,7 +1359,7 @@ function planningRequest(
     request: {
       budget: {
         max_approval_points: 3,
-        max_cost_microunits: 5_000_000,
+        max_cost_microunits: 0,
         // Contain the shared maximum provider request and its settlement for new plans.
         max_time_ms: providerRequestTimeoutPolicy.max_ms + providerRequestTimeoutPolicy.settlement_ms,
         max_tool_calls: 3,

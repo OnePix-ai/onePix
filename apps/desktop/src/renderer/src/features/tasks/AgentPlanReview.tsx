@@ -6,7 +6,6 @@ import {
   AlertTriangle,
   Check,
   Clock3,
-  Coins,
   FileCheck2,
   Pencil,
   Play,
@@ -145,12 +144,8 @@ export function AgentPlanReview({
         </p>
       </div>
 
-      <p className="quiet-text">{t("creation.unknownCost")} · {t("creation.maxCalls")}: {plan.budget.max_tool_calls}</p>
+      <p className="quiet-text">{t("settings.task.maxTools")}: {plan.budget.max_tool_calls}</p>
       <dl className="agent-plan-metrics" aria-label={t("agent.review.estimates")}>
-        <div>
-          <dt><Coins aria-hidden="true" size={15} />{t("agent.review.cost")}</dt>
-          <dd>{plan.estimates.cost_microunits.toLocaleString()}</dd>
-        </div>
         <div>
           <dt><Clock3 aria-hidden="true" size={15} />{t("agent.review.time")}</dt>
           <dd>{t(

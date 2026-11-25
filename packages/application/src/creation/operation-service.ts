@@ -1,6 +1,5 @@
 import {beginCreationExecution} from "./execution-lifecycle.js";
 import { z } from "zod";
-import {creationProviderReservedCost} from "./allowance-ledger.js";
 import {creationApplicableStages,type TaskSessionId} from "@onepix/domain";
 import {
   canonicalCreationValue,
@@ -114,7 +113,7 @@ function delegatedProductionRevision(state: CreationStateV2, operation: Creation
         call.provider_task_id === effect.task_id && attempt.scope.media_nodes.includes(call.production_revision.node_id)));
   });
 }
-async function assertBudget(state: CreationStateV2, grant: CreationOperationAuthorization, extra?: PrepareCreationOperationInput): Promise<void> {
+async function assertCallBudget(state: CreationStateV2, grant: CreationOperationAuthorization, extraCapability?: string): Promise<void> {
   const allowance=state.parent_allowance;
   if(allowance&&grant.parent_allowance&&canonicalCreationValue(allowance)!==canonicalCreationValue(grant.parent_allowance)){
     const changes=state.allowance_changes??[],ancestor=changes.findIndex(change=>canonicalCreationValue(change.before)===canonicalCreationValue(grant.parent_allowance));
@@ -125,33 +124,17 @@ async function assertBudget(state: CreationStateV2, grant: CreationOperationAuth
     }
   }
   if(allowance&&grant.allowance_owner_digest&&allowance.owner_id!==grant.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
-  // BigInt accumulates valid safe-integer amounts without overflowing before comparison.
   let calls = BigInt(state.model_calls?.length??0);
-  let cost = (state.model_calls??[]).reduce((sum,call)=>sum+BigInt(call.estimated_cost.kind==="known"?call.estimated_cost.microunits:0),0n);
   for (const op of state.operations) {
     if (op.status === "cancelled" && !op.dispatched_at) continue;
     const delegated = delegatedProductionRevision(state, op);
     calls+=BigInt(op.provider_calls?.length??(delegated||["creation.compose","asset.analysis"].includes(op.capability)?0:1));
-    const latest = op.late_outcome ?? op.outcome;
-    const estimate = op.estimated_cost.kind === "known" ? op.estimated_cost.microunits : 0;
-    const actual = latest?.actual_cost_microunits;
-    const nested=(op.provider_calls??[]).reduce((sum,call)=>sum+BigInt(creationProviderReservedCost(call)),0n);
-    const reserved = Math.max(estimate, op.observed_cost_microunits ?? 0);
-    const outer=delegated?0n:BigInt(latest && terminal(latest.status) && actual !== undefined ? Math.max(actual, op.observed_cost_microunits ?? 0) : reserved);
-    cost+=nested>outer?nested:outer;
   }
-  if (extra) {
-    if(!["creation.compose","asset.analysis"].includes(extra.capability))calls++;
-    if (extra.estimated_cost.kind === "known") cost += BigInt(extra.estimated_cost.microunits);
+  if (extraCapability && !["creation.compose", "asset.analysis"].includes(extraCapability)) calls++;
+  if (allowance && allowance.max_calls !== null && calls > BigInt(allowance.max_calls) ||
+      grant.max_calls !== null && calls > BigInt(grant.max_calls)) {
+    throw new CreationSessionError("BUDGET_EXCEEDED");
   }
-  const costPolicy = grant.cost_policy;
-  const unknownModels=state.model_calls?.some(call=>call.estimated_cost.kind==="unknown");
-  if (costPolicy?.kind === "bounded" && (unknownModels || extra?.estimated_cost.kind === "unknown" || state.operations.some(op => op.estimated_cost.kind === "unknown" && op.status !== "cancelled"))) throw new CreationSessionError("BUDGET_EXCEEDED");
-  if(allowance){
-    if(allowance.max_calls!==null&&calls>BigInt(allowance.max_calls)||allowance.cost_policy?.kind!=="unknown_allowed"&&cost>BigInt(allowance.cost_policy?.kind==="bounded"?allowance.cost_policy.max_cost_microunits:allowance.max_cost_microunits))throw new CreationSessionError("BUDGET_EXCEEDED");
-    if(allowance.cost_policy?.kind==="bounded"&&(unknownModels||extra?.estimated_cost.kind==="unknown"||state.operations.some(op=>op.estimated_cost.kind==="unknown"&&op.status!=="cancelled")))throw new CreationSessionError("BUDGET_EXCEEDED");
-  }
-  if (grant.max_calls !== null && calls > BigInt(grant.max_calls) || costPolicy?.kind !== "unknown_allowed" && cost > BigInt(costPolicy?.kind === "bounded" ? costPolicy.max_cost_microunits : grant.max_cost_microunits)) throw new CreationSessionError("BUDGET_EXCEEDED");
 }
 /** Finite original-host proof only; never supplied by a command/model argument. */
 interface CreationExecutionRootProof {previous_operation_id:string;admission_digest:string;grant_digest?:string;kind?:"explicit_failed_continue";}
@@ -257,7 +240,7 @@ export class CreationOperationService {
       if(grant.scope!==state.session.scope||grant.project_id!==state.session.project_id)throw new CreationSessionError("AUTHORIZATION_DENIED");
       if(!state.parent_allowance)state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:grant.max_calls,max_cost_microunits:grant.max_cost_microunits,...(grant.max_tool_calls!==undefined?{max_tool_calls:grant.max_tool_calls}:{}),...(grant.cost_policy?{cost_policy:grant.cost_policy}:{})};
       state.model_calls=[...(state.model_calls??[]),{...identity,created_at:this.clock.now().toISOString()}];
-      await assertBudget(state,grant);
+      await assertCallBudget(state,grant);
       const expected=state.revision;state.revision++;state.session.updated_at=this.clock.now().toISOString();
       await checkCreationCommitAdmission(this.admission);
       if(await this.store.save(parse(creationStateSchema,state),expected,this.admission))return;
@@ -300,22 +283,20 @@ export class CreationOperationService {
     }
     const grant=await this.admit(state,projected);
     if(grant.grant_digest!==op.authorization.grant_digest||grant.allowance_owner_digest!==op.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
-    if(input.estimated_cost.kind==="unknown"&&(grant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
     if(prior){
-      await assertBudget(state,grant);
+      await assertCallBudget(state,grant);
       // Verification observes a copy; it cannot mutate the reservation being committed.
       const proofState=structuredClone(state),proofOperation=this.operation(proofState,op.id);
       await verifyLocalUnsent!(proofState,proofOperation,proofOperation.provider_calls!.find(call=>call.id===prior.id)!);
       if((await this.state(input.task_session_id)).revision!==state.revision)throw new CreationSessionError("REVISION_CONFLICT");
       const retryGrant=await this.recoveryAuthority(state,op);
-      if(input.estimated_cost.kind==="unknown"&&(retryGrant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
       // The phase verifier authenticates the exact persisted state before the reservation changes.
       prior.status="dispatched";prior.updated_at=this.clock.now().toISOString();
-      await assertBudget(state,retryGrant);
+      await assertCallBudget(state,retryGrant);
       await this.commit(state,op);return{dispatch:true,call:prior};
     }
     const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};
-    op.provider_calls=[...(op.provider_calls??[]),call];await assertBudget(state,grant);
+    op.provider_calls=[...(op.provider_calls??[]),call];await assertCallBudget(state,grant);
     await this.commit(state,op);return {dispatch:true,call};
   }
   /** Host-only original repair reservation. Terminal production remains terminal; its original allowance records the new actual call. */
@@ -328,8 +309,8 @@ export class CreationOperationService {
     await verify(state,op,attempt,prior?"recovery":"dispatch");
     if(prior){const {id:_id,status:_status,created_at:_created,updated_at:_updated,result_ref:_result,actual_cost_microunits:_cost,...saved}=prior;if(canonicalCreationValue(saved)!==canonicalCreationValue(identity))throw new CreationSessionError("OPERATION_ID_REUSED");if(prior.status==="succeeded"&&prior.result_ref)return{dispatch:false,call:prior};throw Error("creation_provider_outcome_unknown");}
     if(!["reserved","unknown"].includes(attempt.status)||state.operations.some(row=>row.provider_calls?.some(call=>call.production_revision?.attempt_id===binding.attempt_id&&call.production_revision.node_id===binding.node_id)))throw new CreationSessionError("AUTHORIZATION_DENIED");
-    const grant={...op.authorization,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),capabilities:[op.capability]};if(input.estimated_cost.kind==="unknown"&&(grant.cost_policy?.kind==="bounded"||state.parent_allowance?.cost_policy?.kind==="bounded"))throw new CreationSessionError("BUDGET_EXCEEDED");
-    const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};op.provider_calls=[...(op.provider_calls??[]),call];await assertBudget(state,grant);await this.commit(state,op);return{dispatch:true,call};
+    const grant={...op.authorization,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),capabilities:[op.capability]};
+    const now=this.clock.now().toISOString(),call:CreationProviderCallV1={id:call_id,...identity,status:"dispatched",created_at:now,updated_at:now};op.provider_calls=[...(op.provider_calls??[]),call];await assertCallBudget(state,grant);await this.commit(state,op);return{dispatch:true,call};
   }
   /** Authorizes observation of an existing accepted job, never another submit/reservation. */
   async authorizeProviderCallRecovery(raw:z.infer<typeof creationProviderCallInputSchema>, verify:(state:CreationStateV2,operation:CreationOperationV1,call:CreationProviderCallV1)=>Promise<void>):Promise<CreationProviderCallV1>{
@@ -441,7 +422,7 @@ export class CreationOperationService {
     }
     const grant=await this.admit(state,projected);
     if(grant.grant_digest!==operation.authorization.grant_digest||grant.allowance_owner_digest!==operation.authorization.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
-    await assertBudget(state,grant);
+    await assertCallBudget(state,grant);
     return grant;
   }
   /** Late original responses may settle after cancellation; they never authorize another call. */
@@ -483,7 +464,7 @@ export class CreationOperationService {
       const first=state.operations[0]?.authorization??grant;
       state.parent_allowance=grant.parent_allowance??{schema_version:1,owner_id:first.allowance_owner_digest??grant.allowance_owner_digest??state.session.task_session_id,version:0,max_calls:first.max_calls,max_cost_microunits:first.max_cost_microunits,...(first.cost_policy?{cost_policy:first.cost_policy}:{})};
     }
-    await assertBudget(state, grant, input);
+    await assertCallBudget(state, grant, input.capability);
     const root=await this.executionRoot?.(state,input);
     if(root){
       const previousId=state.production_phase?.proof.pipeline_operation_id??state.pipeline_stage_review?.operation_id,previous=state.operations.find(row=>row.id===previousId);
@@ -549,7 +530,7 @@ export class CreationOperationService {
     this.revision(state, input.expected_revision);
     const grant = await this.admit(state, preparation(op));
     if (grant.grant_digest !== op.authorization.grant_digest) throw new CreationSessionError("AUTHORIZATION_DENIED");
-    await assertBudget(state, grant);
+    await assertCallBudget(state, grant);
     op.status = "dispatched";
     op.dispatched_at = this.clock.now().toISOString();
     return this.commit(state, op);
@@ -566,7 +547,7 @@ export class CreationOperationService {
     this.revision(state, input.expected_revision);
     const grant = await this.admit(state, preparation(op));
     if (grant.grant_digest !== op.authorization.grant_digest) throw new CreationSessionError("AUTHORIZATION_DENIED");
-    await assertBudget(state, grant);
+    await assertCallBudget(state, grant);
     try { if (beforeDispatch) await beforeDispatch(); }
     catch (error) { await checkCreationCommitAdmission(this.admission); await this.releasePrepared(input); throw error; }
     op.status = "dispatched";

@@ -32,7 +32,7 @@ export function useCreationIntentOptions(detail:TaskSessionDetailViewV1) {
 export function creationIntentAuthorization(detail:TaskSessionDetailViewV1,value:CreationIntentOptions,configuration:TaskConfigurationV2):CreationAuthorizationV1 {
  return {schema_version:1,execution_policy:{mode:value.mode,...(value.mode==="interactive"&&detail.creation?.automatic_interval?{auto_advance_through:detail.creation.automatic_interval}:{})},capabilities:conversationCapabilities(value.capabilities),assets:{publish_global:true,read_project_ids:value.readProjectIds??[]},
   analysis:detail.creation_analysis??{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},
-  budget:{max_calls:configuration.max_calls,max_tool_calls:configuration.max_tool_calls,max_no_progress_retries:configuration.max_no_progress_retries,cost_policy:configuration.cost_policy}};
+  budget:{max_calls:configuration.max_calls,max_tool_calls:configuration.max_tool_calls,max_no_progress_retries:configuration.max_no_progress_retries}};
 }
 export function validCreationIntentOptions(value:CreationIntentOptions):boolean {return value.capabilities.length>0;}
 export function CreationIntentSettings({value,disabled,onChange,projectApi,currentProject}:{projectApi?:OnePixApi["project"]|undefined;currentProject?:string|undefined;value:CreationIntentOptions;disabled:boolean;onChange(value:CreationIntentOptions):void}):React.JSX.Element {

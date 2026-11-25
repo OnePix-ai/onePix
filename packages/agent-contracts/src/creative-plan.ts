@@ -132,9 +132,6 @@ export const creativePlanSchema = z
         path: ["steps"],
       });
     }
-    if (plan.estimates.cost_microunits > plan.budget.max_cost_microunits) {
-      context.addIssue({ code: "custom", message: "Estimated cost exceeds budget", path: ["estimates", "cost_microunits"] });
-    }
     if (plan.estimates.time_ms > plan.budget.max_time_ms) {
       context.addIssue({ code: "custom", message: "Estimated time exceeds budget", path: ["estimates", "time_ms"] });
     }

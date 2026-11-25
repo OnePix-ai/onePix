@@ -42,6 +42,11 @@ const payload = z.discriminatedUnion("type", [
   // These control events are trusted host inputs, never CreationDecision variants.
   z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   z.object({
+    type:z.literal("local.production.resume.accepted"),operation_id:id,expected_revision:integer,
+    task_id:taskIdSchema,pipeline_operation_id:id,admission_digest:z.string().regex(/^[a-f0-9]{64}$/u),
+    request_digest:z.string().regex(/^[a-f0-9]{64}$/u),position_digest:z.string().regex(/^[a-f0-9]{64}$/u),
+  }).strict(),
+  z.object({
     type: z.literal("continuation.start"), ...run, active_time_policy:creationExecutionTimePolicySchema.optional(),
     model_call_limit: integer.min(1).nullable(), tool_call_limit: integer.nullable(), quota_from_continuation_id:id.optional(),
   }).strict(),

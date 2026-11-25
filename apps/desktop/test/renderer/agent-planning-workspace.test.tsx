@@ -1166,7 +1166,7 @@ describe("inline Agent planning workspace", () => {
     expect(screen.getByRole("alert").textContent).not.toContain("Agent planning failed");
   });
 
-  it("labels plan cost and time as estimates in Simplified Chinese", async () => {
+  it("shows time and tool estimates without the old monetary values in Simplified Chinese", async () => {
     const estimated = agentSessionViewSchema.parse({
       ...AWAITING,
       plan: {
@@ -1196,12 +1196,13 @@ describe("inline Agent planning workspace", () => {
     );
 
     openPlanDetails(); const estimates = await screen.findByLabelText("计划预估");
-    expect(within(estimates).getByText("模型估算（非可信报价）")).toBeDefined();
-    expect(within(estimates).getByText("5,000,000")).toBeDefined();
+    expect(within(estimates).queryByText("模型估算（非可信报价）")).toBeNull();
+    expect(within(estimates).queryByText("5,000,000")).toBeNull();
     expect(within(estimates).getByText("预计耗时")).toBeDefined();
     expect(within(estimates).getByText("300 秒")).toBeDefined();
-    expect(screen.getByText(/实际费用以服务商账单为准.*实际耗时以任务执行为准/u))
-      .toBeDefined();
+    expect(within(estimates).getByText("工具调用")).toBeDefined();
+    expect(screen.getByText(/实际耗时以任务执行为准/u)).toBeDefined();
+    expect(screen.queryByText(/实际费用|费用未知|金额上限/u)).toBeNull();
   });
 
   it("renders a failed retained plan as a failure reply without review success semantics", () => {

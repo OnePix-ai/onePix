@@ -18,7 +18,7 @@ function fixture(defect="",project=false){
  const requestInput=createStandardInput({schema_version:2,mode:"generate",text:"Original approved brief",title:"Approved",speech:null,visual:{mode:"none"},text_selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"text"},authoring:{schema_version:1,narration:false,visual_kind:"graphic",shots:[{id:"shot",visual_kind:"graphic",duration_frames:30}]}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.approved-test",version:"1.0.0",digest:"a".repeat(64)})});
  const approved=(token:string,revision:number)=>{
   const request={schema_version:1 as const,pipeline_id:"standard",pipeline_version:"1.0.0",input:requestInput},bundle={schema_version:1,agent_session_id:`agt_${token.repeat(32)}`,bundle_digest:token.repeat(64),context_digest:"b".repeat(64),model_digest:"c".repeat(64),prompt_digest:"d".repeat(64),registry_digest:"e".repeat(64),skill_set_digest:"f".repeat(64),plan_id:`pln_${token.repeat(32)}`,status:"awaiting_approval",citations:[],execution_request:{kind:"standard",input:requestInput},skill:{id:"creator",version:"1.0.0"},plan:{schema_version:1,approval_points:[],budget:{max_approval_points:0,max_cost_microunits:0,max_time_ms:1000,max_tool_calls:1},capability_requirements:[],constraints:{},estimates:{approval_points:0,cost_microunits:0,time_ms:100,tool_calls:1},max_steps:1,pipeline:{id:"standard",version:"1.0.0"},steps:[{description:"Create",id:"generate",stage:"generate_content",tools:[{id:"content.generate",version:"1.0.0"}],version:"1.0.0"}],target_artifacts:[{kind:"video",path:"output.mp4"}]}},input={operation_id:`approved_${token}`,task_id:`task_approved_${token}`,task_session_id:id,...ownership,input_revision:1,document,resource_catalog_revision:0,request,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},estimated_cost:{kind:"unknown" as const}},source={kind:"approved_plan",plan_revision:4,bundle,approval_id:`approval_${token}`,approved_at:now},admission=creationAdmissionSchema.parse({...input,source,schema_version:2,intent_journal_revision:10,input_digest:digest(request),identity_digest:digest({...input,source}),admitted_at:now});
-  const operation={id:admission.operation_id,status:"failed",input_digest:admission.input_digest,input_revision:admission.input_revision,document_revision:admission.document.revision,capability:"standard",resource_versions:document.resource_bindings,authorization:creationAdmissionAuthorization(admission)},operation_id=`approve_${digest(admission.operation_id)}`,receipt={operation_id,command_identity:digest({kind:"set_policy",task_session_id:id,operation_id,execution_policy:policy}),revision,document_revision:document.revision};
+  const operation={id:admission.operation_id,status:"failed",input_digest:admission.input_digest,input_revision:admission.input_revision,document_revision:admission.document.revision,capability:"standard",resource_versions:document.resource_bindings,authorization:creationAdmissionAuthorization(admission)},operation_id=`approve_${digest(admission.operation_id)}`,receipt={operation_id,command_identity:digest({kind:"set_policy",task_session_id:id,operation_id,execution_policy:policy}),revision,document_revision:document.revision,current_stage:"brief" as const};
   return{admission,operation,receipt,binding:creationPlanningBindingSchema.parse({schema_version:2,agent_session_id:admission.source.kind==="approved_plan"?admission.source.bundle.agent_session_id:"",plan_id:`pln_${token.repeat(32)}`,bundle_digest:token.repeat(64),context_digest:"b".repeat(64),created_at:now,attempt:{schema_version:2,operation_id:`planning_${token}`,task_session_id:id,...ownership,document,input_revision:1,aggregate_revision:1,metadata_revision:1,resource_catalog_revision:0,journal_revision:9,request_digest:"a".repeat(64),created_at:now}})};
  };
  const old=approved("a",20),current=approved("b",30),records=[old.admission,current.admission],state={revision:40,document,session:{task_session_id:id,...ownership,execution_policy:policy,current_stage:"final",phase:"working"},operations:[old.operation,current.operation],receipts:[old.receipt,current.receipt]},metadata={task_session_id:id,...(project?{project_id}:{}),output_policy:"global",current_agent_session_id:current.binding.agent_session_id};
@@ -75,9 +75,9 @@ it("executes the original approved project plan with a global output destination
  expect((await h.stage.approvedExecutionRequest(h.state))?.request).toEqual({kind:"standard",input:h.current.admission.request.input});
 });
 
-function approvedHandoffFixture() {
+function approvedHandoffFixture(blockedContinue = false) {
  const {current,state,metadata}=fixture("",true);
- const admission={...current.admission,intent_journal_revision:5};
+ const admission={...current.admission,intent_journal_revision:blockedContinue?2:5};
  const continuation_id="original_creator",events:CreationJournalEventV2[]=[];
  let head:CreationJournalHeadV2|undefined;
  function append(event_id:string,payload:CreationJournalEventV2["payload"]) {
@@ -86,11 +86,20 @@ function approvedHandoffFixture() {
   head=reduceCreationJournal(head,event);events.push(event);return event;
  }
  append("start",{type:"continuation.start",continuation_id,model_call_limit:2,tool_call_limit:2,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
- append("request",{type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
- append("reserve",{type:"execution.time.reserve",continuation_id,call_event_id:"request",kind:"model",reserved_ms:5000});
- append("settle",{type:"execution.time.settle",continuation_id,call_event_id:"request",elapsed_ms:0});
- append("failure",{type:"model.failure",continuation_id,request_event_id:"request",message:"Model request was not sent: execution ownership lost"});
- const handoff=()=>append(`approval_handoff_${admission.identity_digest}`,{type:"continuation.yield",continuation_id,reason:"approved_plan_after_unsent_model"});
+ if(blockedContinue){
+  append("reply",{type:"continuation.yield",continuation_id,reason:"reply"});
+  const operation_id=`task_session_operation_${"a".repeat(26)}`;
+  const request={document_revision:admission.document.revision,expected_revision:current.receipt.revision,operation_id,schema_version:1,task_session_id:admission.task_session_id};
+  append(`control_${digest(operation_id)}`,{type:"control.notice",text:`Continue creation: ${JSON.stringify(request)}`,restart_recovery:true});
+  append("resume",{type:"continuation.resume",continuation_id,reason:"authorized_work_progression"});
+  append(`control_${digest(`${operation_id}:blocked:creation_stage_plan_original_missing`)}`,{type:"control.notice",text:"Creation capability unavailable: creation_stage_plan_original_missing"});
+ }else{
+  append("request",{type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
+  append("reserve",{type:"execution.time.reserve",continuation_id,call_event_id:"request",kind:"model",reserved_ms:5000});
+  append("settle",{type:"execution.time.settle",continuation_id,call_event_id:"request",elapsed_ms:0});
+  append("failure",{type:"model.failure",continuation_id,request_event_id:"request",message:"Model request was not sent: execution ownership lost"});
+ }
+ const handoff=()=>append(`${blockedContinue?"approval_continue_recovery":"approval_handoff"}_${admission.identity_digest}`,{type:"continuation.yield",continuation_id,reason:blockedContinue?"approved_plan_after_blocked_continue":"approved_plan_after_unsent_model"});
  const entry={
   sessions:{get:async()=>state,store:{getDocument:async()=>admission.document}},admissions:{get:async()=>admission},
   journal:{readHead:async()=>head,visit:async(_id:string,visit:(event:CreationJournalEventV2)=>void)=>events.forEach(visit),
@@ -119,4 +128,16 @@ it("admits only the original approval handoff at the production intent boundary"
  f.append("new_brief",{type:"user.message",text:"Change the boat"});
  expect(()=>f.verify()).toThrow("production_phase_unconsumed_intent");
  expect(()=>f.verify([...previous,handoff,{...handoff,sequence:handoff.sequence+1}])).toThrow("production_phase_unconsumed_intent");
+});
+
+it("retains the exact approved blocked-Continue handoff through preparation and production",async()=>{
+ const f=approvedHandoffFixture(true);
+ f.handoff();
+ const owner=await f.prepare();
+ expect(()=>f.verify()).not.toThrow();
+ const changed=f.events.map(event=>event.sequence===4?{...event,event_id:"unrelated_failure"}:event);
+ expect(()=>f.verify(changed)).toThrow("production_phase_unconsumed_intent");
+ f.append("new_brief",{type:"user.message",text:"Change the film"});
+ await expect(owner.check()).rejects.toThrow("creation_resource_preparation_intent_changed");
+ expect(()=>f.verify()).toThrow("production_phase_unconsumed_intent");
 });

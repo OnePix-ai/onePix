@@ -125,7 +125,8 @@ export function TaskSessionRoute({
           <h2 tabIndex={-1}>{detail.display_title}</h2>
           <div className="task-session-header__actions">
             <span className={`task-session-phase task-session-phase--${detail.phase}`}>
-              {t(`taskSession.phase.${detail.phase}`)}
+              {detail.creation?.recoverable_status.code === "execution_result_unknown"
+                ? t("creation.process.action.unknown") : t(`taskSession.phase.${detail.phase}`)}
             </span>
             {onOpenTaskSession && episodeVersions.length > 1 ? (
               <select

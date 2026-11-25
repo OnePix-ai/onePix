@@ -169,7 +169,8 @@ it.each(["asset-preparation", "series-production"] as const)("prepares %s with i
   }
   const admitted = await new PlanValidator().validate(candidate, prepared.validation);
   expect(admitted).toMatchObject({ status: "awaiting_approval", execution_request: execution, plan: { budget: goal.budget, constraints: goal.constraints, approval_points: [] } });
-  await expect(new PlanValidator().validate({ ...candidate, plan: { ...candidate.plan, budget: { ...goal.budget, max_cost_microunits: 6000000 } } }, prepared.validation)).rejects.toThrow("Candidate budget does not match");
+  await expect(new PlanValidator().validate({ ...candidate, plan: { ...candidate.plan, budget: { ...goal.budget, max_cost_microunits: 6000000 } } }, prepared.validation)).resolves.toEqual(admitted);
+  await expect(new PlanValidator().validate({ ...candidate, plan: { ...candidate.plan, budget: { ...goal.budget, max_time_ms: goal.budget.max_time_ms + 1 } } }, prepared.validation)).rejects.toThrow("Candidate budget does not match");
 });
 
 it("prepares required short-drama work with its registered native skill and admits the typed candidate", async () => {

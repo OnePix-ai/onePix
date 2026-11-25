@@ -9,6 +9,7 @@ export function creationCliStatus(detail:TaskSessionDetailViewV1,planning?:{stat
  if(code==="completed")return "completed";
  if(detail.plan&&(detail.phase==="awaiting_approval"||code==="awaiting_plan_approval"))return "awaiting_plan_approval";
  if(code==="working"||detail.phase==="running"||detail.phase==="planning")return "pending";
+ if(detail.creation_planning_ready)return "ready";
  if(planning?.status==="failed"||detail.last_outcome==="failed"||detail.last_outcome==="cancelled")return "failed";
  return "ready";
 }
@@ -31,8 +32,9 @@ export function creationCliProgress(
 ) {
   const work = detail.creation;
   const canContinue = detail.creation_resume_available || detail.creation_model_retry_available;
+  const planReady = state === "ready" && Boolean(detail.creation_planning_ready);
   const action = state === "unknown" ? (canContinue ? "continue" : "inspect")
-    : detail.planning_status === "recovery_required" ? "generate"
+    : planReady || detail.planning_status === "recovery_required" ? "generate"
     : canContinue && (state === "failed" || state === "ready") ? "continue"
     : nextAction[state];
   const failureCode = detail.planning_failure?.error.code ?? runFailure;
@@ -41,7 +43,8 @@ export function creationCliProgress(
     task_session_id: detail.task_session_id,
     phase: detail.phase,
     state,
-    reason: work?.recoverable_status.code ?? detail.planning_status ?? failureCode ?? detail.phase,
+    reason: (planReady ? "planning_ready" : undefined) ??
+      work?.recoverable_status.code ?? detail.planning_status ?? failureCode ?? detail.phase,
     next_action: action,
     revision: detail.revision,
     updated_at: detail.updated_at,
