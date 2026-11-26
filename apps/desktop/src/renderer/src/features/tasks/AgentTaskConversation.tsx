@@ -1,7 +1,7 @@
 import type { CapturedVideoFrame } from "../media/VideoPlayer.js";
 import { DraftImageTray, SentMessageImages, pasteMessageImages, uploadMessageImages, makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.js";
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
-import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
+import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
 import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
 import { removeTaskSourceAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
@@ -610,7 +610,7 @@ export function AgentTaskConversation({
               id="task-session-message"
               onChange={(event) => {pendingIntent.current = undefined; pendingBudget.current=undefined; setMessage(event.currentTarget.value);}}
               onPaste={event=>{if(!composerBusy&&api.project?.importMessageImage)pasteMessageImages(event,files=>{pendingIntent.current=undefined;setImageDrafts(values=>[...values,...files].slice(0,8));});}}
-              {...sendShortcut.inputProps}
+              {...sendShortcut}
               placeholder={t("taskSession.message.placeholder")}
               rows={4}
               value={message}
@@ -650,7 +650,7 @@ export function AgentTaskConversation({
               fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");}}:undefined}/>
 
           </div>
-          <ComposerSendControls shortcut={sendShortcut}><button
+          <button
             aria-label={t(active && !canContinueAdopted ? "taskSession.action.cancel" : "agent.action.start")}
             className={`agent-run-control ${active && !canContinueAdopted
               ? "icon-button icon-button--danger"
@@ -663,7 +663,7 @@ export function AgentTaskConversation({
             {active && !canContinueAdopted
               ? <Square aria-hidden="true" size={15} />
               : <Play aria-hidden="true" fill="currentColor" size={15} />}
-          </button></ComposerSendControls>
+          </button>
         </div>
       </div>
     </section>

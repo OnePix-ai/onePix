@@ -38,7 +38,7 @@ import {
 import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
 import {TaskSourceControls} from "./TaskSourceControls.js";
 import { agentUnavailableLabel } from "./agent-failure-format.js";
-import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
+import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
 import { removeTaskSourceAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import {
@@ -364,7 +364,7 @@ export function AgentPlanningWorkspace({
               disabled={busy || executionActive || showReview}
               id="agent-goal"
               onChange={(event) => setGoal(event.currentTarget.value)}
-              {...sendShortcut.inputProps}
+              {...sendShortcut}
               placeholder={t("agent.goal.placeholder")}
               ref={goalRef}
               rows={4}
@@ -443,7 +443,7 @@ export function AgentPlanningWorkspace({
                   {composerStatusText}
                 </p>
               ) : null}
-              <ComposerSendControls shortcut={sendShortcut}><button
+              <button
                 aria-label={t(stopActive ? "agent.action.stop" : "agent.action.start")}
                 className={`agent-run-control ${stopActive
                   ? "icon-button icon-button--danger"
@@ -456,7 +456,7 @@ export function AgentPlanningWorkspace({
                 {stopActive
                   ? <Square aria-hidden="true" size={15} />
                   : <Play aria-hidden="true" fill="currentColor" size={15} />}
-              </button></ComposerSendControls>
+              </button>
             </>
           ) : null}
         </div>

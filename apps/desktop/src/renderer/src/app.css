@@ -3355,6 +3355,20 @@ h4 {
   width: 38px;
 }
 
+.agent-run-control.icon-button--danger {
+  background: var(--color-danger);
+  color: var(--color-on-accent);
+}
+
+.agent-run-control.icon-button--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--color-danger) 90%, var(--color-on-accent));
+  border-color: transparent;
+}
+
+.agent-run-control.icon-button--danger > .lucide-square {
+  fill: currentColor;
+}
+
 .agent-context-list,
 .agent-citation-list,
 .agent-approval-list,
@@ -6517,25 +6531,7 @@ h4 {
   grid-template-columns: minmax(0, 1fr) auto;
 }
 
-.composer-send-controls {
-  align-items: center;
-  display: flex;
-  gap: 6px;
-}
-
-.composer-send-controls select {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  color: var(--color-text-muted);
-  font: inherit;
-  font-size: 12px;
-  height: 38px;
-  padding: 0 6px;
-  width: auto;
-}
-
-.composer-send-controls .agent-run-control {
+.agent-planning-actions > .agent-run-control {
   height: 38px;
   min-height: 38px;
   padding: 0;

@@ -626,6 +626,7 @@ describe("TaskSessionRoute", () => {
     const { send } = renderRoute();
     const input = await screen.findByRole("textbox", { name: "对话消息" });
     const user = userEvent.setup();
+    expect(screen.queryByRole("combobox", { name: "发送快捷键" })).toBeNull();
     await user.type(input, "保留背景{Enter}继续修改");
     expect(send).not.toHaveBeenCalled();
     await user.keyboard("{Shift>}{Enter}{/Shift}");

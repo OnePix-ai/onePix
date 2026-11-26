@@ -1,7 +1,7 @@
 import { DraftImageTray, pasteMessageImages, uploadMessageImages, type DraftMessageImage } from "./MessageImages.js";
 import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import {AssetProjectReads} from "./AssetProjectReads.js";
-import { ComposerSendControls, useComposerSendShortcut } from "./ComposerSendControls.js";
+import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
 import { DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
 import {projectTaskConversation} from "./task-conversation-turns.js";
 import {automaticPlanningClaim} from "./automatic-plan-handoff.js";
@@ -262,7 +262,7 @@ export function NewAgentTaskComposer({
             id="new-agent-task-message"
             onChange={(event) => setMessage(event.currentTarget.value)}
             onPaste={event=>{if(!settingsLocked&&api.project?.importMessageImage)pasteMessageImages(event,files=>setImageDrafts(values=>[...values,...files].slice(0,8)));}}
-            {...sendShortcut.inputProps}
+            {...sendShortcut}
             placeholder={t("agent.goal.placeholder")}
             rows={4}
             value={message}
@@ -298,7 +298,7 @@ export function NewAgentTaskComposer({
             onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
             fileContext={api.project?{api:api.project,scope:fileScope,permissions:workspacePermissions,references:fileReferences,onAdd:reference=>{if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");const next=appendAgentFileReference(fileReferencesRef.current,reference);fileReferencesRef.current=next;setFileReferences(next);}}:undefined}/>
         </div>
-        <ComposerSendControls shortcut={sendShortcut}><button
+        <button
           aria-label={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}
           className={`agent-run-control ${activeAttempt === undefined
             ? "action-button"
@@ -311,7 +311,7 @@ export function NewAgentTaskComposer({
           {activeAttempt === undefined
             ? <Play aria-hidden="true" fill="currentColor" size={15} />
             : <Square aria-hidden="true" size={15} />}
-        </button></ComposerSendControls>
+        </button>
       </div>
     </div>
   );

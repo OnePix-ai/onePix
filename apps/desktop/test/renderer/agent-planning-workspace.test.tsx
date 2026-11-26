@@ -924,16 +924,18 @@ describe("inline Agent planning workspace", () => {
     expect(screen.getByRole("timer").textContent).toBe("Worked for 4s");
   });
 
-  it("plans through the same send shortcut control as task conversations", async () => {
+  it("plans through the saved send shortcut without an inline selector", async () => {
     const harness = createWorkspaceApi();
-    render(<AgentPlanningWorkspace api={harness.api.agent} resourceApi={harness.api.taskResources} onExecutionStarted={() => undefined} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />);
+    const settings = { ...settingsPort, get: async () => ({ chat_send_shortcut: "enter" }) };
+    renderUi(<SettingsProvider settings={settings}>
+      <AgentPlanningWorkspace api={harness.api.agent} resourceApi={harness.api.taskResources} onExecutionStarted={() => undefined} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />
+    </SettingsProvider>);
     const user = userEvent.setup();
     const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
     expect(screen.queryByText("Describe what you want to create")).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "Send shortcut" })).toBeNull();
     expect(input.getAttribute("placeholder")).toBeTruthy();
     await user.type(input, "Create a launch video.");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Send shortcut" }), "enter");
-    await user.click(input);
     await user.keyboard("{Enter}");
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledOnce());
     expect(harness.agent.plan.mock.calls[0]![0].request.goal).toBe("Create a launch video.");

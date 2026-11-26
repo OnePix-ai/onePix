@@ -4,6 +4,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import { LanguagePreference } from "./LanguagePreference.js";
 import { ProviderSettings } from "./ProviderSettings.js";
 import { SearchConnectorSettings } from "./SearchConnectorSettings.js";
+import { SendShortcutPreference } from "./SendShortcutPreference.js";
 import { TaskConfigurationSettings } from "./TaskConfigurationSettings.js";
 import { ThemePreference } from "./ThemePreference.js";
 
@@ -26,6 +27,7 @@ export function SettingsPanel({
         </div>
         <ThemePreference />
         <LanguagePreference />
+        <SendShortcutPreference />
         <TaskConfigurationSettings />
         {api.searchConnectors === undefined
           ? null

@@ -94,14 +94,17 @@ describe("NewAgentTaskComposer", () => {
     expect(updateWorkspaceGrant).toHaveBeenCalledOnce();
     expect(updateWorkspaceGrant).toHaveBeenCalledWith(expect.any(String),0,[],false,undefined,rules);
   });
-  it("sends the initial task using the selected keyboard shortcut", async () => {
+  it("sends the initial task using the saved shortcut without an inline selector", async () => {
     const send = vi.fn(async request => createdDetail(request.task_session_id, 1));
-    renderComposer(composerApi({ createAgent: vi.fn(async request => createdDetail(request.task_session_id)), send }), vi.fn());
+    const api = composerApi({ createAgent: vi.fn(async request => createdDetail(request.task_session_id)), send });
+    const settings = { get: async () => ({ ui_language: "en-US", chat_send_shortcut: "enter" }), update: async (value: Record<string, unknown>) => value };
+    render(<LocaleProvider settings={settings}>
+      <NewAgentTaskComposer api={api} onCreated={vi.fn()} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />
+    </LocaleProvider>);
     const user = userEvent.setup();
     const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    expect(screen.queryByRole("combobox", { name: "Send shortcut" })).toBeNull();
     await user.type(input, "Create a rabbit video");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Send shortcut" }), "enter");
-    await user.click(input);
     await user.keyboard("{Shift>}{Enter}{/Shift}In a meadow");
     expect(send).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
