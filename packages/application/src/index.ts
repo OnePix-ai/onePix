@@ -412,7 +412,7 @@ export {verifySeriesChildProof,type SeriesChildProofInputV1} from "./series/inde
 export {validateSeriesGraph,SeriesCoordinator,type SeriesCoordinatorOptions,type SeriesRunStore,type SeriesRunInputV1,type SeriesRunOutcomeV1,type SeriesCancelInputV1,type SeriesChildObservationV1} from "./series/index.js";
 
 export {seriesScriptInputSchema,seriesPreparedScriptsSchema,type SeriesScriptInputV1,type SeriesPreparedScriptsV1,type SeriesScriptPort} from "./series/script-contracts.js";
-export {seriesProductionAuthoringInputSchema,seriesProductionInputSchema,type SeriesProductionAuthoringInputV1,type SeriesProductionInputV1} from "./series/production-input.js";
+export {seriesProductionAuthoringInputSchema,seriesProductionInputSchema,seriesRetainedRetryInputSchema,type SeriesProductionAuthoringInputV1,type SeriesProductionInputV1,type SeriesRetainedRetryInputV1} from "./series/production-input.js";
 export {bindSeriesScriptContext} from "./series/script-slots.js";
 export {seriesEpisodeDeliverySchema,seriesDeliveryInputSchema,seriesDeliverySchema,deriveSeriesDelivery,type SeriesDeliveryV1} from "./series/delivery.js";
 export {adoptSeriesEpisodeDelivery} from "./series/episode-adoption.js";

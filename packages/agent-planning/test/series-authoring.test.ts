@@ -126,6 +126,78 @@ it("keeps the admitted composition and source bindings for a host-authorized ret
  expect(edited.input.episodes[0]!.recipe.shots).toEqual(proposed.shots);
 });
 
+it("builds a complete retry from a minimal authenticated candidate",async()=>{
+ const {input:retained}=await seriesProductionFixture(["E1","E2"]);
+ for(const episode of retained.episodes)episode.recipe.template=template;
+ const predecessor=retained.scripts[1]!;
+ predecessor.state_source="predecessor";
+ predecessor.context.outline.predecessor_episode_id="E1";
+ predecessor.context.input_state.digest=predecessor.context.outline.input_state_digest="0".repeat(64);
+ const work={...retained.work,revision:7,digest:"7".repeat(64)};
+ const authority:SeriesAuthoringOwner={work,fresh:false,check:async()=>{},readRetainedRetryInput:async()=>retained};
+ const result=await normalizer().normalizeExecutionRequest({kind:"series-production",input:{schema_version:1}},authority);
+ if(result.kind!=="series-production")throw Error("series");
+ expect(result.input.work).toEqual(work);
+ expect(result.input.manifest).toEqual(retained.manifest);
+ expect(result.input.shared_assets).toEqual(retained.shared_assets);
+ expect(result.input.episodes).toEqual(retained.episodes);
+ expect(result.input.scripts).toEqual(retained.scripts);
+});
+
+it("rejects a corrupted explicit checkpoint from a retained retry source",async()=>{
+ const {input:retained}=await seriesProductionFixture(["E1"]),context=retained.scripts[0]!.context;
+ retained.episodes[0]!.recipe.template=template;
+ context.input_state.digest=context.outline.input_state_digest="0".repeat(64);
+ const authority:SeriesAuthoringOwner={...owner(retained,false),readRetainedRetryInput:async()=>retained};
+ const error=await normalizer().normalizeExecutionRequest({kind:"series-production",input:{schema_version:1}},authority).catch(error=>error);
+ expect(executionInputValidationDiagnostic(error)?.issues).toContainEqual({code:"custom",path:["input","scripts",0,"context","input_state","digest"]});
+});
+
+it.each(["forbidden reveal","unknown prerequisite"] as const)("flags %s in retained predecessor planning",async problem=>{
+ const {input}=await seriesProductionFixture(["E1","E2"]),[first,second]=input.scripts;
+ for(const episode of input.episodes)episode.recipe.template=template;
+ second!.state_source="predecessor";
+ second!.context.outline.predecessor_episode_id="E1";
+ if(problem==="forbidden reveal"){
+  second!.context.outline.expected_changes=[{kind:"fact",fact_id:"gate",value:{status:"known",value:true}}];
+  second!.context.outline.forbidden_reveals=["gate"];
+ }else{
+  first!.context.outline.forbidden_reveals=[];
+  first!.context.outline.expected_changes=[{kind:"fact",fact_id:"gate",value:{status:"unknown"}}];
+  second!.context.outline.required_facts=["gate"];
+  second!.context.outline.forbidden_reveals=[];
+ }
+ const authority:SeriesAuthoringOwner={...owner(input,false),readRetainedRetryInput:async()=>input};
+ const error=await normalizer().normalizeExecutionRequest({kind:"series-production",input:{schema_version:1}},authority).catch(error=>error);
+ expect(executionInputValidationDiagnostic(error)?.issues).toContainEqual({code:"custom",path:["input","scripts",1,"context","outline",problem==="forbidden reveal"?"expected_changes":"required_facts"]});
+});
+
+it("requires the retry owner and rejects any explicitly different work reference",async()=>{
+ const {input:retained}=await seriesProductionFixture(["E1"]);
+ retained.episodes[0]!.recipe.template=template;
+ const work={...retained.work,revision:7,digest:"7".repeat(64)};
+ const authority:SeriesAuthoringOwner={work,fresh:false,check:async()=>{},readRetainedRetryInput:async()=>retained};
+ const draft={kind:"series-production",input:{schema_version:1,work:retained.work}} as const;
+ await expect(normalizer().normalizeExecutionRequest(draft,authority)).rejects.toThrow();
+ await expect(normalizer().normalizeExecutionRequest({kind:"series-production",input:{schema_version:1}},owner(retained,false))).rejects.toThrow();
+});
+
+it("uses model selections only for existing retries' exact routes",async()=>{
+ const {input:retained}=await seriesProductionFixture(["E1"]),recipe=retained.episodes[0]!.recipe;
+ recipe.template=template;
+ const authority:SeriesAuthoringOwner={...owner(retained,false),readRetainedRetryInput:async()=>retained};
+ const {profile_id,provider_id}=recipe.video.selection;
+ const selection={profile_id,provider_id,model_id:"selected-new-model"};
+ const input={schema_version:1,episodes:[{episode_id:"E1",recipe:{video:{route_id:"different-valid-route",selection,dialogue_route:"voiceover"},shots:[],template:{id:"invented-template"}}}],recovery:{original_task_id:"invented-task"},manifest:{title:"invented title"}};
+ const result=await normalizer().normalizeExecutionRequest({kind:"series-production",input},authority);
+ if(result.kind!=="series-production")throw Error("series");
+ expect(result.input.episodes[0]!.recipe).toEqual(recipe);
+ expect(result.input.manifest.title).toBe(retained.manifest.title);
+ expect(result.input.recovery).toBeUndefined();
+ input.episodes[0]!.recipe.video.route_id="../invalid";
+ await expect(normalizer().normalizeExecutionRequest({kind:"series-production",input},authority)).rejects.toThrow();
+});
+
 it("accounts for runtime script slots in the approved context byte budget",async()=>{
  const {input}=await seriesProductionFixture(["E1"]),context=input.scripts[0]!.context;
  const pack=await compileEpisodeContext(context);input.max_input_bytes=context.max_input_bytes=new TextEncoder().encode(pack.body).length;

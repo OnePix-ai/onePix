@@ -57,6 +57,7 @@ import type { UtilityExecutionMode } from "../../utility-execution-mode.js";
 import {
   desktopAgentPlanningExecutionSchemas,
   desktopAgentPlanningCompactExecutionSchemas,
+  desktopSeriesRetainedRetryExecutionSchema,
   validateDesktopAgentPlanningExecutionRequest,
 } from "./planning-schemas.js";
 
@@ -124,6 +125,7 @@ export interface AgentRuntimeBuilderInput extends Omit<
 > {
   readonly execution_request_schemas: AgentPlanningExecutionSchemaCatalog;
   readonly compact_execution_request_schemas?: Partial<AgentPlanningExecutionSchemaCatalog>;
+  readonly series_retained_retry_execution_request_schema?: AgentPlanningExecutionSchemaCatalog["series-production"];
   readonly recordContextMetrics?:(record:AgentPlanningContextMetrics)=>void;
   readonly managed_text_generation?: ManagedTextGenerationPort | undefined;
   readonly prompt_version: string;
@@ -379,6 +381,7 @@ export function createAgentRuntimeFactory(
       ...selected,
       execution_request_schemas: desktopAgentPlanningExecutionSchemas,
       compact_execution_request_schemas: desktopAgentPlanningCompactExecutionSchemas,
+      series_retained_retry_execution_request_schema: desktopSeriesRetainedRetryExecutionSchema,
       ...(options.recordPlanningContextMetrics?{recordContextMetrics:options.recordPlanningContextMetrics}:{}),
       ...(managedText === undefined
         ? {}
@@ -1197,6 +1200,7 @@ function defaultRuntimeBuilder(input: AgentRuntimeBuilderInput): AgentRuntimePor
   return new OpenAiAgentsPlanningAdapter({
     execution_request_schemas: input.execution_request_schemas,
     ...(input.compact_execution_request_schemas?{compact_execution_request_schemas:input.compact_execution_request_schemas}:{}),
+    ...(input.series_retained_retry_execution_request_schema?{series_retained_retry_execution_request_schema:input.series_retained_retry_execution_request_schema}:{}),
     ...(input.recordContextMetrics?{recordContextMetrics:input.recordContextMetrics}:{}),
     model_digest: input.model_digest,
     model_id: input.model_id,

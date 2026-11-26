@@ -65,7 +65,7 @@ import {
 } from "@onepix/agent-runtime";
 
 import { AGENT_CREATION_MODEL_DIGEST, createAgentCreationReviewedDataset } from "../../agent-planning/test/fixtures/agent-creation-cases.js";
-import { seriesProductionInputSchema, shortDramaPipelineInputSchema } from "../../application/src/index.js";
+import { seriesProductionInputSchema, seriesRetainedRetryInputSchema, shortDramaPipelineInputSchema } from "../../application/src/index.js";
 import { productionAuthoringFixture } from "../../application/test/production-authoring-fixture.js";
 import { seriesProductionFixture } from "../../application/test/series-production-fixture.js";
 import { portableJsonSchemaFromZod } from "../src/portable-json-schema.js";
@@ -989,6 +989,50 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     } else {
       expect(recipe.required).not.toContain("template");
     }
+  });
+
+  test("accepts an empty retained series recipe override while fresh series still requires a full recipe", async () => {
+    const { executionSchemas, modelProvider, reviewed } = await fixture();
+    const { input: series } = await seriesProductionFixture(["E1", "E2"]);
+    const pipeline = { id: "series-production", version: "1.0.0" };
+    const request = { ...reviewed.request, pipeline, constraints: {
+      current_work_ref: series.work,
+      native_work: { schema_version: 1, work_kind: "series", native_templates: [series.episodes[0]!.recipe.template] },
+    } };
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      model_digest: AGENT_CREATION_MODEL_DIGEST,
+      execution_request_schemas: { ...executionSchemas, "series-production": portableJsonSchemaFromZod(seriesProductionInputSchema) },
+      series_retained_retry_execution_request_schema: portableJsonSchemaFromZod(seriesRetainedRetryInputSchema),
+      model_id: "fixture-model", model_provider: modelProvider, prompt_version: "1.0.0",
+      validate_execution_request: (_kind, draft, reportIssues, context) => {
+        const schema = context?.series_retained_retry ? seriesRetainedRetryInputSchema : seriesProductionInputSchema;
+        const result = schema.safeParse(draft);
+        if (!result.success) reportIssues?.(result.error.issues);
+        return result.success;
+      },
+    });
+    sdk.finalOutput = {
+      ...reviewed.candidate, plan: { ...reviewed.candidate.plan, pipeline },
+      execution_request: { kind: pipeline.id, input: { schema_version: 1 } },
+    };
+    const options = { signal: new AbortController().signal };
+
+    await expect(adapter.plan({ ...request, constraints: {
+      ...request.constraints, native_work: { ...request.constraints.native_work, retained_retry: true },
+    } }, reviewed.context, options)).resolves.toMatchObject({
+      status: "candidate",
+      candidate: { execution_request: { kind: pipeline.id, input: { schema_version: 1, work: series.work } } },
+    });
+    expect(sdk.runCalls).toHaveLength(1);
+    const agent = sdk.agentConfigs[0] as { instructions: string; outputType: {
+      schema: { properties: { execution_request: { properties: { input: { required: string[]; properties: object } } } } };
+    } };
+    expect(agent.outputType.schema.properties.execution_request.properties.input.required).toEqual(["schema_version"]);
+    expect(agent.outputType.schema.properties.execution_request.properties.input.properties).not.toHaveProperty("manifest");
+    expect(agent.instructions).toContain('{"schema_version":1}');
+    expect(agent.instructions).not.toContain("Declare every layout.scene");
+
+    await expect(adapter.plan(request, reviewed.context, options)).rejects.toMatchObject({ code: "invalid_model_output" });
   });
 
   test("retries when the injected application execution draft validator rejects", async () => {

@@ -1,5 +1,5 @@
 import {
-  seriesProductionAuthoringInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
+  seriesProductionAuthoringInputSchema,seriesRetainedRetryInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   actionTransferDraftInputSchema,
   assetBasedDraftInputSchema,
   audioTranscriptionInputSchema,
@@ -40,11 +40,13 @@ function executionSchemaCatalog(options:{readonly reuseDefinitions?:boolean}={})
 export const desktopAgentPlanningExecutionSchemas=deepFreeze(executionSchemaCatalog());
 /** Same authoritative Zod contracts; definition reuse is model-facing guidance only. */
 export const desktopAgentPlanningCompactExecutionSchemas=deepFreeze(executionSchemaCatalog({reuseDefinitions:true}));
+export const desktopSeriesRetainedRetryExecutionSchema=deepFreeze(portableJsonSchemaFromZod(seriesRetainedRetryInputSchema));
 
 export function validateDesktopAgentPlanningExecutionRequest(
   kind: AgentPlanningExecutionKind,
   input: unknown,
   reportIssues?: (issues: readonly AgentPlanningValidationIssue[]) => void,
+  context?: {readonly series_retained_retry: true},
 ): boolean {
   const schemas = {
     "series-production": seriesProductionAuthoringInputSchema,
@@ -58,7 +60,8 @@ export function validateDesktopAgentPlanningExecutionRequest(
     "image-to-video": imageToVideoDraftInputSchema,
     standard: standardDraftInputSchema,
   };
-  const parsed = schemas[kind].safeParse(input);
+  const schema = kind === "series-production" && context?.series_retained_retry ? seriesRetainedRetryInputSchema : schemas[kind];
+  const parsed = schema.safeParse(input);
   if (!parsed.success) {
     reportIssues?.(parsed.error.issues.map(issue => ({
       code: issue.code, path: issue.path,

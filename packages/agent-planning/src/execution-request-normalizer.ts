@@ -1,5 +1,5 @@
 import {normalizeCreationPlanningAssetPreparation,normalizeCreationPlanningWorkAuthoring,normalizeCreationPlanningWorkNativeReference} from "./creation-work-authoring.js";
-import {sealSeriesAuthoring,seriesAuthoringIssue,type SeriesAuthoringOwner} from "./series-authoring.js";
+import {sealSeriesAuthoring,sealSeriesRetryAuthoring,seriesAuthoringIssue,type SeriesAuthoringOwner} from "./series-authoring.js";
 import {z} from "zod";
 import {executionInputValidationFailure} from "./execution-input-validation.js";
 import { planningValidationFeedback } from "./planning-validation-diagnostic.js";
@@ -10,7 +10,7 @@ import {
   type JsonValue,
 } from "@onepix/agent-contracts";
 import {
-  seriesProductionAuthoringInputSchema,seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
+  seriesProductionAuthoringInputSchema,seriesProductionInputSchema,seriesRetainedRetryInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   audioTranscriptionInputSchema,
   createActionTransferInput,
   createAssetBasedInput,
@@ -219,7 +219,9 @@ export class DeterministicAgentExecutionRequestNormalizer
       let input;
       switch (kind) {
         case "series-production":{
-          const series=await sealSeriesAuthoring(seriesProductionAuthoringInputSchema.parse(executionRequest.input),seriesOwner);
+          const series=seriesOwner?.readRetainedRetryInput
+            ?await sealSeriesRetryAuthoring(seriesRetainedRetryInputSchema.parse(executionRequest.input),seriesOwner)
+            :await sealSeriesAuthoring(seriesProductionAuthoringInputSchema.parse(executionRequest.input),seriesOwner);
           const templates=await this.dependencies.listNativeTemplates?.();
           if(!templates)seriesAuthoringIssue(["episodes"],"series_template_owner_required");
           input=seriesProductionInputSchema.parse({...series,episodes:series.episodes.map((episode,index)=>({...episode,recipe:{...episode.recipe,template:this.nativeTemplate(episode.recipe.template,templates,["episodes",index,"recipe","template"],!seriesOwner?.readRetainedRetryInput)}}))});

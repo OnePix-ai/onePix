@@ -1,6 +1,6 @@
 import {z} from "zod";
 import {episodeOutlineSchema,productionHumanRecordLocatorSchema,seriesManifestSchema,seriesBibleSchema,productionRevisionRefSchema,episodeInputSnapshotSchema,storyStateSnapshotSchema,taskIdSchema,resourceRefSchema} from "@onepix/domain";
-import {assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema} from "../creation/production-input.js";
+import {assetPreparationPipelineInputSchema,productionRouteSelectionSchema,shortDramaPipelineInputSchema} from "../creation/production-input.js";
 import {capabilitySelectionSchema} from "../capability.js";
 import {seriesScriptInputSchema} from "./script-contracts.js";
 import {validateProductionAuthoring} from "../creation/production-authoring-validation.js";
@@ -23,6 +23,26 @@ function validateSeriesProduction(v:z.output<typeof seriesProductionAuthoringStr
 /** Model drafts can leave host-owned checkpoints for admission to bind. */
 export const seriesProductionAuthoringInputSchema=seriesProductionAuthoringStructureSchema.superRefine(validateSeriesProduction);
 export type SeriesProductionAuthoringInputV1=z.infer<typeof seriesProductionAuthoringInputSchema>;
+
+/** Optional model proposals for an authenticated retry of an already admitted recipe. */
+const modelRoute=productionRouteSelectionSchema.optional();
+export const seriesRetainedRetryInputSchema=z.object({
+ schema_version:z.literal(1),
+ work:productionRevisionRefSchema.optional(),
+ script_model:capabilitySelectionSchema.optional(),
+ shared_assets:z.object({image:modelRoute}).optional(),
+ episodes:z.array(z.object({
+  episode_id:seriesManifestSchema.shape.series_id,
+  recipe:z.object({
+   storyboard:modelRoute,
+   video:z.object({
+    ...productionRouteSelectionSchema.partial().shape,
+    postprocess:modelRoute,silent:modelRoute,fallback:modelRoute,
+   }).optional(),
+  }),
+ })).max(12).optional(),
+});
+export type SeriesRetainedRetryInputV1=z.infer<typeof seriesRetainedRetryInputSchema>;
 /** Native preparation consumes strictly sealed authoring. */
 export const seriesProductionInputSchema=seriesProductionStructureSchema.superRefine(validateSeriesProduction);
 export type SeriesProductionInputV1=z.infer<typeof seriesProductionInputSchema>;

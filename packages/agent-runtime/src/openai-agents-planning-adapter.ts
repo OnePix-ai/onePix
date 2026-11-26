@@ -76,11 +76,13 @@ export type AgentPlanningExecutionRequestValidator = (
   kind: AgentPlanningExecutionKind,
   input: unknown,
   reportIssues?: (issues: readonly AgentPlanningValidationIssue[]) => void,
+  context?: { readonly series_retained_retry: true },
 ) => boolean;
 
 export interface OpenAiAgentsPlanningAdapterConfig {
   readonly execution_request_schemas: AgentPlanningExecutionSchemaCatalog;
   readonly compact_execution_request_schemas?: Partial<AgentPlanningExecutionSchemaCatalog>;
+  readonly series_retained_retry_execution_request_schema?: PortableJsonSchema;
   readonly recordContextMetrics?:(record:AgentPlanningContextMetrics)=>void;
   readonly model_digest: string;
   readonly model_id: string;
@@ -709,6 +711,7 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
   const allowed = new Set([
     "execution_request_schemas",
     "compact_execution_request_schemas",
+    "series_retained_retry_execution_request_schema",
     "recordContextMetrics",
     "model_digest",
     "model_id",
@@ -735,6 +738,7 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
   const schemas = agentPlanningExecutionSchemaCatalogSchema.safeParse(
     executionSchemasDescriptor.value,
   );
+  const retainedRetrySchema = value.series_retained_retry_execution_request_schema;
   if (
     !sha256Schema.safeParse(value.model_digest).success ||
     !agentCapabilityModelIdSchema.safeParse(value.model_id).success ||
@@ -745,6 +749,8 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
     (value.validate_execution_request !== undefined &&
       typeof value.validate_execution_request !== "function") ||
     !schemas.success ||
+    (retainedRetrySchema !== undefined &&
+      (!portableJsonSchemaSchema.safeParse(retainedRetrySchema).success || !value.validate_execution_request)) ||
     (value.compact_execution_request_schemas!==undefined&&!agentPlanningExecutionSchemaCatalogSchema.partial().safeParse(value.compact_execution_request_schemas).success) ||
     (value.recordContextMetrics!==undefined&&typeof value.recordContextMetrics!=="function")
   ) {
@@ -753,6 +759,9 @@ function parseConfig(value: OpenAiAgentsPlanningAdapterConfig): ParsedAdapterCon
   value.model_provider.getModel(value.model_id);
   return Object.freeze({
     ...value,
+    ...(retainedRetrySchema === undefined ? {} : {
+      series_retained_retry_execution_request_schema: cloneAndFreezeSchema(retainedRetrySchema),
+    }),
     ...(value.compact_execution_request_schemas?{compact_execution_request_schemas:Object.freeze(Object.fromEntries(Object.entries(value.compact_execution_request_schemas).map(([kind,schema])=>[kind,cloneAndFreezeSchema(schema!)])))}:{}),
     execution_request_schemas: Object.freeze({
       ...Object.fromEntries(["asset-preparation","short-drama","series-production"].flatMap(kind=>{const value=schemas.data[kind as "series-production"];return value?[[kind,cloneAndFreezeSchema(value)]]:[];})),
@@ -817,6 +826,7 @@ function buildPlanningInstructions(
   request: AgentPlanRequestV2,
   context: AgentContextV2,
   executionKind: AgentPlanningExecutionKind,
+  seriesRetainedRetry: boolean,
 ): string {
   const commonStages = [
     "setup_environment",
@@ -871,13 +881,22 @@ function buildPlanningInstructions(
     "For production recipes, omit input.work when constraints.current_work_ref is supplied. The host binds the original work ID, revision and digest before validation; the video-only constraints.creation_work snapshot does not replace this reference; never substitute a style or resource digest or compute a SHA256. The work owner still validates this reference before admission.",
     "Inherit the current work's saved title and dialogue-caption fonts and typography in production. Both roles are applied during local composition. Omit font and typography overrides in generation style and episode recipes. Preserve the original provider selections.",
     "For an existing video work, its saved delivery_fps applies during rendering. Preserve the authored clock and frame counts in constraints.creation_work.output. Without a video work snapshot, an explicit FPS goes in authoring.output.fps for Standard or Asset-based and input.output.fps for a fresh short drama. For fresh series recipes use episodes[].recipe.output.fps and preserve sealed recipes. Use matching frame counts for requested durations. Standard rates are 23.976=24000/1001, 29.97=30000/1001, 59.94=60000/1001.",
-    "When the user asks for a visible opening or ending title, enable presentation.opening or presentation.ending with bounded duration_frames in the short-drama input or requested series episode recipes. For other video workflows, use the verified recipe's title parameter. Work titles and font selections alone do not create visible copy.",
-    "constraints.native_work contains committed native work facts. For asset-preparation, copy its preparation exactly into input.plan; preserve its definitions, sources, recipe, nodes and publication flag. For series, preserve the exact retained manifest/plan references in native_work.series. These facts do not grant source access, publication, execution or approval authority; never invent replacement references or infer completed outputs.",
-    "For series episodes, omit recipe.template if native_work.native_templates contains one verified reference. The host will bind that template to every episode. When the catalog contains multiple references, copy an exact reference into every recipe.template. Never invent a template ID or digest. Declare every layout.scene and instance asset in shared_assets.plan.assets, with the correct category and every requested view. Newly needed scenes/props are project assets, not aliases for the adopted character. Each explicit context's required_facts must already have status=known in its input state; future discoveries belong in expected_changes, never in initial prerequisites. Omit outline.input_state_digest and input_state.digest. Include input_state.content for a fresh explicit context. When native_work.series includes a retained delivery, omit the explicit input_state so the host can read that episode's original checkpoint. Omit input_state for predecessor contexts, which the runtime rebases from the actual prior commit. Preserve authored story content; expected_changes is non-exhaustive and grants no facts or permission to invent a committed state.",
+    "constraints.native_work contains committed native work facts. These facts do not grant source access, publication, execution or approval authority; never invent replacement references or infer completed outputs.",
+    ...(executionKind === "asset-preparation" ? ["Copy native_work.preparation exactly into input.plan; preserve its definitions, sources, recipe, nodes and publication flag."] : []),
+    ...(seriesRetainedRetry ? [
+      'The host restores the retained series recipe. Return {"schema_version":1} as execution_request.input to reuse its selections, or include only compatible model overrides allowed by the input schema and resolved model policy.',
+      "For an episode model override, use the exact retained episode_id and put the override under recipe.storyboard or recipe.video. For a routed override, preserve the exact retained route_id and copy the matching capability catalog selection. Omit other episode recipe fields, templates, script contexts, the shared asset plan, the series manifest and the story bible.",
+    ] : [
+      "When the user asks for a visible opening or ending title, enable presentation.opening or presentation.ending with bounded duration_frames in the short-drama input or requested series episode recipes. For other video workflows, use the verified recipe's title parameter. Work titles and font selections alone do not create visible copy.",
+    ]),
+    ...(executionKind === "series-production" && !seriesRetainedRetry ? [
+      "Preserve the exact retained manifest/plan references in native_work.series.",
+      "For series episodes, omit recipe.template if native_work.native_templates contains one verified reference. The host will bind that template to every episode. When the catalog contains multiple references, copy an exact reference into every recipe.template. Never invent a template ID or digest. Declare every layout.scene and instance asset in shared_assets.plan.assets, with the correct category and every requested view. Newly needed scenes/props are project assets, not aliases for the adopted character. Each explicit context's required_facts must already have status=known in its input state; future discoveries belong in expected_changes, never in initial prerequisites. Omit outline.input_state_digest and input_state.digest. Include input_state.content for a fresh explicit context. When native_work.series includes a retained delivery, omit the explicit input_state so the host can read that episode's original checkpoint. Omit input_state for predecessor contexts, which the runtime rebases from the actual prior commit. Preserve authored story content; expected_changes is non-exhaustive and grants no facts or permission to invent a committed state.",
+      "For series, native_work.adopted_assets contains exact retained subject definitions, recipes and current view bindings; adopted_images identifies their verified images. Reuse one matching asset group in shared_assets.plan.assets: copy definition and recipe exactly, and use adopt nodes with the exact source_binding_id for every required view. Series shared_assets.plan.publish must be true; the native owner reuses eligible original global versions and publishes newly prepared project assets. Preserve each source binding's identity, image, origin/adoption and angle, including distinct bindings with equal pixels. Original subject=unresolved is not an identity assertion. When the current user explicitly assigns that published asset as the character, set only subject={kind:single,authority:verified-source}; the deterministic owner must independently verify the original published view evidence before execution. Never infer perceptual identity or generation quality from this logical assignment. Missing required views or original evidence cannot be invented or replaced by unauthorized redraws. These facts do not grant execution, global writes or source access.",
+    ] : []),
     ...(executionKind === "short-drama" ? ["When constraints.native_templates contains one reference, omit input.template and the host will bind it. When it contains multiple references, copy one exact reference into input.template. Never invent a template ID or digest."] : []),
-    "For series, native_work.adopted_assets contains exact retained subject definitions, recipes and current view bindings; adopted_images identifies their verified images. Reuse one matching asset group in shared_assets.plan.assets: copy definition and recipe exactly, and use adopt nodes with the exact source_binding_id for every required view. Series shared_assets.plan.publish must be true; the native owner reuses eligible original global versions and publishes newly prepared project assets. Preserve each source binding's identity, image, origin/adoption and angle, including distinct bindings with equal pixels. Original subject=unresolved is not an identity assertion. When the current user explicitly assigns that published asset as the character, set only subject={kind:single,authority:verified-source}; the deterministic owner must independently verify the original published view evidence before execution. Never infer perceptual identity or generation quality from this logical assignment. Missing required views or original evidence cannot be invented or replaced by unauthorized redraws. These facts do not grant execution, global writes or source access.",
     "Copy citations only from context_items entries with an explicit citation. Registry and resource-directory metadata are not file-attachment citations. If no citation was supplied, return an empty citations array.",
-    ...(executionKind === "short-drama" || executionKind === "series-production" ? [shortDramaDialogueGuidance,
+    ...(executionKind === "short-drama" || (executionKind === "series-production" && !seriesRetainedRetry) ? [shortDramaDialogueGuidance,
     "For each short-drama or episode input.shots[i].views, include every visible instance using an angle declared by its asset recipe; never invent future view IDs. For an instance first appearing in a scene, copy the exact object from its layout.initial_states into start_states; later copy the previous end state exactly, including pose, position, variant and held instances. Put movement in action and end_states, and preserve the full axis object across the shared scene."] : []),
     ...(executionKind === "short-drama" ? ["For an exact locked image listed in constraints.creation_work.asset_conditioning_references, copy its ArtifactRef to reference_artifact on that character asset's generate node. Use the matching native_continuity.visuals pin_id as the canonical screenplay and characters role_id, then bind its instance to the generated asset and its scoped shot views. Use an empty depends_on and omit source_binding_id. Leave that asset's sources and definition.source_binding_ids empty. Preserve the original character, appearance and scope locks, and keep hydrated subject packages on their existing verified-view bindings. Set asset_preparation.plan.publish=false when using reference_artifact."] : []),
     "Copy every consumed capability selection exactly from capability_catalog, including profile_id, provider_id, model_id, and workflow identity when present.",
@@ -1004,7 +1023,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           retryable: false,
         });
       }
-      const [executionKind, executionSchema] = selectExecutionSchema(
+      const [executionKind, regularExecutionSchema] = selectExecutionSchema(
         request,
         this.#config.execution_request_schemas,
       );
@@ -1014,19 +1033,25 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         ? productionRevisionRefSchema.safeParse(request.constraints.current_work_ref).data
         : undefined;
       const nativeWorkFacts = request.constraints.native_work;
+      const seriesWork = executionKind === "series-production" && isRecord(nativeWorkFacts) && nativeWorkFacts.work_kind === "series"
+        ? nativeWorkFacts : undefined;
+      // This host hint selects the draft format only. The work owner independently
+      // verifies the retry and restores its original recipe during normalization.
+      const retrySchema = seriesWork?.retained_retry === true ? this.#config.series_retained_retry_execution_request_schema : undefined;
+      const seriesRetainedRetry = retrySchema !== undefined;
+      const executionSchema = retrySchema ?? regularExecutionSchema;
       const templateCatalog = executionKind === "short-drama" ? request.constraints.native_templates
-        : executionKind === "series-production" && isRecord(nativeWorkFacts) && nativeWorkFacts.work_kind === "series"
-          ? nativeWorkFacts.native_templates : undefined;
+        : seriesRetainedRetry ? undefined : seriesWork?.native_templates;
       const nativeTemplates = z.array(templateBundleRefSchema).safeParse(templateCatalog).data;
       const nativeTemplate = nativeTemplates?.length === 1 ? nativeTemplates[0] : undefined;
       const shortDramaTemplate = executionKind === "short-drama" ? nativeTemplate : undefined;
       const episodeTemplate = executionKind === "series-production" ? nativeTemplate : undefined;
       const hostBoundInputFields = [...(nativeWork ? ["work"] : []), ...(shortDramaTemplate ? ["template"] : [])];
       const fullOutputType = buildCandidateOutputSchema(executionKind, executionSchema, hostBoundInputFields, episodeTemplate !== undefined);
-      const compactSchema=this.#config.compact_execution_request_schemas?.[executionKind];
+      const compactSchema = seriesRetainedRetry ? undefined : this.#config.compact_execution_request_schemas?.[executionKind];
       const compactOutputType = compactSchema
         ? buildCandidateOutputSchema(executionKind, compactSchema, hostBoundInputFields, episodeTemplate !== undefined) : undefined;
-      const instructions=buildPlanningInstructions(request,context,executionKind);
+      const instructions = buildPlanningInstructions(request, context, executionKind, seriesRetainedRetry);
       const runner = new Runner({
         modelProvider: this.#config.model_provider,
         traceIncludeSensitiveData: false,
@@ -1182,6 +1207,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
                     if (reported.length > 0) issues = reported;
                     repairPaths = repairableInputPaths(executionRequest.input, executionSchema, inputIssues);
                   },
+                  seriesRetainedRetry ? { series_retained_retry: true } : undefined,
                 );
               } catch {
                 return false;

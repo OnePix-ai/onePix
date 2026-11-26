@@ -4137,13 +4137,16 @@ it("projects a session recovery failure without sending it to the Creator or rer
  release({agent_session_id:`agt_${"2".repeat(32)}`,status:"awaiting_approval",plan:summary("2")});await pending;expect(calls).toBe(2);
 });
 
-it.each(["same work","new revision","changed policy"] as const)("authorizes one fresh series plan from explicit Continue after a settled validation failure (%s)",async boundary=>{
+it.each(["same work","retained work","new revision","changed policy"] as const)("authorizes one fresh series plan from explicit Continue after a settled validation failure (%s)",async boundary=>{
  const f=await desktopFixture(),service=f.service(),entry=f.entry,id=`task_session_${"j".repeat(26)}`;
+ const retained=boundary==="retained work";
+ const delivery=retained?{schema_version:1,task_id:`task_${"r".repeat(26)}`,id:`res_${"r".repeat(26)}`,digest:"a".repeat(64)}:undefined;
+ if(retained)f.dependencies.series={async authorizeRead(){},async prepare(){throw Error("unexpected preparation");},async verify(){throw Error("unexpected verification");}};
  const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,
-   display_title:"Saved series",output_policy:"global",initial_message:"Continue the two saved episodes"});
+   display_title:"Saved series",output_policy:retained?"project":"global",...(retained?{project_id:`project_${"p".repeat(26)}`}:{}),initial_message:"Continue the two saved episodes"});
  const initial=(await entry.sessions.get(id))!;
  const document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:initial.document.id,revision:initial.document.revision+1,
-   brief:{title:"Saved series",objective:"Continue the two saved episodes",language:"en"},artifacts:[],resource_bindings:initial.document.resource_bindings,series:{}});
+   brief:{title:"Saved series",objective:"Continue the two saved episodes",language:"en"},artifacts:[],resource_bindings:initial.document.resource_bindings,series:delivery?{delivery}:{}});
  await entry.sessions.reviseDocument({task_session_id:id,operation_id:"saved_series_work",expected_revision:initial.revision,document});
  const append=async(payload:unknown)=>{
    const head=await entry.journal.readHead(id);
@@ -4181,7 +4184,7 @@ it.each(["same work","new revision","changed policy"] as const)("authorizes one 
  expect((await f.service().get({schema_version:1,task_session_id:id})).creation_planning_retry).toEqual(retry);
  expect((await f.service().creationContinue(continueRequest)).creation_planning_retry).toEqual(retry);
  expect((await f.service().creationContinue({...continueRequest,operation_id:`task_session_operation_${"d".repeat(26)}`})).creation_planning_retry).toEqual(retry);
- if(boundary!=="same work"){
+ if(boundary==="new revision"||boundary==="changed policy"){
    if(boundary==="new revision"){
      const revised=seriesCreationDocumentSchema.parse({...document,revision:document.revision+1,brief:{...document.brief,title:"Changed title"}});
      await entry.sessions.reviseDocument({task_session_id:id,operation_id:"change_series_after_continue",expected_revision:state.revision,document:revised});
@@ -4204,6 +4207,10 @@ it.each(["same work","new revision","changed policy"] as const)("authorizes one 
    settled.resolve(ready);
    await pending;
  }
+ expect(plan.mock.calls[0]?.[0].request.constraints.native_work).not.toHaveProperty("retained_retry");
+ const retryWork=plan.mock.calls[1]?.[0].request.constraints.native_work;
+ if(retained)expect(retryWork).toMatchObject({work_kind:"series",retained_retry:true,series:{delivery}});
+ else expect(retryWork).not.toHaveProperty("retained_retry");
  expect((await service.get({schema_version:1,task_session_id:id})).plan).toEqual(ready.plan);
  expect((await service.creationContinue(continueRequest)).creation_planning_retry).toBeUndefined();
  expect(plan).toHaveBeenCalledTimes(2);expect(f.starts).toEqual([]);

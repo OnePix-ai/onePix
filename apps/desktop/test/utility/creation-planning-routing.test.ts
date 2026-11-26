@@ -2,6 +2,8 @@ import { resolve } from "node:path";
 import { expect, it } from "vitest";
 import { agentGoalRequestSchema, agentPlanCandidateV2Schema, creationAdmissionIdentity } from "@onepix/agent-contracts";
 import { ContextAssembler, DeterministicAgentExecutionRequestNormalizer, PlanValidator, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
+import { createOnePixAgentsModelProvider, OpenAiAgentsPlanningAdapter } from "@onepix/agent-runtime";
+import { strictJsonRecordSchema } from "@onepix/model-ports";
 import { assertContinuityNativeProduction, shortDramaPipelineInputSchema } from "@onepix/application";
 import { DeterministicTokenRetriever, InMemoryDocumentStore } from "@onepix/retrieval";
 import { SkillRegistry } from "@onepix/skills";
@@ -14,7 +16,7 @@ import { assetFixture } from "../../../../packages/application/test/asset-prepar
 import { seriesProductionFixture } from "../../../../packages/application/test/series-production-fixture.js";
 import { loadCompiledAgentSkills } from "../../../../packages/node-engine/src/internal/utility/agent/compiled-skills.js";
 import { DesktopAgentPlanningPreparer } from "../../src/utility/agent/service.js";
-import { validateDesktopAgentPlanningExecutionRequest } from "../../src/utility/agent/planning-schemas.js";
+import { desktopAgentPlanningExecutionSchemas, desktopSeriesRetainedRetryExecutionSchema, validateDesktopAgentPlanningExecutionRequest } from "../../src/utility/agent/planning-schemas.js";
 import { planningValidationFeedback } from "../../../../packages/agent-planning/src/planning-validation-diagnostic.js";
 import { productionDigest } from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import { dramaProductionHostFixture } from "./drama-production-host-fixture.js";
@@ -94,7 +96,9 @@ async function nativePlanningFixture(withOriginalReference = false) {
   return { prepared, manifest, bundle, goal, input, source, candidate, normalizer, normalized };
 }
 
-it.each(["asset-preparation", "series-production"] as const)("prepares %s with its registered native skill and original authority", async pipelineId => {
+it.each(["asset-preparation", "series-production", "retained-series-retry"] as const)("prepares %s with its registered native skill and original authority", async route => {
+  const retainedRetry = route === "retained-series-retry";
+  const pipelineId = retainedRetry ? "series-production" : route;
   const inventory = await loadCompiledAgentSkills(resolve("resources"));
   const bundle = inventory.bundles.find(row => row.manifest.id === pipelineId)!;
   const manifest = inventory.manifests.find(row => row.id === pipelineId)!;
@@ -104,7 +108,8 @@ it.each(["asset-preparation", "series-production"] as const)("prepares %s with i
   const recipe = productionAuthoringFixture();
   const execution = pipelineId === "asset-preparation"
     ? { kind: pipelineId, input: { ...recipe.asset_preparation, work: recipe.work } }
-    : { kind: pipelineId, input: (await seriesProductionFixture(["E1"])).input };
+    : { kind: pipelineId, input: (await seriesProductionFixture(retainedRetry ? ["E1", "E2"] : ["E1"])).input };
+  const work = retainedRetry ? { ...execution.input.work, revision: execution.input.work.revision + 1, digest: "a".repeat(64) } : execution.input.work;
   const planning = { provider_id: "planning", profile_id: `provider_profile_${"b".repeat(26)}`, model_id: "planning" };
   const image = recipe.storyboard.selection, video = recipe.video.selection, speech = recipe.characters[0]!.voice!.selection;
   const capability_catalog = [
@@ -117,8 +122,9 @@ it.each(["asset-preparation", "series-production"] as const)("prepares %s with i
     schema_version: 1, goal: "Prepare the original native work", desired_artifact_kinds: [pipelineId === "asset-preparation" ? "image" : "video"],
     preferred_pipeline: { id: pipelineId, version: "1.0.0" }, capability_requirements: [pipelineId],
     constraints: {
-      current_work_ref: execution.input.work,
+      current_work_ref: work,
       ...(execution.kind === "asset-preparation" ? { native_work: { schema_version: 1, work_kind: "asset_preparation", preparation: execution.input.plan } } : {}),
+      ...(retainedRetry ? { native_work: { schema_version: 1, work_kind: "series", retained_retry: true } } : {}),
       execution_policy: { schema_version: 1, mode: "plan_review", approved_plan_revision: null },
       workspace_permissions: { readable_prefixes: ["sources"], writable_prefixes: ["output"] },
     },
@@ -155,6 +161,40 @@ it.each(["asset-preparation", "series-production"] as const)("prepares %s with i
       steps: [{ id: "native-preparation", version: "1.0.0", description: "Prepare native work", stage: "setup_environment", tools: [] }],
     },
   });
+  if (retainedRetry && execution.kind === "series-production") {
+    let calls = 0;
+    const template = templateBundleRefSchema.parse(recipe.template);
+    const signal = new AbortController().signal;
+    const adapter = new OpenAiAgentsPlanningAdapter({
+      execution_request_schemas: desktopAgentPlanningExecutionSchemas,
+      series_retained_retry_execution_request_schema: desktopSeriesRetainedRetryExecutionSchema,
+      validate_execution_request: validateDesktopAgentPlanningExecutionRequest,
+      model_digest: prepared.expected_model_digest, model_id: planning.model_id, prompt_version: "1.0.0",
+      model_provider: createOnePixAgentsModelProvider({
+        ...planning, max_output_tokens: 4096,
+        text_generation: { async generate() {
+          calls++;
+          return { adapter: { id: "fixture-text", version: "1.0.0" }, diagnostics: [], response_format: "json",
+            response: strictJsonRecordSchema.parse({ ...candidate, execution_request: { kind: "series-production", input: { schema_version: 1 } } }) };
+        } },
+      }),
+    });
+    const draft = await adapter.plan(prepared.request, prepared.context, { signal });
+    expect(calls).toBe(1);
+    if (draft.status !== "candidate") throw Error("Expected a compact retry candidate");
+    const validator = new PlanValidator();
+    await expect(validator.validate(draft.candidate, prepared.validation)).rejects.toThrow();
+    const normalizer = new DeterministicAgentExecutionRequestNormalizer({
+      resolveDefaultTemplate: async () => template, resolveTemplateCategory: async () => "video", resolveSpeechVoiceId: async (_selection, voice) => voice,
+      listNativeTemplates: async () => [template],
+      seriesAuthoringOwner: async () => ({ work, fresh: false, check: async () => {}, readRetainedRetryInput: async () => execution.input }),
+    });
+    const normalized = await normalizer.normalize(draft.candidate, prepared.validation);
+    const admitted = await validator.validate(normalized, prepared.validation);
+    expect(admitted).toMatchObject({ status: "awaiting_approval", execution_request: { kind: "series-production", input: { ...execution.input, work } } });
+    await expect(validator.revalidateBundle(admitted, prepared.validation)).resolves.toEqual(admitted);
+    return;
+  }
   if (execution.kind === "asset-preparation") {
     const drift = structuredClone(execution); drift.input.plan.publish = !drift.input.plan.publish;
     const wrong = agentPlanCandidateV2Schema.parse({ ...candidate, execution_request: drift });
