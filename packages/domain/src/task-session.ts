@@ -368,7 +368,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
 ]);
 
 export const taskConversationEventSchema = z.object({
-  creation:z.object({event_id:z.string().min(1).max(128),action_event_id:z.string().min(1).max(128).optional(),document_revision:z.number().int().safe().nonnegative(),stage:creationStageSchema}).strict().optional(),
+  creation:z.object({event_id:z.string().min(1).max(128),action_event_id:z.string().min(1).max(128).optional(),reply_to_event_id:z.string().min(1).max(128).optional(),document_revision:z.number().int().safe().nonnegative(),stage:creationStageSchema}).strict().optional(),
   event_id: taskSessionEventIdSchema,
   payload: taskConversationPayloadSchema,
   schema_version: z.literal(1),

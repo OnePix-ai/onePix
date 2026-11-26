@@ -49,6 +49,10 @@ export class NativeExecutionOwnership {
   return Object.freeze({signal,assertActive,verify:async()=>{assertActive();for(const scope of held)await scope.record.lease.verifyActive();assertActive();}});
  }
  currentSignal():AbortSignal|undefined{return this.#context.getStore()?.at(-1)?.signal;}
+ isTaskActive(id:string):boolean{
+  const key=taskIdSchema.parse(id),owner=this.#active.get(key);
+  return this.#acquiring.has(key)||!!owner?.active&&!owner.signal.aborted;
+ }
  /** Join one known local lifetime. A subsequent write must still acquire its native lease. */
  async joinSession(id:string,signal:AbortSignal):Promise<void>{
   signal.throwIfAborted();

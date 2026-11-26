@@ -60,6 +60,7 @@ export function projectTaskConversation(
   recoveryMessages: NonNullable<TaskSessionDetailViewV1["recovery_messages"]> = [],
 ): readonly TaskConversationTurn[] {
   const turns: MutableTurn[] = [];
+  const userTurns = new Map<string, MutableTurn>();
   let current: MutableTurn | undefined;
   const seen = new Set<string>();
   const lastSequence = source.reduce((last, event) => Math.max(last, event.sequence), -1);
@@ -106,26 +107,30 @@ export function projectTaskConversation(
         user: { message: payload.message, sequence: event.sequence, timestamp: event.timestamp, ...(payload.images?.length?{images:payload.images}:{}) },
       };
       turns.push(current);
+      if (event.creation?.event_id) userTurns.set(event.creation.event_id, current);
       continue;
     }
-    if (current === undefined) {
-      current = {continued:true,items:[],activities:[],key:event.event_id,notices:[],planLinks:[],user:{message:"",sequence:event.sequence-1}};
-      turns.push(current);
+    const replyTo = payload.type === "assistant.reply" ? event.creation?.reply_to_event_id : undefined;
+    let target = replyTo === undefined ? current : userTurns.get(replyTo);
+    if (!target) {
+      target = {continued:true,items:[],activities:[],key:event.event_id,notices:[],planLinks:[],user:{message:"",sequence:event.sequence-1}};
+      if (replyTo === undefined) current = target;
+      turns.push(target);
     }
-    current.items.push(event);
+    target.items.push(event);
     if (payload.type === "process.activity") {
       const next = {
         itemCount: payload.item_count,
         kind: payload.kind,
         status: payload.status,
       };
-      const index = current.activities.findIndex(({ kind }) => kind === payload.kind);
-      if (index === -1) current.activities.push(next);
-      else current.activities[index] = next;
+      const index = target.activities.findIndex(({ kind }) => kind === payload.kind);
+      if (index === -1) target.activities.push(next);
+      else target.activities[index] = next;
       continue;
     }
     if (payload.type === "assistant.reply") {
-      current.reply = {
+      target.reply = {
         decision: payload.decision,
         message: payload.message,
         rolling_summary: payload.rolling_summary,
@@ -134,7 +139,7 @@ export function projectTaskConversation(
       continue;
     }
     if (payload.type === "assistant.failure") {
-      current.failure = {
+      target.failure = {
         code: payload.code,
         ...(payload.reason === undefined ? {} : { reason: payload.reason }),
         retryable: payload.retryable,
@@ -143,14 +148,14 @@ export function projectTaskConversation(
       continue;
     }
     if (payload.type === "plan.linked") {
-      current.planLinks.push({
+      target.planLinks.push({
         agentSessionId: payload.agent_session_id,
         requestSequence: payload.request_sequence,
       });
       continue;
     }
     if (payload.type === "system.notice") {
-      current.notices.push({
+      target.notices.push({
         ...(payload.code === undefined ? {} : { code: payload.code }),
         notice: payload.notice,
       });

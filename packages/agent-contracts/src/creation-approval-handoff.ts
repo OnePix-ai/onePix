@@ -7,6 +7,9 @@ const blockedContinueHandoff = "approved_plan_after_blocked_continue";
 const continuePrefix = "Continue creation: ";
 const unavailablePlan = "creation_stage_plan_original_missing";
 type ControlIdentity = { readonly eventId: string; readonly operationId: string };
+const diagnosticChat = (event: CreationJournalEventV2) => event.payload.type === "recovery.chat.message" || event.payload.type === "recovery.chat.reply";
+const contiguousFor = (events: readonly CreationJournalEventV2[], task: CreationJournalEventV2["task_session_id"], first: number) =>
+  events.every((event, index) => event.sequence === first + index && event.task_session_id === task);
 
 function continueCommand(event: CreationJournalEventV2, admission: CreationAdmissionV2, aggregateRevision?: number) {
   const payload = event.payload;
@@ -22,13 +25,15 @@ function continueCommand(event: CreationJournalEventV2, admission: CreationAdmis
 
 /** Only exact same-work Continue attempts ending in the no-plan guard can be consumed. */
 function blockedContinueControls(
-  admission: CreationAdmissionV2, events: readonly CreationJournalEventV2[], continuationId: string,
-  aggregateRevision?: number, stage = events[0]?.stage,
+  admission: CreationAdmissionV2, tail: readonly CreationJournalEventV2[], continuationId: string,
+  aggregateRevision?: number, stage?: CreationJournalEventV2["stage"],
 ): ControlIdentity[] | undefined {
   const frozen = admission.intent_journal_revision;
+  const events = tail.filter(event => !diagnosticChat(event));
+  stage ??= events[0]?.stage;
   if (admission.source.kind !== "approved_plan" || frozen === null || events.length < 3 || !stage ||
-      events.some((event, index) => event.sequence !== frozen + index || event.task_session_id !== admission.task_session_id ||
-        event.document_revision !== admission.document.revision || event.stage !== stage || event.timestamp < admission.admitted_at)) return;
+      !contiguousFor(tail, admission.task_session_id, frozen) ||
+      events.some(event => event.document_revision !== admission.document.revision || event.stage !== stage || event.timestamp < admission.admitted_at)) return;
   const identities: ControlIdentity[] = [];
   for (let index = 0; index < events.length; index += 2) {
     const control = events[index]!;
@@ -54,11 +59,12 @@ const blockedContinueHandoffId = (admission: CreationAdmissionV2) => `approval_c
 function findBlockedContinueHandoff(admission: CreationAdmissionV2, events: readonly CreationJournalEventV2[], aggregateRevision?: number, stage?: CreationJournalEventV2["stage"]) {
   const index = events.findIndex(event => event.event_id === blockedContinueHandoffId(admission));
   const marker = events[index];
-  const tailEnd = events[index - 1];
+  const controlsTail = events.slice(0, index);
+  const tailEnd = controlsTail.findLast(event => !diagnosticChat(event));
   if (!marker || !tailEnd || marker.payload.type !== "continuation.yield" || marker.payload.reason !== blockedContinueHandoff ||
-      marker.task_session_id !== admission.task_session_id || marker.sequence !== tailEnd.sequence + 1 || marker.timestamp !== tailEnd.timestamp ||
+      marker.task_session_id !== admission.task_session_id || marker.sequence !== events[index - 1]!.sequence + 1 || marker.timestamp !== tailEnd.timestamp ||
       marker.document_revision !== tailEnd.document_revision || marker.stage !== tailEnd.stage) return;
-  const controls = blockedContinueControls(admission, events.slice(0, index), marker.payload.continuation_id, aggregateRevision, stage);
+  const controls = blockedContinueControls(admission, controlsTail, marker.payload.continuation_id, aggregateRevision, stage);
   return controls ? { controls, length: index + 1, continuationId: marker.payload.continuation_id } : undefined;
 }
 
@@ -81,8 +87,8 @@ async function verifyContinueControlIdentities(controls: readonly ControlIdentit
 }
 
 async function readApprovalTail(journal: CreationJournalStore, admission: CreationAdmissionV2, head: CreationJournalHeadV2) {
-  const frozen = admission.intent_journal_revision;
-  if (frozen === null || head.revision !== head.event_count || head.revision <= frozen) return;
+  const frozen = admission.intent_journal_revision ?? 0;
+  if (head.task_session_id !== admission.task_session_id || head.revision !== head.event_count || head.revision <= frozen) return;
   const events: CreationJournalEventV2[] = [];
   let after_sequence: number | undefined = frozen - 1;
   do {
@@ -91,7 +97,7 @@ async function readApprovalTail(journal: CreationJournalStore, admission: Creati
     if (events.length > head.event_count - frozen) return;
     after_sequence = next_cursor;
   } while (after_sequence !== undefined);
-  return events.length === head.event_count - frozen ? events : undefined;
+  return events.length === head.event_count - frozen && contiguousFor(events, admission.task_session_id, frozen) ? events : undefined;
 }
 
 export async function creationApprovalContinueHandoffEvent(
@@ -108,23 +114,24 @@ export async function creationApprovalContinueHandoffEvent(
   if (!controls || !await verifyContinueControlIdentities(controls)) return;
   return {
     schema_version: 2, task_session_id: admission.task_session_id, event_id: blockedContinueHandoffId(admission),
-    sequence: head.event_count, timestamp: events.at(-1)!.timestamp, document_revision: admission.document.revision, stage,
+    sequence: head.event_count, timestamp: events.findLast(event => !diagnosticChat(event))!.timestamp, document_revision: admission.document.revision, stage,
     payload: { type: "continuation.yield", continuation_id: continuation.continuation_id, reason: blockedContinueHandoff },
   };
 }
 
-export function creationApprovalHandoffEvent(admission: CreationAdmissionV2, failure: CreationJournalEventV2): CreationJournalEventV2 {
+export function creationApprovalHandoffEvent(admission: CreationAdmissionV2, failure: CreationJournalEventV2, sequence = failure.sequence + 1): CreationJournalEventV2 {
   if (admission.source.kind !== "approved_plan" || failure.payload.type !== "model.failure") throw Error("approval_handoff_invalid");
   return {
     schema_version: 2, task_session_id: admission.task_session_id, event_id: `approval_handoff_${admission.identity_digest}`,
-    sequence: failure.sequence + 1, timestamp: admission.admitted_at, document_revision: failure.document_revision, stage: failure.stage,
+    sequence, timestamp: admission.admitted_at, document_revision: failure.document_revision, stage: failure.stage,
     payload: {type: "continuation.yield", continuation_id: failure.payload.continuation_id, reason: handoffReason},
   };
 }
 
-export function isCreationApprovalHandoffEvent(admission: CreationAdmissionV2, event: CreationJournalEventV2): boolean {
+export function isCreationApprovalHandoffEvent(admission: CreationAdmissionV2, event: CreationJournalEventV2, sequence = admission.intent_journal_revision): boolean {
   return admission.source.kind === "approved_plan" && event.event_id === `approval_handoff_${admission.identity_digest}` &&
-    event.task_session_id === admission.task_session_id && event.sequence === admission.intent_journal_revision &&
+    admission.intent_journal_revision !== null && sequence !== null && sequence >= admission.intent_journal_revision &&
+    event.task_session_id === admission.task_session_id && event.sequence === sequence &&
     event.document_revision === admission.document.revision && event.timestamp === admission.admitted_at &&
     event.payload.type === "continuation.yield" && event.payload.reason === handoffReason;
 }
@@ -132,19 +139,33 @@ export function isCreationApprovalHandoffEvent(admission: CreationAdmissionV2, e
 export async function matchesCreationAdmissionJournal(journal: CreationJournalStore, admission: CreationAdmissionV2, head: CreationJournalHeadV2 | undefined): Promise<boolean> {
   const frozen = admission.intent_journal_revision;
   if ((head?.revision ?? null) === frozen) return true;
-  if (admission.source.kind !== "approved_plan" || frozen === null || !head || head.continuation?.status !== "yielded") return false;
-  if (head.revision > frozen + 1) {
-    const events = await readApprovalTail(journal, admission, head);
-    if (!events) return false;
-    const handoff = findBlockedContinueHandoff(admission, events);
-    return handoff !== undefined && handoff.length === events.length && handoff.continuationId === head.continuation.continuation_id &&
-      await verifyContinueControlIdentities(handoff.controls);
+  if (admission.source.kind !== "approved_plan" || !head) return false;
+  const events = await readApprovalTail(journal, admission, head);
+  if (!events) return false;
+  const first = events.find(event => !diagnosticChat(event));
+  if (!first) return true;
+  const continuation = head.continuation;
+  if (frozen === null || continuation?.status !== "yielded") return false;
+  if (isCreationApprovalHandoffEvent(admission, first, first.sequence) && first.payload.type === "continuation.yield" &&
+      first.payload.continuation_id === continuation.continuation_id && events.slice(first.sequence - frozen + 1).every(diagnosticChat)) return true;
+  const handoff = findBlockedContinueHandoff(admission, events);
+  return handoff !== undefined && events.slice(handoff.length).every(diagnosticChat) && handoff.continuationId === continuation.continuation_id &&
+    await verifyContinueControlIdentities(handoff.controls);
+}
+
+async function latestProductionEvents(journal: CreationJournalStore, head: CreationJournalHeadV2, length: number) {
+  let end = head.event_count;
+  let first = Math.max(0, end - length);
+  const events: CreationJournalEventV2[] = [];
+  while (end > 0 && events.length < length) {
+    const {items, next_cursor} = await journal.page(head.task_session_id,{after_sequence:first-1,limit:end-first});
+    if (items.length !== end - first || !contiguousFor(items, head.task_session_id, first) ||
+        end === head.event_count && next_cursor !== undefined) return;
+    events.unshift(...items.filter(event => !diagnosticChat(event)));
+    end = first;
+    first = Math.max(0, end - 100);
   }
-  if (head.revision !== frozen + 1) return false;
-  const {items, next_cursor} = await journal.page(admission.task_session_id, {after_sequence: frozen - 1, limit: 1});
-  const marker = items[0];
-  return next_cursor === undefined && !!marker && isCreationApprovalHandoffEvent(admission, marker) &&
-    marker.payload.type === "continuation.yield" && marker.payload.continuation_id === head.continuation.continuation_id;
+  return events.length >= length ? events.slice(-length) : undefined;
 }
 
 /** Recognize only the host's proven pre-dispatch failure and its uninterrupted request/time settlement. */
@@ -155,9 +176,10 @@ export async function settledUnsentCreationRequest(journal: CreationJournalStore
   const timed = !!c.execution_time;
   const length = timed ? 4 : 2;
   if (head.event_count < length) return;
-  const {items, next_cursor} = await journal.page(head.task_session_id, {after_sequence: head.event_count - length - 1, limit: length});
+  const items = await latestProductionEvents(journal, head, length);
+  if (!items) return;
   const request = items[0], failure = items.at(-1);
-  if (next_cursor !== undefined || items.length !== length || request?.payload.type !== "model.request" || failure?.payload.type !== "model.failure" ||
+  if (request?.payload.type !== "model.request" || failure?.payload.type !== "model.failure" ||
       failure.payload.message !== creationModelNotDispatchedMessage || failure.payload.request_event_id !== request.event_id ||
       failure.payload.provider_phase || failure.payload.configuration_issue || failure.payload.output_validation || failure.payload.context_retry_stop ||
       items.some(e => !("continuation_id" in e.payload) || e.payload.continuation_id !== c.continuation_id ||

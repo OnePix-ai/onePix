@@ -231,3 +231,16 @@ it("retains the exact approved blocked-Continue handoff through preparation and 
  await expect(owner.check()).rejects.toThrow("creation_resource_preparation_intent_changed");
  expect(()=>f.verify()).toThrow("production_phase_unconsumed_intent");
 });
+
+it.each([false,true])("preserves the approved production boundary throughout diagnostic chat (blocked Continue: %s)",async blockedContinue=>{
+ const f=approvedHandoffFixture(blockedContinue);
+ f.append("chat_question",{type:"recovery.chat.message",text:"What happened?"});
+ f.append("chat_answer",{type:"recovery.chat.reply",message_event_id:"chat_question",text:"The approval is retained."});
+ f.handoff();
+ f.append("follow_up",{type:"recovery.chat.message",text:"What happens now?"});
+ expect(()=>f.verify()).not.toThrow();
+ await expect(f.prepare()).resolves.toBeDefined();
+ f.append("new_brief",{type:"user.message",text:"Change the film"});
+ expect(()=>f.verify()).toThrow("production_phase_unconsumed_intent");
+ await expect(f.prepare()).rejects.toThrow("creation_resource_preparation_intent_changed");
+});

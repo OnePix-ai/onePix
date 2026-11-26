@@ -133,6 +133,13 @@ async function findEvent(journal: CreationJournalStore, id: TaskSessionId, predi
 }
 const providerContextRetryReason = "Compact after explicit provider context-window rejection";
 
+function compactRecoveryChatText(value:string) {
+  if (value.length <= 512) return value;
+  // A UTF-16 unit contributes at most 3 bytes, which keeps this optional evidence below its UTF-8 bound.
+  const prefix=value.slice(0,512);
+  return prefix.replace(/[\uD800-\uDBFF]$/u,"")+"…";
+}
+
 /** Retains essential corrections/cursors and bounded recent evidence; historical documents are discarded. */
 async function history(journal: CreationJournalStore, id: TaskSessionId, conversationId?:string) {
   const recovery=new CreationRecoveryTracker();
@@ -161,9 +168,20 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
   let priorReview: {id:string; start:Event; reply?:Event} | undefined;
   let planningObservation: Event | undefined;
   let outputRepair: CreationOutputRepair | undefined; let repairRequest: string | undefined; let feedbackPending = false;
+  const recoveryChat = new Map<string,NonNullable<CreationTurnV2["prior_recovery_chat"]>[number]>();
   const size = (e: Event) => new TextEncoder().encode(JSON.stringify(e)).byteLength;
   await scan(journal, id, event => {
     const p = event.payload;
+    if(p.type==="recovery.chat.message"){
+      recoveryChat.set(event.event_id,{document_revision:event.document_revision,question:compactRecoveryChatText(p.text)});
+      if(recoveryChat.size>4)recoveryChat.delete(recoveryChat.keys().next().value!);
+      return;
+    }
+    if(p.type==="recovery.chat.reply"){
+      const question=recoveryChat.get(p.message_event_id);
+      if(question&&question.document_revision===event.document_revision)question.answer=compactRecoveryChatText(p.text);
+      return;
+    }
     // Maintenance has its own recovery chain; its failures cannot exhaust the
     // outer work or a later user conversation. Cumulative quotas remain shared.
     if(("conversation_id" in p?p.conversation_id:undefined)===conversationId)recovery.accept(event);
@@ -277,7 +295,7 @@ async function history(journal: CreationJournalStore, id: TaskSessionId, convers
       recentBytes -= size(oldest.shift()!);
     }
   });
-  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, precedingReply, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations() };
+  return { events: [...essential.values(), ...[...recent.values()].flat()].sort((a,b) => a.sequence - b.sequence), operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, precedingReply, planningObservation, trustedSequence, outputRepair, feedbackPending, checkpoint, failedCompactions, providerContextRetries, contextRetryPending,rejectedContextBytes,contextRetryStop,recovery,contextReadObservations:contextReads.observations(),priorRecoveryChat:[...recoveryChat.values()] };
 }
 /** Used inside the trusted deterministic-media adapter, never accepts a replacement model payload. */
 export async function resolveCreationOperationPayload(journal: CreationJournalStore, sessions: CreationSessionService, taskSessionId: TaskSessionId, operationId: string) {
@@ -930,6 +948,12 @@ export class CreationRunner {
             }
           }
           if (!this.#d.context.fits(turn, applied)) throw new Error("context_limit");
+          if(!retryingContext&&retainedHistory.priorRecoveryChat.length){
+            try {
+              const candidate=parseCreationTurn({...turn,prior_recovery_chat:retainedHistory.priorRecoveryChat});
+              if(this.#d.context.fits(candidate,applied)&&(!this.#d.context.measure||this.#d.context.measure(candidate,applied).utilization<.7))turn=candidate;
+            } catch { /* Optional prior discussion cannot block the current request. */ }
+          }
           const selectedReplies: Event[] = [];
           const precedingReply = hasCurrentUserContext ? retainedHistory.precedingReply : undefined;
           if (precedingReply) {

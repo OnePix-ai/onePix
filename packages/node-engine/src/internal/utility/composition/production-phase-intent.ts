@@ -132,8 +132,11 @@ export function assertProductionPhaseIntent(parent:CreationAdmissionV2,state:Cre
      receipt.command_identity===compositionDigest({kind:"set_policy",task_session_id:parent.task_session_id,operation_id:approvalId,
        execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:parent.source.kind==="approved_plan"?parent.source.plan_revision:null}})):undefined;
    const recovered=approval?approvedContinueRecoveryPrefixLength(parent,remaining,approval.revision,approval.current_stage,compositionDigest):0;
-   if(!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||
-     !(index<recovered||index===0&&isCreationApprovalHandoffEvent(parent,event)||approvedDramaCheckpointContinue(parent,state,event)||originalLocalDramaResume(parent,state,event)||terminal&&["user.production_assessment","user.series_assessment"].includes(event.payload.type))))throw Error("production_phase_unconsumed_intent");
+   const diagnosticChat=(event:CreationJournalEventV2)=>parent.source.kind==="approved_plan"&&
+     (event.payload.type==="recovery.chat.message"||event.payload.type==="recovery.chat.reply");
+   const firstProduction=remaining.find(event=>!diagnosticChat(event));
+   if(!head||head.revision!==head.event_count||remaining.length!==head.event_count-boundary||remaining.some((event,index)=>event.sequence!==boundary+index||event.task_session_id!==parent.task_session_id||
+     !(diagnosticChat(event)||index<recovered||event===firstProduction&&isCreationApprovalHandoffEvent(parent,event,event.sequence)||approvedDramaCheckpointContinue(parent,state,event)||originalLocalDramaResume(parent,state,event)||terminal&&["user.production_assessment","user.series_assessment"].includes(event.payload.type))))throw Error("production_phase_unconsumed_intent");
   }
   return;
  }

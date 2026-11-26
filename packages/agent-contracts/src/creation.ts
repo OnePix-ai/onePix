@@ -171,6 +171,8 @@ const continuationShot = z.object({
 
 export const creationTurnSchema = z.object({
   schema_version: z.literal(2),
+  recovery_chat: z.literal(true).optional(),
+  prior_recovery_chat:z.array(z.object({document_revision:revision,question:text(2048),answer:text(2048).optional()}).strict()).min(1).max(4).optional(),
   task_session_id: taskSessionIdSchema,
   scope: z.enum(["global", "project"]),
   project_id: projectIdSchema.optional(),
@@ -235,6 +237,8 @@ export const creationTurnSchema = z.object({
   remaining_model_calls: revision.nullable(),
   remaining_tool_calls: revision.nullable(),
 }).strict().superRefine((turn, context) => {
+  if(turn.recovery_chat && (turn.tools.length > 0 || turn.remaining_tool_calls !== 0))
+    context.addIssue({code:"custom",path:["tools"],message:"Recovery chat cannot dispatch tools"});
   if ((turn.scope === "project") !== (turn.project_id !== undefined)) {
     context.addIssue({ code: "custom", path: ["scope"], message: "Scope must match project identity" });
   }

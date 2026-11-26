@@ -111,6 +111,26 @@ it("anchors only the durable user message when a later host control notice is pr
  await s.run();expect(s.turns[0]!.current_user_request).toEqual({event_id:"original-user",sequence:1,text:"Save this workflow as a skill"});expect(s.turns[0]!.current_work_ref).toEqual({id:s.turns[0]!.document.id,revision:s.turns[0]!.document.revision,digest:createHash("sha256").update(canonicalCreationValue(s.turns[0]!.document)).digest("hex")});
  expect(s.turns[0]!.messages.at(-1)?.text).toBe("Creation capability unavailable: creator_unavailable");
 });
+it.each(["fits","overflow"] as const)("reads bounded recovery dialogue as historical context without changing the actual request (%s)",async pressure=>{
+ const s=await setup([reply()]);
+ const state=(await s.sessions.get(id))!;
+ const append=async(event_id:string,payload:CreationJournalEventV2["payload"])=>{
+  const head=(await s.journal.readHead(id))!;
+  await s.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id,sequence:head.event_count,
+   timestamp:clock.now().toISOString(),stage:state.session.current_stage,document_revision:state.document.revision,payload}),head.revision);
+ };
+ for(let n=1;n<=5;n++){
+  await append(`question_${n}`,{type:"recovery.chat.message",text:`Change discussed ${n}`});
+  await append(`answer_${n}`,{type:"recovery.chat.reply",message_event_id:`question_${n}`,text:`Unapplied version ${n}`});
+ }
+ await s.runner.message({task_session_id:id,event_id:"new_request",text:"Please revise the plan with those changes."});
+ Object.assign(s.dependencies.context,{fits:(turn:CreationTurnV2)=>pressure==="fits"||!("prior_recovery_chat" in turn)});
+ expect(await s.run()).toMatchObject({reason:"reply"});
+ expect(s.turns[0]).toMatchObject({current_user_request:{event_id:"new_request",text:"Please revise the plan with those changes."}});
+ if(pressure==="fits")expect(s.turns[0]).toHaveProperty("prior_recovery_chat",[2,3,4,5].map(n=>({document_revision:state.document.revision,question:`Change discussed ${n}`,answer:`Unapplied version ${n}`})));
+ else expect(s.turns[0]).not.toHaveProperty("prior_recovery_chat");
+ expect(s.counts()).toEqual({reads:0,submits:0});
+});
 it.each(["exact", "unverified", "foreign-user", "foreign-work", "later-continue", "later-cancel"] as const)(
   "uses native context, images and the prior reply after the exact authenticated intent activation (%s)", async condition => {
     const clarification="Use the blue rope or the green rope?";

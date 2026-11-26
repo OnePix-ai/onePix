@@ -44,6 +44,19 @@ function adapter(port = new CountingPort()) {
   }) });
 }
 const options = () => ({ signal: new AbortController().signal });
+it("answers a recovery chat without proposing a document revision, tool call or plan",async()=>{
+ const current={...turn(),recovery_chat:true as const,tools:[],remaining_model_calls:1,remaining_tool_calls:0};
+ const port=new CountingPort([
+   {...reply,assistant_message:"The original export is unresolved."},
+   {schema_version:2,type:"command",tool,input:{path:"intro.md"},assistant_message:"Read it"},
+   {...reply,planning_intent:"ready"},
+ ]);
+ const decision=adapter(port);
+ await expect(decision.decide(current,options())).resolves.toMatchObject({type:"reply",assistant_message:"The original export is unresolved."});
+ await expect(decision.decide(current,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+ await expect(decision.decide(current,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+ expect(port.calls).toHaveLength(3);
+});
 it("requires an authored shot graph before claiming a video is planning-ready",async()=>{
  const current=turn();current.execution_policy={schema_version:1,mode:"plan_review",approved_plan_revision:null};
  const port=new CountingPort([{...reply,planning_intent:"ready"}]);

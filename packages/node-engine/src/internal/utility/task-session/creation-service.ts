@@ -7,7 +7,9 @@ import {taskOwnershipScope} from "@onepix/domain";
 import type {PlanningAdoptedImage} from "../assets/adopted-image-sources.js";
 import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
 import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback} from "./creation-planning-feedback.js";
-import {cancelledAdmittedPipeline,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
+import {cancelledAdmittedPipeline,cancelledLocalComposition,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
+import {matchesRetainedAudioDelta} from "./creation-live-stage.js";
+import {retainedFinalAudioBase} from "./creation-retained-final-audio.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
 import {confirmedCreationResume} from "./creation-confirmed-resume.js";
 import {finishNativeCreationCompletion} from "./creation-native-completion.js";
@@ -45,7 +47,10 @@ import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
 import { CreationConversationReader, currentCreationPlanningReply } from "./creation-conversation.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "../project-output-publisher.js";
+import { taskIdSchema } from "@onepix/domain";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+// Finish a fallback response before the desktop task-session request expires.
+const RECOVERY_CHAT_TIMEOUT_MS = 120_000;
 function creationPlanningPipeline(document: CreationStateV2["document"]) {
   if (document.work_kind === "asset_preparation") return "asset-preparation";
   if (document.work_kind === "series") return "series-production";
@@ -66,6 +71,9 @@ const completedPublication = (detail: ipc.TaskSessionDetailViewV1) => {
 const conflict = () => Object.assign(Error("task_session_conflict"), {
   code: "REVISION_CONFLICT"
 });
+const executionBusy = () => Object.assign(Error("execution_busy"), {code:"EXECUTION_BUSY"});
+const creationExecutionEvent = (event:CreationJournalEventV2) =>
+  event.payload.type!=="recovery.chat.message"&&event.payload.type!=="recovery.chat.reply";
 type OriginalSeriesChild = {
   readonly proof: NonNullable<CreationAdmissionV2["series_parent"]>;
   readonly pipelineId: string;
@@ -153,8 +161,9 @@ function supersededFailedImageOperations(state: CreationStateV2): ReadonlySet<st
   return superseded;
 }
 
-function requiresOperationReconciliation(state: CreationStateV2, superseded = supersededFailedImageOperations(state)) {
+function requiresOperationReconciliation(state: CreationStateV2, superseded = supersededFailedImageOperations(state), verifiedOperationId?: string) {
   return state.operations.some(operation => {
+    if (operation.id === verifiedOperationId) return false;
     const outcome = operation.late_outcome ?? operation.outcome;
     return ["prepared", "dispatched", "running", "unknown"].includes(operation.status) ||
       outcome?.status === "unknown" || outcome?.status === "running" ||
@@ -194,22 +203,26 @@ function originalTerminalActions(events: readonly CreationJournalEventV2[]): Rea
   }
   return terminal;
 }
-export const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV2[]) => {
+export const requiresContinuationReconciliation = (cursor: CreationContinuationV1 | undefined, events: readonly CreationJournalEventV2[], verifiedActionId?: string) => {
   if (cursor?.active_action !== undefined || cursor?.phase_feedback !== undefined || cursor?.conversation !== undefined&&!settledCancelledCreationConversation(cursor)) return true;
   const terminal = originalTerminalActions(events);
   if (cursor?.execution_time?.reservations.some(reservation => reservation.kind === "tool" &&
-      (reservation.retained || reservation.elapsed_ms === undefined) && !terminal.has(reservation.call_event_id))) return true;
+      (reservation.retained || reservation.elapsed_ms === undefined) && reservation.call_event_id !== verifiedActionId && !terminal.has(reservation.call_event_id))) return true;
   // Cancellation clears the cursor before an action's original receipt may be
   // available. Exact journal evidence also covers owners without a time policy.
-  return events.some(event => event.payload.type === "action.intent" && !terminal.has(event.event_id));
+  return events.some(event => event.payload.type === "action.intent" && event.event_id !== verifiedActionId && !terminal.has(event.event_id));
 };
+type CancelledLocalComposition = NonNullable<Awaited<ReturnType<typeof cancelledLocalComposition>>>;
+type RecoveryChat = {operationId:string; controller:AbortController};
 export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerPort, "plan"> {
   plan(request: ipc.AgentPlanRequestHostV1, signal?: AbortSignal, origin?: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
   recoverGenerate(request: ipc.TaskSessionGenerateHostRequestV1, signal: AbortSignal | undefined, origin: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
 }
 export interface CreationTaskSessionServiceDependencies {
-  ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">;
+  ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">
+    & Partial<Pick<NativeExecutionOwnership,"isTaskActive">>;
   entry: DesktopCreationEntry;
+  recoveryChat?: (state: CreationStateV2, metadata: TaskSessionV1, events: readonly CreationJournalEventV2[], message: CreationJournalEventV2, signal: AbortSignal) => Promise<string>;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
   canConditionImage?(input: import("../assets/adopted-sources.js").ConditioningImageInput, signal: AbortSignal): Promise<boolean>;
   adoptedImages?(id:TaskSessionId,documentRevision:number,signal:AbortSignal):Promise<PlanningAdoptedImage[]>;
@@ -238,6 +251,7 @@ export class CreationTaskSessionService {
   readonly #publishedCompletions = new Map<string, string>();
   readonly #continuations = new Map<TaskSessionId, Promise<unknown>>();
   readonly #activeContinuations = new Set<TaskSessionId>();
+  readonly #recoveryChats = new Map<TaskSessionId,RecoveryChat>();
   readonly #resuming = new Set<TaskSessionId>();
   readonly #localProductionResumes = new Set<TaskSessionId>();
   readonly #planningRuns = new Map<TaskSessionId,{operation_id:string;request:ipc.TaskSessionGenerateHostRequestV1;origin:PlanningGenerateOrigin;controller:AbortController;finished:ReturnType<typeof Promise.withResolvers<void>>}>();
@@ -555,6 +569,7 @@ export class CreationTaskSessionService {
     });
   }
   private async continueCurrent(id: TaskSessionId, operation: string, signal?: AbortSignal,contextRetry?:{event_id:string;type:"user.message"|"control.notice";text:string}) {
+    if(this.#recoveryChats.has(id))return {status:"blocked" as const,reason:"creation_conversation_active"};
     this.#activeContinuations.add(id);
     try { await this.publish(id); return await this.progressCurrent(id,operation,signal,contextRetry); }
     finally { this.#activeContinuations.delete(id); }
@@ -743,6 +758,22 @@ export class CreationTaskSessionService {
   }
   async send(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
+    if(raw.conversation_only) {
+      const request=ipc.taskSessionSendRequestSchema.parse(raw);
+      const id=request.task_session_id;
+      if(this.#recoveryChats.has(id))throw executionBusy();
+      const chat={operationId:request.idempotency_key,controller:new AbortController()};
+      this.#recoveryChats.set(id,chat);
+      const clear=()=>{if(this.#recoveryChats.get(id)===chat)this.#recoveryChats.delete(id);};
+      const respond=async (active:AbortSignal)=>{
+        try { await this.sendRecoveryChat(request,active,chat); }
+        finally { clear(); }
+        return this.publish(id,undefined,{reconcile:false});
+      };
+      const active=signal??new AbortController().signal;
+      try { return await (ownership?ownership.withSession(id,active,respond):respond(active)); }
+      finally { clear(); }
+    }
     if(!ownership)return this.sendOwned(raw,signal);
     return ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(async accept=>{
       for(let attempt=0;attempt<2;attempt++){
@@ -769,6 +800,7 @@ export class CreationTaskSessionService {
       if(request.images?.length)throw Error("task_recovery_control_invalid");
       return this.recordRecoveryControl(request, metadata, signal);
     }
+    if(this.#recoveryChats.has(request.task_session_id))throw executionBusy();
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
@@ -790,6 +822,83 @@ export class CreationTaskSessionService {
     const result=await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
     if(result?.cause instanceof CreationModelNotDispatchedError)throw result.cause;
     return this.publish(request.task_session_id);
+  }
+  private async taskExecutionActive(metadata:TaskSessionV1,state:CreationStateV2,chat?:RecoveryChat) {
+    const id=metadata.task_session_id,entry=this.dependencies.entry;
+    const currentChat=this.#recoveryChats.get(id);
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id)||this.#localProductionResumes.has(id)||
+        currentChat&&currentChat!==chat||entry.dependencies.approved?.isPreparingApproval?.(id))return true;
+    const nativeTasks=new Set(metadata.run_task_ids);
+    for(const operation of state.operations){
+      const task=taskIdSchema.safeParse(operation.provider_receipt);
+      if(operation.provider_id==="desktop_pipeline"&&task.success)nativeTasks.add(task.data);
+    }
+    if([...nativeTasks].some(task=>{
+      const phase=this.#batchActivities.get(task)?.phase;
+      return phase==="running"||phase==="cancelling";
+    }))return true;
+    const owner=this.dependencies.ownership;
+    if(owner?.isTaskActive)return [...nativeTasks].some(task=>owner.isTaskActive!(task));
+    const runs=await Promise.all([...nativeTasks].map(task=>entry.dependencies.tasks.loadRun(task)));
+    return runs.some(run=>run?.status==="pending"||run?.status==="running");
+  }
+  private async sendRecoveryChat(request:ipc.TaskSessionSendRequestV1,signal:AbortSignal,chat:RecoveryChat) {
+    const id=request.task_session_id,entry=this.dependencies.entry,respond=this.dependencies.recoveryChat;
+    if(!respond)throw Error("creation_conversation_unavailable");
+    const [metadata,state,head,events]=await Promise.all([this.required(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id)]);
+    if(!state||state.session.scope!==taskOwnershipScope(metadata).kind||state.session.project_id!==metadata.project_id||
+        (head?.event_count??0)!==events.length)throw conflict();
+    const previous=events.find(event=>event.event_id===request.idempotency_key);
+    const payload={type:"recovery.chat.message" as const,text:request.message,...(request.images?.length?{images:request.images}:{})};
+    if(previous&&intentDigest(previous.payload)!==intentDigest(payload)||!previous&&metadata.revision!==request.expected_revision)throw conflict();
+    if(events.some(event=>event.payload.type==="recovery.chat.reply"&&event.payload.message_event_id===request.idempotency_key))return;
+    if(this.#recoveryChats.get(id)!==chat||await this.taskExecutionActive(metadata,state,chat))throw executionBusy();
+    const {controller}=chat;
+    const lifetime=AbortSignal.any([signal,this.#automaticRecovery.signal]);
+    const active=AbortSignal.any([lifetime,controller.signal]);
+    let message=previous;
+    try{
+      const owner=entry.recoveryAdmission();
+      if(!message){
+        await this.verifyMessageImages(request,active);
+        active.throwIfAborted();
+        await checkCreationCommitAdmission(owner);
+        const committed=await entry.journal.append(creationJournalEventSchema.parse({
+          schema_version:2,task_session_id:id,event_id:request.idempotency_key,sequence:head?.event_count??0,
+          timestamp:this.dependencies.clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload,
+        }),head?.revision??null);
+        message=committed.event;
+      }
+      const deadline=AbortSignal.timeout(RECOVERY_CHAT_TIMEOUT_MS);
+      const modelSignal=AbortSignal.any([active,deadline]);
+      const interrupted=Promise.withResolvers<never>();
+      const abort=()=>interrupted.reject(modelSignal.reason);
+      modelSignal.addEventListener("abort",abort,{once:true});
+      let reply:string;
+      try{
+        modelSignal.throwIfAborted();
+        reply=await Promise.race([respond(state,metadata,events,message,modelSignal),interrupted.promise]);
+        if(!reply.trim())throw Error("creation_conversation_empty");
+      }catch{
+        active.throwIfAborted();
+        reply=state.document.brief.language.startsWith("zh")
+          ?"本次 Agent 回复未能完成。可以直接发送下一条消息，已保存的作品和制作记录仍可查看。"
+          :"The Agent could not finish this reply. You can send another message. The saved work and production history are available.";
+      }finally{
+        modelSignal.removeEventListener("abort",abort);
+      }
+      const latest=await entry.journal.readHead(id);
+      active.throwIfAborted();
+      await checkCreationCommitAdmission(owner);
+      const timestamp=this.dependencies.clock.now().toISOString();
+      await entry.journal.append(creationJournalEventSchema.parse({
+        schema_version:2,task_session_id:id,event_id:`recovery_reply_${intentDigest(message.event_id).slice(0,40)}`,
+        sequence:latest?.event_count??0,timestamp,document_revision:message.document_revision,stage:message.stage,
+        payload:{type:"recovery.chat.reply",message_event_id:message.event_id,text:reply.trim().slice(0,65536)},
+      }),latest?.revision??null);
+    }catch(error){
+      if(!controller.signal.aborted||lifetime.aborted||!message)throw error;
+    }
   }
   private async verifyMessageImages(request:{task_session_id:string;images?:readonly import("@onepix/domain").TaskMessageImage[] | undefined},signal?:AbortSignal) {
     if(!request.images?.length)return;
@@ -906,6 +1015,7 @@ export class CreationTaskSessionService {
   }
   private async generateOwned(raw: ipc.TaskSessionGenerateHostRequestV1, signal?:AbortSignal, accept?: (detail:ipc.TaskSessionDetailViewV1)=>void) {
     const hostRequest = ipc.taskSessionGenerateHostRequestSchema.parse(raw);
+    if(this.#recoveryChats.has(hostRequest.task_session_id))throw executionBusy();
     const {
       host_selection,
       ...request
@@ -1237,7 +1347,13 @@ export class CreationTaskSessionService {
     const request = ipc.taskSessionCancelRequestSchema.parse(raw);
     signal?.throwIfAborted();
     const current = await this.required(request.task_session_id);
+    const chat=this.#recoveryChats.get(request.task_session_id);
+    if(request.conversation_only){
+      if(chat?.operationId===request.idempotency_key)chat.controller.abort(Error("creation_conversation_cancelled"));
+      return this.publish(request.task_session_id,undefined,{reconcile:false});
+    }
     if (current.revision !== request.expected_revision) throw conflict();
+    if(chat)throw executionBusy();
     const active=this.#planningRuns.get(request.task_session_id);
     if(active){
       let original:Awaited<ReturnType<CreationTaskSessionPlannerPort["recoverGenerate"]>>|undefined;
@@ -1348,12 +1464,13 @@ export class CreationTaskSessionService {
         const stoppedRun = metadata.run_task_ids.at(-1);
         const active = signal ?? new AbortController().signal;
         const retainedAudio = stoppedRun ? await this.readRetainedAudioSetupFailure(state, stoppedRun, active) : undefined;
-        let readyState = state;
-        if (stoppedRun && requiresOperationReconciliation(state)) {
+        const stoppedComposition = await this.readCancelledLocalComposition(request.task_session_id);
+        let readyState = stoppedComposition ? await this.reconcileCancelledLocalComposition(stoppedComposition, state, active) : state;
+        if (stoppedRun && requiresOperationReconciliation(readyState)) {
           const observed = retainedAudio
-            ? (await entry.reconcileRetainedAudioSetupFailure(state, stoppedRun, retainedAudio, active)).status === "failed"
+            ? (await entry.reconcileRetainedAudioSetupFailure(readyState, stoppedRun, retainedAudio, active)).status === "failed"
             : await entry.reconcileTerminalProviderFailure(request.task_session_id, stoppedRun, active);
-          if (observed) readyState = await entry.sessions.get(request.task_session_id) ?? state;
+          if (observed) readyState = await entry.sessions.get(request.task_session_id) ?? readyState;
         }
         if(requiresOperationReconciliation(readyState)||
             requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
@@ -1364,7 +1481,8 @@ export class CreationTaskSessionService {
         requireResolvedCreationSelections(selected);
         // Settings can already contain the pending choice. Only the preceding
         // admitted intent proves which selection owns the current work root.
-        const authority=(await currentCreationIntent(entry,request.task_session_id))?.grant??initial;
+        const previousIntent=(await currentCreationIntent(entry,request.task_session_id))?.grant;
+        const authority=previousIntent??initial;
         const {agent_composition:_editedComposition,...metadataOwner}=metadata;
         const authorizedMetadata={...metadataOwner,...(authority?.agent_composition?{agent_composition:authority.agent_composition}:{})};
         let retainedPreparation:Awaited<ReturnType<typeof authenticateCreationPreparationOwner>>|undefined;
@@ -1375,11 +1493,19 @@ export class CreationTaskSessionService {
         const resource_selection_intent=retainedPreparation?.intent??await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document,authority?.resource_selection_intent));
         const resources=resource_selection_intent?[]:(await entry.dependencies.resources?.resolve(selected,{purpose:"selection",original_metadata:metadata,original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})}))?.pages??[];
         const policy=request.creation_authorization.execution_policy;
-        const retainedComposition=policy.mode==="plan_review"&&(readyState.session.phase==="completed"||retainedAudio!==undefined)&&
+        const stoppedSource=stoppedComposition?.admission.source;
+        const previousAudioBase=previousIntent?.retained_final_composition===true && stoppedSource?.kind==="stage" &&
+          stoppedSource.authorization.kind==="intent" && stoppedSource.authorization.identity_digest===previousIntent.identity_digest &&
+          stoppedSource.authorization.operation_id===previousIntent.operation_id
+          ? await retainedFinalAudioBase(entry,previousIntent)
+          : undefined;
+        const retainedAudioBase=retainedAudio??(previousAudioBase && state.document.work_kind==="video" && matchesRetainedAudioDelta(previousAudioBase,state.document)
+          ? {document_revision:previousAudioBase.revision,document_digest:intentDigest(previousAudioBase)} : undefined);
+        const retainedComposition=policy.mode==="plan_review"&&(readyState.session.phase==="completed"||retainedAudioBase!==undefined)&&
           state.document.work_kind==="video"&&request.creation_authorization.capabilities.includes("creation.compose")&&
           !isCreationResourceMaintenance(request.message);
-        const audioBase = retainedComposition && retainedAudio ? {
-          document_revision: retainedAudio.document_revision, document_digest: retainedAudio.document_digest,
+        const audioBase = retainedComposition && retainedAudioBase ? {
+          document_revision: retainedAudioBase.document_revision, document_digest: retainedAudioBase.document_digest,
         } : undefined;
         const analysisScope=await captureCreationAnalysisScope(entry,{task_session_id:request.task_session_id,work_id:state.document.id,scope:state.session.scope==="project"?{kind:"project",project_id:state.session.project_id!}:{kind:"global"},authorization:request.creation_authorization,...(original.analysis_scope?{original:original.analysis_scope}:{})});
         const input={...(retainedComposition?{retained_final_composition:true as const}:{}),...(audioBase?{retained_final_audio_base:audioBase}:{}),...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
@@ -1574,6 +1700,7 @@ export class CreationTaskSessionService {
   }
   private async creationConfirmReviewOwned(raw: ipc.TaskSessionCreationConfirmReviewRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const {schema_version: _schema, ...command} = ipc.taskSessionCreationConfirmReviewRequestSchema.parse(raw);
+    if(this.#recoveryChats.has(command.task_session_id))throw executionBusy();
     signal?.throwIfAborted(); await this.creationDocumentCommand(command);
     try { await this.dependencies.entry.controller.confirm(command); }
     catch (error) { if (error instanceof Error && error.message === "review_conflict") throw conflict(); throw error; }
@@ -1626,9 +1753,43 @@ export class CreationTaskSessionService {
     const final=await cancelledUnadmittedPipeline(this.dependencies.entry,id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,id)??await cancelledAdmittedPipeline(this.dependencies.entry,id);
     if(!final||final.head.revision!==candidate.head.revision||final.state.revision!==candidate.state.revision)throw conflict();
     signal?.throwIfAborted();await owner?.verify();
-    const action=final.action;if(action.payload.type!=="action.intent")throw conflict();
-    await this.dependencies.entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`reconcile_${intentDigest(action.event_id).slice(0,40)}`,sequence:final.head.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,
-      payload:{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:"failed",output:{reason:final.reason}}}),final.head.revision);
+    await this.appendCancelledActionReconciliation(final);
+  }
+  private async appendCancelledActionReconciliation({head,action,reason}:{head:CreationJournalHeadV2;action:CreationJournalEventV2;reason:string}) {
+    if(action.payload.type!=="action.intent")throw conflict();
+    await this.dependencies.entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:action.task_session_id,event_id:`reconcile_${intentDigest(action.event_id).slice(0,40)}`,sequence:head.event_count,timestamp:this.dependencies.clock.now().toISOString(),document_revision:action.document_revision,stage:action.stage,
+      payload:{type:"action.reconciliation",continuation_id:action.payload.continuation_id,action_event_id:action.event_id,decision_event_id:action.payload.decision_event_id,operation_id:action.payload.operation_id,status:"failed",output:{reason}}}),head.revision);
+  }
+  private async readCancelledLocalComposition(id:TaskSessionId) {
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id)||this.#localProductionResumes.has(id))return;
+    return cancelledLocalComposition(this.dependencies.entry,id);
+  }
+  private async reconcileCancelledLocalComposition(candidate:CancelledLocalComposition,state:CreationStateV2,signal:AbortSignal) {
+    const {task_session_id:id,operation_id:operationId}=candidate.admission;
+    if(candidate.state.revision!==state.revision)throw conflict();
+    if(candidate.reconciled)return state;
+    const entry=this.dependencies.entry,owner=entry.recoveryAdmission();
+    const active=owner?AbortSignal.any([signal,owner.signal]):signal;
+    const verify=async(revision:number)=>{
+      active.throwIfAborted();
+      await owner?.verify();
+      const current=await this.readCancelledLocalComposition(id);
+      if(!current||current.head.revision!==candidate.head.revision||current.state.revision!==revision||
+          current.admission.identity_digest!==candidate.admission.identity_digest||intentDigest(current.run)!==intentDigest(candidate.run))throw conflict();
+      active.throwIfAborted();
+      return current;
+    };
+    const settled=state.operations.find(operation=>operation.id===operationId)?.late_outcome?.status==="failed";
+    if(!settled){
+      const observed=await entry.controller.reconcileSubmitted(id,operationId,{
+        signal:active,verify:async()=>{await verify(state.revision);},
+        ...(owner?.assertActive?{assertActive:owner.assertActive}:{}),
+      });
+      if(observed.status!=="cancelled"||observed.late_outcome?.status!=="failed")throw conflict();
+    }
+    const final=await verify(state.revision+(settled?0:1));
+    await this.appendCancelledActionReconciliation(final);
+    return final.state;
   }
   /** Explicit commands may observe an original receipt; reads never call this recovery. */
   private async reconcileCancelledResearch(id:TaskSessionId,signal:AbortSignal=new AbortController().signal) {
@@ -1757,8 +1918,10 @@ export class CreationTaskSessionService {
         const owner=entry.recoveryAdmission();
         const position=await this.localProductionResumePosition(id,request.document_revision);
         const head=await entry.journal.readHead(id);
+        const events=previous?await this.events(id):undefined;
         if(!position||position.task!==task||candidate&&candidate.digest!==position.digest||
-          previous&&(previous.position_digest!==position.digest||head?.event_count!==previous.sequence+1))throw conflict();
+          previous&&(previous.position_digest!==position.digest||head?.event_count!==events?.length||
+            events?.findLast(creationExecutionEvent)?.sequence!==previous.sequence))throw conflict();
         signal.throwIfAborted();
         await checkCreationCommitAdmission(owner);
         if(!previous)await entry.journal.append(creationJournalEventSchema.parse({
@@ -1781,6 +1944,7 @@ export class CreationTaskSessionService {
     const request = ipc.taskSessionCreationContinueRequestSchema.parse(raw);
     signal?.throwIfAborted();
     const id=request.task_session_id,recoverySignal=signal??new AbortController().signal;
+    if(this.#recoveryChats.has(id))throw executionBusy();
     const events=await this.events(id);
     const previous=events.find(event=>event.event_id===`control_${hash(request.operation_id)}`);
     if(previous?.payload.type==="local.production.resume.accepted") {
@@ -1788,7 +1952,7 @@ export class CreationTaskSessionService {
       if(receipt.request_digest!==intentDigest(request)||receipt.operation_id!==request.operation_id||
         receipt.expected_revision!==request.expected_revision||previous.document_revision!==request.document_revision)throw conflict();
       // Only the original stopped checkpoint can still need its local kernel handoff.
-      if(events.at(-1)===previous&&!this.#localProductionResumes.has(id)) {
+      if(events.findLast(creationExecutionEvent)===previous&&!this.#localProductionResumes.has(id)) {
         const position=await this.localProductionResumePosition(id,request.document_revision);
         if(position?.digest===receipt.position_digest&&position.task===receipt.task_id&&
           position.admission.operation_id===receipt.pipeline_operation_id&&intentDigest(position.admission)===receipt.admission_digest) {
@@ -2364,7 +2528,12 @@ export class CreationTaskSessionService {
     const supersededImageOperations = state && supersededFailedImageOperations(state);
     const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state,supersededImageOperations)||requiresContinuationReconciliation(intentHead?.continuation,events));
     const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id)??await cancelledAdmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;
-    const creation_intent_blocked=needsIntentReconciliation&&!unadmittedAction?"reconciliation_required" as const:undefined;
+    const stoppedComposition=needsIntentReconciliation&&!historical&&!unadmittedAction?await this.readCancelledLocalComposition(request.task_session_id):undefined;
+    const canSettleLocalComposition=stoppedComposition&&state?.revision===stoppedComposition.state.revision&&
+      intentHead?.revision===stoppedComposition.head.revision&&
+      !requiresOperationReconciliation(state,supersededImageOperations,stoppedComposition.admission.operation_id)&&
+      !requiresContinuationReconciliation(continuation,events,stoppedComposition.action.event_id);
+    const creation_intent_blocked=needsIntentReconciliation&&!unadmittedAction&&!canSettleLocalComposition?"reconciliation_required" as const:undefined;
     const originalSelection=analysisAuthority?.resource_selection_intent;
     const expectedStyleBindings=originalSelection?creationStyleBindingsFromIntent(originalSelection):[];
     let initializationReady=expectedStyleBindings.length===0;
@@ -2403,6 +2572,11 @@ export class CreationTaskSessionService {
     const styleProvenance=styleRef&&state?.document.resource_bindings.some(binding=>canonicalJson(binding.ref)===canonicalJson(styleRef))?{ref:styleRef,source:styleObservation?.selection?(styleObservation.selection.from.kind==="exact"?"explicit" as const:"default" as const):"product_fallback" as const,automatic_context_suppressed:styleObservation?.automatic_context_suppressed??false}:undefined;
     const modelLane=intentHead?.continuation?.conversation??intentHead?.continuation;
     const modelRecovery=!historical&&modelLane?.active_request?await this.unknownModelRecoveryStatus(request.task_session_id):undefined;
+    const conversationOnlyAvailable=this.dependencies.recoveryChat&&state&&!historical&&(
+      creation_intent_blocked||!currentTaskComposition(metadata.agent_composition)||phase==="running"||phase==="planning"||phase==="awaiting_approval"||
+      !creation_intent_required&&(requiresOperationReconciliation(state,supersededImageOperations)||
+        requiresContinuationReconciliation(continuation,events)||modelRecovery?.stopped)
+    )&&!await this.taskExecutionActive(metadata,state);
     const confirmedResume=!historical?await this.confirmedResume(request.task_session_id,signal):undefined;
     const compositionResume=!historical&&state?.operations.at(-1)?.capability==="creation.compose"&&
       !this.#localProductionResumes.has(request.task_session_id)&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)&&
@@ -2429,9 +2603,10 @@ export class CreationTaskSessionService {
       ...(modelRecovery?.stopped?{creation_model_unknown_stopped:true}:{}),
       ...(modelRecovery?.retry_available?{creation_model_retry_available:true}:{}),
       creation_readiness,
-      ...(metadata.kind === "agent" && state ? { creation_planning_ready: planningReady } : {}),
+      ...(metadata.kind === "agent" && state ? { creation_planning_ready: conversationOnlyAvailable?null:planningReady } : {}),
       creation_intent_required,
       ...(creation_intent_blocked?{creation_intent_blocked}:{}),
+      ...(conversationOnlyAvailable?{creation_conversation_only_available:true as const}:{}),
       ...(imageOutcome?{creation_image_outcome:imageOutcome}:{}),
       ...(sourceViews?{creation_source_links:sourceViews.links,creation_source_links_truncated:sourceViews.truncated}:{}),
       ...(styleProvenance?{creation_style_provenance:styleProvenance}:{}),

@@ -31,6 +31,27 @@ it("requires the latest original user before admitting a planning observation an
  expect((await new FileCreationJournalStore(root).page(task)).items[2]?.payload).toEqual(payload);
  expect((await new FileCreationJournalStore(root).append(event(2,payload),2)).appended).toBe(false);
 });
+it("binds idle chat replies to their exact original question without changing the creation cursor",async()=>{
+ const {root,store}=await setup();
+ await store.append(event(0,{type:"continuation.start",continuation_id:"run:1",model_call_limit:4,tool_call_limit:4}),null);
+ await store.append(event(1,{type:"continuation.cancel",continuation_id:"run:1",reason:"user_cancelled"}),1);
+ const stopped=(await store.readHead(task))!.continuation;
+ await store.append(message(2,"Original creation request"),2);
+ await store.append(event(3,{type:"recovery.chat.message",text:"Why did the run stop?"}),3);
+ await store.append(event(4,{type:"recovery.chat.message",text:"Which version was saved?"}),4);
+ const reply={type:"recovery.chat.reply",message_event_id:"event:3",text:"The original export stopped."};
+ for(const message_event_id of ["absent","event:2","event:5"]){
+  await expect(store.append(event(5,{...reply,message_event_id}),5)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ }
+ await expect(store.append({...event(5,reply),document_revision:2},5)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ await expect(store.append({...event(5,reply),stage:"final"},5)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ await store.append(event(5,reply),5);
+ await expect(store.append(event(6,reply),6)).rejects.toMatchObject({code:"journal_transition_invalid"});
+ const reopened=new FileCreationJournalStore(root);
+ expect((await reopened.readHead(task))?.continuation).toEqual(stopped);
+ expect((await reopened.page(task)).items.at(-1)?.payload).toEqual(reply);
+ expect((await reopened.append(event(5,reply),5)).appended).toBe(false);
+});
 it("requires an actual same-snapshot user grant to supersede a maintenance conversation",async()=>{
  const {store}=await setup();
  await store.append(event(0,{type:"continuation.start",continuation_id:"run:1",model_call_limit:4,tool_call_limit:4}),null);

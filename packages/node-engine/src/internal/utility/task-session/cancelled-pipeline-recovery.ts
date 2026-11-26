@@ -1,6 +1,7 @@
 import {taskOwnershipScope} from "@onepix/domain";
 import {FileAssetAdoptionStore,FileWorkspaceOwnerStore} from "@onepix/persistence";
 import {creationAdmissionIdentity,creationAdmissionAuthorization,assetWorkspaceCommandSchema,type CreationJournalEventV2} from "@onepix/agent-contracts";
+import {creationCompositionContextSchema} from "@onepix/pipelines/creation-composition";
 import {currentCreationIntent,intentDigest} from "./creation-intent.js";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 
@@ -86,4 +87,100 @@ export async function cancelledAdmittedPipeline(entry:DesktopCreationEntry,id:st
  const latest=await entry.journal.readHead(id),current=await entry.sessions.get(id);
  if(latest?.revision!==head.revision||current?.revision!==state.revision||intentDigest(current.document)!==intentDigest(state.document))return;
  return{head,state,action,decision,task_id:task,reason:"creation_production_pipeline_cancelled"};
+}
+
+/** The cancelled action may belong to an earlier work revision. Prove that
+ * original local failure before releasing its journal, without reviving it. */
+export async function cancelledLocalComposition(entry:DesktopCreationEntry,id:string){
+ const {metadata,workspaces,tasks,checkpoints,events:nativeEvents,artifacts}=entry.dependencies;
+ if(!checkpoints||!nativeEvents)return;
+ const [head,state,session]=await Promise.all([entry.journal.readHead(id),entry.sessions.get(id),metadata.get(id)]);
+ const cursor=head?.continuation;
+ if(!head||!state||!session||session.kind!=="agent"||session.task_session_id!==id||
+    cursor?.status!=="cancelled"||cursor.conversation||cursor.phase_feedback||cursor.active_request||cursor.active_compaction||cursor.unknown_compaction||
+    state.session.task_session_id!==id||state.document.work_kind!=="video"||taskOwnershipScope(session).kind!==state.session.scope||session.project_id!==state.session.project_id)return;
+
+ const events:CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>events.push(event));
+ if(events.length!==head.event_count)return;
+ const action=events.findLast(event=>event.payload.type==="action.intent"&&event.payload.continuation_id===cursor.continuation_id&&event.payload.conversation_id===undefined);
+ if(action?.payload.type!=="action.intent"||action.stage!=="final"||action.document_revision>state.document.revision)return;
+ const actionPayload=action.payload,operationId=actionPayload.operation_id;
+ const decision=events.find(event=>event.event_id===actionPayload.decision_event_id);
+ if(decision?.payload.type!=="model.decision"||decision.payload.conversation_id!==undefined||decision.payload.continuation_id!==cursor.continuation_id||
+    decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.compose"||decision.payload.decision.tool.version!=="1.0.0"||
+    decision.sequence>=action.sequence||decision.document_revision!==action.document_revision||decision.stage!==action.stage)return;
+ const decisionPayload=decision.payload,request=events.find(event=>event.event_id===decisionPayload.request_event_id);
+ if(request?.payload.type!=="model.request"||request.payload.conversation_id!==undefined||request.payload.continuation_id!==cursor.continuation_id||
+    request.sequence>=decision.sequence||request.document_revision!==action.document_revision||request.stage!==action.stage)return;
+ const notice=events.findLast(event=>event.sequence>action.sequence&&event.payload.type==="control.notice"&&event.payload.text==="The user cancelled future progression.");
+ const cancellation=notice&&events.find(event=>event.sequence>notice.sequence&&event.payload.type==="continuation.cancel"&&
+    event.payload.continuation_id===cursor.continuation_id&&event.payload.reason==="user_cancelled");
+ if(!notice||!cancellation||events.some(event=>event.sequence>action.sequence&&event.event_id!==notice.event_id&&
+    (event.payload.type==="user.message"||event.payload.type==="control.notice")))return;
+ const reason="creation_local_composition_cancelled_after_failure";
+ const terminal=events.filter(event=>event.sequence>action.sequence&&(event.payload.type==="action.observation"||event.payload.type==="action.reconciliation")&&
+    event.payload.action_event_id===action.event_id&&["succeeded","failed"].includes(event.payload.status));
+ const reconciliation=terminal[0];
+ if(terminal.length>1||reconciliation&&(reconciliation.sequence<=cancellation.sequence||reconciliation.payload.type!=="action.reconciliation"||
+    reconciliation.event_id!==`reconcile_${intentDigest(action.event_id).slice(0,40)}`||
+    reconciliation.payload.continuation_id!==cursor.continuation_id||reconciliation.payload.decision_event_id!==decision.event_id||
+    reconciliation.payload.operation_id!==operationId||reconciliation.payload.status!=="failed"||reconciliation.document_revision!==action.document_revision||
+    reconciliation.stage!==action.stage||intentDigest(reconciliation.payload.output)!==intentDigest({reason})))return;
+
+ const task=creationStageTaskId(id,operationId);
+ const [admission,indexed,run,checkpoint,workspace]=await Promise.all([entry.admissions.get(operationId),entry.admissions.getForTask(task),
+    tasks.loadRun(task),checkpoints.load(task),workspaces.load(task)]);
+ if(!admission||admission.source.kind!=="stage"||"kind" in admission.request||!indexed||intentDigest(indexed)!==intentDigest(admission)||
+    admission.task_session_id!==id||admission.operation_id!==operationId||admission.task_id!==task||!session.run_task_ids.includes(task)||
+    admission.scope!==state.session.scope||admission.project_id!==state.session.project_id||admission.document.id!==state.document.id||
+    admission.document.revision!==action.document_revision||admission.input_revision!==action.document_revision||
+    admission.provider_snapshot||admission.batch_parent||admission.batch_budget_owner||admission.series_parent||
+    admission.input_digest!==intentDigest(admission.request)||admission.identity_digest!==intentDigest(creationAdmissionIdentity(admission))||
+    !workspace||workspace.task_id!==task||workspace.project_id!==admission.project_id)return;
+ const source=admission.source;
+ if(source.continuation_id!==cursor.continuation_id||source.action_event_id!==action.event_id||source.decision_event_id!==decision.event_id||
+    source.action_digest!==intentDigest(action)||source.decision_digest!==intentDigest(decision)||decisionPayload.decision.type!=="command"||
+    source.command_input_digest!==intentDigest(decisionPayload.decision.input))return;
+ const operation=state.operations.find(row=>row.id===operationId);
+ if(!operation||operation.status!=="cancelled"||!operation.dispatched_at||!operation.cancel_requested_at||operation.provider_calls?.length||
+    operation.provider_id!=="desktop_pipeline"||operation.provider_receipt!==task||operation.capability!=="creation.compose"||operation.stage!==action.stage||
+    operation.input_digest!==admission.input_digest||operation.admission_digest!==admission.identity_digest||operation.command_input_digest!==source.command_input_digest||
+    operation.document_revision!==admission.document.revision||operation.input_revision!==admission.input_revision||
+    intentDigest(operation.resource_versions)!==intentDigest(admission.document.resource_bindings)||
+    intentDigest(operation.authorization)!==intentDigest(creationAdmissionAuthorization(admission))||
+    state.operations.some(row=>row!==operation&&(row.provider_receipt===task||row.provider_calls?.some(call=>call.provider_task_id===task))))return;
+ const outcome=operation.late_outcome??operation.outcome;
+ if(outcome&&outcome.provider_receipt!==task||outcome&&outcome.status!=="unknown"&&outcome.status!=="running"&&
+    !(outcome.status==="failed"&&outcome.error?.code==="WORKFLOW_FAILED"&&!outcome.error.retryable)||reconciliation&&outcome?.status!=="failed")return;
+
+ if(!run||run.status!=="failed"||run.task_id!==task||run.origin?.kind!=="creation"||run.origin.task_session_id!==id||run.origin.operation_id!==operationId||
+    run.pipeline_id!=="creation.compose"||run.pipeline_version!=="1.0.0"||run.pipeline_id!==admission.request.pipeline_id||run.pipeline_version!==admission.request.pipeline_version||
+    run.error?.code!=="WORKFLOW_FAILED"||run.error.retryable||Date.parse(run.updated_at)>Date.parse(operation.cancel_requested_at)||
+    Date.parse(notice.timestamp)>Date.parse(operation.cancel_requested_at)||
+    checkpoint?.task_id!==task||checkpoint.pipeline_id!==run.pipeline_id||checkpoint.pipeline_version!==run.pipeline_version||
+    checkpoint.completed_stage!=="setup_environment"||checkpoint.next_stage!=="post_production"||Object.keys(checkpoint.external_task_refs).length||
+    checkpoint.request_sha256!==admission.input_digest||!checkpoint.original_request||intentDigest(checkpoint.original_request)!==admission.input_digest)return;
+ const context=creationCompositionContextSchema.safeParse(checkpoint.context);
+ if(!context.success||!context.data.admitted||context.data.task_id!==task||context.data.receipt_ref||context.data.output||
+    intentDigest(context.data.input)!==intentDigest(admission.request.input))return;
+ const [originalDocument,records,nativeMetadata,published,initial,owner]=await Promise.all([entry.sessions.store.getDocument(id,action.document_revision),
+    nativeEvents.read(task),tasks.loadMetadata(task),artifacts.list(task),entry.initializations.get(id),new FileWorkspaceOwnerStore(entry.dependencies.root).get(id)]);
+ if(!originalDocument||intentDigest(originalDocument)!==intentDigest(admission.document)||nativeMetadata?.status==="completed"||nativeMetadata?.result!==undefined||
+    published.some(record=>record.kind==="video"&&record.path.startsWith("media/"))||records.some(record=>record.task_id!==task))return;
+ const pipeline=records.flatMap(record=>record.kind==="pipeline"?[record.event]:[]),start=pipeline[0],failed=pipeline.at(-1);
+ const lastStage=pipeline.findLast(event=>event.type==="stage.started"||event.type==="stage.completed");
+ if(start?.type!=="pipeline.started"||start.pipeline_id!==run.pipeline_id||start.pipeline_version!==run.pipeline_version||
+    pipeline.some(event=>event.type==="pipeline.completed"||event.type==="pipeline.cancelled"||event.type==="stage.completed"&&event.stage!=="setup_environment")||
+    !pipeline.some(event=>event.type==="stage.completed"&&event.stage==="setup_environment")||lastStage?.type!=="stage.started"||lastStage.stage!=="post_production"||
+    failed?.type!=="pipeline.failed"||intentDigest(failed.error)!==intentDigest(run.error)||Date.parse(failed.timestamp)>Date.parse(operation.cancel_requested_at))return;
+ if(!initial||initial.task_session_id!==id||initial.scope!==admission.scope||initial.project_id!==admission.project_id||initial.document.id!==state.document.id)return;
+ const {schema_version:_schema,identity_digest,created_at:_at,...original}=initial;
+ const outputOwner=admission.workspace_output_owner;
+ if(intentDigest(original)!==identity_digest||!owner||owner.revoked||owner.session_id!==id||owner.source!=="initialization"||
+    owner.source_operation_id!==initial.operation_id||owner.original_sha256!==identity_digest||owner.scope.kind!==admission.scope||
+    (owner.scope.kind==="project"?owner.scope.project_id:undefined)!==admission.project_id||!outputOwner||
+    outputOwner.task_session_id!==id||outputOwner.task_id!==owner.task_id||outputOwner.original_sha256!==owner.original_sha256)return;
+ const [latest,current]=await Promise.all([entry.journal.readHead(id),entry.sessions.get(id)]);
+ if(latest?.revision!==head.revision||current?.revision!==state.revision)return;
+ return {head,state,action,decision,task_id:task,admission,run,reason,reconciled:reconciliation!==undefined};
 }

@@ -6,7 +6,7 @@ import { projectTaskSessionActivity, taskSessionCreateAgentRequestSchema, taskSe
 import { assetPreparationDocumentSchema, seriesCreationDocumentSchema, videoCreationDocumentSchema, artifactRefSchema, resourceRefSchema, assetPreparationPlanSchema, assetViewRecipeSchema, pipelineRequestSchema, previewRefSchema, templateBundleRefSchema, defaultTaskCreationDraft } from "@onepix/domain";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
-import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema, creationAppliedResourceProof, creationJournalEventSchema } from "@onepix/agent-contracts";
+import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema, creationAppliedResourceProof, creationIntentGrantSchema, creationJournalEventSchema } from "@onepix/agent-contracts";
 import { AgentCommandRegistry, CreationRunner } from "@onepix/agent-execution";
 import { canonicalCreationValue, createAssetBasedInput, createStandardInput, CreationOperationService } from "@onepix/application";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
@@ -731,36 +731,69 @@ it.each(["settled", "interrupted", "foreign-owner", "in-flight"] as const)("repl
   }
 });
 
-it.each(["original", "adopts output", "changed work", "newer intent", "other operation", "foreign checkpoint"] as const)("continues only the stopped native composition under its original action (%s)", async variant => {
+it.each(["original", "adopts output", "changed work", "newer intent", "other operation", "foreign checkpoint", "cancelled after editing"] as const)("continues only the stopped native composition under its original action (%s)", async variant => {
   const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry;
-  const id=`task_session_${"c".repeat(26)}`,task=`task_${"c".repeat(26)}`,operationId="original_local_composition";
+  const id=`task_session_${"c".repeat(26)}`,operationId="original_local_composition";
   const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
-  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"Stopped soundtrack",output_policy:"global"});
+  const task=`task_${digest({task_session_id:id,operation_id:operationId}).slice(0,26)}`,cancelled=variant==="cancelled after editing";
+  const agent_composition={schema_version:3 as const,source_selections:{knowledge:[],skills:[]}};
+  const creation_authorization={schema_version:1 as const,execution_policy:{mode:"plan_review" as const},capabilities:["creation.compose" as const],budget:{max_calls:8}};
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"Stopped soundtrack",output_policy:"global",
+    ...(cancelled?{agent_composition}:{})});
   const created=(await entry.sessions.get(id))!;
-  const document={...creationFixture(),id:created.document.id,revision:created.document.revision+1};
-  const execution_policy={schema_version:1,mode:"direct",submitted_input_revision:document.revision} as const;
-  await entry.sessions.reviseDocument({task_session_id:id,operation_id:"compose_authored_work",document,expected_revision:created.revision});
+  const priorFilm={...creationFixture(),id:created.document.id,revision:created.document.revision+1};
+  await entry.sessions.reviseDocument({task_session_id:id,operation_id:"compose_authored_work",document:priorFilm,expected_revision:created.revision});
+  const soundtrack=artifactRefSchema.parse({schema_version:1,id:`art_${"m".repeat(26)}`,task_id:"task_saved_music",kind:"audio",digest:"e".repeat(64)});
+  const document=cancelled?videoCreationDocumentSchema.parse({...priorFilm,revision:priorFilm.revision+1,
+    artifacts:[...priorFilm.artifacts,{id:"music",revision:0,kind:"audio",digest:soundtrack.digest,content:soundtrack,dependencies:[]}],
+    audio_tracks:[{id:"score",role:"music",locked:false,clips:[{id:"score_clip",artifact:{id:"music",revision:0},start_frame:0,duration_frames:200,source_in_frame:0,gain:0.6}]}],
+  }):priorFilm;
+  if(cancelled)await entry.sessions.reviseDocument({task_session_id:id,operation_id:"compose_saved_music",document,expected_revision:created.revision+1});
+  const execution_policy=cancelled?{schema_version:1,mode:"plan_review",approved_plan_revision:null} as const:
+    {schema_version:1,mode:"direct",submitted_input_revision:document.revision} as const;
   const initial=(await entry.sessions.get(id))!;
   const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{schema_version:1,
     intent:{execution_id:`creation_composition_${"a".repeat(64)}`,owner:{kind:"creation",admission_id:`compose_${"a".repeat(40)}`}},expected_owner_digest:"b".repeat(64)}});
   const continuation_id="original_compose_turn",command={purpose:"export"};
-  const append=async(payload:Parameters<typeof entry.journal.append>[0]["payload"])=>{
+  const append=async(payload:Parameters<typeof entry.journal.append>[0]["payload"],timestamp=f.now)=>{
     const head=await entry.journal.readHead(id),sequence=head?.event_count??0;
-    return (await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`compose:${sequence}`,sequence,timestamp:f.now,
+    return (await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`compose_${sequence}`,sequence,timestamp,
       stage:"final",document_revision:document.revision,payload}),head?.revision??null)).event;
   };
+  const originalInitialization=(await entry.initializations.get(id))!;
+  const originalAuthority={operation_id:originalInitialization.operation_id,identity_digest:originalInitialization.identity_digest};
+  let authorization:{kind:"initialization"|"intent";operation_id:string;identity_digest:string;approved_plan_revision:null}=
+    {kind:"initialization",...originalAuthority,approved_plan_revision:null};
+  const audioBase={document_revision:priorFilm.revision,document_digest:digest(priorFilm)};
+  if(cancelled){
+    const initial_message="Keep the original picture and add music";
+    const user=await append({type:"user.message",text:initial_message});
+    const grantInput={
+      operation_id:"original_soundtrack_intent",request_digest:"b".repeat(64),user_event_id:user.event_id,
+      original_metadata:(await f.metadata.get(id))!,original_owner:{source:"initialization" as const,...originalAuthority},
+      task_session_id:id,scope:"global" as const,kind:"agent" as const,display_title:"Stopped soundtrack",output_policy:"global" as const,
+      agent_composition,initial_message,document,execution_policy,creation_authorization,resource_catalog_revision:0,resources:[],models:[],
+      budget:{max_calls:8,max_cost_microunits:0},retained_final_composition:true as const,retained_final_audio_base:audioBase,
+    };
+    const grant=await new FileCreationIntentStore(f.root).save(creationIntentGrantSchema.parse({
+      ...grantInput,schema_version:2,created_at:f.now,identity_digest:digest(grantInput),
+    }));
+    await append({type:"control.notice",text:`Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`});
+    authorization={kind:"intent",operation_id:grant.operation_id,identity_digest:grant.identity_digest,approved_plan_revision:null};
+  }
   await append({type:"continuation.start",continuation_id,model_call_limit:2,tool_call_limit:1});
   const model=await append({type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
   const decision=await append({type:"model.decision",continuation_id,request_event_id:model.event_id,
     decision:{schema_version:2,type:"command",assistant_message:"Compose the soundtrack",tool:{id:"creation.compose",version:"1.0.0"},input:command}});
   const action=await append({type:"action.intent",continuation_id,decision_event_id:decision.event_id,operation_id:operationId});
-  const originalInitialization=(await entry.initializations.get(id))!;
+  const ownerTask="task_original_workspace";
   const source={kind:"stage",continuation_id,action_event_id:action.event_id,action_digest:digest(action),decision_event_id:decision.event_id,decision_digest:digest(decision),
     command_input_digest:digest(command),model_digest:"a".repeat(64),execution_policy,
-    authorization:{kind:"initialization",operation_id:originalInitialization.operation_id,identity_digest:originalInitialization.identity_digest,approved_plan_revision:null}} as const;
+    authorization} as const;
   const base=creationAdmissionSchema.parse({schema_version:2,task_id:task,task_session_id:id,operation_id:operationId,scope:"global",document,
     input_revision:document.revision,resource_catalog_revision:0,resources:[],models:[],request,budget:{max_calls:8,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0},
-    intent_journal_revision:action.sequence+1,input_digest:digest(request),identity_digest:"a".repeat(64),admitted_at:f.now,source});
+    intent_journal_revision:action.sequence+1,input_digest:digest(request),identity_digest:"a".repeat(64),admitted_at:f.now,source,
+    ...(cancelled?{workspace_output_owner:{schema_version:1,task_session_id:id,task_id:ownerTask,original_sha256:originalInitialization.identity_digest}}:{})});
   const admission=await entry.admissions.save({...base,identity_digest:digest(creationAdmissionIdentity(base))});
   const operation={id:operationId,capability:"creation.compose",stage:"final",document_revision:document.revision,input_revision:document.revision,input_digest:admission.input_digest,
     admission_digest:admission.identity_digest,command_input_digest:source.command_input_digest,resource_versions:document.resource_bindings,estimated_cost:admission.estimated_cost,
@@ -798,6 +831,52 @@ it.each(["original", "adopts output", "changed work", "newer intent", "other ope
   });
   f.dependencies.kernel.resume=resume;
   const continuation=vi.spyOn(entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+  if (cancelled) {
+    const cancelledAt=new Date(Date.parse(f.now)+1000).toISOString();
+    await append({type:"control.notice",text:"The user cancelled future progression."},cancelledAt);
+    await append({type:"continuation.cancel",continuation_id,reason:"user_cancelled"},cancelledAt);
+    expect(await entry.sessions.store.save({...state,revision:state.revision+1,operations:[{
+      ...operation,status:"cancelled",cancel_requested_at:cancelledAt,late_outcome:operation.outcome,
+    }]},state.revision)).toBe(true);
+    await entry.sessions.reviseDocument({task_session_id:id,operation_id:"undo_composition_work",document:{...document,revision:document.revision+1},expected_revision:state.revision+1});
+    const undone=(await entry.sessions.get(id))!;
+    const newer={...document,revision:document.revision+2};
+    await entry.sessions.reviseDocument({task_session_id:id,operation_id:"redo_composition_work",document:newer,expected_revision:undone.revision});
+    const stopped=(await entry.sessions.get(id))!;
+    f.dependencies.events={read:async taskId=>taskId===task?[
+      {type:"pipeline.started",pipeline_id:"creation.compose",pipeline_version:"1.0.0"},
+      {type:"stage.started",stage:"setup_environment"},{type:"stage.completed",stage:"setup_environment"},
+      {type:"stage.started",stage:"post_production"},{type:"pipeline.failed",error},
+    ].map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,task_id:task,journal_sequence:sequence,kind:"pipeline",event:{schema_version:1,sequence,timestamp:f.now,...event}})):[]};
+    const {FileWorkspaceOwnerStore}=await import("@onepix/persistence");
+    const owner=vi.spyOn(FileWorkspaceOwnerStore.prototype,"get").mockResolvedValue({session_id:id,task_id:ownerTask,
+      original_sha256:originalInitialization.identity_digest,source:"initialization",source_operation_id:originalInitialization.operation_id,
+      scope:{kind:"global"},revoked:false} as never);
+    try {
+      const detail=await service.get({schema_version:1,task_session_id:id});
+      expect(detail.creation_intent_required).toBe(true);
+      expect(detail.creation_intent_blocked).toBeUndefined();
+      expect((await entry.sessions.get(id))?.revision).toBe(stopped.revision);
+      const next={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"d".repeat(26)}`,expected_revision:stopped.revision,
+        document_revision:newer.revision,expected_metadata_revision:detail.revision,message:"Continue",agent_composition,
+        creation_authorization};
+      await service.creationNewIntent(next);
+      await service.creationNewIntent(next);
+      const current=(await entry.sessions.get(id))!;
+      expect(current.document).toEqual(newer);
+      expect(await new FileCreationIntentStore(f.root).get(next.operation_id)).toMatchObject({
+        document:newer,retained_final_composition:true,retained_final_audio_base:audioBase,
+      });
+      expect(current.operations).toMatchObject([{id:operationId,status:"cancelled",late_outcome:{status:"failed",provider_receipt:task,error:{code:"WORKFLOW_FAILED"}}}]);
+      const reconciliations=(await entry.journal.page(id)).items.filter(event=>event.payload.type==="action.reconciliation");
+      expect(reconciliations).toHaveLength(1);
+      expect(reconciliations[0]).toMatchObject({document_revision:document.revision,payload:{operation_id:operationId,action_event_id:action.event_id,status:"failed"}});
+      expect(await entry.admissions.get(operationId)).toEqual(admission);
+      expect(resume).not.toHaveBeenCalled();
+      expect(f.starts).toEqual([]);
+    } finally { owner.mockRestore(); }
+    return;
+  }
   const control={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"d".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision};
   const resumable=variant==="original"||variant==="adopts output";
   expect((await service.get({schema_version:1,task_session_id:id})).creation_composition_resume_available).toBe(resumable?true:undefined);
@@ -3351,6 +3430,78 @@ it.each(["unknown", "cancelled"] as const)("rejects a new intent while a %s medi
   expect((await service.dependencies.entry.journal.readHead(id))?.continuation).toEqual(oldHead.continuation);
   expect(await new FileCreationIntentStore(f.root).get(request.operation_id)).toBeUndefined();
   expect(turns).toHaveLength(1);
+});
+
+it("accepts repeated Agent messages after an interrupted task without changing its outstanding media receipt", async () => {
+  const {service, f, id, oldHead, turns} = await unknownIntentFixture();
+  const entry=service.dependencies.entry;
+  const state=(await entry.sessions.get(id))!;
+  const operation:import("@onepix/application").CreationOperationV1={
+    id:"interrupted_media",stage:state.session.current_stage,document_revision:state.document.revision,input_revision:0,
+    input_digest:"a".repeat(64),capability:"standard",resource_versions:[],estimated_cost:{kind:"unknown"},
+    provider_id:"desktop_pipeline",provider_receipt:"task_stale_running",status:"unknown",outcome:{status:"unknown",provider_receipt:"task_stale_running"},
+    authorization:{input_revision:0,approved_plan_revision:null,max_calls:3,max_cost_microunits:0},created_at:f.now,updated_at:f.now,dispatched_at:f.now,
+  };
+  expect(await entry.sessions.store.save({...state,revision:state.revision+1,operations:[operation]},state.revision)).toBe(true);
+  const native=new AbortController();
+  const isTaskActive=vi.fn().mockReturnValue(true);
+  const withSession:NonNullable<typeof service.dependencies.ownership>["withSession"]=async(_id,_signal,invoke)=>invoke(native.signal);
+  const ownership:NonNullable<typeof service.dependencies.ownership>={
+    isTaskActive,currentSignal:()=>undefined,withSession,withSessionControl:withSession,withTaskControl:withSession,
+    joinSession:vi.fn(),untilAccepted:operation=>new Promise((resolve,reject)=>{void operation(resolve).catch(reject);}),
+  };
+  const recoveryChat=vi.fn().mockImplementationOnce(async()=>{throw Error("previous reply timed out");}).mockResolvedValueOnce("The previous video job is unconfirmed. The saved cut is available for review.");
+  const restarted=new adapter.CreationTaskSessionService({...service.dependencies,ownership,recoveryChat});
+  const get=()=>restarted.get({schema_version:1,task_session_id:id});
+  const request={schema_version:1 as const,task_session_id:id,expected_revision:(await get()).revision,
+    idempotency_key:`task_session_operation_${"j".repeat(26)}`,message:"Where did it stop?",conversation_only:true as const};
+  expect((await get()).creation_conversation_only_available).toBeUndefined();
+  await expect(restarted.send(request)).rejects.toThrow("execution_busy");
+  expect(recoveryChat).not.toHaveBeenCalled();
+  isTaskActive.mockReturnValue(false);
+  const batch={schema_version:1 as const,batch_id:"task_stale_running",total:1};
+  await restarted.observeBatchActivity({...batch,phase:"running",completed:0,active_index:0,
+    items:[{index:0,status:"running",task_id:"task_original_batch_child"}]});
+  expect((await get()).creation_conversation_only_available).toBeUndefined();
+  await restarted.observeBatchActivity({...batch,phase:"cancelled",completed:1,active_index:null,
+    items:[{index:0,status:"cancelled",task_id:"task_original_batch_child",error:{code:"TASK_CANCELLED",message:"Cancelled",retryable:false}}]});
+  expect(await get()).toMatchObject({phase:"running",creation_conversation_only_available:true});
+  await restarted.send(request);
+  await restarted.send(request);
+  expect(recoveryChat).toHaveBeenCalledTimes(1);
+  const interruptedHead=(await entry.journal.readHead(id))!;
+  await entry.journal.append(creationJournalEventSchema.parse({
+    schema_version:2,task_session_id:id,event_id:"interrupted_chat_message",sequence:interruptedHead.event_count,timestamp:f.now,
+    document_revision:state.document.revision,stage:state.session.current_stage,payload:{type:"recovery.chat.message",text:"Reply lost during shutdown"},
+  }),interruptedHead.revision);
+  const next={...request,idempotency_key:`task_session_operation_${"k".repeat(26)}`,message:"What can we reuse?"};
+  const result=await restarted.send(next);
+  expect(result.conversation).toEqual(expect.arrayContaining([
+    expect.objectContaining({payload:expect.objectContaining({type:"user.message",message:next.message})}),
+    expect.objectContaining({payload:expect.objectContaining({type:"assistant.reply",message:expect.stringContaining("saved cut")})}),
+  ]));
+  expect(result.creation_planning_ready).toBeNull();
+  expect((await entry.journal.readHead(id))?.continuation).toEqual(oldHead.continuation);
+  expect(await entry.planningJournalCurrent(id,oldHead.revision)).toBe(true);
+  expect(await entry.sessions.get(id)).toEqual({...state,revision:state.revision+1,operations:[operation]});
+  const blockedReply=Promise.withResolvers<string>(),started=Promise.withResolvers<void>();
+  recoveryChat.mockImplementationOnce(async()=>{started.resolve();return blockedReply.promise;});
+  const cancelling=restarted.send({...request,idempotency_key:`task_session_operation_${"l".repeat(26)}`,message:"Another question"});
+  await started.promise;
+  const stop={schema_version:1 as const,task_session_id:id,expected_revision:result.revision,
+    idempotency_key:`task_session_operation_${"l".repeat(26)}`,conversation_only:true as const};
+  await expect(restarted.creationContinue({schema_version:1,task_session_id:id,expected_revision:state.revision+1,
+    document_revision:state.document.revision,operation_id:`task_session_operation_${"g".repeat(26)}`})).rejects.toThrow("execution_busy");
+  await restarted.cancel({...stop,idempotency_key:request.idempotency_key});
+  expect((await get()).creation_conversation_only_available).toBeUndefined();
+  await restarted.cancel(stop);
+  await cancelling;
+  blockedReply.resolve("Late reply from stopped chat");
+  await restarted.cancel(stop);
+  expect((await entry.journal.page(id)).items.some(event=>event.payload.type==="continuation.cancel")).toBe(false);
+  expect((await get()).creation_conversation_only_available).toBe(true);
+  expect(turns).toHaveLength(1);
+  expect(f.starts).toEqual([]);
 });
 
 it.each([

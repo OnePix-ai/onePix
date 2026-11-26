@@ -38,6 +38,8 @@ const payload = z.discriminatedUnion("type", [
   z.object({type:z.literal("conversation.start"),...run,conversation_id:id,binding:conversationBinding}).strict(),
   z.object({type:z.literal("conversation.finish"),...run,conversation_id:id,reason:text,resume_work:z.literal(true).optional(),superseded_by:z.object({event_id:id,sequence:integer}).strict().optional()}).strict(),
   z.object({ type: z.literal("user.message"), text, images: taskMessageImagesSchema.optional(), invalidated_review_id: id.optional() }).strict(),
+  z.object({ type: z.literal("recovery.chat.message"), text: text.min(1), images: taskMessageImagesSchema.optional() }).strict(),
+  z.object({ type: z.literal("recovery.chat.reply"), message_event_id: id, text: text.min(1) }).strict(),
   creationPlanningObservationSchema,
   creationPlanningPreflightSchema,
   // These control events are trusted host inputs, never CreationDecision variants.

@@ -80,6 +80,15 @@ function validatePlanningObservation(event:CreationJournalEventV2,latestUser:Cre
   // authenticates its original user locator on every append and guarded replay.
   if(!latestUser||latestUser.payload.type!=="user.message"||latestUser.event_id!==p.user_message_event_id||latestUser.sequence>=event.sequence||latestUser.document_revision>event.document_revision)throw new CreationJournalError("journal_transition_invalid");
 }
+function validateRecoveryChatReply(event: CreationJournalEventV2, questions: ReadonlyMap<string, CreationJournalEventV2>) {
+  const payload = event.payload;
+  if (payload.type !== "recovery.chat.reply") return;
+  const question = questions.get(payload.message_event_id);
+  if (question?.payload.type !== "recovery.chat.message" || question.task_session_id !== event.task_session_id ||
+      question.sequence >= event.sequence || question.document_revision !== event.document_revision || question.stage !== event.stage) {
+    throw new CreationJournalError("journal_transition_invalid");
+  }
+}
 function validateActionReconciliation(event:CreationJournalEventV2,actions:ReadonlyMap<string,ActionBinding>,terminal:ReadonlySet<string>) {
   const payload=event.payload;if(payload.type!=="action.reconciliation")return;
   const action=actions.get(payload.action_event_id),original=action?.payload;
@@ -96,6 +105,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
   const operations = new Set<string>();
   const actions = new Map<string,ActionBinding>(), terminalActions = new Set<string>();
   const trusted = new Map<string,CreationJournalEventV2>();
+  const chatQuestions = new Map<string, CreationJournalEventV2>();
   let latestUser:CreationJournalEventV2|undefined;
   for (let first = 0; first < head.event_count; first += 8) {
     // Never cache historical validation or leave reads running after rejection.
@@ -110,6 +120,9 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
     if(event.payload.type==="user.message")latestUser=event;
     validatePlanningObservation(event,latestUser);
     validateConversationSupersession(event,trusted);
+    validateRecoveryChatReply(event,chatQuestions);
+    if (event.payload.type === "recovery.chat.message") chatQuestions.set(event.event_id,event);
+    if (event.payload.type === "recovery.chat.reply") chatQuestions.delete(event.payload.message_event_id);
     if (event.payload.type === "continuation.start") {
       if (runs.has(event.payload.continuation_id)) throw new CreationJournalError("journal_committed_history_invalid");
       runs.add(event.payload.continuation_id);
@@ -127,7 +140,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
   }
   if (canonicalAgentJson(reconstructed) !== canonicalAgentJson(head)) throw new CreationJournalError("journal_committed_history_invalid");
   for (const restore of repairs) await restore();
-  return { runs, operations, actions, terminalActions, trusted, latestUser };
+  return { runs, operations, actions, terminalActions, trusted, latestUser, chatQuestions };
 }
 export class FileCreationJournalStore implements CreationJournalStore {
   readonly root: string;
@@ -185,6 +198,7 @@ export class FileCreationJournalStore implements CreationJournalStore {
       validateActionReconciliation(event,history?.actions??new Map(),history?.terminalActions??new Set());
       validateConversationSupersession(event,history?.trusted??new Map());
       validatePlanningObservation(event,history?.latestUser);
+      validateRecoveryChatReply(event,history?.chatQuestions??new Map());
       const next = reduceCreationJournal(head, event);
       assertRecordFits(next);
       // Only the uncommitted slot can be replaced. A crash here leaves invisible recoverable intent.

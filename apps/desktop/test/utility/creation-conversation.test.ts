@@ -14,6 +14,19 @@ afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, {
 const task = `task_session_${"a".repeat(26)}`;
 const timestamp = "2026-09-09T00:00:00Z";
 const event = (sequence: number, payload: unknown, at = timestamp) => creationJournalEventSchema.parse({ schema_version: 2, task_session_id: task, event_id: `original:${sequence}`, sequence, timestamp: at, document_revision: 1, stage: "brief", payload });
+it("projects a late idle chat reply under its opening question without starting planning",async()=>{
+ const f=await setup(),rows=[event(0,{type:"recovery.chat.message",text:"First question"}),event(1,{type:"recovery.chat.message",text:"Second question"}),
+  event(2,{type:"recovery.chat.reply",message_event_id:"original:0",text:"First answer"}),event(3,{type:"recovery.chat.reply",message_event_id:"original:1",text:"Second answer"})];
+ for(const row of rows)await f.journal.append(row,row.sequence||null);
+ const visible=(await new CreationConversationReader(f.journal).page(task)).items;
+ expect(visible.map(row=>row.payload.type)).toEqual(["user.message","user.message","assistant.reply","assistant.reply"]);
+ const turns=projectTaskConversation(visible);
+ expect(turns).toMatchObject([{user:{message:"First question"},reply:{decision:"continue",message:"First answer"}},
+  {user:{message:"Second question"},reply:{decision:"continue",message:"Second answer"}}]);
+ const partial=projectTaskConversation(visible.slice(1));
+ expect(partial.find(turn=>turn.user.message==="Second question")?.reply?.message).toBe("Second answer");
+ expect(partial.find(turn=>turn.reply?.message==="First answer")?.continued).toBe(true);
+});
 it("projects a planning observation as a compact notice that blocks stale readiness without inventing an assistant failure",()=>{
  const row=projectCreationConversationEvent(event(2,{type:"planning.observation",operation_id:"plan:1",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"original:0",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch",planning_feedback:{schema_version:1,boundary:"validation",kind:"guard",guard:"candidate_pipeline_mismatch"}}}));
  expect(row?.payload).toEqual({type:"system.notice",notice:"planning_failed"});

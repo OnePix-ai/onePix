@@ -320,7 +320,7 @@ it("replaying a delivered message cannot invalidate a later review", async () =>
   await controller.send(input);
   expect((await sessions.get(id))?.session.pending_review?.id).toBe("new_review");
 });
-it.each(["idle","legacy monetary caps","call-count-overflow","not-sent","ordinary-failure","unknown","later-intent","interleaved-edit","charged-time","concurrent","superseded-approval","blocked-continue","changed-continue","superseded-continue"] as const)("executes the exact stored displayed plan only after a settled, unchanged creator (%s)", async situation => {
+it.each(["idle","idle-chat","legacy monetary caps","call-count-overflow","not-sent","not-sent-chat","ordinary-failure","unknown","later-intent","interleaved-edit","charged-time","concurrent","superseded-approval","blocked-continue","blocked-continue-chat","changed-continue","superseded-continue"] as const)("executes the exact stored displayed plan only after a settled, unchanged creator (%s)", async situation => {
   const root = await mkdtemp(join(tmpdir(), "creation-plan-"));
   roots.push(root);
   const sessions = new CreationSessionService({
@@ -410,8 +410,12 @@ it.each(["idle","legacy monetary caps","call-count-overflow","not-sent","ordinar
     return journal.append({schema_version:2,task_session_id:id,document_revision:document.revision,stage:"brief",event_id,
       sequence:head?.event_count??0,timestamp:clock.now().toISOString(),payload},head?.revision??null);
   };
-  const continueRecovery = ["blocked-continue", "changed-continue", "superseded-continue"].includes(situation);
-  if (situation !== "idle") {
+  const chat = async () => {
+    await write("chat_question",{type:"recovery.chat.message",text:"What did the old execution do?"});
+    await write("chat_answer",{type:"recovery.chat.reply",message_event_id:"chat_question",text:"The plan remains available."});
+  };
+  const continueRecovery = ["blocked-continue", "blocked-continue-chat", "changed-continue", "superseded-continue"].includes(situation);
+  if (situation !== "idle" && situation !== "idle-chat") {
     await write("start",{type:"continuation.start",continuation_id,model_call_limit:2,tool_call_limit:2,active_time_policy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
     if (continueRecovery) await write("reply", { type: "continuation.yield", continuation_id, reason: "reply" });
     else {
@@ -514,9 +518,10 @@ it.each(["idle","legacy monetary caps","call-count-overflow","not-sent","ordinar
       await controller.recordIntent({ task_session_id: id, operation_id, text: `Continue creation: ${JSON.stringify(continueRequest)}`, restart_recovery: true });
       if (index === 0) await write("resume", { type: "continuation.resume", continuation_id, reason: "authorized_work_progression" });
       await controller.recordIntent({ task_session_id: id, operation_id: `${operation_id}:blocked:creation_stage_plan_original_missing`, text: "Creation capability unavailable: creation_stage_plan_original_missing" });
+      if (index === 0 && situation === "blocked-continue-chat") await chat();
     }
     if (situation === "superseded-continue") await write("new_edit", { type: "user.message", text: "Changed the approved scene" });
-    if (situation !== "blocked-continue") {
+    if (situation !== "blocked-continue" && situation !== "blocked-continue-chat") {
       await expect(controller.approvePlan(request)).rejects.toThrow("admission_intent_changed");
       expect(submits).toBe(0);
       return;
@@ -532,14 +537,15 @@ it.each(["idle","legacy monetary caps","call-count-overflow","not-sent","ordinar
     expect(submits).toBe(0);
     return;
   }
-  if (situation === "not-sent" || situation === "concurrent" || situation === "superseded-approval") {
+  if (situation === "not-sent" || situation === "not-sent-chat" || situation === "idle-chat" || situation === "concurrent" || situation === "superseded-approval") {
     // Simulate a host stopped after committing the original approval, prior to dispatch.
     const setPolicy = sessions.setPolicy.bind(sessions);
     sessions.setPolicy = async () => { throw Error("host_stopped"); };
     await expect(controller.approvePlan(request)).rejects.toThrow("host_stopped");
     sessions.setPolicy = setPolicy;
-    expect((await journal.readHead(id))?.continuation?.status).toBe("active");
-    expect((await admissions.get("plan_1"))?.intent_journal_revision).toBe(5);
+    if (situation !== "idle-chat") expect((await journal.readHead(id))?.continuation?.status).toBe("active");
+    expect((await admissions.get("plan_1"))?.intent_journal_revision).toBe(situation === "idle-chat" ? null : 5);
+    if (situation === "not-sent-chat" || situation === "idle-chat") await chat();
     if (situation === "superseded-approval") {
       await write("new_edit",{type:"user.message",text:"New artwork instructions"});
       await expect(controller.approvePlan(request)).rejects.toThrow("admission_intent_changed");
@@ -554,10 +560,10 @@ it.each(["idle","legacy monetary caps","call-count-overflow","not-sent","ordinar
     expect(results.some(result=>result.status==="fulfilled")).toBe(true);
   } else await controller.approvePlan(request);
   await controller.approvePlan(request);
-  if (situation === "not-sent" || situation === "concurrent") {
+  if (situation === "not-sent" || situation === "not-sent-chat" || situation === "concurrent") {
     const events=(await journal.page(id)).items;
     expect(events.at(-1)?.payload).toMatchObject({type:"continuation.yield",continuation_id,reason:"approved_plan_after_unsent_model"});
-    expect(events).toHaveLength(6);
+    expect(events).toHaveLength(situation === "not-sent-chat" ? 8 : 6);
   }
   expect(submits).toBe(1);
   expect(resolves).toBe(2);

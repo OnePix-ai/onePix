@@ -171,12 +171,13 @@ export const taskSessionSendRequestSchema = z.object({
   images: taskMessageImagesSchema.optional(),
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
+  conversation_only: z.literal(true).optional(),
   recovery_control: z.object({
     original_operation_id: taskSessionOperationIdSchema,
     after_sequence: z.number().int().safe().min(-1),
     sent_at: isoDateTimeSchema.optional(),
   }).strict().optional(),
-}).strict();
+}).strict().refine(request => !request.conversation_only || !request.recovery_control, "task_conversation_control_conflict");
 
 const taskSessionRevisionRequestFields = {
   expected_revision: expectedRevisionSchema,
@@ -334,6 +335,8 @@ export const taskSessionRejectRequestSchema = z.object({
 
 export const taskSessionCancelRequestSchema = z.object({
   ...taskSessionRevisionRequestFields,
+  // A conversation-only stop uses the original message idempotency key.
+  conversation_only: z.literal(true).optional(),
 }).strict();
 
 export const taskSessionDeleteRequestSchema = z.object({
@@ -414,6 +417,7 @@ export const taskSessionDetailViewSchema = z.object({
   /** Edited settings require the existing new-intent admission path; this grants no execution authority. */
   creation_intent_required: z.boolean().optional(),
   creation_intent_blocked: z.literal("reconciliation_required").optional(),
+  creation_conversation_only_available: z.literal(true).optional(),
   creation_image_outcome: z.object({
     schema_version: z.literal(1),
     code: z.literal("IMAGE_RESULT_UNCONFIRMED"),

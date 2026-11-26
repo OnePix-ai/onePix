@@ -37,7 +37,7 @@ export async function retainPlanningFeedback(input:{
   if(!state||state.session.phase!=="working"||state.session.execution_policy.mode!=="plan_review"||state.session.execution_policy.approved_plan_revision!==null||state.session.pending_review||state.document.id!==attempt.document.id||state.document.revision!==attempt.document.revision)return;
   let user:CreationJournalEventV2|undefined;
   await entry.journal.visit(request.task_session_id,event=>{if(event.payload.type==="user.message")user=event;});
-  if(!user||head?.revision!==attempt.journal_revision)return;
+  if(!user||!await entry.planningJournalCurrent(request.task_session_id,attempt.journal_revision))return;
   const event=creationJournalEventSchema.parse({schema_version:2,task_session_id:request.task_session_id,event_id:eventId(attempt.operation_id),sequence:head?.event_count??0,
     timestamp:input.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,
     payload:{type:"planning.observation",operation_id:attempt.operation_id,agent_session_id:result.agent_session_id,user_message_event_id:user.event_id,diagnostic,code:error.code,retryable:error.retryable}}) as Observation;

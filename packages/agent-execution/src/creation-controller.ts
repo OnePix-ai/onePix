@@ -289,11 +289,11 @@ export class CreationController {
     if (!this.canHandoffApproval(admission, state)) return;
     const journal = this.dependencies.journal;
     const head = await journal.readHead(admission.task_session_id);
-    if (head?.continuation?.status !== "active" || head.revision !== admission.intent_journal_revision) return;
+    if (head?.continuation?.status !== "active" || !await matchesCreationAdmissionJournal(journal, admission, head)) return;
     const failure = await settledUnsentCreationRequest(journal, head);
     if (!failure || failure.document_revision !== admission.document.revision || failure.stage !== state.session.current_stage) return;
     if ((await this.state(admission.task_session_id)).revision !== state.revision) throw Error("admission_preparation_owner_changed");
-    await journal.append(creationApprovalHandoffEvent(admission, failure), head.revision);
+    await journal.append(creationApprovalHandoffEvent(admission, failure, head.event_count), head.revision);
   }
   private async dispatch(admission: CreationAdmissionV2, state: CreationStateV2, recovery?: CreationCommitAdmission) {
     await checkCreationCommitAdmission(recovery);

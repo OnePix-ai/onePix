@@ -37,6 +37,7 @@ function modelFailure(payload: Extract<CreationJournalEventV2["payload"], { type
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
   const p=event.payload;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" || p.type === "planning.observation" ||
+    p.type === "recovery.chat.message" || p.type === "recovery.chat.reply" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
     ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.resume","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","action.reconciliation","application.receipt"].includes(p.type) ||
     p.type === "model.decision" && p.decision.type === "submit_review";
@@ -76,9 +77,10 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
-  const visible = resourceActivity ?? (payload.type === "user.message" ? { type: "user.message", message: payload.text, ...(payload.images?.length ? { images: payload.images } : {}) }
+  const visible = resourceActivity ?? (payload.type === "user.message" || payload.type === "recovery.chat.message" ? { type: "user.message", message: payload.text, ...(payload.images?.length ? { images: payload.images } : {}) }
     : payload.type === "planning.observation" ? {type:"system.notice",notice:"planning_failed"}
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: originalPlanningReadiness(event, originalDecision) ? "plan" : "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
+    : payload.type === "recovery.chat.reply" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1 }
     : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: payload.text==="Creation capability unavailable: repeated_success_no_progress"?"creation_no_progress":"process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload)
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,...(card.summary?{summary:card.summary}:{})}
@@ -86,7 +88,8 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   if (!visible) return undefined;
   return taskConversationEventSchema.parse({
     schema_version: 1, task_session_id: event.task_session_id,
-    creation:{event_id:event.event_id,...(card?.kind==="process"&&card.action_event_id?{action_event_id:card.action_event_id}:{}),document_revision:event.document_revision,stage:event.stage},
+    creation:{event_id:event.event_id,...(card?.kind==="process"&&card.action_event_id?{action_event_id:card.action_event_id}:{}),
+      ...(payload.type==="recovery.chat.reply"?{reply_to_event_id:payload.message_event_id}:{}),document_revision:event.document_revision,stage:event.stage},
     event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
     sequence: event.sequence, timestamp: event.timestamp, payload: visible,
   });

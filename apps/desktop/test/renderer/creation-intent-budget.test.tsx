@@ -5,7 +5,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import {creationFixture} from "../../../../packages/domain/test/creation-fixture.js";
 import {agentPlanSummarySchema} from "@onepix/contracts/agent";
-import { isCreationResourceMaintenance } from "@onepix/domain";
+import { isCreationResourceMaintenance, taskAgentFileReferenceSchema, type TaskAgentFileReference } from "@onepix/domain";
 import {DEFAULT_TASK_CONFIGURATION} from "@onepix/contracts/settings";
 import {creationBudgetExpansion} from "../../src/renderer/src/features/tasks/creation-budget.js";
 import type { OnePixApi } from "../../src/preload/api.js";
@@ -26,15 +26,16 @@ function fixture(extra:Partial<TaskSessionDetailViewV1>={}) {
   if(current.creation)current.creation={...current.creation,artifact_previews:current.creation.artifact_previews??{items:[],offset:0,total_count:0},confirmations:current.creation.confirmations??{items:[],offset:0,total_count:0}};
   return current;
 }
-function mount(detail=fixture(),configuration:unknown=DEFAULT_TASK_CONFIGURATION) {
+function mount(detail=fixture(),configuration:unknown=DEFAULT_TASK_CONFIGURATION,importMessageImage?:OnePixApi["project"]["importMessageImage"]) {
  const creationNewIntent=vi.fn(async(_request:unknown)=>detail),creationBudgetExpand=vi.fn(async(_request:unknown)=>detail),send=vi.fn<OnePixApi["taskSession"]["send"]>(async()=>detail),creationContinue=vi.fn(async(_request:unknown)=>detail),generate=vi.fn(async(_request:unknown)=>detail),approve=vi.fn(async()=>detail),reject=vi.fn(async()=>detail);
- const api={agent:{},project:{list:async()=>[]},taskSession:{creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject}} as unknown as OnePixApi;
+ const cancel=vi.fn<OnePixApi["taskSession"]["cancel"]>(async()=>detail);
+ const api={agent:{},project:{list:async()=>[],importMessageImage},taskSession:{creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,cancel}} as unknown as OnePixApi;
  const settings={get:async()=>({task_configuration:configuration}),update:async (value:Readonly<Record<string,unknown>>)=>({...value})};
  const view=(current:TaskSessionDetailViewV1,operation?:TaskSessionOperation)=><SettingsProvider settings={settings}><AgentTaskConversation api={api} detail={current} {...(operation===undefined?{}:{operation})} utilityReady run={async(_op,action)=>{try{return await action(current);}catch{return undefined;}}}/></SettingsProvider>;
  const rendered=render(view(detail));
- return {creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,rerender:(next:TaskSessionDetailViewV1,operation?:TaskSessionOperation)=>rendered.rerender(view(next,operation))};
+ return {creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,cancel,rerender:(next:TaskSessionDetailViewV1,operation?:TaskSessionOperation)=>rendered.rerender(view(next,operation))};
 }
-async function start(message="调整字幕") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await waitFor(()=>expect((screen.getByRole("button",{name:"开始"}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"开始"}));}); }
+async function start(message="调整字幕",label="开始") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await waitFor(()=>expect((screen.getByRole("button",{name:label}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:label}));}); }
 it("keeps budgets in settings and removes redundant opt-outs from continued task controls",async()=>{
  const h=mount();
  expect(screen.queryByText("继续修改",{exact:true})).toBeNull();
@@ -111,8 +112,51 @@ it("starts a new intent after cancellation instead of sending into the cancelled
  await start("取消后重新开始");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();
 });
 
+function cancelledEarlierVersionFixture(){
+ const current=unplannedReviewFixture(),document={...creationFixture(),revision:11};
+ current.creation_document=document;
+ current.creation={...current.creation!,creation_id:document.id,document_revision:11,current_stage:"final",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"}};
+ current.last_outcome="cancelled";
+ current.runs=[{task_id:"task_cancelled",ordinal:1,selected:true,status:"cancelled",artifact_available:false,updated_at:"2026-10-25T00:00:00Z"}];
+ current.conversation.push({
+  ...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:2,
+  creation:{event_id:"old_cancel",document_revision:9,stage:"final"},
+  payload:{type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false},
+ });
+ return current;
+}
+
+it("continues the host-authorized current version after an older version was cancelled",async()=>{
+ const current=cancelledEarlierVersionFixture(),{task_session_id}=current;
+ const h=mount(current);
+ const button=await creationControl("继续制作");
+ await waitFor(()=>expect(button).toHaveProperty("disabled",false));
+ fireEvent.click(button);
+ await waitFor(()=>expect(h.creationContinue).toHaveBeenCalledOnce());
+ expect(h.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id,document_revision:11}));
+ await start("保留第 11 版的配乐");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id,message:"保留第 11 版的配乐"}));
+ expect(h.creationNewIntent).not.toHaveBeenCalled();
+});
+
+it("offers an explicit fresh Continue while the host can reconcile the cancelled render",async()=>{
+ const current=cancelledEarlierVersionFixture();
+ current.creation_intent_required=true;
+ current.creation!.recoverable_status={code:"execution_result_unknown",label:"Execution result unknown"};
+ const h=mount(current);
+ expect(screen.queryByText(/上一轮操作的结果尚未确认/u)).toBeNull();
+ expect(screen.getByText("点击开始或继续制作，将使用当前设置开启新一轮创作。",{exact:true}).getAttribute("role")).toBe("status");
+ expect(screen.getByLabelText("对话消息")).toHaveProperty("disabled",false);
+ await start("继续制作");
+ await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent).toHaveBeenCalledWith(expect.objectContaining({document_revision:11,message:"继续制作"}));
+ expect(h.creationContinue).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
+});
+
 it.each(["latest-stage", "last-outcome", "recoverable"] as const)("reauthorizes pure maintenance after %s cancellation without planning or approval", async evidence => {
  const current=unplannedReviewFixture();
+ delete current.creation_intent_required;
  if(evidence==="latest-stage")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:2,payload:{type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false}});
  if(evidence==="last-outcome")current.last_outcome="cancelled";
  if(evidence==="recoverable")current.creation!.recoverable_status={code:"cancelled",label:"Cancelled"} as unknown as NonNullable<TaskSessionDetailViewV1["creation"]>["recoverable_status"];
@@ -125,6 +169,7 @@ it.each(["latest-stage", "last-outcome", "recoverable"] as const)("reauthorizes 
 
 it.each(["latest-stage", "last-outcome", "recoverable"] as const)("reauthorizes Continue creation after %s cancellation", async evidence => {
  const current=unplannedReviewFixture();current.creation_document={...creationFixture(),revision:2};
+ delete current.creation_intent_required;
  if(evidence==="latest-stage")current.conversation.push({...current.conversation[0]!,event_id:`task_session_event_${"f".repeat(26)}`,sequence:2,payload:{type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false}});
  if(evidence==="last-outcome")current.last_outcome="cancelled";
  if(evidence==="recoverable")current.creation!.recoverable_status={code:"cancelled",label:"Cancelled"} as unknown as NonNullable<TaskSessionDetailViewV1["creation"]>["recoverable_status"];
@@ -225,6 +270,98 @@ it("explains unresolved prior writes and prevents replacing their authorization"
  fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:"继续制作"}});
  expect((screen.getByRole("button",{name:"开始"}) as HTMLButtonElement).disabled).toBe(true);
  expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+});
+
+it.each(["running","awaiting_approval"] as const)("lets the Agent answer while %s work is stopped without advancing its plan",async phase=>{
+ const current=cancelledEarlierVersionFixture();
+ current.phase=phase;
+ current.creation_conversation_only_available=true;
+ current.creation_intent_required=true;
+ current.creation_intent_blocked="reconciliation_required";
+ current.creation!.recoverable_status={code:"execution_result_unknown",label:"Execution result unknown"};
+ if(phase==="awaiting_approval")current.plan=reviewedPlan();
+ availabilityState.available=false;
+ const h=mount(current);
+ h.send.mockResolvedValueOnce(completedPlanningReply(unplannedReviewFixture()));
+ expect(screen.getByLabelText("对话消息")).toHaveProperty("disabled",false);
+ expect(screen.queryByText(/请先恢复或确认原操作结果/u)).toBeNull();
+ expect(screen.getByText("可以继续发消息给 Agent 对话。",{exact:true}).getAttribute("role")).toBe("status");
+ await start("上一轮停在哪里？","发送");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,message:"上一轮停在哪里？",conversation_only:true}));
+ expect(screen.getByLabelText("对话消息")).toHaveProperty("value","");
+ expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.creationContinue).not.toHaveBeenCalled();
+ expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("keeps the composer disabled during a live send even with a stopped-work chat capability",()=>{
+ const current=cancelledEarlierVersionFixture();current.creation_conversation_only_available=true;
+ const h=mount(current);h.rerender(current,"sending");
+ expect(screen.getByLabelText("对话消息")).toHaveProperty("disabled",true);
+ expect(h.send).not.toHaveBeenCalled();
+});
+
+it("restores a failed conversation-only draft without replaying a pending plan",async()=>{
+ const current=unplannedReviewFixture();
+ current.phase="planning";
+ current.planning_status="recovery_required";
+ current.planning_request={schema_version:1,task_session_id:current.task_session_id,expected_revision:current.revision,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
+ current.creation_conversation_only_available=true;
+ const h=mount(current);h.send.mockRejectedValueOnce(Error("chat connection closed"));
+ expect(screen.queryByText(/即可核对并恢复原操作/u)).toBeNull();
+ await start("继续制作","发送");
+ await waitFor(()=>expect(screen.getByLabelText("对话消息")).toHaveProperty("value","继续制作"));
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({message:"继续制作",conversation_only:true}));
+ await start("帮我说明待确认的计划","发送");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(2));
+ expect(h.send).toHaveBeenLastCalledWith(expect.objectContaining({message:"帮我说明待确认的计划",conversation_only:true}));
+ expect(screen.getByLabelText("对话消息")).toHaveProperty("value","");
+ expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
+});
+
+it("cancels only the in-flight chat after the detail no longer advertises chat-only availability",async()=>{
+ const current={...unplannedReviewFixture(),creation_conversation_only_available:true as const};
+ const h=mount(current),pending=Promise.withResolvers<TaskSessionDetailViewV1>();
+ h.send.mockReturnValueOnce(pending.promise);
+ await start("这轮执行停在哪？","发送");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ const next:TaskSessionDetailViewV1={...current,phase:"running"};
+ delete next.creation_conversation_only_available;
+ h.rerender(next,"sending");
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"停止"}));});
+ expect(h.cancel).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,conversation_only:true,idempotency_key:h.send.mock.calls[0]![0].idempotency_key}));
+ await act(async()=>{pending.resolve(next);await pending.promise;});
+});
+
+it("stops a chat during screenshot upload and keeps its draft available for another send",async()=>{
+ const current={...unplannedReviewFixture(),creation_conversation_only_available:true as const};
+ const pendingUpload=Promise.withResolvers<TaskAgentFileReference>();
+ const importMessageImage=vi.fn(()=>pendingUpload.promise);
+ const h=mount(current,DEFAULT_TASK_CONFIGURATION,importMessageImage);
+ const screenshot=new File(["screenshot bytes"],"shot.png",{type:"image/png"});
+ const reference=taskAgentFileReferenceSchema.parse({schema_version:1,id:`agent_file_${"d".repeat(32)}`,digest:"d".repeat(64),display_name:screenshot.name,kind:"image",scope:{kind:"global"}});
+ const input=screen.getByLabelText("对话消息");
+ fireEvent.paste(input,{clipboardData:{items:[{kind:"file",getAsFile:()=>screenshot}],files:[screenshot]}});
+ await start("截图里的任务为什么停了？","发送");
+ await waitFor(()=>expect(importMessageImage).toHaveBeenCalledOnce());
+ h.rerender(current,"sending");
+ await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"停止"}));});
+ await waitFor(()=>expect(input).toHaveProperty("value","截图里的任务为什么停了？"));
+ expect(screen.getByRole("group",{name:"本次消息图片"}).textContent).toContain(screenshot.name);
+ await act(async()=>{pendingUpload.resolve(reference);await pendingUpload.promise;});
+ expect(h.send).not.toHaveBeenCalled();expect(h.cancel).not.toHaveBeenCalled();
+ h.rerender(current);
+ await start("截图里的任务为什么停了？","发送");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.send).toHaveBeenCalledWith(expect.objectContaining({conversation_only:true,images:[{reference,media_type:"image/png"}]}));
+});
+
+it("ignores stale planning readiness returned with a chat-only acknowledgement",async()=>{
+ const current=unplannedReviewFixture(),h=mount(current);
+ h.send.mockResolvedValueOnce({...completedPlanningReply(current),creation_conversation_only_available:true});
+ await start("继续整理制作计划");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.generate).not.toHaveBeenCalled();
 });
 
 it("reauthorizes edited context for pure maintenance without automatically planning new media",async()=>{

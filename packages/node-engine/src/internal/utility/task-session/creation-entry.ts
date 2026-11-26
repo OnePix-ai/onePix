@@ -1,4 +1,5 @@
 import {currentCreationIntent} from "./creation-intent.js";
+import {cancelledLocalComposition} from "./cancelled-pipeline-recovery.js";
 import {terminalArkImageSelection} from "./creation-terminal-image-failure.js";
 import {isProvenStandardRateLimit,isTerminalDashScopeVideoFailure} from "./creation-terminal-video-failure.js";
 import {capabilitySelectionSchema,shortDramaPipelineInputSchema} from "@onepix/application";
@@ -28,7 +29,7 @@ import { CreationController } from "@onepix/agent-execution";
 import { approvedTaskId } from "./creation-plan-entry.js";
 import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort, type CheckpointStore } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
-import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRefSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
+import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRefSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type TaskSessionId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
 import { defaultCreationLocalToolPolicy, creationPlanInputSchema, matchesCreationAdmissionJournal, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
@@ -357,6 +358,12 @@ export class DesktopCreationEntry {
         await isProvenStandardRateLimit(this.dependencies, admission, state, run, new AbortController().signal)) {
       return {status:"failed", provider_receipt:admission.task_id, error:{code:run.error.code,retryable:true}};
     }
+    if (run?.status === "failed" && run.error && this.isLocal(admission) && operation?.status === "cancelled") {
+      const stopped = await cancelledLocalComposition(this, admission.task_session_id);
+      if (stopped?.admission.identity_digest === admission.identity_digest && originalDigest(stopped.run) === originalDigest(run)) {
+        return {status:"failed", provider_receipt:admission.task_id, error:{code:run.error.code,retryable:run.error.retryable}};
+      }
+    }
     // A retryable kernel failure retains the original operation for explicit
     // recovery. The failed TaskRun remains visible; it is not a terminal refusal.
     if (!run || run.status === "interrupted" || run.status === "failed" && (this.isLocal(admission) || run.error?.retryable === true)) return {
@@ -527,7 +534,20 @@ export class DesktopCreationEntry {
   }
   async planningOriginCurrent(attempt: CreationPlanningAttemptV2): Promise<boolean> {
     const state = await this.sessions.get(attempt.task_session_id);
-    return state !== undefined && state.revision === attempt.aggregate_revision+(state.model_calls?.length??0)-(attempt.model_call_count??0) && state.session.scope === attempt.scope && state.session.project_id === attempt.project_id && state.session.resource_catalog_revision === attempt.resource_catalog_revision && hash(state.document) === hash(attempt.document) && ((await this.journal.readHead(attempt.task_session_id))?.revision ?? null) === attempt.journal_revision;
+    return state !== undefined && state.revision === attempt.aggregate_revision+(state.model_calls?.length??0)-(attempt.model_call_count??0) && state.session.scope === attempt.scope && state.session.project_id === attempt.project_id && state.session.resource_catalog_revision === attempt.resource_catalog_revision && hash(state.document) === hash(attempt.document) && await this.planningJournalCurrent(attempt.task_session_id,attempt.journal_revision);
+  }
+  async planningJournalCurrent(id:TaskSessionId,revision:number|null):Promise<boolean>{
+    const head=await this.journal.readHead(id);
+    if((head?.revision??null)===revision)return true;
+    if(!head||head.revision<(revision??0))return false;
+    // Diagnostic conversation has no production authority and leaves the
+    // original plan valid while its document and normal intent stay current.
+    let observed=0,executionChanged=false;
+    await this.journal.visit(id,event=>{
+      observed++;
+      if(event.sequence>=(revision??0)&&event.payload.type!=="recovery.chat.message"&&event.payload.type!=="recovery.chat.reply")executionChanged=true;
+    });
+    return !executionChanged&&observed===head.event_count;
   }
   async prepareApproved(input: {
     task_id: TaskId;

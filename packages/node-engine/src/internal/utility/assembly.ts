@@ -120,6 +120,7 @@ import { createSettingsResourceOwners } from "./resources/settings-host.js";
 import { FileSettingsEffectControl } from "./resources/settings-effect-control.js";
 import { createDesktopCreationResourceAccess } from "./resources/creation-access.js";
 import {DesktopCreationRunnerFactory} from "./task-session/creation-runner-factory.js";
+import {createCreationRecoveryChat} from "./task-session/creation-recovery-chat.js";
 import { DesktopCreationEntry } from "./task-session/creation-entry.js";
 import { createHash, randomBytes } from "node:crypto";
 import { lookup as resolveHostname } from "node:dns/promises";
@@ -1708,6 +1709,7 @@ const verifyCreationPreviewArtifact=createCreationArtifactVerifier({entry:creati
 });
 const taskSessionService = new CreationTaskSessionService({
   ownership:executionOwnership,
+  recoveryChat:createCreationRecoveryChat(creationEntry,agentRuntime),
   seriesAdoption: seriesEpisodeAdoption,
   entry: creationEntry, clock, metadata: taskSessions,
   nativeTemplates:readNativeTemplateReferences,
