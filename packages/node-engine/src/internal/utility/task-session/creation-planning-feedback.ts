@@ -8,6 +8,10 @@ import type {TaskSessionPlanningResult} from "./service.js";
 
 type Observation = CreationJournalEventV2 & {payload:Extract<CreationJournalEventV2["payload"],{type:"planning.observation"}>};
 const eventId=(operation:string)=>`planning_feedback_${createHash("sha256").update(operation).digest("hex").slice(0,40)}`;
+export function seriesPlanningRetryOperationId(event:Pick<CreationJournalEventV2,"task_session_id"|"event_id">):string {
+  const digest=createHash("sha256").update(JSON.stringify(["series-planning-retry",event.task_session_id,event.event_id])).digest("hex");
+  return `task_session_operation_${digest.slice(0,26)}`;
+}
 
 export async function retainedPlanningFeedback(entry:DesktopCreationEntry,id:TaskSessionId,operation:string):Promise<Observation|undefined>{
   let found:Observation|undefined;

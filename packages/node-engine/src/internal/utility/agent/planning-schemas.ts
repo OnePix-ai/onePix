@@ -1,5 +1,5 @@
 import {
-  seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
+  seriesProductionAuthoringInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   actionTransferDraftInputSchema,
   assetBasedDraftInputSchema,
   audioTranscriptionInputSchema,
@@ -27,7 +27,7 @@ function deepFreeze<T>(value: T, visited = new WeakSet<object>()): T {
 }
 
 function executionSchemaCatalog(options:{readonly reuseDefinitions?:boolean}={}) {return {
-  "series-production":portableJsonSchemaFromZod(seriesProductionInputSchema,options),"short-drama":portableJsonSchemaFromZod(shortDramaPipelineInputSchema,options),"asset-preparation":portableJsonSchemaFromZod(assetPreparationPipelineInputSchema,options),
+  "series-production":portableJsonSchemaFromZod(seriesProductionAuthoringInputSchema,options),"short-drama":portableJsonSchemaFromZod(shortDramaPipelineInputSchema,options),"asset-preparation":portableJsonSchemaFromZod(assetPreparationPipelineInputSchema,options),
   "action-transfer": portableJsonSchemaFromZod(actionTransferDraftInputSchema,options),
   "asset-based": portableJsonSchemaFromZod(assetBasedDraftInputSchema,options),
   "audio-transcription": portableJsonSchemaFromZod(audioTranscriptionInputSchema,options),
@@ -47,7 +47,7 @@ export function validateDesktopAgentPlanningExecutionRequest(
   reportIssues?: (issues: readonly AgentPlanningValidationIssue[]) => void,
 ): boolean {
   const schemas = {
-    "series-production": seriesProductionInputSchema,
+    "series-production": seriesProductionAuthoringInputSchema,
     "short-drama": shortDramaPipelineInputSchema,
     "asset-preparation": assetPreparationPipelineInputSchema,
     "action-transfer": actionTransferDraftInputSchema,

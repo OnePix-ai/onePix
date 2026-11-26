@@ -479,6 +479,18 @@ it("hands the existing Continue creation control to planning after its ready res
  expect(h.creationContinue).toHaveBeenCalledWith(expect.objectContaining({schema_version:1,task_session_id:current.task_session_id,expected_revision:7,document_revision:2,operation_id:expect.stringMatching(/^task_session_operation_/)}));
  expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
+it("uses Continue creation to generate the host-authorized fresh plan after a planning failure",async()=>{
+ const current=planningFailureDetail();current.creation_document={...creationFixture(),revision:2};
+ const request={schema_version:1 as const,task_session_id:current.task_session_id,expected_revision:current.revision,idempotency_key:`task_session_operation_${"r".repeat(26)}`};
+ const result={...current,creation_planning_retry:{sequence:10,request}};
+ const h=mount(current);h.creationContinue.mockResolvedValueOnce(result);
+ const button=await creationControl("继续制作");
+ await waitFor(()=>expect(button).toHaveProperty("disabled",false));
+ expect(h.generate).not.toHaveBeenCalled();
+ fireEvent.click(button);
+ await waitFor(()=>expect(h.generate).toHaveBeenCalledExactlyOnceWith(request));
+ expect(h.creationContinue).toHaveBeenCalledOnce();expect(h.send).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
+});
 it("does not plan from a ready reply left over before Continue creation",async()=>{
  const current=completedPlanningReply(unplannedReviewFixture());current.creation_document={...creationFixture(),revision:2};current.conversation.push({...current.conversation[0]!,sequence:4,event_id:`task_session_event_${"f".repeat(26)}`,payload:{type:"user.message",message:"先确认现有要求"}});
  const h=mount(current);h.creationContinue.mockResolvedValueOnce(current);

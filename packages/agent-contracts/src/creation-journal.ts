@@ -42,6 +42,10 @@ const payload = z.discriminatedUnion("type", [
   z.object({ type: z.literal("recovery.chat.reply"), message_event_id: id, text: text.min(1) }).strict(),
   creationPlanningObservationSchema,
   creationPlanningPreflightSchema,
+  z.object({
+    type:z.literal("planning.retry"), operation_id:id, failure_event_id:id,
+    request_digest:z.string().regex(/^[a-f0-9]{64}$/u), expected_revision:integer, metadata_revision:integer,
+  }).strict(),
   // These control events are trusted host inputs, never CreationDecision variants.
   z.object({type:z.literal("direct.submission"),task_id:taskIdSchema,request_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict(),
   z.object({

@@ -3,6 +3,15 @@ import {desktopAgentPlanningExecutionSchemas,validateDesktopAgentPlanningExecuti
 import {seriesProductionFixture} from "../../../../packages/application/test/series-production-fixture.js";
 import {NativeSeriesChildEntry} from "../../../../packages/node-engine/src/internal/utility/series/child-entry.js";
 it("registers the series schema on the actual desktop model planning path",async()=>{const f=await seriesProductionFixture();expect(desktopAgentPlanningExecutionSchemas).toHaveProperty("series-production");expect(validateDesktopAgentPlanningExecutionRequest("series-production" as never,f.input)).toBe(true);expect(NativeSeriesChildEntry).toBeTypeOf("function");});
+it("accepts omitted host checkpoints in a planning draft and still rejects the draft for execution",async()=>{
+ const {seriesProductionInputSchema}=await import("@onepix/application"),{input}=await seriesProductionFixture(["E1","E2"]),[first,second]=input.scripts;
+ const {digest:_stateDigest,...state}=first!.context.input_state;
+ const {input_state_digest:_firstOutlineDigest,...firstOutline}=first!.context.outline;
+ const {input_state_digest:_secondOutlineDigest,...secondOutline}=second!.context.outline;
+ const draft={...input,scripts:[{...first,context:{...first!.context,input_state:state,outline:firstOutline}},{...second,state_source:"predecessor",context:{...second!.context,input_state:undefined,outline:{...secondOutline,predecessor_episode_id:"E1"}}}]};
+ expect(validateDesktopAgentPlanningExecutionRequest("series-production",draft)).toBe(true);
+ expect(seriesProductionInputSchema.safeParse(draft).success).toBe(false);
+});
 import {mkdtemp,realpath,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";

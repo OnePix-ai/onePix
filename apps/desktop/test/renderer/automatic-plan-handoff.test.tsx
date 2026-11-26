@@ -92,6 +92,45 @@ it("uses the host's original planning request even when the ready reply is on an
   expect(automaticPlanningClaim(h.api.taskSession, { ...ready(initial()), creation_planning_ready: null }, { expectedTaskSessionId: ID })).toBeUndefined();
 });
 
+function authorizedPlanningRetry() {
+  const current = initial();
+  const original_request = { schema_version: 1 as const, task_session_id: ID, expected_revision: 0, idempotency_key: `task_session_operation_${"f".repeat(26)}` };
+  const request = { ...original_request, expected_revision: current.revision, idempotency_key: `task_session_operation_${"r".repeat(26)}` };
+  const detail = {
+    ...current,
+    planning_failure: { schema_version: 1 as const, agent_session_id: `agt_${"a".repeat(32)}`, original_request, error: { code: "invalid_model_output" as const, retryable: false } },
+    creation_planning_ready: null,
+    creation_planning_retry: { sequence: 12, request },
+  };
+  return { detail, request };
+}
+
+it("hands a persisted Continue retry to a fresh Generate once while keeping the old failure", async () => {
+  const { detail, request } = authorizedPlanningRetry();
+  const h = fixture(detail);
+  const claim = automaticPlanningClaim(h.api.taskSession, detail, { expectedTaskSessionId: ID, afterSequence: 11 });
+  expect(claim?.request).toEqual(request);
+  expect(automaticPlanningClaim(h.api.taskSession, { ...detail }, { expectedTaskSessionId: ID })).toBe(claim);
+  await Promise.all([claim!.start(), claim!.start()]);
+  expect(h.generate).toHaveBeenCalledExactlyOnceWith(request);
+  expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("refuses stale or out-of-scope Continue retry claims without falling back to an old planning reply", () => {
+  const { detail } = authorizedPlanningRetry();
+  const h = fixture(detail);
+  const opts = { expectedTaskSessionId: ID };
+  const active: TaskSessionDetailViewV1["runs"][number] = { task_id: "task_running", ordinal: 1, selected: true, status: "running", artifact_available: false, updated_at: timestamp };
+  const other = `task_session_${"q".repeat(26)}`;
+  expect(automaticPlanningClaim(h.api.taskSession, detail, { ...opts, afterSequence: 12 })).toBeUndefined();
+  expect(automaticPlanningClaim(h.api.taskSession, detail, { ...opts, management: true })).toBeUndefined();
+  expect(automaticPlanningClaim(h.api.taskSession, { ...detail, revision: 2 }, opts)).toBeUndefined();
+  expect(automaticPlanningClaim(h.api.taskSession, { ...detail, runs: [active] }, opts)).toBeUndefined();
+  expect(automaticPlanningClaim(h.api.taskSession, { ...detail, creation_conversation_only_available: true }, opts)).toBeUndefined();
+  expect(automaticPlanningClaim(h.api.taskSession, { ...detail, creation_planning_retry: { ...detail.creation_planning_retry, request: { ...detail.creation_planning_retry.request, task_session_id: other } } }, opts)).toBeUndefined();
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
 it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "planning-observation", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
   let current = ready(initial());
   if (kind === "maintenance") current.conversation[0] = { ...current.conversation[0]!, payload: { type: "user.message", message: "Save this as a global asset" } };

@@ -1,8 +1,9 @@
 import {expect,it} from "vitest";
 import {templateBundleRefSchema,resourceRefSchema} from "@onepix/domain";
 import {canonicalCreationValue,compileEpisodeContext,createStoryStateSnapshot,type SeriesProductionInputV1} from "@onepix/application";
-import {DeterministicAgentExecutionRequestNormalizer,executionInputValidationDiagnostic} from "@onepix/agent-planning";
+import {DeterministicAgentExecutionRequestNormalizer,executionInputValidationDiagnostic,type SeriesAuthoringOwner} from "@onepix/agent-planning";
 import {seriesProductionFixture} from "../../application/test/series-production-fixture.js";
+import {assetFixture,artifact} from "../../application/test/asset-preparation-fixture.js";
 
 const template=templateBundleRefSchema.parse({id:"onepix.1080x1920.actual-template",version:"1.0.0",digest:"f".repeat(64)});
 type Owner={work:SeriesProductionInputV1["work"];fresh:boolean;check():Promise<void>};
@@ -71,6 +72,58 @@ it("verifies an already canonical retained checkpoint without rewriting it",asyn
  const result=await prepare(input,owner(input,false));if(result.kind!=="series-production")throw Error("series");
  expect(result.input.scripts[0]!.context.input_state).toEqual(before.input_state);
  expect(result.input.scripts[0]!.context.outline).toEqual(before.outline);
+});
+
+it("hydrates missing retained hashes and keeps predecessor state outside model authority",async()=>{
+ const {input}=await seriesProductionFixture(["E1","E2"]),[first,second]=input.scripts;
+ second!.state_source="predecessor";second!.context.outline.predecessor_episode_id="E1";
+ const checkpoint=first!.context.input_state;
+ const {digest:_digest,...retainedState}=checkpoint;
+ const {input_state_digest:_outlineDigest,...retainedOutline}=first!.context.outline;
+ const {input_state_digest:_predecessorDigest,...predecessorOutline}=second!.context.outline;
+ const draft={...input,scripts:[{...first,context:{...first!.context,input_state:retainedState,outline:retainedOutline}},{...second,context:{...second!.context,input_state:undefined,outline:predecessorOutline}}]};
+ const authority:SeriesAuthoringOwner={...owner(input,false),readRetainedInputState:async(seriesId:string,episodeId:string)=>seriesId==="series_A"&&episodeId==="E1"?checkpoint:undefined};
+ const result=await normalizer().normalizeExecutionRequest(JSON.parse(canonicalCreationValue({kind:"series-production",input:draft})),authority);
+ if(result.kind!=="series-production")throw Error("series");
+ expect(result.input.scripts[0]!.context.input_state).toEqual(checkpoint);
+ expect(result.input.scripts[0]!.context.outline.input_state_digest).toBe(checkpoint.digest);
+ expect(result.input.scripts[1]).toMatchObject({state_source:"predecessor",context:{outline:{predecessor_episode_id:"E1"}}});
+ await expect(compileEpisodeContext(result.input.scripts[0]!.context)).resolves.toMatchObject({episode_id:"E1",input_state_digest:checkpoint.digest});
+});
+
+it("refuses a canonical but substituted retained state",async()=>{
+ const {input}=await seriesProductionFixture(["E1"]),context=input.scripts[0]!.context,checkpoint=context.input_state;
+ context.input_state=await createStoryStateSnapshot({...checkpoint.content,story_time:{...checkpoint.content.story_time,offset_minutes:checkpoint.content.story_time.offset_minutes+1}});
+ context.outline.input_state_digest=context.input_state.digest;
+ const authority:SeriesAuthoringOwner={...owner(input,false),readRetainedInputState:async()=>checkpoint};
+ const error=await prepare(input,authority).catch(error=>error);
+ expect(executionInputValidationDiagnostic(error)?.issues).toContainEqual({code:"custom",path:["input","scripts",0,"context","input_state"]});
+});
+
+it("keeps the admitted composition and source bindings for a host-authorized retry",async()=>{
+ const {input:retained}=await seriesProductionFixture(["E1"]),episode=retained.episodes[0]!,asset=retained.shared_assets.plan.assets[0]!;
+ const originalSource={...assetFixture("human",["front"]).asset.sources[0]!,asset_id:asset.definition.asset_id};
+ asset.sources=[originalSource];asset.definition.source_binding_ids=[originalSource.id];
+ asset.nodes=asset.nodes.map(node=>node.angle==="front"?{...node,kind:"adopt",source_binding_id:originalSource.id}:node);
+ episode.recipe.presentation={opening:{duration_frames:24}};
+ episode.recipe.template=template;
+ const input=structuredClone(retained),proposed=input.episodes[0]!.recipe;
+ input.work={...retained.work,revision:7,digest:"7".repeat(64)};
+ input.manifest.title="Unrequested new title";
+ input.shared_assets.plan.assets[0]!.sources[0]!.source=artifact("unverified replacement");
+ proposed.shots[0]!.action="Unrequested new action";
+ proposed.presentation={opening:{duration_frames:5}};
+ proposed.video.selection={...proposed.video.selection,model_id:"selected-new-model"};
+ const authority:SeriesAuthoringOwner={...owner(input,false),readRetainedRetryInput:async()=>retained};
+ const result=await prepare(input,authority);if(result.kind!=="series-production")throw Error("series");
+ expect(result.input.work).toEqual(input.work);
+ expect(result.input.manifest).toEqual(retained.manifest);
+ expect(result.input.shared_assets.plan).toEqual(retained.shared_assets.plan);
+ expect(result.input.episodes[0]!.recipe.shots).toEqual(episode.recipe.shots);
+ expect(result.input.episodes[0]!.recipe.presentation).toEqual(episode.recipe.presentation);
+ expect(result.input.episodes[0]!.recipe.video.selection).toEqual(proposed.video.selection);
+ const edited=await prepare(input,owner(input,false));if(edited.kind!=="series-production")throw Error("series");
+ expect(edited.input.episodes[0]!.recipe.shots).toEqual(proposed.shots);
 });
 
 it("accounts for runtime script slots in the approved context byte budget",async()=>{

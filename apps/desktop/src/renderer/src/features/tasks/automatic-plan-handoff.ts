@@ -51,16 +51,25 @@ function reserveClaim(api: TaskSessionApi, cache: ClaimCache, key: string, reque
   return claim;
 }
 
-/** A complete durable reply is authority to plan once, never authority to approve. */
+/** A durable ready reply or explicit Continue can request one displayed plan. */
 export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionDetailViewV1, options: { expectedTaskSessionId: string; afterSequence?: number; management?: boolean }): AutomaticPlanningClaim | undefined {
   if (detail.task_session_id !== options.expectedTaskSessionId || options.management ||
     !detail.creation || detail.creation.task_session_id !== detail.task_session_id || detail.creation.current_mode !== "plan_review" || detail.creation.phase !== "working" ||
     detail.creation.recoverable_status.code !== "awaiting_plan_approval" ||
-    detail.creation_history || detail.creation_intent_required || detail.creation_intent_blocked || detail.planning_failure || detail.plan || detail.planning_request ||
+    detail.creation_history || detail.creation_intent_required || detail.creation_intent_blocked || detail.creation_conversation_only_available || detail.plan || detail.planning_request ||
     detail.creation_readiness?.status === "resource_preparation_pending" || detail.creation.pending_review ||
     !["conversing", "idle", "draft"].includes(detail.phase) ||
     ["model_result_unknown", "execution_result_unknown", "cancelled"].includes(detail.creation.recoverable_status.code) ||
     detail.conversation.some(event => event.task_session_id !== detail.task_session_id)) return undefined;
+  const retry = detail.creation_planning_retry;
+  if (retry !== undefined) {
+    const { sequence, request } = retry;
+    if (sequence <= (options.afterSequence ?? -1) || request.task_session_id !== detail.task_session_id || request.expected_revision !== detail.revision ||
+        request.idempotency_key === detail.planning_failure?.original_request.idempotency_key ||
+        detail.runs.some(run => run.status === "running" || run.status === "queued")) return undefined;
+    return claimFor(api, request.idempotency_key, request);
+  }
+  if (detail.planning_failure) return undefined;
   const readiness = detail.creation_planning_ready;
   if (readiness !== undefined) {
     if (!readiness || readiness.reply_sequence <= (options.afterSequence ?? -1) ||

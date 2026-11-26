@@ -3,6 +3,9 @@ import {creationStateSchema,canonicalCreationValue,type CreationStateV2} from "@
 import {seriesCreationDocumentSchema,resourceRefSchema} from "@onepix/domain";
 import {createHash} from "node:crypto";
 import {resolveSeriesAuthoringOwner} from "../../../../packages/node-engine/src/internal/utility/series/authoring-owner.js";
+import {creationAdmissionIdentity} from "@onepix/agent-contracts";
+import {fixture as providerFixture} from "./creation-provider-recovery-fixture.js";
+import {seriesProductionFixture} from "../../../../packages/application/test/series-production-fixture.js";
 
 function fixture(){
  const document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_work",revision:0,brief:{title:"Series",objective:"Three episodes",language:"en"},artifacts:[],resource_bindings:[],series:{}});
@@ -22,6 +25,25 @@ it.each(["manifest","plan","run","delivery"] as const)("does not reseal state wh
 it("does not classify a previous admitted operation as a fresh story",async()=>{
  const f=fixture();f.state().operations.push({id:"original",stage:"brief",document_revision:0,input_revision:0,input_digest:"a".repeat(64),capability:"series-production",resource_versions:[],estimated_cost:{kind:"unknown"},provider_id:"desktop_pipeline",authorization:{input_revision:0,approved_plan_revision:null,max_calls:null,max_cost_microunits:0},status:"prepared",created_at:"2026-11-10T00:00:00Z",updated_at:"2026-11-10T00:00:00Z"});
  expect((await resolveSeriesAuthoringOwner(f))!.fresh).toBe(false);
+});
+it("reads a checkpoint only from the verified completion selected by the current work",async()=>{
+ const f=fixture(),state=f.state(),{input}=await seriesProductionFixture(["E1"]),{admission}=providerFixture();
+ if(state.document.work_kind!=="series")throw Error("series");
+ const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+ state.session.scope="project";state.session.project_id=input.manifest.project_id;
+ admission.scope="project";admission.project_id=state.session.project_id;admission.task_session_id=state.session.task_session_id;
+ admission.document=structuredClone(state.document);
+ input.work={id:state.document.id,revision:state.document.revision,digest:digest(state.document)};
+ admission.request={schema_version:1,pipeline_id:"series-production",pipeline_version:"1.0.0",input:JSON.parse(canonicalCreationValue(input))};
+ admission.input_digest=digest(admission.request);admission.identity_digest=digest(creationAdmissionIdentity(admission));
+ state.document.series.delivery=resourceRefSchema.parse({schema_version:1,task_id:admission.task_id,id:`res_${"r".repeat(26)}`,digest:"a".repeat(64)});
+ state.document.revision++;
+ let authorized=true;
+ const authority=await resolveSeriesAuthoringOwner({...f,retained:{readOriginal:async(taskId:string)=>taskId===admission.task_id?admission:undefined,authorize:async()=>{if(!authorized)throw Error("delivery_revoked");},signal:new AbortController().signal}});
+ await expect(authority!.readRetainedInputState?.("series_A","E1")).resolves.toEqual(input.scripts[0]!.context.input_state);
+ await expect(authority!.readRetainedInputState?.("other_series","E1")).resolves.toBeUndefined();
+ authorized=false;
+ await expect(authority!.readRetainedInputState?.("series_A","E1")).rejects.toThrow("delivery_revoked");
 });
 it.each(["revision","content","session","missing","revoked","committed"] as const)("invalidates an authoring owner after %s changes",async boundary=>{
  const f=fixture(),proof=(await resolveSeriesAuthoringOwner(f))!;

@@ -4137,6 +4137,79 @@ it("projects a session recovery failure without sending it to the Creator or rer
  release({agent_session_id:`agt_${"2".repeat(32)}`,status:"awaiting_approval",plan:summary("2")});await pending;expect(calls).toBe(2);
 });
 
+it.each(["same work","new revision","changed policy"] as const)("authorizes one fresh series plan from explicit Continue after a settled validation failure (%s)",async boundary=>{
+ const f=await desktopFixture(),service=f.service(),entry=f.entry,id=`task_session_${"j".repeat(26)}`;
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,
+   display_title:"Saved series",output_policy:"global",initial_message:"Continue the two saved episodes"});
+ const initial=(await entry.sessions.get(id))!;
+ const document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:initial.document.id,revision:initial.document.revision+1,
+   brief:{title:"Saved series",objective:"Continue the two saved episodes",language:"en"},artifacts:[],resource_bindings:initial.document.resource_bindings,series:{}});
+ await entry.sessions.reviseDocument({task_session_id:id,operation_id:"saved_series_work",expected_revision:initial.revision,document});
+ const append=async(payload:unknown)=>{
+   const head=await entry.journal.readHead(id);
+   await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`series_planning_${head?.event_count??0}`,
+     sequence:head?.event_count??0,timestamp:f.now,stage:(await entry.sessions.get(id))!.session.current_stage,document_revision:document.revision,payload}),head?.revision??null);
+ };
+ await append({type:"continuation.start",continuation_id:"prior_series_planning",model_call_limit:4,tool_call_limit:4});
+ await append({type:"continuation.yield",continuation_id:"prior_series_planning",reason:"reply"});
+ const original={schema_version:1 as const,task_session_id:id,expected_revision:created.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`};
+ const failed={agent_session_id:`agt_${"1".repeat(32)}`,status:"failed",original_generate:original,error:{
+   code:"invalid_model_output" as const,retryable:true,diagnostic:{schema_version:1 as const,stage:"plan_validation" as const,reason:"model_output_schema_mismatch" as const},
+ }};
+ const ready={agent_session_id:`agt_${"2".repeat(32)}`,status:"awaiting_approval",plan:summary("2")};
+ const results=new Map<string,import("../../src/utility/task-session/service.js").TaskSessionPlanningResult>([[failed.agent_session_id,failed],[ready.agent_session_id,ready]]);
+ const started=Promise.withResolvers<void>(),settled=Promise.withResolvers<typeof ready>();
+ const plan=vi.fn<typeof f.planner.plan>().mockResolvedValueOnce(failed).mockImplementationOnce(async()=>{
+   started.resolve();
+   return settled.promise;
+ });
+ f.planner.plan=plan;f.planner.get=async agent=>results.get(agent);
+ await generateInFixture(service,f.metadata,original);
+ const before=await service.get({schema_version:1,task_session_id:id});
+ const state=(await entry.sessions.get(id))!;
+ expect(before.creation_planning_retry).toBeUndefined();
+ expect(before.planning_failure?.original_request).toEqual(original);
+ const continueRequest={schema_version:1 as const,task_session_id:id,expected_revision:state.revision,
+   document_revision:document.revision,operation_id:`task_session_operation_${"c".repeat(26)}`};
+ const continueAction=vi.spyOn(entry.controller,"continue");
+ const continued=await service.creationContinue(continueRequest);
+ const retry=continued.creation_planning_retry;
+ expect(retry).toMatchObject({request:{task_session_id:id,expected_revision:before.revision}});
+ expect(continued.planning_failure).toBeUndefined();
+ expect(retry!.request.idempotency_key).not.toBe(original.idempotency_key);
+ expect(continueAction).not.toHaveBeenCalled();
+ expect((await f.service().get({schema_version:1,task_session_id:id})).creation_planning_retry).toEqual(retry);
+ expect((await f.service().creationContinue(continueRequest)).creation_planning_retry).toEqual(retry);
+ expect((await f.service().creationContinue({...continueRequest,operation_id:`task_session_operation_${"d".repeat(26)}`})).creation_planning_retry).toEqual(retry);
+ if(boundary!=="same work"){
+   if(boundary==="new revision"){
+     const revised=seriesCreationDocumentSchema.parse({...document,revision:document.revision+1,brief:{...document.brief,title:"Changed title"}});
+     await entry.sessions.reviseDocument({task_session_id:id,operation_id:"change_series_after_continue",expected_revision:state.revision,document:revised});
+   }else{
+     await entry.sessions.setPolicy({task_session_id:id,operation_id:"change_policy_after_continue",expected_revision:state.revision,execution_policy:{schema_version:1,mode:"interactive"}});
+   }
+   await expect(generateInFixture(service,f.metadata,retry!.request)).rejects.toThrow("task_session_conflict");
+   expect((await f.service().get({schema_version:1,task_session_id:id})).creation_planning_retry).toBeUndefined();
+   expect(plan).toHaveBeenCalledOnce();
+   expect(continueAction).not.toHaveBeenCalled();
+   return;
+ }
+ const pending=generateInFixture(service,f.metadata,retry!.request);
+ try {
+   await Promise.race([started.promise,pending]);
+   const planningHead=await entry.journal.readHead(id);
+   await service.creationContinue({...continueRequest,operation_id:`task_session_operation_${"e".repeat(26)}`});
+   expect(await entry.journal.readHead(id)).toEqual(planningHead);
+ } finally {
+   settled.resolve(ready);
+   await pending;
+ }
+ expect((await service.get({schema_version:1,task_session_id:id})).plan).toEqual(ready.plan);
+ expect((await service.creationContinue(continueRequest)).creation_planning_retry).toBeUndefined();
+ expect(plan).toHaveBeenCalledTimes(2);expect(f.starts).toEqual([]);
+ expect((await entry.sessions.get(id))!.document).toEqual(document);
+});
+
 it.each(["report","question","restart","retained","preflight","preflight-repair","internal"] as const)("hands a known planning blocker to the creator once for a conversational %s",async answer=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"u".repeat(26)}`,turns:import("@onepix/agent-contracts").CreationTurnV2[]=[];
  const entry=service.dependencies.entry;

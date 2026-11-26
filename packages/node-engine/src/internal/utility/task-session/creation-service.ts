@@ -6,7 +6,7 @@ import { recoverFinalizedComposition } from "./finalized-composition-recovery.js
 import {taskOwnershipScope} from "@onepix/domain";
 import type {PlanningAdoptedImage} from "../assets/adopted-image-sources.js";
 import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
-import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback} from "./creation-planning-feedback.js";
+import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback,seriesPlanningRetryOperationId} from "./creation-planning-feedback.js";
 import {cancelledAdmittedPipeline,cancelledLocalComposition,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
 import {matchesRetainedAudioDelta} from "./creation-live-stage.js";
 import {retainedFinalAudioBase} from "./creation-retained-final-audio.js";
@@ -925,6 +925,7 @@ export class CreationTaskSessionService {
       events.some(event => {
         if (event.task_session_id !== metadata.task_session_id || event.event_id !== `control_${hash(recovery.original_operation_id)}`) return false;
         if (event.payload.type === "local.production.resume.accepted") return event.payload.operation_id === recovery.original_operation_id;
+        if (event.payload.type === "planning.retry") return event.payload.operation_id === recovery.original_operation_id;
         if (event.payload.type !== "control.notice" || event.payload.restart_recovery !== true || !event.payload.text.startsWith("Continue creation: ")) return false;
         try {
           const original = ipc.taskSessionCreationContinueRequestSchema.parse(JSON.parse(event.payload.text.slice("Continue creation: ".length)));
@@ -1004,6 +1005,36 @@ export class CreationTaskSessionService {
     await this.continueCurrent(id,event.event_id,signal);
   }
 
+  private async retryableSeriesPlanningFailure(metadata:TaskSessionV1,state:CreationStateV2,head:CreationJournalHeadV2|undefined,events:readonly CreationJournalEventV2[],signal?:AbortSignal) {
+    const {document,session}=state,policy=session.execution_policy,cursor=head?.continuation,id=metadata.task_session_id;
+    if(metadata.kind!=="agent"||metadata.current_agent_session_id||metadata.current_planning_operation_id||
+        this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id)||
+        !["idle","conversing","draft"].includes(metadata.phase)||document.work_kind!=="series"||
+        session.phase!=="working"||session.pending_review||state.pipeline_stage_review||policy.mode!=="plan_review"||
+        policy.approved_plan_revision!==null||head?.event_count!==events.length||cursor?.status!=="yielded"||
+        cursor.active_request||cursor.active_decision||cursor.active_compaction||cursor.unknown_compaction||
+        requiresOperationReconciliation(state)||requiresContinuationReconciliation(cursor,events))return;
+    const failure=events.findLast(event=>event.payload.type==="planning.observation"||event.payload.type==="planning.preflight");
+    const user=events.findLast(event=>event.payload.type==="user.message");
+    if(failure?.payload.type!=="planning.observation"||failure.payload.code!=="invalid_model_output"||
+        !failure.payload.retryable||failure.payload.diagnostic.stage!=="plan_validation"||
+        failure.document_revision!==document.revision||failure.stage!==session.current_stage||
+        failure.payload.agent_session_id!==metadata.agent_session_ids.at(-1)||failure.payload.user_message_event_id!==user?.event_id||
+        events.some(event=>event.sequence>failure.sequence&&event.payload.type==="control.notice"&&
+          !event.payload.text.startsWith("Continue creation: ")&&!event.payload.text.startsWith("Creation capability unavailable: ")))return;
+    const entry=this.dependencies.entry;
+    const attempt=await entry.planning.getAttempt(failure.payload.operation_id);
+    const result=await this.dependencies.planner.get(failure.payload.agent_session_id,signal);
+    if(!attempt||!result?.original_generate||attempt.scope!==taskOwnershipScope(metadata).kind||attempt.project_id!==metadata.project_id||
+        attempt.metadata_revision!==result.original_generate.expected_revision||intentDigest(attempt.document)!==intentDigest(document))return;
+    try { assertOriginalPlanningFeedback({...failure,payload:failure.payload},attempt,result.original_generate,result); }
+    catch(error) {
+      if(error instanceof Error&&error.message==="creation_plan_feedback_identity_conflict")return;
+      throw error;
+    }
+    return failure;
+  }
+
   async generate(raw: ipc.TaskSessionGenerateHostRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
     if(!ownership)return this.generateOwned(raw,signal);
@@ -1078,6 +1109,13 @@ export class CreationTaskSessionService {
     if (current.revision !== request.expected_revision) throw conflict();
     let state = await this.dependencies.entry.sessions.get(request.task_session_id);
     if (!state) throw Error("creation_session_missing");
+    const retryEvent=checkedEvents?.findLast(event=>event.payload.type==="planning.retry"&&seriesPlanningRetryOperationId(event)===request.idempotency_key);
+    if(retryEvent?.payload.type==="planning.retry"&&checkedEvents){
+      const head=await this.dependencies.entry.journal.readHead(request.task_session_id);
+      const failure=await this.retryableSeriesPlanningFailure(current,state,head,checkedEvents,signal);
+      if(checkedEvents.findLast(creationExecutionEvent)!==retryEvent||retryEvent.payload.metadata_revision!==current.revision||
+          retryEvent.payload.expected_revision!==state.revision||failure?.event_id!==retryEvent.payload.failure_event_id)throw conflict();
+    }
     if (state.session.execution_policy.mode === "interactive") {
       await this.run(request.task_session_id, request.idempotency_key, signal);
       return this.publish(request.task_session_id);
@@ -1947,6 +1985,10 @@ export class CreationTaskSessionService {
     if(this.#recoveryChats.has(id))throw executionBusy();
     const events=await this.events(id);
     const previous=events.find(event=>event.event_id===`control_${hash(request.operation_id)}`);
+    if(previous?.payload.type==="planning.retry"){
+      if(previous.payload.operation_id!==request.operation_id||previous.payload.request_digest!==intentDigest(request))throw conflict();
+      return this.publish(id,undefined,{reconcile:false});
+    }
     if(previous?.payload.type==="local.production.resume.accepted") {
       const receipt=previous.payload;
       if(receipt.request_digest!==intentDigest(request)||receipt.operation_id!==request.operation_id||
@@ -1967,6 +2009,8 @@ export class CreationTaskSessionService {
       }
       return this.publish(id,undefined,{reconcile:false});
     }
+    // A second Continue must leave a claimed plan's original journal binding intact.
+    if(this.#planningRuns.has(id)||(await this.required(id)).current_planning_operation_id)return this.publish(id,undefined,{reconcile:false});
     const approved = this.dependencies.entry.dependencies.approved;
     if (approved?.isPreparingApproval?.(request.task_session_id)) {
       return this.publish(request.task_session_id, undefined, { reconcile: false });
@@ -1998,6 +2042,25 @@ export class CreationTaskSessionService {
       }
       if (approved?.isPreparingApproval?.(request.task_session_id)) {
         return this.publish(request.task_session_id, undefined, { reconcile: false });
+      }
+      if(!checkImageTask&&state.document.work_kind==="series"){
+        const entry=this.dependencies.entry,head=await entry.journal.readHead(id);
+        const failure=await this.retryableSeriesPlanningFailure(current,state,head,events,signal);
+        if(failure&&head){
+          const pending=events.findLast(creationExecutionEvent);
+          if(pending?.payload.type!=="planning.retry"||pending.payload.failure_event_id!==failure.event_id||
+              pending.payload.expected_revision!==state.revision||pending.payload.metadata_revision!==current.revision){
+            recoverySignal.throwIfAborted();
+            await checkCreationCommitAdmission(entry.recoveryAdmission());
+            if((await this.required(id)).revision!==current.revision||(await entry.sessions.get(id))?.revision!==state.revision)throw conflict();
+            await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,
+              event_id:`control_${hash(request.operation_id)}`,sequence:head.event_count,timestamp:this.dependencies.clock.now().toISOString(),
+              document_revision:state.document.revision,stage:state.session.current_stage,
+              payload:{type:"planning.retry",operation_id:request.operation_id,failure_event_id:failure.event_id,request_digest:intentDigest(request),
+                expected_revision:state.revision,metadata_revision:current.revision}}),head.revision);
+          }
+          return this.publish(id,undefined,{reconcile:false});
+        }
       }
     }
     if (request.check_image_task_id) return this.publish(id, undefined, { reconcile: false });
@@ -2145,13 +2208,33 @@ export class CreationTaskSessionService {
       throw error;
     }
   }
-  private async planningFailure(metadata:TaskSessionV1,signal?:AbortSignal):Promise<ipc.TaskSessionDetailViewV1["planning_failure"]> {
+  private async planningFailure(metadata:TaskSessionV1,state:CreationStateV2|undefined,events:readonly CreationJournalEventV2[],signal?:AbortSignal):Promise<ipc.TaskSessionDetailViewV1["planning_failure"]> {
     if(metadata.phase==="planning"||metadata.current_planning_operation_id)return;
     const id=metadata.agent_session_ids.at(-1);if(!id)return;
     const result=await this.dependencies.planner.get(id,signal),original=result?.original_generate;
     if(result?.agent_session_id!==id||result.status!=="failed"||!result.error||!original||original.task_session_id!==metadata.task_session_id)return;
     const attempt=await this.dependencies.entry.planning.getAttempt(original.idempotency_key);
-    if(!attempt||attempt.task_session_id!==metadata.task_session_id||attempt.metadata_revision!==original.expected_revision||!await this.dependencies.entry.planningOriginCurrent(attempt))return;
+    if(!attempt||attempt.task_session_id!==metadata.task_session_id||attempt.metadata_revision!==original.expected_revision)return;
+    if(!await this.dependencies.entry.planningOriginCurrent(attempt)){
+      // A saved observation can advance the journal before the Creator can explain it.
+      // Keep the diagnostic visible only while the original work remains unanswered.
+      if(!state||state.session.phase!=="working"||state.session.pending_review||
+        state.session.execution_policy.mode!=="plan_review"||state.session.execution_policy.approved_plan_revision!==null||
+        state.revision!==attempt.aggregate_revision+(state.model_calls?.length??0)-(attempt.model_call_count??0)||
+        state.session.scope!==attempt.scope||state.session.project_id!==attempt.project_id||
+        state.session.resource_catalog_revision!==attempt.resource_catalog_revision||intentDigest(state.document)!==intentDigest(attempt.document))return;
+      const afterAttempt=events.slice(attempt.journal_revision??0);
+      const observation=afterAttempt.find(event=>event.payload.type==="planning.observation");
+      if(observation?.payload.type!=="planning.observation"||observation.stage!==state.session.current_stage||
+        observation.payload.user_message_event_id!==events.findLast(event=>event.payload.type==="user.message")?.event_id||
+        afterAttempt.some(event=>event!==observation&&event.payload.type!=="recovery.chat.message"&&event.payload.type!=="recovery.chat.reply"&&
+          !(event.sequence>observation.sequence&&event.payload.type==="control.notice"&&event.payload.text.startsWith("Creation capability unavailable: "))))return;
+      try { assertOriginalPlanningFeedback({...observation,payload:observation.payload},attempt,original,result); }
+      catch(error) {
+        if(error instanceof Error&&error.message==="creation_plan_feedback_identity_conflict")return;
+        throw error;
+      }
+    }
     return {schema_version:1,agent_session_id:id,original_request:original,error:result.error};
   }
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
@@ -2465,7 +2548,7 @@ export class CreationTaskSessionService {
     const showPlan = await this.showCurrentPlan(metadata, state, activeIntent);
     const plan = showPlan && metadata.current_agent_session_id ? (await this.dependencies.planner.get(metadata.current_agent_session_id, signal))?.plan : undefined;
     const pendingPlanning=!historical&&metadata.phase==="planning"&&metadata.current_planning_operation_id?await this.dependencies.entry.planning.getAttempt(metadata.current_planning_operation_id):undefined;
-    const planning_failure=!historical&&!plan?await this.planningFailure(metadata,signal):undefined;
+    const planning_failure=!historical&&!plan?await this.planningFailure(metadata,state,events,signal):undefined;
     const runRecords = await Promise.all(metadata.run_task_ids.map((_task_id, index) => this.readRunSummary(metadata, index)));
     const runs = runRecords.map(record => record.summary);
     const imageOutcome = !historical && state && lastRun && runs.some(run => run.task_id === lastRun && run.status === "failed")
@@ -2567,6 +2650,15 @@ export class CreationTaskSessionService {
         idempotency_key: `task_session_operation_${hash(["planning-ready", metadata.task_session_id, metadata.revision, planningReply.response.event_id]).slice(0, 26)}`
       }
     } : null;
+    const retryEvent=events.findLast(creationExecutionEvent);
+    const retryPayload=retryEvent?.payload;
+    const retryFailure=state&&canPlan&&!creation_intent_required&&initializationReady&&retryPayload?.type==="planning.retry"&&
+      retryPayload.metadata_revision===metadata.revision&&retryPayload.expected_revision===state.revision
+      ? await this.retryableSeriesPlanningFailure(metadata,state,intentHead,events,signal) : undefined;
+    const planningRetry=retryFailure&&retryPayload?.type==="planning.retry"&&retryPayload.failure_event_id===retryFailure.event_id&&retryEvent
+      ? {sequence:retryEvent.sequence,request:{schema_version:1 as const,task_session_id:metadata.task_session_id,expected_revision:metadata.revision,
+        idempotency_key:seriesPlanningRetryOperationId(retryEvent)}}
+      : undefined;
     const styleObservation=currentCreationResourceChoices(originalSelection).find(choice=>choice.request.kind==="exact"?choice.request.ref.kind==="style":choice.request.resource_kind==="style")?.observation;
     const styleRef=styleObservation?.selection?.ref??originalSelection?.rendering_fallback;
     const styleProvenance=styleRef&&state?.document.resource_bindings.some(binding=>canonicalJson(binding.ref)===canonicalJson(styleRef))?{ref:styleRef,source:styleObservation?.selection?(styleObservation.selection.from.kind==="exact"?"explicit" as const:"default" as const):"product_fallback" as const,automatic_context_suppressed:styleObservation?.automatic_context_suppressed??false}:undefined;
@@ -2604,6 +2696,7 @@ export class CreationTaskSessionService {
       ...(modelRecovery?.retry_available?{creation_model_retry_available:true}:{}),
       creation_readiness,
       ...(metadata.kind === "agent" && state ? { creation_planning_ready: conversationOnlyAvailable?null:planningReady } : {}),
+      ...(planningRetry&&!conversationOnlyAvailable?{creation_planning_retry:planningRetry}:{}),
       creation_intent_required,
       ...(creation_intent_blocked?{creation_intent_blocked}:{}),
       ...(conversationOnlyAvailable?{creation_conversation_only_available:true as const}:{}),

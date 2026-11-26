@@ -1,13 +1,23 @@
 import {createHash} from "node:crypto";
-import {canonicalCreationValue,type CreationStateV2,type TaskSessionStore} from "@onepix/application";
-import {agentPlanningAdmissionSchema,type AgentSessionV1} from "@onepix/agent-contracts";
+import {canonicalCreationValue,seriesProductionInputSchema,type CreationStateV2,type TaskSessionStore} from "@onepix/application";
+import {agentPlanningAdmissionSchema,creationAdmissionIdentity,type AgentSessionV1,type CreationAdmissionV2,type CreationJournalEventV2,type CreationPlanningAttemptV2} from "@onepix/agent-contracts";
 import type {SeriesAuthoringOwner} from "@onepix/agent-planning";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
+import {seriesPlanningRetryOperationId} from "../task-session/creation-planning-feedback.js";
 
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const fresh=(state:CreationStateV2)=>state.document.work_kind==="series"&&Object.values(state.document.series).every(value=>value===undefined)&&state.operations.length===0;
-interface OwnerOptions {read():Promise<CreationStateV2|undefined>;authorize():Promise<void>;}
+interface OwnerOptions {
+ read():Promise<CreationStateV2|undefined>;
+ authorize():Promise<void>;
+ preserveRetainedRecipe?:boolean;
+ retained?:{
+  readOriginal:DesktopCreationEntry["originalAdmission"];
+  authorize(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;
+  signal:AbortSignal;
+ };
+}
 
 /** The caller authenticates the original host owner; JSON assertions never grant freshness. */
 export async function resolveSeriesAuthoringOwner(options:OwnerOptions):Promise<SeriesAuthoringOwner|undefined>{
@@ -17,7 +27,43 @@ export async function resolveSeriesAuthoringOwner(options:OwnerOptions):Promise<
   await options.authorize();const latest=await options.read();
   if(!latest||hash(latest.document)!==documentDigest||hash(latest.operations)!==operationDigest||hash({id:latest.session.task_session_id,scope:latest.session.scope,project_id:latest.session.project_id??null})!==scope)throw Error("series_authoring_owner_changed");
  };
- await check();return{work:{id:state.document.id,revision:state.document.revision,digest:documentDigest},fresh:fresh(state),check};
+ const reference=state.document.series.delivery,retained=options.retained;
+ const readRetainedInput=reference&&retained?async()=>{
+  await check();
+  retained.signal.throwIfAborted();
+  const original=await retained.readOriginal(reference.task_id);
+  if(!original||original.task_id!==reference.task_id||original.task_session_id!==state.session.task_session_id||
+     original.scope!=="project"||original.scope!==state.session.scope||original.project_id!==state.session.project_id||
+     original.document.work_kind!=="series"||original.document.id!==state.document.id||original.document.revision>=state.document.revision||
+     original.series_parent||"kind" in original.request||original.request.pipeline_id!=="series-production"||
+     original.identity_digest!==hash(creationAdmissionIdentity(original))||original.input_digest!==hash(original.request)){
+   throw Error("series_authoring_retained_root_changed");
+  }
+  await retained.authorize(original,retained.signal);
+  const input=seriesProductionInputSchema.parse(original.request.input);
+  if(input.manifest.project_id!==original.project_id||input.work.id!==original.document.id||
+     input.work.revision!==original.document.revision||input.work.digest!==hash(original.document)){
+   throw Error("series_authoring_retained_input_changed");
+  }
+  await check();
+  return input;
+ }:undefined;
+ await check();
+ return {
+  work:{id:state.document.id,revision:state.document.revision,digest:documentDigest},fresh:fresh(state),check,
+  ...(readRetainedInput?{
+   async readRetainedInputState(seriesId:string,episodeId:string){
+    const input=await readRetainedInput();
+    return input.series_id===seriesId?input.scripts.find(row=>row.state_source==="explicit"&&row.context.outline.episode_id===episodeId)?.context.input_state:undefined;
+   },
+   ...(options.preserveRetainedRecipe?{readRetainedRetryInput:readRetainedInput}:{}),
+  }:{}),
+ };
+}
+
+export function seriesAuthoringRetainedReader(entry:DesktopCreationEntry,signal:AbortSignal):OwnerOptions["retained"]{
+ const authorize=entry.dependencies.series?.authorizeRead;
+ return authorize?{readOriginal:id=>entry.originalAdmission(id),authorize,signal}:undefined;
 }
 
 interface PlanningOwnerOptions {
@@ -25,6 +71,21 @@ interface PlanningOwnerOptions {
  tasks:Pick<TaskSessionStore,"get">;
  agents:{get(id:string):Promise<Pick<AgentSessionV1,"agent_session_id"|"status"|"goal_request"|"planning_admission"|"authoritative_goal_digest">|undefined>};
  signal:AbortSignal;
+}
+async function preserveSeriesRetryRecipe(entry:DesktopCreationEntry,attempt:CreationPlanningAttemptV2):Promise<boolean>{
+ if(attempt.journal_revision===null)return false;
+ const boundary=attempt.journal_revision;
+ let marker:CreationJournalEventV2|undefined;
+ await entry.journal.visit(attempt.task_session_id,event=>{
+  if(event.sequence<boundary&&event.payload.type!=="recovery.chat.message"&&event.payload.type!=="recovery.chat.reply")marker=event;
+ });
+ if(marker?.payload.type!=="planning.retry"||attempt.operation_id!==seriesPlanningRetryOperationId(marker))return false;
+ const state=await entry.sessions.get(attempt.task_session_id);
+ if(!state||marker.task_session_id!==attempt.task_session_id||marker.document_revision!==attempt.document.revision||marker.stage!==state.session.current_stage||
+    marker.payload.expected_revision!==attempt.aggregate_revision||marker.payload.metadata_revision!==attempt.metadata_revision){
+  throw Error("series_authoring_retry_owner_changed");
+ }
+ return true;
 }
 export async function resolvePlanningSeriesAuthoringOwner(options:PlanningOwnerOptions,agentSessionId:string):Promise<SeriesAuthoringOwner|undefined>{
  const session=await options.agents.get(agentSessionId);if(!session?.planning_admission)return undefined;
@@ -39,5 +100,7 @@ export async function resolvePlanningSeriesAuthoringOwner(options:PlanningOwnerO
   const work={id:attempt.document.id,revision:attempt.document.revision,digest:hash(attempt.document)};
   if(hash(latest.goal_request.constraints.current_work_ref)!==hash(work)||hash(admission.submitted_goal.constraints.current_work_ref)!==hash(work))throw Error("series_planning_work_changed");
  };
- return resolveSeriesAuthoringOwner({read:()=>options.entry.sessions.get(id),authorize:check});
+ const retained=seriesAuthoringRetainedReader(options.entry,options.signal);
+ const preserveRetainedRecipe=retained?await preserveSeriesRetryRecipe(options.entry,attempt):false;
+ return resolveSeriesAuthoringOwner({read:()=>options.entry.sessions.get(id),authorize:check,preserveRetainedRecipe,...(retained?{retained}:{})});
 }

@@ -10,7 +10,7 @@ import {
   type JsonValue,
 } from "@onepix/agent-contracts";
 import {
-  seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
+  seriesProductionAuthoringInputSchema,seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,
   audioTranscriptionInputSchema,
   createActionTransferInput,
   createAssetBasedInput,
@@ -219,10 +219,10 @@ export class DeterministicAgentExecutionRequestNormalizer
       let input;
       switch (kind) {
         case "series-production":{
-          const series=await sealSeriesAuthoring(seriesProductionInputSchema.parse(executionRequest.input),seriesOwner);
+          const series=await sealSeriesAuthoring(seriesProductionAuthoringInputSchema.parse(executionRequest.input),seriesOwner);
           const templates=await this.dependencies.listNativeTemplates?.();
           if(!templates)seriesAuthoringIssue(["episodes"],"series_template_owner_required");
-          input=seriesProductionInputSchema.parse({...series,episodes:series.episodes.map((episode,index)=>({...episode,recipe:{...episode.recipe,template:this.nativeTemplate(episode.recipe.template,templates,["episodes",index,"recipe","template"])}}))});
+          input=seriesProductionInputSchema.parse({...series,episodes:series.episodes.map((episode,index)=>({...episode,recipe:{...episode.recipe,template:this.nativeTemplate(episode.recipe.template,templates,["episodes",index,"recipe","template"],!seriesOwner?.readRetainedRetryInput)}}))});
           await seriesOwner!.check();break;
         }
         case "short-drama":{
@@ -293,9 +293,9 @@ export class DeterministicAgentExecutionRequestNormalizer
       throw normalizationFailure(error);
     }
   }
-  private nativeTemplate(authored:TemplateBundleRef,templates:readonly TemplateBundleRef[],path:(string|number)[]):TemplateBundleRef{
+  private nativeTemplate(authored:TemplateBundleRef,templates:readonly TemplateBundleRef[],path:(string|number)[],allowFallback=true):TemplateBundleRef{
     const exact=templates.find(ref=>ref.id===authored.id&&ref.version===authored.version&&ref.digest===authored.digest);
-    const template=exact??(templates.length===1?templates[0]:undefined);
+    const template=exact??(allowFallback&&templates.length===1?templates[0]:undefined);
     if(!template)seriesAuthoringIssue(path,"native_template_selection_required");
     return template;
   }
