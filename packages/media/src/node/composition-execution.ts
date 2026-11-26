@@ -7,7 +7,7 @@ import { artifactRefSchema, creationDeliveryOutput, relativeArtifactPathSchema }
 import type { ArtifactStore } from "@onepix/application";
 import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextEvidenceSchema, type CompositionAudioMixWindow, type CompositionEvidence } from "../contracts/composition.js";
 import { planComposition, type CompositionJob } from "../planning/composition.js";
-import { compositionGraph, mediaFilter, fitFilter, type CompositionInput } from "./composition-graph.js";
+import { compositionGraph, compositionVisualStreamSpecifier, mediaFilter, fitFilter, type CompositionInput } from "./composition-graph.js";
 import { boundedCompositionBytes, compositionProcess, inspectCompositionMedia, inspectFrameClock, type CompositionIO } from "./composition-inspection.js";
 import { FfmpegProbeAdapter } from "./probe-adapter.js";
 import { inspectPng } from "./png-inspection.js";
@@ -123,7 +123,7 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
     let max = 0;
     for (const clip of ranges) {
       const scene = job.scenes.find(scene => scene.shot_id === clip.shot_id)!;
-      const graph = `[0:v:0]${mediaFilter(job, clip, source.evidence)},${fitFilter(job, clip.shot_id)},trim=start_frame=${clip.before_frames}:end_frame=${clip.before_frames + clip.duration_frames},setpts=PTS-STARTPTS[m];color=c=${scene.background}:s=${scene.media.rect.width}x${scene.media.rect.height}:r=${job.output_spec.fps.numerator}/${job.output_spec.fps.denominator},trim=end_frame=${clip.duration_frames}[b];[b][m]overlay=shortest=1:format=auto,scale=64:64:flags=area,format=gray[out]`;
+      const graph = `[0:${compositionVisualStreamSpecifier(source.evidence)}]${mediaFilter(job, clip, source.evidence)},${fitFilter(job, clip.shot_id)},trim=start_frame=${clip.before_frames}:end_frame=${clip.before_frames + clip.duration_frames},setpts=PTS-STARTPTS[m];color=c=${scene.background}:s=${scene.media.rect.width}x${scene.media.rect.height}:r=${job.output_spec.fps.numerator}/${job.output_spec.fps.denominator},trim=end_frame=${clip.duration_frames}[b];[b][m]overlay=shortest=1:format=auto,scale=64:64:flags=area,format=gray[out]`;
       const path = await compositionProcess(io, ["-i", source.visual_path ?? source.path, "-an", "-filter_complex", graph, "-map", "[out]", "-c:v", "rawvideo", "-pix_fmt", "gray", "-f", "rawvideo"], "gray");
       const bytes = await boundedCompositionBytes(path, compositionLimits.maxSourceFrames * 4096);
       if (bytes.length !== clip.duration_frames * 4096) throw new CompositionError("SOURCE_RANGE", [clip.id], "Decoded media cannot provide every authored core frame");

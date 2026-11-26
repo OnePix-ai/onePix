@@ -26,7 +26,7 @@ export async function boundedCompositionBytes(path: string, maxBytes = compositi
   if ((await stat(path)).size > maxBytes) throw new CompositionError("LIMIT", [], "Decoded media exceeds composition byte capacity");
   return readFile(path);
 }
-export async function inspectFrameClock(io: CompositionIO, path: string, selector: "v:0" | "a:0", maxFrames: number = compositionLimits.maxSourceFrames) {
+export async function inspectFrameClock(io: CompositionIO, path: string, selector: "v:0" | "V:0" | "a:0", maxFrames: number = compositionLimits.maxSourceFrames) {
   const result = await io.runner.run({ executable: "ffprobe", argv: ["-v", "error", "-select_streams", selector, "-show_frames", "-show_entries", "frame=best_effort_timestamp,duration:frame_side_data=", "-of", "compact=p=0:nk=1", path],
     cwd: io.workspace.work, correlationId: io.context.correlationId, signal: io.context.signal, timeoutMs: 120_000, logBudgetBytes: 262144 });
   if (!result.ok) { const { MediaExecutionError } = await import("./media-executor.js"); throw new MediaExecutionError(result.diagnostic); }
@@ -65,7 +65,10 @@ export async function inspectCompositionMedia(io: CompositionIO, path: string, b
     if (evidence.width !== (still.orientation >= 5 ? height : width) || evidence.height !== (still.orientation >= 5 ? width : height)) throw new CompositionError("SOURCE_TIMING", [], "Oriented still pixels differ from decoded dimensions");
     return { evidence, visual_path };
   }
-  const inspection = await new FfmpegProbeAdapter(io.runner).inspect(path, { correlationId: io.context.correlationId, cwd: io.workspace.work, signal: io.context.signal, countFrames: true });
+  const inspection = await new FfmpegProbeAdapter(io.runner).inspect(path, {
+    correlationId: io.context.correlationId, cwd: io.workspace.work, signal: io.context.signal,
+    countFrames: true, excludeAttachedPictures: true,
+  });
   const video = inspection.probe.streams.find(stream => stream.codec_type === "video");
   const audioStream = inspection.probe.streams.find(stream => stream.codec_type === "audio");
   if (inspection.probe.format.duration > 120) throw new CompositionError("LIMIT", [], "Source duration exceeds the 120 second inspection capacity");
@@ -93,7 +96,7 @@ export async function inspectCompositionMedia(io: CompositionIO, path: string, b
   if (video) {
     const exact = inspection.timing.videoExact;
     if (!exact?.time_base || !exact.decoded_frames || BigInt(exact.decoded_frames) > BigInt(compositionLimits.maxSourceFrames)) throw new CompositionError("SOURCE_TIMING", [], "Video lacks bounded decoded timing evidence");
-    const frames = await inspectFrameClock(io, path, "v:0");
+    const frames = await inspectFrameClock(io, path, "V:0");
     if (frames.length !== Number(exact.decoded_frames)) throw new CompositionError("SOURCE_TIMING", [], "Decoded frame inspection is incomplete");
     return { evidence: { kind: "video", width: video.width, height: video.height, time_base: exact.time_base, frames, ...(audio ? { audio } : {}) }, ...(audio_path ? { audio_path } : {}) };
   }

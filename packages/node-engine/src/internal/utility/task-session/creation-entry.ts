@@ -5,6 +5,7 @@ import {capabilitySelectionSchema,shortDramaPipelineInputSchema} from "@onepix/a
 import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
 import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
 import { matchesRetainedAudioDelta } from "./creation-live-stage.js";
+import { isStoppedCompositionRun } from "../composition/pipeline.js";
 import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
@@ -1374,6 +1375,19 @@ export class DesktopCreationEntry {
     const owner=this.dependencies.ownership;if(!owner)return this.resumeOwned(taskId,expectedSessionId);
     const admission=await this.originalAdmission(taskId);if(!admission)throw Error("creation_original_operation_unavailable");
     return owner.withSession(admission.task_session_id,new AbortController().signal,signal=>owner.withTask(taskId,signal,active=>this.resumeOwned(taskId,expectedSessionId,active)));
+  }
+  async resumeStoppedComposition(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
+    const resume = async (active: AbortSignal) => {
+      const run = await this.dependencies.tasks.loadRun(taskId);
+      if (!run || !isStoppedCompositionRun(run) || run.task_id !== taskId || run.origin?.kind !== "creation" ||
+          run.origin.task_session_id !== taskSessionId) return false;
+      await accepted();
+      active.throwIfAborted();
+      await this.resumeOwned(taskId, taskSessionId, active);
+      return true;
+    };
+    const owner = this.dependencies.ownership;
+    return owner ? owner.withSession(taskSessionId, signal, active => owner.withTask(taskId, active, resume)) : resume(signal);
   }
   /** An unreadable original recovery marker cannot grant a new automatic model dispatch. */
   async isLocalProductionRecovery(admission:CreationAdmissionV2,signal=this.dependencies.resources?.signal??new AbortController().signal):Promise<boolean>{

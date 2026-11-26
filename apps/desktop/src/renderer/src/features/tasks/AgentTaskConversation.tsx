@@ -173,9 +173,14 @@ export function AgentTaskConversation({
   const waitingForCurrentReview = matchingReview &&
     detail.runs.some(run => run.selected && run.status === "awaiting_review") &&
     !detail.runs.some(run => run.status === "running" || run.status === "queued");
-  const canResumeConfirmed = detail.creation_resume_available === true && detail.creation?.task_session_id === detail.task_session_id &&
+  const resumeMatchesWork = !detail.creation_history && detail.creation?.task_session_id === detail.task_session_id &&
     detail.creation.phase === "working" && !detail.creation.pending_review && detail.creation_document?.revision === detail.creation.document_revision &&
-    detail.runs.some(run=>run.selected&&run.status==="awaiting_review") && !detail.runs.some(run=>run.status==="running"||run.status==="queued");
+    !detail.runs.some(run => run.status === "running" || run.status === "queued");
+  const canResumeConfirmed = detail.creation_resume_available === true && resumeMatchesWork &&
+    detail.runs.some(run => run.selected && run.status === "awaiting_review");
+  const canResumeLocalComposition = detail.creation_composition_resume_available === true && resumeMatchesWork &&
+    detail.runs.some(run => run.selected && run.status === "failed");
+  const canResumeOriginal = canResumeConfirmed || canResumeLocalComposition;
   const planningRecovery=detail.phase==="planning"&&detail.planning_status==="recovery_required"?detail.planning_request:undefined;
   const stoppedUnknownModel = detail.creation_model_unknown_stopped === true &&
     ["conversing", "idle", "draft"].includes(detail.phase) && detail.creation?.recoverable_status.code === "model_result_unknown";
@@ -217,18 +222,18 @@ export function AgentTaskConversation({
     originalOperationId: planningRecovery.idempotency_key,
   } : undefined);
   const canRecover = (conversationRecovery !== undefined || pendingRecoveryMessage !== undefined) && utilityReady && !savingComposition && operation === undefined && !active;
-  const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeConfirmed || stoppedUnknownModel && !canRetryUnknownModel;
+  const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeOriginal || stoppedUnknownModel && !canRetryUnknownModel;
   const imageOutcome = detail.creation_image_outcome;
   const continueChecksImage = imageOutcome !== undefined && !continueNeedsIntent && !pendingRecoveryMessage && !conversationRecovery;
   const workAllowsContinue = detail.creation?.phase === "working" &&
     (detail.creation.work_actions?.continue !== false || detail.creation_readiness?.status === "resource_preparation_pending" ||
       detail.conversation.some(event => event.payload.type === "user.message"));
   const continueDisabled = !utilityReady ||
-    !(workAllowsContinue || canRecover || canResumeConfirmed || canRetryUnknownModel || continueChecksImage) ||
+    !(workAllowsContinue || canRecover || canResumeOriginal || canRetryUnknownModel || continueChecksImage) ||
     continueNeedsIntent && !canSubmit && !canRecover;
   const canContinueAdopted = !continueDisabled && !continueNeedsIntent && !detail.creation_history &&
     detail.creation?.phase === "working" && detail.creation_document?.revision === detail.creation.document_revision &&
-    utilityReady && !savingComposition && operation === undefined && (canResumeConfirmed ||
+    utilityReady && !savingComposition && operation === undefined && (canResumeOriginal ||
       !settingsBusy && detail.creation.recoverable_status.code === "ready_to_continue");
   const canStart = message.trim().length > 0 &&
     (canSubmit || !imageDrafts.length && (canRecover || canContinueAdopted) && isConversationRecoveryRequest(message));
@@ -420,7 +425,7 @@ export function AgentTaskConversation({
   }, [api.taskSession, detail, operation, savingComposition, intent.changed, utilityReady]);
 
   const continueCreation = async (): Promise<boolean | void> => {
-    if (continueDisabled || (settingsBusy && !canResumeConfirmed) || !detail.creation || !detail.creation_document || detail.creation_history) return;
+    if (continueDisabled || (settingsBusy && !canResumeOriginal) || !detail.creation || !detail.creation_document || detail.creation_history) return;
     if (pendingRecoveryMessage) {
       await persistRecoveryMessage(pendingRecoveryMessage);
       return;
@@ -582,7 +587,8 @@ export function AgentTaskConversation({
           : t("taskSession.imageOutcomeUnconfirmed")}</p> : null}
         {imageOutcome && checkedImageTask === imageOutcome.task_id ? <p role="status" className="quiet-text">{t("taskSession.imageOutcomeChecked")}</p> : null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
-        <CreationWork onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueLabel={continueChecksImage?t("creation.work.checkImageOutcome"):undefined} continueDisabled={continueDisabled} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
+        {canResumeLocalComposition ? <p role="status">{t("taskSession.localCompositionResume")}</p> : null}
+        <CreationWork onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} continueBusy={canResumeOriginal ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueLabel={continueChecksImage?t("creation.work.checkImageOutcome"):undefined} continueDisabled={continueDisabled} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
       </div>
       {detail.plan === undefined || linkedPlanTurn !== undefined ? null : (
         <TaskSessionPlanReview
@@ -599,7 +605,7 @@ export function AgentTaskConversation({
           <DraftImageTray items={imageDrafts} disabled={composerBusy} onRemove={index=>{pendingIntent.current=undefined;setImageDrafts(values=>values.filter((_,i)=>i!==index));}}/>
           {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
           {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
-          {needsExecutionReconciliation ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
+          {needsExecutionReconciliation && !canResumeLocalComposition ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
           {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}
           {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
           <label className="field-label" htmlFor="task-session-message">

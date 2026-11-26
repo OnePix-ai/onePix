@@ -1,6 +1,7 @@
 import { resolveCreationFileContexts } from "./creation-file-references.js";
 import { approvedTaskId } from "./creation-plan-entry.js";
 import { isStoppedCompositionRun } from "../composition/pipeline.js";
+import { creationCompositionContextSchema } from "@onepix/pipelines/creation-composition";
 import { recoverFinalizedComposition } from "./finalized-composition-recovery.js";
 import {taskOwnershipScope} from "@onepix/domain";
 import type {PlanningAdoptedImage} from "../assets/adopted-image-sources.js";
@@ -1693,29 +1694,71 @@ export class CreationTaskSessionService {
       entry.dependencies.tasks.loadRun(task),
       entry.dependencies.checkpoints?.load(task),
     ]);
-    if(!state||state.document.revision!==documentRevision||
-      run?.task_id!==task||run.pipeline_id!=="short-drama"||!["failed","interrupted"].includes(run.status)||
+    if(!state||state.document.revision!==documentRevision||run?.task_id!==task||
       run.origin?.kind!=="creation"||run.origin.task_session_id!==id||
-      checkpoint?.task_id!==task||checkpoint.pipeline_id!=="short-drama")return;
+      checkpoint?.task_id!==task||checkpoint.pipeline_id!==run.pipeline_id)return;
+    const composition=isStoppedCompositionRun(run);
+    if(!composition&&(run.pipeline_id!=="short-drama"||!["failed","interrupted"].includes(run.status)))return;
     const admission=await entry.admissions.get(run.origin.operation_id);
     if(admission?.task_session_id!==id||admission.task_id!==task||admission.operation_id!==run.origin.operation_id)return;
-    return {task,state,admission,digest:intentDigest({metadata,state,admission,run,checkpoint})};
+    if(composition){
+      const source=admission.source,op=state.operations.at(-1),policy=state.session.execution_policy;
+      if(source.kind!=="stage"||"kind" in admission.request||!entry.dependencies.kernel.resume||
+        admission.provider_snapshot||admission.batch_parent||admission.batch_budget_owner||admission.series_parent||
+        admission.request.pipeline_id!==run.pipeline_id||admission.request.pipeline_version!==run.pipeline_version||
+        admission.identity_digest!==intentDigest(creationAdmissionIdentity(admission))||admission.input_digest!==intentDigest(admission.request)||
+        admission.scope!==state.session.scope||admission.scope!==taskOwnershipScope(metadata).kind||admission.project_id!==state.session.project_id||admission.project_id!==metadata.project_id||
+        intentDigest(admission.document)!==intentDigest(state.document)||intentDigest(source.execution_policy)!==intentDigest(policy)||
+        state.session.phase!=="working"||state.session.current_stage!=="final"||state.session.pending_review||state.pipeline_stage_review||
+        metadata.kind!=="agent"||metadata.current_planning_operation_id||
+        op?.id!==admission.operation_id||op.capability!=="creation.compose"||op.stage!=="final"||op.provider_id!=="desktop_pipeline"||op.provider_receipt!==task||
+        !op.dispatched_at||op.cancel_requested_at||op.late_outcome||op.provider_calls?.length||!["unknown","running"].includes(op.status)||
+        op.outcome?.status!==op.status||op.outcome.provider_receipt!==task||op.input_revision!==admission.input_revision||op.document_revision!==documentRevision||
+        op.input_digest!==admission.input_digest||op.admission_digest!==admission.identity_digest||op.command_input_digest!==source.command_input_digest||
+        intentDigest(op.authorization)!==intentDigest(creationAdmissionAuthorization(admission))||intentDigest(op.resource_versions)!==intentDigest(admission.document.resource_bindings)||
+        requiresOperationReconciliation({...state,operations:state.operations.slice(0,-1)})||
+        checkpoint.pipeline_version!==run.pipeline_version||checkpoint.completed_stage!=="setup_environment"||checkpoint.next_stage!=="post_production"||
+        checkpoint.request_sha256!==admission.input_digest||!checkpoint.original_request||intentDigest(checkpoint.original_request)!==admission.input_digest||
+        Object.keys(checkpoint.external_task_refs).length)return;
+      const context=creationCompositionContextSchema.safeParse(checkpoint.context);
+      if(!context.success||context.data.task_id!==task||!context.data.admitted||context.data.receipt_ref||context.data.output||
+        intentDigest(context.data.input)!==intentDigest(admission.request.input))return;
+      const head=(await entry.journal.readHead(id))?.continuation;
+      if(head?.status!=="active"||head.continuation_id!==source.continuation_id||head.conversation||head.phase_feedback||
+        head.active_action?.event_id!==source.action_event_id||head.active_action.operation_id!==op.id||head.active_action.decision_event_id!==source.decision_event_id||
+        head.active_action.document_revision!==documentRevision||head.active_action.stage!=="final")return;
+      const events=await this.events(id);
+      const action=events.find(event=>event.event_id===source.action_event_id),decision=events.find(event=>event.event_id===source.decision_event_id);
+      if(action?.payload.type!=="action.intent"||intentDigest(action)!==source.action_digest||
+        decision?.payload.type!=="model.decision"||intentDigest(decision)!==source.decision_digest||
+        decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.compose"||decision.payload.decision.tool.version!=="1.0.0"||
+        intentDigest(decision.payload.decision.input)!==source.command_input_digest||
+        events.some(event=>event.sequence>action.sequence&&(event.payload.type==="user.message"||event.payload.type==="control.notice")))return;
+    }
+    return {task,state,admission,composition,digest:intentDigest({metadata,state,admission,run,checkpoint})};
   }
   private async resumeLocalProduction(
     request:ipc.TaskSessionCreationContinueRequestV1,task:TaskId,signal:AbortSignal,
     accept?: (detail:ipc.TaskSessionDetailViewV1)=>void,previous?:{sequence:number;position_digest:string},
   ) {
     const entry=this.dependencies.entry,id=request.task_session_id;
+    const run=await entry.dependencies.tasks.loadRun(task);
+    const composition=run?.pipeline_id==="creation.compose";
+    if(composition&&(this.#localProductionResumes.has(id)||this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id)))return false;
+    const candidate=composition?await this.localProductionResumePosition(id,request.document_revision):undefined;
+    if(composition&&(!candidate?.composition||candidate.task!==task))return false;
+    const resume=composition?entry.resumeStoppedComposition.bind(entry):entry.resumeStoppedDramaLocal.bind(entry);
     let acceptedHere=false;
     try {
-      return await entry.resumeStoppedDramaLocal(id,task,signal,async()=>{
+      return await resume(id,task,signal,async()=>{
         if(this.#localProductionResumes.has(id))throw conflict();
         this.#localProductionResumes.add(id);
         acceptedHere=true;
         const owner=entry.recoveryAdmission();
         const position=await this.localProductionResumePosition(id,request.document_revision);
         const head=await entry.journal.readHead(id);
-        if(!position||position.task!==task||previous&&(previous.position_digest!==position.digest||head?.event_count!==previous.sequence+1))throw conflict();
+        if(!position||position.task!==task||candidate&&candidate.digest!==position.digest||
+          previous&&(previous.position_digest!==position.digest||head?.event_count!==previous.sequence+1))throw conflict();
         signal.throwIfAborted();
         await checkCreationCommitAdmission(owner);
         if(!previous)await entry.journal.append(creationJournalEventSchema.parse({
@@ -1728,6 +1771,7 @@ export class CreationTaskSessionService {
           },
         }),head?.revision??null);
         if(accept)accept(await this.publish(id,undefined,{reconcile:false}));
+        if(candidate&&(await this.localProductionResumePosition(id,request.document_revision))?.digest!==candidate.digest)throw conflict();
       });
     } finally {
       if(acceptedHere)this.#localProductionResumes.delete(id);
@@ -2360,6 +2404,9 @@ export class CreationTaskSessionService {
     const modelLane=intentHead?.continuation?.conversation??intentHead?.continuation;
     const modelRecovery=!historical&&modelLane?.active_request?await this.unknownModelRecoveryStatus(request.task_session_id):undefined;
     const confirmedResume=!historical?await this.confirmedResume(request.task_session_id,signal):undefined;
+    const compositionResume=!historical&&state?.operations.at(-1)?.capability==="creation.compose"&&
+      !this.#localProductionResumes.has(request.task_session_id)&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)&&
+      (await this.localProductionResumePosition(request.task_session_id,state.document.revision))?.composition;
     const episodeVersions = mode === "read" && !request.creation_preview && request.conversation_after_sequence === undefined &&
       !request.artifact_preview_cursor && !request.confirmation_cursor && !request.review_artifact_cursors
       ? await this.readSeriesEpisodeVersions(metadata, signal) : undefined;
@@ -2378,6 +2425,7 @@ export class CreationTaskSessionService {
       ...(adoptionView !== undefined ? {series_episode_adoption: adoptionView} : {}),
       ...(episodeVersions !== undefined ? {series_episode_versions: episodeVersions} : {}),
       ...(confirmedResume?{creation_resume_available:true}:{}),
+      ...(compositionResume?{creation_composition_resume_available:true}:{}),
       ...(modelRecovery?.stopped?{creation_model_unknown_stopped:true}:{}),
       ...(modelRecovery?.retry_available?{creation_model_retry_available:true}:{}),
       creation_readiness,

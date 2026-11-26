@@ -554,6 +554,37 @@ it.each([false,true])("keeps a paused-looking or genuinely active run busy witho
  expect((within(openCreationDetails()).getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(true);
 });
 
+it.each(["button", "message", "still running"] as const)("resumes only the original stopped local composition (%s)", async source => {
+ const document = {...creationFixture(), revision:3};
+ const current = fixture({
+  phase:"running", creation_composition_resume_available:true, creation_document:document,
+  creation_capabilities:["creation.compose"],
+  runs:[{task_id:"task_original",ordinal:1,selected:true,status:source === "still running" ? "running" : "failed",artifact_available:false,updated_at:"2026-09-02T00:00:00Z"}],
+  creation:{schema_version:2,creation_id:document.id,task_session_id:`task_session_${"a".repeat(26)}`,aggregate_revision:7,
+   document_revision:3,current_stage:"final",current_mode:"plan_review",phase:"working",
+   recoverable_status:{code:"execution_result_unknown",label:"Execution result unknown"},
+   artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}},
+ });
+ const h = mount(current);
+ if (source === "still running") {
+  expect(await creationControl("继续制作")).toHaveProperty("disabled",true);
+  expect(h.creationContinue).not.toHaveBeenCalled();
+  return;
+ }
+ expect(screen.getByText("本地合成已停止，可继续制作以恢复原任务。").getAttribute("role")).toBe("status");
+ if (source === "message") await start("继续制作");
+ else {
+  const button = await creationControl("继续制作");
+  expect(button).toHaveProperty("disabled",false);
+  await act(async () => fireEvent.click(button));
+ }
+ expect(h.creationContinue).toHaveBeenCalledOnce();
+ expect(h.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,expected_revision:7,document_revision:3}));
+ expect(h.creationNewIntent).not.toHaveBeenCalled();
+ expect(h.send).not.toHaveBeenCalled();
+ expect(h.generate).not.toHaveBeenCalled();
+});
+
 it("starts a fresh grant for a failed video continuation that forbids saving the retained assets again",async()=>{
  const current=fixture({last_outcome:"failed",creation:{aggregate_revision:2,document_revision:3,phase:"working",current_mode:"plan_review",recoverable_status:{code:"ready_to_continue"}} as TaskSessionDetailViewV1["creation"]}),h=mount(current);
  const message="继续当前三镜头视频。保留已绑定的参考图，不重复下载或保存资产。请准备新的执行方案供审批，批准后完成真实视频。";

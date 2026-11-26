@@ -23,6 +23,8 @@ export interface ProbeContext {
   readonly correlationId: string;
   /** Decode/count frames explicitly; ordinary metadata probes do not scan all frames. */
   readonly countFrames?: boolean;
+  /** Composition uses timed visuals and ignores embedded album art. */
+  readonly excludeAttachedPictures?: boolean;
   readonly cwd: string;
   readonly durationFallbackSeconds?: number;
   readonly signal: AbortSignal;
@@ -83,6 +85,8 @@ export class FfmpegProbeAdapter {
     context: ProbeContext,
   ): Promise<MediaProbeInspection> {
     const countFrames = context.countFrames === true;
+    const excludeAttachedPictures = context.excludeAttachedPictures === true;
+    const entries = "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration,time_base,start_pts,duration_ts,nb_read_frames";
     const candidate =
       context.candidatePath === undefined ||
       context.candidateRoot === undefined
@@ -97,7 +101,7 @@ export class FfmpegProbeAdapter {
         "error",
         ...(countFrames ? ["-count_frames"] : []),
         "-show_entries",
-        "format=duration,format_name:stream=index,codec_type,codec_name,width,height,pix_fmt,r_frame_rate,sample_rate,channels,duration,time_base,start_pts,duration_ts,nb_read_frames",
+        excludeAttachedPictures ? `${entries}:stream_disposition=attached_pic` : entries,
         "-of",
         "json",
         context.binaryInput === undefined ? path : "pipe:0",
@@ -131,7 +135,8 @@ export class FfmpegProbeAdapter {
     }
     try {
       const { normalizeProbe } = await import("../planning/probe.js");
-      const raw = JSON.parse(result.stdout) as unknown;
+      const parsed = JSON.parse(result.stdout) as unknown;
+      const raw = excludeAttachedPictures ? withoutAttachedPictures(parsed) : parsed;
       const normalizedInput = withDurationFallback(
         raw,
         context.durationFallbackSeconds,
@@ -151,6 +156,15 @@ export class FfmpegProbeAdapter {
       );
     }
   }
+}
+
+function withoutAttachedPictures(raw: unknown): unknown {
+  if (raw === null || typeof raw !== "object" || !("streams" in raw) || !Array.isArray(raw.streams)) return raw;
+  const streams = raw.streams.filter((item: unknown) => {
+    const stream = item as { codec_type?: unknown; disposition?: { attached_pic?: unknown } } | null;
+    return stream?.codec_type !== "video" || stream.disposition?.attached_pic !== 1;
+  });
+  return { ...raw, streams };
 }
 
 function withDurationFallback(

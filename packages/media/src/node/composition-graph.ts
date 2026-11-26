@@ -6,6 +6,11 @@ export interface CompositionInput { path: string; evidence: CompositionSourceEvi
 const clamp = (value: string, maximum: number) => `min(${maximum},max(0,${value}))`;
 const rate = (job: CompositionJob) => `${job.output_spec.fps.numerator}/${job.output_spec.fps.denominator}`;
 
+/** An uppercase video specifier selects ordinary video streams over attached covers. */
+export function compositionVisualStreamSpecifier(evidence: CompositionSourceEvidence): "V:0" | "v:0" {
+  return evidence.kind === "video" ? "V:0" : "v:0";
+}
+
 /** Output sample coordinates are independent from text planes and scene transitions. */
 export function mediaFilter(job: CompositionJob, clip: CompositionJob["clips"][number], evidence: CompositionSourceEvidence): string {
   const shot = job.document.shots.find(shot => shot.id === clip.shot_id)!;
@@ -69,7 +74,7 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
     const filters = staticScene ? `setsar=1,${fitFilter(job, clip.shot_id)}` : staticImage
       ? `setsar=1,${fitFilter(job, clip.shot_id)},${mediaFilter(job, clip, source.evidence)}`
       : `${mediaFilter(job, clip, source.evidence)},${fitFilter(job, clip.shot_id)}`;
-    graph.push(`[${sourceIndexes.get(clip.source_id)}:v:0]${filters}[${media}]`);
+    graph.push(`[${sourceIndexes.get(clip.source_id)}:${compositionVisualStreamSpecifier(source.evidence)}]${filters}[${media}]`);
     let current = label();
     graph.push(`color=c=${scene.background}:s=${width}x${height}:r=${fps},trim=end_frame=${staticScene ? 1 : total},format=rgba,settb=expr=${job.output_spec.fps.denominator}/${job.output_spec.fps.numerator},setpts=N[${current}]`);
     for (const plane of scene.layers) {

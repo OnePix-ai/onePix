@@ -300,12 +300,12 @@ it("preserves actual video-source audio through a visual-only replacement", asyn
   expect(after).toEqual(before);
 }, 60_000);
 
-async function addAudio(h: Awaited<ReturnType<typeof harness>>, raw: CompositionPlanInput, frames = 60) {
-  const generated = await h.run(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.2", "-c:a", "pcm_s16le"], "wav");
-  const artifact = artifactRefSchema.parse({ schema_version: 1, id: `art_${"a".repeat(26)}`, task_id: taskId, kind: "audio", digest: digest(generated.bytes) });
-  h.values.set(artifact.digest, generated.bytes);
+async function addAudio(h: Awaited<ReturnType<typeof harness>>, raw: CompositionPlanInput, frames = 60, inputBytes?: Uint8Array) {
+  const bytes = inputBytes ?? (await h.run(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.2", "-c:a", "pcm_s16le"], "wav")).bytes;
+  const artifact = artifactRefSchema.parse({ schema_version: 1, id: `art_${"a".repeat(26)}`, task_id: taskId, kind: "audio", digest: digest(bytes) });
+  h.values.set(artifact.digest, bytes);
   const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
-  if (inspected.kind !== "composition-source") throw new Error("Expected source evidence");
+  if (inspected.kind !== "composition-source" || inspected.evidence.kind !== "audio") throw new Error("Expected audio source evidence");
   raw.document.artifacts.push({ id: "sound", revision: 0, kind: "audio", digest: artifact.digest, content: artifact, dependencies: [] });
   raw.sources.push({ original: { id: "sound", revision: 0, digest: artifact.digest }, artifact, evidence: inspected.evidence });
   raw.document.audio_tracks = [{ id: "music", role: "music", locked: true, clips: [{ id: "music_clip", artifact: { id: "sound", revision: 0 }, start_frame: 0, source_in_frame: 0, duration_frames: frames, gain: 0.5 }] }];
@@ -325,7 +325,7 @@ it("renders finite music without narration and records rational audio sample ext
   expect(result.evidence.audio!.terminal_padding_samples).toBeLessThan(1024);
 }, 60_000);
 
-it("adds a soundtrack to retained visuals without changing decoded video frames", async () => {
+it.each(["WAV", "MP3 with a cover"])("adds a soundtrack to retained visuals without changing decoded video frames (%s)", async format => {
   const h = await harness(); roots.push(h.root);
   const images = [imageBytes([180, 0, 0]), imageBytes([0, 0, 180])];
   const original = imagePlan(images);
@@ -341,7 +341,15 @@ it("adds a soundtrack to retained visuals without changing decoded video frames"
       sources: [...original.sources],
       output: { ...original.output, id: `art_${"m".repeat(26)}` },
     };
-    await addAudio(h, revision);
+    let soundtrack: Uint8Array | undefined;
+    if (format === "MP3 with a cover") {
+      const cover = join(h.workspace.inputs, "cover.png");
+      await writeFile(cover, imageBytes([0, 180, 0]));
+      soundtrack = (await h.run(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=2.2",
+        "-i", cover, "-map", "0:a:0", "-map", "1:v:0", "-c:a", "libmp3lame", "-c:v", "mjpeg",
+        "-disposition:v:0", "attached_pic", "-id3v2_version", "3"], "mp3")).bytes;
+    }
+    await addAudio(h, revision, 60, soundtrack);
     const after = await h.executor.execute(planComposition(revision), context);
     if (after.kind !== "composition-artifact") throw new Error("Expected composition with music");
     expect(after.evidence.sources.filter(source => source.artifact.kind !== "audio")).toEqual(before.evidence.sources);
@@ -561,6 +569,61 @@ async function videoInput(h: Awaited<ReturnType<typeof harness>>, mode: "vfr" | 
   return { document: raw.document, sources: raw.sources, output: raw.output };
 }
 
+function coverBeforeVideoTrack(mp4: Buffer): Buffer {
+  function boxes(bytes: Buffer) {
+    const result: Array<{ type: string; bytes: Buffer }> = [];
+    for (let offset = 0; offset < bytes.length;) {
+      const size = bytes.readUInt32BE(offset);
+      if (size < 8 || offset + size > bytes.length) throw new Error("Unexpected synthetic MP4 box size");
+      result.push({ type: bytes.toString("ascii", offset + 4, offset + 8), bytes: bytes.subarray(offset, offset + size) });
+      offset += size;
+    }
+    return result;
+  }
+  return Buffer.concat(boxes(mp4).map(box => {
+    if (box.type !== "moov") return box.bytes;
+    const children = boxes(box.bytes.subarray(8));
+    const cover = children.find(child => child.type === "udta");
+    if (!cover) throw new Error("The synthetic MP4 cover metadata is missing");
+    // FFprobe numbers streams in atom order. Move the cover ahead of trak
+    // within moov without changing box lengths or offsets outside moov.
+    return Buffer.concat([box.bytes.subarray(0, 8), cover.bytes, ...children.filter(child => child !== cover).map(child => child.bytes)]);
+  }));
+}
+
+it("renders and verifies motion from the actual video when an attached cover is the first stream", async () => {
+  const h = await harness(); roots.push(h.root);
+  const cover = await h.run(["-f", "lavfi", "-i", "color=c=yellow:s=64x64", "-frames:v", "1", "-c:v", "mjpeg"], "jpg");
+  const container = await h.run(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30:d=1.2", "-i", cover.path,
+    "-map", "1:v:0", "-map", "0:v:0", "-c:v:0", "copy", "-c:v:1", "libx264", "-disposition:v:0", "attached_pic", "-movflags", "+faststart"], "mp4");
+  const bytes = coverBeforeVideoTrack(container.bytes), path = join(h.workspace.inputs, "first-stream-is-cover.mp4");
+  await writeFile(path, bytes);
+  const probe = await h.runner.run({ executable: "ffprobe", argv: ["-v", "error", "-show_entries", "stream=index,width,height:stream_disposition=attached_pic", "-of", "json", path],
+    cwd: h.workspace.work, correlationId: context.correlationId, signal: context.signal, timeoutMs: 15000, logBudgetBytes: 16384 });
+  if (!probe.ok) throw new Error("Failed to inspect synthetic covered video");
+  expect(JSON.parse(probe.stdout).streams).toEqual([
+    { index: 0, width: 64, height: 64, disposition: { attached_pic: 1 } },
+    { index: 1, width: 160, height: 90, disposition: { attached_pic: 0 } },
+  ]);
+
+  const raw = imagePlan([imageBytes([20, 30, 40])]);
+  const artifact = artifactRefSchema.parse({ ...raw.sources[0]!.artifact, kind: "video", digest: digest(bytes) });
+  h.values.set(artifact.digest, bytes);
+  const inspected = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: artifact }, context);
+  if (inspected.kind !== "composition-source" || inspected.evidence.kind !== "video") throw new Error("Expected actual video evidence");
+  expect(inspected.evidence).toMatchObject({ width: 160, height: 90 });
+  expect(inspected.evidence.frames).toHaveLength(36);
+  raw.document.artifacts[0] = { ...raw.document.artifacts[0]!, kind: "video", content: artifact, digest: artifact.digest };
+  raw.document.shots[0]!.visual_motion = { kind: "native_video" };
+  raw.document.shots[0]!.visual_requirement = { motion: "required", description: "Visible source movement" };
+  raw.sources[0] = { original: { ...raw.sources[0]!.original, digest: artifact.digest }, artifact, evidence: inspected.evidence };
+
+  const output = await h.executor.execute(planComposition({ document: raw.document, sources: raw.sources, output: raw.output }), context);
+  if (output.kind !== "composition-artifact") throw new Error("Expected composition");
+  expect(output.evidence.video).toMatchObject({ width: 160, height: 90, frames: 30 });
+  expect(output.evidence.motion).toEqual([expect.objectContaining({ moving: true, compared_frames: 30 })]);
+}, 60_000);
+
 it("does not admit AAC terminal padding as authored source content", async () => {
   const h = await harness(); roots.push(h.root);
   const generated = await h.run(["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=0.99", "-c:a", "aac"], "m4a");
@@ -686,7 +749,7 @@ async function observeFittedGraph(
   expect(built.audioGraph).toBe("");
   let nextClip = 0, firstLabel = "";
   const lines = built.graph.split(";\n").map(line => {
-    const prefix = line.match(/^\[(\d+):v:0\]/u)?.[0];
+    const prefix = line.match(/^\[\d+:[vV]:0\]/u)?.[0];
     if (!prefix) return line;
     const clipIndex = nextClip++, clip = job.clips[clipIndex]!;
     const label = line.match(/\[(c\d+)\]$/u)?.[1];

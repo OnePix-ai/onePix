@@ -119,6 +119,30 @@ describe("exact FFprobe evidence", () => {
     expect(result.timing.videoExact?.stream_index).toBe(1);
   });
 
+  it("excludes attached cover pictures from both composition streams and their exact timing", async () => {
+    const cover = video(1, { codec_name: "mjpeg", disposition: { attached_pic: 1 }, nb_read_frames: "1" });
+    const audio = { index: 0, codec_type: "audio", codec_name: "mp3", channels: 2, sample_rate: "48000",
+      time_base: "1/48000", start_pts: 0, duration_ts: 48048, nb_read_frames: "42" };
+    const { adapter, run } = fixture([audio, cover]);
+    const composition = await adapter.inspect("/owned/track.mp3", { ...context, countFrames: true, excludeAttachedPictures: true });
+    expect(composition.probe.streams.map(stream => stream.codec_type)).toEqual(["audio"]);
+    expect(composition.timing.audioExact?.decoded_frames).toBe("42");
+    expect(composition.timing.videoExact).toBeUndefined();
+    expect(run.mock.calls[0]?.[0].argv.join(" ")).toContain("stream_disposition=attached_pic");
+
+    const ordinary = await adapter.inspect("/owned/track.mp3", context);
+    expect(ordinary.probe.streams.map(stream => stream.codec_type)).toEqual(["audio", "video"]);
+    expect(run.mock.calls[1]?.[0].argv.join(" ")).not.toContain("stream_disposition=attached_pic");
+  });
+
+  it("keeps the real video stream identity when a cover has a lower index", async () => {
+    const cover = video(0, { codec_name: "mjpeg", disposition: { attached_pic: 1 }, nb_read_frames: "1" });
+    const { adapter } = fixture([cover, video(2)]);
+    const result = await adapter.inspect("/owned/video.mp4", { ...context, countFrames: true, excludeAttachedPictures: true });
+    expect(result.probe.streams).toMatchObject([{ codec_type: "video", codec_name: "h264" }]);
+    expect(result.timing.videoExact).toMatchObject({ stream_index: 2, decoded_frames: "30" });
+  });
+
   it("pins the counting request before awaiting the process", async () => {
     const { adapter } = fixture();
     const mutable = { ...context, countFrames: false };

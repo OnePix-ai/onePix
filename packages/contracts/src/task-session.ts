@@ -456,6 +456,7 @@ export const taskSessionDetailViewSchema = z.object({
   creation_model_retry_available: z.literal(true).optional(),
   creation_model_unknown_stopped: z.literal(true).optional(),
   creation_resume_available: z.literal(true).optional(),
+  creation_composition_resume_available: z.literal(true).optional(),
   planning_failure: z.object({schema_version:z.literal(1),agent_session_id:taskSessionAgentAttemptIdSchema,original_request:taskSessionGenerateRequestSchema,error:agentPublicErrorSchema}).strict().optional(),
   project_id: projectIdSchema.optional(),
   revision: expectedRevisionSchema,

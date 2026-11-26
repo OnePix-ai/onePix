@@ -731,6 +731,96 @@ it.each(["settled", "interrupted", "foreign-owner", "in-flight"] as const)("repl
   }
 });
 
+it.each(["original", "adopts output", "changed work", "newer intent", "other operation", "foreign checkpoint"] as const)("continues only the stopped native composition under its original action (%s)", async variant => {
+  const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry;
+  const id=`task_session_${"c".repeat(26)}`,task=`task_${"c".repeat(26)}`,operationId="original_local_composition";
+  const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"c".repeat(26)}`,display_title:"Stopped soundtrack",output_policy:"global"});
+  const created=(await entry.sessions.get(id))!;
+  const document={...creationFixture(),id:created.document.id,revision:created.document.revision+1};
+  const execution_policy={schema_version:1,mode:"direct",submitted_input_revision:document.revision} as const;
+  await entry.sessions.reviseDocument({task_session_id:id,operation_id:"compose_authored_work",document,expected_revision:created.revision});
+  const initial=(await entry.sessions.get(id))!;
+  const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{schema_version:1,
+    intent:{execution_id:`creation_composition_${"a".repeat(64)}`,owner:{kind:"creation",admission_id:`compose_${"a".repeat(40)}`}},expected_owner_digest:"b".repeat(64)}});
+  const continuation_id="original_compose_turn",command={purpose:"export"};
+  const append=async(payload:Parameters<typeof entry.journal.append>[0]["payload"])=>{
+    const head=await entry.journal.readHead(id),sequence=head?.event_count??0;
+    return (await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`compose:${sequence}`,sequence,timestamp:f.now,
+      stage:"final",document_revision:document.revision,payload}),head?.revision??null)).event;
+  };
+  await append({type:"continuation.start",continuation_id,model_call_limit:2,tool_call_limit:1});
+  const model=await append({type:"model.request",continuation_id,resource_catalog:catalogFixture(),resource_context_issues:[],applied_resources:[]});
+  const decision=await append({type:"model.decision",continuation_id,request_event_id:model.event_id,
+    decision:{schema_version:2,type:"command",assistant_message:"Compose the soundtrack",tool:{id:"creation.compose",version:"1.0.0"},input:command}});
+  const action=await append({type:"action.intent",continuation_id,decision_event_id:decision.event_id,operation_id:operationId});
+  const originalInitialization=(await entry.initializations.get(id))!;
+  const source={kind:"stage",continuation_id,action_event_id:action.event_id,action_digest:digest(action),decision_event_id:decision.event_id,decision_digest:digest(decision),
+    command_input_digest:digest(command),model_digest:"a".repeat(64),execution_policy,
+    authorization:{kind:"initialization",operation_id:originalInitialization.operation_id,identity_digest:originalInitialization.identity_digest,approved_plan_revision:null}} as const;
+  const base=creationAdmissionSchema.parse({schema_version:2,task_id:task,task_session_id:id,operation_id:operationId,scope:"global",document,
+    input_revision:document.revision,resource_catalog_revision:0,resources:[],models:[],request,budget:{max_calls:8,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0},
+    intent_journal_revision:action.sequence+1,input_digest:digest(request),identity_digest:"a".repeat(64),admitted_at:f.now,source});
+  const admission=await entry.admissions.save({...base,identity_digest:digest(creationAdmissionIdentity(base))});
+  const operation={id:operationId,capability:"creation.compose",stage:"final",document_revision:document.revision,input_revision:document.revision,input_digest:admission.input_digest,
+    admission_digest:admission.identity_digest,command_input_digest:source.command_input_digest,resource_versions:document.resource_bindings,estimated_cost:admission.estimated_cost,
+    authorization:creationAdmissionAuthorization(admission),provider_id:"desktop_pipeline",provider_receipt:task,status:"unknown",
+    outcome:{status:"unknown",provider_receipt:task},created_at:f.now,updated_at:f.now,dispatched_at:f.now} as const;
+  const state={...initial,revision:initial.revision+1,document:variant==="changed work"?{...document,revision:document.revision+1}:document,
+    session:{...initial.session,current_stage:"final" as const,execution_policy},operations:[operation,
+      ...(variant==="other operation"?[{...operation,id:"other_operation",provider_receipt:"task_other",outcome:{status:"unknown" as const,provider_receipt:"task_other"}}]:[])]};
+  expect(await entry.sessions.store.save(state,initial.revision)).toBe(true);
+  await append({type:"action.observation",continuation_id,action_event_id:action.event_id,operation_id:operationId,status:"running",output:{provider_receipt:task}});
+  if(variant==="newer intent")await append({type:"user.message",text:"Replace the earlier soundtrack"});
+  const metadata=(await f.metadata.get(id))!;
+  expect(await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:[task]},metadata.revision)).toBe(true);
+  const error={code:"WORKFLOW_FAILED",message:"Original post-production stopped",retryable:false} as const;
+  f.runs.set(task,{schema_version:1,task_id:task,pipeline_id:"creation.compose",pipeline_version:"1.0.0",status:"failed",error,
+    provider_invocation_scope:"agent-interactive",created_at:f.now,updated_at:f.now,origin:{kind:"creation",task_session_id:id,operation_id:operationId}});
+  f.dependencies.checkpoints={load:async()=>({schema_version:1,task_id:variant==="foreign checkpoint"?"task_foreign":task,pipeline_id:"creation.compose",pipeline_version:"1.0.0",
+    completed_stage:"setup_environment",next_stage:"post_production",context:{schema_version:1,task_id:task,admitted:true,input:request.input,receipt_ref:null,output:null},
+    external_task_refs:{},original_request:request,request_sha256:admission.input_digest,updated_at:f.now})};
+  const finalVideo=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:task,kind:"video",digest:"c".repeat(64)});
+  const output={schema_version:1 as const,task_id:task,pipeline:{id:"creation.compose" as const,version:"1.0.0" as const},final_video:finalVideo,
+    thumbnail:artifactRefSchema.parse({schema_version:1,id:`art_${"i".repeat(26)}`,task_id:task,kind:"image",digest:"d".repeat(64)}),
+    receipt_ref:resourceRefSchema.parse({schema_version:1,id:`res_${"r".repeat(26)}`,task_id:task,digest:"e".repeat(64)}),
+    work:{id:document.id,revision:document.revision,digest:digest(document)},variant:{id:"authored",revision:0,purpose:"export" as const,policy_version:"composition-v1"},
+    probe:{format:{duration:20,format_name:"mp4"},streams:[{codec_type:"video",codec_name:"h264",width:1080,height:1920}]},evidence:{}};
+  const {creationCompositionOutputSchema}=await import("@onepix/pipelines/creation-composition");
+  const {taskEventRecordSchema}=await import("@onepix/domain");
+  const verify=vi.fn(async(_owner:unknown,original:unknown)=>creationCompositionOutputSchema.parse(original));
+  f.dependencies.composition={verify};
+  f.dependencies.events={read:async taskId=>taskId===task&&f.runs.get(task)?.status==="completed"?[taskEventRecordSchema.parse({schema_version:1,task_id:task,
+    journal_sequence:0,kind:"pipeline",event:{schema_version:1,sequence:0,timestamp:f.now,type:"pipeline.completed",output}})]:[]};
+  const resume=vi.fn(async(taskId:string)=>{
+    const run=f.runs.get(taskId)!;
+    f.runs.set(taskId,{...run,updated_at:"2026-09-07T00:00:01Z",...(variant==="adopts output"?{status:"completed",error:undefined}:{})});
+  });
+  f.dependencies.kernel.resume=resume;
+  const continuation=vi.spyOn(entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+  const control={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"d".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision};
+  const resumable=variant==="original"||variant==="adopts output";
+  expect((await service.get({schema_version:1,task_session_id:id})).creation_composition_resume_available).toBe(resumable?true:undefined);
+  await service.creationContinue(control);
+  if(resumable){
+    expect(resume).toHaveBeenCalledExactlyOnceWith(task);
+    expect(continuation).not.toHaveBeenCalled();
+    await f.service().creationContinue(control);
+    expect(resume).toHaveBeenCalledOnce();
+    expect((await entry.journal.page(id)).items.filter(event=>event.payload.type==="local.production.resume.accepted")).toHaveLength(1);
+  }else expect(resume).not.toHaveBeenCalled();
+  if(variant==="adopts output"){
+    expect(verify).toHaveBeenCalledWith(admission,output,expect.any(AbortSignal));
+    const completed=(await entry.sessions.get(id))!;
+    expect(completed.session.phase).toBe("completed");
+    expect(completed.operations).toMatchObject([{id:operationId,status:"succeeded",outcome:{provider_receipt:task,artifacts:[finalVideo]}}]);
+    expect(completed.document).toMatchObject({revision:document.revision+1,artifacts:expect.arrayContaining([expect.objectContaining({content:finalVideo})])});
+    expect((await entry.journal.readHead(id))?.continuation?.status).toBe("finished");
+  }
+  expect(f.starts).toEqual([]);
+  expect(await entry.admissions.get(operationId)).toEqual(admission);
+});
+
 it("resumes the original producer task after its stage confirmation",async()=>{
  const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"u".repeat(26)}`,task=`task_${"u".repeat(26)}`;
  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"u".repeat(26)}`,display_title:"Producer review",output_policy:"global",creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["asset-preparation"],budget:{max_calls:4,cost_policy:{kind:"unknown_allowed"}}}});
