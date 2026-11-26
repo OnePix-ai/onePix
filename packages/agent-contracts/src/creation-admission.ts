@@ -181,6 +181,7 @@ export const creationInitializationSchema = bounded(z.object({
 export const creationIntentGrantSchema = bounded(z.object({
   ...initializationFields,
   retained_final_composition: z.literal(true).optional(),
+  retained_final_audio_base: z.object({document_revision:revision,document_digest:digest}).strict().optional(),
   retained_resource_readiness:z.object({owner:z.object({kind:z.enum(["initialization","intent"]),operation_id:id,identity_digest:digest}).strict(),operation_id:id,document_revision:revision}).strict().optional(),
   creation_authorization: creationAuthorizationSchema,
   schema_version:z.literal(2), identity_digest:digest, request_digest:digest,
@@ -191,7 +192,10 @@ export const creationIntentGrantSchema = bounded(z.object({
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch").refine(value =>
   !value.retained_final_composition || value.document.work_kind === "video" && value.execution_policy.mode === "plan_review" &&
     value.execution_policy.approved_plan_revision === null && value.creation_authorization.capabilities.includes("creation.compose"),
-"retained_final_composition_requires_local_intent"));
+"retained_final_composition_requires_local_intent").refine(value =>
+  !value.retained_final_audio_base || value.retained_final_composition === true &&
+    value.retained_final_audio_base.document_revision < value.document.revision,
+"retained_final_audio_base_requires_earlier_composition"));
 export type CreationIntentGrantV2 = z.infer<typeof creationIntentGrantSchema>;
 
 export type CreationInitializationInput = z.infer<typeof creationInitializationInputSchema>;

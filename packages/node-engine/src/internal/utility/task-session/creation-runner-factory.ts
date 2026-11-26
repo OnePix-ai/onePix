@@ -17,7 +17,8 @@ import { assertSkillTrialCaseInput, type TrialCommandInputValidator } from "../r
 import { currentCreationIntent, intentDigest } from "./creation-intent.js";
 import { FileCreationIntentStore, FileSkillEvaluationTrialStore } from "@onepix/persistence";
 import type { CreationIntentGrantV2 } from "@onepix/agent-contracts";
-import { DesktopCreationLiveStage } from "./creation-live-stage.js";
+import { DesktopCreationLiveStage, matchesRetainedAudioDelta } from "./creation-live-stage.js";
+import { retainedFinalAudioBase } from "./creation-retained-final-audio.js";
 import { requireResolvedCreationSelections } from "./creation-resources.js";
 import { z } from "zod";
 import { FileCreationModelPinStore } from "@onepix/persistence";
@@ -26,7 +27,7 @@ import { createHash } from "node:crypto";
 import { createCreationContextCommandDefinitions, CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
 import { CreationModelNotDispatchedError, canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
 import { NativeFsGuardClientError } from "../../native-fs-guard/client.js";
-import { currentTaskComposition,creatorResearchActionTimeoutMs, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { currentTaskComposition,creatorResearchActionTimeoutMs, isConversationRecoveryRequest, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV2, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { SkillManifestV1 } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
@@ -540,7 +541,41 @@ export class DesktopCreationRunnerFactory {
             const currentMessage = turn.current_user_request;
             const messageImages = inlineMessage && currentMessage && currentMessage.event_id === inlineMessage.event_id &&
               currentMessage.sequence === inlineMessage.sequence ? inlineMessage.images : undefined;
-            return await model.decisions.decide(turn, messageImages ? { ...options, message_images: messageImages } : options);
+            const decision = await model.decisions.decide(turn, messageImages ? { ...options, message_images: messageImages } : options);
+            if (decision.type !== "reply" || decision.planning_intent !== "ready" || cursor?.conversation || cursor?.phase_feedback ||
+                !intent?.grant.retained_final_composition ||
+                !intent.grant.creation_authorization?.capabilities.includes("creation.compose") ||
+                currentMessage?.event_id !== intent.user.event_id || turn.phase !== "working" ||
+                turn.current_stage !== "final" || turn.review_state?.pending_review || turn.document.work_kind !== "video" ||
+                turn.execution_policy.mode !== "plan_review" || turn.execution_policy.approved_plan_revision !== null) return decision;
+
+            // An earlier failed edit may already contain music. Resume that saved
+            // edit on an explicit continuation, or when this request edits it again.
+            const intentDocument = intent.grant.document;
+            if (intent.grant.retained_final_audio_base && !isConversationRecoveryRequest(currentMessage.text) &&
+                (intentDocument.work_kind !== "video" || !matchesRetainedAudioDelta(intentDocument, turn.document))) return decision;
+
+            const retained = await retainedFinalAudioBase(entry, intent.grant);
+            if (!retained || !matchesRetainedAudioDelta(retained, turn.document)) return decision;
+            if (!turn.tools.some(({tool}) => tool.id === "creation.compose" && tool.version === "1.0.0")) return {...decision, planning_intent:"none"};
+
+            // A failed preparation can precede the operation receipt. Check the
+            // original journal before routing another export of the same edit.
+            const exportDecisions = new Set<string>();
+            let attempted = false;
+            await entry.journal.visit(id, event => {
+              if (event.sequence <= intent.activation.sequence || event.document_revision !== turn.document.revision) return;
+              const p = event.payload;
+              if (p.type === "model.decision" && p.decision.type === "command" && p.decision.tool.id === "creation.compose" &&
+                  p.decision.input && typeof p.decision.input === "object" && !Array.isArray(p.decision.input) &&
+                  p.decision.input.purpose === "export") exportDecisions.add(event.event_id);
+              if (p.type === "action.intent" && exportDecisions.has(p.decision_event_id)) attempted = true;
+            });
+            options.signal.throwIfAborted();
+            if (attempted) return {...decision, planning_intent:"none"};
+
+            return {schema_version:2, type:"command", tool:{id:"creation.compose",version:"1.0.0"}, input:{purpose:"export"},
+              assistant_message:turn.document.brief.language.startsWith("zh") ? "使用现有画面和已保存的配乐进行本地合成。" : "Compose the existing footage with the saved soundtrack locally."};
           } catch(error) {
             let admission:ReturnType<DesktopCreationEntry["recoveryAdmission"]>;
             try {admission=entry.recoveryAdmission();} catch {/* Admission itself may be unavailable. */}

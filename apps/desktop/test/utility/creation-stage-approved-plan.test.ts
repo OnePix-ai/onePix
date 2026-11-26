@@ -5,12 +5,20 @@ import {catalogFixture} from "../../../../packages/agent-contracts/test/creation
 import {authenticateCreationPreparationOwner} from "../../src/utility/resources/creation-preparation-owner.js";
 import {assertProductionPhaseIntent} from "../../src/utility/composition/production-phase-intent.js";
 import {createStandardInput,type CreationStateV2} from "@onepix/application";
-import {templateBundleRefSchema} from "@onepix/domain";
+import {artifactRefSchema,templateBundleRefSchema,type VideoCreationDocumentV2} from "@onepix/domain";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 import {compositionDigest as digest} from "../../src/utility/media/creation-composition-authority.js";
 import {DesktopCreationLiveStage} from "../../src/utility/task-session/creation-live-stage.js";
 
 afterEach(()=>vi.restoreAllMocks());
+const musicSource = {id:"new_score",revision:0};
+const musicArtifact: VideoCreationDocumentV2["artifacts"][number] = {
+ ...musicSource,kind:"audio",digest:"b".repeat(64),dependencies:[],
+ content:artifactRefSchema.parse({schema_version:1,id:`art_${"b".repeat(26)}`,task_id:"task_music",kind:"audio",digest:"b".repeat(64)}),
+};
+function musicTrack(id:string, artifact: {id:string;revision:number}, locked=false): VideoCreationDocumentV2["audio_tracks"][number] {
+ return {id,role:"music",locked,clips:[{id:`${id}_clip`,artifact,start_frame:0,duration_frames:100,source_in_frame:0,gain:0.35}]};
+}
 function fixture(defect="",project=false){
  const project_id=`project_${"p".repeat(26)}`,ownership=project?{scope:"project" as const,project_id}:{scope:"global" as const};
  const id=`task_session_${"a".repeat(26)}`,now="2026-10-26T00:00:00Z",document=creationFixture(),policy={schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:4};document.revision=1;document.continuity={schema_version:1,requirements:[],visual_pins:[],voice_pins:[]};
@@ -30,23 +38,39 @@ function fixture(defect="",project=false){
  if(defect==="approval")state.receipts[1]!.command_identity="0".repeat(64);
  if(defect==="profile"){(current.admission.request.input as Record<string,unknown>).text_selection={provider_id:"foreign",profile_id:`provider_profile_${"z".repeat(26)}`,model_id:"foreign"};}
  const events:unknown[]=[];
+ let retainedFinal:VideoCreationDocumentV2|undefined;
  if(defect==="wrong-intent"){
   const grantInput={...initialInput,operation_id:"new_intent",user_event_id:"intent_user",initial_message:"New scope",original_owner:{source:"initialization",operation_id:initial.operation_id,identity_digest:initial.identity_digest}},grant={...grantInput,schema_version:2,created_at:now,identity_digest:digest(grantInput)};
   events.push({sequence:11,event_id:"intent_user",payload:{type:"user.message",text:grant.initial_message}},{sequence:12,event_id:"activation",payload:{type:"control.notice",text:`Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`}});vi.spyOn(FileCreationIntentStore.prototype,"get").mockResolvedValue(grant as never);
  }
- if(defect==="local-recompose"||defect==="delivery-rate"){
+ if(["local-recompose","delivery-rate","audio-only","audio-without-retained-proof","audio-retained-history","audio-changed-history"].includes(defect)){
   const execution_policy={schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null};
-  const grantInput={...initialInput,operation_id:"new_intent",user_event_id:"intent_user",initial_message:"Give the opening title a larger font",document:structuredClone(document),execution_policy,retained_final_composition:true as const,creation_authorization:{...initialInput.creation_authorization,capabilities:["creation.compose","standard"]},original_owner:{source:"initialization",operation_id:initial.operation_id,identity_digest:initial.identity_digest}};
+  const audio=defect.startsWith("audio-"),historical=defect.endsWith("-history");
+  if(audio){
+   document.audio_tracks.push(musicTrack("locked_score",{id:"local_video",revision:0},true));
+   document.audio_tracks.push({...musicTrack("original_sound",{id:"local_video",revision:0}),role:"source"});
+  }
+  const before=structuredClone(document);
+  document.revision++;
+  if(defect==="delivery-rate")document.delivery_fps={numerator:24000,denominator:1001};
+  else if(audio){
+   document.artifacts.push(structuredClone(musicArtifact));
+   document.audio_tracks.push(musicTrack("score",musicSource));
+  }
+  else document.style_selection={schema_version:1,title_typography:{size_px:72}};
+  if(historical){
+   retainedFinal=structuredClone(before);
+   if(defect==="audio-changed-history")retainedFinal.brief.title="Tampered history";
+  }
+  const grantInput={...initialInput,operation_id:"new_intent",user_event_id:"intent_user",initial_message:audio?"Keep the picture and add music":"Give the opening title a larger font",document:historical?structuredClone(document):before,execution_policy,...(defect==="audio-without-retained-proof"?{}:{retained_final_composition:true as const}),...(historical?{retained_final_audio_base:{document_revision:before.revision,document_digest:digest(before)}}:{}),creation_authorization:{...initialInput.creation_authorization,capabilities:["creation.compose","standard"]},original_owner:{source:"initialization",operation_id:initial.operation_id,identity_digest:initial.identity_digest}};
   const grant={...grantInput,schema_version:2,created_at:now,identity_digest:digest(grantInput)};
   events.push({sequence:11,event_id:"intent_user",payload:{type:"user.message",text:grant.initial_message}},{sequence:12,event_id:"activation",payload:{type:"control.notice",text:`Creation intent grant: ${grant.operation_id} ${grant.identity_digest}`}});
   vi.spyOn(FileCreationIntentStore.prototype,"get").mockResolvedValue(grant as never);
   (state as {session:{execution_policy:CreationStateV2["session"]["execution_policy"]}}).session.execution_policy=execution_policy;
-  document.revision++;
-  if(defect==="delivery-rate")document.delivery_fps={numerator:24000,denominator:1001};
-  else document.style_selection={schema_version:1,title_typography:{size_px:72}};
  }
  vi.spyOn(FileWorkspaceOwnerStore.prototype,"get").mockResolvedValue({original_sha256:initial.identity_digest,scope:project?{kind:"project",project_id}:{kind:"global"},task_id:"task_owner"} as never);
- const entry={dependencies:{root:"/private/tmp/onepix-current-approved",metadata:{get:async()=>metadata}},initializations:{get:async()=>initial},planning:{getBinding:async(agent:string)=>agent===old.binding.agent_session_id?old.binding:current.binding},admissions:{get:async(operation:string)=>records.find(record=>record.operation_id===operation)},journal:{visit:async(_id:string,visit:(event:unknown)=>void)=>events.forEach(visit)}};
+ const sessions={get:async(sessionId:string)=>sessionId===id?state:undefined,store:{getDocument:async(sessionId:string,revision:number)=>sessionId===id&&retainedFinal?.revision===revision?retainedFinal:undefined}};
+ const entry={dependencies:{root:"/private/tmp/onepix-current-approved",metadata:{get:async()=>metadata}},initializations:{get:async()=>initial},planning:{getBinding:async(agent:string)=>agent===old.binding.agent_session_id?old.binding:current.binding},admissions:{get:async(operation:string)=>records.find(record=>record.operation_id===operation)},journal:{visit:async(_id:string,visit:(event:unknown)=>void)=>events.forEach(visit)},sessions};
  return{stage:new DesktopCreationLiveStage(entry as never,{} as never),state:state as never,current,metadata};
 }
 it.each(["local-recompose","delivery-rate"])("grants only local recomposition before approval with adopted media (%s)",async defect=>{
@@ -58,6 +82,72 @@ it.each(["local-recompose","delivery-rate"])("grants only local recomposition be
  if(changed.document.work_kind!=="video")throw Error("Expected video fixture");
  changed.document.timeline.clips[0]!.source_in_frame++;
  await expect(h.stage.authorization(changed,"compose")).rejects.toThrow("creation_stage_plan_not_approved");
+});
+
+it("admits a music-only successor for local composition under the retained-final grant",async()=>{
+ const h=fixture("audio-only");
+ await expect(h.stage.authorization(h.state,"compose")).resolves.toMatchObject({
+  grant:{preplan_composition:true,approved_plan_revision:null,capabilities:["creation.compose"]},
+ });
+ await expect(h.stage.authorization(h.state)).rejects.toThrow("creation_stage_plan_not_approved");
+});
+
+it("still requires a retained-final grant to add music without a new approval",async()=>{
+ const h=fixture("audio-without-retained-proof");
+ await expect(h.stage.authorization(h.state,"compose")).rejects.toThrow("creation_stage_plan_not_approved");
+});
+
+it("can lock a new music track while retaining the original locked tracks and media",async()=>{
+ const h=fixture("audio-only"),state:CreationStateV2=h.state;
+ if(state.document.work_kind!=="video")throw Error("Expected video fixture");
+ state.document.audio_tracks[2]!.locked=true;
+ await expect(h.stage.authorization(state,"compose")).resolves.toMatchObject({grant:{preplan_composition:true}});
+});
+
+it("accepts a different order for the same exact retained artifact inventory",async()=>{
+ const h=fixture("audio-only"),state:CreationStateV2=h.state;
+ state.document.artifacts.reverse();
+ await expect(h.stage.authorization(state,"compose")).resolves.toMatchObject({grant:{preplan_composition:true}});
+});
+
+it("uses the verified earlier final when retrying a saved soundtrack edit",async()=>{
+ const h=fixture("audio-retained-history");
+ await expect(h.stage.authorization(h.state,"compose")).resolves.toMatchObject({grant:{preplan_composition:true}});
+});
+
+it.each(["audio-retained-history","audio-changed-history"])("does not use soundtrack recovery authority for a later title edit (%s)",async defect=>{
+ const h=fixture(defect),state:CreationStateV2=h.state;
+ if(state.document.work_kind!=="video")throw Error("Expected video fixture");
+ state.document.revision++;
+ state.document.style_selection={schema_version:1,title_typography:{size_px:72}};
+ await expect(h.stage.authorization(state,"compose")).rejects.toThrow("creation_stage_plan_not_approved");
+});
+
+it("refuses to compose against a changed historical reference",async()=>{
+ const h=fixture("audio-changed-history");
+ await expect(h.stage.authorization(h.state,"compose")).rejects.toThrow("creation_stage_plan_not_approved");
+});
+
+const invalidAudioSuccessors: [string, (document: VideoCreationDocumentV2) => void][] = [
+ ["changes the opening title", document => { document.brief.title="Another film"; }],
+ ["trims the existing visual", document => { document.timeline.clips[0]!.source_in_frame++; }],
+ ["changes locked music", document => { document.audio_tracks[0]!.clips[0]!.gain=0.5; }],
+ ["changes the source audio", document => { document.audio_tracks[1]!.clips[0]!.gain=0.5; }],
+ ["replaces a retained artifact", document => { document.artifacts[0]!.dependencies=[musicSource]; }],
+ ["adds an unused artifact", document => { document.artifacts.push({...musicArtifact,id:"unreferenced_score"}); }],
+ ["adds a non-audio source", document => {
+  const video=document.artifacts.find(artifact=>artifact.kind==="video")!;
+  document.artifacts.push({...video,id:"new_video"});
+  document.audio_tracks[2]!.clips[0]!.artifact={id:"new_video",revision:0};
+  document.artifacts.splice(document.artifacts.findIndex(artifact=>artifact.id===musicSource.id),1);
+ }],
+];
+
+it.each(invalidAudioSuccessors)("refuses pre-approval composition when a soundtrack edit also %s",async(_label,alter)=>{
+ const h=fixture("audio-only"),state:CreationStateV2=h.state;
+ if(state.document.work_kind!=="video")throw Error("Expected video fixture");
+ alter(state.document);
+ await expect(h.stage.authorization(state,"compose")).rejects.toThrow("creation_stage_plan_not_approved");
 });
 
 it("selects the current immutable approved bundle when historical roots reuse the same numeric revision",async()=>{

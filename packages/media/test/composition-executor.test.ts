@@ -325,6 +325,44 @@ it("renders finite music without narration and records rational audio sample ext
   expect(result.evidence.audio!.terminal_padding_samples).toBeLessThan(1024);
 }, 60_000);
 
+it("adds a soundtrack to retained visuals without changing decoded video frames", async () => {
+  const h = await harness(); roots.push(h.root);
+  const images = [imageBytes([180, 0, 0]), imageBytes([0, 0, 180])];
+  const original = imagePlan(images);
+  original.sources.forEach((source, index) => h.values.set(source.artifact.digest, images[index]!));
+  const network = vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("Composition must use local sources"));
+  try {
+    const before = await h.executor.execute(original.job, context);
+    if (before.kind !== "composition-artifact") throw new Error("Expected original composition");
+    expect(before.evidence.audio).toBeNull();
+
+    const revision: CompositionPlanInput = {
+      document: { ...structuredClone(original.document), revision: original.document.revision + 1 },
+      sources: [...original.sources],
+      output: { ...original.output, id: `art_${"m".repeat(26)}` },
+    };
+    await addAudio(h, revision);
+    const after = await h.executor.execute(planComposition(revision), context);
+    if (after.kind !== "composition-artifact") throw new Error("Expected composition with music");
+    expect(after.evidence.sources.filter(source => source.artifact.kind !== "audio")).toEqual(before.evidence.sources);
+    expect(after.evidence.audio).toMatchObject({ content_samples: 96000, sample_rate: 48000, channels: 2 });
+
+    const frameHashes = async (bytes: Uint8Array, name: string) => {
+      const path = join(h.workspace.inputs, `${name}.mp4`);
+      await writeFile(path, bytes);
+      const { bytes: hashes } = await h.run(["-i", path, "-map", "0:v:0", "-f", "framemd5"], "framemd5");
+      return hashes.toString().split("\n").filter(line => line.startsWith("0,"));
+    };
+    const originalFrames = await frameHashes(h.published.get(before.artifact.digest)!, "retained-original");
+    const output = h.published.get(after.artifact.digest)!;
+    expect(originalFrames).toHaveLength(60);
+    expect(await frameHashes(output, "retained-with-music")).toEqual(originalFrames);
+    const decoded = await decodeAudio(h, output, "retained-soundtrack");
+    expect(rms(decoded, 24000, 48000)).toBeCloseTo(0.0442, 2);
+    expect(network).not.toHaveBeenCalled();
+  } finally { network.mockRestore(); }
+}, 60_000);
+
 it.each([
   { fps: { numerator: 24, denominator: 1 }, frames: 25 },
   { fps: { numerator: 60000, denominator: 1001 }, frames: 60 },

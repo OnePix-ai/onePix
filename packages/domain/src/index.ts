@@ -364,6 +364,7 @@ export { managedReferenceSchema, type ManagedReference } from "./managed-resourc
 
 export { resourceActivitySchema, resourceActivityPayloadSchema, type ResourceActivity } from "./resource-activity.js";
 export {creationOperationDispositionSchema,creationProcessSummarySchema,type CreationProcessSummary} from "./creation-process-summary.js";
+export { isConversationRecoveryRequest } from "./conversation-recovery-request.js";
 
 export { creationManagementDirectText, hasCreationManagementIntent, isCreationResourceMaintenance, resourceManagementKindPatterns, resourceManagementActionPatterns } from "./resource-management-language.js";
 export {authoredSceneText,type AuthoredSceneText} from './creation-scene-text.js';

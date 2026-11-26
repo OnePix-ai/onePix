@@ -15,11 +15,10 @@ import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentO
 import { ConversationDetails } from "./ConversationDetails.js";
 import { ConversationSentTime, ConversationElapsed, useConversationClock } from "./ConversationMessageMeta.js";
 import { taskConversationTiming } from "./task-conversation-timing.js";
-import { isConversationRecoveryRequest } from "./conversation-recovery-request.js";
 import { requiresConversationDefaults } from "./creation-defaults.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
-import {currentTaskComposition, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
+import {currentTaskComposition, isConversationRecoveryRequest, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
 import {
   LoaderCircle,
   Play,

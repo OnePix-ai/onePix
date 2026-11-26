@@ -33,7 +33,8 @@ import { FileTaskSessionStore } from "@onepix/persistence";
 import { videoCreationDocumentSchema, taskRunSchema, taskSessionSchema, templateBundleRefSchema } from "@onepix/domain";
 import { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
 import * as factory from "../../src/utility/task-session/creation-runner-factory.js";
-import {DesktopCreationLiveStage} from "../../src/utility/task-session/creation-live-stage.js";
+import {createCreationComposeCommand,DesktopCreationLiveStage} from "../../src/utility/task-session/creation-live-stage.js";
+import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
 it.each(["ready","missing","storage","digest","later_metadata","stage_recipes"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
   const root = await mkdtemp(join(tmpdir(), "desktop-creator-"));
   const stageInputs:import("@onepix/agent-contracts").CreationExecutionInputsV1[]=[],original=DesktopCreationLiveStage.prototype.approvedExecutionRequest;
@@ -234,6 +235,65 @@ async function localFixture(options: { context?: Pick<import("@onepix/agent-cont
 const localPolicy=()=>({schema_version:1 as const,resource_mutations:[{id:"resources.knowledge.mutate" as const,version:"1.0.0" as const}],max_tool_calls:8,max_time_ms:300000});
 const reply=()=>({schema_version:2 as const,type:"reply" as const,assistant_message:"Done",rolling_summary:"Done"});
 const command=(id:string,input:import("@onepix/agent-contracts").JsonValue={})=>({schema_version:2 as const,type:"command" as const,tool:{id,version:"1.0.0" as const},input,assistant_message:"Use the local resource"});
+it.each(["ready", "question", "recover saved audio", "new edit after failure"] as const)("routes a saved soundtrack through local composition within the current request (%s)", async scenario => {
+  const {creationIntentGrantSchema} = await import("@onepix/agent-contracts");
+  const {FileCreationIntentStore, FileWorkspaceOwnerStore} = await import("@onepix/persistence");
+  const {intentDigest, intentNotice} = await import("../../src/utility/task-session/creation-intent.js");
+  const f = await localFixture({mode:"plan_review"});
+  try {
+    const initial = (await f.entry.initializations.get(f.id))!;
+    const state = (await f.entry.sessions.get(f.id))!;
+    const base = videoCreationDocumentSchema.parse({...creationFixture(), id:state.document.id, revision:1, resource_bindings:[]});
+    await f.entry.sessions.reviseDocument({task_session_id:f.id, operation_id:"retained_video", expected_revision:state.revision, document:base});
+    const retained = (await f.entry.sessions.get(f.id))!;
+    expect(await f.entry.sessions.store.save({...retained, revision:retained.revision+1, session:{...retained.session, current_stage:"final"}},retained.revision)).toBe(true);
+    const audio = {id:"saved_music",revision:0};
+    const document = videoCreationDocumentSchema.parse({...base, revision:base.revision+1,
+      artifacts:[...base.artifacts,{...audio,kind:"audio",digest:"b".repeat(64),dependencies:[],content:{schema_version:1,id:`art_${"b".repeat(26)}`,task_id:"task_music",kind:"audio",digest:"b".repeat(64)}}],
+      audio_tracks:[{id:"background", role:"music", locked:false, clips:[{id:"soundtrack", artifact:audio, start_frame:0, duration_frames:600, source_in_frame:0, gain:0.25}]}]});
+    const saveSoundtrack = async () => f.entry.sessions.reviseDocument({task_session_id:f.id, operation_id:"save_soundtrack", expected_revision:(await f.entry.sessions.get(f.id))!.revision, document});
+    const recoverSavedAudio = scenario === "recover saved audio" || scenario === "new edit after failure";
+    if(recoverSavedAudio) await saveSoundtrack();
+    const {schema_version:_schema, identity_digest:_identity, created_at:_created, ...original} = initial;
+    const metadata = (await f.metadata.get(f.id))!;
+    const agent_composition = {schema_version:3 as const, source_selections:{knowledge:[],skills:[]}};
+    await f.metadata.save({...metadata, revision:metadata.revision+1, agent_composition},metadata.revision);
+    const messages = {
+      "ready":"Add background music to the completed video", "question":"Add background music to the completed video",
+      "recover saved audio":"Continue creation", "new edit after failure":"Replace the ending with a new scene",
+    };
+    const proof = {...original, document:recoverSavedAudio?document:base,
+      ...(recoverSavedAudio?{retained_final_audio_base:{document_revision:base.revision,document_digest:intentDigest(base)}}:{}),
+      operation_id:"soundtrack_intent", user_event_id:"soundtrack_intent", request_digest:intentDigest("soundtrack"),
+      initial_message:messages[scenario], original_metadata:metadata, agent_composition, retained_final_composition:true,
+      original_owner:{source:"initialization", operation_id:initial.operation_id, identity_digest:initial.identity_digest},
+      creation_authorization:{schema_version:1, execution_policy:{mode:"plan_review"}, capabilities:["creation.compose","standard"], budget:{max_calls:2,cost_policy:{kind:"unknown_allowed"}}}};
+    const grant = await new FileCreationIntentStore(f.root).save(creationIntentGrantSchema.parse({...proof, schema_version:2, created_at:f.clock.now().toISOString(), identity_digest:intentDigest(proof)}));
+    const workspace = vi.spyOn(FileWorkspaceOwnerStore.prototype,"get").mockResolvedValue({original_sha256:initial.identity_digest, scope:{kind:"global"}} as never);
+    try {
+      await f.entry.controller.send({task_session_id:f.id,event_id:grant.user_event_id,text:grant.initial_message!});
+      await f.entry.controller.recordIntent({task_session_id:f.id,operation_id:"activate_soundtrack_intent",text:intentNotice(grant)});
+      if(!recoverSavedAudio) await saveSoundtrack();
+      f.state.commands = [createCreationComposeCommand()];
+      f.state.decide = async () => ({...reply(),planning_intent:scenario === "question" ? "none" : "ready"});
+      const result = await f.entry.controller.continue({task_session_id:f.id,continuation_id:"soundtrack_export",model_call_limit:6,tool_call_limit:6,signal:AbortSignal.timeout(80_000)});
+      const events = (await f.entry.journal.page(f.id)).items;
+      expect(result, JSON.stringify(events.map(event => event.payload))).toMatchObject({status:"yielded",reason:"reply"});
+      const compose = events.filter(event => event.payload.type === "model.decision" && event.payload.decision.type === "command" && event.payload.decision.tool.id === "creation.compose");
+      const shouldCompose = scenario === "ready" || scenario === "recover saved audio";
+      expect(compose).toHaveLength(shouldCompose ? 1 : 0);
+      if(shouldCompose) {
+        expect(compose[0]?.payload).toMatchObject({decision:{input:{purpose:"export"}}});
+        expect(f.turns.at(-1)?.observations).toContainEqual(expect.objectContaining({
+          tool:{id:"creation.compose",version:"1.0.0"},status:"failed",output:{reason:"creation_composition_host_unavailable"},
+        }));
+        expect(events.at(-3)?.payload).toMatchObject({type:"model.decision",decision:{type:"reply",planning_intent:"none"}});
+      } else if (scenario === "new edit after failure") {
+        expect(events.at(-3)?.payload).toMatchObject({type:"model.decision",decision:{type:"reply",planning_intent:"ready"}});
+      }
+    } finally { workspace.mockRestore(); }
+  } finally { await f.close(); }
+},90_000);
 it.each(["exact failure", "foreign run", "stale work", "unverified completion"] as const)(
   "projects only the current native outcome into an authorized turn: %s", async condition => {
     const f = await localFixture({mode:"direct"});

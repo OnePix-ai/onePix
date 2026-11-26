@@ -6,7 +6,7 @@ import {afterEach,expect,it,vi} from "vitest";
 import {z} from "zod";
 import {assetPreparationCapabilityId,buildProductionPlan,canonicalCreationValue,createStandardInput,defaultProductionPhasePolicy,productionPhaseTargets,shortDramaPipelineInputSchema,type ArtifactStore} from "@onepix/application";
 import {agentGoalRequestSchema,agentPlanBundleSchema,agentSessionSchema,defaultCreationLocalToolPolicy} from "@onepix/agent-contracts";
-import {artifactRecordSchema,pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storyboardSchema,taskEventRecordSchema,templateBundleRefSchema,videoCreationDocumentSchema,type ArtifactRecord,type PipelineCheckpointV1,type TaskRunV1} from "@onepix/domain";
+import {artifactRecordSchema,artifactRefSchema,pipelineCheckpointSchema,pipelineRequestSchema,resourceRefSchema,storyboardSchema,taskEventRecordSchema,templateBundleRefSchema,videoCreationDocumentSchema,type ArtifactRecord,type PipelineCheckpointV1,type TaskRunV1} from "@onepix/domain";
 import {FileAgentSessionStore,FileCreationIntentStore,FilePipelineRunCompositionStore,FileTaskSessionStore} from "@onepix/persistence";
 import {DesktopCreationCompositionAuthority} from "../../src/utility/media/creation-composition-authority.js";
 import {createProfileFromTemplate,createProviderConfigSnapshot} from "@onepix/provider-adapters";
@@ -21,6 +21,8 @@ import {productionAuthoringFixture} from "../../../../packages/application/test/
 
 const roots:string[]=[],now="2026-11-08T00:00:00.000Z",clock={now:()=>new Date(now)},signal=()=>new AbortController().signal;
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+const legacyAudioSelection={schema_version:3 as const,source_selections:{knowledge:[],skills:[]}};
+const legacyAudioAuthorization={schema_version:1 as const,execution_policy:{mode:"plan_review" as const},capabilities:["creation.compose" as const],budget:{max_calls:8,cost_policy:{kind:"unknown_allowed" as const}}};
 afterEach(async()=>{vi.restoreAllMocks();await Promise.all(roots.splice(0).map(root=>rm(root,{recursive:true,force:true})));});
 
 const speechSelection={profile_id:"provider_profile_01jv0000000000000000000000",provider_id:"volcengine-ark",model_id:"speech-original"};
@@ -63,11 +65,19 @@ function failedPreparationEvents(taskId:string) {
  return events.map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,kind:"pipeline",task_id:taskId,journal_sequence:sequence,
   event:{...(event as object),schema_version:1,sequence,timestamp:now}}));
 }
-async function fixture(withSpeech:boolean|"video"|"image"|"alternate-image"=false,pipeline:"short-drama"|"standard"="short-drama"){
+async function fixture(withSpeech:boolean|"video"|"image"|"alternate-image"=false,pipeline:"short-drama"|"standard"="short-drama",legacyAudio=false){
  const root=await mkdtemp(join(tmpdir(),"onepix-setup-recovery-"));roots.push(root);
  const useImage=withSpeech==="image"||withSpeech==="alternate-image",selectedImage=withSpeech==="alternate-image"?alternateImageSelection:imageSelection;
  const sessions=new FileAgentSessionStore(root),metadata=new FileTaskSessionStore(root),runs=new Map<string,TaskRunV1>(),snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:withSpeech==="video"?[videoProfile()]:useImage?[imageProfile(selectedImage)]:withSpeech?[speechProfile()]:[],defaults:{},agent_defaults:{}}),pins:unknown[]=[],resume=vi.fn(async(task:string)=>{runs.set(task,{...runs.get(task)!,status:"running"});}),accepted=vi.fn(async()=>{}),verifyInput=vi.fn(async()=>{throw Error("No produced media to verify at setup");});let starts=0;
- const document=videoCreationDocumentSchema.parse({...productionFixture().document,revision:2}),dramaInput=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());dramaInput.work={id:document.id,revision:document.revision,digest:hash(document)};
+ const film=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:"task_completed_film",kind:"video",digest:hash("prior film")});
+ const music=artifactRefSchema.parse({schema_version:1,id:`art_${"m".repeat(26)}`,task_id:"task_music_source",kind:"audio",digest:hash("music")});
+ const initialDocument=videoCreationDocumentSchema.parse({...productionFixture().document,revision:0});
+ const priorFilm=videoCreationDocumentSchema.parse({...initialDocument,revision:1,artifacts:[...initialDocument.artifacts,{id:"final_video",revision:0,kind:"video",digest:film.digest,content:film,dependencies:[]}]});
+ const document=videoCreationDocumentSchema.parse({...legacyAudio?priorFilm:initialDocument,revision:2,...(legacyAudio?{
+  artifacts:[...priorFilm.artifacts,{id:"background_music",revision:0,kind:"audio",digest:music.digest,content:music,dependencies:[]}],
+  audio_tracks:[...priorFilm.audio_tracks,{id:"soundtrack",role:"music",locked:false,clips:[{id:"music_clip",artifact:{id:"background_music",revision:0},start_frame:0,duration_frames:30,source_in_frame:0,gain:0.5}]}],
+ }:{})});
+ const dramaInput=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());dramaInput.work={id:document.id,revision:document.revision,digest:hash(document)};
  if(useImage){
   dramaInput.asset_preparation.image={route_id:"reference-image",selection:selectedImage};
   dramaInput.storyboard={route_id:"reference-image",selection:selectedImage};
@@ -84,8 +94,30 @@ async function fixture(withSpeech:boolean|"video"|"image"|"alternate-image"=fals
   kernel:{cancel:async()=>{},resume,startWithAcceptance:(task_id,request,options)=>{starts++;runs.set(task_id,{schema_version:1,task_id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running",created_at:now,updated_at:now,provider_invocation_scope:options!.provider_invocation_scope!,origin:options!.origin!});return{accepted:Promise.resolve(),completion:Promise.resolve()};}},
  };
  const entry=new DesktopCreationEntry(dependencies),workspace=(await dependencies.workspaces.load(taskId))!,id=await entry.bind(taskId,workspace);
- await entry.controller.create({operation_id:"initialize",task_session_id:id,kind:"agent",display_title:"Approved film",output_policy:"global",scope:"global",document:{...document,revision:0},execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null},resource_catalog_revision:0,resources:[],models:[],local_tool_policy:defaultCreationLocalToolPolicy,budget:{max_calls:8,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}});
- for(const revision of [1,2])await entry.sessions.reviseDocument({task_session_id:id,expected_revision:(await entry.sessions.get(id))!.revision,operation_id:`author_revision_${revision}`,document:{...document,revision}});
+ await entry.controller.create({operation_id:"initialize",task_session_id:id,kind:"agent",display_title:"Approved film",output_policy:"global",scope:"global",document:initialDocument,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:legacyAudio?0:null},resource_catalog_revision:0,resources:[],models:[],local_tool_policy:defaultCreationLocalToolPolicy,budget:{max_calls:8,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},
+  ...(legacyAudio?{agent_composition:legacyAudioSelection,creation_authorization:legacyAudioAuthorization}:{})});
+ if(legacyAudio){
+  const state=(await entry.sessions.get(id))!,priorOperation="prior_film";
+  state.operations.push({id:priorOperation,stage:"brief",document_revision:0,input_revision:0,input_digest:"a".repeat(64),capability:"short-drama",
+   provider_id:"desktop_pipeline",provider_receipt:film.task_id,resource_versions:[],estimated_cost:{kind:"unknown"},
+   authorization:{input_revision:0,approved_plan_revision:0,max_calls:8,max_cost_microunits:0},status:"succeeded",
+   outcome:{status:"succeeded",provider_receipt:film.task_id,artifacts:[film]},created_at:now,updated_at:now,dispatched_at:now});
+  await entry.sessions.store.save({...state,revision:state.revision+1},state.revision);
+  const receipt=createHash("sha256").update(JSON.stringify(priorOperation)).digest("hex");
+  await entry.sessions.adoptCompletedDocument({task_session_id:id,operation_id:`adopt_${receipt}`,expected_revision:state.revision+1,document:priorFilm,pipeline_operation_id:priorOperation});
+  runs.set(film.task_id,{schema_version:1,task_id:film.task_id,pipeline_id:"short-drama",pipeline_version:"1.0.0",status:"completed",created_at:now,updated_at:now,provider_invocation_scope:"agent-interactive",origin:{kind:"creation",task_session_id:id,operation_id:priorOperation}});
+ }else{
+  await entry.sessions.reviseDocument({task_session_id:id,expected_revision:(await entry.sessions.get(id))!.revision,operation_id:"author_revision_1",document:{...document,revision:1}});
+ }
+ await entry.sessions.reviseDocument({task_session_id:id,expected_revision:(await entry.sessions.get(id))!.revision,operation_id:"author_revision_2",document});
+ if(legacyAudio){
+  const state=(await entry.sessions.get(id))!,current=(await metadata.get(id))!;
+  const attempt=await entry.planning.saveAttempt({schema_version:2,operation_id:"soundtrack_planning",task_session_id:id,scope:"global",document,
+   input_revision:document.revision,aggregate_revision:state.revision,metadata_revision:current.revision,resource_catalog_revision:state.session.resource_catalog_revision,
+   journal_revision:(await entry.journal.readHead(id))?.revision??null,request_digest:hash(bundle.execution_request),created_at:now});
+  await entry.planning.saveBinding({schema_version:2,attempt,agent_session_id:bundle.agent_session_id,plan_id:bundle.plan_id,
+   bundle_digest:bundle.bundle_digest,context_digest:bundle.context_digest,created_at:now});
+ }
  const goal=agentGoalRequestSchema.parse({schema_version:1,goal:"Create the approved film",budget,desired_artifact_kinds:["video"],preferred_pipeline:{id:pipeline,version:"1.0.0"},capability_requirements:[pipeline],constraints:{},context_scopes:[],prompt_version:"1.0.0",skill_set_version:"1.0.0"}),reviewed=agentSessionSchema.parse({schema_version:1,agent_session_id:bundle.agent_session_id,goal_request:goal,bundle,revision:0,status:"awaiting_approval",created_at:now,updated_at:now});await sessions.save(reviewed,null);
  const owner=new DesktopCreationPlanEntry({entry,sessions,revalidate:async current=>current.bundle!,workspace:{bindBeforeStart:async()=>{}},delegate:{start:async(request,options)=>{const task=approvedTaskId(options.idempotency_key),started=entry.startApprovedKernel(task,pipelineRequestSchema.parse({schema_version:1,pipeline_id:request.kind,pipeline_version:"1.0.0",input:request.input}),{provider_invocation_scope:"agent-interactive"});await started.accepted;await started.completion;return{pipeline_task_id:task};}},batch:{lookup:async()=>undefined,cancel:async()=>undefined}});
  await owner.approve({schema_version:1,decision:"approved",agent_session_id:bundle.agent_session_id,approval_id:"original_approval",budget,bundle_digest:bundle.bundle_digest,context_digest:bundle.context_digest,plan_id:bundle.plan_id});
@@ -94,9 +126,83 @@ async function fixture(withSpeech:boolean|"video"|"image"|"alternate-image"=fals
  checkpoint=pipelineCheckpointSchema.parse({schema_version:1,task_id:taskId,pipeline_id:pipeline,pipeline_version:"1.0.0",completed_stage:pipeline==="standard"?"initialize_storyboard":null,next_stage:pipeline==="standard"?"prepare_production":"setup_environment",context:z.record(z.string(),z.json()).parse(context),external_task_refs:{},original_request:admission.request,request_sha256:admission.input_digest,updated_at:now});
  if(pipeline==="standard")dependencies.events={read:async()=>failedPreparationEvents(taskId)};
  runs.set(taskId,{...runs.get(taskId)!,status:"failed",error:{code:"WORKFLOW_FAILED",message:"Local setup rejected",retryable:false}});await entry.controller.recover(id,admission.operation_id);
+ if(legacyAudio){const current=(await metadata.get(id))!;await metadata.save({...current,revision:current.revision+1,run_task_ids:[film.task_id,taskId]},current.revision);}
  expect((await entry.sessions.get(id))!.operations.at(-1)).toMatchObject({status:"failed",provider_receipt:taskId});
- return{root,entry,id,taskId,admission,sessions,snapshot,pins,resume,accepted,verifyInput,dependencies,runs,starts:()=>starts,checkpoint:()=>checkpoint!,setCheckpoint:(value:PipelineCheckpointV1)=>{checkpoint=value;}};
+ return{root,entry,id,taskId,admission,sessions,snapshot,pins,resume,accepted,verifyInput,dependencies,runs,priorFilm,starts:()=>starts,checkpoint:()=>checkpoint!,setCheckpoint:(value:PipelineCheckpointV1)=>{checkpoint=value;}};
 }
+
+it.each(["terminal","unknown","other stage","external receipt","provider call","approval mismatch","new planning owner","changed editorial work"] as const)(
+ "proves only the original side-effect-free soundtrack setup failure (%s)",async scenario=>{
+  const f=await fixture(false,"short-drama",true),state=(await f.entry.sessions.get(f.id))!;
+  const run=f.runs.get(f.taskId)!;
+  f.dependencies.events={read:async()=>[
+   {type:"pipeline.started",pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version},
+   {type:"stage.started",stage:scenario==="other stage"?"resolve_screenplay":"setup_environment"},
+   {type:"pipeline.failed",error:run.error!},
+   {type:"pipeline.resumed",pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version},
+   {type:"stage.started",stage:"setup_environment"},
+   {type:"pipeline.failed",error:run.error!},
+  ].map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,kind:"pipeline",task_id:f.taskId,journal_sequence:sequence,event:{...event,schema_version:1,sequence,timestamp:now}}))};
+  if(scenario==="unknown"){
+   const operation=state.operations.at(-1)!;
+   operation.status="unknown";
+   operation.outcome={status:"unknown",provider_receipt:f.taskId};
+   await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision);
+  }
+  if(scenario==="provider call"){
+   state.operations.at(-1)!.provider_calls=[{id:"accepted_provider",capability:"video",provider_task_id:f.taskId,provider_snapshot_digest:f.admission.provider_snapshot!.digest,
+    request_digest:hash("provider request"),status:"dispatched",estimated_cost:{kind:"unknown"},created_at:now,updated_at:now}];
+   await f.entry.sessions.store.save({...state,revision:state.revision+1},state.revision);
+  }
+  if(scenario==="external receipt")f.setCheckpoint({...f.checkpoint(),external_task_refs:{video:"accepted"}});
+  if(scenario==="approval mismatch")vi.spyOn(f.dependencies.approved!,"verifyResume").mockRejectedValue(Error("creation_approved_recovery_binding_mismatch"));
+  if(scenario==="new planning owner"){
+   const metadata=(await f.dependencies.metadata.get(f.id))!;
+   await f.dependencies.metadata.save({...metadata,current_planning_operation_id:`task_session_operation_${"p".repeat(26)}`,revision:metadata.revision+1},metadata.revision);
+  }
+  if(scenario==="changed editorial work")await f.entry.sessions.reviseDocument({task_session_id:f.id,operation_id:"change_picture",expected_revision:state.revision,
+   document:videoCreationDocumentSchema.parse({...state.document,revision:state.document.revision+1,brief:{...state.document.brief,title:"Other title"}})});
+  const before=(await f.entry.sessions.get(f.id))!;
+  const proof=await f.entry.retainedAudioSetupFailure(before,f.taskId,signal());
+  if(scenario==="terminal"||scenario==="unknown")expect(proof).toEqual({document_revision:f.priorFilm.revision,document_digest:hash(f.priorFilm),operation_id:f.admission.operation_id});
+  else expect(proof).toBeUndefined();
+  expect(await f.entry.sessions.get(f.id)).toEqual(before);
+  expect(f.resume).not.toHaveBeenCalled();
+  expect(f.starts()).toBe(1);
+ });
+
+it.each(["terminal","unknown"] as const)("offers a fresh soundtrack intent with the adopted final baseline (%s)",async status=>{
+ const f=await fixture(false,"short-drama",true);
+ const metadata=(await f.dependencies.metadata.get(f.id))!;
+ await f.dependencies.metadata.save({...metadata,kind:"agent",agent_composition:legacyAudioSelection,revision:metadata.revision+1},metadata.revision);
+ const initial=(await f.entry.sessions.get(f.id))!;
+ if(status==="unknown"){
+  const operation=initial.operations.at(-1)!;
+  operation.status="unknown";operation.outcome={status:"unknown",provider_receipt:f.taskId};
+  await f.entry.sessions.store.save({...initial,revision:initial.revision+1},initial.revision);
+ }
+ const run=f.runs.get(f.taskId)!;
+ f.dependencies.events={read:async task=>task!==f.taskId?[]:[
+  {type:"pipeline.started",pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version},
+  {type:"stage.started",stage:"setup_environment"},{type:"pipeline.failed",error:run.error!},
+ ].map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,kind:"pipeline",task_id:f.taskId,journal_sequence:sequence,event:{...event,schema_version:1,sequence,timestamp:now}}))};
+ const forbidden=async():Promise<never>=>{throw Error("Unexpected planning dispatch");};
+ const service=new CreationTaskSessionService({entry:f.entry,metadata:f.dependencies.metadata,clock,planner:{plan:forbidden,recoverGenerate:forbidden,approve:forbidden,reject:forbidden,cancel:forbidden,get:async()=>undefined}});
+ const projected=await service.get({schema_version:1,task_session_id:f.id});
+ expect(projected).toMatchObject({creation_intent_required:true,phase:"idle",last_outcome:"failed"});
+ expect(projected.creation_intent_blocked).toBeUndefined();
+ const before=(await f.entry.sessions.get(f.id))!;
+ expect(before.operations.at(-1)?.status).toBe("failed");
+ const command={schema_version:1 as const,task_session_id:f.id,expected_revision:before.revision,document_revision:before.document.revision};
+ expect(await service.creationContinue({...command,operation_id:`task_session_operation_${"c".repeat(26)}`})).toMatchObject({creation_intent_required:true});
+ const request={...command,expected_metadata_revision:metadata.revision+1,operation_id:`task_session_operation_${"n".repeat(26)}`,message:"Compose the soundtrack on the existing film",agent_composition:legacyAudioSelection,creation_authorization:legacyAudioAuthorization};
+ await service.creationNewIntent(request);
+ expect((await new FileCreationIntentStore(f.root).get(request.operation_id))).toMatchObject({retained_final_composition:true,document:before.document,
+  retained_final_audio_base:{document_revision:f.priorFilm.revision,document_digest:hash(f.priorFilm)}});
+ expect((await f.entry.sessions.get(f.id))!.operations.at(-1)).toMatchObject({id:f.admission.operation_id,status:"failed",outcome:{status:"failed",provider_receipt:f.taskId}});
+ expect(await f.entry.originalAdmission(f.taskId)).toEqual(f.admission);
+ expect(f.resume).not.toHaveBeenCalled();expect(f.starts()).toBe(1);
+});
 
 it("shows the original unresolved image and never dispatches replacement work on Continue", async () => {
  const f = await fixture("image"), signalValue = signal();

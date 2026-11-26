@@ -1,4 +1,4 @@
-import {defaultStyleLayout, styleComponentTypes, taskOwnershipScope} from "@onepix/domain";
+import {defaultStyleLayout, styleComponentTypes, taskOwnershipScope, videoCreationDocumentSchema} from "@onepix/domain";
 import {resolveSeriesAuthoringOwner} from "../series/authoring-owner.js";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
@@ -8,7 +8,7 @@ import {creationStageTaskId} from "./cancelled-pipeline-recovery.js";
 import {failedContinueExecutionRoot} from "./creation-failed-continue.js";
 import {prepareCreationExecutionRequest} from "./creation-execution-policy.js";
 import {assertCreationContinuityCapabilities} from "./creation-continuity-capabilities.js";
-import { requireVideoCreationDocument, type VideoCreationDocumentV2 } from "@onepix/domain";
+import { requireVideoCreationDocument, type CreationArtifactRevisionRef, type VideoCreationDocumentV2 } from "@onepix/domain";
 import {resolveCreationDocumentSource} from "./creation-document-source.js";
 import {assertContinuityNativeProductionForPlanning,assertContinuityAuthoring,creationContinuityReadiness,NativeContinuityShotError,creationAssetAnalysisCommandSchema,creationAssetAnalysisInputSchema,creationAssetAnalysisOutputSchema} from "@onepix/application";
 import {providerConfigSnapshotSchema} from "@onepix/model-ports";
@@ -16,6 +16,7 @@ import {compositionLimits,mediaLimits} from "@onepix/media";
 import { resolveCreationWorkspaceArtifact } from "./creation-source-adoption.js";
 import { resolveCreationResearchArtifact } from "./creation-research-artifacts.js";
 import { currentCreationIntent } from "./creation-intent.js";
+import { retainedFinalAudioBase } from "./creation-retained-final-audio.js";
 import { z } from "zod";
 import { compositionDocumentForVariant, compositionVariantSchema, selectedCompositionArtifacts } from "@onepix/application";
 import { FileProducerCheckpointStore } from "@onepix/persistence";
@@ -94,11 +95,46 @@ function retainedMedia(document: VideoCreationDocumentV2) {
   };
 }
 
+const retainedExportVariant = { id: "authored", revision: 0, kind: "authored", purpose: "export", policy_version: "composition-v1", title_policy: "first_visual_shot" } as const;
+const hasMaterializedSources = (sources: ReturnType<typeof selectedCompositionArtifacts>) =>
+  sources.length > 0 && !sources.some(source => "placeholder" in source && source.placeholder);
+
 function matchesRetainedMedia(before: VideoCreationDocumentV2, current: VideoCreationDocumentV2) {
   try {
-    compositionDocumentForVariant(current, { id: "authored", revision: 0, kind: "authored", purpose: "export", policy_version: "composition-v1", title_policy: "first_visual_shot" });
+    compositionDocumentForVariant(current, retainedExportVariant);
     const media = retainedMedia(current);
-    return media.sources.length > 0 && !media.sources.some(source => "placeholder" in source && source.placeholder) && same(retainedMedia(before), media);
+    return hasMaterializedSources(media.sources) && same(retainedMedia(before), media);
+  } catch {
+    return false;
+  }
+}
+
+/** Classify edits to music or effects without extending the retained film's authority.
+ * The composition path separately resolves each selected source's file and custody. */
+export function matchesRetainedAudioDelta(before: VideoCreationDocumentV2, current: VideoCreationDocumentV2): boolean {
+  const { revision: beforeRevision, audio_tracks: beforeTracks, artifacts: beforeArtifacts, ...beforeFilm } = before;
+  const { revision: currentRevision, audio_tracks: currentTracks, artifacts: currentArtifacts, ...currentFilm } = current;
+  if (currentRevision <= beforeRevision || same(beforeTracks, currentTracks) || !same(beforeFilm, currentFilm)) return false;
+
+  const originalLocks = new Set(beforeTracks.filter(track => track.locked).map(track => track.id));
+  const protectedTrack = (track: VideoCreationDocumentV2["audio_tracks"][number]) =>
+    originalLocks.has(track.id) || (track.role !== "music" && track.role !== "effect");
+  if (!same(beforeTracks.filter(protectedTrack), currentTracks.filter(protectedTrack))) return false;
+
+  const artifactKey = ({ id, revision }: CreationArtifactRevisionRef) => JSON.stringify([id, revision]);
+  const additions = new Map(currentArtifacts.map(artifact => [artifactKey(artifact), artifact]));
+  for (const artifact of beforeArtifacts) {
+    const key = artifactKey(artifact);
+    if (!same(artifact, additions.get(key))) return false;
+    additions.delete(key);
+  }
+  const soundtrackSources = new Set(currentTracks.filter(track => !protectedTrack(track)).flatMap(track => track.clips.map(clip => artifactKey(clip.artifact))));
+  if ([...additions].some(([key, artifact]) => artifact.kind !== "audio" || !soundtrackSources.has(key))) return false;
+  if (!videoCreationDocumentSchema.safeParse(current).success) return false;
+
+  try {
+    compositionDocumentForVariant(current, retainedExportVariant);
+    return hasMaterializedSources(selectedCompositionArtifacts(current));
   } catch {
     return false;
   }
@@ -120,10 +156,18 @@ export class DesktopCreationLiveStage {
   const before=intent?.grant.document;
   const unapproved=policy.mode==="plan_review"&&policy.approved_plan_revision===null;
   const preplanAnalysis=unapproved&&purpose==="analysis"&&Boolean(initial.analysis_scope);
-  const preplanComposition=unapproved&&purpose==="compose"&&intent?.grant.retained_final_composition===true&&
-    initial.creation_authorization.capabilities.includes("creation.compose")&&state.session.phase==="working"&&
-    state.session.current_stage==="final"&&!state.session.pending_review&&before?.work_kind==="video"&&state.document.work_kind==="video"&&
-    state.document.revision>before.revision&&matchesRetainedMedia(before,state.document);
+  let preplanComposition = false;
+  if (unapproved && purpose === "compose" && intent?.grant.retained_final_composition === true &&
+      initial.creation_authorization.capabilities.includes("creation.compose") && state.session.phase === "working" &&
+      state.session.current_stage === "final" && !state.session.pending_review &&
+      before?.work_kind === "video" && state.document.work_kind === "video") {
+    preplanComposition = !intent.grant.retained_final_audio_base &&
+      state.document.revision > before.revision && matchesRetainedMedia(before, state.document);
+    if (!preplanComposition) {
+      const audioBase = await retainedFinalAudioBase(this.entry, intent.grant);
+      preplanComposition = Boolean(audioBase && matchesRetainedAudioDelta(audioBase, state.document));
+    }
+  }
   let original: CreationAdmissionV2 | undefined;
   if(policy.mode==="plan_review") {
    if(unapproved&&!preplanAnalysis&&!preplanComposition)throw Error("creation_stage_plan_not_approved");

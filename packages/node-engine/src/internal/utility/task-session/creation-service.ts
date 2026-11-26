@@ -1345,9 +1345,15 @@ export class CreationTaskSessionService {
         if (metadata.revision !== request.expected_metadata_revision) throw conflict();
         await this.verifyMessageImages(request,signal);
         const stoppedRun = metadata.run_task_ids.at(-1);
-        const readyState = stoppedRun && requiresOperationReconciliation(state) && await entry.reconcileTerminalProviderFailure(
-          request.task_session_id, stoppedRun, signal ?? new AbortController().signal,
-        ) ? await entry.sessions.get(request.task_session_id) ?? state : state;
+        const active = signal ?? new AbortController().signal;
+        const retainedAudio = stoppedRun ? await this.readRetainedAudioSetupFailure(state, stoppedRun, active) : undefined;
+        let readyState = state;
+        if (stoppedRun && requiresOperationReconciliation(state)) {
+          const observed = retainedAudio
+            ? (await entry.reconcileRetainedAudioSetupFailure(state, stoppedRun, retainedAudio, active)).status === "failed"
+            : await entry.reconcileTerminalProviderFailure(request.task_session_id, stoppedRun, active);
+          if (observed) readyState = await entry.sessions.get(request.task_session_id) ?? state;
+        }
         if(requiresOperationReconciliation(readyState)||
             requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
         const initial=await entry.initializations.get(request.task_session_id);
@@ -1368,11 +1374,14 @@ export class CreationTaskSessionService {
         const resource_selection_intent=retainedPreparation?.intent??await entry.dependencies.resources?.observe?.(selected,signal,retainedCreationStyleRoot(authorizedMetadata,selected,state.document,authority?.resource_selection_intent));
         const resources=resource_selection_intent?[]:(await entry.dependencies.resources?.resolve(selected,{purpose:"selection",original_metadata:metadata,original:state.session,stage:state.session.current_stage,...(signal?{signal}:{})}))?.pages??[];
         const policy=request.creation_authorization.execution_policy;
-        const retainedComposition=policy.mode==="plan_review"&&readyState.session.phase==="completed"&&
+        const retainedComposition=policy.mode==="plan_review"&&(readyState.session.phase==="completed"||retainedAudio!==undefined)&&
           state.document.work_kind==="video"&&request.creation_authorization.capabilities.includes("creation.compose")&&
           !isCreationResourceMaintenance(request.message);
+        const audioBase = retainedComposition && retainedAudio ? {
+          document_revision: retainedAudio.document_revision, document_digest: retainedAudio.document_digest,
+        } : undefined;
         const analysisScope=await captureCreationAnalysisScope(entry,{task_session_id:request.task_session_id,work_id:state.document.id,scope:state.session.scope==="project"?{kind:"project",project_id:state.session.project_id!}:{kind:"global"},authorization:request.creation_authorization,...(original.analysis_scope?{original:original.analysis_scope}:{})});
-        const input={...(retainedComposition?{retained_final_composition:true as const}:{}),...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
+        const input={...(retainedComposition?{retained_final_composition:true as const}:{}),...(audioBase?{retained_final_audio_base:audioBase}:{}),...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
           ...(resource_selection_intent?{resource_selection_intent}:{}),
           original_owner:{source:initial?"initialization" as const:"admission" as const,operation_id:original.operation_id,identity_digest:original.identity_digest},
           task_session_id:request.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),
@@ -1384,7 +1393,8 @@ export class CreationTaskSessionService {
           execution_policy:policy.mode==="direct"?{schema_version:1 as const,mode:"direct" as const,submitted_input_revision:state.document.revision}:policy.mode==="plan_review"?{schema_version:1 as const,mode:"plan_review" as const,approved_plan_revision:null}:{schema_version:1 as const,...policy},
           resource_catalog_revision:state.session.resource_catalog_revision,resources:resources.map(creationAppliedResourceProof),models:[],
           budget:{...request.creation_authorization.budget,max_cost_microunits:request.creation_authorization.budget.cost_policy?.kind==="bounded"?request.creation_authorization.budget.cost_policy.max_cost_microunits:0}};
-        if (canonicalJson(await this.required(request.task_session_id)) !== canonicalJson(metadata)) throw conflict();
+        if (canonicalJson(await this.required(request.task_session_id)) !== canonicalJson(metadata) ||
+            audioBase && (await entry.sessions.get(request.task_session_id))?.revision !== readyState.revision) throw conflict();
         grant=await store.save(creationIntentGrantSchema.parse({...input,schema_version:2,created_at:this.dependencies.clock.now().toISOString(),identity_digest:intentDigest(input)}));
         if (canonicalJson(await this.required(request.task_session_id)) !== canonicalJson(metadata)) throw conflict();
       }
@@ -1769,6 +1779,9 @@ export class CreationTaskSessionService {
       if (checkImageTask && (lastRun !== checkImageTask || !await this.readStoppedImageOutcome(state, lastRun, recoverySignal))) {
         return this.publish(id, undefined, { reconcile: false });
       }
+      if (!checkImageTask && lastRun && await this.readRetainedAudioSetupFailure(state, lastRun, recoverySignal)) {
+        return this.publish(id, undefined, { reconcile: false });
+      }
       if (lastRun && ((!checkImageTask && await this.dependencies.entry.resumeUnsubmittedApproved(request.task_session_id, lastRun, recoverySignal, accepted)) ||
         await this.dependencies.entry.resumePreparedPipeline(request.task_session_id, lastRun, recoverySignal, accepted) ||
         (!checkImageTask && await this.resumeLocalProduction(request,lastRun,recoverySignal,accept)))) {
@@ -1797,6 +1810,15 @@ export class CreationTaskSessionService {
     try {
       return await this.dependencies.entry.stoppedAssetImageOutcome(state, taskId, signal ?? new AbortController().signal);
     } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
+  }
+  private async readRetainedAudioSetupFailure(state: CreationStateV2, taskId: TaskId, signal?: AbortSignal) {
+    try {
+      return await this.dependencies.entry.retainedAudioSetupFailure(state, taskId, signal ?? new AbortController().signal);
+    } catch {
+      // Missing optional recovery evidence leaves the original run visible.
       signal?.throwIfAborted();
       return undefined;
     }
@@ -2157,6 +2179,21 @@ export class CreationTaskSessionService {
         if (!error || typeof error !== "object" || !("code" in error) || error.code !== "EXECUTION_BUSY") throw error;
       }
     }
+    const recoverySignal = signal ?? new AbortController().signal;
+    let retainedAudioSetup = state && !historical && lastRun ? await this.readRetainedAudioSetupFailure(state, lastRun, recoverySignal) : undefined;
+    if (mode === "read" && retainedAudioSetup && lastRun && state && state.operations.at(-1)?.status !== "failed") {
+      const stoppedState = state, proof = retainedAudioSetup;
+      const settle = (ownerSignal: AbortSignal) => this.dependencies.entry.reconcileRetainedAudioSetupFailure(stoppedState, lastRun, proof, ownerSignal);
+      const ownership = this.dependencies.ownership;
+      try {
+        const settled = ownership ? await ownership.withSessionControl(request.task_session_id, recoverySignal, settle) : await settle(recoverySignal);
+        if (settled.status === "failed") state = await this.dependencies.entry.sessions.get(request.task_session_id);
+      } catch (error) {
+        if (!error || typeof error !== "object" || !("code" in error) || !["EXECUTION_BUSY", "REVISION_CONFLICT"].includes(String(error.code))) throw error;
+        state = await this.dependencies.entry.sessions.get(request.task_session_id);
+        if (state?.revision !== stoppedState.revision) retainedAudioSetup = state ? await this.readRetainedAudioSetupFailure(state, lastRun, recoverySignal) : undefined;
+      }
+    }
     let preview: import("@onepix/domain").PreviewRef | undefined;
     if (request.creation_preview) {
       const wanted=request.creation_preview;
@@ -2279,7 +2316,7 @@ export class CreationTaskSessionService {
     const quarantinedModelPin=!historical&&state!==undefined&&continuation!==undefined&&
       (!activeIntent||events.some(event=>event.sequence>activeIntent.activation.sequence&&event.payload.type==="continuation.start"&&event.payload.continuation_id===continuation.continuation_id))&&
       await FileCreationModelPinStore.isQuarantined(this.dependencies.entry.dependencies.root,request.task_session_id,continuation.continuation_id);
-    const creation_intent_required=Boolean(cancelledIntent||quarantinedModelPin||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
+    const creation_intent_required=Boolean(retainedAudioSetup||cancelledIntent||quarantinedModelPin||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
     const supersededImageOperations = state && supersededFailedImageOperations(state);
     const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state,supersededImageOperations)||requiresContinuationReconciliation(intentHead?.continuation,events));
     const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id)??await cancelledAdmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;

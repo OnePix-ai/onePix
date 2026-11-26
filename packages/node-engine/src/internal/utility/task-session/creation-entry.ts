@@ -4,6 +4,7 @@ import {isProvenStandardRateLimit,isTerminalDashScopeVideoFailure} from "./creat
 import {capabilitySelectionSchema,shortDramaPipelineInputSchema} from "@onepix/application";
 import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
 import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
+import { matchesRetainedAudioDelta } from "./creation-live-stage.js";
 import {safeVideoProviderRejection} from "../provider/dashscope-video-failure.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import type {NativeExecutionOwnership} from "../../../execution-ownership.js";
@@ -871,6 +872,106 @@ export class DesktopCreationEntry {
     return {schema_version:1,code:"IMAGE_RESULT_UNCONFIRMED",task_id:taskId,...(asset?{asset}:{})};
   }
 
+  async retainedAudioSetupFailure(state: import("@onepix/application").CreationStateV2, taskId: TaskId, signal: AbortSignal) {
+    const { session, document } = state;
+    const operation = state.operations.at(-1);
+    const { tasks, checkpoints, events, approved, artifacts, metadata } = this.dependencies;
+    if (document.work_kind !== "video" || session.phase !== "working" || session.current_stage !== "final" || session.pending_review ||
+        session.execution_policy.mode !== "plan_review" || session.execution_policy.approved_plan_revision === null ||
+        operation?.capability !== "short-drama" || operation.stage !== "final" || operation.document_revision !== document.revision ||
+        operation.provider_id !== "desktop_pipeline" || operation.provider_receipt !== taskId || !operation.dispatched_at ||
+        operation.cancel_requested_at || operation.late_outcome || operation.provider_calls?.length ||
+        operation.observed_cost_microunits !== undefined || operation.outcome?.actual_cost_microunits !== undefined ||
+        !["failed", "running", "unknown"].includes(operation.status) || operation.outcome?.status !== operation.status ||
+        operation.outcome.provider_receipt !== taskId || !checkpoints || !events || !approved?.verifyResume) return undefined;
+    signal.throwIfAborted();
+    const taskSessionId = session.task_session_id;
+    const [run, original, checkpoint, currentMetadata] = await Promise.all([
+      tasks.loadRun(taskId), this.admissions.get(operation.id), checkpoints.load(taskId), metadata.get(taskSessionId),
+    ]);
+    if (currentMetadata?.project_id !== session.project_id || currentMetadata?.run_task_ids.at(-1) !== taskId || currentMetadata.current_planning_operation_id ||
+        run?.task_id !== taskId || run.pipeline_id !== "short-drama" || run.status !== "failed" ||
+        run.error?.code !== "WORKFLOW_FAILED" || run.error.retryable || run.provider_invocation_scope !== "agent-interactive" ||
+        run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId || run.origin.operation_id !== operation.id ||
+        operation.outcome.status === "failed" && (operation.outcome.error?.code !== run.error.code || operation.outcome.error.retryable) ||
+        !original || original.source.kind !== "approved_plan" || original.series_parent || original.batch_parent || original.batch_budget_owner ||
+        original.task_id !== taskId || original.operation_id !== operation.id || original.task_session_id !== taskSessionId ||
+        original.scope !== session.scope || original.project_id !== session.project_id || original.input_revision !== operation.input_revision ||
+        currentMetadata.current_agent_session_id !== original.source.bundle.agent_session_id ||
+        original.source.plan_revision !== session.execution_policy.approved_plan_revision || hash(original.document) !== hash(document) ||
+        original.identity_digest !== originalDigest(creationAdmissionIdentity(original)) || original.input_digest !== originalDigest(original.request) ||
+        original.input_digest !== operation.input_digest || operation.admission_digest && operation.admission_digest !== original.identity_digest ||
+        hash(operation.authorization) !== hash(creationAdmissionAuthorization(original)) || !original.provider_snapshot ||
+        "kind" in original.request || original.request.pipeline_id !== run.pipeline_id || original.request.pipeline_version !== run.pipeline_version ||
+        checkpoint?.task_id !== taskId || checkpoint.pipeline_id !== run.pipeline_id || checkpoint.pipeline_version !== run.pipeline_version ||
+        checkpoint.completed_stage !== null || checkpoint.next_stage !== "setup_environment" || Object.keys(checkpoint.external_task_refs).length ||
+        !checkpoint.original_request || checkpoint.request_sha256 !== original.input_digest || hash(checkpoint.original_request) !== hash(original.request) ||
+        state.operations.slice(0, -1).some(row => row.provider_receipt === taskId || row.provider_calls?.some(call => call.provider_task_id === taskId))) return undefined;
+
+    const input = shortDramaPipelineInputSchema.safeParse(original.request.input);
+    const context = shortDramaContextSchema.safeParse(checkpoint.context);
+    if (!input.success || !context.success || input.data.retained_export || input.data.screenplay.kind !== "inline" ||
+        hash(input.data.work) !== hash({ id: document.id, revision: document.revision, digest: originalDigest(document) })) return undefined;
+    const providerId = original.provider_snapshot.id;
+    const initial = await createShortDramaDefinition({provider_snapshot:{provider_snapshot_id:providerId,provider_snapshot_sha256:providerId.slice("provider_snapshot_".length)}})
+      .createContext(input.data, {taskId} as never);
+    if (hash(context.data) !== hash(initial) || await this.cancelled(original)) return undefined;
+
+    const journal = await events.read(taskId);
+    if (journal.some(row => row.task_id !== taskId || row.kind === "trace" && !(
+      ["pipeline.started", "pipeline.resumed", "pipeline.failed"].includes(row.event.name) ||
+      row.event.name === "stage.attempt.started" && row.event.attributes.stage === "setup_environment"))) return undefined;
+    const attempts = journal.flatMap(row => row.kind === "pipeline" ? [row.event] : []);
+    if (!attempts.length || attempts.length % 3 !== 0 || attempts.some((event, index) => {
+      if (index % 3 === 0) return event.type !== (index === 0 ? "pipeline.started" : "pipeline.resumed") ||
+        event.pipeline_id !== run.pipeline_id || event.pipeline_version !== run.pipeline_version;
+      if (index % 3 === 1) return event.type !== "stage.started" || event.stage !== "setup_environment";
+      return event.type !== "pipeline.failed" || hash(event.error) !== hash(run.error);
+    }) || (await artifacts.list(taskId)).length) return undefined;
+
+    const producer = state.operations.slice(0, -1).findLast(row => row.status === "succeeded" && row.provider_id === "desktop_pipeline" &&
+      row.outcome?.status === "succeeded" && !row.outcome.stage_preview && row.outcome.artifacts.some(ref => ref.kind === "video") &&
+      state.receipts.some(receipt => receipt.operation_id === `adopt_${hash(row.id)}` && receipt.phase === "completed" && receipt.current_stage === "final"));
+    const previousTask = producer?.provider_receipt;
+    if (!producer || !previousTask || !currentMetadata.run_task_ids.includes(previousTask) || producer.cancel_requested_at ||
+        producer.outcome?.status !== "succeeded" || producer.outcome.provider_receipt !== previousTask || producer.late_outcome ||
+        producer.provider_calls?.some(call => call.status === "unknown" || call.status === "dispatched")) return undefined;
+    const adoption = state.receipts.find(row => row.operation_id === `adopt_${hash(producer.id)}`)!;
+    if (adoption.document_revision <= producer.document_revision || adoption.document_revision >= document.revision) return undefined;
+    const [priorRun, base] = await Promise.all([tasks.loadRun(previousTask), this.sessions.store.getDocument(taskSessionId, adoption.document_revision)]);
+    if (priorRun?.task_id !== previousTask || priorRun.status !== "completed" || priorRun.origin?.kind !== "creation" ||
+        priorRun.origin.task_session_id !== taskSessionId || priorRun.origin.operation_id !== producer.id ||
+        base?.work_kind !== "video" || base.id !== document.id || !producer.outcome.artifacts.some(ref => ref.kind === "video" && ref.task_id === previousTask &&
+          base.artifacts.some(item => item.kind === "video" && item.digest === ref.digest && hash(item.content) === hash(ref))) ||
+        !matchesRetainedAudioDelta(base, document)) return undefined;
+    try { await approved.verifyResume(original); }
+    catch (error) {
+      if (error instanceof Error && error.message === "creation_approved_recovery_binding_mismatch") return undefined;
+      throw error;
+    }
+    signal.throwIfAborted();
+    return { document_revision: base.revision, document_digest: originalDigest(base), operation_id: operation.id };
+  }
+
+  async reconcileRetainedAudioSetupFailure(state: import("@onepix/application").CreationStateV2, taskId: TaskId,
+    proof: NonNullable<Awaited<ReturnType<DesktopCreationEntry["retainedAudioSetupFailure"]>>>, signal: AbortSignal) {
+    const taskSessionId = state.session.task_session_id;
+    const owner = this.recoveryAdmission();
+    const activeSignal = owner ? AbortSignal.any([signal, owner.signal]) : signal;
+    return this.controller.reconcileSubmitted(taskSessionId, proof.operation_id, {
+      signal: activeSignal,
+      verify: async () => {
+        activeSignal.throwIfAborted();
+        await owner?.verify();
+        const current = await this.sessions.get(taskSessionId);
+        const observed = current?.revision === state.revision ? await this.retainedAudioSetupFailure(current, taskId, activeSignal) : undefined;
+        if (!observed || hash(observed) !== hash(proof))
+          throw Object.assign(Error("creation_retained_audio_setup_changed"), {code:"REVISION_CONFLICT"});
+      },
+      ...(owner?.assertActive ? {assertActive:owner.assertActive} : {}),
+    });
+  }
+
   /** Resume a pristine setup or prepared checkpoint under its original approval. */
   async resumePreparedPipeline(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
     const { checkpoints, approved, tasks, inputs, productionPhase } = this.dependencies;
@@ -907,6 +1008,9 @@ export class DesktopCreationEntry {
       operation.outcome?.status === "running" && operation.outcome.provider_receipt === taskId);
     if (!state || !operation || operation.id !== original.operation_id || operation.status !== "failed" && !interruptedImageHandoff ||
         (beforeVideo ? !productionPhase || !state.production_phase?.production : hash(state.document) !== hash(original.document))) return false;
+    if (beforeSetup && (state.session.execution_policy.mode !== "plan_review" ||
+        state.session.execution_policy.approved_plan_revision !== original.source.plan_revision ||
+        await this.retainedAudioSetupFailure(state, taskId, signal))) return false;
     const unresolved=imageStage?calls?.filter(call=>call.status!=="succeeded"):undefined;
     const refusedImageCall=unresolved?.[0];
     if (imageStage) {
@@ -1342,6 +1446,10 @@ export class DesktopCreationEntry {
       if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
     }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
+    if (waiting?.status === "failed" && waiting.pipeline_id === "short-drama" && waiting.error?.code === "WORKFLOW_FAILED" && admission.source.kind === "approved_plan") {
+      const state = await this.sessions.get(admission.task_session_id);
+      if (state && await this.retainedAudioSetupFailure(state, taskId, signal)) throw Error("creation_retained_audio_requires_new_intent");
+    }
     if (await this.resumeStoppedDramaLocalOwned(admission, signal)) return;
     if (!waiting && await this.resumeUnsubmittedApproved(admission.task_session_id, taskId, signal)) return;
     if (waiting?.status === "failed" && waiting.pipeline_id === "short-drama" && waiting.error?.code === "CONFIG_MISSING" &&
