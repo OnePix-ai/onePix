@@ -115,14 +115,53 @@ function episodeSeriesId(input: NonNullable<ReturnType<typeof seriesRootInput>>,
   return requested.some(id => productionIdSchema.safeParse(id).success &&
     nodeId === `episode_${intentDigest(id).slice(0, 40)}`) ? seriesId.data : undefined;
 }
-const requiresOperationReconciliation = (state: CreationStateV2) => state.operations.some(operation => {
-  const outcome = operation.late_outcome ?? operation.outcome;
-  return ["prepared", "dispatched", "running", "unknown"].includes(operation.status) ||
-    outcome?.status === "unknown" || outcome?.status === "running" ||
-    operation.status === "cancelled" && operation.dispatched_at !== undefined &&
-      !["succeeded", "failed", "cancelled"].includes(outcome?.status ?? "unknown") ||
-    operation.provider_calls?.some(call => call.status === "unknown" || call.status === "dispatched");
-});
+type CreationOperation = CreationStateV2["operations"][number];
+const unresolvedProviderCall = (call: NonNullable<CreationOperation["provider_calls"]>[number]) =>
+  call.status === "unknown" || call.status === "dispatched";
+
+function supersededFailedImageOperations(state: CreationStateV2): ReadonlySet<string> {
+  const superseded = new Set<string>();
+  if (state.document.work_kind !== "video") return superseded;
+  const adoptedFilmIndex = state.operations.findLastIndex(operation => {
+    const { outcome, provider_receipt: taskId } = operation;
+    if (operation.provider_id !== "desktop_pipeline" || operation.status !== "succeeded" || operation.cancel_requested_at ||
+        !taskId || outcome?.status !== "succeeded" || outcome.provider_receipt !== taskId || outcome.stage_preview ||
+        operation.provider_calls?.some(unresolvedProviderCall)) return false;
+    const receiptId = `adopt_${hash(operation.id)}`;
+    const adoption = state.receipts.find(receipt => receipt.operation_id === receiptId);
+    return adoption?.phase === "completed" && adoption.current_stage === "final" &&
+      adoption.document_revision > operation.document_revision && adoption.document_revision <= state.document.revision &&
+      outcome.artifacts.some(ref => ref.kind === "video" && ref.task_id === taskId &&
+        state.document.artifacts.some(artifact => artifact.kind === "video" && artifact.digest === ref.digest &&
+          canonicalJson(artifact.content) === canonicalJson(ref)));
+  });
+  if (adoptedFilmIndex < 0) return superseded;
+  const adoptedFilm = state.operations[adoptedFilmIndex]!;
+  // The completed film owns the current work. Keep earlier calls in their own ledger for accounting and recovery.
+  for (const operation of state.operations.slice(0, adoptedFilmIndex)) {
+    const { outcome, provider_receipt: taskId, provider_calls: calls } = operation;
+    if (operation.provider_id === "desktop_pipeline" && operation.status === "failed" && !operation.cancel_requested_at &&
+        operation.dispatched_at && !operation.late_outcome && taskId && taskId !== adoptedFilm.provider_receipt &&
+        operation.document_revision <= adoptedFilm.document_revision && outcome?.status === "failed" &&
+        outcome.provider_receipt === taskId && outcome.error?.retryable === false && calls?.some(unresolvedProviderCall) &&
+        calls.every(call => call.provider_task_id === taskId && (!unresolvedProviderCall(call) ||
+          call.capability === "image" && !call.production_revision && !call.result_ref && call.actual_cost_microunits === undefined))) {
+      superseded.add(operation.id);
+    }
+  }
+  return superseded;
+}
+
+function requiresOperationReconciliation(state: CreationStateV2, superseded = supersededFailedImageOperations(state)) {
+  return state.operations.some(operation => {
+    const outcome = operation.late_outcome ?? operation.outcome;
+    return ["prepared", "dispatched", "running", "unknown"].includes(operation.status) ||
+      outcome?.status === "unknown" || outcome?.status === "running" ||
+      operation.status === "cancelled" && operation.dispatched_at !== undefined &&
+        !["succeeded", "failed", "cancelled"].includes(outcome?.status ?? "unknown") ||
+      !superseded.has(operation.id) && operation.provider_calls?.some(unresolvedProviderCall);
+  });
+}
 /** Both projections use current canonical execution state; list reads do not
  * need the conversation, resource evidence, or media to derive these fields. */
 function projectTaskSessionPhase(metadata: TaskSessionV1, state: CreationStateV2 | undefined, latestRun: ipc.TaskSessionRunSummaryV1 | undefined, activeContinuation: boolean, showPlan: boolean) {
@@ -599,12 +638,13 @@ export class CreationTaskSessionService {
           !active.execution_time?.reservations.some(reservation=>reservation.kind==="model"&&reservation.retained)&&
           !requiresContinuationReconciliation(active,await this.events(id))){
         const current=await this.dependencies.entry.sessions.get(id);
+        const superseded = current && supersededFailedImageOperations(current);
         const uncertain=current?.operations.some(operation=>{
           const outcome=operation.late_outcome??operation.outcome;
           return operation.status==="unknown"||operation.status==="dispatched"||outcome?.status==="unknown"||
             operation.status==="cancelled"&&operation.dispatched_at!==undefined&&
               !["succeeded","failed","cancelled"].includes(outcome?.status??"unknown")||
-            operation.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched");
+            !superseded?.has(operation.id) && operation.provider_calls?.some(unresolvedProviderCall);
         });
         if(current?.session.phase==="working"&&!current.session.pending_review&&!uncertain&&
             (await this.dependencies.entry.journal.readHead(id))?.revision===head?.revision)active=undefined;
@@ -2240,7 +2280,8 @@ export class CreationTaskSessionService {
       (!activeIntent||events.some(event=>event.sequence>activeIntent.activation.sequence&&event.payload.type==="continuation.start"&&event.payload.continuation_id===continuation.continuation_id))&&
       await FileCreationModelPinStore.isQuarantined(this.dependencies.entry.dependencies.root,request.task_session_id,continuation.continuation_id);
     const creation_intent_required=Boolean(cancelledIntent||quarantinedModelPin||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
-    const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state)||requiresContinuationReconciliation(intentHead?.continuation,events));
+    const supersededImageOperations = state && supersededFailedImageOperations(state);
+    const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state,supersededImageOperations)||requiresContinuationReconciliation(intentHead?.continuation,events));
     const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id)??await cancelledAdmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;
     const creation_intent_blocked=needsIntentReconciliation&&!unadmittedAction?"reconciliation_required" as const:undefined;
     const originalSelection=analysisAuthority?.resource_selection_intent;
@@ -2264,7 +2305,7 @@ export class CreationTaskSessionService {
     const planningReply = state && canPlan && !creation_intent_required && initializationReady &&
       !planning_failure && !metadata.current_planning_operation_id && !metadata.current_agent_session_id &&
       continuation?.status === "yielded" && !continuation.conversation &&
-      !requiresOperationReconciliation(state) && !requiresContinuationReconciliation(continuation, events)
+      !requiresOperationReconciliation(state, supersededImageOperations) && !requiresContinuationReconciliation(continuation, events)
       ? currentCreationPlanningReply(events, state.document.revision, state.session.current_stage) : undefined;
     const planningReady = planningReply ? {
       reply_sequence: planningReply.response.sequence,
@@ -2341,6 +2382,7 @@ export class CreationTaskSessionService {
         ...(creationAssessment ? {creation_assessment: creationAssessment} : {}),
         ...(this.dependencies.entry.dependencies.productionView?{creation_production:await this.dependencies.entry.dependencies.productionView.read(request.task_session_id,signal??new AbortController().signal)}:{}),
         creation: projectCreationCurrentWork(state, {
+          ...(supersededImageOperations?.size ? {superseded_failed_image_operations:supersededImageOperations} : {}),
           ...(verifiedQuality?{verified_quality:verifiedQuality}:{}),
           ...(verifiedPhasePreview?{verified_phase_preview:verifiedPhasePreview}:{}),
           ...(request.artifact_preview_cursor ? {artifact_preview_cursor:request.artifact_preview_cursor} : {}),

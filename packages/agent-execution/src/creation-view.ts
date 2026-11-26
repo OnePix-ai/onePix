@@ -31,6 +31,7 @@ export interface CreationCurrentWorkProjectionOptions {
   readonly artifact_preview_cursor?: CreationViewPageCursorV2;
   readonly confirmation_cursor?: CreationViewPageCursorV2;
   readonly journal_head?: CreationJournalHeadV2;
+  readonly superseded_failed_image_operations?: ReadonlySet<string>;
   readonly review_artifact_cursors?: readonly CreationReviewArtifactPageCursorV2[];
   readonly requested_mode?: CreationMode;
 }
@@ -101,8 +102,10 @@ function reviewArtifactPage(
 function recoverableStatus(
   state: CreationStateV2,
   head: CreationJournalHeadV2 | undefined,
+  supersededImageOperations: ReadonlySet<string> | undefined,
 ): CreationCurrentWorkViewV2["recoverable_status"] {
   if (state.operations.some((operation) => operation.status === "unknown" ||
+      !(operation.status === "failed" && supersededImageOperations?.has(operation.id)) &&
       operation.provider_calls?.some(call => call.status === "unknown" ||
         call.status === "dispatched" && ["failed", "cancelled", "succeeded"].includes(operation.status)))) {
     return { code: "execution_result_unknown", label: "Execution result unknown" };
@@ -210,6 +213,7 @@ export function projectCreationCurrentWork(
     throw new TypeError("Creation view cursor does not match a projected review");
   }
   const continuation=head?.continuation,time=continuation?.execution_time;
+  const idle = !state.operations.some(operation => ["prepared", "dispatched", "running", "unknown"].includes(operation.status));
   return creationCurrentWorkViewSchema.parse({
     ...(continuation?{orchestration_budget:{remaining_model_calls:continuation.model_call_limit===null?null:continuation.model_call_limit-continuation.model_calls,remaining_tool_calls:continuation.tool_call_limit===null?null:continuation.tool_call_limit-continuation.tool_calls,...(time&&time.policy.max_active_ms!==null?{remaining_active_ms:time.policy.max_active_ms-time.charged_ms}:{})}}:{}),
     aggregate_revision: state.revision,
@@ -238,12 +242,18 @@ export function projectCreationCurrentWork(
     ...(state.initial_work_kinds?{initial_work_kinds:state.initial_work_kinds}:{}),
     ...(pendingReview ? { pending_review: pendingReview } : {}),
     phase: state.session.phase,
-    recoverable_status: recoverableStatus(state, head),
+    recoverable_status: recoverableStatus(state, head, options.superseded_failed_image_operations),
     ...(options.requested_mode === undefined ? {} : {
       requested_mode: options.requested_mode,
     }),
     schema_version: 2,
     task_session_id: state.session.task_session_id,
+    work_actions: {
+      undo: idle && state.undo_stack.length > 0,
+      redo: idle && state.redo_stack.length > 0,
+      continue: state.session.phase === "working" &&
+        (continuation !== undefined || state.operations.length > 0 || state.document.revision > 0),
+    },
   });
 }
 

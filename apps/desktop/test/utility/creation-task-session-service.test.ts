@@ -2847,6 +2847,84 @@ it("opens a completed work revision under a new explicit intent and replays that
  expect((await f.entry.journal.page(id)).items.filter(event=>event.payload.type==="user.message")).toHaveLength(1);
 });
 
+it.each(["adopted", "missing adoption", "current image", "historical video"] as const)(
+  "admits a follow-up only after the historical image is superseded by an adopted film (%s)", async variant => {
+    const f = await desktopFixture(), service = f.service(), id = `task_session_${"k".repeat(26)}`;
+    await service.createAgent({schema_version:1, task_session_id:id, idempotency_key:`task_session_operation_${"k".repeat(26)}`, display_title:"Completed film", output_policy:"global"});
+    const initial = (await f.entry.sessions.get(id))!;
+    const authored = videoCreationDocumentSchema.parse({...creationFixture(), id:initial.document.id, revision:initial.document.revision+1});
+    await f.entry.sessions.reviseDocument({task_session_id:id, operation_id:"authored_film", expected_revision:initial.revision, document:authored});
+    const state = (await f.entry.sessions.get(id))!;
+    const earlierTask = "task_earlier_image", completedTask = "task_adopted_film";
+    const operationFields = {
+      stage:"brief", document_revision:authored.revision, input_revision:authored.revision, input_digest:"a".repeat(64),
+      capability:"short-drama", provider_id:"desktop_pipeline", resource_versions:authored.resource_bindings, estimated_cost:{kind:"unknown"},
+      authorization:{input_revision:authored.revision, approved_plan_revision:authored.revision, max_calls:8, max_cost_microunits:0},
+      created_at:f.now, updated_at:f.now, dispatched_at:f.now,
+    } as const;
+    const imageCall = {id:"original_image_call", capability:"image", provider_task_id:earlierTask, status:"dispatched",
+      request_digest:"b".repeat(64), provider_snapshot_digest:"c".repeat(64), estimated_cost:{kind:"unknown"}, created_at:f.now, updated_at:f.now} as const;
+    const previous = {...operationFields, id:"old_short_drama", provider_receipt:earlierTask,
+      provider_calls:[{...imageCall, capability:variant === "historical video" ? "video" : "image"}], status:"failed" as const,
+      outcome:{status:"failed" as const, provider_receipt:earlierTask, error:{code:"WORKFLOW_FAILED" as const, retryable:false}}};
+    const film = artifactRefSchema.parse({schema_version:1, id:`art_${"f".repeat(26)}`, task_id:completedTask, kind:"video", digest:"d".repeat(64)});
+    const producer = {...operationFields, id:"completed_short_drama", provider_receipt:completedTask, status:"succeeded" as const,
+      outcome:{status:"succeeded" as const, provider_receipt:completedTask, artifacts:[film]},
+      ...(variant === "current image" ? {provider_calls:[{...imageCall, id:"current_image_call", provider_task_id:completedTask}]} : {})};
+    expect(await f.entry.sessions.store.save({...state, revision:state.revision+1,
+      session:{...state.session, execution_policy:{schema_version:1, mode:"plan_review", approved_plan_revision:authored.revision}},
+      operations:[previous, producer]}, state.revision)).toBe(true);
+    const adoptedDocument = videoCreationDocumentSchema.parse({...authored, revision:authored.revision+1,
+      artifacts:[...authored.artifacts, {id:"completed_film", revision:0, kind:"video", digest:film.digest, content:film, dependencies:[]}]});
+    const receiptId = `adopt_${createHash("sha256").update(JSON.stringify(producer.id)).digest("hex")}`;
+    await f.entry.sessions.adoptCompletedDocument({task_session_id:id, operation_id:receiptId, expected_revision:state.revision+1,
+      document:adoptedDocument, pipeline_operation_id:producer.id});
+    if (variant === "missing adoption") {
+      const adopted = (await f.entry.sessions.get(id))!;
+      expect(await f.entry.sessions.store.save({...adopted, revision:adopted.revision+1,
+        receipts:adopted.receipts.filter(receipt=>receipt.operation_id!==receiptId)}, adopted.revision)).toBe(true);
+    }
+    const metadata = (await f.metadata.get(id))!;
+    const selection = {schema_version:3 as const, source_selections:{knowledge:[], skills:[]}, model_overrides:{schema_version:2 as const, planning:null}};
+    expect(await f.metadata.save({...metadata, revision:metadata.revision+1, agent_composition:selection, run_task_ids:[earlierTask, completedTask]}, metadata.revision)).toBe(true);
+    const completed = (await f.entry.sessions.get(id))!;
+    const journal = await f.entry.journal.readHead(id);
+    const journalOwner = {schema_version:2 as const, task_session_id:id, timestamp:f.now, document_revision:completed.document.revision, stage:"final" as const};
+    const originalContinuation = "completed_film_turn";
+    const started = await f.entry.journal.append({...journalOwner, event_id:"film_turn_start", sequence:journal?.event_count??0,
+      payload:{type:"continuation.start", continuation_id:originalContinuation, model_call_limit:8, tool_call_limit:8}}, journal?.revision??null);
+    await f.entry.journal.append({...journalOwner, event_id:"film_turn_finished", sequence:started.head.event_count,
+      payload:{type:"continuation.finish", continuation_id:originalContinuation, reason:"completed"}}, started.head.revision);
+    const detail = await service.get({schema_version:1, task_session_id:id});
+    const idempotency = `task_session_operation_${"m".repeat(26)}`;
+    const request = {schema_version:1 as const, task_session_id:id, operation_id:idempotency,
+      expected_revision:completed.revision, document_revision:completed.document.revision, expected_metadata_revision:metadata.revision+1,
+      message:"Add music to this version", agent_composition:selection,
+      creation_authorization:{schema_version:1 as const, execution_policy:{mode:"plan_review" as const}, capabilities:["creation.compose" as const],
+        budget:{max_calls:3, cost_policy:{kind:"unknown_allowed" as const}}}};
+    expect(detail.creation_intent_required).toBe(true);
+    if (variant !== "adopted") {
+      expect(detail.creation_intent_blocked).toBe("reconciliation_required");
+      expect(detail.creation?.recoverable_status.code).toBe("execution_result_unknown");
+      await expect(service.creationNewIntent(request)).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+      expect(await f.entry.sessions.get(id)).toEqual(completed);
+      return;
+    }
+    expect(detail.creation_intent_blocked).toBeUndefined();
+    expect(detail.creation?.recoverable_status.code).toBe("completed");
+    const updated = await service.creationNewIntent(request);
+    expect(updated.creation_document).toEqual({...adoptedDocument, revision:adoptedDocument.revision+1});
+    expect(updated.creation?.recoverable_status.code).not.toBe("execution_result_unknown");
+    expect((await new FileCreationIntentStore(f.root).get(idempotency))?.retained_final_composition).toBe(true);
+    expect((await f.entry.journal.readHead(id))?.continuation?.continuation_id).not.toBe(originalContinuation);
+    expect((await service.creationNewIntent(request)).creation_document).toEqual(updated.creation_document);
+    expect((await f.entry.sessions.get(id))!.operations).toEqual(completed.operations);
+    const messages = (await f.entry.journal.page(id)).items.filter(event=>event.event_id===idempotency);
+    expect(messages).toEqual([expect.objectContaining({payload:expect.objectContaining({type:"user.message", text:request.message})})]);
+    expect(f.starts).toEqual([]);
+  },
+);
+
 it("rejects metadata drift after grant persistence and on exact request recovery", async () => {
   const f = await desktopFixture(), service = f.service(), id = `task_session_${"j".repeat(26)}`;
   await service.createAgent({ schema_version: 1, task_session_id: id, idempotency_key: `task_session_operation_${"j".repeat(26)}`, display_title: "Original", output_policy: "global" });

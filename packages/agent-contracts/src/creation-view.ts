@@ -122,6 +122,7 @@ export const creationCurrentWorkViewSchema = z.object({
   requested_mode: z.enum(["direct", "plan_review", "interactive"]).optional(),
   schema_version: z.literal(2),
   task_session_id: taskSessionIdSchema,
+  work_actions: z.object({ undo: z.boolean(), redo: z.boolean(), continue: z.boolean() }).strict().optional(),
 }).strict().superRefine((view, context) => {
   if ((view.phase === "awaiting_review") !== (view.pending_review !== undefined)) {
     context.addIssue({ code: "custom", message: "Review phase must match pending review" });

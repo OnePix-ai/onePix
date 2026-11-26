@@ -111,6 +111,25 @@ function event(sequence: number, payload: unknown, owner = taskSessionId) {
 }
 
 describe("creation current-work projection", () => {
+  it("projects available work actions from retained history and a saved continuation", () => {
+    const current = state();
+    expect(projectCreationCurrentWork(current).work_actions).toEqual({ undo: true, redo: false, continue: false });
+
+    current.session.phase = "working";
+    delete current.session.pending_review;
+    current.undo_stack = [];
+    current.redo_stack = [3];
+    expect(projectCreationCurrentWork(current).work_actions).toEqual({ undo: false, redo: true, continue: true });
+
+    current.document.revision = 0;
+    current.redo_stack = [];
+    expect(projectCreationCurrentWork(current).work_actions).toEqual({ undo: false, redo: false, continue: false });
+    const journal_head = reduceCreationJournal(undefined, event(0, {
+      type: "continuation.start", continuation_id: "saved_turn", model_call_limit: 2, tool_call_limit: 1,
+    }));
+    expect(projectCreationCurrentWork(current, { journal_head }).work_actions).toEqual({ undo: false, redo: false, continue: true });
+  });
+
   it("projects safe current state and keeps plan, review, execution, and model recovery distinct", () => {
     const current = state();
     expect(projectCreationCurrentWork(current, { requested_mode: "interactive" })).toMatchObject({

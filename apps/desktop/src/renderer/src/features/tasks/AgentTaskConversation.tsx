@@ -221,7 +221,13 @@ export function AgentTaskConversation({
   const continueNeedsIntent = detail.creation_intent_required || pendingIntent.current !== undefined || intent.changed || cancelledCreation || requiresConversationDefaults(detail) && !canResumeConfirmed || stoppedUnknownModel && !canRetryUnknownModel;
   const imageOutcome = detail.creation_image_outcome;
   const continueChecksImage = imageOutcome !== undefined && !continueNeedsIntent && !pendingRecoveryMessage && !conversationRecovery;
-  const canContinueAdopted = !continueNeedsIntent && !detail.creation_history &&
+  const workAllowsContinue = detail.creation?.phase === "working" &&
+    (detail.creation.work_actions?.continue !== false || detail.creation_readiness?.status === "resource_preparation_pending" ||
+      detail.conversation.some(event => event.payload.type === "user.message"));
+  const continueDisabled = !utilityReady ||
+    !(workAllowsContinue || canRecover || canResumeConfirmed || canRetryUnknownModel || continueChecksImage) ||
+    continueNeedsIntent && !canSubmit && !canRecover;
+  const canContinueAdopted = !continueDisabled && !continueNeedsIntent && !detail.creation_history &&
     detail.creation?.phase === "working" && detail.creation_document?.revision === detail.creation.document_revision &&
     utilityReady && !savingComposition && operation === undefined && (canResumeConfirmed ||
       !settingsBusy && detail.creation.recoverable_status.code === "ready_to_continue");
@@ -415,7 +421,7 @@ export function AgentTaskConversation({
   }, [api.taskSession, detail, operation, savingComposition, intent.changed, utilityReady]);
 
   const continueCreation = async (): Promise<boolean | void> => {
-    if ((settingsBusy && !canResumeConfirmed) || !utilityReady || !detail.creation || !detail.creation_document || detail.creation_history) return;
+    if (continueDisabled || (settingsBusy && !canResumeConfirmed) || !detail.creation || !detail.creation_document || detail.creation_history) return;
     if (pendingRecoveryMessage) {
       await persistRecoveryMessage(pendingRecoveryMessage);
       return;
@@ -577,7 +583,7 @@ export function AgentTaskConversation({
           : t("taskSession.imageOutcomeUnconfirmed")}</p> : null}
         {imageOutcome && checkedImageTask === imageOutcome.task_id ? <p role="status" className="quiet-text">{t("taskSession.imageOutcomeChecked")}</p> : null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
-        <CreationWork onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueLabel={continueChecksImage?t("creation.work.checkImageOutcome"):undefined} continueDisabled={continueNeedsIntent && !canSubmit} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
+        <CreationWork onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} continueBusy={canResumeConfirmed ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueLabel={continueChecksImage?t("creation.work.checkImageOutcome"):undefined} continueDisabled={continueDisabled} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
       </div>
       {detail.plan === undefined || linkedPlanTurn !== undefined ? null : (
         <TaskSessionPlanReview

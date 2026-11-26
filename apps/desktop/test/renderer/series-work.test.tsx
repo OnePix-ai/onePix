@@ -32,7 +32,7 @@ it("shows retained shot progress and playable episodes when a series stops part 
 it.each(["asset_preparation","series"] as const)("retains %s work quick actions and its pending review gate without opening details",kind=>{
  const common={schema_version:2,work_kind:kind,id:"production_work",revision:3,brief:{title:"约定",objective:"准备作品",language:"zh"},artifacts:[],resource_bindings:[]};
  const document=kind==="series"?seriesCreationDocumentSchema.parse({...common,series:{}}):assetPreparationDocumentSchema.parse({...common,packages:[]});
- const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation_document:document,creation:{aggregate_revision:8,current_stage:"assets",current_mode:"interactive",phase:"awaiting_review",pending_review:{id:"production_review",stage:"assets",document_revision:3}}} as TaskSessionDetailViewV1;
+ const detail={task_session_id:`task_session_${"a".repeat(26)}`,creation_document:document,creation:{aggregate_revision:8,current_stage:"assets",current_mode:"interactive",phase:"awaiting_review",work_actions:{undo:true,redo:true,continue:false},pending_review:{id:"production_review",stage:"assets",document_revision:3}}} as TaskSessionDetailViewV1;
  const calls:Array<{kind:string;request:unknown}>=[];
  const api=Object.fromEntries(["creationUndo","creationRedo","creationContinue","creationConfirmReview"].map(kind=>[kind,async(request:unknown)=>{calls.push({kind,request});return detail;}])) as unknown as TaskSessionApi;
  const onContinue=vi.fn(),props={detail,api,busy:false,onContinue,apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>{void action();},onFeedback:vi.fn()};
@@ -44,5 +44,7 @@ it.each(["asset_preparation","series"] as const)("retains %s work quick actions 
  for(const {request} of calls)expect(request).toMatchObject({task_session_id:detail.task_session_id,expected_revision:8,document_revision:3,operation_id:expect.stringMatching(/^task_session_operation_/)});
  expect(calls[2]!.request).toMatchObject({review_id:"production_review",stage:"assets"});
  view.rerender(body(true));for(const name of ["撤销","重做","确认此版本并继续"])expect(screen.getByRole("button",{name})).toHaveProperty("disabled",true);
+ detail.creation!.work_actions={undo:false,redo:false,continue:false};
+ view.rerender(body());for(const name of ["撤销","重做","继续制作"])expect(screen.getByRole("button",{name})).toHaveProperty("disabled",true);
  expect(screen.queryByRole("dialog")).toBeNull();
 });

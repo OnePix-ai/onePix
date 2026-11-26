@@ -564,6 +564,11 @@ describe("TaskSessionRoute", () => {
     const preserved=structuredClone({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities});
     const preservedMetadata=structuredClone(original);
     const h=renderRoute(vi.fn(),original),composer=await screen.findByRole("textbox",{name:"对话消息"});
+    h.api.taskSession.creationContinue=vi.fn(async()=>original);
+    const resume=screen.getByRole("button",{name:"继续制作"});
+    expect(resume).toHaveProperty("disabled",true);
+    await userEvent.click(resume);
+    expect(h.api.taskSession.creationContinue).not.toHaveBeenCalled();
     expect(screen.queryByRole("button",{name:/^(继续编辑|对话编辑)$/u})).toBeNull();
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
     expect(original).toEqual(preservedMetadata);

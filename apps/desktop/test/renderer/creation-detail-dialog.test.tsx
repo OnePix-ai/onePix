@@ -43,6 +43,7 @@ it("keeps work details in the dialog while retaining the pending review quick ac
 
 it("routes work quick actions at the current revisions without opening details or loading previews", async () => {
   const current=detail(),calls: Array<{kind:string;request:unknown}>=[];
+  current.creation!.work_actions={undo:true,redo:true,continue:true};
   const api=Object.fromEntries(["creationUndo","creationRedo","creationContinue","creationConfirmReview"].map(kind=>[kind,async(request:unknown)=>{calls.push({kind,request});return current;}])) as unknown as TaskSessionApi;
   const get=vi.fn();api.get=get;
   const props={api,busy:false,apply:(action:()=>Promise<TaskSessionDetailViewV1>)=>{void action();},onFeedback:vi.fn()};
@@ -64,6 +65,32 @@ it("routes work quick actions at the current revisions without opening details o
   expect(calls).toHaveLength(5);
   rerender(body(next,{continueDisabled:true}));expect(screen.getByRole("button",{name:"继续制作"})).toHaveProperty("disabled",true);
   expect(screen.queryByRole("dialog")).toBeNull();expect(screen.queryByRole("textbox")).toBeNull();expect(get).not.toHaveBeenCalled();
+});
+it("enables each history action only when the current work publishes its record", async () => {
+  const current=detail(), undo=vi.fn(async()=>current), redo=vi.fn(async()=>current), onContinue=vi.fn();
+  const api={creationUndo:undo,creationRedo:redo} as unknown as TaskSessionApi;
+  const body=(work_actions:NonNullable<TaskSessionDetailViewV1["creation"]>["work_actions"])=>
+    <LocaleProvider settings={settings} systemLanguages={["zh-CN"]}>
+      <CreationWork detail={{...current,creation:{...current.creation!,work_actions}}} api={api} busy={false}
+        onContinue={onContinue} apply={action=>{void action();}} onFeedback={vi.fn()} />
+    </LocaleProvider>;
+  const view=render(body({undo:false,redo:false,continue:false}));
+  for(const name of ["撤销","重做","继续制作"]){
+    const button=screen.getByRole("button",{name});
+    expect(button).toHaveProperty("disabled",true);
+    await userEvent.click(button);
+  }
+  expect(undo).not.toHaveBeenCalled();expect(redo).not.toHaveBeenCalled();expect(onContinue).not.toHaveBeenCalled();
+  view.rerender(body({undo:true,redo:false,continue:true}));
+  await userEvent.click(screen.getByRole("button",{name:"撤销"}));
+  expect(undo).toHaveBeenCalledOnce();
+  expect(screen.getByRole("button",{name:"重做"})).toHaveProperty("disabled",true);
+  await userEvent.click(screen.getByRole("button",{name:"继续制作"}));
+  expect(onContinue).toHaveBeenCalledOnce();
+  view.rerender(body({undo:false,redo:true,continue:true}));
+  expect(screen.getByRole("button",{name:"撤销"})).toHaveProperty("disabled",true);
+  await userEvent.click(screen.getByRole("button",{name:"重做"}));
+  expect(redo).toHaveBeenCalledOnce();
 });
 it("closes a work dialog on task change while preserving it across revisions of the same work", async () => {
   const current=detail();

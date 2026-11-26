@@ -160,6 +160,18 @@ function WorkTextStyle({ selection }: { selection: StyleSelection | undefined })
   </>;
 }
 
+function CreationHistoryButtons({work, busy, onAction}: {
+  work: NonNullable<TaskSessionDetailViewV1["creation"]>;
+  busy: boolean;
+  onAction: (kind: "creationUndo" | "creationRedo") => void;
+}) {
+  const {t}=useI18n();
+  return <>
+    <button className="secondary-button" disabled={busy || work.work_actions?.undo !== true} onClick={() => onAction("creationUndo")}>{t("creation.work.undo")}</button>
+    <button className="secondary-button" disabled={busy || work.work_actions?.redo !== true} onClick={() => onAction("creationRedo")}>{t("creation.work.redo")}</button>
+  </>;
+}
+
 export function CreationWork({
   api,
   detail,
@@ -203,7 +215,7 @@ export function CreationWork({
     return ()=>{active=false;unsubscribe?.();};
   },[workspace,detail.task_session_id,detail.project_id,sourceVersions]);
   if(detail.creation_history)return <ConversationDetails ownerKey={detail.task_session_id} title={detail.creation_history.title??detail.display_title} summary={t("creation.work.historyReadOnly")}><p>{t("creation.work.historyReadOnly")}</p></ConversationDetails>;
-  if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply} onOpenTaskSession={onOpenTaskSession} onContinue={onContinue} continueDisabled={continueDisabled}/>;
+  if(work&&detail.creation_document&&detail.creation_document.work_kind!=="video")return <ProductionWorkSummary api={api} detail={detail} document={detail.creation_document} busy={busy} apply={apply} onOpenTaskSession={onOpenTaskSession} onContinue={onContinue} continueDisabled={continueDisabled} continueBusy={continueBusy} continueLabel={continueLabel}/>;
   // Source adoption can need recovery before it adds anything to the document.
   // Keep the existing work controls available throughout that preparation.
   if (!work || !doc) return null;
@@ -250,7 +262,11 @@ export function CreationWork({
       shot_ids: order
     });
   };
-  const historyActions = <><button className="secondary-button" disabled={busy} onClick={() => history("creationUndo")}>{t("creation.work.undo")}</button><button className="secondary-button" disabled={busy} onClick={() => history("creationRedo")}>{t("creation.work.redo")}</button><button className="secondary-button" disabled={(continueBusy??busy)||continueDisabled} onClick={() => history("creationContinue")}>{continueLabel ?? t("creation.work.continue")}</button></>;
+  const resumeDisabled = continueDisabled ?? (work.work_actions?.continue === false || work.phase === "completed");
+  const historyActions = <>
+    <CreationHistoryButtons work={work} busy={busy} onAction={history} />
+    <button className="secondary-button" disabled={(continueBusy ?? busy) || resumeDisabled} onClick={() => history("creationContinue")}>{continueLabel ?? t("creation.work.continue")}</button>
+  </>;
   const reviewAction = work.pending_review ? <button className="secondary-button" disabled={reviewBusy} onClick={confirm}>{t("creation.work.confirm")}</button> : null;
   return <ConversationDetails actions={<>{historyActions}{reviewAction}</>} ownerKey={detail.task_session_id} title={t("creation.work.summary",{revision:doc.revision,stage:work.current_stage})} summary={work.pending_review ? t("creation.work.stageReview") : undefined}>{close=>{
    const captureFromWork:CaptureFeedback|undefined=onCaptureFeedback?async(frame,source)=>{
@@ -369,12 +385,15 @@ export function CreationWork({
  </section>;}}</ConversationDetails>;
 }
 
-function ProductionWorkSummary({api,detail,document,busy,apply,onOpenTaskSession,onContinue,continueDisabled}:{onContinue?: (()=>void)|undefined;continueDisabled?:boolean|undefined;api:TaskSessionApi;detail:TaskSessionDetailViewV1;onOpenTaskSession?:((id:string)=>void)|undefined;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>,originalOperationId?:string)=>void}){
+function ProductionWorkSummary({api,detail,document,busy,apply,onOpenTaskSession,onContinue,continueDisabled,continueBusy,continueLabel}:{onContinue?: (()=>void)|undefined;continueDisabled?:boolean|undefined;continueBusy?:boolean|undefined;continueLabel?:string|undefined;api:TaskSessionApi;detail:TaskSessionDetailViewV1;onOpenTaskSession?:((id:string)=>void)|undefined;document:Exclude<NonNullable<TaskSessionDetailViewV1["creation_document"]>,{work_kind:"video"}>;busy:boolean;apply:(action:()=>Promise<TaskSessionDetailViewV1>,originalOperationId?:string)=>void}){
  const {t}=useI18n(),work=detail.creation;if(!work)return null;
  const base=()=>({schema_version:1 as const,task_session_id:detail.task_session_id,expected_revision:work.aggregate_revision,document_revision:document.revision,operation_id:newTaskSessionOperationId()});
  const history=(kind:"creationUndo"|"creationRedo"|"creationContinue")=>{if(kind==="creationContinue"&&onContinue){onContinue();return;}const request=base();apply(()=>api[kind](request),request.operation_id);};
  const confirm=()=>{if(!work.pending_review)return;const request={...base(),review_id:work.pending_review.id,stage:work.pending_review.stage};apply(()=>api.creationConfirmReview(request),request.operation_id);};
- const actions=<><button className="secondary-button" disabled={busy} onClick={()=>history("creationUndo")}>{t("creation.work.undo")}</button><button className="secondary-button" disabled={busy} onClick={()=>history("creationRedo")}>{t("creation.work.redo")}</button><button className="secondary-button" disabled={busy||continueDisabled||work.phase==="awaiting_review"} onClick={()=>history("creationContinue")}>{t("creation.work.continue")}</button>
+ const resumeDisabled = continueDisabled ?? (work.work_actions?.continue === false || work.phase === "completed");
+ const actions=<>
+   <CreationHistoryButtons work={work} busy={busy} onAction={history} />
+   <button className="secondary-button" disabled={(continueBusy ?? busy) || resumeDisabled || work.phase === "awaiting_review"} onClick={()=>history("creationContinue")}>{continueLabel ?? t("creation.work.continue")}</button>
    {work.pending_review?<button className="secondary-button" disabled={busy} onClick={confirm}>{t("creation.work.confirm")}</button>:null}</>;
  return <ConversationDetails actions={actions} ownerKey={detail.task_session_id} title={t("creation.work.summary",{revision:document.revision,stage:work.current_stage})} summary={work.pending_review ? t("creation.work.stageReview") : undefined}><section className="creation-work">
   <p>{t(document.work_kind==="asset_preparation"?"creation.work.kind.asset":"creation.work.kind.series")}</p>
