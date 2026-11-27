@@ -1,10 +1,10 @@
 import {dramaMediaHostFixture} from "./drama-media-host-fixture.js";
 import {expect,it} from "vitest";
-import {artifactRefSchema,dialogueAudioBindingSchema} from "@onepix/domain";
+import {artifactRefSchema,dialogueAudioBindingSchema,productionCapabilitySchema,resourceRefSchema} from "@onepix/domain";
 import {shortDramaPipelineInputSchema,type DialogueProductionInputV1} from "@onepix/application";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {encodeDialogueWav} from "@onepix/media/node";
-import {NativeProductionFiles,productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
+import {NativeProductionFiles,productionArtifactRef,productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import {NativeDramaDialogueOwner} from "../../../../packages/node-engine/src/internal/utility/short-drama/dialogue-owner.js";
 import {resolveNativeDramaCapabilities} from "../../../../packages/node-engine/src/internal/utility/short-drama/capabilities.js";
 const signal=new AbortController().signal;
@@ -64,6 +64,55 @@ it.each(["verified", "no-authority", "wrong-measurement"] as const)("uses only t
 
 it("synthesizes two original voices and measures the exact canonical dialogue clock without rewriting text",async()=>{
  const f=await setup(),first=await f.owner.produce(f.f.f.f.admission,signal);expect(first.bindings.map(row=>row.voice.voice_id)).toEqual(["A","B"]);expect(first.bindings.map(row=>row.measurement.samples)).toEqual([115200,172800]);expect(first.clock.shots.map(row=>row.duration_frames)).toEqual([60,90,126]);expect(first.clock.output.duration_frames).toBe(276);expect(f.requests).toEqual([expect.objectContaining({text:"你终于来了。",voice:"A"}),expect.objectContaining({text:"我一直在这里。",voice:"B"})]);expect(await new NativeDramaDialogueOwner(f.options).produce(f.f.f.f.admission,signal)).toEqual(first);expect(f.requests).toHaveLength(2);
+});
+
+it("refuses an export rate that exceeds capacity after automatic dialogue grows the episode",async()=>{
+ const f=await setup(),admission=f.f.f.f.admission;
+ if("kind"in admission.request||admission.document.work_kind!=="video")throw Error("Expected video pipeline");
+ const input=shortDramaPipelineInputSchema.parse(admission.request.input);
+ admission.document.delivery_fps={numerator:120,denominator:1};
+ input.work={...input.work,digest:productionDigest(admission.document)};
+ const silentShot=input.shots[0]!;
+ for(const shot of input.shots.slice(1)){
+  shot.duration_policy="auto";
+  delete shot.duration_frames;
+ }
+ input.shots.unshift(...Array.from({length:27},(_,index)=>({...silentShot,shot_id:`intro_${index}`})));
+ admission.request.input=JSON.parse(JSON.stringify(input));
+ admission.input_digest=productionDigest(admission.request);
+ admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
+ await expect(f.owner.produce(admission,signal)).rejects.toThrow("drama_delivery_clock_capacity");
+ expect(f.requests).toHaveLength(2);
+});
+
+it("sends the exact child-owned reference sample only through a speech route that accepts it",async()=>{
+ const f=await setup(),admission=f.f.f.f.admission;
+ if("kind"in admission.request)throw Error("Expected pipeline admission");
+ const input=shortDramaPipelineInputSchema.parse(admission.request.input),originalTask=`task_${"r".repeat(26)}`;
+ const bytes=new Uint8Array(encodeDialogueWav(new Int16Array(48_000).fill(650),48_000));
+ const record=await f.options.artifacts.put({task_id:originalTask,path:"capture/voice.wav",kind:"audio",bytes});
+ const artifact=productionArtifactRef(admission.task_id,"audio",record.sha256);
+ input.characters[0]!.voice!.reference_audio=artifact;
+ admission.request.input=JSON.parse(JSON.stringify(input));
+ admission.series_parent={task_id:originalTask,operation_id:"series_root",identity_digest:"a".repeat(64),plan:await f.options.resources.putJson(originalTask,{root:"fixture"},signal),node_id:"episode_A"};
+ admission.input_digest=productionDigest(admission.request);
+ admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
+ await expect(f.owner.produce(admission,signal)).rejects.toThrow("drama_voice_reference_route_unavailable");
+ expect(f.requests).toHaveLength(0);
+ const {lease}=f.options,owner=new NativeDramaDialogueOwner({...f.options,lease:{...lease,productionCapabilities:(selection,kind)=>{
+  const descriptor=lease.productionCapabilities?.(selection,kind);
+  if(kind!=="speech"||!descriptor)return descriptor;
+  return productionCapabilitySchema.parse({...descriptor,routes:descriptor.routes.map(route=>({...route,inputs:[{role:"reference_audio",min:0,max:1,media_types:["audio/wav"],max_bytes:2_000_000,streaming:false}]}))});
+ }},seriesVoiceReference:{readVoiceReference:async(original,role,reference)=>{
+  expect(original).toEqual(admission);expect(role).toBe("A");expect(reference).toEqual(artifact);return {record,bytes};
+ }}});
+ await owner.retainVoiceReferences(admission,signal);
+ const result=await owner.produce(admission,signal);
+ expect(result.bindings[0]!.voice.reference_audio).toEqual(artifact);
+ expect(f.requests).toHaveLength(2);
+ const sent=resourceRefSchema.parse((f.requests[0] as {reference_audio?:unknown}).reference_audio);
+ expect(sent).toMatchObject({task_id:admission.task_id,digest:record.sha256});
+ expect((await f.options.resources.resolve(sent,signal)).bytes).toEqual(bytes);
 });
 it("rejects indistinguishable voices before synthesis and verifies actual canonical WAV bytes on replay",async()=>{
  const missing=await setup();if("kind"in missing.f.f.f.admission.request)throw Error("pipeline");const input=JSON.parse(JSON.stringify(missing.f.f.f.admission.request.input));input.characters[1].voice={...input.characters[0].voice};missing.f.f.f.admission.request.input=input;missing.f.f.f.admission.input_digest=productionDigest(missing.f.f.f.admission.request);missing.f.f.f.admission.identity_digest=productionDigest(creationAdmissionIdentity(missing.f.f.f.admission));await expect(missing.owner.produce(missing.f.f.f.admission,signal)).rejects.toThrow("dialogue_voice_identity_conflict");expect(missing.requests).toHaveLength(0);

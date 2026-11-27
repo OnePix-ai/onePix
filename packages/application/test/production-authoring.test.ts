@@ -1,4 +1,6 @@
 import {expect,it} from "vitest";
+import {createHash} from "node:crypto";
+import {assetSourceBindingSchema} from "@onepix/domain";
 import {resolveProductionAuthoringBindings} from "../src/creation/production-authoring.js";
 import {productionAuthoringFixture} from "./production-authoring-fixture.js";
 import {productionFixture,digest,json} from "./production-snapshot-fixture.js";
@@ -45,6 +47,30 @@ it("rejects a consistently referenced but undefined variant before paid preparat
 it("resolves declared angles to actual immutable generated view identities without inventing future digests",async()=>{
  const f=productionFixture(),result=await resolveProductionAuthoringBindings(productionAuthoringFixture(),f.packages,f.screenplay.value);
  expect(result.performances[0]!.views.map(row=>row.view_id)).toEqual(["A_front","B_front"]);expect(result.layouts[0]!.scene.view_id).toBe("room_front");expect(result.instances[0]!.view_set.digest).toBe(digest(f.packages[0]!.package.view_set));expect(result.characters[0]!.voice).toEqual(f.characters[0]!.voice);
+});
+it("resolves approved published view IDs through the exact adopted shot and scene sources",async()=>{
+ const f=productionFixture(),input=shortDramaPipelineInputSchema.parse(productionAuthoringFixture());
+ input.shots[0]!.views[0]!.view_id="A_front";
+ input.layouts[0]!.scene.view_id="room_front";
+ for(const row of [f.packages[0]!,f.packages[2]!]){
+  const view=row.package.view_set.views[0]!,sourceViewId=view.id,binding=`imported_${createHash("sha256").update(sourceViewId).digest("hex").slice(0,32)}`;
+  const adoption=json({asset:row.package.asset_id,kind:"adoption"});
+  row.package.sources.push(assetSourceBindingSchema.parse({schema_version:1,id:binding,asset_id:row.package.asset_id,source:view.media,
+   origin:{kind:"asset-version",adoption,version:{...view.definition}},image:{width:32,height:32,exif_orientation:1},subject:{kind:"single",authority:"verified-source"},known_view:view.angle}));
+  view.id=`rebound_${sourceViewId}`;
+  view.origin={kind:"source",binding_id:binding,evidence:adoption};
+  row.package.view_set.main_view_id=view.id;
+  row.reference=json(row.package);
+ }
+ const accepted=await resolveProductionAuthoringBindings(input,f.packages,f.screenplay.value);
+ expect(accepted.performances[0]!.views[0]!.view_id).toBe("rebound_A_front");
+ expect(accepted.layouts[0]!.scene.view_id).toBe("rebound_room_front");
+ const changed=structuredClone(f.packages),wrongSource=changed[0]!.package.sources[0]!;
+ wrongSource.source=changed[0]!.package.view_set.views[1]!.media;
+ changed[0]!.reference=json(changed[0]!.package);
+ await expect(resolveProductionAuthoringBindings(input,changed,f.screenplay.value)).rejects.toThrow("drama_requested_view_missing");
+ input.shots[0]!.views[0]!.angle="left";
+ await expect(resolveProductionAuthoringBindings(input,f.packages,f.screenplay.value)).rejects.toThrow("drama_requested_view_missing");
 });
 it("refuses changed definitions, missing real angles and ambiguous retained candidates",async()=>{
  const f=productionFixture(),input=productionAuthoringFixture(),changed=structuredClone(f.packages);changed[0]!.definition.description="Different identity";await expect(resolveProductionAuthoringBindings(input,changed,f.screenplay.value)).rejects.toThrow("drama_asset_definition_changed");

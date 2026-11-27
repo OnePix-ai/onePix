@@ -12,3 +12,51 @@ it("keeps original selected episode dependencies and rejects reverse, duplicate 
  for(const dependencies of [[dependency,dependency],[{...dependency,from:"E2",to:"E1"}],[{...dependency,to:"E4"}]])expect(seriesProductionInputSchema.safeParse({...f.input,dependencies}).success).toBe(false);
 });
 it("rejects unrequested future script preparation before any model call",async()=>{const {seriesProductionInputSchema}=await import("@onepix/application"),f=await seriesProductionFixture();expect(seriesProductionInputSchema.safeParse({...f.input,requested_episode_ids:["E2"],episodes:f.input.episodes.filter(row=>row.episode_id==="E2")}).success).toBe(false);const selected={...f.input,requested_episode_ids:["E2"],episodes:f.input.episodes.filter(row=>row.episode_id==="E2"),scripts:f.input.scripts.filter(row=>row.context.outline.episode_id==="E2")};expect(seriesProductionInputSchema.safeParse(selected).success).toBe(true);});
+
+it("preserves requested audio cues in an executable plan even when a cue still needs a source", async () => {
+ const {input} = await seriesProductionFixture();
+ const episode = input.episodes[0]!;
+ const music = {id:"race_theme",role:"music",description:"Tense, playful theme",start_frame:0,duration_frames:60,gain:0.35,fade_out_frames:10,source:{id:"selected_wav",revision:2}};
+ const effect = {id:"start_signal",role:"effect",description:"Off-screen starting signal",start_frame:12,duration_frames:8};
+ const request = parseAgentExecutionRequest({kind:"series-production",input:{...input,episodes:[{...episode,audio_cues:[music,effect]},...input.episodes.slice(1)]}});
+ expect(request.kind === "series-production" && request.input.episodes[0]?.audio_cues).toEqual([music,effect]);
+ expect(JSON.stringify(agentExecutionRequestInputJsonSchema)).toContain('"audio_cues"');
+});
+
+it("reports malformed audio timing on the specific series cue without weakening the rest of the plan schema", async () => {
+ const {seriesProductionInputSchema} = await import("@onepix/application");
+ const {input} = await seriesProductionFixture();
+ const episode = input.episodes[0]!;
+ const cue = {id:"theme",role:"music",description:"Theme",start_frame:0,duration_frames:14};
+ const parse = (audio_cues:unknown[]) => seriesProductionInputSchema.safeParse({...input,episodes:[{...episode,audio_cues},...input.episodes.slice(1)]});
+ for (const [audio_cues, field] of [
+  [[{...cue,start_frame:episode.recipe.output.duration_frames}],"duration_frames"],
+  [[{...cue,fade_in_frames:10,fade_out_frames:5}],"fade_out_frames"],
+  [[{...cue,id:"a".repeat(116)}],"id"],
+  [[cue,cue],"id"],
+  [[{...cue,source:{id:"asset",revision:0,path:"/outside/audio.wav"}}],"source"],
+ ] as const) {
+  const result = parse([...audio_cues]);
+  expect(result.success).toBe(false);
+  expect(!result.success && result.error.issues[0]?.path).toEqual(["episodes",0,"audio_cues",audio_cues.length-1,field]);
+ }
+});
+
+it("validates export cadence against the composition limit without changing the series timebase", async () => {
+ const {seriesProductionInputSchema} = await import("@onepix/application");
+ const {input} = await seriesProductionFixture(["E1"]);
+ const episode = input.episodes[0]!;
+ episode.delivery_fps = {numerator:60000,denominator:1001};
+ const request = parseAgentExecutionRequest({kind:"series-production",input});
+ expect(request.kind === "series-production" && request.input.episodes[0]).toMatchObject({
+  delivery_fps:episode.delivery_fps,recipe:{output:{fps:episode.recipe.output.fps}},
+ });
+ episode.recipe.output = {...episode.recipe.output,fps:{numerator:30,denominator:1},duration_frames:3600};
+ for(const shot of episode.recipe.shots.slice(0,2)){
+  shot.duration_policy="locked";
+  shot.duration_frames=2000;
+ }
+ const invalid = seriesProductionInputSchema.safeParse(input);
+ expect(invalid.success).toBe(false);
+ expect(!invalid.success && invalid.error.issues).toContainEqual(expect.objectContaining({path:["episodes",0,"delivery_fps"]}));
+});

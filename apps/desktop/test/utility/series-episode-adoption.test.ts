@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
 import { deriveSeriesDelivery, seriesEpisodeDeliverySchema, type SeriesDeliveryV1 } from "@onepix/application";
-import { resourceRefSchema } from "@onepix/domain";
+import { resourceRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
 import { seriesProductionFixture } from "../../../../packages/application/test/series-production-fixture.js";
 import { NativeSeriesEpisodeAdoption } from "../../../../packages/node-engine/src/internal/utility/series/episode-adoption.js";
 import type { NativeSeriesHost } from "../../../../packages/node-engine/src/internal/utility/series/host.js";
@@ -26,20 +26,34 @@ function delivered(episode_id: string, task_id: string): SeriesDeliveryV1["episo
       assessment: ref(task_id), project_publication: ref(task_id)}});
 }
 
-it("requires parent confirmation for an accepted child composition and preserves all other delivery entries and revisions", async () => {
+it.each(["none","missing","repaired","wrong_timing"] as const)("adopts a confirmed episode with audio state %s", async (audio) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "series-episode-adoption-")));
   try {
     const {input} = await seriesProductionFixture();
     const project_id = input.manifest.project_id;
     const parentRef = ref(rootTask);
     const episodes = [delivered("E1", originalTask), delivered("E2", "task_episode_two"), delivered("E3", "task_episode_three")];
+    const audioGap = { cue_id: "music", role: "music" as const, reason: "source_required" as const };
+    if (audio !== "none") {
+      input.episodes[0]!.audio_cues = [{ id: "music", role: "music", description: "Background soundtrack", start_frame: 0, duration_frames: 30 }];
+      episodes[0]!.audio_gaps = [audioGap];
+    }
     const original = await deriveSeriesDelivery({schema_version: 1, task_id: rootTask, series_id: input.series_id,
       requested_episode_ids: ["E1", "E2", "E3"], journal: ref(rootTask), episodes, manifest: ref(rootTask), shared_assets: [],
       root_publication: {status: "published", receipt: ref(rootTask)}, product_acceptance: "passed"});
-    const rootDoc = {id: "series_work", revision: 5, work_kind: "series", series: {delivery: parentRef}};
+    const rootDoc = {id: "series_work", revision: 5, work_kind: "series", artifacts: [], series: {delivery: parentRef}};
     const root = {task_id: rootTask, task_session_id: rootId, operation_id: "root_run", identity_digest: "1".repeat(64), project_id,
       document: rootDoc, request: {pipeline_id: "series-production", input}};
-    const doc = {id: "original_work", revision: 2, work_kind: "video"};
+    const hasAudio = audio === "repaired" || audio === "wrong_timing";
+    const audioSource = { id: "new_music", revision: 0 };
+    const doc = videoCreationDocumentSchema.parse({schema_version: 2, id: "original_work", revision: 2, work_kind: "video",
+      brief: {title: "Race", objective: "Run to the finish", language: "en", output: input.episodes[0]!.recipe.output},
+      resource_bindings: [], shots: [], timeline: {clips: []},
+      artifacts: hasAudio ? [{...audioSource, kind: "audio", digest: "f".repeat(64), dependencies: [],
+        content: {schema_version: 1, kind: "audio", id: `art_${"f".repeat(26)}`, task_id: outputTask, digest: "f".repeat(64)}}] : [],
+      audio_tracks: hasAudio ? [{id: "music", role: "music", locked: false, clips: [{id: "music_clip", artifact: audioSource,
+        start_frame: audio === "wrong_timing" ? 1 : 0, duration_frames: 30, source_in_frame: 0, gain: 1}]}] : [],
+    });
     const node = {id: "episode_E1", episode_id: "E1", pipeline_id: "short-drama", input_snapshot: ref(rootTask)};
     const child = {task_id: originalTask, task_session_id: childId, operation_id: "child_run", project_id, document: doc,
       request: {pipeline_id: "short-drama"}, series_parent: {node_id: node.id, task_id: rootTask,
@@ -49,7 +63,11 @@ it("requires parent confirmation for an accepted child composition and preserves
     const output = {schema_version: 1, task_id: outputTask, pipeline: {id: "creation.compose", version: "1.0.0"},
       final_video: artifact(outputTask, "video", "d"), thumbnail: artifact(outputTask, "image", "e"), receipt_ref: ref(outputTask),
       work: {id: doc.id, revision: doc.revision, digest: productionDigest(doc)},
-      variant: {id: "final_preview", revision: 1, purpose: "export", policy_version: "media-v1"}, probe: {}, evidence: {}};
+      variant: {id: "final_preview", revision: 1, purpose: "export", policy_version: "media-v1"}, probe: {
+        format: {duration: 4.8, format_name: "mp4"}, streams: [
+          ...(hasAudio ? [{codec_type: "audio", codec_name: "aac", channels: 2, sample_rate: 48000}] : []),
+          {codec_type: "video", codec_name: "h264", width: 720, height: 1280}],
+      }, evidence: {}};
     const subject = {kind: "video", output: output.final_video, render_input_digest: "c".repeat(64)};
     const subjectDigest = productionDigest(subject);
     const acceptance = {current: true, subject_digest: subjectDigest, assessment: {task_session_id: childId, work: {id: doc.id}, subject,
@@ -115,6 +133,9 @@ it("requires parent confirmation for an accepted child composition and preserves
     const reopened = new NativeSeriesEpisodeAdoption({host});
     const effective = await reopened.readProjection(root as never, signal);
     expect(effective?.delivery.episodes[0]?.output?.final_video).toEqual(output.final_video);
+    const unresolved = audio === "missing" || audio === "wrong_timing";
+    expect(effective?.delivery.episodes[0]?.audio_gaps).toEqual(unresolved ? [audioGap] : undefined);
+    expect(effective?.delivery.status).toBe(unresolved ? "partial" : "complete");
     expect(effective?.delivery.episodes.slice(1)).toEqual(episodes.slice(1));
     expect(effective?.delivery.product_acceptance).toBe("stale");
     expect(effective?.selection?.task_id).toBe(rootTask);

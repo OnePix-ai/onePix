@@ -1210,13 +1210,16 @@ export class CreationTaskSessionService {
       ? await this.dependencies.nativeTemplates?.()
       : undefined;
     if (nativeTemplates) await owner.check();
+    const seriesAudioSources = state.document.work_kind === "series"
+      ? state.document.artifacts.filter(row => row.kind === "audio").slice(-32).map(({ id, revision, content }) => ({ id, revision, artifact: content }))
+      : [];
     const planningContext=creationPlanningContext(events,state.document,{
       language:"zh-CN",
       current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
       ...(planningWork?{creation_work:{...planningWork,...(conditioningReferences.length?{asset_conditioning_references:conditioningReferences}:{})}}:{}),
       ...(planningPipeline === "short-drama" && nativeTemplates?.length ? { native_templates: nativeTemplates } : {}),
       ...(state.document.work_kind==="asset_preparation"?{native_work:{schema_version:1,work_kind:state.document.work_kind,...(state.document.preparation?{preparation:state.document.preparation}:{})}}:
-        state.document.work_kind==="series"?{native_work:{schema_version:1,work_kind:state.document.work_kind,series:state.document.series,...(retainSeriesRecipe?{retained_retry:true}:{}),...(nativeTemplates?{native_templates:nativeTemplates}:{}),...(seriesImages.length?{adopted_images:seriesImages.map(({asset:_asset,...image})=>image)}:{}),...(seriesAssets.size?{adopted_assets:[...seriesAssets.values()]}:{})}}:{}),
+        state.document.work_kind==="series"?{native_work:{schema_version:1,work_kind:state.document.work_kind,series:state.document.series,...(retainSeriesRecipe?{retained_retry:true}:{}),...(nativeTemplates?{native_templates:nativeTemplates}:{}),...(seriesAudioSources.length?{audio_sources:seriesAudioSources}:{}),...(seriesImages.length?{adopted_images:seriesImages.map(({asset:_asset,...image})=>image)}:{}),...(seriesAssets.size?{adopted_assets:[...seriesAssets.values()]}:{})}}:{}),
     });
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,

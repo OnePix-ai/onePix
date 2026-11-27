@@ -4,11 +4,13 @@ import { episodeInputSnapshotSchema, productionAssessmentSchema, productionIdSch
 import { FileSeriesEpisodeAdoptionStore, FileSeriesRunStore, type SeriesEpisodeAdoptionProposal, type SeriesEpisodeAdoptionRecord } from "@onepix/persistence";
 import { shortDramaPipelineOutputSchema } from "@onepix/pipelines";
 import { creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
+import { normalizedProbeSchema } from "@onepix/media";
 import { z } from "zod";
 import { NativeProductionFiles, productionDigest } from "../short-drama/files.js";
 import type { NativeProductionAssessments } from "../short-drama/assessments.js";
 import type { NativeSeriesHost } from "./host.js";
 import type { NativeSeriesEpisodeSupplementResult } from "./episode-supplement-result.js";
+import { approvedEpisodeInput, inspectSeriesEpisodeAudio, readDramaEpisodeAudioGaps } from "./episode-audio-delivery.js";
 
 type Episode = SeriesDeliveryV1["episodes"][number];
 type RequestBase = {task_session_id: TaskSessionId; operation_id: string; expected_revision: number; document_revision: number};
@@ -116,7 +118,25 @@ export class NativeSeriesEpisodeAdoption {
     if (!native || native.state !== "committed" || native.task_id !== taskId || native.project_id !== origin.root.project_id ||
         !project || native.expected_root_identity !== project.root_identity) return undefined;
     if (!forView && (await this.entry.lookup(admission)).status !== "succeeded") return undefined;
-    return {taskId, ordinal, assessment, subjectDigest: accepted.subject_digest, output, publication, native};
+    return {taskId, ordinal, assessment, subjectDigest: accepted.subject_digest, admission, output, publication, native};
+  }
+
+  private async audioGaps(root: CreationAdmissionV2, episode: Episode, candidate: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["result"]>>>, signal: AbortSignal) {
+    const approved = approvedEpisodeInput(root, episode.episode_id), { admission, output } = candidate;
+    if (!approved?.audio_cues?.length) return episode.audio_gaps;
+    const cues = approved.audio_cues;
+    if (!("receipt_ref" in output)) {
+      return readDramaEpisodeAudioGaps({ cues, root, child: admission, output, read: (ref, active) => this.options.host.json(ref, active) }, signal);
+    }
+    // A completed local export binds the same immutable document in the admission and the verified publication.
+    const original = admission.document;
+    const document = original.work_kind === "video" && same(original.brief.output.fps, approved.recipe.output.fps) &&
+      same(output.work, { id: original.id, revision: original.revision, digest: productionDigest(original) }) ? original : undefined;
+    const probe = normalizedProbeSchema.safeParse(output.probe);
+    return inspectSeriesEpisodeAudio(cues, root.document.artifacts, {
+      ...(document ? { document } : {}), hasAudio: probe.success && probe.data.streams.some(stream => stream.codec_type === "audio"),
+      acceptedLocalRepair: output.variant.purpose === "export",
+    });
   }
 
   private async compareStory(origin: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["childOrigin"]>>>, root: CreationAdmissionV2, signal: AbortSignal): Promise<boolean> {
@@ -320,8 +340,9 @@ export class NativeSeriesEpisodeAdoption {
         resources.putJson(result.taskId, result.assessment, active, check),
         resources.putJson(result.taskId, result.native, active, check),
       ]);
+      const audio_gaps = await this.audioGaps(selected.root, proposal.base_episode, result, active);
       const episode = seriesEpisodeDeliverySchema.parse({episode_id: proposal.episode_id, node_id: proposal.base_episode.node_id,
-        task_id: result.taskId, status: "succeeded", output: {final_video: result.output.final_video, thumbnail: result.output.thumbnail,
+        task_id: result.taskId, status: "succeeded", ...(audio_gaps?.length ? {audio_gaps} : {}), output: {final_video: result.output.final_video, thumbnail: result.output.thumbnail,
           publication: result.publication, assessment, project_publication}});
       const delivery = await adoptSeriesEpisodeDelivery(current.delivery, proposal.base_episode, episode);
       const selection = await resources.putJson(selected.root.task_id, selectionSchema.parse({schema_version: 1, kind: "series-episode-selection",

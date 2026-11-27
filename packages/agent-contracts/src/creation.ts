@@ -14,7 +14,8 @@ import {
   creationStageSchema,
   executionPolicySchema,
   projectIdSchema,
-  onePixErrorRecordSchema,
+  onePixErrorCodeSchema, onePixErrorRecordSchema,
+  productionIdSchema, seriesEpisodeAudioGapsSchema,
   taskSessionIdSchema,
   taskStatusSchema,
   toolReferenceSchema,
@@ -202,7 +203,16 @@ export const creationTurnSchema = z.object({
   native_outcome: z.object({
     status: z.union([taskStatusSchema, z.literal("unknown")]),
     error: onePixErrorRecordSchema.pick({code:true,retryable:true,diagnostic:true}).optional(),
-  }).strict().refine(value => !value.error || ["failed", "interrupted", "cancelled"].includes(value.status)).optional(),
+    series_audio_pending: z.array(z.strictObject({
+      episode_id: productionIdSchema, title: z.string().min(1).max(256), playable: z.boolean(),
+      audio_gaps: seriesEpisodeAudioGapsSchema,
+    })).min(1).max(12).optional(),
+    series_episode_failures: z.array(z.strictObject({
+      episode_id: productionIdSchema, title: z.string().min(1).max(256), code: onePixErrorCodeSchema,
+    })).min(1).max(12).optional(),
+    series_shared_failure: onePixErrorCodeSchema.optional(),
+  }).strict().refine(value => (!value.error || ["failed", "interrupted", "cancelled"].includes(value.status)) &&
+    ((!value.series_audio_pending && !value.series_episode_failures && !value.series_shared_failure) || value.status === "completed")).optional(),
   production_continuation: z.object({
     document_revision: revision,
     reuse: z.array(continuationShot.extend({

@@ -32,7 +32,29 @@ export class SeriesCoordinator {
  private async attach(id:string,reference:ResourceRef,plan:SeriesExecutionPlanV1,signal:AbortSignal){const current=await this.options.store.load(id);if(!current){const journal=seriesRunJournalSchema.parse({schema_version:1,id,revision:0,series_id:plan.series_id,project_id:plan.project_id,root:plan.root,plan:reference,plan_digest:plan.digest,plans:[{reference,digest:plan.digest}],nodes:await this.nodes(plan,reference),active_media_node:null,cancelled:false,cancelled_episode_ids:[]});await this.options.authorize(plan,signal,"retain");await this.options.store.compareAndSwap(null,journal);return;}
   if(!same(current.root,plan.root)||current.series_id!==plan.series_id||current.project_id!==plan.project_id)throw Error("series_run_original_identity");if(same(current.plan,reference)){if(current.plan_digest!==plan.digest)throw Error("series_run_original_plan");return;}if(current.cancelled||pending(current)||current.active_media_node)throw Error("series_run_plan_change_while_pending");if(current.plans.some(row=>same(row.reference,reference)))throw Error("series_run_plan_regression");const prepared=await this.nodes(plan,reference),nodes=[...current.nodes];for(const node of prepared){const prior=nodes.find(row=>row.id===node.id);if(prior){for(const key of ["task_id","operation_id","work_id","pipeline_id","episode_id","request","document","input_snapshot"] as const)if(!same(prior[key]??null,node[key]??null))throw Error("series_run_existing_node_changed");}else nodes.push(node);}await this.save(current,{...current,plan:reference,plan_digest:plan.digest,plans:[...current.plans,{reference,digest:plan.digest}],nodes},plan,signal);
  }
- private async record(id:string,nodeId:string,raw:unknown,plan:SeriesExecutionPlanV1,signal:AbortSignal){const observation=observationSchema.parse(raw);for(let retry=0;retry<8;retry++){const current=(await this.options.store.load(id))!,next=structuredClone(current),node=next.nodes.find(row=>row.id===nodeId);if(!node)throw Error("series_run_node_missing");if(terminal(node)&&!node.cancel_requested)return;delete node.review;if(observation.status==="succeeded"){if(node.cancel_requested||current.cancelled){node.status="cancelled";node.late_result=observation.result;}else{node.status="succeeded";node.result=observation.result;}}else if(observation.status==="awaiting_review"){node.status="running";node.review={stage:observation.stage};}else{node.status=["not-submitted","resumable"].includes(observation.status)?"unknown":observation.status as SeriesRunNodeV1["status"];if(observation.reason)node.reason=observation.reason;}if(terminal(node))next.active_media_node=null;if(await this.save(current,next,plan,signal))return;}throw Error("series_run_cas_conflict");}
+ private async record(id:string,nodeId:string,raw:unknown,plan:SeriesExecutionPlanV1,signal:AbortSignal){
+  const observation=observationSchema.parse(raw);
+  for(let retry=0;retry<8;retry++){
+   const current=(await this.options.store.load(id))!,next=structuredClone(current),node=next.nodes.find(row=>row.id===nodeId);
+   if(!node)throw Error("series_run_node_missing");
+   const lateSuccess=node.status==="cancelled"&&node.cancel_requested&&!node.late_result&&observation.status==="succeeded";
+   if(terminal(node)&&!lateSuccess)return;
+   delete node.review;
+   if(!lateSuccess)delete node.reason;
+   if(observation.status==="succeeded"){
+    if(node.cancel_requested||current.cancelled){node.status="cancelled";node.late_result=observation.result;}
+    else{node.status="succeeded";node.result=observation.result;}
+   }else if(observation.status==="awaiting_review"){
+    node.status="running";node.review={stage:observation.stage};
+   }else{
+    node.status=observation.status==="not-submitted"||observation.status==="resumable"?"unknown":observation.status;
+    if(observation.reason)node.reason=observation.reason;
+   }
+   if(terminal(node)&&next.active_media_node===node.id)next.active_media_node=null;
+   if(await this.save(current,next,plan,signal))return;
+  }
+  throw Error("series_run_cas_conflict");
+ }
  private async claimCheckpointRecovery(plan:SeriesExecutionPlanV1,current:SeriesRunJournalV1,signal:AbortSignal) {
   const {store,authorizeCheckpointRecovery}=this.options;
   if(!authorizeCheckpointRecovery||!store.claimCheckpointRecovery||plan.phase!=="production"||current.cancelled)return false;

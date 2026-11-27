@@ -13,6 +13,10 @@ it("labels model context as an estimate rather than actual token usage",async()=
  render(<LocaleProvider settings={{get:async()=>({ui_language:"en-US"}),update:async value=>value}}><CreationStageCard stage="brief" revision={1} payload={{type:"creation.stage",label:"Model request started",status:"running",review:false,summary:{operation:"model",facts:[{kind:"resources",value:2},{kind:"input_tokens",value:1200}]}}}/></LocaleProvider>);
  const summary=await screen.findByLabelText("Operation summary");expect(summary.textContent).toContain("2 integrated resources");expect(summary.textContent).toContain("Context ≈ 1,200 tokens");
 });
+it("labels the current finished run as a partial delivery when series audio is pending",async()=>{
+ render(<CreationStageCard stage="final" revision={3} partialSeriesAudio payload={{type:"creation.stage",label:"Creation finished",status:"completed",review:false}}/>);
+ expect(await screen.findByText("Partial delivery, audio pending")).toBeDefined();
+});
 it.each([
  ["declared",524288,"Input budget 524,288 tokens (declared model limit)"],
  ["fallback",90112,"Input budget 90,112 tokens (onePix fallback)"],

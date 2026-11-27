@@ -25,6 +25,33 @@ it("seals a fresh explicit initial state from unchanged authored content before 
  expect(result.input.episodes[0]!.recipe.template).toEqual(template);
 });
 
+it("seals the saved series screenplay language and keeps an explicitly selected episode language",async()=>{
+ const {input}=await seriesProductionFixture(["E1","E2"]);
+ input.scripts[1]!.context.language="en-US";
+ const authority:SeriesAuthoringOwner={...owner(input),language:"zh-CN"};
+ const result=await prepare(input,authority);
+ if(result.kind!=="series-production")throw Error("series");
+ expect(result.input.scripts.map(row=>row.context.language)).toEqual(["zh-CN","en-US"]);
+ for(const row of result.input.scripts){
+  const {body}=await compileEpisodeContext(row.context);
+  expect(JSON.parse(body).language).toBe(row.context.language);
+ }
+});
+
+it("pins uniquely bound native speakers before approving a fresh episode",async()=>{
+ const {input}=await seriesProductionFixture(["E1"]);
+ const result=await prepare(input);
+ if(result.kind!=="series-production")throw Error("series");
+ expect(result.input.scripts[0]!.context.script_slots?.utterances).toEqual([
+  {utterance_id:"line_A",role_id:"A"},{utterance_id:"line_B",role_id:"B"},
+ ]);
+ input.scripts[0]!.context.script_slots={role_ids:["A","B"],utterances:[
+  {utterance_id:"line_A",role_id:"B"},{utterance_id:"line_B",role_id:"A"},
+ ]};
+ const failure=await prepare(input).catch(error=>error);
+ expect(executionInputValidationDiagnostic(failure)?.issues).toContainEqual({code:"custom",path:["input","scripts",0,"context","script_slots"]});
+});
+
 it.each(["missing","foreign-id","stale-revision","wrong-digest"] as const)("refuses series sealing with %s ownership",async boundary=>{
  const {input}=await seriesProductionFixture(["E1"]),proof=owner(input);proof.work={...proof.work};
  if(boundary==="foreign-id")proof.work.id="foreign_work";if(boundary==="stale-revision")proof.work.revision++;if(boundary==="wrong-digest")proof.work.digest="e".repeat(64);
@@ -107,7 +134,11 @@ it("keeps the admitted composition and source bindings for a host-authorized ret
  asset.nodes=asset.nodes.map(node=>node.angle==="front"?{...node,kind:"adopt",source_binding_id:originalSource.id}:node);
  episode.recipe.presentation={opening:{duration_frames:24}};
  episode.recipe.template=template;
+ episode.delivery_fps={numerator:60000,denominator:1001};
+ episode.audio_cues=[{id:"theme",role:"music",description:"Original music",start_frame:0,duration_frames:60,source:{id:"score",revision:2}}];
  const input=structuredClone(retained),proposed=input.episodes[0]!.recipe;
+ delete input.episodes[0]!.delivery_fps;
+ input.episodes[0]!.audio_cues=[];
  input.work={...retained.work,revision:7,digest:"7".repeat(64)};
  input.manifest.title="Unrequested new title";
  input.shared_assets.plan.assets[0]!.sources[0]!.source=artifact("unverified replacement");
@@ -121,6 +152,8 @@ it("keeps the admitted composition and source bindings for a host-authorized ret
  expect(result.input.shared_assets.plan).toEqual(retained.shared_assets.plan);
  expect(result.input.episodes[0]!.recipe.shots).toEqual(episode.recipe.shots);
  expect(result.input.episodes[0]!.recipe.presentation).toEqual(episode.recipe.presentation);
+ expect(result.input.episodes[0]!.delivery_fps).toEqual(episode.delivery_fps);
+ expect(result.input.episodes[0]!.audio_cues).toEqual(episode.audio_cues);
  expect(result.input.episodes[0]!.recipe.video.selection).toEqual(proposed.video.selection);
  const edited=await prepare(input,owner(input,false));if(edited.kind!=="series-production")throw Error("series");
  expect(edited.input.episodes[0]!.recipe.shots).toEqual(proposed.shots);

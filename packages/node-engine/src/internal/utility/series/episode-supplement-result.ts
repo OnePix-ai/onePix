@@ -8,6 +8,7 @@ import { productionDigest } from "../short-drama/files.js";
 import { assertCreationAdmissionNotCancelled } from "../task-session/creation-cancellation.js";
 import type { NativeSeriesHost } from "./host.js";
 import { matchesSeriesNativePublication, readSeriesNativePublication, retainSeriesNativePublication, verifySeriesNativePublication } from "./native-publication.js";
+import { approvedEpisodeInput, readDramaEpisodeAudioGaps } from "./episode-audio-delivery.js";
 
 const resultSchema = z.object({
   schema_version: z.literal(1),
@@ -33,8 +34,10 @@ interface SupplementProjection {
   reference: ResourceRef;
   episode: Episode;
   episodes: SeriesDeliveryV1["episodes"];
-  delivery_status: "complete";
+  delivery_status: SeriesDeliveryV1["status"];
 }
+const deliveryStatus = (episodes: readonly Episode[]): SeriesDeliveryV1["status"] =>
+  episodes.some(episode => episode.audio_gaps?.length) ? "partial" : "complete";
 
 /** Appends verified completion evidence without replacing the original run, project manifest, or selected document. */
 export class NativeSeriesEpisodeSupplementResult {
@@ -97,14 +100,19 @@ export class NativeSeriesEpisodeSupplementResult {
     const host = this.options.host, completed = await host.children.readCompleted(childResult, signal);
     if (!same(completed.admission, child) || !completed.project_publication) return changed();
     const output = shortDramaPipelineOutputSchema.parse(completed.output);
-    return this.project(root, original, child, childResult, output, completed.project_publication);
+    return this.project(root, original, child, childResult, output, completed.project_publication, signal);
   }
 
-  private project(root: CreationAdmissionV2, original: Awaited<ReturnType<NativeSeriesEpisodeSupplementResult["original"]>>,
-    child: CreationAdmissionV2, childResult: ResourceRef, output: z.infer<typeof shortDramaPipelineOutputSchema>, projectPublication: ResourceRef) {
+  private async project(root: CreationAdmissionV2, original: Awaited<ReturnType<NativeSeriesEpisodeSupplementResult["original"]>>,
+    child: CreationAdmissionV2, childResult: ResourceRef, output: z.infer<typeof shortDramaPipelineOutputSchema>, projectPublication: ResourceRef, signal: AbortSignal) {
     if (output.task_id !== child.task_id || childResult.task_id !== child.task_id) return changed();
+    const cues = approvedEpisodeInput(root, original.failed.episode_id)?.audio_cues ?? [];
+    const audio_gaps = cues.length ? await readDramaEpisodeAudioGaps({ cues, root, child, output,
+      read: (ref, active) => this.options.host.json(ref, active),
+    }, signal) : original.failed.audio_gaps;
     const episode = seriesEpisodeDeliverySchema.parse({
       episode_id: original.failed.episode_id, node_id: original.node.id, task_id: child.task_id, status: "succeeded",
+      ...(audio_gaps?.length ? { audio_gaps } : {}),
       output: { final_video: output.final_video, thumbnail: output.thumbnail, publication: output.publication,
         assessment: output.assessment, project_publication: projectPublication },
     });
@@ -172,10 +180,10 @@ export class NativeSeriesEpisodeSupplementResult {
     const identity = childPublicationIdentity.parse(native);
     if (identity.task_id !== child.task_id || identity.output_owner_task_id !== child.task_id || identity.project_id !== child.project_id ||
         !await matchesSeriesNativePublication({ ...host.options, task_id: child.task_id }, native)) return changed();
-    const current = this.project(root, original, child, result.child_result, retained.output, retained.project_publication);
+    const current = await this.project(root, original, child, result.child_result, retained.output, retained.project_publication, signal);
     if (!same(current.result, result)) return changed();
     signal.throwIfAborted();
-    return { reference: saved.result, episode: current.episode, episodes: result.episodes, delivery_status: "complete" };
+    return { reference: saved.result, episode: current.episode, episodes: result.episodes, delivery_status: deliveryStatus(result.episodes) };
   }
 
   async read(root: CreationAdmissionV2, signal: AbortSignal): Promise<SupplementProjection | undefined> {
@@ -189,7 +197,7 @@ export class NativeSeriesEpisodeSupplementResult {
     const current = await this.derive(root, original, child, result.child_result, signal);
     if (!same(current.result, result)) return changed();
     signal.throwIfAborted();
-    return { reference: saved.result, episode: current.episode, episodes: result.episodes, delivery_status: "complete" };
+    return { reference: saved.result, episode: current.episode, episodes: result.episodes, delivery_status: deliveryStatus(result.episodes) };
   }
 
   async record(root: CreationAdmissionV2, rawChild: CreationAdmissionV2, signal: AbortSignal): Promise<SupplementProjection> {
@@ -224,6 +232,6 @@ export class NativeSeriesEpisodeSupplementResult {
     const { result, episode } = await this.derive(root, original, child, childResult, signal);
     const reference = await host.options.resources.putJson(root.task_id, result, signal, authorize);
     await this.store.retain(root.task_id, reference, authorize);
-    return { reference, episode, episodes: result.episodes, delivery_status: "complete" };
+    return { reference, episode, episodes: result.episodes, delivery_status: deliveryStatus(result.episodes) };
   }
 }

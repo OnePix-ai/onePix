@@ -2,6 +2,7 @@ import {createHash} from "node:crypto";
 import {canonicalCreationValue,seriesProductionInputSchema,type CreationStateV2,type TaskSessionStore} from "@onepix/application";
 import {agentPlanningAdmissionSchema,creationAdmissionIdentity,type AgentSessionV1,type CreationAdmissionV2,type CreationJournalEventV2,type CreationPlanningAttemptV2} from "@onepix/agent-contracts";
 import type {SeriesAuthoringOwner} from "@onepix/agent-planning";
+import {screenplaySchema} from "@onepix/domain";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
 import {seriesPlanningRetryOperationId} from "../task-session/creation-planning-feedback.js";
@@ -49,8 +50,10 @@ export async function resolveSeriesAuthoringOwner(options:OwnerOptions):Promise<
   return input;
  }:undefined;
  await check();
+ const language=screenplaySchema.shape.language.safeParse(state.document.brief.language).data;
  return {
   work:{id:state.document.id,revision:state.document.revision,digest:documentDigest},fresh:fresh(state),check,
+  ...(language===undefined?{}:{language}),
   ...(readRetainedInput?{
    async readRetainedInputState(seriesId:string,episodeId:string){
     const input=await readRetainedInput();

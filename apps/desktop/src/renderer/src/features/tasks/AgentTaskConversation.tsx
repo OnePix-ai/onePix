@@ -166,6 +166,12 @@ export function AgentTaskConversation({
   const operations = useMemo(() => conversationOperations(detail.conversation), [detail.conversation]);
   const turns = useMemo(() => projectTaskConversation(detail.conversation, detail.recovery_messages), [detail.conversation, detail.recovery_messages]);
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
+  const series = detail.creation_production?.series;
+  const partialSeriesCompletion = series?.current && series.delivery_status === "partial" &&
+    series.episodes.some(episode => episode.content?.final_video && episode.audio_gaps?.length)
+    ? detail.conversation.findLast(event => event.payload.type === "creation.stage" && event.payload.label === "Creation finished" &&
+      event.creation?.document_revision === detail.creation_document?.revision)?.event_id
+    : undefined;
   // Older IPC views fall back to historical cancellation evidence.
   const requiresFreshIntent = detail.creation_intent_required ?? (
     latestCreationStage?.type === "creation.stage" && latestCreationStage.status === "cancelled" ||
@@ -587,7 +593,7 @@ export function AgentTaskConversation({
                       const payload=item.payload;
                       if(payload.type==="resource.activity")return <div key={first.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}<OperationAttempts events={group?.events}/></div>;
                       if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision} onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} saveVideo={detail.runs.some(run=>run.artifact_available&&run.task_id===ref.task_id)?savePreview:undefined}/>)}</div>;
-                      if(payload.type==="creation.stage")return <CreationStageCard key={first.event_id} attempts={group?.events} payload={payload} stage={item.creation?.stage} revision={item.creation?.document_revision}/>;
+                      if(payload.type==="creation.stage")return <CreationStageCard key={first.event_id} attempts={group?.events} payload={payload} stage={item.creation?.stage} revision={item.creation?.document_revision} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
                     })}

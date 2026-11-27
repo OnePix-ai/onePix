@@ -930,12 +930,17 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const { template, ...firstRecipe } = first.recipe;
     const otherTemplate = { ...template, id: "onepix.1080x1920.alternate", digest: "b".repeat(64) };
     const pipeline = { id: "series-production", version: "1.0.0" };
+    const source = { id: "selected_theme", revision: 3 };
+    const audio_cues = [
+      { id: "score", role: "music", description: "Use the selected theme", start_frame: 0, duration_frames: 1, source },
+      { id: "start_signal", role: "effect", description: "Add a starting bell if a source is available", start_frame: 1, duration_frames: 1 },
+    ];
     const request = { ...reviewed.request, pipeline, constraints: {
       current_work_ref: series.work,
-      native_work: { schema_version: 1, work_kind: "series", native_templates: mode === "multiple" ? [template, otherTemplate] : [template] },
+      native_work: { schema_version: 1, work_kind: "series", native_templates: mode === "multiple" ? [template, otherTemplate] : [template], audio_sources: [source] },
     } };
     const authoredEpisodes = [
-      { ...first, recipe: mode === "multiple" ? first.recipe : firstRecipe },
+      { ...first, recipe: mode === "multiple" ? first.recipe : firstRecipe, audio_cues },
       { ...second, recipe: { ...second.recipe, template: otherTemplate } },
     ];
     sdk.finalOutput = {
@@ -960,10 +965,14 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const options = { signal: new AbortController().signal };
     const result = await adapter.plan(request, reviewed.context, options);
     expect(result).toMatchObject({ status: "candidate", candidate: { execution_request: { input: { episodes: [
-      { ...first, recipe: { ...first.recipe, template } },
+      { ...first, recipe: { ...first.recipe, template }, audio_cues },
       { ...second, recipe: { ...second.recipe, template: mode === "multiple" ? otherTemplate : template } },
     ] } } } });
     expect(sdk.runCalls).toHaveLength(mode === "compact" ? 2 : 1);
+    const { instructions } = sdk.agentConfigs.at(-1) as { instructions: string };
+    expect(instructions).toContain("episodes[].audio_cues");
+    expect(instructions).toContain("native_work.audio_sources");
+    expect(instructions).toContain("voice.reference_audio");
 
     interface SchemaNode {
       $ref?: string;
@@ -977,6 +986,7 @@ describe("OpenAiAgentsPlanningAdapter", () => {
     const resolve = (node: SchemaNode) => node.$ref ? schema.$defs![node.$ref.slice("#/$defs/".length)]! : node;
     const episodesSchema = resolve(schema.properties!.execution_request!.properties!.input!.properties!.episodes!);
     const episodeSchema = resolve(episodesSchema.items!);
+    expect(episodeSchema.properties).toHaveProperty("audio_cues");
     const recipe = resolve(episodeSchema.properties!.recipe!);
     expect(recipe.required).toContain("output");
     if (mode === "multiple") {

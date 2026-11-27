@@ -1,6 +1,6 @@
 import {z} from "zod";
 import {creationDocumentSchema,type CreationDocumentV2} from "@onepix/domain";
-import {audioBindingsSchema,compileAudioBindings,type AudioSources} from "./creation-audio-bindings.js";
+import {audioBindingsSchema,compileAudioBindings,compileSeriesAudioBindings,seriesAudioBindingsSchema,type AudioSources} from "./creation-audio-bindings.js";
 import {audioGainRangeSchema,canAdjustAudioRange,canReplaceDialogueRange,compileAudioGainRange,compileDialogueRange,dialogueRangeSchema} from "./creation-dialogue-range.js";
 
 function objectSchema(schema:z.ZodType):z.ZodObject|undefined{
@@ -31,13 +31,15 @@ export function creationInitialDocumentProposalSchema(document:CreationDocumentV
 }
 export function creationDocumentProposalSchema(document:CreationDocumentV2,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map()){
  const base=partialObject(z.object({...shape(document).shape,id:z.literal(document.id),revision:z.literal(document.revision+1)}));
- const withBindings=sources.size?base.extend({bind_audio_tracks:audioBindingsSchema().optional()}):base;
+ const withBindings=!sources.size?base:document.work_kind==="series"
+  ?base.extend({bind_audio_sources:seriesAudioBindingsSchema.optional()})
+  :base.extend({bind_audio_tracks:audioBindingsSchema().optional()});
  const withDialogue=sources.size&&document.work_kind==="video"&&canReplaceDialogueRange(document)
   ?withBindings.extend({replace_dialogue_range:dialogueRangeSchema.optional()})
   :withBindings;
  const withGain=canAdjustAudioRange(document)?withDialogue.extend({adjust_audio_range:audioGainRangeSchema.optional()}):withDialogue;
  const current=withGain.superRefine((proposal,ctx)=>{
-  for(const key of ["bind_audio_tracks","replace_dialogue_range","adjust_audio_range"]){
+  for(const key of ["bind_audio_sources","bind_audio_tracks","replace_dialogue_range","adjust_audio_range"]){
    if(proposal[key]!==undefined&&Object.keys(proposal).some(field=>!["id","revision","schema_version","work_kind",key].includes(field))){
     ctx.addIssue({code:"custom",path:[key],message:"Submit the audio edit without other document changes"});
    }
@@ -59,6 +61,7 @@ function merge(base:Record<string,unknown>,patch:Record<string,unknown>,schema:z
 }
 /** A model proposal never becomes state until the complete canonical validator and owner admit it. */
 export function compileCreationDocumentProposal(document:CreationDocumentV2,proposal:Record<string,unknown>,initialWorkKinds:readonly CreationDocumentV2["work_kind"][]=[],sources:AudioSources=new Map()):unknown{
+ if(document.work_kind==="series"&&proposal.bind_audio_sources!==undefined)return compileSeriesAudioBindings(document,proposal.bind_audio_sources,sources);
  if(document.work_kind==="video" && proposal.bind_audio_tracks!==undefined)return compileAudioBindings(document,proposal.bind_audio_tracks,sources);
  if(document.work_kind==="video" && proposal.replace_dialogue_range!==undefined)return compileDialogueRange(document,proposal.replace_dialogue_range,sources);
  if(document.work_kind==="video" && proposal.adjust_audio_range!==undefined)return compileAudioGainRange(document,proposal.adjust_audio_range);

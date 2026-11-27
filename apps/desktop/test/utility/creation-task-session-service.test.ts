@@ -2939,7 +2939,11 @@ it.each(["asset_preparation","series"] as const)("routes the current %s work to 
  const series={manifest:resourceRefSchema.parse({schema_version:1,task_id:"task_fixture",id:`res_${"m".repeat(26)}`,digest:"e".repeat(64)})};
  const nativeTemplate=templateBundleRefSchema.parse({id:"onepix.1080x1920.actual-caption",version:"1.0.0",digest:"f".repeat(64)});
  if(work_kind==="series")Object.assign(service.dependencies,{nativeTemplates:async()=>[nativeTemplate]});
- const document=work_kind==="asset_preparation"?{...base,work_kind,preparation,packages:[]}:{...base,work_kind,series};
+ const audio=artifactRefSchema.parse({schema_version:1,id:`art_${"m".repeat(26)}`,task_id:"task_fixture",kind:"audio",digest:"e".repeat(64)});
+ const document=work_kind==="asset_preparation"?{...base,work_kind,preparation,packages:[]}:{...base,work_kind,series,artifacts:[
+  {id:"approved_music",revision:3,kind:"audio" as const,content:audio,digest:audio.digest,dependencies:[]},
+  {id:"notes",revision:0,kind:"text" as const,content:"Music selection notes",digest:"a".repeat(64),dependencies:[]},
+ ]};
  await f.entry.sessions.reviseDocument({task_session_id:id,operation_id:"declare-native-work",expected_revision:initial.revision,document});
  const original=await f.entry.initializations.get(id);let captured:Parameters<typeof f.planner.plan>[0]|undefined;
  const failed={agent_session_id:`agt_${"a".repeat(32)}`,status:"failed",failure_code:"agent_unavailable"};f.planner.plan=async request=>{captured=request;return failed;};f.planner.get=async()=>failed;
@@ -2947,7 +2951,7 @@ it.each(["asset_preparation","series"] as const)("routes the current %s work to 
  const pipeline=work_kind==="asset_preparation"?"asset-preparation":"series-production";
  expect(captured!.request).toMatchObject({preferred_pipeline:{id:pipeline,version:"1.0.0"},capability_requirements:[pipeline],desired_artifact_kinds:[work_kind==="asset_preparation"?"image":"video"],model_overrides,constraints:{current_work_ref:{id:document.id,revision:document.revision,digest:createHash("sha256").update(canonicalCreationValue(document)).digest("hex")}}});
  expect(captured!.request.constraints?.creation_work).toBeUndefined();expect(await f.entry.initializations.get(id)).toEqual(original);expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
- expect(captured!.request.constraints?.native_work).toEqual(work_kind==="asset_preparation"?{schema_version:1,work_kind,preparation}:{schema_version:1,work_kind,series,native_templates:[nativeTemplate]});
+ expect(captured!.request.constraints?.native_work).toEqual(work_kind==="asset_preparation"?{schema_version:1,work_kind,preparation}:{schema_version:1,work_kind,series,native_templates:[nativeTemplate],audio_sources:[{id:"approved_music",revision:3,artifact:audio}]});
 });
 
 it("authenticates fresh series planning from the saved generate owner and invalidates changed goal facts",async()=>{

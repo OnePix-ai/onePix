@@ -4,8 +4,11 @@ import type { TaskSessionV1 } from "@onepix/domain";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import { intentDigest } from "./creation-intent.js";
 
-type OutcomeOwner = Pick<DesktopCreationEntry, "admissions"> & {
-  dependencies: {tasks: Pick<DesktopCreationEntry["dependencies"]["tasks"], "loadRun">};
+type OutcomeOwner = {
+  admissions: Pick<DesktopCreationEntry["admissions"], "get">;
+  dependencies: Pick<DesktopCreationEntry["dependencies"], "productionView"> & {
+    tasks: Pick<DesktopCreationEntry["dependencies"]["tasks"], "loadRun">;
+  };
 };
 
 /** Read the latest native run as observation only. The operation and its recovery state remain authoritative. */
@@ -70,5 +73,22 @@ export async function readCreationNativeOutcome(
   if (run.status === "completed" && !completed) return {status:"unknown"};
   const error = run.error && ["failed", "interrupted", "cancelled"].includes(run.status)
     ? {code:run.error.code,retryable:run.error.retryable,...(run.error.diagnostic ? {diagnostic:run.error.diagnostic} : {})} : undefined;
-  return {status:run.status,...(error ? {error} : {})};
+  let pending: NonNullable<CreationTurnV2["native_outcome"]>["series_audio_pending"];
+  let episodeFailures: NonNullable<CreationTurnV2["native_outcome"]>["series_episode_failures"];
+  let sharedFailure: NonNullable<CreationTurnV2["native_outcome"]>["series_shared_failure"];
+  if (adopted && document.work_kind === "series" && document.series.delivery?.task_id === taskId &&
+      run.pipeline_id === "series-production" && operation.outcome?.status === "succeeded" && operation.outcome.results &&
+      intentDigest(operation.outcome.results) === intentDigest([document.series.delivery])) {
+    const view = await entry.dependencies.productionView?.read(session.task_session_id, signal).catch(() => undefined);
+    signal.throwIfAborted();
+    if (view?.series?.current && view.series.delivery_status === "partial") {
+      pending = view.series.episodes.flatMap(({episode_id,title,audio_gaps,content}) =>
+        audio_gaps ? [{episode_id,title,playable:!!content?.final_video,audio_gaps}] : []);
+      episodeFailures = view.series.episodes.flatMap(({episode_id,title,status,failure_code}) =>
+        status === "failed" && failure_code ? [{episode_id,title,code:failure_code}] : []);
+      if (view.series.shared_status === "failed") sharedFailure = view.series.shared_failure_code;
+    }
+  }
+  return {status:run.status,...(error ? {error} : {}),...(pending?.length ? {series_audio_pending:pending} : {}),
+    ...(episodeFailures?.length ? {series_episode_failures:episodeFailures} : {}),...(sharedFailure ? {series_shared_failure:sharedFailure} : {})};
 }

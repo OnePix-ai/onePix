@@ -28,7 +28,7 @@ export function OperationAttempts({events}:{readonly events?:readonly TaskConver
  </details>;
 }
 
-export function CreationStageCard({payload,stage,revision,attempts}:{readonly payload:Payload;readonly stage?:CreationStage|undefined;readonly revision?:number|undefined;readonly attempts?:readonly TaskConversationEventV1[]|undefined}):React.JSX.Element{
+export function CreationStageCard({payload,stage,revision,attempts,partialSeriesAudio}:{readonly payload:Payload;readonly stage?:CreationStage|undefined;readonly revision?:number|undefined;readonly attempts?:readonly TaskConversationEventV1[]|undefined;readonly partialSeriesAudio?:boolean}):React.JSX.Element{
  const {t,locale}=useI18n(),summary=payload.summary;
  const format=new Intl.NumberFormat(locale,{maximumFractionDigits:1});
  const lead=summary?.tool??(summary?.operation==="revise_document"?t("creation.process.editDocument"):undefined);
@@ -43,7 +43,8 @@ export function CreationStageCard({payload,stage,revision,attempts}:{readonly pa
   budget:format.format(budget.input_budget_tokens),source:t(`contextBudget.source.${budget.source}`),
  }):undefined;
  const label=Object.hasOwn(labels,payload.label)?labels[payload.label]:undefined;
- const title=summary?.disposition?t(`creation.process.disposition.${summary.disposition}`):label?t(label):payload.label;
+ const title=partialSeriesAudio&&payload.label==="Creation finished"?t("creation.series.delivery.audioPending"):
+  summary?.disposition?t(`creation.process.disposition.${summary.disposition}`):label?t(label):payload.label;
  return <section className="creation-stage-card creation-process-card" data-stage-status={payload.status}>
   <small>{[stage&&t(`skill.stage.${stage}`),revision!==undefined&&t("creation.process.revision",{value:revision}),t(`creation.process.status.${payload.status}`)].filter(Boolean).join(" · ")}</small>
   <p>{title}</p>

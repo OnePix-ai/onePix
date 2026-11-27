@@ -1,4 +1,4 @@
-import { portableJsonSchemaSchema, type PortableJsonSchema } from "./json-schema.js";
+import { MAX_PORTABLE_JSON_SCHEMA_KEYS, portableJsonSchemaSchema, type PortableJsonSchema } from "./json-schema.js";
 import type { JsonValue } from "./safety.js";
 import { z, type ZodType } from "zod";
 
@@ -12,7 +12,48 @@ const allowedKeywords = new Set([
 export function portableJsonSchemaFromZod(schema: ZodType, options:{readonly reuseDefinitions?:boolean}={}): PortableJsonSchema {
   if (!(schema instanceof z.ZodType)) throw new Error("Agent command input schema is invalid");
   const generated = z.toJSONSchema(schema, { io: "input", reused: options.reuseDefinitions?"ref":"inline", unrepresentable: "any" });
-  return portableJsonSchemaSchema.parse(projectJsonData(projectPortableSchema(options.reuseDefinitions?inlinePrimitiveDefinitions(generated):generated)));
+  const projected = projectJsonData(projectPortableSchema(options.reuseDefinitions ? inlinePrimitiveDefinitions(generated) : generated));
+  return portableJsonSchemaSchema.parse(options.reuseDefinitions ? inlineSingleUseDefinitions(projected) : projected);
+}
+
+/** Zod also emits definitions for optional and refined wrappers used at just one location. */
+function inlineSingleUseDefinitions(raw: PortableJsonSchema): PortableJsonSchema {
+  const definitions = raw.$defs as Record<string, JsonValue> | undefined;
+  if (!definitions || Object.keys(definitions).length <= MAX_PORTABLE_JSON_SCHEMA_KEYS) return raw;
+  const localDefinitions = definitions;
+  const prefix = "#/$defs/";
+  const uses = new Map<string, number>();
+  const inlined = new Set<string>();
+  const active = new Set<string>();
+  const nameOf = (object: Readonly<Record<string, JsonValue>>) =>
+    typeof object.$ref === "string" && object.$ref.startsWith(prefix) ? object.$ref.slice(prefix.length) : undefined;
+  function count(value: JsonValue): void {
+    if (Array.isArray(value)) { value.forEach(count); return; }
+    if (!value || typeof value !== "object") return;
+    const name = nameOf(value);
+    if (name !== undefined) uses.set(name, (uses.get(name) ?? 0) + 1);
+    Object.values(value).forEach(count);
+  }
+  function inline(value: JsonValue): JsonValue {
+    if (Array.isArray(value)) return value.map(inline);
+    if (!value || typeof value !== "object") return value;
+    const name = nameOf(value);
+    if (name !== undefined && Object.keys(value).length === 1 && uses.get(name) === 1 &&
+        Object.hasOwn(localDefinitions, name) && !active.has(name)) {
+      active.add(name);
+      const result = inline(localDefinitions[name]!);
+      active.delete(name);
+      inlined.add(name);
+      return result;
+    }
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, inline(child)]));
+  }
+  const { $defs: _definitions, ...body } = raw;
+  count(raw);
+  const result = inline(body) as PortableJsonSchema;
+  const retained = Object.fromEntries(Object.entries(localDefinitions).map(([name, value]) => [name, inline(value)] as const)
+    .filter(([name]) => !inlined.has(name)));
+  return Object.keys(retained).length ? { ...result, $defs: retained } : result;
 }
 
 /** Keep repeated structures shared; tiny scalar definitions only inflate the closed map. */

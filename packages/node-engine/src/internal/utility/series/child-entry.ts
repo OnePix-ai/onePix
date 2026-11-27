@@ -27,12 +27,38 @@ export class NativeSeriesChildEntry {
  async verify(admission:CreationAdmissionV2,signal:AbortSignal){const root=await this.options.authority.resolve(admission,signal);await this.options.authorizeRoot(root,signal,"dispatch");return root;}
  private async terminal(admission:CreationAdmissionV2,signal:AbortSignal){const entry=this.options.entry();if((await entry.lookup(admission)).status!=="succeeded")throw Error("series_child_terminal_unavailable");const event=(await entry.dependencies.events?.read(admission.task_id))?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");if(event?.kind!=="pipeline"||event.event.type!=="pipeline.completed"||"kind"in admission.request)throw Error("series_child_terminal_unavailable");signal.throwIfAborted();return(admission.request.pipeline_id==="asset-preparation"?assetPreparationPipelineOutputSchema:shortDramaPipelineOutputSchema).parse(event.event.output);}
  async readCompleted(raw:ResourceRef,signal:AbortSignal){const reference=resourceRefSchema.parse(raw),entry=this.options.entry(),admission=await entry.originalAdmission(reference.task_id);if(!admission?.series_parent)throw Error("series_child_original_result");await this.options.authority.resolve(admission,signal);const data=await this.options.resources.resolve(reference,signal);if(data.mediaType!=="application/json"||data.bytes.length>1_000_000||productionBytesDigest(data.bytes)!==reference.digest)throw Error("series_child_original_result");const value=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(data.bytes)),output=await this.terminal(admission,signal);const publication=value.project_publication===undefined?undefined:resourceRefSchema.parse(value.project_publication);if(this.options.publication){if(!publication)throw Error("series_child_original_publication_missing");await this.options.publication.verify(admission,publication,signal);}if(!same(value,{schema_version:1,kind:"series-child-result",node_id:admission.series_parent.node_id,plan:admission.series_parent.plan,admission_digest:productionDigest(admission),output,...(publication?{project_publication:publication}:{})}))throw Error("series_child_original_result");return{admission,output,...(publication?{project_publication:publication}:{})};}
- async lookup(root:CreationAdmissionV2,node:SeriesRunNodeV1,_derived:SeriesChildRequestV1,signal:AbortSignal):Promise<SeriesChildObservationV1>{await this.options.authorizeRoot(root,signal,"read");const entry=this.options.entry(),admission=await entry.originalAdmission(node.task_id),run=await entry.dependencies.tasks.loadRun(node.task_id);if(!admission)return run?{status:"unknown",reason:"Original native run has no matching admission"}:{status:"not-submitted"};await this.options.authority.resolve(admission,signal);if(admission.operation_id!==node.operation_id||admission.task_session_id!==node.task_session_id||admission.series_parent?.node_id!==node.id)throw Error("series_child_original_node");
+ async lookup(root:CreationAdmissionV2,node:SeriesRunNodeV1,_derived:SeriesChildRequestV1,signal:AbortSignal):Promise<SeriesChildObservationV1>{
+  await this.options.authorizeRoot(root,signal,"read");
+  const entry=this.options.entry(),admission=await entry.originalAdmission(node.task_id),run=await entry.dependencies.tasks.loadRun(node.task_id);
+  if(!admission)return run?{status:"unknown",reason:"Original native run has no matching admission"}:{status:"not-submitted"};
+  const owner=await this.options.authority.resolve(admission,signal);
+  if(!same(owner,root)||admission.task_id!==node.task_id||admission.operation_id!==node.operation_id||
+     admission.task_session_id!==node.task_session_id||admission.series_parent?.node_id!==node.id||
+     !same(admission.series_parent.plan,node.plan)||"kind" in admission.request)throw Error("series_child_original_node");
+  if(run&&(run.task_id!==admission.task_id||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||
+     run.origin.task_session_id!==admission.task_session_id||run.pipeline_id!==admission.request.pipeline_id||
+     run.pipeline_version!==admission.request.pipeline_version))throw Error("series_child_original_run");
+  const reason=run?.error?.code;
   if(run&&node.checkpoint_recovery&&run.status!=="awaiting_review"){
-   if(await this.options.checkpointRecovery?.canResumeCheckpoint(root,node,run.status,signal))return{status:"resumable"};
-   if(run.status==="failed")return{status:"failed"};
+   if(await this.options.checkpointRecovery?.canResumeCheckpoint(root,node,run.status,signal))return{status:"resumable",...(reason?{reason}:{})};
+   if(run.status==="failed")return{status:"failed",...(reason?{reason}:{})};
   }
-  if(run?.status==="awaiting_review"&&run.review){const state=await entry.sessions.get(admission.task_session_id);if(state?.session.pending_review?.id===run.review.phase_id)return{status:"awaiting_review",stage:run.review.stage};if(state?.session.confirmations.some(row=>row.id===run.review!.phase_id&&row.document_revision===run.review!.work.revision))return{status:"resumable"};return{status:"unknown",reason:"Original child review has no current confirmation"};}if(run?.status==="interrupted"||run?.status==="failed"&&run.error?.retryable)return{status:"resumable"};const observed=await entry.lookup(admission);if(observed.status==="succeeded"){const output=await this.terminal(admission,signal),publication=await this.options.publication?.retain(admission,signal),result=await this.options.resources.putJson(admission.task_id,{schema_version:1,kind:"series-child-result",node_id:node.id,plan:node.plan,admission_digest:productionDigest(admission),output,...(publication?{project_publication:publication}:{})},signal,async()=>{await this.options.authority.resolve(admission,signal);});return{status:"succeeded",result};}return{status:observed.status==="running"?"running":observed.status==="failed"?"failed":observed.status==="cancelled"?"cancelled":"unknown"};}
+  if(run?.status==="awaiting_review"&&run.review){
+   const state=await entry.sessions.get(admission.task_session_id);
+   if(state?.session.pending_review?.id===run.review.phase_id)return{status:"awaiting_review",stage:run.review.stage};
+   if(state?.session.confirmations.some(row=>row.id===run.review!.phase_id&&row.document_revision===run.review!.work.revision))return{status:"resumable"};
+   return{status:"unknown",reason:"Original child review has no current confirmation"};
+  }
+  if(run?.status==="interrupted"||run?.status==="failed"&&run.error?.retryable)return{status:"resumable",...(reason?{reason}:{})};
+  const observed=await entry.lookup(admission);
+  if(observed.status==="succeeded"){
+   const output=await this.terminal(admission,signal),publication=await this.options.publication?.retain(admission,signal);
+   const result=await this.options.resources.putJson(admission.task_id,{schema_version:1,kind:"series-child-result",node_id:node.id,plan:node.plan,admission_digest:productionDigest(admission),output,...(publication?{project_publication:publication}:{})},signal,async()=>{await this.options.authority.resolve(admission,signal);});
+   return{status:"succeeded",result};
+  }
+  if(observed.status==="failed")return{status:"failed",...(observed.error?{reason:observed.error.code}:{})};
+  return{status:observed.status==="running"||observed.status==="cancelled"?observed.status:"unknown"};
+ }
  async dispatch(root:CreationAdmissionV2,node:SeriesRunNodeV1,derived:SeriesChildRequestV1,signal:AbortSignal){await this.options.entry().startSeriesChild(root.task_id,node.plan,node.id,signal);return this.lookup(root,node,derived,signal);}
  async recover(root:CreationAdmissionV2,node:SeriesRunNodeV1,derived:SeriesChildRequestV1,signal:AbortSignal){
   const entry=this.options.entry();

@@ -20,6 +20,18 @@ interface Options {
  scripts?:{read(reference:z.infer<typeof resourceRefSchema>,signal:AbortSignal):Promise<unknown>};
 }
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
+function verifyScriptConstraints(context:EpisodeContextInputV1,screenplay:z.infer<typeof screenplaySchema>){
+ if(context.language!==undefined&&screenplay.language!==context.language)throw Error("series_script_language_mismatch");
+ const slots=context.script_slots;
+ if(!slots)return;
+ const roles=screenplay.roles.map(row=>row.role_id),lines=screenplay.scenes.flatMap(scene=>scene.utterances);
+ if(roles.length!==slots.role_ids.length||roles.some(role=>!slots.role_ids.includes(role))||lines.length!==slots.utterances.length)throw Error("series_script_slots_mismatch");
+ for(const [index,line]of lines.entries()){
+  const slot=slots.utterances[index]!;
+  if(slot.utterance_id!==line.utterance_id||slot.role_id!==undefined&&slot.role_id!==line.role_id)throw Error("series_script_slots_mismatch");
+  if(slot.locked_text!==undefined&&(slot.locked_text!==line.text||!line.locked))throw Error("series_script_locked_utterance_mismatch");
+ }
+}
 /** Seals every selected script/state before media dispatch; never forwards a root transcript. */
 export class NativeSeriesScriptOwner implements SeriesScriptPort {
  private readonly options:Options;
@@ -34,7 +46,7 @@ export class NativeSeriesScriptOwner implements SeriesScriptPort {
    else if(row.retained_screenplay){if(!this.options.scripts)throw Error("series_script_original_reader_required");const original=await this.options.scripts.read(row.retained_screenplay,signal);result={screenplay:screenplaySchema.parse(original),requires:row.requires,changes:row.changes};}
    else result=modelResultSchema.parse(await this.options.model.prepare({schema_version:1,max_input_bytes:pack.max_input_bytes,series_id:input.series_id,episode_id:pack.episode_id,body:pack.body,body_digest:pack.body_digest,provider_snapshot_digest:input.provider_snapshot_digest,input_digest},signal));
    if(cached&&row.retained_screenplay){if(!this.options.scripts)throw Error("series_script_original_reader_required");const original=screenplaySchema.parse(await this.options.scripts.read(row.retained_screenplay,signal));if(!same(original,result.screenplay)||!same(row.requires,result.requires)||!same(row.changes,result.changes))throw Error("series_script_retained_changed");}
-   if(context.script_slots){const slots=context.script_slots,roles=result.screenplay.roles.map(row=>row.role_id),lines=result.screenplay.scenes.flatMap(scene=>scene.utterances);if(roles.length!==slots.role_ids.length||roles.some(role=>!slots.role_ids.includes(role))||lines.length!==slots.utterances.length||lines.some((line,index)=>{const slot=slots.utterances[index];return!slot||slot.utterance_id!==line.utterance_id||slot.role_id!==undefined&&slot.role_id!==line.role_id;}))throw Error("series_script_slots_mismatch");}
+   verifyScriptConstraints(context,result.screenplay);
    if(!row.retained_screenplay&&result.screenplay.source_map)throw Error("series_script_source_map_requires_owned_seal");
    if(result.changes.some(change=>change.kind==="audience"&&change.after&&context.outline.forbidden_reveals.includes(change.fact_id))||result.requires.some(requirement=>requirement.kind==="knowledge"&&context.outline.forbidden_reveals.includes(requirement.fact_id)&&requirement.value.status==="known"))throw Error("series_script_forbidden_reveal");
    const commit=await applyStoryState({schema_version:1,episode_id:pack.episode_id,input_state:context.input_state,screenplay:result.screenplay,changes:result.changes,requires:result.requires});for(const target of context.outline.expected_changes??[]){const content=commit.output_state.content,actual=target.kind==="fact"?content.facts.find(row=>row.fact_id===target.fact_id)?.value:target.kind==="knowledge"?content.knowledge.find(row=>row.entity_id===target.entity_id&&row.fact_id===target.fact_id)?.value??{status:"unknown"}:content.audience.find(row=>row.fact_id===target.fact_id)?.revealed??false;if(!same(actual,target.kind==="audience"?target.revealed:target.value))throw Error("series_script_expected_state");}const entry={episode_id:pack.episode_id,context:pack,screenplay:result.screenplay,commit};if(cached&&!same(entry,cached.episodes[index]))throw Error("series_script_retained_changed");episodes.push(entry);

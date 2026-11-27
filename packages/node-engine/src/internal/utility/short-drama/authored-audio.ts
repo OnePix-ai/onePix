@@ -9,14 +9,16 @@ import { artifactRecordSchema, artifactRefSchema, resourceRefSchema } from "@one
 import { compositionLimits } from "@onepix/media";
 import type { CreationAdmissionV2 } from "@onepix/agent-contracts";
 import type { DesktopCreationCompositionAuthority } from "../media/creation-composition-authority.js";
+import type { NativeSeriesSourceAuthority } from "../series/source-authority.js";
 import type { NativeDramaScreenplayOptions } from "./screenplay-owner.js";
-import { NativeProductionFiles, productionDigest } from "./files.js";
+import { NativeProductionFiles, authoredAudioExtension, productionDigest } from "./files.js";
 import { NativeProductionStageStore } from "./records.js";
 
 type Original = CreationArtifactSourceSelection["original"];
 type AudioTarget = Extract<CreationArtifactSourceSelection["target"], { role: "audio" }>;
 type Options = NativeDramaScreenplayOptions & {
   sourceAuthority: Pick<DesktopCreationCompositionAuthority, "originalSourceSelection" | "readOriginalSource">;
+  seriesAudio?: Pick<NativeSeriesSourceAuthority, "audioOwner">;
 };
 
 const receiptSchema = z.object({
@@ -55,12 +57,18 @@ function bindings(admission: CreationAdmissionV2) {
 export class NativeDramaAuthoredAudio {
   constructor(private readonly options: Options) {}
 
-  private validateSelection(admission: CreationAdmissionV2, ref: Original, target: AudioTarget, selection: CreationArtifactSourceSelection) {
+  private sourceOwner(admission: CreationAdmissionV2, ref: Original, target: AudioTarget, signal: AbortSignal) {
+    if (!admission.series_parent) return admission;
+    if (!this.options.seriesAudio) throw Error("drama_authored_audio_original_owner");
+    return this.options.seriesAudio.audioOwner(admission, ref, target, signal);
+  }
+
+  private validateSelection(admission: CreationAdmissionV2, owner: CreationAdmissionV2, ref: Original, target: AudioTarget, selection: CreationArtifactSourceSelection) {
     const { document } = bindings(admission);
     const artifact = document.artifacts.find(item => item.id === ref.id && item.revision === ref.revision);
-    if (artifact?.kind !== "audio" || selection.parent_operation_id !== admission.operation_id ||
-      selection.admission_digest !== productionDigest(admission) || !same(selection.original, ref) ||
-      !same(selection.target, target) || !same(selection.work, { id: document.id, revision: document.revision, digest: productionDigest(document) }) ||
+    if (artifact?.kind !== "audio" || selection.parent_operation_id !== owner.operation_id ||
+      selection.admission_digest !== productionDigest(owner) || !same(selection.original, ref) ||
+      !same(selection.target, target) || !same(selection.work, { id: owner.document.id, revision: owner.document.revision, digest: productionDigest(owner.document) }) ||
       !same(selection.artifact, artifact.content) || selection.artifact.digest !== artifact.digest) {
       throw Error("drama_authored_audio_original_selection");
     }
@@ -81,11 +89,12 @@ export class NativeDramaAuthoredAudio {
     const files = this.files(admission, signal, true);
     for (const { ref, target } of sources.values()) {
       if (await this.read(admission, ref, signal, false)) continue;
-      const selection = creationArtifactSourceSelectionSchema.parse(await this.options.sourceAuthority.originalSourceSelection(admission.operation_id, ref, target, signal));
-      this.validateSelection(admission, ref, target, selection);
+      const owner = await this.sourceOwner(admission, ref, target, signal);
+      const selection = creationArtifactSourceSelectionSchema.parse(await this.options.sourceAuthority.originalSourceSelection(owner.operation_id, ref, target, signal));
+      this.validateSelection(admission, owner, ref, target, selection);
       const { record, bytes } = await this.options.sourceAuthority.readOriginalSource(selection, signal);
-      const extension = record.path.split(".").at(-1)?.toLowerCase();
-      if ((extension !== "wav" && extension !== "mp3") || bytes.byteLength > maximumBytes) throw Error("drama_authored_audio_unsupported");
+      const extension = authoredAudioExtension(record.path);
+      if (!extension || bytes.byteLength > maximumBytes) throw Error("drama_authored_audio_unsupported");
       const { artifact } = await files.putArtifact(bytes, "audio", extension, signal);
       if (artifact.digest !== selection.artifact.digest) throw Error("drama_authored_audio_original_selection");
       const copied = await files.resolveRecord(artifact, signal, maximumBytes);
@@ -106,7 +115,8 @@ export class NativeDramaAuthoredAudio {
     const receipt = resourceRefSchema.parse(raw);
     const files = this.files(admission, signal, false);
     const { selection, artifact, record } = receiptSchema.parse(await files.readJson(receipt, signal));
-    this.validateSelection(admission, ref, source.target, selection);
+    const owner = await this.sourceOwner(admission, ref, source.target, signal);
+    this.validateSelection(admission, owner, ref, source.target, selection);
     if (artifact.kind !== "audio" || artifact.digest !== selection.artifact.digest) throw Error("drama_authored_audio_original_selection");
     const copied = await files.readArtifact(artifact, signal, maximumBytes);
     if (!same(copied.record, record)) throw Error("drama_authored_audio_custody_mismatch");

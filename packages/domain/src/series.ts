@@ -10,6 +10,16 @@ import {resourceRevisionRefSchema} from "./resources.js";
 import {assetVersionRefSchema} from "./asset-version.js";
 const revision=z.number().int().safe().nonnegative(),text=z.string().min(1).max(4096);
 const unique=(rows:readonly string[])=>new Set(rows).size===rows.length;
+export const seriesAudioCueLimit=32;
+export const seriesAudioCueRoleSchema=z.enum(["music","effect"]);
+export const seriesEpisodeAudioGapSchema=z.object({
+ cue_id:id,
+ role:seriesAudioCueRoleSchema,
+ reason:z.enum(["source_required","source_unavailable","cue_mismatch","final_audio_missing","episode_output_missing"]),
+}).strict();
+export const seriesEpisodeAudioGapsSchema=z.array(seriesEpisodeAudioGapSchema).min(1).max(seriesAudioCueLimit)
+ .refine(rows=>unique(rows.map(row=>row.cue_id)),"series_audio_gap_duplicate_cue");
+export type SeriesEpisodeAudioGap=z.infer<typeof seriesEpisodeAudioGapSchema>;
 export const seriesManifestSchema=z.object({schema_version:z.literal(1),series_id:id,project_id:projectIdSchema,revision,title:z.string().min(1).max(256),groups:z.array(z.object({group_id:id,title:z.string().min(1).max(256)}).strict()).max(32),episodes:z.array(z.object({episode_id:id,display_number:revision.min(1),title:z.string().min(1).max(256),group_id:id.optional(),source:resourceRefSchema.optional(),input:resourceRefSchema.optional()}).strict()).min(1).max(12),order:z.array(id).min(1).max(12)}).strict().superRefine((value,ctx)=>{
  if(!unique(value.episodes.map(row=>row.episode_id))||!unique(value.order)||value.order.length!==value.episodes.length||value.order.some(key=>!value.episodes.some(row=>row.episode_id===key))||!unique(value.groups.map(row=>row.group_id))||value.episodes.some(row=>row.group_id&&!value.groups.some(group=>group.group_id===row.group_id)))ctx.addIssue({code:"custom",message:"series_manifest_identity"});
 });

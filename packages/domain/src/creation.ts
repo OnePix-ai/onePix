@@ -432,7 +432,7 @@ export const videoCreationDocumentSchema = documentShape.superRefine((doc, ctx) 
 export type VideoCreationDocumentV2=z.infer<typeof videoCreationDocumentSchema>;
 
 /** Keep a constant delivery clock while covering the entire authored video and audio interval. */
-export function creationDeliveryOutput(document: Pick<VideoCreationDocumentV2, "brief" | "delivery_fps">): OutputSpecV1 {
+export function creationDeliveryOutput(document: Pick<VideoCreationDocumentV2, "delivery_fps"> & {brief:Pick<VideoCreationDocumentV2["brief"],"output">}): OutputSpecV1 {
   const authored = document.brief.output;
   const fps = document.delivery_fps;
   if (!fps) return authored;

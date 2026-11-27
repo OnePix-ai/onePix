@@ -33,7 +33,7 @@ export class NativeDramaEvidenceReaders {
   const snapshots=new NativeDramaSnapshotOwner({...storyboard,storyboards:{produce:deny},plans,
    ...(options.dialogueRecovery?{dialogueRecovery:options.dialogueRecovery}:{})});
   const videos=new NativeDramaVideoHost({...base,...(options.supplement?{supplement:options.supplement}:{}),authenticateGeneration:options.authenticateGeneration,...(options.readPrimaryOutcome?{readPrimaryOutcome:options.readPrimaryOutcome}:{}),...(options.workflowCollections?{workflowCollections:options.workflowCollections}:{}),lease,requests:options.requests,snapshots,plans,audio:options.audio,standardTaskServices:{create:()=>{throw Error("drama_evidence_readonly");}},runtime:native.runtime,utilityRoot:native.utilityRoot,materializeVideo:deny});
-  const authoredAudio=new NativeDramaAuthoredAudio({...base,sourceAuthority:composition.sourceAuthority});
+  const authoredAudio=new NativeDramaAuthoredAudio({...base,sourceAuthority:composition.sourceAuthority,...(options.seriesAudio?{seriesAudio:options.seriesAudio}:{})});
   return{snapshots,videos,phase:new NativeDramaPhaseSources({...storyboard,snapshots,authoredAudio,runtime:native.runtime,utilityRoot:native.utilityRoot}),final:new NativeDramaFinalSources({...base,snapshots,videos,plans,authoredAudio})};
  }
 }

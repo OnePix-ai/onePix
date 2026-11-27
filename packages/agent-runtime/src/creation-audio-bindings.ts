@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { CreationTurnV2 } from "@onepix/agent-contracts";
-import { creationAudioLockConflicts, creationAudioTrackSchema, type VideoCreationDocumentV2 } from "@onepix/domain";
+import { creationAudioLockConflicts, creationAudioTrackSchema, type SeriesCreationDocumentV2, type VideoCreationDocumentV2 } from "@onepix/domain";
 
 type WorkAudio = Extract<VideoCreationDocumentV2["artifacts"][number], { kind: "audio" }>;
 export type AudioSources = ReadonlyMap<string, WorkAudio>;
@@ -8,10 +8,12 @@ export type AudioSources = ReadonlyMap<string, WorkAudio>;
 /** Only current work revisions and native materializations from this turn may be selected. */
 export function creationAudioSources(turn: CreationTurnV2): AudioSources {
   const sources = new Map<string, WorkAudio>();
-  if (turn.document.work_kind !== "video") return sources;
+  if (turn.document.work_kind !== "video" && turn.document.work_kind !== "series") return sources;
+  if (turn.document.work_kind === "series" && turn.execution_policy.mode === "plan_review" &&
+    turn.execution_policy.approved_plan_revision !== null) return sources;
   const audio = turn.document.artifacts.filter((row): row is WorkAudio => row.kind === "audio");
-  for (const artifact of audio) {
-    sources.set(`work:${artifact.revision}:${artifact.id}`, artifact);
+  if (turn.document.work_kind === "video") {
+    for (const artifact of audio) sources.set(`work:${artifact.revision}:${artifact.id}`, artifact);
   }
   for (const file of turn.file_references ?? []) {
     const { reference, media } = file;
@@ -25,6 +27,22 @@ export function creationAudioSources(turn: CreationTurnV2): AudioSources {
     sources.set(reference.id, artifact);
   }
   return sources;
+}
+
+export const seriesAudioBindingsSchema = z.array(z.string().min(1).max(128)).min(1).max(24);
+
+export function compileSeriesAudioBindings(document: SeriesCreationDocumentV2, raw: unknown, sources: AudioSources): SeriesCreationDocumentV2 {
+  const bindings = seriesAudioBindingsSchema.parse(raw);
+  const artifacts = [...document.artifacts];
+  for (const [index, source] of bindings.entries()) {
+    const artifact = sources.get(source);
+    if (!artifact) throw new z.ZodError([{ code: "custom", path: ["document", "bind_audio_sources", index], message: "Select an available audio file" }]);
+    if (!artifacts.some(row => row.id === artifact.id && row.revision === artifact.revision)) artifacts.push(artifact);
+  }
+  if (artifacts.length === document.artifacts.length) {
+    throw new z.ZodError([{ code: "custom", path: ["document", "bind_audio_sources"], message: "Selected audio files are already bound" }]);
+  }
+  return { ...document, revision: document.revision + 1, artifacts };
 }
 
 export function audioBindingsSchema() {

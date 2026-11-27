@@ -10,6 +10,7 @@ export function ProductionWorkDetails({api,detail,onOpenTaskSession}:{api:TaskSe
 
  const partialDelivery = series?.delivery_status === "partial";
  const playableCount = series?.episodes.filter(row => row.content?.final_video).length ?? 0;
+ const pendingAudio = [...new Set(episode?.audio_gaps?.map(gap => gap.role))];
  return <section aria-label={t("creation.production.title")}><h4>{t("creation.production.title")}</h4><p>{t("creation.production.unassessed")}</p>
  {series ? <div className="creation-series-summary">
    <p>{series.title} · {t(`creation.series.delivery.${series.delivery_status}`)}{series.current&&(detail.creation_series_assessment?.current??true)?"":` · ${t("creation.series.stale")}`}</p>
@@ -25,6 +26,7 @@ export function ProductionWorkDetails({api,detail,onOpenTaskSession}:{api:TaskSe
    {episode ? <>
      {episode.task_session_id&&onOpenTaskSession?<button onClick={()=>onOpenTaskSession(episode.task_session_id!)}>{t("creation.series.openEpisode")}</button>:null}
      <p>{t(`creation.series.node.${episode.status}`)}{episode.stage?` · ${episode.stage}`:""}{episode.review_stage?` · ${t("creation.series.review",{stage:episode.review_stage})}`:""}</p>
+     {pendingAudio.length ? <p>{pendingAudio.map(role => t(`creation.series.audioPending.${role}`)).join(" · ")}</p> : null}
      {episode.progress && !content.final_video ? <p>{t(`creation.series.progress.${episode.progress.operation}`,{shot:episode.progress.shot_number})}</p> : null}
      {episode.progress?.completed_shots !== undefined && episode.progress.total_shots !== undefined && !content.final_video ?
        <p>{t("creation.series.retainedShots", {count: episode.progress.completed_shots, total: episode.progress.total_shots})}</p> : null}

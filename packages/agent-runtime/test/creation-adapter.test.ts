@@ -96,6 +96,31 @@ function selectedAudio(letter: string, display_name: string) {
       record: { schema_version: 1, task_id, sha256: digest, size: 200, kind: "audio", path: `references/${id}.wav`, created_at: "2026-11-17T00:00:00Z" } },
   });
 }
+it("binds an explicitly selected soundtrack file to the current series before planning", async () => {
+  const current = turn(), music = selectedAudio("b", "比赛背景音乐.wav"), other = selectedAudio("c", "其他声音.wav");
+  const foreign = selectedAudio("d", "Other project audio.wav");
+  foreign.reference.scope = { kind: "project", project_id: `project_${"f".repeat(26)}` };
+  current.document = { schema_version: 2, work_kind: "series", id: current.document.id, revision: 0,
+    brief: { title: "Series", objective: "Use the selected competition soundtrack", language: "en" }, artifacts: [], resource_bindings: [], series: {} };
+  current.file_references = [music, other, foreign];
+  const proposal = (id: string) => ({ schema_version: 2, type: "revise_document", assistant_message: "Bind the selected soundtrack", document: { bind_audio_sources: [id] } });
+  const port = new CountingPort([proposal(music.reference.id), proposal("unselected_audio"), proposal(foreign.reference.id), proposal(other.reference.id)]);
+  const model = adapter(port), before = structuredClone(current.document);
+
+  await expect(model.decide(current, options())).resolves.toMatchObject({ type: "revise_document", document: {
+    ...before, revision: 1, artifacts: [{ id: music.reference.id, revision: 0, kind: "audio", digest: music.reference.digest, content: music.media!.artifact, dependencies: [] }],
+  } });
+  expect(payload(port.calls[0]!.prompt).audio_sources).toEqual([music.reference.id, other.reference.id]);
+  expect(payload(port.calls[0]!.prompt).audio_binding_guidance).toContain("bind_audio_sources");
+  await expect(model.decide(current, options())).rejects.toMatchObject({ diagnostic: { decision_type: "revise_document", issues: [expect.objectContaining({ path: ["document", "bind_audio_sources", 0] })] } });
+  await expect(model.decide(current, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+
+  const approved = { ...current, execution_policy: { schema_version: 1, mode: "plan_review", approved_plan_revision: 1 } as const };
+  await expect(model.decide(approved, options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  expect(payload(port.calls[3]!.prompt)).not.toHaveProperty("audio_sources");
+  expect(current.document).toEqual(before);
+});
+
 it("binds selected voice and music files and exact work revisions without asking the model to author artifact identities", async () => {
   const current = turn(), video = requireVideoCreationDocument(current.document);
   const voice = selectedAudio("a", "旁白.wav"), music = selectedAudio("b", "配乐.wav");
@@ -1383,4 +1408,14 @@ it("exposes the verified native outcome as status context separate from the orig
   expect(envelope.current_user_request).toEqual(current_user_request);
   expect(envelope.trusted_state).not.toHaveProperty("native_outcome");
   expect(port.calls[0]!.prompt).toContain("Use verified work and receipts to report available media");
+});
+
+it("tells the Agent that a completed series run left playable video with audio pending", async () => {
+  const port = new CountingPort([reply]);
+  const model = adapter(port);
+  const native_outcome: CreationTurnV2["native_outcome"] = {status:"completed",series_audio_pending:[{episode_id:"E1",title:"起跑",playable:true,
+    audio_gaps:[{cue_id:"start_signal",role:"effect",reason:"source_required"}]}]};
+  await model.decide({...turn(),native_outcome},options());
+  expect(payload(port.calls[0]!.prompt).native_outcome).toEqual(native_outcome);
+  expect(port.calls[0]!.prompt).toContain("Playable episodes with pending audio are partial deliveries");
 });

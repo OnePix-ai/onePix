@@ -6,6 +6,7 @@ import type {StoryStateSnapshotV1} from "@onepix/domain";
 export interface SeriesAuthoringOwner {
  readonly work:SeriesProductionInputV1["work"];
  readonly fresh:boolean;
+ readonly language?:string;
  check():Promise<void>;
  readRetainedInputState?(seriesId:string,episodeId:string):Promise<StoryStateSnapshotV1|undefined>;
  readRetainedRetryInput?():Promise<SeriesProductionInputV1>;
@@ -78,9 +79,9 @@ function assertStoryConstraints(row:ScriptDraft,scripts:readonly ScriptDraft[],i
   if(predecessor?.context.outline.expected_changes.some(target=>target.kind==="fact"&&target.value.status==="unknown"&&outline.required_facts.includes(target.fact_id)))seriesAuthoringIssue(["scripts",index,"context","outline","required_facts"],"series_context_required_fact_missing");
  }
 }
-function bindScriptSlots(context:SealedContext,episode:SeriesProductionInputV1["episodes"][number]|undefined,index:number):SealedContext{
+function bindScriptSlots(context:SealedContext,episode:SeriesProductionInputV1["episodes"][number]|undefined,index:number,options?:{readonly bindSpeakerRoles?:boolean}):SealedContext{
  if(!episode)return context;
- try{return bindSeriesScriptContext(context,episode.recipe);}catch(error){
+ try{return bindSeriesScriptContext(context,episode.recipe,options);}catch(error){
   if(!(error instanceof Error)||error.message!=="series_script_slots_mismatch")throw error;
   seriesAuthoringIssue(["scripts",index,"context","script_slots"],error.message);
  }
@@ -115,8 +116,9 @@ export async function sealSeriesAuthoring(input:SeriesProductionAuthoringInputV1
  for(const [index,draft]of input.scripts.entries()){
   const episode=input.episodes.find(value=>value.episode_id===draft.context.outline.episode_id);
   const input_state=await sealInputState(draft,owner,index);
-  const row={...draft,context:{...draft.context,input_state,outline:{...draft.context.outline,input_state_digest:input_state.digest}}};
-  row.context=bindScriptSlots(row.context,episode,index);
+  const language=draft.context.language??(draft.retained_screenplay?undefined:owner.language);
+  const row={...draft,context:{...draft.context,...(language===undefined?{}:{language}),input_state,outline:{...draft.context.outline,input_state_digest:input_state.digest}}};
+  row.context=bindScriptSlots(row.context,episode,index,{bindSpeakerRoles:true});
   scripts.push(row);
   assertStoryConstraints(row,input.scripts,index);
   // A predecessor is compiled later from its actual committed output, never from a prediction.

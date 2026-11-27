@@ -6,7 +6,9 @@ const fields=new Set("work asset_preparation style art brand camera layout field
 const diagnostics=new WeakMap<object,CreationOutputDiagnostic>();
 for(const field of ["video","dialogue_route","speaking_role_id","utterances","route_id","postprocess","lip_sync","role_id","utterance_id","reference_artifact"])fields.add(field);
 for(const field of ["scripts","context","input_state","digest","outline","required_facts","entity_ids","rule_ids","selected_source_span_ids","max_input_bytes","scene","asset_id","shared_assets","script_slots","expected_changes"])fields.add(field);
+for(const field of ["language","locked_text"])fields.add(field);
 fields.add("video_size");
+for(const field of ["audio_cues","fade_in_frames","fade_out_frames","source","delivery_fps"])fields.add(field);
 for(const field of ["document","continuity","requirements","visual_inputs","visuals","visual_pins","artifacts","style_selection","shot_ids","plan"])fields.add(field);
 const expectedType=creationOutputDiagnosticSchema.shape.issues.element.shape.expected_type.unwrap();
 const semanticReasonSchema=z.enum([

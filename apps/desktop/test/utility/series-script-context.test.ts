@@ -42,10 +42,53 @@ it("replays the exact context compiled during series authoring admission",async(
  const normalizer=new DeterministicAgentExecutionRequestNormalizer({listNativeTemplates:async()=>[template],resolveDefaultTemplate:async()=>template,resolveTemplateCategory:async()=>"image",resolveSpeechVoiceId:async(_selection,voice)=>voice});
  const result=await normalizer.normalizeExecutionRequest(JSON.parse(JSON.stringify({kind:"series-production",input:f.input})),{work:f.input.work,fresh:true,check:async()=>{}});if(result.kind!=="series-production")throw Error("series");
  const context=result.input.scripts[0]!.context,runtime=buildSeriesScriptRequest(result.input,"b".repeat(64));
- expect(context.script_slots).toEqual({role_ids:["A","B"],utterances:[{utterance_id:"line_A"},{utterance_id:"line_B"}]});
+ expect(context.script_slots).toEqual({role_ids:["A","B"],utterances:[{utterance_id:"line_A",role_id:"A"},{utterance_id:"line_B",role_id:"B"}]});
  expect(await compileEpisodeContext(runtime.episodes[0]!.context)).toEqual(await compileEpisodeContext(context));
 });
 it("requires canonical screenplay order in generated script slots, including retained reads",async()=>{
  const f=await seriesContextFixture(),screenplay=screenplaySchema.parse({schema_version:1,id:"script_order",revision:0,language:"zh",roles:[{role_id:"A",name:"甲"}],scenes:[{scene_id:"window",heading:"窗边",action:"相约",utterances:[{utterance_id:"u2",role_id:"A",text:"明天。",emotion:"平静",locked:false},{utterance_id:"u1",role_id:"A",text:"见。",emotion:"平静",locked:false}]}]}),owner=new NativeSeriesScriptOwner({authorize:async()=>{},model:{prepare:async()=>({screenplay,requires:[],changes:[]})},retained:{read:async()=>undefined,save:async()=>{throw Error("unordered slots must not retain");}}});
  await expect(owner.prepare({schema_version:1,series_id:"series_A",provider_snapshot_digest:"b".repeat(64),episodes:[{context:{...f.input,script_slots:{role_ids:["A"],utterances:[{utterance_id:"u1",role_id:"A"},{utterance_id:"u2",role_id:"A"}]}}}]},new AbortController().signal)).rejects.toThrow("series_script_slots_mismatch");
+});
+
+it.each(["exact","wrong language","paraphrase","unlocked"] as const)("enforces the admitted episode language and verbatim lines (%s)",async scenario=>{
+ const fixture=await seriesContextFixture(),locked_text="明天九点见。";
+ const language="zh-CN",script_slots={role_ids:["A"],utterances:[{utterance_id:"u_A",role_id:"A",locked_text}]};
+ const screenplay=screenplaySchema.parse({schema_version:1,id:"bound_script",revision:0,language:scenario==="wrong language"?"en-US":language,
+  roles:[{role_id:"A",name:"甲"}],scenes:[{scene_id:"window",heading:"窗边",action:"约定时间",utterances:[{
+   utterance_id:"u_A",role_id:"A",text:scenario==="paraphrase"?"我们明天早上九点见。":locked_text,emotion:"平静",locked:scenario!=="unlocked",
+  }]}]});
+ const bodies:string[]=[],retained:unknown[]=[];
+ const owner=new NativeSeriesScriptOwner({authorize:async()=>{},model:{prepare:async input=>{bodies.push(input.body);return{screenplay,requires:[],changes:[]};}},
+  retained:{read:async()=>undefined,save:async value=>{retained.push(value);}}});
+ const prepared=owner.prepare({schema_version:1,series_id:"series_A",provider_snapshot_digest:"b".repeat(64),episodes:[{
+  context:{...fixture.input,language,script_slots},
+ }]},new AbortController().signal);
+ if(scenario==="exact"){
+  await expect(prepared).resolves.toMatchObject({episodes:[{screenplay}]});
+  expect(JSON.parse(bodies[0]!).output_schema.properties.screenplay.properties.language).toEqual({type:"string",const:language});
+  expect(JSON.parse(bodies[0]!).script_slots.utterances[0].locked_text).toBe(locked_text);
+  expect(retained).toHaveLength(1);
+ }else{
+  await expect(prepared).rejects.toThrow(scenario==="wrong language"?"series_script_language_mismatch":"series_script_locked_utterance_mismatch");
+  expect(bodies).toHaveLength(1);
+  expect(retained).toHaveLength(0);
+ }
+});
+
+it("prepares a silent episode without inventing a character or a dialogue slot",async()=>{
+ const {input}=await seriesContextFixture();
+ const screenplay=screenplaySchema.parse({schema_version:1,id:"silent_scene",revision:0,language:"zh-CN",roles:[],
+  scenes:[{scene_id:"window",heading:"窗边",action:"空房间的窗帘随风摆动。",utterances:[]}]});
+ const bodies:string[]=[];
+ const owner=new NativeSeriesScriptOwner({authorize:async()=>{},model:{prepare:async request=>{bodies.push(request.body);return{screenplay,requires:[],changes:[]};}},
+  retained:{read:async()=>undefined,save:async()=>{}}});
+ const script_slots={role_ids:[],utterances:[]};
+ const result=await owner.prepare({schema_version:1,series_id:"series_A",provider_snapshot_digest:"b".repeat(64),episodes:[{
+  context:{...input,script_slots},
+ }]},new AbortController().signal);
+ expect(result.episodes[0]!.screenplay).toEqual(screenplay);
+ const projection=JSON.parse(bodies[0]!);
+ expect(projection.script_slots).toEqual(script_slots);
+ expect(projection.output_schema.properties.screenplay.properties.roles).toMatchObject({maxItems:0,items:{properties:{role_id:{type:"string"}}}});
+ expect(projection.output_schema.properties.screenplay.properties.roles.items.properties.role_id).not.toHaveProperty("enum");
 });

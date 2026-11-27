@@ -27,13 +27,15 @@ function pin(admission: CreationAdmissionV2) {
   return admission;
 }
 
-async function fixture() {
+async function fixture(missingAudio = false) {
   const dir = await realpath(await mkdtemp(join(tmpdir(), "onepix-supplement-result-")));
   roots.push(dir);
   const seed = await assetHostFixture(), f = await seriesCoordinatorFixture();
   f.fail("E1");
   await f.create().run({ id: "supplement_fixture", plan: f.reference }, signal);
   const journal = f.read(), { input } = await seriesProductionFixture(), project_id = input.manifest.project_id;
+  const audioGap = { cue_id: "music", role: "music" as const, reason: "source_required" as const };
+  if (missingAudio) input.episodes[0]!.audio_cues = [{ id: "music", role: "music", description: "Background music", start_frame: 0, duration_frames: 30 }];
   const document = seriesCreationDocumentSchema.parse({ schema_version: 2, work_kind: "series", id: "series_work", revision: 4,
     brief: { title: "Series", objective: "Episodes", language: "en" }, artifacts: [], resource_bindings: [], series: {} });
   const root = pin({ ...seed.f.admission, task_id: journal.root.task_id, task_session_id: `task_session_${"r".repeat(26)}`,
@@ -74,7 +76,7 @@ async function fixture() {
   const childSummary = await summary(child.task_id);
   const output = shortDramaPipelineOutputSchema.parse({
     schema_version: 1, task_id: child.task_id, pipeline: { id: "short-drama", version: "1.0.0" }, ...childSummary,
-    snapshot: await json({ kind: "snapshot" }, child.task_id), work: await json({ kind: "work" }, child.task_id),
+    snapshot: await json({ kind: "snapshot" }, child.task_id), work: await json(child.document, child.task_id),
     media_summary: { format: { duration: 45, format_name: "mp4" }, streams: [{ codec_type: "video", codec_name: "h264", width: 1080, height: 1920 }] },
     inventory: [{ artifact: childSummary.final_video, operation: "final", frame_index: null, path: "media/final.mp4",
       size_bytes: 3, generation_receipt: childSummary.publication }],
@@ -84,7 +86,7 @@ async function fixture() {
     output: { ...await summary(row.task_id), project_publication: await json({ kind: "published" }, row.task_id) },
   })));
   const journalRef = await json(journal);
-  const episodes = [{ episode_id: node.episode_id!, node_id: node.id, task_id: child.task_id, status: "failed" }, ...otherEpisodes];
+  const episodes = [{ episode_id: node.episode_id!, node_id: node.id, task_id: child.task_id, status: "failed", ...(missingAudio ? { audio_gaps: [audioGap] } : {}) }, ...otherEpisodes];
   const manifestBody = { schema_version: 1, kind: "series-delivery-manifest", series_id: input.series_id,
     requested_episode_ids: input.requested_episode_ids, journal: journalRef, episodes, shared_assets: [], product_acceptance: "unassessed" };
   const manifestRef = await json(manifestBody);
@@ -164,6 +166,14 @@ it("appends one exact supplement and shows complete on V4 while retaining its hi
   const view = await f.view.read(f.root.task_session_id, signal);
   expect(view?.series?.delivery_status).toBe("complete");
   expect(view?.series?.episodes.map(row => row.status)).toEqual(["succeeded", "succeeded", "succeeded"]);
+});
+
+it("publishes a supplemental video while keeping delivery partial for unresolved music", async () => {
+  const f = await fixture(true);
+  const appended = await f.result.record(f.root, f.child, signal);
+  expect(appended.episode).toMatchObject({ status: "succeeded", audio_gaps: [{ cue_id: "music", role: "music", reason: "source_required" }] });
+  expect(appended.delivery_status).toBe("partial");
+  await expect(f.result.readProjection(f.root, signal)).resolves.toEqual(appended);
 });
 
 it("refuses a different episode and fails verification after the historical terminal changes", async () => {
