@@ -2,10 +2,11 @@ import {createHash} from "node:crypto";
 import {canonicalCreationValue,seriesProductionInputSchema,type CreationStateV2,type TaskSessionStore} from "@onepix/application";
 import {agentPlanningAdmissionSchema,creationAdmissionIdentity,type AgentSessionV1,type CreationAdmissionV2,type CreationJournalEventV2,type CreationPlanningAttemptV2} from "@onepix/agent-contracts";
 import type {SeriesAuthoringOwner} from "@onepix/agent-planning";
-import {screenplaySchema} from "@onepix/domain";
+import {screenplaySchema,type OutputSpecV1} from "@onepix/domain";
 import {authenticateCreationPreparationOwner} from "../resources/creation-preparation-owner.js";
 import type {DesktopCreationEntry} from "../task-session/creation-entry.js";
 import {seriesPlanningRetryOperationId} from "../task-session/creation-planning-feedback.js";
+import {seriesIterationAudioCues} from "./iteration-baseline.js";
 
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const fresh=(state:CreationStateV2)=>state.document.work_kind==="series"&&Object.values(state.document.series).every(value=>value===undefined)&&state.operations.length===0;
@@ -13,6 +14,7 @@ interface OwnerOptions {
  read():Promise<CreationStateV2|undefined>;
  authorize():Promise<void>;
  preserveRetainedRecipe?:boolean;
+ readIterationAudio?:SeriesAuthoringOwner["readIterationAudio"];
  retained?:{
   readOriginal:DesktopCreationEntry["originalAdmission"];
   authorize(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;
@@ -54,6 +56,7 @@ export async function resolveSeriesAuthoringOwner(options:OwnerOptions):Promise<
  return {
   work:{id:state.document.id,revision:state.document.revision,digest:documentDigest},fresh:fresh(state),check,
   ...(language===undefined?{}:{language}),
+  ...(options.readIterationAudio?{readIterationAudio:options.readIterationAudio}:{}),
   ...(readRetainedInput?{
    async readRetainedInputState(seriesId:string,episodeId:string){
     const input=await readRetainedInput();
@@ -67,6 +70,15 @@ export async function resolveSeriesAuthoringOwner(options:OwnerOptions):Promise<
 export function seriesAuthoringRetainedReader(entry:DesktopCreationEntry,signal:AbortSignal):OwnerOptions["retained"]{
  const authorize=entry.dependencies.series?.authorizeRead;
  return authorize?{readOriginal:id=>entry.originalAdmission(id),authorize,signal}:undefined;
+}
+
+export async function seriesAuthoringIterationAudio(entry:DesktopCreationEntry,state:CreationStateV2,signal:AbortSignal) {
+ const baseline=await entry.readSeriesIteration(state,signal);
+ const editions=new Map(baseline?.baselines.map(row=>[row.episode_id,row]));
+ return editions.size ? async (episodeId:string,output?:OutputSpecV1)=>{
+  const edition=editions.get(episodeId);
+  return edition?seriesIterationAudioCues(edition,output):undefined;
+ } : undefined;
 }
 
 interface PlanningOwnerOptions {
@@ -105,5 +117,11 @@ export async function resolvePlanningSeriesAuthoringOwner(options:PlanningOwnerO
  };
  const retained=seriesAuthoringRetainedReader(options.entry,options.signal);
  const preserveRetainedRecipe=retained?await preserveSeriesRetryRecipe(options.entry,attempt):false;
- return resolveSeriesAuthoringOwner({read:()=>options.entry.sessions.get(id),authorize:check,preserveRetainedRecipe,...(retained?{retained}:{})});
+ const owner=await resolveSeriesAuthoringOwner({read:()=>options.entry.sessions.get(id),authorize:check,preserveRetainedRecipe,...(retained?{retained}:{})});
+ if(!owner||preserveRetainedRecipe||!options.entry.dependencies.seriesIterationBaselines)return owner;
+ const state=await options.entry.sessions.get(id);
+ if(!state||state.document.work_kind!=="series")return owner;
+ const readIterationAudio=await seriesAuthoringIterationAudio(options.entry,state,options.signal);
+ await check();
+ return readIterationAudio?{...owner,readIterationAudio}:owner;
 }

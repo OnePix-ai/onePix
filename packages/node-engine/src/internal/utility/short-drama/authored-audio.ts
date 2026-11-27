@@ -90,9 +90,10 @@ export class NativeDramaAuthoredAudio {
     for (const { ref, target } of sources.values()) {
       if (await this.read(admission, ref, signal, false)) continue;
       const owner = await this.sourceOwner(admission, ref, target, signal);
-      const selection = creationArtifactSourceSelectionSchema.parse(await this.options.sourceAuthority.originalSourceSelection(owner.operation_id, ref, target, signal));
+      const mode=admission.series_parent&&owner.task_id!==admission.series_parent.task_id?[true] as const:[] as const;
+      const selection = creationArtifactSourceSelectionSchema.parse(await this.options.sourceAuthority.originalSourceSelection(owner.operation_id, ref, target, signal,...mode));
       this.validateSelection(admission, owner, ref, target, selection);
-      const { record, bytes } = await this.options.sourceAuthority.readOriginalSource(selection, signal);
+      const { record, bytes } = await this.options.sourceAuthority.readOriginalSource(selection, signal,...mode);
       const extension = authoredAudioExtension(record.path);
       if (!extension || bytes.byteLength > maximumBytes) throw Error("drama_authored_audio_unsupported");
       const { artifact } = await files.putArtifact(bytes, "audio", extension, signal);

@@ -28,17 +28,20 @@ import { adoptCompletedMedia, completedCreationArtifacts, adoptCompletedVideo, c
 import { createHash } from "node:crypto";
 import { CreationController } from "@onepix/agent-execution";
 import { approvedTaskId } from "./creation-plan-entry.js";
-import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort, type CheckpointStore } from "@onepix/application";
+import { checkCreationCommitAdmission, assertCreationProposal, canonicalCreationValue, standardInputSchema, CreationOperationService, CreationSessionError, CreationSessionService, type TaskSessionStore, type TaskStore, type ArtifactStore, type EventJournalPort, type CheckpointStore } from "@onepix/application";
 import { FileCreationPlanningStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, type TaskWorkspaceStore } from "@onepix/persistence";
 import { creationDocumentSchema, pipelineRequestSchema, taskSessionIdSchema, taskSessionSchema, resourceRefSchema, resourceRevisionRefSchema, type ResourceRevisionRef, type ResourceRef, type ArtifactRef, type ProviderInvocationScope, type TaskId, type TaskSessionId, type PipelineRequestV1, type TaskWorkspaceRecordV1, type TaskSessionV1 } from "@onepix/domain";
-import { defaultCreationLocalToolPolicy, creationPlanInputSchema, matchesCreationAdmissionJournal, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationPlanInput } from "@onepix/agent-contracts";
+import { defaultCreationLocalToolPolicy, creationPlanInputSchema, matchesCreationAdmissionJournal, type CreationPlanningAttemptV2, type CreationAdmissionV2, type CreationInitializationV2, type CreationIntentGrantV2, type CreationPlanInput } from "@onepix/agent-contracts";
 import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 import type { captureCreationAnalysisProviderSnapshot } from "./creation-analysis-authority.js";
 import type { DefaultTaskCoordinator } from "@onepix/application";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
+type CreationCallOwner = CreationInitializationV2 | CreationIntentGrantV2 | CreationAdmissionV2;
 export interface DesktopCreationEntryDependencies {
+  withSeriesIteration?<T>(id:TaskSessionId,signal:AbortSignal,run:(active:AbortSignal)=>Promise<T>):Promise<T>;
+  seriesIterationBaselines?: Pick<import("../series/iteration-baseline.js").NativeSeriesIterationBaseline, "read">;
   recordFailure?:(record:CreationRuntimeFailureDiagnostic)=>void;
   fileReferences?:{materialize(sessionId:string,reference:import("@onepix/domain").TaskAgentFileReference,signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationFileContext>};
   ownership?:Pick<NativeExecutionOwnership,"withTask"|"withSession"|"withTaskControl"|"withSessionControl"|"untilAccepted"|"retain"|"admission">;
@@ -533,9 +536,24 @@ export class DesktopCreationEntry {
     }
     return current.task_session_id;
   }
+  async readSeriesIteration(state: import("@onepix/application").CreationStateV2, signal = new AbortController().signal) {
+    const owner = this.dependencies.seriesIterationBaselines;
+    if (state.document.work_kind !== "series" || !owner) return undefined;
+    const task = await this.dependencies.metadata.get(state.session.task_session_id);
+    if (!task) return undefined;
+    const baselines = await owner.read(task,state,signal);
+    return {baselines,digest:originalDigest(baselines.map(({episode_id,task_id,work})=>({episode_id,task_id,work})))};
+  }
   async planningOriginCurrent(attempt: CreationPlanningAttemptV2): Promise<boolean> {
     const state = await this.sessions.get(attempt.task_session_id);
-    return state !== undefined && state.revision === attempt.aggregate_revision+(state.model_calls?.length??0)-(attempt.model_call_count??0) && state.session.scope === attempt.scope && state.session.project_id === attempt.project_id && state.session.resource_catalog_revision === attempt.resource_catalog_revision && hash(state.document) === hash(attempt.document) && await this.planningJournalCurrent(attempt.task_session_id,attempt.journal_revision);
+    if (!state || state.revision !== attempt.aggregate_revision+(state.model_calls?.length??0)-(attempt.model_call_count??0) ||
+        state.session.scope !== attempt.scope || state.session.project_id !== attempt.project_id ||
+        state.session.resource_catalog_revision !== attempt.resource_catalog_revision || hash(state.document) !== hash(attempt.document)) return false;
+    if (this.dependencies.seriesIterationBaselines && attempt.series_iteration_digest === undefined &&
+        attempt.document.work_kind === "series" && attempt.document.series.delivery &&
+        state.session.execution_policy.mode === "plan_review" && state.session.execution_policy.approved_plan_revision === null) return false;
+    if (attempt.series_iteration_digest !== undefined && (await this.readSeriesIteration(state))?.digest !== attempt.series_iteration_digest) return false;
+    return this.planningJournalCurrent(attempt.task_session_id,attempt.journal_revision);
   }
   async planningJournalCurrent(id:TaskSessionId,revision:number|null):Promise<boolean>{
     const head=await this.journal.readHead(id);
@@ -1283,13 +1301,42 @@ export class DesktopCreationEntry {
     if (d.ownership) await d.ownership.withTask(input.task_id, signal, start);
     else await start();
   }
-  private callAccountingService(taskSessionId:string,original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):CreationOperationService {
-    const owner_id="original_owner" in original?original.original_owner.identity_digest:original.identity_digest;
-    return new CreationOperationService({store:this.sessions.store,clock:this.dependencies.clock,
-      authorization:{resolve:async()=>{const state=await this.sessions.get(taskSessionId);if(!state||state.session.scope!==original.scope||state.session.project_id!==original.project_id)throw Error("creation_model_budget_scope_mismatch");return {scope:original.scope,...(original.project_id?{project_id:original.project_id}:{}),capabilities:[],input_revision:state.document.revision,approved_plan_revision:state.session.execution_policy.mode==="plan_review"?state.session.execution_policy.approved_plan_revision:null,parent_allowance:state.parent_allowance??{schema_version:1 as const,owner_id,version:0,...original.budget},allowance_owner_digest:owner_id,...("request_digest" in original?{grant_digest:original.identity_digest}:{}),...budget};}},
-      port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_model_accounting_transport_forbidden");},lookup:async()=>({status:"unknown"})}});
+  async originalCallAllowance(original: CreationCallOwner) {
+    if ("source" in original) return creationAdmissionAuthorization(original).parent_allowance;
+    const owner = "original_owner" in original ? original.original_owner : undefined;
+    if (owner?.source === "admission") {
+      // A series child owns its admission and uses the parent series' allowance.
+      const admission = await this.admissions.get(owner.operation_id);
+      if (!admission || admission.identity_digest !== owner.identity_digest ||
+          admission.task_session_id !== original.task_session_id || admission.scope !== original.scope ||
+          admission.project_id !== original.project_id || admission.document.id !== original.document.id) {
+        throw new CreationSessionError("AUTHORIZATION_DENIED");
+      }
+      return creationAdmissionAuthorization(admission).parent_allowance;
+    }
+    return {schema_version:1 as const, owner_id:owner?.identity_digest ?? original.identity_digest, version:0, ...original.budget};
   }
-  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2,budget=original.budget):Promise<void>{
+  private callAccountingService(taskSessionId: string, original: CreationCallOwner, budget = original.budget): CreationOperationService {
+    return new CreationOperationService({
+      store:this.sessions.store, clock:this.dependencies.clock,
+      authorization:{resolve:async()=>{
+        const state = await this.sessions.get(taskSessionId);
+        if (!state || state.session.scope !== original.scope || state.session.project_id !== original.project_id) {
+          throw new CreationSessionError("AUTHORIZATION_DENIED");
+        }
+        const originalAllowance = await this.originalCallAllowance(original);
+        return {
+          scope:original.scope, ...(original.project_id ? {project_id:original.project_id} : {}), capabilities:[],
+          input_revision:state.document.revision,
+          approved_plan_revision:state.session.execution_policy.mode === "plan_review" ? state.session.execution_policy.approved_plan_revision : null,
+          parent_allowance:state.parent_allowance ?? originalAllowance, allowance_owner_digest:originalAllowance.owner_id,
+          ...("original_owner" in original ? {grant_digest:original.identity_digest} : {}), ...budget,
+        };
+      }},
+      port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_model_accounting_transport_forbidden");},lookup:async()=>({status:"unknown"})},
+    });
+  }
+  async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original: CreationCallOwner, budget=original.budget):Promise<void>{
     if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
     await this.callAccountingService(input.task_session_id,original,budget).reserveModelCall(input);
   }
@@ -1364,7 +1411,7 @@ export class DesktopCreationEntry {
       operation_id: operation.id, call_id: call.id, request_digest: call.request_digest, status: "failed" });
     return true;
   }
-  async reserveToolCall(input:Parameters<CreationOperationService["reserveToolCall"]>[0],original:import("@onepix/agent-contracts").CreationInitializationV2|import("@onepix/agent-contracts").CreationIntentGrantV2|CreationAdmissionV2):Promise<void>{
+  async reserveToolCall(input:Parameters<CreationOperationService["reserveToolCall"]>[0], original: CreationCallOwner):Promise<void>{
     if(input.task_session_id!==original.task_session_id)throw Error("creation_tool_budget_owner_mismatch");
     await this.callAccountingService(input.task_session_id,original).reserveToolCall(input);
   }
@@ -1441,7 +1488,11 @@ export class DesktopCreationEntry {
   async resume(taskId:TaskId,expectedSessionId?:string):Promise<void>{
     const owner=this.dependencies.ownership;if(!owner)return this.resumeOwned(taskId,expectedSessionId);
     const admission=await this.originalAdmission(taskId);if(!admission)throw Error("creation_original_operation_unavailable");
-    return owner.withSession(admission.task_session_id,new AbortController().signal,signal=>owner.withTask(taskId,signal,active=>this.resumeOwned(taskId,expectedSessionId,active)));
+    const signal = new AbortController().signal;
+    const resume = (active:AbortSignal)=>owner.withTask(taskId,active,owned=>this.resumeOwned(taskId,expectedSessionId,owned));
+    return this.dependencies.withSeriesIteration
+      ? this.dependencies.withSeriesIteration(admission.task_session_id,signal,resume)
+      : owner.withSession(admission.task_session_id,signal,resume);
   }
   async resumeStoppedComposition(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
     const resume = async (active: AbortSignal) => {

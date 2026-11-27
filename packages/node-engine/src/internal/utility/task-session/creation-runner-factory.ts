@@ -25,7 +25,7 @@ import { FileCreationModelPinStore } from "@onepix/persistence";
 import { creationModelIdentitySchema, type CreationModelLease, type CreationModelIdentityV1 } from "../agent/runtime-factory.js";
 import { createHash } from "node:crypto";
 import { createCreationContextCommandDefinitions, CreationRunner, AgentCommandRegistry, agentTaskSchema, agentApprovalGrantSchema, agentAutonomyPolicySchema, agentCommandRequestSchema, type CreationRunnerDependencies, type AgentCommandDefinition, type AgentCommandRunContext, type CreationRunInput, type AgentCommandExecutionContext } from "@onepix/agent-execution";
-import { CreationModelNotDispatchedError, canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
+import { CreationModelNotDispatchedError, CreationSessionError, canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
 import { NativeFsGuardClientError } from "../../native-fs-guard/client.js";
 import { currentTaskComposition,creatorResearchActionTimeoutMs, isConversationRecoveryRequest, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV2, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
@@ -492,10 +492,16 @@ export class DesktopCreationRunnerFactory {
             await verifyOwner(current);
             const durable_observations=await creationDurableActionEvidence({root:entry.dependencies.root,state:current,events:sourceEvents,sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts,verifyAdoptedImage:(ref,expected)=>resolveCreationAdoptedImage({root:entry.dependencies.root,resources:new TaskResourceStore(entry.dependencies.sourceTasksRoot??entry.dependencies.root),sessions:entry.sessions.store,artifacts:entry.dependencies.artifacts},current.session.task_session_id,ref,signal,undefined,expected),...(entry.dependencies.inputs?{verifyResource:entry.dependencies.inputs.verify.bind(entry.dependencies.inputs)}:{})});
             const native_outcome=await readCreationNativeOutcome(entry,current,latest,signal);
+            const baselines = (await entry.readSeriesIteration(current,signal))?.baselines;
+            const series_episode_baselines = baselines?.map(({episode_id, work, final_video, document}) => ({
+              episode_id, work, final_video,
+              audio_roles: (["music", "effect"] as const).filter(role =>
+                document.audio_tracks.some(track => track.role === role && track.clips.length > 0)),
+            }));
             const activated_intent_context=intent?{
               user_event_id:intent.user.event_id,activation_sequence:intent.activation.sequence,work_id:intent.grant.document.id,
             }:undefined;
-            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations,...(native_outcome?{native_outcome}:{}),...(activated_intent_context?{activated_intent_context}:{})};
+            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations,...(native_outcome?{native_outcome}:{}),...(series_episode_baselines?.length?{series_episode_baselines}:{}),...(activated_intent_context?{activated_intent_context}:{})};
           }
         };
       const modelFailures=new WeakMap<object,CreationRuntimeModelFailureFacts>();
@@ -582,8 +588,13 @@ export class DesktopCreationRunnerFactory {
             const lost=admission?.signal.reason;
             // The boundary proves no adapter invocation took place. A transport
             // failure after invocation can never acquire this retry authority.
-            const failure=modelStage!=="adapter"&&admission?.signal.aborted&&lost instanceof NativeFsGuardClientError&&lost.code==="NATIVE_FS_GUARD_EXECUTION_LOST"
-              ?new CreationModelNotDispatchedError():error;
+            let failure = error;
+            if (modelStage !== "adapter" && admission?.signal.aborted &&
+                lost instanceof NativeFsGuardClientError && lost.code === "NATIVE_FS_GUARD_EXECUTION_LOST") {
+              failure = new CreationModelNotDispatchedError();
+            } else if (modelStage === "budget_reservation" && error instanceof CreationSessionError && error.code === "AUTHORIZATION_DENIED") {
+              failure = new CreationModelNotDispatchedError("model_authorization_denied");
+            }
             if(this.dependencies.recordFailure&&typeof failure==="object"&&failure!==null)try {
               const aborted=admission?.signal.aborted;
               modelFailures.set(failure,{model_stage:modelStage,...(typeof aborted==="boolean"?{native_admission_aborted:aborted}:{}),...(lost instanceof NativeFsGuardClientError&&lost.loss?{native_lease:lost.loss}:{})});

@@ -42,7 +42,7 @@ const recordSchema = z.object({
 export type SeriesEpisodeAdoptionRecord = z.infer<typeof recordSchema>;
 export type SeriesEpisodeAdoptionProposal = z.infer<typeof proposalSchema>;
 
-/** Native CAS adds proposal or confirmation evidence alongside the original, sealed series journal. */
+/** Native CAS appends adoption evidence alongside the original, sealed series journal. */
 export class FileSeriesEpisodeAdoptionStore {
   constructor(private readonly root: string) {}
 
@@ -57,7 +57,12 @@ export class FileSeriesEpisodeAdoptionStore {
     return withAgentRecordLease(this.root, namespace, id, async () => {
       const current = await this.load(next.root_task_id);
       if (current?.revision !== before?.revision) return false;
-      if (next.revision !== (current?.revision ?? 0) + 1) throw Error("series_adoption_record_revision");
+      const proposalsAdded = next.proposals.length - (current?.proposals.length ?? 0);
+      const confirmationsAdded = next.confirmations.length - (current?.confirmations.length ?? 0);
+      const added = proposalsAdded + confirmationsAdded;
+      const paired = proposalsAdded === 1 && confirmationsAdded === 1 &&
+        next.proposals.at(-1)?.proposal_id === next.confirmations.at(-1)?.proposal_id;
+      if (!(added === 1 || paired) || next.revision !== (current?.revision ?? 0) + added) throw Error("series_adoption_record_revision");
       if (current && (current.root_identity_digest !== next.root_identity_digest ||
           canonicalAgentJson(current.original_delivery) !== canonicalAgentJson(next.original_delivery) ||
           canonicalAgentJson(current.proposals) !== canonicalAgentJson(next.proposals.slice(0, current.proposals.length)) ||

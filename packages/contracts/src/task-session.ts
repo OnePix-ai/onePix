@@ -471,6 +471,9 @@ export const taskSessionDetailViewSchema = z.object({
   runs: z.array(taskSessionRunSummarySchema).max(256),
   schema_version: z.literal(1),
   series_episode_adoption: seriesEpisodeAdoptionViewSchema.optional(),
+  series_iteration: z.object({episodes:z.array(z.object({
+    episode_id:productionIdSchema, task_session_id:taskSessionIdSchema, task_id:taskIdSchema, document_revision:expectedRevisionSchema,
+  }).strict()).max(12)}).strict().optional(),
   series_episode_versions: z.array(z.object({task_session_id: taskSessionIdSchema}).strict()).max(256).optional(),
   task_session_id: taskSessionIdSchema,
   updated_at: isoDateTimeSchema,

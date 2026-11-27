@@ -527,7 +527,7 @@ it("materializes an explicitly adopted research import through common source aut
   await expect(unavailable.verify(admission,signal())).rejects.toThrow("research_source_mismatch");
 });
 
-it.each(["read", "copy", "logical-copy", "feedback-copy"])("reads exact original adopted producer bytes with immutable final proof and rejects partial or foreign work (%s)",async(mode)=>{
+it.each(["read", "historical-read", "copy", "logical-copy", "feedback-copy"])("reads exact original adopted producer bytes with immutable final proof and rejects partial or foreign work (%s)",async(mode)=>{
  const env=await setup();
  const input=createStandardInput({schema_version:2,mode:"fixed",text:"Original admitted source",visual:{mode:"none"},text_selection:{provider_id:"fixture",profile_id:`provider_profile_${"a".repeat(26)}`,model_id:"fixture"},authoring:{schema_version:1,narration:false,visual_kind:"image",shots:[{id:env.raw.document.shots[0]!.id,visual_kind:"image",...(mode==="logical-copy"?{source_work:env.raw.document.shots[0]!.selected_visual}:{})}]}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)})});
  const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"standard",pipeline_version:"1.0.0",input});
@@ -538,6 +538,22 @@ it.each(["read", "copy", "logical-copy", "feedback-copy"])("reads exact original
  const ref={id:env.raw.document.artifacts[0]!.id,revision:0};
  const selection={kind:"creation-artifact" as const,parent_operation_id:target.parent.operation_id,admission_digest:compositionDigest(target.parent),work:{id:target.document.id,revision:target.document.revision,digest:compositionDigest(target.document)},original:ref,artifact:env.raw.sources[0]!.artifact,target:{role:"visual" as const,shot_id:target.document.shots[0]!.id},origin:{artifact:ref,producer_operation_id:env.parent.operation_id,checkpoint_digest:compositionDigest(checkpoint)}};
  expect(await authority.originalSourceSelection(target.parent.operation_id,ref,selection.target,signal())).toEqual(selection);
+ if(mode==="historical-read"){
+  const tasks=new FsTaskStore(env.taskRoot),completed=(await tasks.loadRun(target.parent.task_id))!;
+  await tasks.saveRun({...completed,status:"completed"});
+  const saved=(await env.sessions.get(target.parent.task_session_id))!;
+  saved.operations[0]!.status="succeeded";
+  saved.operations[0]!.outcome={status:"succeeded",artifacts:[]};
+  await env.sessions.save({...saved,revision:saved.revision+1},saved.revision);
+  const history=new DesktopCreationCompositionAuthority({...authority.options,journal:{
+   visit:async(id,visit)=>{if(id===target.parent.task_session_id)visit({sequence:99,payload:{type:"control.notice",text:"The user cancelled future progression."}} as never);},
+  } as NonNullable<typeof authority.options.journal>});
+  await expect(history.originalSourceSelection(target.parent.operation_id,ref,selection.target,signal())).rejects.toThrow("creation_original_cancelled");
+  const prior=await history.originalSourceSelection(target.parent.operation_id,ref,selection.target,signal(),true);
+  await expect(history.readOriginalSource(prior,signal())).rejects.toThrow("creation_original_cancelled");
+  expect((await history.readOriginalSource(prior,signal(),true)).bytes).toEqual(new Uint8Array(env.bytes));
+  return;
+ }
  if(mode!=="read") {
   const {DesktopPipelineSourceOwner}=await import("../../src/utility/composition/pipeline-source-owner.js");
   const context={task_id:target.parent.task_id,input:request.input};

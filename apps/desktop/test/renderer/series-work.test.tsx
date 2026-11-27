@@ -34,6 +34,38 @@ it("shows retained shot progress and playable episodes when a series stops part 
  expect(screen.queryByText("配乐待补 · 音效待补")).toBeNull();
 });
 
+it("opens the shared episode work version while identifying the separate delivery preview", () => {
+ const selectedSessionId = `task_session_${"b".repeat(26)}`;
+ const deliveredSessionId = `task_session_${"c".repeat(26)}`;
+ const deliveredVideo = {schema_version:1,kind:"video",task_id:"task_delivered_episode",id:`art_${"a".repeat(26)}`,digest:"a".repeat(64)};
+ const document = seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"series_work",revision:4,
+   brief:{title:"寻宝",objective:"两集",language:"zh"},artifacts:[],resource_bindings:[],series:{}});
+ const content = {assets:[],roles:[],dialogue:[],boards:[],assessment:"not-assessed"};
+ const detail = {
+  task_session_id:`task_session_${"a".repeat(26)}`, creation_document:document,
+  creation:{aggregate_revision:4,current_stage:"final",current_mode:"direct",phase:"completed"},
+  series_iteration:{episodes:[{episode_id:"E1",task_session_id:selectedSessionId,task_id:"task_creative_episode",document_revision:6}]},
+  creation_production:{...content,schema_version:1,series:{series_id:"series_A",title:"寻宝",current:true,
+    requested_episode_ids:["E1","E2"],delivery_status:"complete",shared_status:"succeeded",
+    allowance:{call_count:2,max_calls:8,unknown_reserved_count:0,cost:{kind:"unknown"}},episodes:[
+      {episode_id:"E1",title:"开篇",display_number:1,status:"succeeded",task_session_id:deliveredSessionId,
+        task_id:deliveredVideo.task_id,content:{...content,final_video:deliveredVideo}},
+      {episode_id:"E2",title:"续篇",display_number:2,status:"succeeded"},
+    ]}},
+ };
+ const openTask = vi.fn();
+ render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}>
+  <CreationWork detail={detail as never} api={{} as never} busy={false} apply={vi.fn()} onFeedback={vi.fn()} onOpenTaskSession={openTask}/>
+ </LocaleProvider>);
+ openCreationDetails();
+ expect(screen.getByText("创作版本 6")).toBeDefined();
+ expect(screen.getByText("整季交付预览")).toBeDefined();
+ fireEvent.click(screen.getByRole("button", {name:"打开本集任务"}));
+ expect(openTask).toHaveBeenCalledWith(selectedSessionId);
+ fireEvent.change(screen.getByRole("combobox", {name:"选择剧集"}), {target:{value:"E2"}});
+ expect(screen.queryByText("创作版本 6")).toBeNull();
+});
+
 it.each(["asset_preparation","series"] as const)("retains %s work quick actions and its pending review gate without opening details",kind=>{
  const common={schema_version:2,work_kind:kind,id:"production_work",revision:3,brief:{title:"约定",objective:"准备作品",language:"zh"},artifacts:[],resource_bindings:[]};
  const document=kind==="series"?seriesCreationDocumentSchema.parse({...common,series:{}}):assetPreparationDocumentSchema.parse({...common,packages:[]});

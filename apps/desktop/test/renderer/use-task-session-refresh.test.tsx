@@ -34,6 +34,21 @@ function partial(value: TaskSessionDetailViewV1) {
  return { ...value, conversation: value.conversation.slice(0, 50), conversation_next_cursor: 49 };
 }
 
+it("keeps a notified series creative version when an earlier read completes at the same parent revision", async () => {
+ const outstanding = deferred<TaskSessionDetailViewV1>();
+ const version = (document_revision:number):TaskSessionDetailViewV1=>({ ...detail(), series_iteration:{episodes:[{
+  episode_id:"E1",task_session_id:`task_session_${"e".repeat(26)}`,task_id:`task_${"v".repeat(26)}`,document_revision,
+ }]}});
+ let receive!: (event:TaskSessionSubscriptionEventV1)=>void;
+ const get = vi.fn<TaskSessionApi["get"]>().mockImplementationOnce(()=>outstanding.promise).mockResolvedValue(version(2));
+ const api = {get,subscribe:(_id:string,callback:typeof receive)=>{receive=callback;return()=>undefined;}} as unknown as TaskSessionApi;
+ const {result}=renderHook(()=>useTaskSession(api,ID,true));
+ await waitFor(()=>expect(get).toHaveBeenCalledTimes(1));
+ await act(async()=>receive({schema_version:1,task_session_id:ID,detail:version(2),sequence:1,timestamp:detail().updated_at}));
+ await act(async()=>outstanding.resolve(version(1)));
+ expect(result.current.detail?.series_iteration?.episodes[0]?.document_revision).toBe(2);
+});
+
 it("retains episode versions when newer updates omit them and clears them on replacement or navigation", async () => {
  const first = deferred<TaskSessionDetailViewV1>();
  const oldId = `task_session_${"p".repeat(26)}`;

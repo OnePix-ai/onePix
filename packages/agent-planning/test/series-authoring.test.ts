@@ -38,6 +38,24 @@ it("seals the saved series screenplay language and keeps an explicitly selected 
  }
 });
 
+it("preserves the finished episode mix unless the fresh plan explicitly changes it",async()=>{
+ const {input}=await seriesProductionFixture(["E1"]);
+ const cue={id:"theme",role:"music" as const,description:"Current episode soundtrack",start_frame:0,duration_frames:24,gain:0.4,
+  source:{id:"music",revision:1,episode_version:{task_id:"task_earlier_edit",work:{id:"episode_work",revision:3,digest:"d".repeat(64)}}}};
+ const authority={...owner(input),readIterationAudio:async()=>[cue]};
+ const inherited=await prepare(input,authority);
+ expect(inherited.kind==="series-production"&&inherited.input.episodes[0]!.audio_cues).toEqual([cue]);
+ const edited=structuredClone(input);
+ edited.episodes[0]!.audio_cues=[{...cue,gain:0.2}];
+ const replacement=await prepare(edited,authority);
+ expect(replacement.kind==="series-production"&&replacement.input.episodes[0]!.audio_cues).toEqual([{...cue,gain:0.2}]);
+ edited.episodes[0]!.audio_cues=[{...cue,source:{...cue.source,episode_version:{...cue.source.episode_version,task_id:"task_wrong"}}}];
+ await expect(prepare(edited,authority)).rejects.toThrow("agent_planning_failure:model_output_schema_mismatch");
+ edited.episodes[0]!.audio_cues=[];
+ const intentionallySilent=await prepare(edited,authority);
+ expect(intentionallySilent.kind==="series-production"&&intentionallySilent.input.episodes[0]!.audio_cues).toEqual([]);
+});
+
 it("pins uniquely bound native speakers before approving a fresh episode",async()=>{
  const {input}=await seriesProductionFixture(["E1"]);
  const result=await prepare(input);

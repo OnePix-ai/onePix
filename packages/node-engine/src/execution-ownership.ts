@@ -49,6 +49,10 @@ export class NativeExecutionOwnership {
   return Object.freeze({signal,assertActive,verify:async()=>{assertActive();for(const scope of held)await scope.record.lease.verifyActive();assertActive();}});
  }
  currentSignal():AbortSignal|undefined{return this.#context.getStore()?.at(-1)?.signal;}
+ holdsSession(id:string):boolean{
+  const key=taskSessionIdSchema.parse(id);
+  return this.#context.getStore()?.some(scope=>scope.record.key===key&&scope.record.active)??false;
+ }
  isTaskActive(id:string):boolean{
   const key=taskIdSchema.parse(id),owner=this.#active.get(key);
   return this.#acquiring.has(key)||!!owner?.active&&!owner.signal.aborted;

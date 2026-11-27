@@ -214,6 +214,7 @@ export const creationPlanningAttemptSchema = bounded(z.object({
   input_revision: revision,
   aggregate_revision: revision,
   model_call_count: revision.optional(),
+  series_iteration_digest: digest.optional(),
   metadata_revision: revision,
   resource_catalog_revision: revision,
   journal_revision: revision.nullable(),

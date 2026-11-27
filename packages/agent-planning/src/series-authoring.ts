@@ -1,6 +1,6 @@
 import {z} from "zod";
-import {bindSeriesScriptContext,canonicalCreationValue,compileEpisodeContext,createStoryStateSnapshot,seriesProductionInputSchema,type ProductionRouteSelection,type SeriesProductionAuthoringInputV1,type SeriesProductionInputV1,type SeriesRetainedRetryInputV1} from "@onepix/application";
-import type {StoryStateSnapshotV1} from "@onepix/domain";
+import {bindSeriesScriptContext,canonicalCreationValue,compileEpisodeContext,createStoryStateSnapshot,seriesProductionInputSchema,type ProductionRouteSelection,type SeriesAudioCue,type SeriesProductionAuthoringInputV1,type SeriesProductionInputV1,type SeriesRetainedRetryInputV1} from "@onepix/application";
+import type {OutputSpecV1,StoryStateSnapshotV1} from "@onepix/domain";
 
 /** Ephemeral host authority; never accepted from candidate JSON or Renderer input. */
 export interface SeriesAuthoringOwner {
@@ -10,6 +10,7 @@ export interface SeriesAuthoringOwner {
  check():Promise<void>;
  readRetainedInputState?(seriesId:string,episodeId:string):Promise<StoryStateSnapshotV1|undefined>;
  readRetainedRetryInput?():Promise<SeriesProductionInputV1>;
+ readIterationAudio?(episodeId:string, output?:OutputSpecV1):Promise<readonly SeriesAudioCue[]|undefined>;
 }
 const contextFields:Readonly<Record<string,readonly string[]>>={
  series_context_state_checkpoint:["input_state","digest"],
@@ -98,7 +99,7 @@ export async function sealSeriesRetryAuthoring(draft:SeriesRetainedRetryInputV1,
  const retained=await owner.readRetainedRetryInput?.();
  if(!retained||retained.work.id!==owner.work.id||retained.work.revision>owner.work.revision)seriesAuthoringIssue(["work"],"series_authoring_retained_root_changed");
  if(retained.recovery)seriesAuthoringIssue(["recovery"],"series_authoring_retained_recovery_not_retryable");
- const input=seriesProductionInputSchema.parse(retainedRetryAuthoring(draft,retained,owner.work));
+ const input=seriesProductionInputSchema.parse({...retainedRetryAuthoring(draft,retained,owner.work),retain_previous_delivery:true});
  for(const [index,row]of input.scripts.entries()){
   const episode=input.episodes.find(value=>value.episode_id===row.context.outline.episode_id);
   const context=bindScriptSlots(row.context,episode,index);
@@ -113,6 +114,15 @@ export async function sealSeriesAuthoring(input:SeriesProductionAuthoringInputV1
  await owner.check();
  if(canonicalCreationValue(owner.work)!==canonicalCreationValue(input.work))seriesAuthoringIssue(["work"],"series_authoring_work_changed");
  const scripts:SeriesProductionInputV1["scripts"]=[];
+ const episodes=await Promise.all(input.episodes.map(async(episode,index)=>{
+  const inherited=await owner.readIterationAudio?.(episode.episode_id,episode.audio_cues===undefined?episode.recipe.output:undefined);
+  for(const [cueIndex,cue] of (episode.audio_cues??[]).entries()){
+   if(cue.source?.episode_version&&!inherited?.some(saved=>saved.role===cue.role&&canonicalCreationValue(saved.source)===canonicalCreationValue(cue.source))){
+    seriesAuthoringIssue(["episodes",index,"audio_cues",cueIndex,"source"],"series_episode_iteration_audio_source");
+   }
+  }
+  return episode.audio_cues===undefined&&inherited?.length ? {...episode,audio_cues:[...inherited]} : episode;
+ }));
  for(const [index,draft]of input.scripts.entries()){
   const episode=input.episodes.find(value=>value.episode_id===draft.context.outline.episode_id);
   const input_state=await sealInputState(draft,owner,index);
@@ -124,5 +134,7 @@ export async function sealSeriesAuthoring(input:SeriesProductionAuthoringInputV1
   // A predecessor is compiled later from its actual committed output, never from a prediction.
   if(row.state_source==="explicit")await verifyExplicitContext(row.context,index);
  }
- await owner.check();return seriesProductionInputSchema.parse({...input,scripts});
+ await owner.check();return seriesProductionInputSchema.parse({...input,episodes,scripts,
+  ...(owner.readRetainedInputState?{retain_previous_delivery:true}:{}),
+ });
 }

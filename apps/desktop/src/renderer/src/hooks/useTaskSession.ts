@@ -149,6 +149,8 @@ export function useTaskSession(
             : publicError(candidate));
         });
       } else {
+        // A child completion changes the series projection without editing the parent revision.
+        if (event.detail.series_iteration && fullLoad.current?.lifecycle === generation.current) fullLoad.current.dirty = true;
         accept(event.detail);
       }
       return;

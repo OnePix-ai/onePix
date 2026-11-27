@@ -2,7 +2,7 @@ import type { DraftMessageImage } from "./MessageImages.js";
 import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
 import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import type { TaskCreationPresetV1, TaskSessionDetailViewV1, WorkspaceFileScopeV1 } from "@onepix/contracts";
-import type { ManagedReference, ProjectId, TaskId, TaskSessionId } from "@onepix/domain";
+import type { ManagedReference, TaskId, TaskSessionId } from "@onepix/domain";
 import { AlertCircle, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 
@@ -12,7 +12,6 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentTaskConversation } from "./AgentTaskConversation.js";
 import { CopyableTaskId } from "./CopyableTaskId.js";
 import { ManualTaskEditor } from "./ManualTaskEditor.js";
-import { SeriesEpisodeAdoption } from "./SeriesEpisodeAdoption.js";
 import type {TaskFileReferenceTarget} from "./task-file-reference.js";
 
 export function TaskSessionRoute({
@@ -22,7 +21,7 @@ export function TaskSessionRoute({
   onEditManual,
   onLocateOutput,
   taskSessionId,
-  utilityReady,onOpenEpisodeOutput,onOpenTaskSession,onOpenResource,
+  utilityReady,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
   incomingVideoFeedback,onVideoFeedbackAccepted,
   workflowCatalogRevision = 0,
@@ -42,7 +41,6 @@ export function TaskSessionRoute({
   readonly taskSessionId: TaskSessionId;
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision?: number;
-  readonly onOpenEpisodeOutput?: (taskId: TaskId, projectId: ProjectId) => void;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
   readonly onOpenResource?:((reference:ManagedReference)=>void)|undefined;
   readonly incomingVideoFeedback?: DraftMessageImage | undefined;
@@ -93,6 +91,13 @@ export function TaskSessionRoute({
   const outputRoot = outputProjectId !== undefined && outputOwnerKind === "global"
     ? `${t("workspace.files.globalRoot")} / ` : "";
   const episodeVersions = detail.series_episode_versions ?? [];
+  const episodeDelivery = detail.series_episode_adoption?.kind === "episode" && !detail.creation_history
+    ? detail.series_episode_adoption
+    : undefined;
+  const parentTaskSession = episodeDelivery?.parent_task_session_id ?? episodeDelivery?.candidate?.parent_task_session_id;
+  const deliveredEpisode = episodeDelivery?.candidate?.status === "adopted" ? episodeDelivery.candidate : undefined;
+  const deliveredRun = deliveredEpisode && detail.runs.find(run => run.task_id === deliveredEpisode.task_id);
+  const openParent = parentTaskSession && onOpenTaskSession ? () => onOpenTaskSession(parentTaskSession) : undefined;
   const editableEpisode = episodeVersions.length > 0 && detail.creation_document?.work_kind === "video" &&
     detail.creation !== undefined && detail.creation_history === undefined;
   const canOpenManualConversation = detail.kind === "manual" && detail.manual_draft === undefined &&
@@ -163,15 +168,13 @@ export function TaskSessionRoute({
       {detail.persistence_warning ? (
         <p className="inline-error" role="alert">{t("taskSession.persistenceWarning")}</p>
       ) : null}
-      <SeriesEpisodeAdoption
-        key={detail.task_session_id}
-        api={api.taskSession}
-        detail={detail}
-        disabled={!publishedDetail || !utilityReady || state.operation !== undefined || detail.phase === "running" || detail.phase === "planning"}
-        onOpenEpisodeOutput={onOpenEpisodeOutput}
-        onOpenTaskSession={onOpenTaskSession}
-        run={state.run}
-      />
+      {deliveredEpisode || openParent ? (
+        <div className="series-episode-delivery-status">
+          {deliveredRun ? <span className="quiet-text">{t("taskSession.runs.version", { ordinal: deliveredRun.ordinal })}</span> : null}
+          {deliveredEpisode ? <span role="status">{t("creation.series.episodeDelivered")}</span> : null}
+          {openParent ? <button className="secondary-button" type="button" onClick={openParent}>{t("creation.series.openParent")}</button> : null}
+        </div>
+      ) : null}
       {showConversation ? (
         <AgentTaskConversation
           incomingVideoFeedback={incomingVideoFeedback}

@@ -200,6 +200,12 @@ export const creationTurnSchema = z.object({
     kind: z.enum(["audio", "caption", "visual", "mixed"]),
     audio_ranges: z.array(z.object({ start_frame: revision, duration_frames: z.number().int().positive() }).strict()).min(1).max(64).optional(),
   }).strict().optional(),
+  series_episode_baselines: z.array(z.strictObject({
+    episode_id: productionIdSchema,
+    work: productionRevisionRefSchema,
+    final_video: artifactRefSchema,
+    audio_roles: z.array(z.enum(["music", "effect"])).max(2),
+  })).max(12).optional(),
   native_outcome: z.object({
     status: z.union([taskStatusSchema, z.literal("unknown")]),
     error: onePixErrorRecordSchema.pick({code:true,retryable:true,diagnostic:true}).optional(),

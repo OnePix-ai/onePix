@@ -202,8 +202,8 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     return source.record;
   }
   /** Resolve an original proof without dispatch, copy or generation. The caller still authenticates target selection. */
-  async originalSourceSelection(operationId:string,ref:CreationArtifactSourceSelection["original"],target:CreationArtifactSourceSelection["target"],signal:AbortSignal):Promise<CreationArtifactSourceSelection>{
-    const {parent}=await this.resolveProducerOwner(operationId,signal);
+  async originalSourceSelection(operationId:string,ref:CreationArtifactSourceSelection["original"],target:CreationArtifactSourceSelection["target"],signal:AbortSignal,historicalSource = false):Promise<CreationArtifactSourceSelection>{
+    const {parent}=await this.resolveProducerOwner(operationId,signal,historicalSource);
     const artifact=parent.document.artifacts.find(value=>value.id===ref.id&&value.revision===ref.revision);
     if(!artifact||artifact.kind==="text")return fail("composition_source_not_adopted");
     let origin:CompositionRequest["origins"][number];
@@ -229,14 +229,14 @@ export class DesktopCreationCompositionAuthority implements CreationCompositionA
     return creationArtifactSourceSelectionSchema.parse({kind:"creation-artifact",parent_operation_id:parent.operation_id,admission_digest:compositionDigest(parent),work:{id:parent.document.id,revision:parent.document.revision,digest:compositionDigest(parent.document)},original:ref,artifact:artifact.content,target,origin});
   }
   /** Authenticates original membership and provenance only; the pipeline owner separately grants the exact destination selection. */
-  async readOriginalSource(raw: CreationArtifactSourceSelection, signal: AbortSignal) {
+  async readOriginalSource(raw: CreationArtifactSourceSelection, signal: AbortSignal, historicalSource = false) {
     const selection = creationArtifactSourceSelectionSchema.parse(raw);
-    const { parent } = await this.resolveProducerOwner(selection.parent_operation_id, signal);
+    const { parent } = await this.resolveProducerOwner(selection.parent_operation_id, signal, historicalSource);
     if (compositionDigest(parent) !== selection.admission_digest || !same(selection.work, { id: parent.document.id, revision: parent.document.revision, digest: compositionDigest(parent.document) })) return fail("composition_original_work_mismatch");
     const artifact = parent.document.artifacts.find(value => value.id === selection.original.id && value.revision === selection.original.revision);
     if (!artifact || artifact.kind === "text" || !same(artifact.content, selection.artifact) || artifact.digest !== selection.artifact.digest || artifact.kind !== selection.artifact.kind) return fail("composition_source_not_adopted");
     const result = await this.readMediaOrigin(parent, artifact, selection.origin, signal, true,compositionLimits.maxAggregateInputBytes,selection.target);
-    await this.resolveProducerOwner(selection.parent_operation_id, signal);
+    await this.resolveProducerOwner(selection.parent_operation_id, signal, historicalSource);
     return result;
   }
   private async readMediaOrigin(parent: CreationAdmissionV2, artifact: Exclude<CreationAdmissionV2["document"]["artifacts"][number], { kind: "text" }>, origin: CompositionRequest["origins"][number], signal: AbortSignal, requireFinal = false, remainingBytes = compositionLimits.maxAggregateInputBytes,target?:CreationArtifactSourceSelection["target"],document=parent.document) {

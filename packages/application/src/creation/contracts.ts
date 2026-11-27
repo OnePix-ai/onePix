@@ -313,8 +313,10 @@ export class CreationSessionError extends Error {
 
 /** Host proof that the model adapter was never invoked; never infer this from a transport error. */
 export class CreationModelNotDispatchedError extends Error {
-  constructor() {
-    super("model_not_dispatched");
+  readonly reason: "model_not_dispatched" | "model_authorization_denied";
+  constructor(reason: CreationModelNotDispatchedError["reason"] = "model_not_dispatched") {
+    super(reason);
     this.name = "CreationModelNotDispatchedError";
+    this.reason = reason;
   }
 }

@@ -44,6 +44,7 @@ export interface CreationResourceContextPort {
     durable_observations?:{items:CreationTurnV2["observations"];truncated:boolean};
     execution_inputs?:CreationTurnV2["execution_inputs"];
     native_outcome?:CreationTurnV2["native_outcome"];
+    series_episode_baselines?: CreationTurnV2["series_episode_baselines"];
     /** Host-verified activation for the current runner's original intent. */
     activated_intent_context?:{user_event_id:string;activation_sequence:number;work_id:string};
   }>;
@@ -919,6 +920,7 @@ export class CreationRunner {
             ...(execution_policy.mode==="plan_review"&&execution_policy.approved_plan_revision===null&&preflight?{planning_preflight_feedback:{type:preflight.type,operation_id:preflight.operation_id,user_message_event_id:preflight.user_message_event_id,work_id:preflight.work_id,issues:preflight.issues,document_revision:state.document.revision,stage:current_stage}}:{}),
             ...(feedbackFocus ? { feedback_focus: feedbackFocus } : {}),
             ...(hasCurrentUserContext && resources.native_outcome ? {native_outcome:resources.native_outcome} : {}),
+            ...(resources.series_episode_baselines?.length ? {series_episode_baselines:resources.series_episode_baselines} : {}),
             ...(productionContinuation ? { production_continuation: productionContinuation } : {}),
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
@@ -1023,6 +1025,12 @@ export class CreationRunner {
           if(error instanceof CreationModelNotDispatchedError){
             try{this.#d.recordFailure?.(error,"model",{caller_aborted:input.signal.aborted,dispatch_aborted:timing?.signal.aborted??false});}catch{/* Observation only. */}
             await timing?.settle(0);
+            if (error.reason === "model_authorization_denied") {
+              await append(id, { type: "model.failure", ...run, request_event_id: request.event.event_id,
+                message: "Model request failed: AUTHORIZATION_DENIED" }, request.event);
+              if (!conversationId) await append(id, { type: "continuation.yield", ...run, reason: error.reason });
+              return { status: "blocked", reason: error.reason };
+            }
             const failure=await append(id,{type:"model.failure",...run,request_event_id:request.event.event_id,message:creationModelNotDispatchedMessage},request.event);
             if(!conversationId && await settledUnsentCreationRequest(this.#d.journal,failure.head)){
               // CAS against the settled request: a later edit or control event owns its own continuation.

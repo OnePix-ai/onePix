@@ -195,6 +195,7 @@ function creationInstructions(turn: CreationTurnV2): string {
   const retainedProviderFeedback = turn.planning_feedback?.code === "provider_error" && turn.planning_feedback.diagnostic.planning_feedback;
   return [baseInstructions, ...(!approved || approved === "standard" ? [standardDirectVideoGuidance] : []),
     ...(showDrama ? [shortDramaDialogueGuidance] : []),
+    ...(turn.series_episode_baselines?.length ? ["series_episode_baselines lists the latest successfully rendered creative version of each episode. Use its exact work and output when describing the current cut; the separate approved delivery can still point to an earlier version. Preserve the edits in these versions unless the user requests a change."] : []),
     ...(turn.document.work_kind === "series" ? [seriesAudioGuidance,
       "Preserve the user's selected series screenplay language in current_document.brief.language through the normal document revision. In a fresh series execution request, use scripts[].context.language for specific episode languages and script_slots.utterances[].locked_text for exactly requested spoken lines. Bind the matching utterance and role IDs. Preserve retained screenplays and copy the original approved request when present.",
     ] : []),
@@ -251,7 +252,7 @@ function modelObservations(observations:CreationTurnV2["observations"]):Creation
  }).reverse();
 }
 function creationInput(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[], sources: AudioSources, inlineImageIds: readonly string[] = []): string {
-    const { context_checkpoint, current_user_request, output_feedback, planning_feedback, planning_preflight_feedback, feedback_focus, production_continuation, native_outcome, execution_inputs, messages, observations:rawObservations, source_links,file_references, tools, document, current_work_ref, resource_catalog, resource_context_issues, prior_recovery_chat, ...state } = turn;
+    const { context_checkpoint, current_user_request, output_feedback, planning_feedback, planning_preflight_feedback, feedback_focus, production_continuation, native_outcome, series_episode_baselines, execution_inputs, messages, observations:rawObservations, source_links,file_references, tools, document, current_work_ref, resource_catalog, resource_context_issues, prior_recovery_chat, ...state } = turn;
     const observations=modelObservations(rawObservations).map(row=>{
       if(!current_user_request||!row.source_event)return row;
       const actionSequence=row.source_event.action_sequence,sequence=actionSequence??row.source_event.sequence;
@@ -282,6 +283,7 @@ function creationInput(turn: CreationTurnV2, resources: readonly CreationApplied
       ...(feedback_focus ? { feedback_focus } : {}),
       ...(production_continuation ? { production_continuation } : {}),
       ...(native_outcome ? { native_outcome } : {}),
+      ...(series_episode_baselines?.length ? { series_episode_baselines } : {}),
       ...(planningGuidance ? { planning_feedback_guidance: planningGuidance } : {}),
       ...(providerAction ? {provider_recovery_guidance:`For work that depends on this operation, report verified progress and the original provider failure. ${providerAction} Changing provider requires explicit user authorization.`} : {}),
       ...(execution_inputs?{execution_inputs}:{}),

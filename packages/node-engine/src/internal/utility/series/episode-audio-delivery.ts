@@ -43,7 +43,8 @@ export function inspectSeriesEpisodeAudio(cues: readonly SeriesAudioCue[], rootA
       else if (!published?.hasAudio) gap("final_audio_missing");
       continue;
     }
-    const original = rootArtifacts.find(item => item.id === source.id && item.revision === source.revision && item.kind === "audio");
+    const originals = source.episode_version ? published?.admitted?.artifacts ?? [] : rootArtifacts;
+    const original = originals.find(item => item.id === source.id && item.revision === source.revision && item.kind === "audio");
     if (!original) { gap("source_unavailable"); continue; }
     if (!published) { gap("episode_output_missing"); continue; }
     const id = seriesAudioCueTrackId(cue.id);
@@ -77,5 +78,5 @@ export async function readDramaEpisodeAudioGaps(options: {
   // A retained export carries its source film's exact work rather than a newly authored child plan.
   const retained = !("kind" in child.request) && typeof child.request.input === "object" && child.request.input !== null && "retained_export" in child.request.input;
   return inspectSeriesEpisodeAudio(cues, root.document.artifacts, { document, hasAudio: output.media_summary.streams.some(stream => stream.codec_type === "audio"),
-    ...(!retained ? { admitted: child.document } : {}) });
+    ...(!retained || cues.some(cue => cue.source?.episode_version) ? { admitted: child.document } : {}) });
 }

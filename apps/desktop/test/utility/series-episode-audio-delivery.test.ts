@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 import type { SeriesAudioCue } from "@onepix/application";
+import type { CreationAdmissionV2 } from "@onepix/agent-contracts";
+import type { ShortDramaPipelineOutputV1 } from "@onepix/pipelines";
 import { artifactRefSchema, videoCreationDocumentSchema } from "@onepix/domain";
-import { inspectSeriesEpisodeAudio } from "../../../../packages/node-engine/src/internal/utility/series/episode-audio-delivery.js";
+import { inspectSeriesEpisodeAudio, readDramaEpisodeAudioGaps } from "../../../../packages/node-engine/src/internal/utility/series/episode-audio-delivery.js";
 
 const source = { id: "selected_audio", revision: 3 };
 const rootAudio = { ...source, kind: "audio" as const, digest: "a".repeat(64), dependencies: [], content: artifactRefSchema.parse({
@@ -44,6 +46,33 @@ it("reports source and output gaps independently and keeps unrequested audio opt
   unmaterialized.audio_tracks = [];
   expect(inspectSeriesEpisodeAudio([cue], [rootAudio], { document: work(), admitted: unmaterialized, hasAudio: true })).toMatchObject([{ reason: "source_unavailable" }]);
   expect(inspectSeriesEpisodeAudio([], [])).toEqual([]);
+});
+
+it("checks inherited soundtrack bytes against the admitted child instead of the root's audio inventory", () => {
+  const inherited: SeriesAudioCue = { ...cue, source: { ...source, episode_version: {
+    task_id: "task_earlier_edit", work: {id: "edited", revision: 2, digest: "d".repeat(64)},
+  }}};
+  const documented = work();
+  expect(inspectSeriesEpisodeAudio([inherited], [], {document: documented, admitted: work(), hasAudio: true})).toEqual([]);
+  expect(inspectSeriesEpisodeAudio([inherited], [rootAudio], {document: documented, hasAudio: true}))
+    .toMatchObject([{reason:"source_unavailable"}]);
+  documented.artifacts[0] = {...rootAudio, digest:"b".repeat(64), content:{...rootAudio.content,digest:"b".repeat(64)}};
+  expect(inspectSeriesEpisodeAudio([inherited], [], {document: documented, admitted: work(), hasAudio: true}))
+    .toMatchObject([{reason:"cue_mismatch"}]);
+});
+
+it("verifies an inherited track in a retained export against the admitted episode", async () => {
+  const inherited: SeriesAudioCue = { ...cue, source: { ...source, episode_version: {
+    task_id: "task_earlier_edit", work: {id: "edited", revision: 2, digest: "d".repeat(64)},
+  }}};
+  const document = work();
+  const root = {document: {artifacts: []}} as unknown as CreationAdmissionV2;
+  const child = {task_id: "task_current_episode", document, request: {input: {retained_export: {}}}} as unknown as CreationAdmissionV2;
+  const output = {
+    task_id: child.task_id, work: {task_id: child.task_id}, media_summary: {streams: [{codec_type: "audio"}]},
+  } as unknown as ShortDramaPipelineOutputV1;
+  const signal = new AbortController().signal;
+  await expect(readDramaEpisodeAudioGaps({cues: [inherited], root, child, output, read: async () => document}, signal)).resolves.toEqual([]);
 });
 
 it("does not assign one unnamed accepted clip to multiple unsourced cues", () => {

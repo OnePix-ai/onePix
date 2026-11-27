@@ -4,6 +4,7 @@ import type { Translate } from "../../localization/core.js";
 import type { TaskConversationFailure } from "./task-conversation-turns.js";
 
 const reasons: Readonly<Record<string, MessageKey>> = {
+  creation_model_authorization_denied: "taskSession.failure.reason.creationModelAuthorizationDenied",
   model_output_schema_mismatch: "taskSession.failure.reason.modelOutputInvalid",
   model_output_invalid_json: "taskSession.failure.reason.modelOutputInvalid",
   model_output_incomplete: "taskSession.failure.reason.modelOutputIncomplete",
@@ -36,6 +37,7 @@ function formatTaskFailure(
 ): { readonly reason: string; readonly action: string } {
   let action: MessageKey = retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable";
   switch (reason) {
+    case "creation_model_authorization_denied": action = "taskSession.failure.action.continueFromSavedVersion"; break;
     case "model_output_incomplete":
       action = "taskSession.failure.action.retryIncompleteOutput"; break;
     case "model_output_schema_mismatch": case "model_output_invalid_json":

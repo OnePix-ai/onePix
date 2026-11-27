@@ -8,11 +8,12 @@ import type {DesktopCompositionHost} from "../composition/host.js";
 import type {NativeSeriesChildAuthority} from "../task-session/creation-series-proof.js";
 import {authoredAudioExtension,productionArtifactRef,productionDigest} from "../short-drama/files.js";
 import {seriesAudioCueTrack} from "./audio-cue-track.js";
+import type {NativeSeriesIterationBaseline} from "./iteration-baseline.js";
 interface AudioComposition {
  sourceAuthority:Pick<DesktopCompositionHost["sourceAuthority"],"originalSourceSelection"|"readOriginalSource">;
  fullPipeline:{options:Pick<DesktopCompositionHost["fullPipeline"]["options"],"artifacts"|"runtime"|"utilityRoot">};
 }
-interface Options {root:string;authority:Pick<NativeSeriesChildAuthority,"resolve">;authorizeRoot(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;plans:{readJson(reference:ResourceRef,signal:AbortSignal):Promise<unknown>};composition?:()=>AudioComposition;}
+interface Options {root:string;authority:Pick<NativeSeriesChildAuthority,"resolve">;authorizeRoot(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;plans:{readJson(reference:ResourceRef,signal:AbortSignal):Promise<unknown>};composition?:()=>AudioComposition;iteration?:Pick<NativeSeriesIterationBaseline,"readPinnedAudio">;}
 type AudioTarget=Extract<CreationArtifactSourceSelection["target"],{role:"audio"}>;
 type Original=CreationArtifactSourceSelection["original"];
 const same=(a:unknown,b:unknown)=>productionDigest(a)===productionDigest(b);
@@ -27,21 +28,50 @@ export class NativeSeriesSourceAuthority {
  private readonly options:Options;
  constructor(options:Options){this.options=options;}
  private async root(child:CreationAdmissionV2,signal:AbortSignal){if(!child.series_parent)throw Error("series_source_original_child_required");const root=await this.options.authority.resolve(child,signal);await this.options.authorizeRoot(root,signal);return root;}
+ private async cueOwner(root:CreationAdmissionV2,episodeId:string,cue:SeriesAudioCue,signal:AbortSignal):Promise<CreationAdmissionV2|undefined>{
+  const source=cue.source;
+  if(!source)return undefined;
+  if(!source.episode_version)return root;
+  const pinned=await this.inheritedAudio(root,episodeId,cue,signal);
+  if(!pinned)return undefined;
+  const {edition,artifact}=pinned;
+  const original=edition.original.document;
+  if(original.work_kind==="video"&&original.artifacts.some(row=>same(row,artifact))){
+   for(const track of original.audio_tracks){
+    if(track.role!==cue.role)continue;
+    const clip=track.clips.find(row=>matches(row.artifact,source));
+    if(clip)return this.audioOwner(edition.original,source,{role:"audio",track_id:track.id,clip_id:clip.id,audio_role:cue.role},signal);
+   }
+  }
+  if(edition.producer.document.artifacts.some(row=>same(row,artifact)))return edition.producer;
+  return undefined;
+ }
+ async inheritedAudio(root:CreationAdmissionV2,episodeId:string,cue:SeriesAudioCue,signal:AbortSignal){
+  try{return await this.options.iteration?.readPinnedAudio(root,episodeId,cue,signal);}
+  catch(error){
+   signal.throwIfAborted();
+   if(error instanceof Error&&(error.message==="Storage operation failed"||(error as NodeJS.ErrnoException).code==="ENOENT"))return undefined;
+   throw error;
+  }
+ }
  /** Only a present, decoded source that supplies the requested sample range becomes part of the child. */
  async canMaterializeAudio(root:CreationAdmissionV2,episodeId:string,cue:SeriesAudioCue,signal:AbortSignal){
   signal.throwIfAborted();
   if(!cue.source)return false;
   const source=cue.source,episode=inputOf(root).episodes.find(row=>row.episode_id===episodeId);
   if(!episode?.audio_cues?.some(row=>same(row,cue)))throw Error("series_source_original_audio");
-  const artifact=root.document.artifacts.find(row=>matches(row,source));
+  const owner=await this.cueOwner(root,episodeId,cue,signal);
+  const artifact=owner?.document.artifacts.find(row=>matches(row,source));
   const composition=this.options.composition?.();
-  if(artifact?.kind!=="audio"||!composition)return false;
+  if(!owner||artifact?.kind!=="audio"||!composition)return false;
   const id=seriesAudioCueTrackId(cue.id),target:AudioTarget={role:"audio",track_id:id,clip_id:id,audio_role:cue.role};
   try {
-   const selection=await composition.sourceAuthority.originalSourceSelection(root.operation_id,source,target,signal);
-   if(selection.parent_operation_id!==root.operation_id||selection.admission_digest!==productionDigest(root)||
+   const logical={id:source.id,revision:source.revision};
+   const mode=source.episode_version?[true] as const:[] as const;
+   const selection=await composition.sourceAuthority.originalSourceSelection(owner.operation_id,logical,target,signal,...mode);
+   if(selection.parent_operation_id!==owner.operation_id||selection.admission_digest!==productionDigest(owner)||
     !matches(selection.original,source)||!same(selection.target,target)||!same(selection.artifact,artifact.content))throw Error("series_source_original_audio");
-   const {record,bytes}=await composition.sourceAuthority.readOriginalSource(selection,signal);
+   const {record,bytes}=await composition.sourceAuthority.readOriginalSource(selection,signal,...mode);
    if(!authoredAudioExtension(record.path)||bytes.length>compositionLimits.maxSourceBytes)return false;
    const native=composition.fullPipeline.options;
    const probeRef={...artifact.content,task_id:root.task_id};
@@ -55,6 +85,9 @@ export class NativeSeriesSourceAuthority {
   }catch(error){
    signal.throwIfAborted();
    if(error instanceof Error&&absentInput.has(error.message))return false;
+   if(source.episode_version&&error instanceof Error&&
+      (error.message==="Storage operation failed"||error.message==="composition_artifact_record_mismatch"||
+       (error as NodeJS.ErrnoException).code==="ENOENT"))return false;
    if(error instanceof CompositionError&&error.code==="LIMIT")return false;
    if(isMediaProbeExecutionError(error)&&error.diagnostic.code==="MEDIA_INPUT_INVALID")return false;
    if(error instanceof MediaExecutionError&&["LIMIT","SOURCE_TIMING","MISSING_CONTENT"].includes(error.diagnostic.composition_code??""))return false;
@@ -71,10 +104,11 @@ export class NativeSeriesSourceAuthority {
   if(!cue?.source||!matches(cue.source,ref)||target.track_id!==target.clip_id||cue.role!==target.audio_role)throw Error("series_source_original_audio");
   const expected=seriesAudioCueTrack({...cue,source:cue.source});
   if(!child.document.audio_tracks.some(track=>same(track,expected)))throw Error("series_source_original_audio");
-  const original=root.document.artifacts.find(row=>matches(row,ref));
-  if(original?.kind!=="audio"||!child.document.artifacts.some(row=>same(row,original)))throw Error("series_source_original_audio");
+  const owner=await this.cueOwner(root,episode!.episode_id,cue,signal);
+  const original=owner?.document.artifacts.find(row=>matches(row,ref));
+  if(!owner||original?.kind!=="audio"||!child.document.artifacts.some(row=>same(row,original)))throw Error("series_source_original_audio");
   signal.throwIfAborted();
-  return root;
+  return owner;
  }
  /** Voice samples may cross the parent boundary only through the original selected role and exact byte identity. */
  async readVoiceReference(child:CreationAdmissionV2,roleId:string,reference:ArtifactRef,signal:AbortSignal){

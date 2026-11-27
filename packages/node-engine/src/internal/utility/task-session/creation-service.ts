@@ -46,6 +46,7 @@ import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
 import { CreationConversationReader, currentCreationPlanningReply } from "./creation-conversation.js";
+import { seriesIterationPlanningFacts } from "../series/iteration-baseline.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "../project-output-publisher.js";
 import { taskIdSchema } from "@onepix/domain";
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -220,7 +221,7 @@ export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerP
 }
 export interface CreationTaskSessionServiceDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">
-    & Partial<Pick<NativeExecutionOwnership,"isTaskActive">>;
+    & Partial<Pick<NativeExecutionOwnership,"isTaskActive"|"holdsSession">>;
   entry: DesktopCreationEntry;
   recoveryChat?: (state: CreationStateV2, metadata: TaskSessionV1, events: readonly CreationJournalEventV2[], message: CreationJournalEventV2, signal: AbortSignal) => Promise<string>;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
@@ -240,6 +241,7 @@ export interface CreationTaskSessionServiceDependencies {
   seriesAdoption?: {
     request(request: Extract<ipc.TaskSessionCreationSeriesAdoptionRequestV1, {action: "request"}>, signal: AbortSignal): Promise<unknown>;
     confirm(request: Extract<ipc.TaskSessionCreationSeriesAdoptionRequestV1, {action: "confirm"}>, signal: AbortSignal): Promise<unknown>;
+    acceptCurrentEpisode?(id: TaskSessionId, signal: AbortSignal): Promise<TaskSessionId | undefined>;
     read(id: TaskSessionId, signal: AbortSignal, assessment?: ipc.TaskSessionDetailViewV1["creation_assessment"]): Promise<ipc.TaskSessionDetailViewV1["series_episode_adoption"]>;
     protectDeletion(id: TaskSessionId, signal: AbortSignal): Promise<void>;
   };
@@ -500,6 +502,44 @@ export class CreationTaskSessionService {
     const pending=(this.#continuations.get(id)??Promise.resolve()).catch(()=>undefined).then(action);
     this.#continuations.set(id,pending);
     try{return await pending;}finally{if(this.#continuations.get(id)===pending)this.#continuations.delete(id);}
+  }
+  private async seriesIterationFamily(id: TaskSessionId) {
+    const {entry, metadata} = this.dependencies;
+    const [state, task] = await Promise.all([entry.sessions.get(id), metadata.get(id)]);
+    if (!task) return undefined;
+    if (state?.document.work_kind === "series") return {id};
+    const child = await this.readOriginalSeriesChild(task);
+    const parent = child && await this.readSeriesParent(task, child);
+    return parent ? {id:parent.session.task_session_id, child, seriesId:parent.input.series_id} : undefined;
+  }
+  async withSeriesIteration<T>(id: TaskSessionId, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>, options: {
+    control?: boolean; nonblocking?: boolean; allowHistory?: boolean;
+  } = {}): Promise<T> {
+    const ownership = this.dependencies.ownership;
+    if (!ownership) return run(signal);
+    const family = await this.seriesIterationFamily(id);
+    if (!family) return options.control ? ownership.withSessionControl(id, signal, run) : ownership.withSession(id, signal, run);
+    // A separate family lease keeps the normal task controls available while an edit is running.
+    const familyKey = `task_session_${intentDigest(["series-iteration", family.id]).slice(0,26)}`;
+    const acquire = () => ownership.withSession(familyKey, signal, active => ownership.withSession(id, active, async owned=>{
+      const {child} = family;
+      if (!options.allowHistory && child?.pipelineId === "short-drama" && this.dependencies.entry.dependencies.seriesIterationBaselines) {
+        const state = await this.dependencies.entry.sessions.get(family.id);
+        const current = state && (await this.dependencies.entry.readSeriesIteration(state,owned))?.baselines.find(row=>row.original.series_parent?.node_id === child.proof.node_id);
+        if (current && current.task_session_id !== id) {
+          const parent = await this.dependencies.metadata.get(family.id);
+          const rootTask = current.original.series_parent?.task_id;
+          const currentOrdinal = rootTask ? parent?.run_task_ids.indexOf(rootTask) ?? -1 : -1;
+          const originalOrdinal = parent?.run_task_ids.indexOf(child.proof.task_id) ?? -1;
+          if (currentOrdinal > originalOrdinal && originalOrdinal >= 0 && rootTask) {
+            const root = await this.dependencies.entry.originalAdmission(rootTask);
+            if (seriesRootInput(root,rootTask,parent?.project_id)?.series_id === family.seriesId) throw conflict();
+          }
+        }
+      }
+      return run(owned);
+    }));
+    return options.nonblocking || ownership.holdsSession?.(familyKey) ? acquire() : this.schedule(familyKey,acquire);
   }
   private run(id:TaskSessionId, operation:string, signal?:AbortSignal){
     const owner=this.dependencies.ownership?.currentSignal();if(owner)signal=signal?AbortSignal.any([signal,owner]):owner;
@@ -779,12 +819,15 @@ export class CreationTaskSessionService {
       for(let attempt=0;attempt<2;attempt++){
         let unsent=false;
         try{
-          return await ownership.withSessionControl(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
+          const run=async (ownerSignal:AbortSignal)=>{
             const active=AbortSignal.any([ownerSignal,...(signal?[signal]:[]),...(attempt?[this.#automaticRecovery.signal]:[])]);
             active.throwIfAborted();
             try {const result=await this.sendOwned(raw,active,accept);accept(result);}
             catch(error){unsent=error instanceof CreationModelNotDispatchedError;throw error;}
-          });
+          };
+          return await (raw.recovery_control
+            ? ownership.withSessionControl(raw.task_session_id,new AbortController().signal,run)
+            : this.withSeriesIteration(raw.task_session_id,new AbortController().signal,run,{control:true}));
         }catch(error){
           // Native release may replace the original error while joining the lost
           // helper. Only the sealed pre-dispatch proof above permits this retry.
@@ -1041,7 +1084,7 @@ export class CreationTaskSessionService {
     return ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(async accept=>{
       const previous=await this.dependencies.entry.planning.getAttempt(raw.idempotency_key);
       const run=async(ownerSignal:AbortSignal)=>{const result=await this.generateOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal,accept);accept(result);};
-      return previous?ownership.withSessionControl(raw.task_session_id,new AbortController().signal,run):ownership.withSession(raw.task_session_id,new AbortController().signal,run);
+      return this.withSeriesIteration(raw.task_session_id,new AbortController().signal,run,{control:Boolean(previous)});
     });
   }
   private async generateOwned(raw: ipc.TaskSessionGenerateHostRequestV1, signal?:AbortSignal, accept?: (detail:ipc.TaskSessionDetailViewV1)=>void) {
@@ -1166,7 +1209,7 @@ export class CreationTaskSessionService {
     const activeIntent=await currentCreationIntent(this.dependencies.entry,current.task_session_id);
     const original=owner.owner.kind==="intent"?activeIntent?.grant:owner.owner.kind==="initialization"?await this.dependencies.entry.initializations.get(current.task_session_id):await this.dependencies.entry.admissions.get(owner.owner.operation_id);
     if(!original||original.identity_digest!==owner.owner.identity_digest)throw Error("creation_plan_original_budget_missing");
-    const parentOwner=owner.owner.kind==="intent"&&activeIntent?activeIntent.grant.original_owner.identity_digest:original.identity_digest;
+    const {owner_id:parentOwner}=await this.dependencies.entry.originalCallAllowance(original);
     if(state.parent_allowance&&state.parent_allowance.owner_id!==parentOwner)throw Error("creation_plan_parent_budget_owner_changed");
     const planCalls=Math.min(MAX_TOOL_CALLS,original.budget.max_calls??MAX_TOOL_CALLS,state.parent_allowance?.max_calls??MAX_TOOL_CALLS);
     await owner.check();
@@ -1213,13 +1256,15 @@ export class CreationTaskSessionService {
     const seriesAudioSources = state.document.work_kind === "series"
       ? state.document.artifacts.filter(row => row.kind === "audio").slice(-32).map(({ id, revision, content }) => ({ id, revision, artifact: content }))
       : [];
+    const seriesIteration = await this.dependencies.entry.readSeriesIteration(state,signal);
+    const episodeBaselines = seriesIteration ? seriesIterationPlanningFacts(seriesIteration.baselines) : [];
     const planningContext=creationPlanningContext(events,state.document,{
       language:"zh-CN",
       current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
       ...(planningWork?{creation_work:{...planningWork,...(conditioningReferences.length?{asset_conditioning_references:conditioningReferences}:{})}}:{}),
       ...(planningPipeline === "short-drama" && nativeTemplates?.length ? { native_templates: nativeTemplates } : {}),
       ...(state.document.work_kind==="asset_preparation"?{native_work:{schema_version:1,work_kind:state.document.work_kind,...(state.document.preparation?{preparation:state.document.preparation}:{})}}:
-        state.document.work_kind==="series"?{native_work:{schema_version:1,work_kind:state.document.work_kind,series:state.document.series,...(retainSeriesRecipe?{retained_retry:true}:{}),...(nativeTemplates?{native_templates:nativeTemplates}:{}),...(seriesAudioSources.length?{audio_sources:seriesAudioSources}:{}),...(seriesImages.length?{adopted_images:seriesImages.map(({asset:_asset,...image})=>image)}:{}),...(seriesAssets.size?{adopted_assets:[...seriesAssets.values()]}:{})}}:{}),
+        state.document.work_kind==="series"?{native_work:{schema_version:1,work_kind:state.document.work_kind,series:state.document.series,...(retainSeriesRecipe?{retained_retry:true}:{}),...(nativeTemplates?{native_templates:nativeTemplates}:{}),...(seriesAudioSources.length?{audio_sources:seriesAudioSources}:{}),...(episodeBaselines.length?{episode_baselines:episodeBaselines}:{}),...(seriesImages.length?{adopted_images:seriesImages.map(({asset:_asset,...image})=>image)}:{}),...(seriesAssets.size?{adopted_assets:[...seriesAssets.values()]}:{})}}:{}),
     });
     const submittedRequest: ipc.AgentPlanningSubmittedRequestV1 = {
       task_session_id: current.task_session_id,
@@ -1277,6 +1322,7 @@ export class CreationTaskSessionService {
       input_revision: state.document.revision,
       aggregate_revision: state.revision,
       model_call_count:state.model_calls?.length??0,
+      ...(seriesIteration?{series_iteration_digest:seriesIteration.digest}:{}),
       metadata_revision: request.expected_revision,
       resource_catalog_revision: state.session.resource_catalog_revision,
       journal_revision: planHead?.revision ?? null,
@@ -1352,7 +1398,7 @@ export class CreationTaskSessionService {
   }
   async approve(raw: ipc.TaskSessionApproveRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
-    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>ownership.withSession(raw.task_session_id,signal??new AbortController().signal,async ownerSignal=>{const result=await this.approveOwned(raw,ownerSignal);accept(result);})):this.approveOwned(raw,signal);
+    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>this.withSeriesIteration(raw.task_session_id,signal??new AbortController().signal,async ownerSignal=>{const result=await this.approveOwned(raw,ownerSignal);accept(result);})):this.approveOwned(raw,signal);
   }
   private async approveOwned(raw: ipc.TaskSessionApproveRequestV1, signal?:AbortSignal) {
     const request = ipc.taskSessionApproveRequestSchema.parse(raw);
@@ -1428,7 +1474,7 @@ export class CreationTaskSessionService {
         await ownership.joinSession(request.task_session_id,signal??new AbortController().signal);
       }
     }
-    return ownership?ownership.withSession(request.task_session_id,new AbortController().signal,ownerSignal=>this.updateOwned(request,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.updateOwned(request,signal);
+    return this.withSeriesIteration(request.task_session_id,signal??new AbortController().signal,active=>this.updateOwned(request,active));
   }
   private async updateOwned(raw: ipc.TaskSessionUpdateRequestV1, signal?:AbortSignal) {
     const request = ipc.taskSessionUpdateRequestSchema.parse(raw);
@@ -1485,7 +1531,7 @@ export class CreationTaskSessionService {
   }
   async creationNewIntent(raw:ipc.TaskSessionCreationNewIntentRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
-    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>ownership.withSession(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
+    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>this.withSeriesIteration(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
       const result=await this.creationNewIntentOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal,accept);
       accept(result);
     })):this.creationNewIntentOwned(raw,signal);
@@ -1662,7 +1708,7 @@ export class CreationTaskSessionService {
         await ownership.joinSession(request.task_session_id,signal??new AbortController().signal);
       }
     }
-    return ownership?ownership.withSession(request.task_session_id,new AbortController().signal,ownerSignal=>this.creationPolicyOwned(request,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationPolicyOwned(request,signal);
+    return this.withSeriesIteration(request.task_session_id,signal??new AbortController().signal,active=>this.creationPolicyOwned(request,active));
   }
   private async creationPolicyOwned(raw: ipc.TaskSessionCreationPolicyRequestV1, signal?:AbortSignal) {
     const {schema_version: _schema, requested_policy, ...command} = ipc.taskSessionCreationPolicyRequestSchema.parse(raw);
@@ -1671,8 +1717,7 @@ export class CreationTaskSessionService {
     return this.publish(command.task_session_id);
   }
   async creationEdit(raw: ipc.TaskSessionCreationEditRequestV1, signal?:AbortSignal) {
-    const ownership=this.dependencies.ownership;
-    return ownership?ownership.withSession(raw.task_session_id,new AbortController().signal,ownerSignal=>this.creationEditOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationEditOwned(raw,signal);
+    return this.withSeriesIteration(raw.task_session_id,signal??new AbortController().signal,ownerSignal=>this.creationEditOwned(raw,ownerSignal));
   }
   private async creationEditOwned(raw: ipc.TaskSessionCreationEditRequestV1, signal?:AbortSignal) {
     const {schema_version: _schema, document_revision: _document, ...command} = ipc.taskSessionCreationEditRequestSchema.parse(raw);
@@ -1696,8 +1741,7 @@ export class CreationTaskSessionService {
     return this.publish(command.task_session_id);
   }
   async creationUndo(raw: ipc.TaskSessionCreationUndoRequestV1, signal?:AbortSignal) {
-    const ownership=this.dependencies.ownership;
-    return ownership?ownership.withSession(raw.task_session_id,new AbortController().signal,ownerSignal=>this.creationUndoOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationUndoOwned(raw,signal);
+    return this.withSeriesIteration(raw.task_session_id,signal??new AbortController().signal,ownerSignal=>this.creationUndoOwned(raw,ownerSignal));
   }
   private async creationUndoOwned(raw: ipc.TaskSessionCreationUndoRequestV1, signal?:AbortSignal) {
     const {schema_version: _schema, ...command} = ipc.taskSessionCreationUndoRequestSchema.parse(raw);
@@ -1706,8 +1750,7 @@ export class CreationTaskSessionService {
     return this.publish(command.task_session_id);
   }
   async creationRedo(raw: ipc.TaskSessionCreationRedoRequestV1, signal?:AbortSignal) {
-    const ownership=this.dependencies.ownership;
-    return ownership?ownership.withSession(raw.task_session_id,new AbortController().signal,ownerSignal=>this.creationRedoOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.creationRedoOwned(raw,signal);
+    return this.withSeriesIteration(raw.task_session_id,signal??new AbortController().signal,ownerSignal=>this.creationRedoOwned(raw,ownerSignal));
   }
   private async creationRedoOwned(raw: ipc.TaskSessionCreationRedoRequestV1, signal?:AbortSignal) {
     const {schema_version: _schema, ...command} = ipc.taskSessionCreationRedoRequestSchema.parse(raw);
@@ -1716,8 +1759,20 @@ export class CreationTaskSessionService {
     return this.publish(command.task_session_id);
   }
   async creationAssessment(raw:ipc.TaskSessionCreationAssessmentRequestV1,signal?:AbortSignal){
-    const request=ipc.taskSessionCreationAssessmentRequestSchema.parse(raw),perform=async(active:AbortSignal)=>{const state=await this.dependencies.entry.sessions.get(request.task_session_id),owner=state?.document.work_kind==="series"?this.dependencies.entry.dependencies.seriesAssessments:this.dependencies.entry.dependencies.assessments;if(!owner)throw Error("production_assessment_unavailable");const {schema_version:_schema,...command}=request;await owner.record(command,active);return this.publish(request.task_session_id);};
-    const ownership=this.dependencies.ownership;return ownership?ownership.withSession(request.task_session_id,signal??new AbortController().signal,perform):perform(signal??new AbortController().signal);
+    const request=ipc.taskSessionCreationAssessmentRequestSchema.parse(raw);
+    return this.withSeriesIteration(request.task_session_id,signal??new AbortController().signal,async active=>{
+      const {entry, seriesAdoption} = this.dependencies;
+      const state = await entry.sessions.get(request.task_session_id);
+      const owner = state?.document.work_kind === "series" ? entry.dependencies.seriesAssessments : entry.dependencies.assessments;
+      if (!owner) throw Error("production_assessment_unavailable");
+      const {schema_version:_schema,...command} = request;
+      const recorded = await owner.record(command,active);
+      if (request.verdict === "pass" && recorded?.current && state?.document.work_kind === "video") {
+        const parent = await seriesAdoption?.acceptCurrentEpisode?.(request.task_session_id,active);
+        if (parent) await this.publish(parent,undefined,{reconcile:false});
+      }
+      return this.publish(request.task_session_id);
+    });
   }
   async creationSeriesAdoption(raw: ipc.TaskSessionCreationSeriesAdoptionRequestV1, signal = new AbortController().signal) {
     const request = ipc.taskSessionCreationSeriesAdoptionRequestSchema.parse(raw);
@@ -1733,15 +1788,14 @@ export class CreationTaskSessionService {
       }
       return this.publish(request.task_session_id);
     };
-    const ownership = this.dependencies.ownership;
-    return ownership ? ownership.withSession(request.task_session_id, signal, apply) : apply(signal);
+    return this.withSeriesIteration(request.task_session_id,signal,apply);
   }
   async creationConfirmReview(raw: ipc.TaskSessionCreationConfirmReviewRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
-    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>ownership.withSessionControl(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
+    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>this.withSeriesIteration(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
       const result=await this.creationConfirmReviewOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal,accept);
       accept(result);
-    })):this.creationConfirmReviewOwned(raw,signal);
+    },{control:true})):this.creationConfirmReviewOwned(raw,signal);
   }
   private async creationConfirmReviewOwned(raw: ipc.TaskSessionCreationConfirmReviewRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const {schema_version: _schema, ...command} = ipc.taskSessionCreationConfirmReviewRequestSchema.parse(raw);
@@ -1886,10 +1940,10 @@ export class CreationTaskSessionService {
   }
   async creationContinue(raw: ipc.TaskSessionCreationContinueRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
-    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>ownership.withSessionControl(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
+    return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>this.withSeriesIteration(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
       const result=await this.creationContinueOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal,accept);
       accept(result);
-    })):this.creationContinueOwned(raw,signal);
+    },{control:true})):this.creationContinueOwned(raw,signal);
   }
   private async localProductionResumePosition(id:TaskSessionId, documentRevision:number) {
     const entry=this.dependencies.entry,metadata=await this.dependencies.metadata.get(id);
@@ -2245,7 +2299,34 @@ export class CreationTaskSessionService {
     return {schema_version:1,agent_session_id:id,original_request:original,error:result.error};
   }
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
-    return this.readDetail(raw, signal, "read");
+    const detail = await this.readDetail(raw,signal,"read");
+    const adoption = this.dependencies.seriesAdoption;
+    if (!adoption?.acceptCurrentEpisode) return detail;
+    const active = signal ?? new AbortController().signal;
+    const delivered = detail.creation_production?.series?.episodes;
+    const candidates = detail.series_iteration?.episodes.filter(row => delivered?.some(episode =>
+      episode.episode_id === row.episode_id && (episode.task_id !== row.task_id || !episode.content?.final_video))).map(row=>row.task_session_id) ?? [];
+    const ownCandidate = detail.series_episode_adoption;
+    if (ownCandidate?.kind === "episode" && ownCandidate.candidate && ownCandidate.candidate.status !== "adopted") {
+      candidates.push(detail.task_session_id);
+    }
+    let repaired = false;
+    for (const id of new Set(candidates)) {
+      try {
+        const view = id === detail.task_session_id ? ownCandidate : await adoption.read(id,active);
+        if (view?.kind !== "episode" || !view.candidate || view.candidate.status === "adopted") continue;
+        const parent = await this.withSeriesIteration(id,active,ownerSignal=>adoption.acceptCurrentEpisode!(id,ownerSignal),{nonblocking:true});
+        if (parent) {
+          repaired = true;
+          await this.publish(parent,undefined,{reconcile:false});
+          await this.publish(id,undefined,{reconcile:false});
+        }
+      } catch (error) {
+        if (error instanceof Error && ["series_adoption_conflict","series_adoption_stale"].includes(error.message)) continue;
+        if (!error || typeof error !== "object" || !("code" in error) || !["EXECUTION_BUSY","REVISION_CONFLICT"].includes(String(error.code))) throw error;
+      }
+    }
+    return repaired ? this.readDetail(raw,signal,"read") : detail;
   }
   private async readCurrentOutput<T>(id: TaskSessionId, taskId: TaskId | undefined, signal: AbortSignal, read: (active: AbortSignal) => Promise<T>): Promise<T> {
     const ownership = this.dependencies.ownership;
@@ -2387,7 +2468,8 @@ export class CreationTaskSessionService {
     return [...versions].map(task_session_id => ({task_session_id}));
   }
 
-  private async readLatestEpisode(summary: TaskSessionSummary, latest: Map<string, TaskSessionSummary>, signal?: AbortSignal) {
+  private async readLatestEpisode(summary: TaskSessionSummary, latest: Map<string, TaskSessionSummary>,
+    iterations: Map<TaskSessionId,Awaited<ReturnType<DesktopCreationEntry["readSeriesIteration"]>>>, signal?: AbortSignal) {
     const {parent_task_session_id, series_child} = summary;
     const key = episodeKey(summary);
     if (!key || !parent_task_session_id || series_child?.kind !== "episode") return undefined;
@@ -2397,6 +2479,23 @@ export class CreationTaskSessionService {
 
     const parent = await readSeriesEvidence(() => this.dependencies.metadata.get(parent_task_session_id));
     if (!parent || parent.project_id !== summary.project_id) return undefined;
+    const {entry,metadata} = this.dependencies;
+    if (entry.dependencies.seriesIterationBaselines) {
+      if (!iterations.has(parent_task_session_id)) {
+        const state = await entry.sessions.get(parent_task_session_id);
+        iterations.set(parent_task_session_id,state ? await entry.readSeriesIteration(state,signal) : undefined);
+      }
+      const baseline = iterations.get(parent_task_session_id)?.baselines.find(row=>row.original.series_parent?.node_id === series_child.node_id);
+      if (baseline) {
+        if (baseline.task_session_id === summary.task_session_id) return undefined;
+        const version = await metadata.get(baseline.task_session_id);
+        const canonical = version && await this.readSummary(version,signal);
+        if (canonical && episodeKey(canonical) === key) {
+          latest.set(key,canonical);
+          return canonical;
+        }
+      }
+    }
     for (let index = parent.run_task_ids.length - 1; index >= series_child.parent_run_ordinal; index -= 1) {
       signal?.throwIfAborted();
       const version = await this.readEpisodeVersion(parent, parent.run_task_ids[index]!, series_child.series_id, series_child.node_id);
@@ -2690,15 +2789,18 @@ export class CreationTaskSessionService {
     const creationAssessment = state?.current_quality && !unavailableQuality && assessments
       ? await this.readCurrentOutput(request.task_session_id, qualityTask, active, owned => assessments.current(request.task_session_id, owned))
       : undefined;
-    const adoptionView = state && (state.document.work_kind === "series" || creationAssessment?.assessment.human.status === "pass")
-      && !request.creation_preview && request.conversation_after_sequence === undefined
-      && !request.artifact_preview_cursor && !request.confirmation_cursor && !request.review_artifact_cursors
+    const includeSeriesVersions = !historical && !request.creation_preview && request.conversation_after_sequence === undefined &&
+      !request.artifact_preview_cursor && !request.confirmation_cursor && !request.review_artifact_cursors;
+    const adoptionView = state && includeSeriesVersions && (state.document.work_kind === "series" || creationAssessment?.assessment.human.status === "pass")
       ? await this.dependencies.seriesAdoption?.read(metadata.task_session_id, active, creationAssessment)
       : undefined;
+    const iteration = state && includeSeriesVersions ? await this.dependencies.entry.readSeriesIteration(state,active) : undefined;
     const detail = ipc.taskSessionDetailViewSchema.parse({
       ...display,
       ...(activityTurn ? {activity_turn: activityTurn} : {}),
       ...(adoptionView !== undefined ? {series_episode_adoption: adoptionView} : {}),
+      ...(iteration ? {series_iteration:{episodes:iteration.baselines.map(({episode_id, task_session_id, task_id, work})=>
+        ({episode_id, task_session_id, task_id, document_revision:work.revision}))}} : {}),
       ...(episodeVersions !== undefined ? {series_episode_versions: episodeVersions} : {}),
       ...(confirmedResume?{creation_resume_available:true}:{}),
       ...(compositionResume?{creation_composition_resume_available:true}:{}),
@@ -2772,6 +2874,7 @@ export class CreationTaskSessionService {
     const limit = request.page_size ?? 50;
     const items: ipc.TaskSessionSummaryViewV1[] = [];
     const latest = new Map<string, TaskSessionSummary>();
+    const iterations = new Map<TaskSessionId,Awaited<ReturnType<DesktopCreationEntry["readSeriesIteration"]>>>();
     let cursor = request.cursor;
     // Page stable scope/search keys, then filter the shared current phase projection.
     do {
@@ -2794,7 +2897,7 @@ export class CreationTaskSessionService {
       for (const metadata of page.items) {
         const summary = await this.readSummary(metadata, signal);
         if (request.phase !== undefined && summary.phase !== request.phase) continue;
-        const latestEpisode = await this.readLatestEpisode(summary, latest, signal);
+        const latestEpisode = await this.readLatestEpisode(summary,latest,iterations,signal);
         items.push(latestEpisode ? {...summary, latest_episode: latestEpisode} : summary);
         if (items.length > limit) return {
           schema_version: 1,
@@ -2916,14 +3019,17 @@ export class CreationTaskSessionService {
             await this.continueCurrent(current.task_session_id,op.id);
           }
           await this.publish(current.task_session_id);
+          if (_outcome === "completed" && entry.dependencies?.seriesIterationBaselines) {
+            const family = await this.seriesIterationFamily(current.task_session_id);
+            if (family && family.id !== current.task_session_id) await this.publish(family.id,undefined,{reconcile:false});
+          }
         });
       }
       cursor = page.next_cursor;
     } while (cursor);
   }
   async delete(raw: ipc.TaskSessionDeleteRequestV1, signal?:AbortSignal) {
-    const ownership=this.dependencies.ownership;
-    return ownership?ownership.withSession(raw.task_session_id,new AbortController().signal,ownerSignal=>this.deleteOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.deleteOwned(raw,signal);
+    return this.withSeriesIteration(raw.task_session_id,signal??new AbortController().signal,active=>this.deleteOwned(raw,active),{allowHistory:true});
   }
   private async deleteOwned(raw: ipc.TaskSessionDeleteRequestV1, signal?:AbortSignal): Promise<ipc.TaskSessionDeleteResultV1> {
     const request = ipc.taskSessionDeleteRequestSchema.parse(raw);

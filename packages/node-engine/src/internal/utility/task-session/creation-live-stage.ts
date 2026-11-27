@@ -1,5 +1,5 @@
 import {defaultStyleLayout, styleComponentTypes, taskOwnershipScope, videoCreationDocumentSchema} from "@onepix/domain";
-import {resolveSeriesAuthoringOwner,seriesAuthoringRetainedReader} from "../series/authoring-owner.js";
+import {resolveSeriesAuthoringOwner,seriesAuthoringIterationAudio,seriesAuthoringRetainedReader} from "../series/authoring-owner.js";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
@@ -329,8 +329,10 @@ export class DesktopCreationLiveStage {
   const task_id=creationStageTaskId(state.session.task_session_id,binding.operation_id);
   const auth=await this.authorization(state,analysis?"analysis":local?"compose":"production");
   const seriesCommand=command.input!==null&&typeof command.input==="object"&&!Array.isArray(command.input)&&command.input.kind==="series-production";
-  const seriesRetained=seriesCommand?seriesAuthoringRetainedReader(this.entry,new AbortController().signal):undefined;
-  const seriesOwner=!auth.original&&!analysis&&!local&&seriesCommand&&state.document.work_kind==="series"?await resolveSeriesAuthoringOwner({read:()=>this.entry.sessions.get(state.session.task_session_id),...(seriesRetained?{retained:seriesRetained}:{}),authorize:async()=>{
+  const active=new AbortController().signal;
+  const seriesRetained=seriesCommand?seriesAuthoringRetainedReader(this.entry,active):undefined;
+  const seriesIteration=seriesCommand&&!auth.original?await seriesAuthoringIterationAudio(this.entry,state,active):undefined;
+  const seriesOwner=!auth.original&&!analysis&&!local&&seriesCommand&&state.document.work_kind==="series"?await resolveSeriesAuthoringOwner({read:()=>this.entry.sessions.get(state.session.task_session_id),...(seriesRetained?{retained:seriesRetained}:{}),...(seriesIteration?{readIterationAudio:seriesIteration}:{}),authorize:async()=>{
    const current=await this.entry.sessions.get(state.session.task_session_id);if(!current)throw Error("series_authoring_owner_changed");
    const latest=await this.authorization(current);
    if(latest.initial.identity_digest!==auth.initial.identity_digest||latest.owner.original_sha256!==auth.owner.original_sha256)throw Error("series_authoring_owner_changed");

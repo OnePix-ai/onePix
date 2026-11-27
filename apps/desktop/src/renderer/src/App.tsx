@@ -510,7 +510,6 @@ function Workbench(): React.JSX.Element {
         onFileReferenceTargetChange={setFileReferenceTarget}
         onOpenResource={reference=>{setResourceEntry(reference);navigate({kind:"configuration",section:reference.kind==="asset"||reference.ref.kind==="style"?"styles":reference.ref.kind==="skill"?"skills":reference.ref.kind});}}
         onOpenTaskSession={taskSessionId=>navigate({kind:"task-session",task_session_id:taskSessionId})}
-        onOpenEpisodeOutput={(taskId, projectId) => navigate({kind:"task",task_id:taskId,group:{kind:"project",project_id:projectId}})}
         api={api}
         onChanged={taskSessionChanged}
         onDetailChange={taskSessionDetailChanged}

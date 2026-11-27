@@ -2,7 +2,7 @@ import {mkdtemp,realpath,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {expect,it,vi} from "vitest";
-import {pipelineRequestSchema,resourceRefSchema,seriesCreationDocumentSchema,seriesRunJournalSchema,taskRunSchema} from "@onepix/domain";
+import {pipelineRequestSchema,resourceRefSchema,seriesCreationDocumentSchema,seriesRunJournalSchema,taskEventRecordSchema,taskRunSchema} from "@onepix/domain";
 import {CreationOperationService,CreationSessionService,deriveSeriesDelivery,seriesChildIdentity} from "@onepix/application";
 import {creationAdmissionAuthorization,creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {FileCreationSessionStore,FsArtifactStore,FsProjectOutputIntentStore,FsTaskStore,FsTaskWorkspaceStore,TaskResourceStore} from "@onepix/persistence";
@@ -63,7 +63,8 @@ async function fixture(source:"stage"|"direct",replacement=false,pendingAudio=fa
   const entry={originalAdmission,sessions,admissions:{get:originalAdmission},dependencies:{tasks:{loadRun:async()=>taskRunSchema.parse({
    schema_version:1,task_id,status:"completed",pipeline_id:"series-production",pipeline_version:"1.0.0",provider_invocation_scope:"direct",
    origin:{kind:"creation",task_session_id:admission.task_session_id,operation_id:admission.operation_id},created_at:now,updated_at:now,
-  })},events:{read:async()=>[{kind:"pipeline",task_id,event:{type:"pipeline.completed",output:terminal}}]}}};
+  })},events:{read:async()=>[taskEventRecordSchema.parse({schema_version:1,journal_sequence:0,kind:"pipeline",task_id,
+    event:{schema_version:1,sequence:0,timestamp:now,type:"pipeline.completed",output:terminal}})]}}};
   const host=new NativeSeriesHost({root,entry:()=>entry as never,resources,artifacts,intents,publisher,manifest:new StandardArtifactManifestRegistry(),projects:{get:async()=>undefined},packages:{} as never,retained:{} as never,acceptance:{assertCurrent:async()=>{}},publish:async()=>{throw Error("Read cannot publish");}});
   const adopted=await host.verify(admission,terminal,signal),before=(await sessions.get(admission.task_session_id))!;
   await operations.recordOutcome({task_session_id:admission.task_session_id,operation_id:admission.operation_id,expected_revision:before.revision,outcome:{status:"succeeded",provider_receipt:task_id,artifacts:[],results:[delivery_reference]}});
@@ -86,12 +87,16 @@ it.each([["stage",false],["stage",true],["direct",false]] as const)("reads an au
  }finally{await rm(f.root,{recursive:true,force:true});}
 },120_000);
 
-it("feeds exact retained audio gaps from the series delivery into the current Agent outcome",async()=>{
+it.each([false,true])("feeds exact audio gaps into the Agent even when the prior delivery is still complete (%s)",async keepPriorDelivery=>{
  const f=await fixture("direct",false,true);
  try{
   const view=new NativeSeriesWorkView({host:f.host,children:{} as never});
   const owner={
-   ...f.entry,dependencies:{...f.entry.dependencies,productionView:{read:(id:string,signal:AbortSignal)=>view.read(id,signal),verifyPreview:async()=>false}},
+   ...f.entry,dependencies:{...f.entry.dependencies,productionView:{read:async(id:string,signal:AbortSignal)=>{
+    const result=await view.read(id,signal);
+    if (!keepPriorDelivery || !result?.series) return result;
+    return {...result,series:{...result.series,delivery_status:"complete" as const,episodes:result.series.episodes.map(({audio_gaps:_gaps,...episode})=>episode)}};
+   },verifyPreview:async()=>false}},
   };
   const {task_session_id,project_id,task_id}=f.admission;
   await expect(readCreationNativeOutcome(owner,f.original,{task_session_id,project_id,run_task_ids:[task_id]},f.signal)).resolves.toMatchObject({

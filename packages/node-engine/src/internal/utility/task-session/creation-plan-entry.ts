@@ -161,7 +161,16 @@ export class DesktopCreationPlanEntry {
       finally { await this.dependencies.entry.releaseUnusedApprovalPin(taskId); }
     };
     if(!owner)return run(new AbortController().signal);
-    return owner.untilAccepted<AgentSessionV1>(accept=>owner.withSession(sessionId,new AbortController().signal,signal=>owner.withTask(taskId,signal,async active=>{const result=await run(active);active.throwIfAborted();accept(result);})));
+    const {withSeriesIteration} = this.dependencies.entry.dependencies;
+    return owner.untilAccepted<AgentSessionV1>(accept=>{
+      const signal = new AbortController().signal;
+      const approve = (active:AbortSignal)=>owner.withTask(taskId,active,async owned=>{
+        const result=await run(owned);
+        owned.throwIfAborted();
+        accept(result);
+      });
+      return withSeriesIteration ? withSeriesIteration(sessionId,signal,approve) : owner.withSession(sessionId,signal,approve);
+    });
   }
   private async approveOwned(raw: AgentApprovalDecisionV1, ownedSessionId:string, signal:AbortSignal): Promise<AgentSessionV1> {
     const decision = agentApprovalDecisionV1Schema.parse(raw);

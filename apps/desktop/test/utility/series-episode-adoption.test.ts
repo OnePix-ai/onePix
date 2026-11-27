@@ -26,32 +26,69 @@ function delivered(episode_id: string, task_id: string): SeriesDeliveryV1["episo
       assessment: ref(task_id), project_publication: ref(task_id)}});
 }
 
-it.each(["none","missing","repaired","wrong_timing"] as const)("adopts a confirmed episode with audio state %s", async (audio) => {
+const audioStates = ["none", "missing", "repaired", "wrong_timing", "inherited"] as const;
+it.each([
+  ...audioStates.flatMap(audio => [{audio, mode: "existing" as const}, {audio, mode: "automatic" as const}]),
+  {audio: "none" as const, mode: "pending proposal" as const},
+  {audio: "none" as const, mode: "replacement generation" as const},
+  {audio: "none" as const, mode: "replacement subset" as const},
+  {audio: "none" as const, mode: "replacement after failed delivery" as const},
+])("adopts an episode in $mode mode with audio state $audio", async ({audio, mode}) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "series-episode-adoption-")));
   try {
     const {input} = await seriesProductionFixture();
     const project_id = input.manifest.project_id;
     const parentRef = ref(rootTask);
     const episodes = [delivered("E1", originalTask), delivered("E2", "task_episode_two"), delivered("E3", "task_episode_three")];
+    const failedEarlier = mode === "replacement after failed delivery";
+    const retainedPrevious = mode === "replacement generation" || mode === "replacement subset" || failedEarlier;
+    const requested = mode === "replacement subset" ? ["E1"] : ["E1", "E2", "E3"];
+    const audioSource = { id: "new_music", revision: 0 };
     const audioGap = { cue_id: "music", role: "music" as const, reason: "source_required" as const };
     if (audio !== "none") {
-      input.episodes[0]!.audio_cues = [{ id: "music", role: "music", description: "Background soundtrack", start_frame: 0, duration_frames: 30 }];
+      input.episodes[0]!.audio_cues = [{ id: "music", role: "music", description: "Background soundtrack", start_frame: 0, duration_frames: 30,
+        ...(audio === "inherited" ? {source: {...audioSource, episode_version: {
+          task_id: "task_retained_edition", work: {id: "original_work", revision: 1, digest: "5".repeat(64)},
+        }}} : {}),
+      }];
       episodes[0]!.audio_gaps = [audioGap];
     }
     const original = await deriveSeriesDelivery({schema_version: 1, task_id: rootTask, series_id: input.series_id,
-      requested_episode_ids: ["E1", "E2", "E3"], journal: ref(rootTask), episodes, manifest: ref(rootTask), shared_assets: [],
+      requested_episode_ids: requested, journal: ref(rootTask), episodes: episodes.filter(episode => requested.includes(episode.episode_id)), manifest: ref(rootTask), shared_assets: [],
       root_publication: {status: "published", receipt: ref(rootTask)}, product_acceptance: "passed"});
     const rootDoc = {id: "series_work", revision: 5, work_kind: "series", artifacts: [], series: {delivery: parentRef}};
     const root = {task_id: rootTask, task_session_id: rootId, operation_id: "root_run", identity_digest: "1".repeat(64), project_id,
       document: rootDoc, request: {pipeline_id: "series-production", input}};
-    const hasAudio = audio === "repaired" || audio === "wrong_timing";
-    const audioSource = { id: "new_music", revision: 0 };
+    const priorTask = "task_earlier_series";
+    const priorRef = ref(priorTask, "0".repeat(64));
+    const earlierEpisodes = [delivered("E1", "task_earlier_episode"), ...episodes.slice(1)].map(episode => {
+      if (!failedEarlier) return episode;
+      const {output: _output, ...failed} = episode;
+      return {...failed, status: "failed" as const, reason: "Earlier generation failed"};
+    });
+    const earlier = await deriveSeriesDelivery({schema_version: 1, task_id: priorTask, series_id: input.series_id,
+      requested_episode_ids: ["E1", "E2", "E3"], journal: ref(priorTask), episodes: earlierEpisodes,
+      manifest: ref(priorTask), shared_assets: [], root_publication: {status: "published", receipt: ref(priorTask)}, product_acceptance: "passed"});
+    const prior = {...root, task_id: priorTask, operation_id: "earlier_run", identity_digest: "2".repeat(64),
+      document: {...rootDoc, revision: 3, series: {} as typeof rootDoc.series}, request: {...root.request, input: structuredClone(input)}};
+    if (retainedPrevious) {
+      root.document = {...rootDoc, revision: 4, series: {delivery: priorRef}};
+      Object.assign(input, {retain_previous_delivery: true});
+    }
+    if (mode === "replacement subset") {
+      input.requested_episode_ids = requested;
+      input.episodes = input.episodes.filter(row => requested.includes(row.episode_id));
+      input.scripts = input.scripts.filter(row => requested.includes(row.context.outline.episode_id));
+      input.dependencies = input.dependencies?.filter(row => requested.includes(row.from) && requested.includes(row.to));
+    }
+    const hasAudio = audio === "repaired" || audio === "wrong_timing" || audio === "inherited";
+    const trackId = audio === "inherited" ? "series_audio_music" : "music";
     const doc = videoCreationDocumentSchema.parse({schema_version: 2, id: "original_work", revision: 2, work_kind: "video",
       brief: {title: "Race", objective: "Run to the finish", language: "en", output: input.episodes[0]!.recipe.output},
       resource_bindings: [], shots: [], timeline: {clips: []},
       artifacts: hasAudio ? [{...audioSource, kind: "audio", digest: "f".repeat(64), dependencies: [],
         content: {schema_version: 1, kind: "audio", id: `art_${"f".repeat(26)}`, task_id: outputTask, digest: "f".repeat(64)}}] : [],
-      audio_tracks: hasAudio ? [{id: "music", role: "music", locked: false, clips: [{id: "music_clip", artifact: audioSource,
+      audio_tracks: hasAudio ? [{id: trackId, role: "music", locked: false, clips: [{id: audio === "inherited" ? trackId : "music_clip", artifact: audioSource,
         start_frame: audio === "wrong_timing" ? 1 : 0, duration_frames: 30, source_in_frame: 0, gain: 1}]}] : [],
     });
     const node = {id: "episode_E1", episode_id: "E1", pipeline_id: "short-drama", input_snapshot: ref(rootTask)};
@@ -79,21 +116,24 @@ it.each(["none","missing","repaired","wrong_timing"] as const)("adopts a confirm
       operations: [{id: root.operation_id, capability: "series-production", status: "succeeded"}]};
     const childState = {revision: 3, document: doc, session: {scope: "project", project_id, phase: "completed"},
       operations: [{id: candidate.operation_id, status: "succeeded", outcome: {status: "succeeded", artifacts: [output.final_video]}}]};
-    const resources = new Map([[parentRef.digest, original as unknown]]);
+    const resources = new Map([[parentRef.digest, original as unknown], [priorRef.digest, earlier]]);
+    let interruptSelection = false;
     const host = {
       options: {root: directory, projects: {get: async () => ({root_identity: "same_root"})},
         resources: {putJson: async (taskId: string, value: unknown, _signal: AbortSignal, check: () => Promise<void>) => {
-          await check(); const digest = productionDigest(value); resources.set(digest, value); return ref(taskId, digest);
+          await check();
+          if (interruptSelection && taskId === rootTask) throw Error("interrupted_selection_write");
+          const digest = productionDigest(value); resources.set(digest, value); return ref(taskId, digest);
         }},
         intents: {load: async () => ({task_id: outputTask, state: "committed", project_id, expected_root_identity: "same_root"})},
         entry: () => ({
-          originalAdmission: async (id: string) => id === rootTask ? root : id === outputTask ? candidate : child,
+          originalAdmission: async (id: string) => id === rootTask ? root : id === priorTask ? prior : id === outputTask ? candidate : child,
           recoveryAdmission: () => undefined,
           lookup: async () => ({status: "succeeded"}),
           sessions: {get: async (id: string) => id === rootId ? rootState : id === childId ? childState : undefined},
           admissions: {getForTask: async () => child, get: async () => root},
           dependencies: {clock: {now: () => new Date(now)}, metadata: {get: async (id: string) => id === rootId
-            ? {project_id, run_task_ids: [rootTask]} : {project_id, run_task_ids: [originalTask, outputTask]}},
+            ? {project_id, run_task_ids: retainedPrevious ? [priorTask, rootTask] : [rootTask]} : {project_id, run_task_ids: [originalTask, outputTask]}},
             events: {read: async () => [{kind: "pipeline", event: {type: "pipeline.completed", output}}]},
             assessments: {current: async () => approved ? acceptance : undefined}},
         }),
@@ -108,24 +148,58 @@ it.each(["none","missing","repaired","wrong_timing"] as const)("adopts a confirm
       document_revision: 2, candidate_task_id: outputTask, subject_digest: subjectDigest};
     expect(await service.read(childId, signal)).toMatchObject({kind: "episode", candidate: {task_id: outputTask, status: "available"}});
     expect(await service.read(childId, signal, undefined)).toMatchObject({kind: "episode"});
-    await expect(service.request({...request, subject_digest: "f".repeat(64)}, signal)).rejects.toThrow("series_adoption_stale");
-    await service.request(request, signal);
-    await service.request(request, signal);
-    expect(await service.readProjection(root as never, signal)).toBeUndefined();
-    const pending = await service.read(rootId, signal);
-    expect(pending).toMatchObject({kind: "series", pending: [{episode_id: "E1", task_id: outputTask, output_ordinal: 2}]});
-    if (pending?.kind !== "series") throw Error("Missing series view");
-    const confirmation = {task_session_id: rootId, operation_id: "confirm_version", expected_revision: 7, document_revision: 5,
-      proposal_id: pending.pending[0]!.proposal_id};
-    childState.document = {...doc, revision: 3};
-    expect(await service.read(rootId, signal)).toMatchObject({kind: "series", pending: []});
-    await expect(service.confirm(confirmation, signal)).rejects.toThrow("series_adoption_stale");
-    childState.document = doc;
-    approved = false;
-    await expect(service.confirm(confirmation, signal)).rejects.toThrow("series_adoption_stale");
-    approved = true;
-    await service.confirm(confirmation, signal);
-    await service.confirm(confirmation, signal);
+    const priorDelivery = retainedPrevious ? earlierEpisodes[0] : undefined;
+    const expectEarlierDelivery = async () => {
+      const shown = (await service.readProjection(root as never, signal))?.delivery.episodes[0];
+      if (failedEarlier) {
+        expect(shown).toMatchObject({episode_id: "E1", task_id: originalTask, status: "blocked"});
+        expect(shown?.output).toBeUndefined();
+      } else expect(shown).toEqual(priorDelivery);
+    };
+    if (mode !== "existing") {
+      if (mode === "pending proposal") {
+        await service.request(request, signal);
+        expect(await service.read(childId, signal)).toMatchObject({kind: "episode", candidate: {status: "pending"}});
+      }
+      approved = false;
+      await expect(service.acceptCurrentEpisode(childId, signal)).resolves.toBeUndefined();
+      await expectEarlierDelivery();
+      approved = true;
+      rootState.operations[0]!.status = "running";
+      await expect(service.acceptCurrentEpisode(childId, signal)).resolves.toBeUndefined();
+      rootState.operations[0]!.status = "succeeded";
+      rootState.operations.push({id: "later_run", capability: "series-production", status: "failed"});
+      rootState.session.phase = "working";
+      interruptSelection = true;
+      await expect(service.acceptCurrentEpisode(childId, signal)).rejects.toThrow("interrupted_selection_write");
+      await expectEarlierDelivery();
+      interruptSelection = false;
+      const recovering = new NativeSeriesEpisodeAdoption({host});
+      await expect(recovering.acceptCurrentEpisode(childId, signal)).resolves.toBe(rootId);
+      const selected = await service.readProjection(root as never, signal);
+      expect(selected?.delivery.episodes[0]?.output?.final_video).toEqual(output.final_video);
+      await expect(service.acceptCurrentEpisode(childId, signal)).resolves.toBe(rootId);
+      expect((await service.readProjection(root as never, signal))?.selection).toEqual(selected?.selection);
+    } else {
+      await expect(service.request({...request, subject_digest: "f".repeat(64)}, signal)).rejects.toThrow("series_adoption_stale");
+      await service.request(request, signal);
+      await service.request(request, signal);
+      expect(await service.readProjection(root as never, signal)).toBeUndefined();
+      const pending = await service.read(rootId, signal);
+      expect(pending).toMatchObject({kind: "series", pending: [{episode_id: "E1", task_id: outputTask, output_ordinal: 2}]});
+      if (pending?.kind !== "series") throw Error("Missing series view");
+      const confirmation = {task_session_id: rootId, operation_id: "confirm_version", expected_revision: 7, document_revision: 5,
+        proposal_id: pending.pending[0]!.proposal_id};
+      childState.document = {...doc, revision: 3};
+      expect(await service.read(rootId, signal)).toMatchObject({kind: "series", pending: []});
+      await expect(service.confirm(confirmation, signal)).rejects.toThrow("series_adoption_stale");
+      childState.document = doc;
+      approved = false;
+      await expect(service.confirm(confirmation, signal)).rejects.toThrow("series_adoption_stale");
+      approved = true;
+      await service.confirm(confirmation, signal);
+      await service.confirm(confirmation, signal);
+    }
 
     // The later child draft and review do not erase the exact chosen output.
     approved = false;
@@ -135,8 +209,10 @@ it.each(["none","missing","repaired","wrong_timing"] as const)("adopts a confirm
     expect(effective?.delivery.episodes[0]?.output?.final_video).toEqual(output.final_video);
     const unresolved = audio === "missing" || audio === "wrong_timing";
     expect(effective?.delivery.episodes[0]?.audio_gaps).toEqual(unresolved ? [audioGap] : undefined);
-    expect(effective?.delivery.status).toBe(unresolved ? "partial" : "complete");
-    expect(effective?.delivery.episodes.slice(1)).toEqual(episodes.slice(1));
+    expect(effective?.delivery.status).toBe(unresolved || failedEarlier ? "partial" : "complete");
+    if (failedEarlier) {
+      expect(effective?.delivery.episodes.slice(1).map(row => [row.status, row.output])).toEqual([["blocked", undefined], ["blocked", undefined]]);
+    } else expect(effective?.delivery.episodes.slice(1)).toEqual(episodes.slice(1));
     expect(effective?.delivery.product_acceptance).toBe("stale");
     expect(effective?.selection?.task_id).toBe(rootTask);
     expect(resources.get(parentRef.digest)).toEqual(original);

@@ -13,6 +13,9 @@ import type { NativeSeriesEpisodeSupplementResult } from "./episode-supplement-r
 import { approvedEpisodeInput, inspectSeriesEpisodeAudio, readDramaEpisodeAudioGaps } from "./episode-audio-delivery.js";
 
 type Episode = SeriesDeliveryV1["episodes"][number];
+export type RetainedEpisodeDelivery = {episode: Episode; journal: ResourceRef; adopted: boolean; original_task_id: TaskId};
+type DeliveryBase = {original: SeriesDeliveryV1; delivery: SeriesDeliveryV1; retained: ReadonlyMap<string, RetainedEpisodeDelivery>;
+  pendingAcceptance: ReadonlySet<string>};
 type RequestBase = {task_session_id: TaskSessionId; operation_id: string; expected_revision: number; document_revision: number};
 type Request = RequestBase & {candidate_task_id: TaskId; subject_digest: string};
 type Confirm = RequestBase & {proposal_id: string};
@@ -27,14 +30,15 @@ type Options = {
 const same = (left: unknown, right: unknown) => productionDigest(left ?? null) === productionDigest(right ?? null);
 const conflict = (): never => { throw Error("series_adoption_conflict"); };
 const stale = (): never => { throw Error("series_adoption_stale"); };
-const busy = (state: CreationStateV2) => state.session.phase !== "completed" || state.session.pending_review ||
+const unsettled = (state: CreationStateV2) => state.session.pending_review ||
   state.operations.some(operation => ["prepared", "dispatched", "running", "unknown"].includes(operation.status));
+const busy = (state: CreationStateV2) => state.session.phase !== "completed" || unsettled(state);
 const selectionSchema = z.object({
   schema_version: z.literal(1), kind: z.literal("series-episode-selection"), original_delivery: resourceRefSchema,
   previous_selection: resourceRefSchema.nullable(), proposal_id: productionIdSchema, delivery: seriesDeliverySchema,
 }).strict();
 
-/** Selection records extend the immutable native delivery; only an explicit root confirmation changes its effective episode list. */
+/** Selection records extend the immutable native delivery with accepted episode versions. */
 export class NativeSeriesEpisodeAdoption {
   private readonly store: AdoptionStore;
 
@@ -62,24 +66,83 @@ export class NativeSeriesEpisodeAdoption {
   private async selected(id: TaskSessionId, signal: AbortSignal, initial?: CreationStateV2) {
     const state = initial ?? await this.entry.sessions.get(id);
     const reference = state?.document.work_kind === "series" ? state.document.series.delivery : undefined;
-    if (!state || !reference || state.session.scope !== "project" || busy(state)) return undefined;
+    if (!state || !reference || state.session.scope !== "project" || unsettled(state)) return undefined;
     const root = await this.entry.originalAdmission(reference.task_id);
     if (!root || root.task_session_id !== id || root.project_id !== state.session.project_id ||
         root.document.id !== state.document.id || "kind" in root.request || root.request.pipeline_id !== "series-production" ||
-        state.operations.findLast(operation => operation.capability === "series-production")?.id !== root.operation_id) return undefined;
+        !state.operations.some(operation => operation.id === root.operation_id && operation.capability === "series-production" && operation.status === "succeeded")) return undefined;
     return {root, state, reference, ...await this.base(root, reference, signal)};
   }
 
-  private async base(root: CreationAdmissionV2, reference: ResourceRef, signal: AbortSignal) {
+  private async previousDelivery(root: CreationAdmissionV2): Promise<ResourceRef | undefined> {
+    if (root.document.work_kind !== "series" || "kind" in root.request || root.request.pipeline_id !== "series-production") return undefined;
+    const previous = root.document.series.delivery;
+    if (!previous || previous.task_id === root.task_id) return undefined;
+    if (seriesProductionInputSchema.parse(root.request.input).retain_previous_delivery) return previous;
+    if (root.source?.kind !== "approved_plan") return undefined;
+    const bundle = root.source.bundle;
+    const binding = await this.entry.planning.getBinding(bundle.agent_session_id);
+    if (binding?.bundle_digest === bundle.bundle_digest && binding.attempt.task_session_id === root.task_session_id &&
+        binding.attempt.series_iteration_digest && same(binding.attempt.document, root.document)) return previous;
+    return undefined;
+  }
+
+  private async previousRoot(root: CreationAdmissionV2, previous: ResourceRef) {
+    const prior = await this.entry.originalAdmission(previous.task_id);
+    if (!prior || prior.task_session_id !== root.task_session_id || prior.scope !== root.scope || prior.project_id !== root.project_id ||
+        prior.document.work_kind !== "series" || prior.document.id !== root.document.id || prior.document.revision >= root.document.revision) return stale();
+    return prior;
+  }
+
+  private retainedEpisode(selection: Awaited<ReturnType<NativeSeriesEpisodeAdoption["effective"]>>, episode: Episode): RetainedEpisodeDelivery {
+    const adopted = selection.selected.get(episode.episode_id);
+    return selection.retained.get(episode.episode_id) ?? {episode, journal: selection.delivery.journal, adopted: Boolean(adopted),
+      original_task_id: adopted?.proposal.child_original_task_id ?? episode.task_id};
+  }
+
+  private async base(root: CreationAdmissionV2, reference: ResourceRef, signal: AbortSignal, historical = false): Promise<DeliveryBase> {
     const host = this.options.host;
-    await host.authorize(root, signal, "read");
+    await host.authorize(root, signal, "read", historical ? reference : undefined);
     const original = seriesDeliverySchema.parse(await host.json(reference, signal));
-    const {digest, ...body} = original;
-    if (original.task_id !== root.task_id || reference.task_id !== root.task_id || productionDigest(body) !== digest) return stale();
-    const supplement = await this.options.supplement?.readProjection(root, signal);
-    if (!supplement) return {original, delivery: original};
-    const {status: _status, ...rest} = body;
-    return {original, delivery: await deriveSeriesDelivery({...rest, episodes: supplement.episodes})};
+    const {digest, status, ...body} = original;
+    if (original.task_id !== root.task_id || reference.task_id !== root.task_id || productionDigest({...body, status}) !== digest) return stale();
+    const supplement = await this.options.supplement?.readProjection(root, signal, reference);
+    const episodes = supplement?.episodes ?? original.episodes;
+    const retained = new Map<string, RetainedEpisodeDelivery>();
+    const pendingAcceptance = new Set<string>();
+    const previous = await this.previousDelivery(root);
+    if (previous) {
+      const prior = await this.previousRoot(root, previous);
+      const priorSelection = await this.effective(prior, previous, signal, true);
+      if (priorSelection.delivery.series_id === original.series_id && !("kind" in root.request)) {
+        const manifest = seriesProductionInputSchema.parse(root.request.input).manifest;
+        for (const previousVersion of priorSelection.delivery.episodes) {
+          const id = previousVersion.episode_id;
+          if (!manifest.order.includes(id) || previousVersion.status !== "succeeded" || !previousVersion.output?.project_publication) continue;
+          const currentSlot = episodes.find(row => row.episode_id === id);
+          if (currentSlot && currentSlot.node_id !== previousVersion.node_id) continue;
+          retained.set(id, this.retainedEpisode(priorSelection, previousVersion));
+        }
+        for (const episode of episodes) {
+          if (episode.status === "succeeded" && !retained.has(episode.episode_id)) pendingAcceptance.add(episode.episode_id);
+        }
+      }
+    }
+    if (!retained.size && !pendingAcceptance.size) return {original, retained, pendingAcceptance,
+      delivery: supplement ? await deriveSeriesDelivery({...body, episodes}) : original};
+    const {assessment: _assessment, ...delivery} = body;
+    const effective = [...episodes.map(episode => {
+      const earlier = retained.get(episode.episode_id);
+      if (earlier) return earlier.episode;
+      if (!pendingAcceptance.has(episode.episode_id)) return episode;
+      const {output: _candidate, ...scoped} = episode;
+      return {...scoped, status: "blocked" as const, reason: "episode_acceptance_pending"};
+    }),
+      ...[...retained.values()].map(row => row.episode).filter(episode => !episodes.some(current => current.episode_id === episode.episode_id))];
+    return {original, retained, pendingAcceptance, delivery: await deriveSeriesDelivery({...delivery,
+      product_acceptance: body.product_acceptance === "unassessed" ? "unassessed" : "stale",
+      requested_episode_ids: effective.map(episode => episode.episode_id), episodes: effective,
+    })};
   }
 
   private async result(id: TaskSessionId, origin: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["childOrigin"]>>>, state: CreationStateV2, signal: AbortSignal, forView?: {assessment: CurrentAssessment}) {
@@ -118,7 +181,8 @@ export class NativeSeriesEpisodeAdoption {
     if (!native || native.state !== "committed" || native.task_id !== taskId || native.project_id !== origin.root.project_id ||
         !project || native.expected_root_identity !== project.root_identity) return undefined;
     if (!forView && (await this.entry.lookup(admission)).status !== "succeeded") return undefined;
-    return {taskId, ordinal, assessment, subjectDigest: accepted.subject_digest, admission, output, publication, native};
+    return {taskId, ordinal, assessment, acceptanceRecord: assessment.human.record, subjectDigest: accepted.subject_digest,
+      admission, originalEpisode: origin.child, output, publication, native};
   }
 
   private async audioGaps(root: CreationAdmissionV2, episode: Episode, candidate: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["result"]>>>, signal: AbortSignal) {
@@ -133,8 +197,13 @@ export class NativeSeriesEpisodeAdoption {
     const document = original.work_kind === "video" && same(original.brief.output.fps, approved.recipe.output.fps) &&
       same(output.work, { id: original.id, revision: original.revision, digest: productionDigest(original) }) ? original : undefined;
     const probe = normalizedProbeSchema.safeParse(output.probe);
+    const originalEpisode = candidate.originalEpisode;
+    const admitted = cues.some(cue => cue.source?.episode_version) && originalEpisode.series_parent?.task_id === root.task_id &&
+      originalEpisode.series_parent.node_id === episode.node_id && originalEpisode.document.work_kind === "video"
+      ? originalEpisode.document : undefined;
     return inspectSeriesEpisodeAudio(cues, root.document.artifacts, {
-      ...(document ? { document } : {}), hasAudio: probe.success && probe.data.streams.some(stream => stream.codec_type === "audio"),
+      ...(document ? { document } : {}), ...(admitted ? { admitted } : {}),
+      hasAudio: probe.success && probe.data.streams.some(stream => stream.codec_type === "audio"),
       acceptedLocalRepair: output.variant.purpose === "export",
     });
   }
@@ -160,6 +229,12 @@ export class NativeSeriesEpisodeAdoption {
       assets: value.assets.map(asset => [asset.entity_id, asset.version]), voices: value.voices, styles: value.styles,
     });
     return same(continuity(old), continuity(selected));
+  }
+
+  private usesRetainedOrigin(origin: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["childOrigin"]>>>,
+    selected: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["selected"]>>>) {
+    return selected.retained.get(origin.episodeId)?.original_task_id === origin.child.task_id &&
+      !selected.original.episodes.some(episode => episode.episode_id === origin.episodeId && episode.status === "succeeded");
   }
 
   private async projection(base: SeriesDeliveryV1, record: SeriesEpisodeAdoptionRecord | undefined, signal: AbortSignal) {
@@ -189,21 +264,44 @@ export class NativeSeriesEpisodeAdoption {
     return value;
   }
 
+  private async effective(root: CreationAdmissionV2, reference: ResourceRef, signal: AbortSignal, historical = false) {
+    const record = await this.record(root, reference);
+    const base = await this.base(root, reference, signal, historical);
+    const projection = await this.projection(base.delivery, record, signal);
+    const retained = new Map(base.retained);
+    for (const [id, accepted] of projection.selected) {
+      const earlier = retained.get(id);
+      if (earlier?.original_task_id === accepted.proposal.child_original_task_id &&
+          !base.original.episodes.some(episode => episode.episode_id === id && episode.status === "succeeded")) {
+        retained.set(id, {...earlier, adopted: true, episode: accepted.episode});
+      } else retained.delete(id);
+    }
+    const pendingAcceptance = new Set([...base.pendingAcceptance].filter(id => !projection.selected.has(id)));
+    return {...projection, retained, pendingAcceptance};
+  }
+
   async readProjection(root: CreationAdmissionV2, signal: AbortSignal) {
-    const record = await this.store.load(root.task_id);
-    if (!record?.confirmations.length) return undefined;
     const state = await this.entry.sessions.get(root.task_session_id);
     const reference = state?.document.work_kind === "series" ? state.document.series.delivery : undefined;
-    if (!reference || !same(reference, record.original_delivery)) return undefined;
-    if (root.identity_digest !== record.root_identity_digest) return stale();
-    const base = await this.base(root, reference, signal);
-    const projection = await this.projection(base.delivery, record, signal);
-    return projection;
+    if (!reference) return undefined;
+    if (reference.task_id !== root.task_id) {
+      if (!same(reference, await this.previousDelivery(root)) || "kind" in root.request) return undefined;
+      const prior = await this.previousRoot(root, reference);
+      const previous = await this.effective(prior, reference, signal, true);
+      if (previous.delivery.series_id !== seriesProductionInputSchema.parse(root.request.input).series_id) return undefined;
+      return {delivery: previous.delivery, selected: new Map<string, never>(), selection: previous.selection,
+        pendingAcceptance: previous.pendingAcceptance,
+        retained: new Map(previous.delivery.episodes.filter(episode => episode.status === "succeeded" && episode.output?.project_publication)
+          .map(episode => [episode.episode_id, this.retainedEpisode(previous, episode)]))};
+    }
+    const projection = await this.effective(root, reference, signal);
+    if (projection.selection || projection.retained.size || projection.pendingAcceptance.size) return projection;
+    return undefined;
   }
 
   async verifyPreview(root: CreationAdmissionV2, artifact: ArtifactRef, signal: AbortSignal): Promise<boolean> {
     const projection = await this.readProjection(root, signal);
-    if (!projection || ![...projection.selected.values()].some(row => row.episode.output &&
+    if (!projection || ![...projection.selected.values(), ...projection.retained.values()].some(row => row.episode.output &&
         [row.episode.output.final_video, row.episode.output.thumbnail].some(ref => same(ref, artifact)))) return false;
     const files = new NativeProductionFiles({...this.options.host.options, task_id: artifact.task_id, admit: async () => { throw Error("series_adoption_read_only"); }});
     await files.resolveRecord(artifact, signal, 128 * 1024 * 1024);
@@ -249,7 +347,7 @@ export class NativeSeriesEpisodeAdoption {
     const assessment = supplied ? supplied.assessment : await this.entry.dependencies.assessments?.current(id, signal);
     if (!assessment?.current || assessment.assessment.human.status !== "pass") return view;
     const selected = await this.selected(origin.root.task_session_id, signal);
-    if (!selected || !await this.compareStory(origin, selected.root, signal)) return view;
+    if (!selected || (!this.usesRetainedOrigin(origin, selected) && !await this.compareStory(origin, selected.root, signal))) return view;
     const result = await this.result(id, origin, state, signal, {assessment});
     if (!result) return view;
     const record = await this.record(selected.root, selected.reference);
@@ -262,6 +360,44 @@ export class NativeSeriesEpisodeAdoption {
     return {...view, candidate: {task_id: result.taskId, episode_id: origin.episodeId, episode_title: this.title(selected.root, origin.episodeId),
       parent_task_session_id: view.parent_task_session_id, subject_digest: result.subjectDigest, status,
       ...(proposal ? {proposal_id: proposal.proposal_id} : {})}};
+  }
+
+  /** Called under the series and child session leases after recording human acceptance. */
+  async acceptCurrentEpisode(id: TaskSessionId, signal: AbortSignal): Promise<TaskSessionId | undefined> {
+    const state = await this.entry.sessions.get(id);
+    if (!state || state.document.work_kind !== "video" || busy(state)) return undefined;
+    const origin = await this.childOrigin(id, signal);
+    if (!origin) return undefined;
+    const parentId = origin.root.task_session_id;
+    const selected = await this.selected(parentId, signal);
+    if (!selected) return undefined;
+    const retainedOrigin = this.usesRetainedOrigin(origin, selected);
+    if (!retainedOrigin && !await this.compareStory(origin, selected.root, signal)) return undefined;
+    const result = await this.result(id, origin, state, signal);
+    if (!result) return undefined;
+    const record = await this.record(selected.root, selected.reference);
+    const current = await this.projection(selected.delivery, record, signal);
+    const episode = current.delivery.episodes.find(row => row.episode_id === origin.episodeId && row.node_id === origin.node.id);
+    if (!episode) return undefined;
+    if (episode.task_id === result.taskId && same(episode.output?.final_video, result.output.final_video)) return parentId;
+
+    const active = current.selected.get(origin.episodeId)?.proposal;
+    if (active) {
+      if (active.child_original_task_id !== origin.child.task_id || result.ordinal <= active.output_ordinal) return undefined;
+    } else if (!retainedOrigin && origin.root.task_id !== selected.root.task_id) return undefined;
+
+    const parentDigest = productionDigest(selected.state.document);
+    const retained = record?.proposals.findLast(row => row.child_task_session_id === id && row.child_original_task_id === origin.child.task_id &&
+      row.task_id === result.taskId && row.output_ordinal === result.ordinal &&
+      row.document_revision === state.document.revision && row.subject_digest === result.subjectDigest &&
+      same(row.assessment, result.acceptanceRecord) && row.parent_document_digest === parentDigest && same(row.base_episode, episode) &&
+      !record.confirmations.some(confirmation => confirmation.proposal_id === row.proposal_id));
+    const digest = productionDigest({root: selected.root.identity_digest, parent: parentDigest, episode,
+      child: id, document_revision: state.document.revision, result: result.taskId, assessment: result.acceptanceRecord});
+    const proposal = retained ?? this.proposal(selected, origin, state, result, episode, `auto_propose_${digest.slice(0,40)}`, digest);
+    await this.commitSelection(selected, state, result, current, record, proposal,
+      {operation_id: `auto_accept_${digest.slice(0,40)}`, request_digest: digest}, signal);
+    return parentId;
   }
 
   async request(request: Request, signal: AbortSignal): Promise<void> {
@@ -285,19 +421,13 @@ export class NativeSeriesEpisodeAdoption {
     const parentDigest = productionDigest(selected.state.document);
     if (record?.proposals.some(row => row.task_id === result.taskId && row.subject_digest === result.subjectDigest &&
         row.parent_document_digest === parentDigest && same(row.base_episode, episode))) return;
-    const proposal: SeriesEpisodeAdoptionProposal = {
-      proposal_id: `episode_adoption_${requestDigest.slice(0,40)}`, operation_id: request.operation_id, request_digest: requestDigest,
-      episode_id: episode.episode_id, episode_title: this.title(selected.root, episode.episode_id), child_task_session_id: id,
-      child_original_task_id: origin.child.task_id, task_id: result.taskId, output_ordinal: result.ordinal, document_revision: state.document.revision,
-      subject_digest: result.subjectDigest, assessment: result.assessment.human.record, submitted_at: this.entry.dependencies.clock.now().toISOString(),
-      parent_document_digest: parentDigest, base_episode: episode,
-    };
+    const proposal = this.proposal(selected, origin, state, result, episode, request.operation_id, requestDigest);
     const authority = this.entry.recoveryAdmission();
     const check = async () => {
       signal.throwIfAborted();
       await checkCreationCommitAdmission(authority);
       const [child, parent] = await Promise.all([this.entry.sessions.get(id), this.entry.sessions.get(selected.root.task_session_id)]);
-      if (!child || child.revision !== state.revision || !parent || busy(parent) || productionDigest(parent.document) !== parentDigest) return conflict();
+      if (!child || child.revision !== state.revision || !parent || unsettled(parent) || productionDigest(parent.document) !== parentDigest) return conflict();
     };
     const base = record ?? {schema_version: 1, root_task_id: selected.root.task_id, original_delivery: selected.reference,
       root_identity_digest: selected.root.identity_digest, revision: 0, proposals: [], confirmations: []};
@@ -327,34 +457,59 @@ export class NativeSeriesEpisodeAdoption {
           result.assessment.human.status !== "pass" || !same(result.assessment.human.record, proposal.assessment)) return stale();
       const current = await this.projection(selected.delivery, record, active);
       if (!current.delivery.episodes.some(row => same(row, proposal.base_episode))) return stale();
-      const authority = this.entry.recoveryAdmission();
-      const check = async () => {
-        active.throwIfAborted();
-        await checkCreationCommitAdmission(authority);
-        const [parent, child] = await Promise.all([this.entry.sessions.get(request.task_session_id), this.entry.sessions.get(proposal.child_task_session_id)]);
-        if (parent?.revision !== selected.state.revision || child?.revision !== childState.revision ||
-            !same(parent?.document, selected.state.document) || !same(child?.document, childState.document)) return conflict();
-      };
-      const resources = this.options.host.options.resources;
-      const [assessment, project_publication] = await Promise.all([
-        resources.putJson(result.taskId, result.assessment, active, check),
-        resources.putJson(result.taskId, result.native, active, check),
-      ]);
-      const audio_gaps = await this.audioGaps(selected.root, proposal.base_episode, result, active);
-      const episode = seriesEpisodeDeliverySchema.parse({episode_id: proposal.episode_id, node_id: proposal.base_episode.node_id,
-        task_id: result.taskId, status: "succeeded", ...(audio_gaps?.length ? {audio_gaps} : {}), output: {final_video: result.output.final_video, thumbnail: result.output.thumbnail,
-          publication: result.publication, assessment, project_publication}});
-      const delivery = await adoptSeriesEpisodeDelivery(current.delivery, proposal.base_episode, episode);
-      const selection = await resources.putJson(selected.root.task_id, selectionSchema.parse({schema_version: 1, kind: "series-episode-selection",
-        original_delivery: selected.reference, previous_selection: current.selection ?? null, proposal_id: proposal.proposal_id, delivery}), active, check);
-      const confirmation = {proposal_id: proposal.proposal_id, operation_id: request.operation_id, request_digest: requestDigest,
-        confirmed_at: this.entry.dependencies.clock.now().toISOString(), episode, selection};
-      if (!await this.store.save(record, {...record, revision: record.revision + 1, confirmations: [...record.confirmations, confirmation]}, check)) return conflict();
+      await this.commitSelection(selected, childState, result, current, record, proposal,
+        {operation_id: request.operation_id, request_digest: requestDigest}, active);
     };
     // Submission only holds the child. Confirmation may acquire it under the parent, never in reverse.
     const owner = this.entry.dependencies.ownership;
     if (owner) await owner.withSession(proposal.child_task_session_id, signal, apply);
     else await apply(signal);
+  }
+
+  private proposal(selected: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["selected"]>>>,
+    origin: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["childOrigin"]>>>, state: CreationStateV2,
+    result: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["result"]>>>, episode: Episode,
+    operation_id: string, request_digest: string): SeriesEpisodeAdoptionProposal {
+    return {
+      proposal_id: `episode_adoption_${request_digest.slice(0,40)}`, operation_id, request_digest,
+      episode_id: episode.episode_id, episode_title: this.title(selected.root, episode.episode_id), child_task_session_id: origin.child.task_session_id,
+      child_original_task_id: origin.child.task_id, task_id: result.taskId, output_ordinal: result.ordinal, document_revision: state.document.revision,
+      subject_digest: result.subjectDigest, assessment: result.acceptanceRecord, submitted_at: this.entry.dependencies.clock.now().toISOString(),
+      parent_document_digest: productionDigest(selected.state.document), base_episode: episode,
+    };
+  }
+
+  private async commitSelection(selected: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["selected"]>>>, childState: CreationStateV2,
+    result: NonNullable<Awaited<ReturnType<NativeSeriesEpisodeAdoption["result"]>>>, current: Awaited<ReturnType<NativeSeriesEpisodeAdoption["projection"]>>,
+    record: SeriesEpisodeAdoptionRecord | undefined, proposal: SeriesEpisodeAdoptionProposal,
+    identity: {operation_id: string; request_digest: string}, signal: AbortSignal) {
+    const authority = this.entry.recoveryAdmission();
+    const check = async () => {
+      signal.throwIfAborted();
+      await checkCreationCommitAdmission(authority);
+      const [parent, child] = await Promise.all([this.entry.sessions.get(selected.root.task_session_id), this.entry.sessions.get(proposal.child_task_session_id)]);
+      if (parent?.revision !== selected.state.revision || child?.revision !== childState.revision ||
+          !same(parent?.document, selected.state.document) || !same(child?.document, childState.document)) return conflict();
+    };
+    const resources = this.options.host.options.resources;
+    const [assessment, project_publication] = await Promise.all([
+      resources.putJson(result.taskId, result.assessment, signal, check),
+      resources.putJson(result.taskId, result.native, signal, check),
+    ]);
+    const audio_gaps = await this.audioGaps(selected.root, proposal.base_episode, result, signal);
+    const episode = seriesEpisodeDeliverySchema.parse({episode_id: proposal.episode_id, node_id: proposal.base_episode.node_id,
+      task_id: result.taskId, status: "succeeded", ...(audio_gaps?.length ? {audio_gaps} : {}), output: {final_video: result.output.final_video,
+        thumbnail: result.output.thumbnail, publication: result.publication, assessment, project_publication}});
+    const delivery = await adoptSeriesEpisodeDelivery(current.delivery, proposal.base_episode, episode);
+    const selection = await resources.putJson(selected.root.task_id, selectionSchema.parse({schema_version: 1, kind: "series-episode-selection",
+      original_delivery: selected.reference, previous_selection: current.selection ?? null, proposal_id: proposal.proposal_id, delivery}), signal, check);
+    const confirmation = {proposal_id: proposal.proposal_id, ...identity,
+      confirmed_at: this.entry.dependencies.clock.now().toISOString(), episode, selection};
+    const base = record ?? {schema_version: 1, root_task_id: selected.root.task_id, original_delivery: selected.reference,
+      root_identity_digest: selected.root.identity_digest, revision: 0, proposals: [], confirmations: []} as const;
+    const existing = base.proposals.some(row => row.proposal_id === proposal.proposal_id);
+    if (!await this.store.save(record, {...base, revision: base.revision + (existing ? 1 : 2),
+      proposals: existing ? [...base.proposals] : [...base.proposals, proposal], confirmations: [...base.confirmations, confirmation]}, check)) return conflict();
   }
 
   async protectDeletion(id: TaskSessionId, signal: AbortSignal): Promise<void> {

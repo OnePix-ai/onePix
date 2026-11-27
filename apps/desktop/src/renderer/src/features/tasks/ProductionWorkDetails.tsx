@@ -11,6 +11,9 @@ export function ProductionWorkDetails({api,detail,onOpenTaskSession}:{api:TaskSe
  const partialDelivery = series?.delivery_status === "partial";
  const playableCount = series?.episodes.filter(row => row.content?.final_video).length ?? 0;
  const pendingAudio = [...new Set(episode?.audio_gaps?.map(gap => gap.role))];
+ const creativeVersion = detail.series_iteration?.episodes.find(version => version.episode_id === episode?.episode_id);
+ const episodeSession = creativeVersion?.task_session_id ?? episode?.task_session_id;
+ const isEarlierDelivery = creativeVersion && content.final_video && creativeVersion.task_id !== content.final_video.task_id;
  return <section aria-label={t("creation.production.title")}><h4>{t("creation.production.title")}</h4><p>{t("creation.production.unassessed")}</p>
  {series ? <div className="creation-series-summary">
    <p>{series.title} · {t(`creation.series.delivery.${series.delivery_status}`)}{series.current&&(detail.creation_series_assessment?.current??true)?"":` · ${t("creation.series.stale")}`}</p>
@@ -24,7 +27,8 @@ export function ProductionWorkDetails({api,detail,onOpenTaskSession}:{api:TaskSe
      </select>
    </label>
    {episode ? <>
-     {episode.task_session_id&&onOpenTaskSession?<button onClick={()=>onOpenTaskSession(episode.task_session_id!)}>{t("creation.series.openEpisode")}</button>:null}
+     {creativeVersion ? <p>{t("creation.series.creativeVersion", {revision: creativeVersion.document_revision})}</p> : null}
+     {episodeSession && onOpenTaskSession ? <button onClick={() => onOpenTaskSession(episodeSession)}>{t("creation.series.openEpisode")}</button> : null}
      <p>{t(`creation.series.node.${episode.status}`)}{episode.stage?` · ${episode.stage}`:""}{episode.review_stage?` · ${t("creation.series.review",{stage:episode.review_stage})}`:""}</p>
      {pendingAudio.length ? <p>{pendingAudio.map(role => t(`creation.series.audioPending.${role}`)).join(" · ")}</p> : null}
      {episode.progress && !content.final_video ? <p>{t(`creation.series.progress.${episode.progress.operation}`,{shot:episode.progress.shot_number})}</p> : null}
@@ -36,6 +40,9 @@ export function ProductionWorkDetails({api,detail,onOpenTaskSession}:{api:TaskSe
  {content.roles.length?<ul>{content.roles.map(role=><li key={role.id}>{role.name}{role.voice_id?` · ${role.voice_id}`:""}</li>)}</ul>:null}
  {content.dialogue.map(line=><p key={line.id}><strong>{content.roles.find(role=>role.id===line.role_id)?.name??line.role_id}</strong>：<span>{line.text}</span></p>)}
  {content.boards.length?<details><summary>{t("creation.production.boards")}</summary>{content.boards.map((board,index)=><div key={board.shot_id}><span>{t("creation.work.shot",{index:index+1})}</span><CreationPreview api={api} detail={detail} artifact={board.artifact}/></div>)}</details>:null}
- {series&&content.final_video?<CreationPreview api={api} detail={detail} artifact={content.final_video}/>:null}
+ {series && content.final_video ? <>
+   {isEarlierDelivery ? <p>{t("creation.series.deliveryPreview")}</p> : null}
+   <CreationPreview api={api} detail={detail} artifact={content.final_video}/>
+ </> : null}
  </section>;
 }

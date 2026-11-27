@@ -2406,6 +2406,41 @@ it.each(["owner_verification","budget_reservation","adapter"] as const)("project
  }finally{projectionVi.restoreAllMocks();await f.close();}
 });
 
+it.each(["reservation", "adapter"] as const)("reports authorization denial only when proven to precede model dispatch: %s", async phase => {
+  const { CreationSessionError } = await import("@onepix/application");
+  const f = await localFixture({ policy: defaultCreationLocalToolPolicy });
+  try {
+    const denial = new CreationSessionError("AUTHORIZATION_DENIED");
+    const reserve = phase === "reservation" ? projectionVi.spyOn(f.entry, "reserveModelCall").mockRejectedValueOnce(denial) : undefined;
+    if (phase === "adapter") f.state.decide = async () => { throw denial; };
+
+    const result = await f.run();
+    const events = (await f.entry.journal.page(f.id)).items;
+    if (phase === "adapter") {
+      expect(result).toMatchObject({ status: "unknown", reason: "model_reply_unknown" });
+      expect(f.turns).toHaveLength(1);
+      expect(events.filter(event => event.payload.type === "model.unknown")).toHaveLength(1);
+      return;
+    }
+
+    expect(result).toMatchObject({ status: "blocked", reason: "model_authorization_denied" });
+    expect(result.cause).toBeUndefined();
+    expect(f.turns).toHaveLength(0);
+    expect(events.some(event => event.payload.type === "model.unknown")).toBe(false);
+    expect(events.find(event => event.payload.type === "model.failure")?.payload).toMatchObject({ message: "Model request failed: AUTHORIZATION_DENIED" });
+    expect(events.find(event => event.payload.type === "execution.time.settle")?.payload).toMatchObject({ elapsed_ms: 0 });
+    expect((await f.entry.journal.readHead(f.id))?.continuation).toMatchObject({ status: "yielded" });
+    expect((await f.entry.journal.readHead(f.id))?.continuation?.active_request).toBeUndefined();
+
+    reserve?.mockRestore();
+    expect(await f.run("next-message")).toMatchObject({ reason: "reply" });
+    expect(f.turns).toHaveLength(1);
+  } finally {
+    projectionVi.restoreAllMocks();
+    await f.close();
+  }
+});
+
 it.each(["preflight","adapter"] as const)("distinguishes native lease loss before dispatch from an unknown adapter outcome: %s",async phase=>{
  const {NativeFsGuardClientError}=await import("../../../../packages/node-engine/src/internal/native-fs-guard/client.js");
  const {CreationModelNotDispatchedError}=await import("@onepix/application");

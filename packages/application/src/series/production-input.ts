@@ -9,6 +9,7 @@ const {work:_work,screenplay:_script,asset_preparation:_assets,dialogue_recovery
 const script=seriesScriptInputSchema.shape.episodes.element;
 const audioClip=creationAudioTrackSchema.shape.clips.element.shape;
 const audioTrackPrefix="series_audio_";
+const episodeVersionSchema=z.strictObject({task_id:taskIdSchema,work:productionRevisionRefSchema});
 const audioCueSchema=z.strictObject({
  id:productionIdSchema.max(128-audioTrackPrefix.length),
  role:seriesAudioCueRoleSchema,
@@ -19,7 +20,7 @@ const audioCueSchema=z.strictObject({
  gain:audioClip.gain.positive().optional(),
  fade_in_frames:audioClip.fade_in_frames,
  fade_out_frames:audioClip.fade_out_frames,
- source:z.strictObject({...audioClip.artifact.shape}).optional().describe("Exact logical audio artifact ID and revision in the current series work. Omit when the requested source is unavailable."),
+ source:z.strictObject({...audioClip.artifact.shape,episode_version:episodeVersionSchema.optional()}).optional().describe("Exact logical audio artifact from the series work or the pinned episode version. Use the saved episode_version only on an inherited source."),
 });
 export type SeriesAudioCue=z.infer<typeof audioCueSchema>;
 export function seriesAudioCueTrackId(cueId: string): string { return `${audioTrackPrefix}${cueId}`; }
@@ -30,10 +31,13 @@ const seriesEpisodeProductionSchema=z.strictObject({
  delivery_fps:deliveryFpsSchema.optional().describe("Final episode playback rate. The recipe output clock and all authored frame indices stay unchanged."),
  audio_cues:z.array(audioCueSchema).max(seriesAudioCueLimit).optional().describe("Requested background music and sound effects on this episode's frame clock, including cues still waiting for an audio source."),
 });
-const seriesProductionStructureSchema=z.object({schema_version:z.literal(1),work:productionRevisionRefSchema,series_id:seriesManifestSchema.shape.series_id,dependencies:z.array(z.object({from:seriesManifestSchema.shape.series_id,to:seriesManifestSchema.shape.series_id,kind:z.enum(["story","media","quality"])}).strict()).max(132).optional(),script_model:capabilitySelectionSchema.optional(),single_episode_acceptance:productionHumanRecordLocatorSchema.optional(),manifest:seriesManifestSchema,bible:seriesBibleSchema,requested_episode_ids:z.array(seriesManifestSchema.shape.series_id).min(1).max(12),max_input_bytes:z.number().int().min(1024).max(65536).default(32768),repair_limits:z.object({local:z.literal(2),paid_rounds:z.union([z.literal(0),z.literal(1)]),media_nodes:z.literal(3)}).strict(),scripts:z.array(script).min(1).max(12),shared_assets:assetPreparationPipelineInputSchema.omit({work:true}),episodes:z.array(seriesEpisodeProductionSchema).min(1).max(12)}).strict().extend({recovery:z.object({schema_version:z.literal(1),original_task_id:taskIdSchema,approval:resourceRefSchema}).strict().optional()});
+const seriesProductionStructureSchema=z.object({schema_version:z.literal(1),work:productionRevisionRefSchema,series_id:seriesManifestSchema.shape.series_id,dependencies:z.array(z.object({from:seriesManifestSchema.shape.series_id,to:seriesManifestSchema.shape.series_id,kind:z.enum(["story","media","quality"])}).strict()).max(132).optional(),script_model:capabilitySelectionSchema.optional(),single_episode_acceptance:productionHumanRecordLocatorSchema.optional(),manifest:seriesManifestSchema,bible:seriesBibleSchema,requested_episode_ids:z.array(seriesManifestSchema.shape.series_id).min(1).max(12),max_input_bytes:z.number().int().min(1024).max(65536).default(32768),repair_limits:z.object({local:z.literal(2),paid_rounds:z.union([z.literal(0),z.literal(1)]),media_nodes:z.literal(3)}).strict(),scripts:z.array(script).min(1).max(12),shared_assets:assetPreparationPipelineInputSchema.omit({work:true}),episodes:z.array(seriesEpisodeProductionSchema).min(1).max(12)}).strict().extend({
+ recovery:z.object({schema_version:z.literal(1),original_task_id:taskIdSchema,approval:resourceRefSchema}).strict().optional(),
+ retain_previous_delivery:z.literal(true).optional(),
+});
 const draftOutline=z.strictObject({...episodeOutlineSchema.shape,input_state_digest:episodeOutlineSchema.shape.input_state_digest.optional()}).refine(outline=>episodeOutlineSchema.safeParse({...outline,input_state_digest:outline.input_state_digest??"0".repeat(64)}).success,"series_outline_conflict");
 const draftScript=script.extend({context:script.shape.context.extend({outline:draftOutline,input_state:storyStateSnapshotSchema.partial({digest:true}).optional()})});
-const seriesProductionAuthoringStructureSchema=seriesProductionStructureSchema.extend({scripts:z.array(draftScript).min(1).max(12)});
+const seriesProductionAuthoringStructureSchema=seriesProductionStructureSchema.omit({retain_previous_delivery:true}).extend({scripts:z.array(draftScript).min(1).max(12)});
 function validateAudioCues(episode:z.output<typeof seriesEpisodeProductionSchema>,index:number,context:z.RefinementCtx){
  const ids=new Set<string>();
  for(const [cueIndex,cue] of (episode.audio_cues??[]).entries()){

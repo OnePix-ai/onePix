@@ -18,7 +18,7 @@ interface Options {
  authorize(signal:AbortSignal):Promise<void>;
  recovery?: SeriesRecoveryApproval & { journal: ResourceRef };
  capabilities?:{preflight(input:ShortDramaPipelineInputV2,screenplay:ScreenplayV1):void};
- audio?:{canMaterialize:NativeSeriesSourceAuthority["canMaterializeAudio"]};
+ audio?:{canMaterialize:NativeSeriesSourceAuthority["canMaterializeAudio"];inherited?:NativeSeriesSourceAuthority["inheritedAudio"]};
  /** Uses the original completed shared child, independent asset publications, native adoption and hydration owners. */
  shared:{adopt(result:ResourceRef,signal:AbortSignal):Promise<z.infer<typeof sharedSchema>["packages"]>;verify(packages:z.infer<typeof sharedSchema>["packages"],signal:AbortSignal):Promise<void>};
 }
@@ -93,12 +93,26 @@ export class NativeSeriesPreparationOwner {
    for(const dependency of artifact.dependencies)keepArtifact(dependency);
   };
   for(const cue of episode.audio_cues??[]){
-   if(!cue.source||cue.start_frame+cue.duration_frames>minimumEpisodeFrames||byRef.get(artifactKey(cue.source))?.kind!=="audio")continue;
+   if(!cue.source||cue.start_frame+cue.duration_frames>minimumEpisodeFrames)continue;
+   if(cue.source.episode_version){
+    const pinned=await this.options.audio?.inherited?.(this.options.admission,episode.episode_id,cue,signal);
+    if(!pinned)continue;
+    const byInheritedRef=new Map(pinned.edition.document.artifacts.map(artifact=>[artifactKey(artifact),artifact]));
+    const retain=(ref:{id:string;revision:number})=>{
+     const key=artifactKey(ref),next=byInheritedRef.get(key),previous=byRef.get(key);
+     if(!next||previous&&!same(previous,next))throw Error("series_audio_source_identity_conflict");
+     if(previous)return;
+     byRef.set(key,next);
+     next.dependencies.forEach(retain);
+    };
+    retain(pinned.artifact);
+   }
+   if(byRef.get(artifactKey(cue.source))?.kind!=="audio")continue;
    if(!await this.options.audio?.canMaterialize(this.options.admission,episode.episode_id,cue,signal))continue;
    keepArtifact(cue.source);
    tracks.push(seriesAudioCueTrack({...cue,source:cue.source}));
   }
-  return {artifacts:original.filter(artifact=>approved.has(artifactKey(artifact))),audio_tracks:tracks};
+  return {artifacts:[...byRef.values()].filter(artifact=>approved.has(artifactKey(artifact))),audio_tracks:tracks};
  }
  async resolve(signal:AbortSignal){await this.options.authorize(signal);const retained=await this.options.plans.retained("preparation",signal);if(retained)return retained.reference;const id="shared_assets",identity=await seriesChildIdentity(this.options.admission.identity_digest,id),plan=this.input.shared_assets.plan,style=styleComponentSelection(this.taskStyle()),document=assetPreparationDocumentSchema.parse({schema_version:2,work_kind:"asset_preparation",id:identity.work_id,revision:0,brief:{title:this.input.manifest.title,objective:"Prepare the exact shared asset versions for the selected episodes",language:this.options.admission.document.brief.language},artifacts:[],resource_bindings:this.options.admission.document.resource_bindings,...(hasStyleComponentSelection(style)?{style_selection:style}:{}),preparation:plan,packages:[]}),request={schema_version:1,pipeline_id:"asset-preparation",pipeline_version:"1.0.0",input:{...this.input.shared_assets,work:{id:document.id,revision:document.revision,digest:productionDigest(document)}}},files=this.options.files,node={id,pipeline_id:"asset-preparation" as const,request:await files.putJson(request,signal),document:await files.putJson(document,signal)};return(await this.options.plans.retain({...this.header("preparation"),nodes:[node],edges:[]},signal)).reference;}
  async prepareScripts(signal:AbortSignal){await this.options.authorize(signal);const input=buildSeriesScriptRequest(this.input,this.header("preparation").root.provider_snapshot_digest),result=seriesPreparedScriptsSchema.parse(await this.options.scripts.prepare(input,signal));

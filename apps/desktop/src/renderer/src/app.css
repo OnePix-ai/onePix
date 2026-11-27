@@ -1012,23 +1012,7 @@ button:disabled {
   flex: 0 0 auto;
 }
 
-.series-episode-adoption--parent {
-  max-height: min(28dvh, 240px);
-  overflow: auto;
-}
-
-.series-episode-adoption :is(h3, p, ul) {
-  margin: 0 0 6px;
-}
-
-.series-episode-adoption ul {
-  display: grid;
-  gap: 6px;
-  list-style: none;
-  padding: 0;
-}
-
-.series-episode-adoption__row {
+.series-episode-delivery-status {
   align-items: center;
   display: flex;
   flex-wrap: wrap;

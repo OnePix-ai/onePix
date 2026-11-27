@@ -2,6 +2,11 @@ import { agentDiagnosticFailureLabel } from "../../src/renderer/src/features/tas
 import { expect, it } from "vitest";
 import { createTranslate } from "../../src/renderer/src/localization/core.js";
 import { formatTaskConversationFailure } from "../../src/renderer/src/features/tasks/task-failure-format.js";
+it("explains that a task authorization failure stopped the model request locally", () => {
+  expect(formatTaskConversationFailure({
+    code: "WORKFLOW_FAILED", stage: "conversation", reason: "creation_model_authorization_denied", retryable: false,
+  }, createTranslate("zh-CN")).reason).toContain("模型请求未发送");
+});
 
 it.each(["model_output_schema_mismatch", "model_output_invalid_json"])("explains invalid creation output and the corrective action in Chinese: %s", reason => {
   const label = formatTaskConversationFailure({ code: "WORKFLOW_FAILED", stage: "conversation", reason, retryable: false }, createTranslate("zh-CN"));

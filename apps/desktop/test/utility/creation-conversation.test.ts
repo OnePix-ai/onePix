@@ -62,6 +62,7 @@ it("shows a durable model failure as an actionable conversation failure while pr
  expect(unknown?.payload).toMatchObject({type:"creation.stage",status:"unknown"});
 });
 it.each([
+ ["AUTHORIZATION_DENIED", "WORKFLOW_FAILED", "creation_model_authorization_denied", false],
  ["OUTPUT_INVALID", "WORKFLOW_FAILED", "model_output_schema_mismatch", false],
  ["OUTPUT_REJECTED", "PROVIDER_REJECTED", "model_output_rejected", false],
  ["CONFIG_INVALID", "CONFIG_INVALID", "provider_configuration_invalid", false],

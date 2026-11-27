@@ -1,12 +1,13 @@
 import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationTurnV2 } from "@onepix/agent-contracts";
 import type { CreationStateV2 } from "@onepix/application";
-import type { TaskSessionV1 } from "@onepix/domain";
+import { onePixErrorCodeSchema, type TaskSessionV1 } from "@onepix/domain";
+import { seriesProductionOutputSchema } from "@onepix/pipelines";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import { intentDigest } from "./creation-intent.js";
 
 type OutcomeOwner = {
   admissions: Pick<DesktopCreationEntry["admissions"], "get">;
-  dependencies: Pick<DesktopCreationEntry["dependencies"], "productionView"> & {
+  dependencies: Pick<DesktopCreationEntry["dependencies"], "events" | "productionView"> & {
     tasks: Pick<DesktopCreationEntry["dependencies"]["tasks"], "loadRun">;
   };
 };
@@ -80,13 +81,23 @@ export async function readCreationNativeOutcome(
       run.pipeline_id === "series-production" && operation.outcome?.status === "succeeded" && operation.outcome.results &&
       intentDigest(operation.outcome.results) === intentDigest([document.series.delivery])) {
     const view = await entry.dependencies.productionView?.read(session.task_session_id, signal).catch(() => undefined);
+    const completedEvent = (await entry.dependencies.events?.read(taskId))?.findLast(row=>row.kind === "pipeline" && row.event.type === "pipeline.completed");
+    const terminal = completedEvent?.kind === "pipeline" && completedEvent.event.type === "pipeline.completed"
+      ? seriesProductionOutputSchema.safeParse(completedEvent.event.output) : undefined;
+    const generated = terminal?.success && terminal.data.task_id === taskId &&
+      intentDigest(terminal.data.delivery_reference) === intentDigest(document.series.delivery) ? terminal.data.delivery : undefined;
     signal.throwIfAborted();
-    if (view?.series?.current && view.series.delivery_status === "partial") {
-      pending = view.series.episodes.flatMap(({episode_id,title,audio_gaps,content}) =>
-        audio_gaps ? [{episode_id,title,playable:!!content?.final_video,audio_gaps}] : []);
-      episodeFailures = view.series.episodes.flatMap(({episode_id,title,status,failure_code}) =>
+    if (generated?.status === "partial" || !generated && view?.series?.current && view.series.delivery_status === "partial") {
+      const episodes = generated ? generated.episodes.map(episode=>({
+        ...episode,
+        title:view?.series?.episodes.find(row=>row.episode_id === episode.episode_id)?.title ?? episode.episode_id,
+        playable:Boolean(episode.output?.final_video), failure_code:onePixErrorCodeSchema.safeParse(episode.reason).data,
+      })) : view?.series?.episodes.map(episode=>({...episode,playable:Boolean(episode.content?.final_video)})) ?? [];
+      pending = episodes.flatMap(({episode_id,title,audio_gaps,playable}) =>
+        audio_gaps ? [{episode_id,title,playable,audio_gaps}] : []);
+      episodeFailures = episodes.flatMap(({episode_id,title,status,failure_code}) =>
         status === "failed" && failure_code ? [{episode_id,title,code:failure_code}] : []);
-      if (view.series.shared_status === "failed") sharedFailure = view.series.shared_failure_code;
+      if (view?.series?.shared_status === "failed") sharedFailure = view.series.shared_failure_code;
     }
   }
   return {status:run.status,...(error ? {error} : {}),...(pending?.length ? {series_audio_pending:pending} : {}),

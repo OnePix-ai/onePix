@@ -47,20 +47,21 @@ export class NativeSeriesEpisodeSupplementResult {
     this.store = new FileSeriesSupplementStore(options.host.options.root);
   }
 
-  private async original(root: CreationAdmissionV2, signal: AbortSignal, full = true) {
+  private async original(root: CreationAdmissionV2, signal: AbortSignal, full = true, retainedDelivery?: ResourceRef) {
     const host = this.options.host, entry = host.options.entry();
     signal.throwIfAborted();
     if ("kind" in root.request || root.request.pipeline_id !== "series-production" || root.document.work_kind !== "series") return changed();
     const input = seriesProductionInputSchema.parse(root.request.input);
     if (!input.recovery || input.requested_episode_ids.length !== 3) return changed();
-    await host.authorize(root, signal, "read");
-    await assertCreationAdmissionNotCancelled(root, entry.journal);
+    await host.authorize(root, signal, "read", retainedDelivery);
+    if (!retainedDelivery) await assertCreationAdmissionNotCancelled(root, entry.journal);
     const [state, run, records] = await Promise.all([
       entry.sessions.get(root.task_session_id), entry.dependencies.tasks.loadRun(root.task_id), entry.dependencies.events?.read(root.task_id),
     ]);
     const terminal = records?.findLast(row => row.task_id === root.task_id && row.kind === "pipeline");
-    const operation = state?.operations.findLast(row => row.capability === "series-production");
-    if (!state || state.document.work_kind !== "series" || state.session.phase !== "completed" || state.session.pending_review ||
+    const operation = state?.operations.findLast(row => row.capability === "series-production" && (!retainedDelivery || row.id === root.operation_id));
+    const document = retainedDelivery ? await entry.sessions.store.getDocument(root.task_session_id, root.document.revision + 1) : state?.document;
+    if (!state || document?.work_kind !== "series" || (!retainedDelivery && (state.session.phase !== "completed" || state.session.pending_review)) ||
         operation?.id !== root.operation_id || operation.status !== "succeeded" || operation.cancel_requested_at ||
         run?.status !== "completed" || run.task_id !== root.task_id || run.pipeline_id !== root.request.pipeline_id ||
         run.pipeline_version !== root.request.pipeline_version || run.origin?.kind !== "creation" ||
@@ -68,12 +69,12 @@ export class NativeSeriesEpisodeSupplementResult {
         terminal?.kind !== "pipeline" || terminal.event.type !== "pipeline.completed") return changed();
     const output = seriesProductionOutputSchema.parse(terminal.event.output), delivery = output.delivery;
     if (output.task_id !== root.task_id || delivery.status !== "partial" || delivery.root_publication.status !== "published" ||
-        !same(output.delivery_reference, state.document.series.delivery) ||
+        !same(output.delivery_reference, document.series.delivery) ||
         !same(delivery.requested_episode_ids, input.requested_episode_ids)) return changed();
     const episodes = delivery.episodes;
     const [failed, ...siblings] = input.requested_episode_ids.map(id => episodes.find(row => row.episode_id === id));
     if (!failed || failed.status !== "failed" || failed.output || siblings.some(row => row?.status !== "succeeded" || !row.output?.project_publication)) return changed();
-    if (full && !same(await host.verify(root, output, signal), state.document)) return changed();
+    if (full && !same(await host.verify(root, output, signal), document)) return changed();
     const journal = seriesRunJournalSchema.parse(await host.json(delivery.journal, signal));
     const node = journal.nodes.find(row => row.id === failed.node_id);
     if (journal.root.task_id !== root.task_id || journal.root.identity_digest !== root.identity_digest ||
@@ -81,7 +82,7 @@ export class NativeSeriesEpisodeSupplementResult {
         !node || node.pipeline_id !== "short-drama" || node.episode_id !== failed.episode_id ||
         node.task_id !== failed.task_id || node.status !== "failed" || node.cancel_requested ||
         !node.checkpoint_recovery || node.result || node.late_result || !same(node.plan, journal.plan)) return changed();
-    return { terminal, document: state.document, delivery, reference: output.delivery_reference, failed, node };
+    return { terminal, document, delivery, reference: output.delivery_reference, failed, node };
   }
 
   private async child(root: CreationAdmissionV2, node: SeriesRunNodeV1, signal: AbortSignal) {
@@ -134,13 +135,13 @@ export class NativeSeriesEpisodeSupplementResult {
   }
 
   /** Render the committed projection from immutable JSON and native manifest records. */
-  async readProjection(root: CreationAdmissionV2, signal: AbortSignal): Promise<SupplementProjection | undefined> {
+  async readProjection(root: CreationAdmissionV2, signal: AbortSignal, retainedDelivery?: ResourceRef): Promise<SupplementProjection | undefined> {
     signal.throwIfAborted();
     const saved = await this.store.load(root.task_id);
     if (!saved) return undefined;
     const host = this.options.host, entry = host.options.entry();
     const [original, result] = await Promise.all([
-      this.original(root, signal, false), host.json(saved.result, signal).then(value => resultSchema.parse(value)),
+      this.original(root, signal, false, retainedDelivery), host.json(saved.result, signal).then(value => resultSchema.parse(value)),
     ]);
     const { delivery } = original;
     if (result.root_task_id !== root.task_id || result.root_admission_digest !== productionDigest(root) ||
