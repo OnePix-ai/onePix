@@ -95,6 +95,19 @@ describe("active capability naming policy", () => {
     }])).toEqual([{ match: ` ${forbiddenMilestone}`, path: "pnpm-lock.yaml" }]);
   });
 
+  it("keeps genuine milestone names visible in files with an approved format or fixture", () => {
+    const milestone = ["M", "5"].join("");
+    const guide = "docs/user-guide/onePix-User-Guide-EN.md";
+    const fixture = "packages/provider-adapters/test/http-transport.test.ts";
+    expect(findActiveMilestoneReferences([
+      { path: guide, text: `MP3, WAV, and ${["M", "4A"].join("")}; ${milestone}` },
+      { path: fixture, text: `${["m", "2BKK"].join("")} ${milestone}` },
+    ])).toEqual([
+      { path: guide, match: ` ${milestone}` },
+      { path: fixture, match: ` ${milestone}` },
+    ]);
+  });
+
   it("contains no active milestone or migration entrypoint names", async () => {
     const repositoryRoot = resolve(import.meta.dirname, "../..");
 

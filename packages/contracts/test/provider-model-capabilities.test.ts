@@ -41,12 +41,15 @@ const EVENT = {
 };
 
 describe("provider model capability probe transport", () => {
-  it("accepts the exact one-call authorized Utility command and rejects caller proof or arbitrary request data", () => {
+  it("accepts one- and two-call authorized Utility commands and rejects caller proof or arbitrary request data", () => {
     expect(utilityCommandSchema.safeParse(COMMAND).success).toBe(true);
+    expect(utilityCommandSchema.safeParse({
+      ...COMMAND, probe_authorization: { allow_unknown_cost: true, max_calls: 2 },
+    }).success).toBe(true);
     for (const request of [
       { ...COMMAND, probe_authorization: undefined },
       { ...COMMAND, probe_authorization: { allow_unknown_cost: false, max_calls: 1 } },
-      { ...COMMAND, probe_authorization: { allow_unknown_cost: true, max_calls: 2 } },
+      { ...COMMAND, probe_authorization: { allow_unknown_cost: true, max_calls: 3 } },
       { ...COMMAND, probe_authorization: { ...REQUEST.probe_authorization, extra: true } },
       { ...COMMAND, observation: OBSERVATION },
       { ...COMMAND, endpoint: { origin: "https://untrusted.example" } },

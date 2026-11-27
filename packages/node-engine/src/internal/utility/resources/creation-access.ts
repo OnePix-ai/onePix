@@ -40,14 +40,19 @@ export interface DesktopCreationResourceAccessOptions {
 export function createDesktopCreationResourceAccess(options: DesktopCreationResourceAccessOptions) {
   const {root, resourcesRoot, metadata, sessions, now} = options;
   let pending: ReturnType<typeof createDesktopCreationResourceSources> | undefined;
-  const initialize = (signal=new AbortController().signal) => {
+  const initialize = (signal=new AbortController().signal, deferredKnowledgeSignal?: AbortSignal) => {
     if (!pending) {
-      pending = createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys,now,signal});
+      pending = createDesktopCreationResourceSources({root,resourcesRoot,policyKeys:desktopCreationResourcePolicyKeys,now,signal,...(deferredKnowledgeSignal ? {deferredKnowledgeSignal} : {})});
       const attempt=pending;void attempt.catch(()=>{if(pending===attempt)pending=undefined;});
     }
     return pending;
   };
-  const sources = () => pending ?? Promise.reject(Error("creation_resources_not_initialized"));
+  const sources = async () => {
+    if (!pending) throw Error("creation_resources_not_initialized");
+    const ready = await pending;
+    await ready.ensureKnowledge();
+    return ready;
+  };
   return Object.freeze({initialize,sources,
     async directory(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal){return readCreationResourceDirectory(await sources(),{actor:"agent",task_scope:scope,allow_global:true},signal);},
     async managedDirectory(rawTask:TaskSessionV1,signal:AbortSignal,request:{readonly query?:string;readonly kinds?:readonly (ResourceRevisionRef["kind"]|"media")[];readonly limit?:number;readonly cursor?:import("@onepix/domain").ResourceCatalogCursor|string;readonly stage?:import("@onepix/domain").CreationStage}={}){

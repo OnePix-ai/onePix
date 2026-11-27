@@ -53,6 +53,7 @@ const modelCapabilitySourcePaths = [
   "packages/provider-adapters/src/capabilities/probe.ts",
   "packages/provider-adapters/src/capabilities/probe-contract.ts",
   "packages/provider-adapters/src/capabilities/reasoning.ts",
+  "packages/provider-adapters/src/capabilities/vision-probe-image.ts",
 ] as const;
 
 function staticConcatenation(value: string, association: "left" | "right") {

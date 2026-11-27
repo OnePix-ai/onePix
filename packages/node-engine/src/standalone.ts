@@ -66,6 +66,7 @@ export interface StandaloneRenderDependencies {
 export type StandaloneRenderPort = Pick<StandaloneRenderHost, "available" | "render" | "close">;
 
 export interface StandaloneCreationHostOptions {
+  readonly startupSignal?: AbortSignal;
   readonly credentials?: EphemeralCredentials;
   readonly desktopCredentialStorage?: (onePixRoot: string) => Promise<SafeStorageAdapter | undefined>;
   readonly createRenderHost?: (dependencies: StandaloneRenderDependencies) => Promise<StandaloneRenderPort>;
@@ -73,23 +74,31 @@ export interface StandaloneCreationHostOptions {
 
 /** Supplies platform adapters to the same current Node assembly used by Desktop. */
 export async function createStandaloneCreationHost(raw:unknown,options:StandaloneCreationHostOptions={}):Promise<CreationCliHost & {close():Promise<void>}>{
+ const { startupSignal } = options;
+ startupSignal?.throwIfAborted();
  const installation=standaloneInstallationSchema.parse(raw);
  const layout=await prepareOnePixUserDataLayout(dirname(installation.onePixRoot));
+ startupSignal?.throwIfAborted();
  if(layout.root!==installation.onePixRoot)throw unavailable();
  let renderer:StandaloneRenderPort|undefined,files:ProjectFileService|undefined;
  let fileReferences:NativeCreationFileReferences|undefined;
  const desktopStorage = options.credentials === undefined
   ? await options.desktopCredentialStorage?.(layout.root)
   : undefined;
+ startupSignal?.throwIfAborted();
  const credentials = options.credentials ?? (
   desktopStorage === undefined ? undefined : createStoredProviderCredentials(layout.configRoot, desktopStorage)
  );
- const host=await createNodeCreationHost({installation,availableResearch:false,events:{postMessage(){}},async adapters(context){
+ const host=await createNodeCreationHost({installation,availableResearch:false,deferPackagedKnowledge:true,events:{postMessage(){}},...(startupSignal ? { startupSignal } : {}),async adapters(context){
   const {FsProjectRepository}=await import("@onepix/persistence");
   const projects=new FsProjectRepository(layout.projectsRoot),documents=new FileDocumentStore(layout.agentRoot);
   const resolver=new NativeFsGuardResolver({executionMode:installation.executionMode,platform:process.platform,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)});
   const nativeSource=new NativeSourceClient(resolver);
+  // Complete the native enrollment before honoring cancellation. An empty
+  // enrollment namespace is an unknown outcome and cannot be claimed again.
+  startupSignal?.throwIfAborted();
   const globalRootIdentity=await initializeNativeGlobalWorkspace(layout.agentRoot,layout.workspaceRoot,expected=>nativeSource.root(layout.workspaceRoot,expected),process.platform==="darwin"?{fingerprint:expected=>nativeSource.rootContinuity(layout.workspaceRoot,expected)}:undefined);
+  startupSignal?.throwIfAborted();
   const preview=new ProjectPreviewProtocol({nativeSource,globalRootIdentity,clock:context.clock,globalWorkspaceRoot:layout.workspaceRoot,nextPreviewId:()=>id("project_preview"),projects});
   files=new ProjectFileService({nativeSource,globalRootIdentity,agentDocuments:{deleteIfOwned:receipt=>documents.deleteIfOwned(receipt as DocumentCreationReceipt),ingest:input=>ingestProjectAgentDocument(documents,input)},globalWorkspaceRoot:layout.workspaceRoot,privateAppRoot:layout.root,previewProtocol:preview,projects,resources:context.taskResourceStore,shell:{openPath:refuse}});
   const assetStorage = new ManagedAssetStorage({root:layout.agentRoot,tasksRoot:layout.tasksRoot,source:nativeSource});
@@ -108,13 +117,34 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     : await options.createRenderHost?.(render);
   }
   return {render:renderer??{render:refuse},credentials:credentials??{resolve:refuse},workspace:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal),assetDirectoryAdmission:(request,signal)=>authority.assetDirectoryAdmission(request,signal),fileReference:(request,signal)=>references.materialize(request.session_id,request.reference,signal),describe:session=>authority.describe(session),skillGrant:session=>authority.skillGrant(session),execute:(request,signal)=>workspace.execute(request,signal),lookup:(request,signal)=>workspace.lookup(request,signal),sourceRefresh:(request,signal)=>authority.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)},browser:{open:refuse,read:refuse,find:refuse,follow:refuse,close:refuse,creator:refuse},search:{search:refuse,searchAdmitted:refuse,available:async()=>[]}};
- }});
- const settings=await PersistentProviderSettingsService.create({createSnapshot:createProviderConfigSnapshot,credentials:credentials??{configured:async()=>false},file:createAtomicFileAdapter(layout.configRoot,"providers.json",{previous:{fileName:"providers.json.previous",root:layout.backupsRoot}}),nextPreparedSettingsId:()=>`prepared_provider_settings_${randomUUID()}`,nextProfileId:()=>id("provider_profile")});
- await host.providerHost.applyStartupSnapshot(settings.current());
+ }}).catch(async error => {
+  await renderer?.close();
+  throw error;
+ });
+ const closeHost = async () => {
+  try { await host.close(); }
+  finally {
+   host.taskResources.dispose();
+   try { await renderer?.close(); }
+   finally { host.providerHost.dispose(); }
+  }
+ };
+ try {
+  startupSignal?.throwIfAborted();
+  const settings=await PersistentProviderSettingsService.create({createSnapshot:createProviderConfigSnapshot,credentials:credentials??{configured:async()=>false},file:createAtomicFileAdapter(layout.configRoot,"providers.json",{previous:{fileName:"providers.json.previous",root:layout.backupsRoot}}),nextPreparedSettingsId:()=>`prepared_provider_settings_${randomUUID()}`,nextProfileId:()=>id("provider_profile")});
+  startupSignal?.throwIfAborted();
+  await host.providerHost.applyStartupSnapshot(settings.current());
+  startupSignal?.throwIfAborted();
+  await host.runtimeOptions.agentService.initialize();
+  startupSignal?.throwIfAborted();
+  await host.taskSessionService.initialize({resumeSeriesMessages:false});
+  startupSignal?.throwIfAborted();
+ } catch (error) {
+  await closeHost();
+  throw error;
+ }
  const planningTaskMetadata=new FileTaskSessionStore(layout.agentRoot);
  const importer=new AgentDocumentImportService({documents:new FileDocumentStore(layout.agentRoot),attachments:new FilePlanningAttachmentStore(layout.agentRoot),nextDocumentId:()=>`agent-document-${randomUUID().replaceAll("-","")}`,nextOwner:()=>({owner_id:`planning_${randomUUID().replaceAll("-","")}`,owner_token:`${randomUUID().replaceAll("-","")}${randomUUID().replaceAll("-","")}`}),now:()=>new Date().toISOString(),resolveWorkspace:(request,signal)=>resolvePlanningWorkspace({globalWorkspaceRoot:layout.workspaceRoot,projects:host.projectRepository,tasks:planningTaskMetadata},request,signal),reader:new AgentDocumentGrantReader({dialog:{showOpenDialog:refuse},nextGrantId:()=>`agent_grant_${randomUUID().replaceAll("-","")}`,now:Date.now})});
- await host.runtimeOptions.agentService.initialize();
- await host.taskSessionService.initialize({resumeSeriesMessages:false});
  const service=host.taskSessionService;
  const projectService=(path?:string)=>new ProjectService({clock:host.clock,files:files!,projects:host.projectRepository,workspaces:host.taskWorkspaceStore,mutationLease:new NativeProjectMutationLease(new NativeFsGuardClient({executionMode:installation.executionMode,leaseRoot:layout.projectLeasesRoot,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)})),nextProjectId:()=>id("project"),nextSelectionId:()=>id("project_selection"),picker:{showOpenDialog:async()=>{if(!path)throw unavailable();return{canceled:false,filePaths:[path]};}}});
  const production = () => createCliProductionPorts({
@@ -230,6 +260,6 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "cancel":return done(await service.cancel(command.input,signal));
    }
   },
-  async close(){await host.close();host.taskResources.dispose();await renderer?.close();host.providerHost.dispose();options.credentials?.dispose();}
+  async close(){try{await closeHost();}finally{options.credentials?.dispose();}}
  };
 }

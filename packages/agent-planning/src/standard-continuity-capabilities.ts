@@ -30,8 +30,13 @@ type StandardContinuityCapabilityReason = "shot_selection_unavailable" | "singul
   "video_roles_unknown" | "video_role_unsupported" | "last_frame_requires_first" | "visual_roles_not_retained";
 
 export class StandardContinuityVideoCapabilityError extends Error {
-  constructor(readonly reason: StandardContinuityCapabilityReason, shotId: string, role?: z.infer<typeof visualRole>, readonly shotNumber?: number) {
+  readonly reason: StandardContinuityCapabilityReason;
+  readonly shotNumber: number | undefined;
+
+  constructor(reason: StandardContinuityCapabilityReason, shotId: string, role?: z.infer<typeof visualRole>, shotNumber?: number) {
     super(`creation_continuity_capability:${reason}:${shotId}${role ? `:${role}` : ""}`);
+    this.reason = reason;
+    this.shotNumber = shotNumber;
   }
 }
 

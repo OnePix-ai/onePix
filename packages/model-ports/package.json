@@ -12,7 +12,11 @@
     "./direct-video-configuration": "./src/generation/direct-video-configuration.ts",
     "./speech-configuration": "./src/speech/configuration.ts",
     "./image-configuration": "./src/generation/image-configuration.ts",
-    "./provider-snapshot-id": "./src/provider/snapshot-id.ts"
+    "./provider-snapshot-id": "./src/provider/snapshot-id.ts",
+    "./provider-capability-evidence": "./src/provider/capability-evidence.ts",
+    "./provider-failure": "./src/provider/failure.ts",
+    "./provider-request-timeouts": "./src/provider/request-timeouts.ts",
+    "./text-output-diagnostic": "./src/generation/output-diagnostic.ts"
   },
   "dependencies": {
     "@onepix/application": "workspace:*",

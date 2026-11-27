@@ -68,8 +68,11 @@ function usesReference(asset: Asset, angle: string, reference: ArtifactRef, char
 
 /** Carries the ordinal from the admitted work without exposing proposed IDs or prose. */
 export class NativeContinuityShotError extends Error {
-  constructor(reason: "reference_missing" | "subject_not_in_shot" | "voice_mismatch" | "voice_pin_ambiguous", readonly shotNumber: number) {
+  readonly shotNumber: number;
+
+  constructor(reason: "reference_missing" | "subject_not_in_shot" | "voice_mismatch" | "voice_pin_ambiguous", shotNumber: number) {
     super(`creation_continuity_native:${reason}`);
+    this.shotNumber = shotNumber;
   }
 }
 

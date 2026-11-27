@@ -5,15 +5,15 @@ import { expect, it, vi } from "vitest";
 import type { TaskSessionGetRequestV1 } from "@onepix/contracts";
 import { createStandaloneCreationHost } from "../src/standalone.js";
 
-const { settle, get, getForTask } = vi.hoisted(() => ({
-  settle: vi.fn(), get: vi.fn(), getForTask: vi.fn(),
+const { settle, get, getForTask, initialize, close } = vi.hoisted(() => ({
+  settle: vi.fn(), get: vi.fn(), getForTask: vi.fn(), initialize: vi.fn(), close: vi.fn(),
 }));
 vi.mock("../src/host.js", () => ({
   createNodeCreationHost: async () => ({
     providerHost: { applyStartupSnapshot: vi.fn(), dispose: vi.fn() },
-    runtimeOptions: { agentService: { initialize: vi.fn(), getForTask } },
+    runtimeOptions: { agentService: { initialize, getForTask } },
     taskSessionService: { initialize: vi.fn(), get },
-    taskResources: { dispose: vi.fn() }, close: vi.fn(), settleOwnedWork: settle,
+    taskResources: { dispose: vi.fn() }, close, settleOwnedWork: settle,
   }),
 }));
 
@@ -42,6 +42,24 @@ it("inspects the requested page once and projects the retained planning status",
     expect(settle).not.toHaveBeenCalled();
   } finally {
     await host?.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("closes an assembled host when cancellation arrives while loading retained Agent sessions", async () => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-startup-cancel-"));
+  const controller = new AbortController();
+  const reason = Error("startup_cancelled");
+  initialize.mockImplementationOnce(async () => { controller.abort(reason); });
+  close.mockClear();
+  try {
+    await expect(createStandaloneCreationHost({
+      schema_version: 1, onePixRoot: join(home, ".onepix"), repositoryRoot: resolve("."),
+      resourcesRoot: resolve("resources"), nativeFsGuardResourcesRoot: resolve(".cache/native-fs-guard"),
+      documentRuntimeRoot: resolve("apps/desktop/out/document-runtime"), executionMode: "development",
+    }, { startupSignal: controller.signal })).rejects.toBe(reason);
+    expect(close).toHaveBeenCalledTimes(1);
+  } finally {
     await rm(home, { recursive: true, force: true });
   }
 });

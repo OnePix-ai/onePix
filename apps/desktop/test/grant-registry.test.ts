@@ -195,13 +195,13 @@ describe("RenderGrantRegistry", () => {
     expect(state.registry.hasIssued(token)).toBe(false);
   });
 
-  it("requires a positive TTL no greater than renderTimeoutMs", () => {
+  it("requires a positive TTL no greater than the maximum render timeout", () => {
     const { registry } = registryAt();
 
-    for (const ttl of [0, -1, 15_001, Number.NaN, Number.POSITIVE_INFINITY]) {
+    for (const ttl of [0, -1, mediaLimits.maxRenderTimeoutMs + 1, Number.NaN, Number.POSITIVE_INFINITY]) {
       expect(() => registry.issue(scope(), ttl)).toThrow("Invalid render grant");
     }
-    expect(registry.issue(scope(), 15_000)).toBeTypeOf("string");
+    expect(registry.issue(scope(), mediaLimits.maxRenderTimeoutMs)).toBeTypeOf("string");
   });
 
   it.each([

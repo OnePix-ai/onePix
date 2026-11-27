@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { app, BrowserWindow, session } from "electron";
+import { app, session } from "electron";
 import { renderRequestedPayloadSchema } from "@onepix/contracts";
 import type { StandaloneRenderDependencies, StandaloneRenderPort } from "@onepix/node-engine/standalone";
 
@@ -9,11 +9,11 @@ import {
   createRenderWindowExecutor,
   createVerifiedRenderBootstrapFactory,
   RenderWindowPool,
-  type RenderBrowserWindowLike,
   type RenderCapture,
   type RenderSessionLike,
 } from "./render-window/index.js";
 import { registryScope } from "./render-window/bridge.js";
+import { createElectronRenderBrowserWindow } from "./render-window/electron-window.js";
 import { resolveRendererRoot } from "./renderer-root.js";
 
 export async function createDesktopCliRenderer(
@@ -25,9 +25,7 @@ export async function createDesktopCliRenderer(
   const executor = createRenderWindowExecutor({
     content,
     createBootstrap: createVerifiedRenderBootstrapFactory({ loader: templateLoader, registry }),
-    createBrowserWindow: options => new BrowserWindow(
-      options as unknown as Electron.BrowserWindowConstructorOptions,
-    ) as unknown as RenderBrowserWindowLike,
+    createBrowserWindow: createElectronRenderBrowserWindow,
     registry,
     renderHost,
     sessionFromPartition: (partition, options) =>

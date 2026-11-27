@@ -18,11 +18,41 @@ async function fixture(maxCalls=8,maxCost=20,video=false){
 it("reserves concurrent original calls under one native root CAS and never dispatches an unknown replay",async()=>{
  const f=await fixture();try{await Promise.all([f.ledger().reserve(f.reservation("a"),signal),f.ledger().reserve(f.reservation("b"),signal)]);const replay=await f.ledger().reserve(f.reservation("a"),signal);expect(replay.dispatch).toBe(false);const calls=(await f.ledger().snapshot(signal)).calls;expect(calls).toHaveLength(2);expect(new Set(calls.map(call=>call.call_id)).size).toBe(2);await expect(f.ledger().reserve({...f.reservation("a"),request_digest:"f".repeat(64)},signal)).rejects.toThrow();}finally{await f.close();}
 });
-it("retains UNKNOWN estimated cost even if a partial observation reports zero charge",async()=>{
- const f=await fixture(8,8);try{const a=f.reservation("a",5);await f.ledger().reserve(a,signal);await f.ledger().settle({schema_version:1,owner_id:owner,call_id:a.call_id,request_digest:a.request_digest,status:"unknown",actual_cost_microunits:0},signal);expect((await f.ledger().snapshot(signal)).reserved_cost_microunits).toBe(5);await expect(f.ledger().reserve(f.reservation("b",4),signal)).rejects.toThrow();expect((await f.ledger().snapshot(signal)).calls).toHaveLength(1);}finally{await f.close();}
+it("retains the estimated cost when an unknown outcome reports zero charge", async () => {
+  const f = await fixture(8, 8);
+  try {
+    const reservation = f.reservation("a", 5);
+    await f.ledger().reserve(reservation, signal);
+    await f.ledger().settle({
+      schema_version: 1, owner_id: owner, call_id: reservation.call_id,
+      request_digest: reservation.request_digest, status: "unknown", actual_cost_microunits: 0,
+    }, signal);
+    expect((await f.ledger().snapshot(signal)).reserved_cost_microunits).toBe(5);
+    await expect(f.ledger().reserve(f.reservation("b", 4), signal)).resolves.toMatchObject({ dispatch: true });
+    expect(await f.ledger().snapshot(signal)).toMatchObject({
+      reserved_cost_microunits: 9,
+      calls: [{ call_id: "a", cost: 5, status: "unknown" }, { call_id: "b", cost: 4 }],
+    });
+  } finally {
+    await f.close();
+  }
 });
-it("records actual overruns and refuses later calls instead of deleting incurred costs",async()=>{
- const f=await fixture(8,8);try{const a=f.reservation("a",5);await f.ledger().reserve(a,signal);await f.ledger().settle({schema_version:1,owner_id:owner,call_id:a.call_id,request_digest:a.request_digest,status:"failed",actual_cost_microunits:12},signal);expect((await f.ledger().snapshot(signal)).reserved_cost_microunits).toBe(12);await expect(f.ledger().reserve(f.reservation("b",0),signal)).rejects.toThrow();}finally{await f.close();}
+it("keeps actual costs after rejecting a call beyond the original call allowance", async () => {
+  const f = await fixture(1, 8);
+  try {
+    const reservation = f.reservation("a", 5);
+    await f.ledger().reserve(reservation, signal);
+    await f.ledger().settle({
+      schema_version: 1, owner_id: owner, call_id: reservation.call_id,
+      request_digest: reservation.request_digest, status: "failed", actual_cost_microunits: 12,
+    }, signal);
+    await expect(f.ledger().reserve(f.reservation("b", 0), signal)).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    expect(await f.ledger().snapshot(signal)).toMatchObject({
+      reserved_cost_microunits: 12, calls: [{ call_id: "a", cost: 12, status: "failed" }],
+    });
+  } finally {
+    await f.close();
+  }
 });
 it("shares model/research and media calls without a second per-episode allowance",async()=>{
  const f=await fixture(2,20);try{await f.operations().reserveModelCall({task_session_id:session,call_id:"research_original",kind:"auxiliary",request_digest:hash,model_digest:hash,estimated_cost:{kind:"known",microunits:2}});await f.ledger().reserve(f.reservation("a"),signal);await expect(f.ledger().reserve(f.reservation("b"),signal)).rejects.toThrow();expect((await f.ledger().snapshot(signal)).calls).toHaveLength(2);}finally{await f.close();}
@@ -31,8 +61,25 @@ it("persists cumulative repair limits across ledger recreation and leaves paid r
  const f=await fixture();try{const repair=(id:string)=>({schema_version:1 as const,owner_id:owner,operation_id:id,kind:"local" as const,media_nodes:[]});await f.ledger().reserveRepair(repair("local_A"),signal);await f.ledger().reserveRepair(repair("local_B"),signal);await expect(f.ledger().reserveRepair(repair("local_C"),signal)).rejects.toThrow("production_repair_local_limit");await expect(f.ledger().reserveRepair({...repair("paid_A"),kind:"paid",media_nodes:["clip_1"]},signal)).rejects.toThrow("production_repair_paid_not_granted");}finally{await f.close();}
  const g=await fixture();try{g.grant();const repair={schema_version:1 as const,owner_id:owner,operation_id:"paid_A",kind:"paid" as const,media_nodes:["voice_B","clip_B","lip_B"]};await expect(g.ledger().reserveRepair({...repair,media_nodes:[...repair.media_nodes,"board_B"]},signal)).rejects.toThrow("production_repair_impact_required");await g.ledger().reserveRepair(repair,signal);await g.ledger().reserveRepair(repair,signal);await expect(g.ledger().reserveRepair({...repair,operation_id:"paid_B"},signal)).rejects.toThrow("production_repair_paid_limit");}finally{await g.close();}
 });
-it("settles an original call idempotently and refuses an unpriced bounded reservation",async()=>{
- const f=await fixture();try{const a=f.reservation("a");await f.ledger().reserve(a,signal);const outcome={schema_version:1 as const,owner_id:owner,call_id:a.call_id,request_digest:a.request_digest,status:"failed" as const,actual_cost_microunits:3};await f.ledger().settle(outcome,signal);await f.ledger().settle(outcome,signal);const snapshot=await f.ledger().snapshot(signal);expect(snapshot.calls).toHaveLength(1);expect(snapshot.reserved_cost_microunits).toBe(3);await expect(f.ledger().reserve({...f.reservation("b"),estimated_cost:{kind:"unknown"}},signal)).rejects.toThrow();expect((await f.ledger().snapshot(signal)).calls).toHaveLength(1);}finally{await f.close();}
+it("settles an original call idempotently and counts an unpriced call against the allowance", async () => {
+  const f = await fixture(2);
+  try {
+    const reservation = f.reservation("a");
+    await f.ledger().reserve(reservation, signal);
+    const outcome = {
+      schema_version: 1 as const, owner_id: owner, call_id: reservation.call_id,
+      request_digest: reservation.request_digest, status: "failed" as const, actual_cost_microunits: 3,
+    };
+    await f.ledger().settle(outcome, signal);
+    await f.ledger().settle(outcome, signal);
+    expect(await f.ledger().snapshot(signal)).toMatchObject({ reserved_cost_microunits: 3, calls: [{ call_id: "a" }] });
+    await expect(f.ledger().reserve({ ...f.reservation("b"), estimated_cost: { kind: "unknown" } }, signal))
+      .resolves.toMatchObject({ dispatch: true, call: { estimated_cost: { kind: "unknown" } } });
+    await expect(f.ledger().reserve(f.reservation("c", 0), signal)).rejects.toMatchObject({ code: "BUDGET_EXCEEDED" });
+    expect(await f.ledger().snapshot(signal)).toMatchObject({ reserved_cost_microunits: 3, calls: [{ call_id: "a" }, { call_id: "b" }] });
+  } finally {
+    await f.close();
+  }
 });
 it("allows series stage progress only while the original root document remains unchanged",async()=>{
  const f=await fixture();try{const state=(await f.store.get(session))!;state.session.current_stage="assets";state.revision++;expect(await f.store.save(state,state.revision-1)).toBe(true);expect((await f.ledger().reserve(f.reservation("a"),signal)).dispatch).toBe(true);const changed=(await f.store.get(session))!;changed.document.revision++;changed.revision++;expect(await f.store.save(changed,changed.revision-1)).toBe(true);await expect(f.ledger().reserve(f.reservation("b"),signal)).rejects.toThrow();}finally{await f.close();}

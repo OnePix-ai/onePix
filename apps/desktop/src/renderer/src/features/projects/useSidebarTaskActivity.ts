@@ -1,10 +1,10 @@
-import {
-  projectTaskSessionActivity,
-  type HistoryTaskSummaryV1,
-  type TaskSessionActivityEventV1,
-  type TaskSessionDetailViewV1,
-  type TaskSessionSummaryViewV1,
+import type {
+  HistoryTaskSummaryV1,
+  TaskSessionActivityEventV1,
+  TaskSessionDetailViewV1,
+  TaskSessionSummaryViewV1,
 } from "@onepix/contracts";
+import { projectTaskSessionActivity } from "@onepix/contracts/task-session-activity";
 import { taskSessionIdSchema } from "@onepix/domain";
 import { useCallback, useEffect, useState } from "react";
 import { z } from "zod";

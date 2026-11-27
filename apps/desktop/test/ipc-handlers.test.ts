@@ -701,7 +701,7 @@ const {
 const PROVIDER_RENDERER_PROFILE = {
   ...SAFE_PROVIDER_RENDERER_FIELDS,
   models: SAFE_PROVIDER_RENDERER_FIELDS.models.map((model) => ({
-    ...model, planning_capability: "unknown" as const,
+    ...model, planning_capability: "unknown" as const, image_probe_state: "unknown" as const,
     planning_verification_key:expect.stringMatching(/^[a-f0-9]{64}$/u),
     planning_configurations:{
       auto: {
@@ -3369,7 +3369,7 @@ describe("registerIpcHandlers", () => {
     expect(JSON.stringify(response)).not.toContain("provider-api-key");
   });
 
-  it("requires explicit one-call authorization and a protected sender for exact model capability probes", async () => {
+  it("requires explicit authorization and a protected sender for exact model capability probes", async () => {
     const harness = createHarness({ ready: true });
     const calls: unknown[] = [];
     const result = {
@@ -3380,22 +3380,25 @@ describe("registerIpcHandlers", () => {
         reason: "verified-json-object" as const, schema_version: 1 as const, source: "probe" as const, state: "supported" as const,
       },
     };
-    harness.dependencies.providerConfiguration.probeModelCapabilities = async (profileId, modelId, signal, reuseVerified) => {
-      calls.push({ profileId, modelId, signal, reuseVerified }); return result;
+    harness.dependencies.providerConfiguration.probeModelCapabilities = async (profileId, modelId, signal, reuseVerified, _config, includeVision) => {
+      calls.push({ profileId, modelId, signal, reuseVerified, includeVision }); return result;
     };
     registerIpcHandlers(harness.dependencies);
     const probe = handlerFor(harness, ipcChannels.providerModelCapabilityProbe);
     const request = { probe_authorization: { allow_unknown_cost: true, max_calls: 1 }, model_id: "selected-model", profile_id: PROVIDER_PROFILE_ID, schema_version: 1 };
     for (const invalid of [
       { ...request, probe_authorization: undefined },
-      { ...request, probe_authorization: { allow_unknown_cost: true, max_calls: 2 } },
+      { ...request, probe_authorization: { allow_unknown_cost: false, max_calls: 1 } },
+      { ...request, probe_authorization: { allow_unknown_cost: true, max_calls: 3 } },
       { ...request, observation: result.observation },
       { ...request, endpoint: { origin: "https://untrusted.example" } },
     ]) await expect(probe(harness.event, invalid)).resolves.toMatchObject({ ok: false });
     await expect(probe({ sender: harness.sender }, request)).resolves.toMatchObject({ ok: false });
     expect(calls).toEqual([]);
     await expect(probe(harness.event, request)).resolves.toEqual({ ok: true, value: result });
-    expect(calls).toEqual([{ profileId: PROVIDER_PROFILE_ID, modelId: "selected-model", signal: expect.any(AbortSignal), reuseVerified: false }]);
+    expect(calls).toStrictEqual([{ profileId: PROVIDER_PROFILE_ID, modelId: "selected-model", signal: expect.any(AbortSignal), reuseVerified: false, includeVision: undefined }]);
+    await expect(probe(harness.event, { ...request, probe_authorization: { allow_unknown_cost: true, max_calls: 2 } })).resolves.toEqual({ ok: true, value: result });
+    expect(calls.at(-1)).toMatchObject({ includeVision: true });
     await expect(probe(harness.event, { ...request, reuse_verified: true })).resolves.toEqual({ ok: true, value: result });
     expect(calls.at(-1)).toMatchObject({ reuseVerified: true });
   });

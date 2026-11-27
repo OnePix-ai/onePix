@@ -157,10 +157,9 @@ import {
   createRenderWindowExecutor,
   createVerifiedRenderBootstrapFactory,
   type MainBridgeMessagePort,
-  type RenderBrowserWindowLike,
-  type RenderBrowserWindowOptions,
   type RenderSessionLike,
 } from "./render-window/index.js";
+import { createElectronRenderBrowserWindow } from "./render-window/electron-window.js";
 import {
   installSessionPolicy,
   isTrustedAppDocumentUrl,
@@ -2048,14 +2047,6 @@ function createElectronBrowserWindowInstance(options: BrowserWindowOptions, boun
       },
     },
   };
-}
-
-function createElectronRenderBrowserWindow(
-  options: RenderBrowserWindowOptions,
-): RenderBrowserWindowLike {
-  return new BrowserWindow(
-    options as unknown as Electron.BrowserWindowConstructorOptions,
-  ) as unknown as RenderBrowserWindowLike;
 }
 
 function createElectronRenderBridgeChannel(): {

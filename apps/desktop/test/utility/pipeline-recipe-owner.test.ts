@@ -26,7 +26,10 @@ it("uses verified empty recipe text to suppress visible titles and captions whil
     frames: [{ index: 0, narration: "Generated storyboard prose", visual: { artifact }, graphicCaption: true }], sources: [{ artifact }], bgm: { mode: "none", music: null, volume: 0 }, inventory: [],
   };
   const fallback = buildAuthoredWork({ ...facts, recipes: omitted });
-  expect(creationSceneText(fallback, fallback.shots[0]!)).toEqual({ title: null, caption: "Generated storyboard prose", roles: ["caption"] });
+  expect(creationSceneText(fallback, fallback.shots[0]!)).toEqual({
+    title: null, caption: "Generated storyboard prose", roles: ["caption"],
+    text: [{ role: "caption", content: "Generated storyboard prose", start_frame: 0, duration_frames: 150 }],
+  });
   const original = structuredClone(fallback);
   delete original.shots[0]!.caption;
   delete original.shots[0]!.recipe;
@@ -35,7 +38,7 @@ it("uses verified empty recipe text to suppress visible titles and captions whil
   expect(result.brief.title).toBe("Preserve this metadata title");
   expect(result.shots[0]).toMatchObject({ locked: { caption: true } });
   expect(result.shots[0]!.caption).toBeUndefined();
-  expect(creationSceneText(result, result.shots[0]!)).toEqual({ title: null, caption: null, roles: [] });
+  expect(creationSceneText(result, result.shots[0]!)).toEqual({ title: null, caption: null, roles: [], text: [] });
 });
 it("binds a supported caption recipe to exact packaged content and explicit title/text", async () => {
   const resolver = new recipes.PipelineRecipeOwner(new ImmutableTemplateBundleLoader(resolve("resources")));
@@ -65,6 +68,6 @@ it("prepares the real short-drama caption bundle through the shared original com
 
 it("does not opt a work metadata title into visible text when no presentation recipe was selected",()=>{
  const document={brief:{title:"Pip与Posy公园拍球"},timeline:{clips:[{shot_id:"first"}]},shots:[{id:"first"},{id:"second"}]} as never;
- expect(creationSceneText(document,{id:"first"} as never)).toEqual({title:null,caption:null,roles:[]});
- expect(creationSceneText(document,{id:"second"} as never)).toEqual({title:null,caption:null,roles:[]});
+ expect(creationSceneText(document,{id:"first"} as never)).toEqual({title:null,caption:null,roles:[],text:[]});
+ expect(creationSceneText(document,{id:"second"} as never)).toEqual({title:null,caption:null,roles:[],text:[]});
 });

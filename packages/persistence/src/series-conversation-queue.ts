@@ -52,7 +52,13 @@ function withoutRevisions(value: QueueRequest) {
 
 /** Native queue. The small index is published first so a crash can only leave a discoverable, empty reservation. */
 export class FileSeriesConversationQueue<T extends QueueRequest> {
-  constructor(private readonly root: string, private readonly parseRequest: (value: unknown) => T) {}
+  private readonly root: string;
+  private readonly parseRequest: (value: unknown) => T;
+
+  constructor(root: string, parseRequest: (value: unknown) => T) {
+    this.root = root;
+    this.parseRequest = parseRequest;
+  }
 
   private parse(raw: unknown): SeriesConversationQueueRecord<T> {
     const {request, execution_request, ...entry} = recordSchema.parse(raw);

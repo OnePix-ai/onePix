@@ -439,7 +439,11 @@ describe("Deterministic core import scanner", () => {
       pngjs: "7.0.0",
       zod: "4.4.3",
     });
-    expect(media.exports).toEqual({ ".": "./src/index.ts", "./node": "./src/node/index.ts" });
+    expect(media.exports).toEqual({
+      ".": "./src/index.ts",
+      "./node": "./src/node/index.ts",
+      "./node/ffmpeg-runtime": "./src/node/ffmpeg-runtime.ts",
+    });
     expect(resources.dependencies).toEqual({
       "@onepix/application": "workspace:*",
       "@onepix/domain": "workspace:*",
@@ -460,10 +464,15 @@ describe("Deterministic core import scanner", () => {
     expect(modelPorts.exports).toEqual({
       ".": "./src/index.ts",
       "./provider-profile-id": "./src/provider/profile-id.ts",
-      "./image-configuration": "./src/generation/image-configuration.ts",
       "./text-reasoning": "./src/generation/reasoning.ts",
+      "./direct-video-configuration": "./src/generation/direct-video-configuration.ts",
       "./speech-configuration": "./src/speech/configuration.ts",
+      "./image-configuration": "./src/generation/image-configuration.ts",
       "./provider-snapshot-id": "./src/provider/snapshot-id.ts",
+      "./provider-capability-evidence": "./src/provider/capability-evidence.ts",
+      "./provider-failure": "./src/provider/failure.ts",
+      "./provider-request-timeouts": "./src/provider/request-timeouts.ts",
+      "./text-output-diagnostic": "./src/generation/output-diagnostic.ts",
     });
   });
 });

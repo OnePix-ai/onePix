@@ -70,7 +70,7 @@ async function setup() {
   return { root, inventory, repository, knowledge, catalog };
 }
 
-async function assertJoinedPublications(target?: ResourceIdentity) {
+async function assertJoinedPublications(target?: ResourceIdentity, controller?: AbortController) {
   if (!fixtureRoot) throw Error("An original observed fixture is required");
   const root = join(fixtureRoot, `joined-${randomUUID()}`);
   await mkdir(root);
@@ -91,11 +91,14 @@ async function assertJoinedPublications(target?: ResourceIdentity) {
       await (index === 0 ? firstGate : secondGate);
       const result = await original.apply(this, args);
       unwrapResource(result); sealed++;
-      if (index === 0) throw failure;
+      if (index === 0) {
+        if (!controller) throw failure;
+        controller.abort(failure);
+      }
       return result;
     } finally { active--; if (index === 0) firstFailed(); }
   });
-  const pending = loadPackagedCreationResources({ root, resourcesRoot: resolve("resources") });
+  const pending = loadPackagedCreationResources({ root, resourcesRoot: resolve("resources"), ...(controller ? { signal: controller.signal } : {}) });
   const outcome = pending.then(value => { settled = true; return { value }; }, error => { settled = true; return { error }; });
   try {
     await entered; await new Promise<void>(resolve => setImmediate(resolve));
@@ -106,10 +109,11 @@ async function assertJoinedPublications(target?: ResourceIdentity) {
     releaseFirst(); releaseSecond();
     const result = await outcome;
     spy.mockRestore();
-    expect(result).toEqual({ error: failure }); expect(active).toBe(0); expect(sealed).toBe(started); expect(started).toBeLessThanOrEqual(2);
+    expect(result).toHaveProperty("error", failure); expect(active).toBe(0); expect(sealed).toBe(started); expect(started).toBeLessThanOrEqual(2);
   }
 }
 it("joins both in-flight attachment publications before rejecting a packaged document", () => assertJoinedPublications());
+it("joins the admitted attachment pair and starts no further publications after cancellation", () => assertJoinedPublications(undefined, new AbortController()));
 it("joins skill content and provenance before rejecting without publishing later batches", async () => {
   const shipped = await loadCompiledAgentSkills(resolve("resources"));
   const bundle = shipped.bundles.find(bundle => bundle.files.filter(file => file.path !== "SKILL.md").length === 1 && bundle.manifest.dependencies.skills.length === 0);

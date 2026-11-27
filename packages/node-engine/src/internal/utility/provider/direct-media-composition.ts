@@ -1,4 +1,3 @@
-import type { WaveSpeedUploadAuthority } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import type {
   ProviderConfigSnapshot,
   SafeProviderProfileV4,
@@ -50,6 +49,7 @@ import type {
 import type {
   UtilityDirectMediaRecoveryDiscovery,
 } from "./direct-media-recovery.js";
+import type { WaveSpeedUploadAuthority } from "./direct-media-resources.js";
 
 export interface UtilityDirectMediaCompositionDependencies {
   readonly transcription?: Pick<ArkAgentPlanAsrAdapterDependencies,"audio_source"|"transport">;

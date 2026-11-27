@@ -166,6 +166,7 @@ describe("desktop toolchain", () => {
     const preloadInputs = electronViteConfig.preload?.build?.rollupOptions?.input;
     const rendererInputs = electronViteConfig.renderer?.build?.rollupOptions?.input;
     expect(normalizeInputs(mainInputs)).toEqual({
+      "agent-cli-chromium": "apps/desktop/src/main/agent-cli-chromium.ts",
       index: "apps/desktop/src/main/index.ts",
       utility: "apps/desktop/src/utility/index.ts",
     });

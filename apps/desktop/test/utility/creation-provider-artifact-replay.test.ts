@@ -28,14 +28,18 @@ it.each([["speech",false],["image",false],["video",false],["speech",true],["spee
   const overlap=canonical==="overlap";let writes=0,begin!:()=>void,finish!:()=>void;
   const allEntered=new Promise<void>(resolve=>{begin=resolve;}),allWritten=new Promise<void>(resolve=>{finish=resolve;});
   const publish=async()=>{const sequence=++dispatches;if(overlap){if(dispatches===2)begin();await allEntered;}
-   const kind=capability==="speech"?"audio":capability,id=canonical?`art_${String(sequence).padStart(26,"0")}`:`art_${(freshDuplicate?"b":"a").repeat(26)}`,record=await artifacts.put({task_id:taskId,kind,path:canonical?`speech/${id}.wav`:freshDuplicate?`assets/fresh-${sequence}.${kind}`:`assets/original.${kind}`,bytes:new Uint8Array([1,2,3,4])}),artifact=artifactRefSchema.parse({schema_version:1,task_id:taskId,id,kind,digest:record.sha256});
+   const kind=capability==="speech"?"audio":capability,id=canonical?`art_${String(sequence).padStart(26,"0")}`:`art_${(freshDuplicate?"b":"a").repeat(26)}`;
+   const extension={speech:"wav",image:"png",video:"mp4"}[capability];
+   const canonicalPath=`${capability==="speech"?"speech":"media"}/${id}.${extension}`;
+   const path=capability==="speech"&&!canonical?`assets/${freshDuplicate?`fresh-${sequence}`:"original"}.wav`:canonicalPath;
+   const record=await artifacts.put({task_id:taskId,kind,path,bytes:new Uint8Array([1,2,3,4])}),artifact=artifactRefSchema.parse({schema_version:1,task_id:taskId,id,kind,digest:record.sha256});
    if(overlap){if(++writes===2)finish();await allWritten;}
    const adapter=snapshot.profiles[0]!.models[0]!.adapter;
    abortAfterPublish?.abort();
    return capability==="speech"?{adapter,artifact,diagnostics:[],duration_seconds:1,channels:1,sample_rate:24000,format:"wav" as const}:{adapter,artifact,diagnostics:[],task_id:taskId,width:32,height:32,mime_type:capability==="image"?"image/png":"video/mp4",...(capability==="video"?{duration_seconds:1}:{})};};
   const freshHost=(invalidStore?:"bytes"|"ambiguous")=>{
    const manifest=new StandardArtifactManifestRegistry(),lease={snapshot,snapshot_id:snapshot.snapshot_id,defaults:snapshot.defaults,catalog:snapshot.profiles.flatMap(profile=>profile.models.map(model=>({model,profile_id:profile.profile_id}))),workflow_catalog:[],release(){},videoInputRoles:()=>[],resolveSpeech:()=>({synthesize:publish}),resolveImage:()=>({generate:publish}),resolveVideo:()=>({generate:publish})} as unknown as ProviderRegistryLease;
-   const store=invalidStore?{get:(id:string,path:Parameters<typeof artifacts.get>[1])=>artifacts.get(id,path),list:async(id:string)=>{const records=await artifacts.list(id);return invalidStore==="ambiguous"?[...records,artifactRecordSchema.parse({...records[0],path:"assets/ambiguous.bin"})]:records;},getVerified:invalidStore==="bytes"?async()=>new Uint8Array([9,9,9,9]):(record:Parameters<typeof artifacts.getVerified>[0])=>artifacts.getVerified(record)}:artifacts;
+   const store=invalidStore?{get:(id:string,path:Parameters<typeof artifacts.get>[1])=>artifacts.get(id,path),list:async(id:string)=>{const records=await artifacts.list(id);return invalidStore==="ambiguous"?[...records,...records.slice(0,1)]:records;},getVerified:invalidStore==="bytes"?async()=>new Uint8Array([9,9,9,9]):(record:Parameters<typeof artifacts.getVerified>[0])=>artifacts.getVerified(record)}:artifacts;
    const accounting=createCreationProviderAccounting({entry:()=>entry,resources,originalArtifacts:{store,manifest}});
    const recorder=new TaskResourceUsageRecorder({clock:{now:()=>1},epoch_id:`task_usage_epoch_${String(++hostNumber).padStart(26,"0")}`,store:new FsTaskResourceUsageStore(tasksRoot)});
    const wrapped=createTaskResourceUsageProviderHost({accounting,recorder,host:{retainCurrent:()=>lease,retainAgentCurrent:()=>lease,restore:async()=>lease}}).retainCurrent();

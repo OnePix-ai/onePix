@@ -1,5 +1,6 @@
 import { z } from "zod";
-import {providerLocalConfigurationIssueSchema,textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "@onepix/model-ports";
+import { providerLocalConfigurationIssueSchema } from "@onepix/domain";
+import { textGenerationOutputDiagnosticV1Schema, type TextGenerationOutputDiagnosticV1 } from "@onepix/model-ports/text-output-diagnostic";
 import { agentPlanningFeedbackV1Schema,type AgentPlanningFeedbackV1 } from "./planning-feedback.js";
 
 export const agentPlanningFailureStageSchema = z.enum([

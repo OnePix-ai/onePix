@@ -19,6 +19,7 @@ export interface DesktopCreationResourceSourcesOptions {
   readonly resourcesRoot: string;
   readonly now: () => string;
   readonly signal: AbortSignal;
+  readonly deferredKnowledgeSignal?: AbortSignal;
   readonly policyKeys: { readonly knowledge: string; readonly style: string; readonly skill: string };
 }
 
@@ -29,7 +30,7 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
   const readiness = createPackagedResourceReadiness();
   let recordedReadiness: DesktopSystemResourceAvailabilityReader | undefined;
   let initialized = false;
-  const inventory = await loadPackagedCreationResources({ root: options.root, resourcesRoot: options.resourcesRoot, state: async ref =>
+  const inventory = await loadPackagedCreationResources({ root: options.root, resourcesRoot: options.resourcesRoot, signal: options.signal, state: async ref =>
     await readiness.read(ref) ?? (initialized ? await recordedReadiness?.read(ref) : undefined) });
   // Historical pins are prepared explicitly under the current policy. Reading
   // their original receipt cannot borrow a current head's startup validation.
@@ -46,10 +47,30 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
   const ownerDependencies = Object.freeze({ knowledge: dependencies("knowledge", knowledgeResourceBodySchema), skill: dependencies("skill", skillResourceBodySchema), style: dependencies("style", styleSourceBodySchema) });
   const index = new FileKnowledgeProjectionStore({ root: join(options.root, `knowledge-index-${policies.knowledge}`), files: inventory.files });
   const knowledge = new KnowledgeResourceOwner({ ...ownerDependencies.knowledge, files: inventory.files, projections: index });
-  await readiness.initialize({ ...options, inventory, knowledge, index, styles:ownerDependencies.style.repository, files:inventory.files });
+  const readinessOptions = { ...options, inventory, knowledge, index, styles: ownerDependencies.style.repository, files: inventory.files };
+  await readiness.initialize(readinessOptions, options.deferredKnowledgeSignal ? "non-knowledge" : "all");
+  options.signal.throwIfAborted();
   initialized = true;
-  await refreshBuiltinStyleDefaults({ root: options.root, headers: await inventory.headers(), dependencies: ownerDependencies.style, now: options.now });
-  const catalog = new FileResourceCatalog({ root: options.root, system: () => inventory.headers(), describe: describeResource, readKnowledge: async (context, ref) => {
+  await refreshBuiltinStyleDefaults({ root: options.root, headers: await inventory.headers("style"), dependencies: ownerDependencies.style, now: options.now });
+  options.signal.throwIfAborted();
+  let pendingKnowledge: Promise<void> | undefined;
+  const ensureKnowledge = async () => {
+    const signal = options.deferredKnowledgeSignal;
+    if (!signal) return;
+    if (!pendingKnowledge) {
+      const attempt = readiness.initialize({ ...readinessOptions, signal }, "knowledge");
+      pendingKnowledge = attempt;
+      void attempt.catch(() => { if (pendingKnowledge === attempt) pendingKnowledge = undefined; });
+    }
+    await pendingKnowledge;
+  };
+  const settleKnowledge = async () => {
+    if (pendingKnowledge) await Promise.allSettled([pendingKnowledge]);
+  };
+  const catalog = new FileResourceCatalog({ root: options.root, system: async () => {
+    await ensureKnowledge();
+    return inventory.headers();
+  }, describe: describeResource, readKnowledge: async (context, ref) => {
     const content = unwrapResource(await ownerDependencies.knowledge.repository.readRevision(context, ref));
     if (!content) throw Error("recovery_required");
     return content.body;
@@ -75,5 +96,5 @@ export async function createDesktopCreationResourceSources(options: DesktopCreat
     }
     return {trials:results,issues:[]};
   }});
-  return Object.freeze({ readiness:Object.freeze({read:readiness.read,assert:readiness.assert}), skillTrials, inventory, policies: Object.freeze(policies), ownerDependencies, knowledge, repositories, catalog, files: inventory.files, digests, bytesDigest, toolkit });
+  return Object.freeze({ ensureKnowledge, settleKnowledge, readiness:Object.freeze({read:readiness.read,assert:readiness.assert}), skillTrials, inventory, policies: Object.freeze(policies), ownerDependencies, knowledge, repositories, catalog, files: inventory.files, digests, bytesDigest, toolkit });
 }
