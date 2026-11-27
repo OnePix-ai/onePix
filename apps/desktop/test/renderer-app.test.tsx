@@ -1902,11 +1902,7 @@ describe("Standard Quick Create", () => {
     const codex = await dialog.findByRole("checkbox", { name: "Codex" });
     const claude = dialog.getByRole("checkbox", { name: "Claude Code" });
     const cursor = dialog.getByRole("checkbox", { name: "Cursor" });
-    const doubao = dialog.getByRole("checkbox", {
-      name: "豆包工作",
-      description: "Import in the Agent",
-    });
-    expect(doubao).toHaveProperty("disabled", true);
+    expect(dialog.queryByRole("checkbox", { name: "豆包工作" })).toBeNull();
     expect(dialog.getAllByText("Installed")).toHaveLength(1);
     await user.click(codex);
     await user.click(claude);
@@ -3745,7 +3741,7 @@ describe("Standard Quick Create", () => {
     workbench.unmount();
   });
 
-  it("keeps the result policy read-only when the endpoint changes", async () => {
+  it("omits result-policy editing when a text-only provider endpoint changes", async () => {
     const harness = createApiHarness();
     harness.providerList.mockResolvedValueOnce([CONFIGURED_PROVIDER_PROFILE]);
     harness.providerUpsert.mockResolvedValueOnce({
@@ -3767,12 +3763,14 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Base URL"),
       "https://new-api.example",
     );
-    expect(screen.getByLabelText("Result origins")).toHaveProperty("readOnly", true);
+    expect(screen.queryByLabelText("Result origins")).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
 
     await screen.findByText("Provider saved");
     expect(harness.providerUpsert.mock.calls[0]![0])
       .not.toHaveProperty("result_origins");
+    expect(harness.providerUpsert.mock.calls[0]![0])
+      .not.toHaveProperty("result_sources");
     workbench.unmount();
   });
 
@@ -3926,7 +3924,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByLabelText("Base URL")).toHaveProperty("readOnly", true);
     expect(screen.getByLabelText("Proxy URL (optional)")).toHaveProperty(
       "readOnly",
-      true,
+      false,
     );
     await userEvent.click(screen.getByRole("button", {
       name: "Refresh workflows",
@@ -4207,12 +4205,18 @@ describe("Standard Quick Create", () => {
 
   it("keeps RunningHub fields, refresh, test, and save in one keyboard sequence", async () => {
     const harness = createApiHarness();
-    harness.providerList.mockResolvedValueOnce([RUNNINGHUB_PROFILE]);
+    harness.providerList.mockResolvedValueOnce([{
+      ...RUNNINGHUB_PROFILE,
+      result_sources: { origins: ["https://www.runninghub.cn"], provider_managed: false },
+    }]);
     const workbench = renderSettingsWorkbench(harness);
     const row = await screen.findByRole("button", {
       name: "RunningHub Workflows",
     });
     await userEvent.click(row);
+    const resultOrigins = within(screen.getByRole("group", { name: "Result origins" }));
+    expect(resultOrigins.getByText("https://www.runninghub.cn")).toBeDefined();
+    expect(resultOrigins.queryByRole("textbox")).toBeNull();
 
     const orderedControls = [
       screen.getByLabelText("Alias"),
@@ -4220,7 +4224,6 @@ describe("Standard Quick Create", () => {
       screen.getByLabelText("Timeout (ms)"),
       screen.getByLabelText("Concurrency"),
       screen.getByLabelText("Proxy URL (optional)"),
-      screen.getByLabelText("Result origins"),
       screen.getByLabelText("API key"),
       screen.getByRole("button", { name: "Refresh workflows" }),
       screen.getByRole("button", { name: "Validate RunningHub Workflows" }),

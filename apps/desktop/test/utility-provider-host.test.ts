@@ -1724,10 +1724,10 @@ describe("UtilityProviderHost", () => {
     },
     {
       body: new TextEncoder().encode(JSON.stringify({
-        data: [{ id: "model-a", object: "model", owner: "unreviewed" }],
+        data: [{ id: "gpt-4.1-mini", object: "unexpected" }],
         object: "list",
       })),
-      label: "an entry with an unreviewed field",
+      label: "an entry with a malformed object type",
     },
   ])("rejects $label and leaves the last valid active catalog unchanged", async ({ body }) => {
     const index = NAMED_LLM_BINDINGS.findIndex(
@@ -1757,6 +1757,53 @@ describe("UtilityProviderHost", () => {
       profile.models[0]!.model_id,
     ]);
     lease.release();
+  });
+
+  it("strips unreviewed model metadata and leaves the active catalog unchanged", async () => {
+    const index = NAMED_LLM_BINDINGS.findIndex(
+      ({ provider_id }) => provider_id === "openai",
+    );
+    const profile = namedLlmProfile(index, true);
+    const active = createProviderConfigSnapshot({
+      defaults: {},
+      profiles: [profile],
+      revision: 76,
+      agent_defaults: {},
+      schema_version: 6,
+    });
+    const modelId = "gpt-4.1-mini";
+    const http = new ScriptedHttp();
+    http.operation = async () => ({
+      body: new TextEncoder().encode(JSON.stringify({
+        data: [{
+          id: modelId,
+          object: "model",
+          owner: "unreviewed",
+          capabilities: ["vision"],
+          context_window_tokens: 999_999,
+        }],
+        object: "list",
+      })),
+      headers: {},
+      status: 200,
+    });
+    const { host } = hostHarness({ http });
+    await host.applyStartupSnapshot(active);
+
+    await expect(host.refreshModels(profile.profile_id, new AbortController().signal))
+      .resolves.toEqual({
+        models: [{ ...profile.models[0], model_id: modelId }],
+        profile_id: profile.profile_id,
+        stale: false,
+      });
+
+    expect(http.requests).toHaveLength(1);
+    const lease = host.retainCurrent();
+    try {
+      expect(lease.catalog.map(({ model }) => model)).toEqual(profile.models);
+    } finally {
+      lease.release();
+    }
   });
 
   it("honors a pre-aborted refresh without issuing the reviewed models request", async () => {

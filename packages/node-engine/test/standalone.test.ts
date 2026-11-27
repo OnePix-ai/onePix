@@ -1,5 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { mkdtemp, mkdir } from "node:fs/promises";
+import { mkdtemp, mkdir, readdir, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { taskSessionSchema } from "@onepix/domain";
 import { FilePlanningAttachmentStore, FileTaskSessionStore } from "@onepix/persistence";
@@ -18,6 +19,29 @@ it("requires explicit host installation and never supplies a replacement user ro
  const {standaloneInstallationSchema}=await import("../src/standalone.js");
  expect(standaloneInstallationSchema.safeParse({schema_version:1}).success).toBe(false);
  expect(standaloneInstallationSchema.safeParse({schema_version:1,onePixRoot:"relative/.onepix"}).success).toBe(false);
+});
+
+it("cancels host startup before creating the user layout or acquiring credentials", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "onepix-startup-aborted-")));
+  const controller = new AbortController();
+  const reason = Error("startup_cancelled");
+  controller.abort(reason);
+  const desktopCredentialStorage = vi.fn(async () => { throw Error("credential_storage_touched"); });
+  try {
+    await expect(createStandaloneCreationHost({
+      schema_version: 1,
+      onePixRoot: join(home, ".onepix"),
+      resourcesRoot: resolve("resources"),
+      nativeFsGuardResourcesRoot: resolve(".cache/native-fs-guard"),
+      repositoryRoot: resolve("."),
+      documentRuntimeRoot: resolve("apps/desktop/out/document-runtime"),
+      executionMode: "development",
+    }, { startupSignal: controller.signal, desktopCredentialStorage })).rejects.toBe(reason);
+    expect(desktopCredentialStorage).not.toHaveBeenCalled();
+    expect(await readdir(home)).toEqual([]);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
 });
 
 it("advances a durable planning-ready reply once through its original host request", async () => {
@@ -57,6 +81,7 @@ it.each(["admitted", "missing", "foreign-scope"] as const)(
     };
     const originals: Original[] = [];
     const launches: Promise<ResolvedNativeFsGuardChild>[] = [];
+    let knowledgeLeases = 0;
     let cancelling = false;
     const cancel = (row: Original): Promise<void> => row.cancellation ??= (async () => {
       if (row.closed) return;
@@ -87,6 +112,7 @@ it.each(["admitted", "missing", "foreign-scope"] as const)(
     const originalLaunch = NativeFsGuardResolver.prototype.launchForClient;
     const launch = vi.spyOn(NativeFsGuardResolver.prototype, "launchForClient")
       .mockImplementation(function (this: NativeFsGuardResolver, ...args) {
+        if (args[2].argv.some(value => value.includes("knowledge-index-"))) knowledgeLeases++;
         const pending = (async () => {
           const child = await originalLaunch.apply(this, args);
           // Retain both original terminal promises BEFORE any journal registration await.
@@ -205,8 +231,9 @@ it.each(["admitted", "missing", "foreign-scope"] as const)(
             nativeFsGuardResourcesRoot: resolve(".cache/native-fs-guard", nativeFsGuardTarget(process.platform, process.arch)),
             repositoryRoot: resolve("."), documentRuntimeRoot: resolve("apps/desktop/out/document-runtime"),
             executionMode: "development",
-          });
+          }, { startupSignal: signal });
           signal.throwIfAborted();
+          expect(knowledgeLeases).toBe(0);
           metadata = new FileTaskSessionStore(layout.agentRoot);
           attachments = new FilePlanningAttachmentStore(layout.agentRoot);
           // Current-protocol metadata only; no create command, aggregate, journal or readiness seed.

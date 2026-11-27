@@ -7,6 +7,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {
@@ -620,7 +621,17 @@ describe("HistoryDetail", () => {
     expect(finalVideo.getAttribute("src")).toBe(value.final_media!.url);
     expect(finalVideo.getAttribute("preload")).toBe("metadata");
     expect(finalVideo.autoplay).toBe(false);
-    expect(finalVideo.controls).toBe(true);
+    expect(finalVideo.controls).toBe(false);
+    const videoRegion = within(screen.getByRole("region", { name: "Final video" }));
+    const videoControls = within(videoRegion.getByRole("group", { name: "Video controls" }));
+    const play = vi.spyOn(finalVideo, "play").mockImplementation(async () => { fireEvent.play(finalVideo); });
+    try {
+      await userEvent.click(videoControls.getByRole("button", { name: "Play" }));
+      expect(play).toHaveBeenCalledOnce();
+      expect(videoControls.getByRole("button", { name: "Pause" })).toBeDefined();
+    } finally {
+      play.mockRestore();
+    }
     expect(screen.getByText('{"a":"MP4","z":1}').isConnected).toBe(true);
     expect(screen.getByText("One preview is unavailable").isConnected).toBe(true);
     expect(screen.getByText("A provider operation failed safely").isConnected)
@@ -645,6 +656,8 @@ describe("HistoryDetail", () => {
     await userEvent.click(screen.getByRole("button", { name: "Delete task" }));
     await userEvent.click(screen.getByRole("button", { name: "Back to history" }));
     expect(onSaveVideo).toHaveBeenCalledOnce();
+    await userEvent.click(videoControls.getByRole("button", { name: "Download video" }));
+    expect(onSaveVideo).toHaveBeenCalledTimes(2);
     expect(onExport).toHaveBeenCalledOnce();
     expect(onDelete).toHaveBeenCalledOnce();
     expect(onBack).toHaveBeenCalledOnce();

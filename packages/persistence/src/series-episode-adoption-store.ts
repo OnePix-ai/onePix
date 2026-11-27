@@ -44,7 +44,11 @@ export type SeriesEpisodeAdoptionProposal = z.infer<typeof proposalSchema>;
 
 /** Native CAS appends adoption evidence alongside the original, sealed series journal. */
 export class FileSeriesEpisodeAdoptionStore {
-  constructor(private readonly root: string) {}
+  private readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
 
   load(taskId: string): Promise<SeriesEpisodeAdoptionRecord | undefined> {
     const id = key(taskIdSchema.parse(taskId));

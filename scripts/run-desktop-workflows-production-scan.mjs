@@ -15,7 +15,9 @@ const HISTORY_METHODS = Object.freeze([
   "saveVideo",
 ]);
 const TASK_RESOURCE_METHODS = Object.freeze([
+  "exportSkill",
   "importKnowledge",
+  "importSkill",
   "list",
   "read",
   "resolve",

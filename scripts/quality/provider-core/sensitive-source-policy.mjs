@@ -23,6 +23,7 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/capabilities/probe.ts",
   "packages/provider-adapters/src/capabilities/probe-contract.ts",
   "packages/provider-adapters/src/capabilities/reasoning.ts",
+  "packages/provider-adapters/src/capabilities/vision-probe-image.ts",
   "packages/provider-adapters/src/catalog/index.ts",
   "packages/provider-adapters/src/catalog/profile-template.ts",
   "packages/provider-adapters/src/catalog/provider-templates.ts",

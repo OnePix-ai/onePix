@@ -1,5 +1,6 @@
 import {directVideoConfigurationSchema, type DirectVideoConfiguration} from "@onepix/model-ports/direct-video-configuration";
-import { modelCapabilityStateSchema, type ModelCapabilityState, type VideoGenerationInput } from "@onepix/model-ports";
+import type { VideoGenerationInput } from "@onepix/model-ports";
+import { modelCapabilityStateSchema, type ModelCapabilityState } from "@onepix/model-ports/provider-capability-evidence";
 import { speechConfigurationSchema, type SpeechConfiguration } from "@onepix/model-ports/speech-configuration";
 import { modelContextWindowTokensSchema, modelReasoningCapabilityV1Schema, type ModelReasoningCapabilityV1, textReasoningModeSchema, planningVerificationConfigurationsSchema, type PlanningVerificationConfigurations } from "@onepix/model-ports/text-reasoning";
 import {portableJsonSchemaFromZod} from "./portable-json-schema.js";

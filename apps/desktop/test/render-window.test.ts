@@ -1501,7 +1501,7 @@ describe("RenderWindowPool", () => {
 
     await expect(
       pool.render(
-        { ...request(), timeout_ms: mediaLimits.renderTimeoutMs + 1 },
+        { ...request(), timeout_ms: mediaLimits.maxRenderTimeoutMs + 1 },
         invalidGrant,
         new AbortController().signal,
       ),

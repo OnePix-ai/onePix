@@ -12,7 +12,11 @@ const recordSchema = z.object({
 
 /** Only the native resume entry can reserve a successor for a terminal series. */
 export class FileSeriesRecoveryStore {
-  constructor(private readonly root: string) {}
+  private readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
 
   load(originalTaskId: string) {
     const id = taskIdSchema.parse(originalTaskId);

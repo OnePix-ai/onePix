@@ -7,6 +7,7 @@ export type TrackedElectronLauncher =
 
 interface EntrypointContract {
   importPath: string;
+  profileInitializer?: string;
   startup: string;
 }
 
@@ -50,26 +51,20 @@ export function inspectElectronColorProfileEntrypoint(
   contract: EntrypointContract,
 ): EntrypointInspection {
   const body = parseModule(source);
-  const applicationIndex = body.findIndex(
+  const initializer = contract.profileInitializer === undefined
+    ? body
+    : functionStatements(body, contract.profileInitializer);
+  const applicationIndex = initializer.findIndex(
     (statement) => profileApplicationBinding(statement) !== undefined,
   );
-  const applicationBinding = profileApplicationBinding(body[applicationIndex]);
-  const guardIndexes = body.flatMap((statement, index) =>
+  const applicationBinding = profileApplicationBinding(initializer[applicationIndex]);
+  const guardIndexes = initializer.flatMap((statement, index) =>
     isReadinessGuard(statement, applicationBinding) ? [index] : [],
   );
   const guardIndex =
     guardIndexes.length === 1 ? (guardIndexes[0] ?? -1) : -1;
-  const guard = body[guardIndex];
-  const startupDeclaration = body.find(
-    (statement) =>
-      nodeType(statement) === "FunctionDeclaration" &&
-      identifierName(objectField(statement, "id")) === contract.startup,
-  );
-  const startupStatements = objectField(
-    objectField(startupDeclaration, "body"),
-    "body",
-  );
-  const statements = Array.isArray(startupStatements) ? startupStatements : [];
+  const guard = initializer[guardIndex];
+  const statements = functionStatements(body, contract.startup);
   const readinessIndex = statements.findIndex(isAwaitedAppReadiness);
   const creationIndex = statements.findIndex(containsStartupCreation);
   const consequent = objectField(guard, "consequent");
@@ -87,6 +82,8 @@ export function inspectElectronColorProfileEntrypoint(
       readinessIndex < creationIndex,
     startupOnlyInReadyConsequent:
       guardIndex >= 0 &&
+      (contract.profileInitializer === undefined ||
+        countIdentifierCalls(body, contract.profileInitializer) === 1) &&
       countIdentifierCalls(consequent, contract.startup) === 1 &&
       countIdentifierCalls(alternate, contract.startup) === 0 &&
       countIdentifierCalls(body, contract.startup) === 1,
@@ -157,6 +154,15 @@ function parseModule(source: string): unknown[] {
     plugins: ["typescript", "jsx"],
     sourceType: "module",
   }).program.body;
+}
+
+function functionStatements(moduleBody: readonly unknown[], name: string): unknown[] {
+  const declaration = moduleBody.find((statement) =>
+    nodeType(statement) === "FunctionDeclaration" &&
+    identifierName(objectField(statement, "id")) === name,
+  );
+  const statements = objectField(objectField(declaration, "body"), "body");
+  return Array.isArray(statements) ? statements : [];
 }
 
 function hasNamedImport(

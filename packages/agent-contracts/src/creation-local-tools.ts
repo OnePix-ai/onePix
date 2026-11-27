@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { providerRequestTimeoutPolicy } from "@onepix/model-ports";
+import { providerRequestTimeoutPolicy } from "@onepix/model-ports/provider-request-timeouts";
 import { preflightJsonValue } from "./safety.js";
 
 export const MAX_CREATION_DISPATCH_MS = providerRequestTimeoutPolicy.max_ms + providerRequestTimeoutPolicy.settlement_ms;
