@@ -54,6 +54,7 @@ function reserveClaim(api: TaskSessionApi, cache: ClaimCache, key: string, reque
 /** A durable ready reply or explicit Continue can request one displayed plan. */
 export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionDetailViewV1, options: { expectedTaskSessionId: string; afterSequence?: number; management?: boolean }): AutomaticPlanningClaim | undefined {
   if (detail.task_session_id !== options.expectedTaskSessionId || options.management ||
+    detail.creation_series_queue?.some(message => message.status === "queued") ||
     !detail.creation || detail.creation.task_session_id !== detail.task_session_id || detail.creation.current_mode !== "plan_review" || detail.creation.phase !== "working" ||
     detail.creation.recoverable_status.code !== "awaiting_plan_approval" ||
     detail.creation_history || detail.creation_intent_required || detail.creation_intent_blocked || detail.creation_conversation_only_available || detail.plan || detail.planning_request ||

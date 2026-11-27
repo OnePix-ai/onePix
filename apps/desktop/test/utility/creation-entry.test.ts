@@ -1,4 +1,4 @@
-import { requireVideoCreationDocument } from "@onepix/domain";
+import { requireVideoCreationDocument, resourceRefSchema } from "@onepix/domain";
 import {createHash,randomUUID} from "node:crypto";
 import {creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {canonicalCreationValue} from "@onepix/application";
@@ -7,11 +7,89 @@ import { creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { mkdtemp, rm, cp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { FileCreationAdmissionStore, FileCreationSessionStore, FileCreationJournalStore, FileTaskSessionStore } from "@onepix/persistence";
 import * as entry from "../../src/utility/task-session/creation-entry.js";
 const roots: string[] = [];
 afterEach(async ({task}) => {for(const root of roots.splice(0)){if(task.result?.state==="fail")await cp(root,resolve("test-results/native-evidence",`creation-entry-${process.pid}-${randomUUID()}`,root.split("/").pop()!),{recursive:true});await rm(root,{recursive:true,force:true});}});
+
+it("retains the matching episode iteration before initializing or submitting a native child", async () => {
+ const {createProviderConfigSnapshot}=await import("@onepix/provider-adapters");
+ const dir=await mkdtemp(join(tmpdir(),"series-native-iteration-"));roots.push(dir);
+ const parent=`task_session_${"p".repeat(26)}`,child=`task_session_${"c".repeat(26)}`;
+ const seriesId="same_series",nodeId="episode_first",taskId="task_child_first",rootTaskId="task_parent";
+ const plan=resourceRefSchema.parse({schema_version:1,task_id:rootTaskId,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)});
+ const provider=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[],defaults:{},agent_defaults:{}});
+ const digest=createHash("sha256").update(canonicalCreationValue(provider)).digest("hex");
+ const trace: string[] = [];
+ const entered=Promise.withResolvers<void>(),release=Promise.withResolvers<void>();
+ const host=new entry.DesktopCreationEntry({
+  root:dir,metadata:new FileTaskSessionStore(dir),clock:{now:()=>new Date("2026-10-21T00:00:00Z")},
+  workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},
+  artifacts:{list:async()=>[],get:async()=>undefined},savedSnapshots:{loadForTask:async()=>provider},
+  snapshots:{retainForTasks:async()=>({activate:async()=>{},release:async()=>{}})},
+  kernel:{cancel:async()=>{},startWithAcceptance:()=>{throw Error("unexpected kernel dispatch");}},
+  series:{
+   prepare:async()=>({
+    root:{task_id:rootTaskId,task_session_id:parent,provider_snapshot:{id:provider.snapshot_id,digest}},series_id:seriesId,
+    input:{task_id:taskId,task_session_id:child,operation_id:"first_native",request:{pipeline_id:"short-drama"},series_parent:{node_id:nodeId}},
+    policy:{schema_version:1,mode:"direct",submitted_input_revision:0},initialize:async()=>{trace.push("initialize");},
+   }) as unknown as Awaited<ReturnType<NonNullable<entry.DesktopCreationEntryDependencies["series"]>["prepare"]>>,
+   verify:async()=>{ throw Error("unexpected resume"); },
+  },
+  withSeriesEpisodeIteration:async (parentId,series,node,active,run)=>{
+   expect([parentId,series,node]).toEqual([parent,seriesId,nodeId]);
+   trace.push("episode");entered.resolve();await release.promise;
+   return run(active);
+  },
+ });
+ vi.spyOn(host.controller,"startDirect").mockImplementation(async()=>{trace.push("dispatch");throw Error("fixture terminal");});
+ const dispatch=host.startSeriesChild(rootTaskId,plan,nodeId,new AbortController().signal);
+ try {
+  const result=dispatch.catch(error=>error);
+  await Promise.race([entered.promise,result]);
+  expect(trace).toEqual(["episode"]);
+  release.resolve();
+  await expect(result).resolves.toMatchObject({message:"fixture terminal"});
+  expect(trace).toEqual(["episode","initialize","dispatch"]);
+ } finally {
+  release.resolve();
+  await dispatch.catch(()=>undefined);
+ }
+});
+
+it("acknowledges a running analysis before its terminal observer settles", async () => {
+ const {creationAdmissionSchema}=await import("@onepix/agent-contracts");
+ const {creationFixture}=await import("../../../../packages/domain/test/creation-fixture.js");
+ const {createProviderConfigSnapshot}=await import("@onepix/provider-adapters");
+ const root=await mkdtemp(join(tmpdir(),"creation-analysis-acceptance-"));roots.push(root);
+ const at="2026-09-07T00:00:00Z",document=creationFixture(),task_id="task_analysis_acceptance";
+ const snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[],defaults:{},agent_defaults:{}});
+ const started=Promise.withResolvers<void>(),completion=Promise.withResolvers<void>();
+ const controller=new entry.DesktopCreationEntry({
+  root,metadata:new FileTaskSessionStore(root),clock:{now:()=>new Date(at)},
+  workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},
+  artifacts:{list:async()=>[],get:async()=>undefined},savedSnapshots:{loadForTask:async()=>snapshot},
+  snapshots:{retainForTasks:async()=>({activate:async()=>{},release:async()=>{}})},
+  kernel:{cancel:async()=>{},startWithAcceptance:()=>{started.resolve();return {accepted:Promise.resolve(),completion:completion.promise};}},
+ });
+ const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+ const request={schema_version:1,pipeline_id:"asset.analysis",pipeline_version:"1.0.0",input:{}};
+ const raw=creationAdmissionSchema.parse({schema_version:2,operation_id:"analysis",task_id,task_session_id:`task_session_${"s".repeat(26)}`,
+  scope:"global",document,input_revision:document.revision,resource_catalog_revision:0,request,resources:[],models:[],
+  budget:{max_calls:1,max_cost_microunits:0},estimated_cost:{kind:"known",microunits:0},source:{kind:"direct"},
+  provider_snapshot:{id:snapshot.snapshot_id,digest:digest(snapshot)},input_digest:digest(request),identity_digest:"b".repeat(64),
+  admitted_at:at,intent_journal_revision:null});
+ const submission=controller.controller.dependencies.kernel.submit({...raw,identity_digest:digest(creationAdmissionIdentity(raw))});
+ try {
+  await Promise.race([started.promise,submission]);
+  const stillWaiting=new Promise<"waiting for completion">(resolve=>setImmediate(()=>resolve("waiting for completion")));
+  await expect(Promise.race([submission,stillWaiting])).resolves.toEqual({status:"running",provider_receipt:task_id});
+ } finally {
+  completion.resolve();
+  await submission.catch(()=>undefined);
+ }
+});
 
 it("pins a stricter explicit manual generation budget inside an unrestricted saved parent",async()=>{
  const root=await mkdtemp(join(tmpdir(),"manual-current-budget-"));roots.push(root);

@@ -114,7 +114,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  const planningTaskMetadata=new FileTaskSessionStore(layout.agentRoot);
  const importer=new AgentDocumentImportService({documents:new FileDocumentStore(layout.agentRoot),attachments:new FilePlanningAttachmentStore(layout.agentRoot),nextDocumentId:()=>`agent-document-${randomUUID().replaceAll("-","")}`,nextOwner:()=>({owner_id:`planning_${randomUUID().replaceAll("-","")}`,owner_token:`${randomUUID().replaceAll("-","")}${randomUUID().replaceAll("-","")}`}),now:()=>new Date().toISOString(),resolveWorkspace:(request,signal)=>resolvePlanningWorkspace({globalWorkspaceRoot:layout.workspaceRoot,projects:host.projectRepository,tasks:planningTaskMetadata},request,signal),reader:new AgentDocumentGrantReader({dialog:{showOpenDialog:refuse},nextGrantId:()=>`agent_grant_${randomUUID().replaceAll("-","")}`,now:Date.now})});
  await host.runtimeOptions.agentService.initialize();
- await host.taskSessionService.initialize();
+ await host.taskSessionService.initialize({resumeSeriesMessages:false});
  const service=host.taskSessionService;
  const projectService=(path?:string)=>new ProjectService({clock:host.clock,files:files!,projects:host.projectRepository,workspaces:host.taskWorkspaceStore,mutationLease:new NativeProjectMutationLease(new NativeFsGuardClient({executionMode:installation.executionMode,leaseRoot:layout.projectLeasesRoot,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)})),nextProjectId:()=>id("project"),nextSelectionId:()=>id("project_selection"),picker:{showOpenDialog:async()=>{if(!path)throw unavailable();return{canceled:false,filePaths:[path]};}}});
  const production = () => createCliProductionPorts({

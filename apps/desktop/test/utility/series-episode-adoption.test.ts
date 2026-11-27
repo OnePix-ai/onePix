@@ -33,6 +33,7 @@ it.each([
   {audio: "none" as const, mode: "replacement generation" as const},
   {audio: "none" as const, mode: "replacement subset" as const},
   {audio: "none" as const, mode: "replacement after failed delivery" as const},
+  {audio: "none" as const, mode: "concurrent siblings" as const},
 ])("adopts an episode in $mode mode with audio state $audio", async ({audio, mode}) => {
   const directory = await realpath(await mkdtemp(join(tmpdir(), "series-episode-adoption-")));
   try {
@@ -116,34 +117,72 @@ it.each([
       operations: [{id: root.operation_id, capability: "series-production", status: "succeeded"}]};
     const childState = {revision: 3, document: doc, session: {scope: "project", project_id, phase: "completed"},
       operations: [{id: candidate.operation_id, status: "succeeded", outcome: {status: "succeeded", artifacts: [output.final_video]}}]};
+    const secondId = `task_session_${"s".repeat(26)}`;
+    const secondOriginal = episodes[1]!.task_id;
+    const secondTask = "task_recomposed_second_episode";
+    const secondDocument = {...doc, id: "second_work"};
+    const secondNode = {...node, id: "episode_E2", episode_id: "E2"};
+    const secondChild = {...child, task_id: secondOriginal, task_session_id: secondId, document: secondDocument,
+      series_parent: {...child.series_parent, node_id: secondNode.id}};
+    const secondCandidate = {...candidate, task_id: secondTask, task_session_id: secondId, document: secondDocument};
+    const secondOutput = {...output, task_id: secondTask, final_video: artifact(secondTask, "video", "d"),
+      thumbnail: artifact(secondTask, "image", "e"), receipt_ref: ref(secondTask),
+      work: {id: secondDocument.id, revision: secondDocument.revision, digest: productionDigest(secondDocument)}};
+    const secondSubject = {...subject, output: secondOutput.final_video};
+    const secondDigest = productionDigest(secondSubject);
+    const secondAcceptance = {...acceptance, subject_digest: secondDigest, assessment: {...acceptance.assessment,
+      task_session_id: secondId, work: {id: secondDocument.id}, subject: secondSubject,
+      quality: {origin: {operation_id: secondCandidate.operation_id, admission_digest: productionDigest(secondCandidate), receipt: secondOutput.receipt_ref}},
+      human: {...acceptance.assessment.human, subject_digest: secondDigest,
+        record: {...acceptance.assessment.human.record, task_session_id: secondId}}}};
+    const secondState = {...childState, document: secondDocument, operations: [{...childState.operations[0]!,
+      outcome: {status: "succeeded", artifacts: [secondOutput.final_video]}}]};
     const resources = new Map([[parentRef.digest, original as unknown], [priorRef.digest, earlier]]);
     let interruptSelection = false;
+    let firstSelectionWrites = 0;
+    let allowWrites: () => void = () => undefined;
+    const parallelWrites = new Promise<void>(resolve => { allowWrites = resolve; });
     const host = {
       options: {root: directory, projects: {get: async () => ({root_identity: "same_root"})},
         resources: {putJson: async (taskId: string, value: unknown, _signal: AbortSignal, check: () => Promise<void>) => {
           await check();
           if (interruptSelection && taskId === rootTask) throw Error("interrupted_selection_write");
+          if (mode === "concurrent siblings" && taskId === rootTask && firstSelectionWrites < 2) {
+            if (++firstSelectionWrites === 2) allowWrites();
+            await parallelWrites;
+          }
           const digest = productionDigest(value); resources.set(digest, value); return ref(taskId, digest);
         }},
-        intents: {load: async () => ({task_id: outputTask, state: "committed", project_id, expected_root_identity: "same_root"})},
+        intents: {load: async (task_id: string) => ({task_id, state: "committed", project_id, expected_root_identity: "same_root"})},
         entry: () => ({
-          originalAdmission: async (id: string) => id === rootTask ? root : id === priorTask ? prior : id === outputTask ? candidate : child,
+          originalAdmission: async (id: string) => id === rootTask ? root : id === priorTask ? prior :
+            id === outputTask ? candidate : id === secondTask ? secondCandidate : child,
           recoveryAdmission: () => undefined,
           lookup: async () => ({status: "succeeded"}),
-          sessions: {get: async (id: string) => id === rootId ? rootState : id === childId ? childState : undefined},
-          admissions: {getForTask: async () => child, get: async () => root},
+          sessions: {get: async (id: string) => id === rootId ? rootState : id === childId ? childState : id === secondId ? secondState : undefined},
+          admissions: {getForTask: async (id: string) => id === secondOriginal ? secondChild : child, get: async () => root},
           dependencies: {clock: {now: () => new Date(now)}, metadata: {get: async (id: string) => id === rootId
-            ? {project_id, run_task_ids: retainedPrevious ? [priorTask, rootTask] : [rootTask]} : {project_id, run_task_ids: [originalTask, outputTask]}},
-            events: {read: async () => [{kind: "pipeline", event: {type: "pipeline.completed", output}}]},
-            assessments: {current: async () => approved ? acceptance : undefined}},
+            ? {project_id, run_task_ids: retainedPrevious ? [priorTask, rootTask] : [rootTask]} :
+            {project_id, run_task_ids: id === secondId ? [secondOriginal, secondTask] : [originalTask, outputTask]}},
+            events: {read: async (id: string) => [{kind: "pipeline", event: {type: "pipeline.completed", output: id === secondTask ? secondOutput : output}}]},
+            assessments: {current: async (id: string) => approved ? id === secondId ? secondAcceptance : acceptance : undefined}},
         }),
       },
       authorize: async () => undefined,
       json: async (value: {digest: string}) => resources.get(value.digest),
-      authority: {resolve: async () => root}, plans: () => ({readOriginal: async () => ({value: {nodes: [node]}})}),
+      authority: {resolve: async () => root}, plans: () => ({readOriginal: async () => ({value: {nodes: [node, secondNode]}})}),
     } as unknown as NativeSeriesHost;
     const service = new NativeSeriesEpisodeAdoption({host});
     const signal = new AbortController().signal;
+    if (mode === "concurrent siblings") {
+      const other = new NativeSeriesEpisodeAdoption({host});
+      await expect(Promise.all([service.acceptCurrentEpisode(childId, signal), other.acceptCurrentEpisode(secondId, signal)]))
+        .resolves.toEqual([rootId, rootId]);
+      const selected = await service.readProjection(root as never, signal);
+      expect(selected?.delivery.episodes.map(row => row.task_id)).toEqual([outputTask, secondTask, episodes[2]!.task_id]);
+      expect(resources.get(parentRef.digest)).toEqual(original);
+      return;
+    }
     const request = {task_session_id: childId, operation_id: "request_version", expected_revision: 3,
       document_revision: 2, candidate_task_id: outputTask, subject_digest: subjectDigest};
     expect(await service.read(childId, signal)).toMatchObject({kind: "episode", candidate: {task_id: outputTask, status: "available"}});

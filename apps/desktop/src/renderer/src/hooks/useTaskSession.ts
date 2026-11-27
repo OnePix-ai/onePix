@@ -21,7 +21,7 @@ export interface TaskSessionState {
   readonly detail: TaskSessionDetailViewV1 | undefined;
   /** Display-only first page. Mutations and external authority consume detail. */
   readonly loadingDetail: TaskSessionDetailViewV1 | undefined;
-  readonly error: { readonly code: string; readonly retryable: boolean; readonly operation?: Exclude<TaskSessionOperation,"loading"> } | undefined;
+  readonly error: { readonly code: string; readonly retryable: boolean; readonly operation?: Exclude<TaskSessionOperation,"loading">; readonly afterSequence?: number } | undefined;
   readonly operation: TaskSessionOperation | undefined;
   readonly refresh: () => Promise<void>;
   readonly run: (
@@ -149,8 +149,9 @@ export function useTaskSession(
             : publicError(candidate));
         });
       } else {
-        // A child completion changes the series projection without editing the parent revision.
-        if (event.detail.series_iteration && fullLoad.current?.lifecycle === generation.current) fullLoad.current.dirty = true;
+        // A series version or a queued message can change without a new task revision.
+        if (fullLoad.current?.lifecycle === generation.current && (event.detail.series_iteration ||
+            event.detail.creation_series_queue || detailRef.current?.creation_series_queue)) fullLoad.current.dirty = true;
         accept(event.detail);
       }
       return;
@@ -316,7 +317,7 @@ export function useTaskSession(
     } catch (candidate) {
       if (generation.current === lifecycle && operationGeneration.current === request) {
         if(publicError(candidate).code === "conflict") await refreshComplete().catch(() => undefined);
-        setError({...publicError(candidate),operation:nextOperation});
+        setError({...publicError(candidate), operation:nextOperation, afterSequence:lastConversationSequence(current)});
       }
       return undefined;
     } finally {

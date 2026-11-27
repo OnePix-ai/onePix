@@ -91,8 +91,12 @@ it.each(["direct","plan_review"] as const)("analyzes an actual imported image th
   entry.controller.dependencies.runners=runner;
   await entry.controller.send({task_session_id:id,event_id:"choose_local_source",text:"Use candidate.png in this work"});
   await entry.controller.continue({task_session_id:id,continuation_id:"source_run",model_call_limit:5,tool_call_limit:5,signal});
+  await Promise.all(completions);
+  const analysisTask=(await metadata.get(id))!.run_task_ids.at(-1)!;
+  expect((await tasks.loadRun(analysisTask))?.status).toBe("completed");
+  await service.observeRunOutcome(analysisTask,"completed");
   const journalEvents:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];await entry.journal.visit(id,event=>journalEvents.push(event));
-  const observations=journalEvents.filter(event=>event.payload.type==="action.observation").map(event=>(event.payload as Extract<typeof event.payload,{type:"action.observation"}>));
+  const observations=journalEvents.flatMap(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded"?[event.payload]:[]);
   expect(observations[0]).toMatchObject({status:"succeeded",output:{status:"committed",resource:{digest:sourceDigest}}});
   expect(observations[1],"The real imported ResourceRef needs a host adoption receipt, not an invented producer").toMatchObject({status:"succeeded",output:{schema_version:1,artifact:{kind:"image",digest:sourceDigest},origin:{workspace_adoption:{id:expect.any(String),receipt_digest:expect.any(String)}}}});
   expect(visionCalls).toBe(1);expect(receivedAnalysis).toBe(true);

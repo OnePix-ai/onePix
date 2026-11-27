@@ -337,7 +337,8 @@ export const taskSessionCancelRequestSchema = z.object({
   ...taskSessionRevisionRequestFields,
   // A conversation-only stop uses the original message idempotency key.
   conversation_only: z.literal(true).optional(),
-}).strict();
+  queued_message_id: taskSessionOperationIdSchema.optional(),
+}).strict().refine(request => !request.conversation_only || !request.queued_message_id, "task_conversation_cancel_conflict");
 
 export const taskSessionDeleteRequestSchema = z.object({
   expected_revision: expectedRevisionSchema,
@@ -432,6 +433,11 @@ export const taskSessionDetailViewSchema = z.object({
   creation_document: creationDocumentSchema.optional(),
   creation_production:productionWorkViewSchema.optional(),
   creation_series_assessment:z.object({current:z.boolean(),assessment:seriesAssessmentSchema}).strict().optional(),
+  creation_series_queue:z.array(z.strictObject({
+    operation_id:taskSessionOperationIdSchema, user_event_id:creationIdentifierSchema,
+    status:z.enum(["queued","failed","cancelled"]), message:boundedMessageSchema,
+    images:taskMessageImagesSchema.optional(), timestamp:isoDateTimeSchema,
+  })).optional(),
   creation_assessment:z.object({current:z.boolean(),subject_digest:z.string().regex(/^[a-f0-9]{64}$/u),assessment:productionAssessmentSchema}).strict().optional(),
   creation_history:z.object({schema_version:z.literal(1),status:z.enum(["read-only","unavailable"]),resume_allowed:z.literal(false),title:z.string().optional(),artifacts:z.array(z.object({id:z.string(),revision:z.number().int().nonnegative(),kind:z.string()}).strict()).optional()}).strict().optional(),
   creation_source_links:z.array(creationSourceLinkViewSchema).max(128).optional(),

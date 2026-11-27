@@ -78,14 +78,18 @@ it("selects the latest completed child edit, keeps earlier siblings, and skips f
         outcome: {status: failed ? "failed" : "succeeded", provider_receipt: taskId, artifacts: [final]}}],
     } as unknown as CreationStateV2);
     archived.set(derived.task_session_id, work);
-    return derived;
+    return {...derived, node_id};
   };
   await attach(oldRoot, "E1", "old_first");
-  await attach(oldRoot, "E2", "old_second");
+  const sibling = await attach(oldRoot, "E2", "old_second");
   const latest = await attach(latestRoot, "E1", "latest_first");
+  let siblingUnavailable = false;
   const host = {
     options: {entry: () => ({originalAdmission: async (id: string) => admissions.get(id),
-      sessions: {get: async (id: string) => states.get(id), store: {getDocument: async (id: string) => archived.get(id)}},
+      sessions: {get: async (id: string) => {
+        if (siblingUnavailable && id === sibling.task_session_id) throw Error("sibling infrastructure unavailable");
+        return states.get(id);
+      }, store: {getDocument: async (id: string) => archived.get(id)}},
       dependencies: {metadata: {get: async (id: string) => metadata.get(id)},
         tasks: {loadRun: async (id: string) => {
           const admission = admissions.get(id);
@@ -140,4 +144,6 @@ it("selects the latest completed child edit, keeps earlier siblings, and skips f
 
   states.get(latest.task_session_id)!.operations[0]!.status = "failed";
   expect((await owner.read(parent, parentState, signal)).map(row => row.task_id)).toEqual(["task_edited_old_first", "task_edited_old_second"]);
+  siblingUnavailable = true;
+  await expect(owner.read(parent, parentState, signal, latest.node_id)).resolves.toMatchObject([{task_id: "task_edited_old_first"}]);
 });

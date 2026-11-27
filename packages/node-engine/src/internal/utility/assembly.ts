@@ -1283,6 +1283,10 @@ const creationEntry = new DesktopCreationEntry({
   withSeriesIteration: (id,signal,run) => taskSessionServiceRef
     ? taskSessionServiceRef.withSeriesIteration(id,signal,run)
     : executionOwnership.withSession(id,signal,run),
+  withSeriesEpisodeIteration: (parentId,seriesId,nodeId,signal,run) => {
+    if (!taskSessionServiceRef) throw Error("series_episode_iteration_owner_unavailable");
+    return taskSessionServiceRef.withSeriesEpisodeIteration(parentId,seriesId,nodeId,signal,run);
+  },
   ...(executionMode==="development"?{recordFailure:createBoundedDevelopmentDiagnosticWriter<CreationRuntimeFailureDiagnostic>(join(layout.cacheRoot,"creation-runtime-failures.jsonl"))}:{}),
   fileReferences:{materialize:async(session_id,reference,signal)=>{if(!creatorWorkspace.fileReference)throw Error("file_reference_native_owner_unavailable");return creationFileContextSchema.parse(await creatorWorkspace.fileReference({session_id,reference},signal));}},cancelledResearchLookup:(request,signal)=>browserResearch.creator(request,"lookup",signal),seriesAssessments,seriesRecovery,ownership:executionOwnership,series:{authorizeRead:(root,signal)=>seriesHost.authorize(root,signal,"read"),canReusePriorScripts:(...args)=>seriesHost.canReusePriorScripts(...args),resumeSupplement:(...args)=>seriesSupplement.resume(...args),resumeEpisodes:(...args)=>seriesHost.episodeResume.run(...args),resumeRoot:(...args)=>seriesHost.resumeRoot(...args),prepare:(...args)=>seriesHost.children.prepare(...args),verify:(...args)=>seriesHost.children.verify(...args)},assessments:productionAssessments,production:{singleAcceptance:(root,signal)=>productionAssessments.assertSingleAccepted(root,signal),verifySeries:(...args)=>seriesHost.verify(...args),verifyDrama:(admission,output,signal)=>!("kind" in admission.request)&&shortDramaPipelineInputSchema.parse(admission.request.input).retained_export
   ? retainedExport.verify(admission,output,signal)

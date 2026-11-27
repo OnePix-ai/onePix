@@ -180,6 +180,7 @@ export {FileAssetCatalogStore} from "./asset-catalog-store.js";
 export {FileCreationAllowanceStore} from "./creation-allowance-store.js";
 
 export {FileSeriesRunStore} from "./series-run-store.js";
+export {FileSeriesConversationQueue, type SeriesConversationQueueRecord} from "./series-conversation-queue.js";
 export {FileSeriesRecoveryStore} from "./series-recovery-store.js";
 export {FileSeriesSupplementStore} from "./series-supplement-store.js";
 export {FileSeriesEpisodeAdoptionStore, type SeriesEpisodeAdoptionProposal, type SeriesEpisodeAdoptionRecord} from "./series-episode-adoption-store.js";

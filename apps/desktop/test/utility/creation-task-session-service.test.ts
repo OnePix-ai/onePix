@@ -3288,6 +3288,129 @@ async function workingIntentFixture(unchangedComposition = false, project = fals
   return { f, service, id, authored, original, request };
 }
 
+it("lets sibling episode operations progress independently while the same episode versions wait", async () => {
+  const { service, id } = await workingIntentFixture();
+  retainFixtureOwnership(service);
+  const root = `task_session_${"k".repeat(26)}` as const;
+  const other = `task_session_${"l".repeat(26)}` as const;
+  const nextVersion = `task_session_${"m".repeat(26)}` as const;
+  vi.spyOn(service as unknown as { seriesIterationFamily(task: string): Promise<object> }, "seriesIterationFamily").mockImplementation(async task => ({
+    id: root, seriesId: "race", child: { pipelineId: "short-drama", proof: { node_id: task === other ? "second" : "first" } },
+  }));
+  const signal = new AbortController().signal;
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const first = service.withSeriesIteration(id, signal, async () => { entered.resolve(); await release.promise; });
+  const fork = vi.fn(async () => undefined);
+  const parentRegeneration = vi.fn(async () => undefined);
+  try {
+    await entered.promise;
+    const queued = service.withSeriesIteration(nextVersion, signal, fork);
+    const rootChild = service.withSeriesEpisodeIteration(root, "race", "first", signal, parentRegeneration);
+    await expectDurableAcceptance(service.withSeriesIteration(other, signal, async () => undefined));
+    expect(fork).not.toHaveBeenCalled();
+    expect(parentRegeneration).not.toHaveBeenCalled();
+    release.resolve();
+    await Promise.all([queued, rootChild]);
+    expect(fork).toHaveBeenCalledOnce();
+    expect(parentRegeneration).toHaveBeenCalledOnce();
+  } finally {
+    release.resolve();
+    await first;
+  }
+});
+
+it("saves an episode message before its active operation finishes and recovers it after restart", async () => {
+  const { f, service, id, request } = await workingIntentFixture();
+  const seriesId = `task_session_${"k".repeat(26)}` as const;
+  const { NativeExecutionOwnership } = await import("../../../../packages/node-engine/src/execution-ownership.js");
+  const onePixRoot = join(f.root, ".onepix");
+  await mkdir(createOnePixUserDataLayoutFromRoot(onePixRoot, onePixPathFlavorForPlatform(process.platform)).dataRoot, { recursive: true });
+  const ownership = () => new NativeExecutionOwnership({ onePixRoot, executionMode: "development", nativeFsGuardResourcesRoot: resolve(".cache/native-fs-guard", `${process.platform}-${process.arch}`) });
+  const initialOwner = ownership();
+  const restartedOwner = ownership();
+  service.dependencies.ownership = initialOwner;
+  const restarted = new adapter.CreationTaskSessionService({ ...service.dependencies, ownership: restartedOwner });
+  for (const instance of [service, restarted]) {
+    vi.spyOn(instance as unknown as { seriesIterationFamily(): Promise<{ id: string }> }, "seriesIterationFamily").mockResolvedValue({ id: seriesId });
+  }
+  const operationActive = Promise.withResolvers<void>();
+  const releaseOperation = Promise.withResolvers<void>();
+  const active = service.withSeriesIteration(id, new AbortController().signal, async () => {
+    operationActive.resolve();
+    await releaseOperation.promise;
+  });
+  const continued = vi.spyOn(restarted.dependencies.entry.controller, "continue").mockResolvedValue({ status: "yielded", reason: "reply" });
+  let sent: ReturnType<typeof service.creationNewIntent> | undefined;
+  try {
+    await operationActive.promise;
+    sent = service.creationNewIntent(request);
+    const queued = await Promise.race([sent, new Promise<never>((_resolve, reject) =>
+      setTimeout(() => reject(Error("message was not saved while the episode was busy")), 5_000))]);
+    expect(queued).toMatchObject({ creation_series_queue: [{ operation_id: request.operation_id, message: request.message, status: "queued" }] });
+    expect(queued.conversation.some(event => event.creation?.event_id === request.operation_id)).toBe(false);
+    expect(continued).not.toHaveBeenCalled();
+    expect(await service.creationNewIntent(request)).toMatchObject({ creation_series_queue: [{ operation_id: request.operation_id }] });
+    await expect(service.creationNewIntent({ ...request, message: "Different payload" })).rejects.toMatchObject({ code: "REVISION_CONFLICT" });
+
+    service.stopAutomaticRecovery();
+    const next = restarted.get({ schema_version: 1, task_session_id: id });
+    expect(await next).toMatchObject({ creation_series_queue: [{ operation_id: request.operation_id, status: "queued" }] });
+    const persisted = (await f.entry.sessions.get(id))!;
+    vi.spyOn(restarted as unknown as { finishNativeCompletion(): Promise<boolean> }, "finishNativeCompletion").mockImplementationOnce(async () => {
+      await f.entry.sessions.reviseDocument({ task_session_id: id, operation_id: "new_series_baseline", expected_revision: persisted.revision,
+        document: { ...persisted.document, revision: persisted.document.revision + 1 } });
+      return true;
+    });
+    await restarted.initialize();
+    releaseOperation.resolve();
+    await restartedOwner.settle();
+    const completed = await restarted.get({ schema_version: 1, task_session_id: id });
+    expect(completed.creation_series_queue).toBeUndefined();
+    expect((await new FileCreationIntentStore(f.root).get(request.operation_id))?.document.revision).toBe(persisted.document.revision + 1);
+    expect(completed.conversation.filter(event => event.creation?.event_id === request.operation_id)).toHaveLength(1);
+    expect(continued).toHaveBeenCalledTimes(1);
+    await restarted.creationNewIntent(request);
+    expect(continued).toHaveBeenCalledTimes(1);
+  } finally {
+    service.stopAutomaticRecovery();
+    restarted.stopAutomaticRecovery();
+    releaseOperation.resolve();
+    await active;
+    await sent?.catch(() => undefined);
+    await Promise.all([initialOwner.settle(), restartedOwner.settle()]);
+  }
+}, 60_000);
+
+it("cancels the exact saved episode message without cancelling work or dispatching it", async () => {
+  const { service, id, request } = await workingIntentFixture(true);
+  retainFixtureOwnership(service);
+  const seriesId = `task_session_${"k".repeat(26)}` as const;
+  vi.spyOn(service as unknown as { seriesIterationFamily(): Promise<{ id: string }> }, "seriesIterationFamily").mockResolvedValue({ id: seriesId });
+  const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+  const active = service.withSeriesIteration(id, new AbortController().signal, async () => { entered.resolve(); await release.promise; });
+  const sent = vi.spyOn(service.dependencies.entry.controller, "send");
+  const cancel = vi.spyOn(service.dependencies.entry.controller, "cancel");
+  try {
+    await entered.promise;
+    const { operation_id, message } = request;
+    const queued = await service.send({ schema_version: 1, task_session_id: id, idempotency_key: operation_id,
+      expected_revision: request.expected_metadata_revision, message });
+    expect(queued.creation_series_queue).toMatchObject([{ operation_id, status: "queued" }]);
+    const stopped = await service.cancel({ schema_version: 1, task_session_id: id, idempotency_key: `task_session_operation_${"c".repeat(26)}`,
+      expected_revision: queued.revision, queued_message_id: operation_id });
+    expect(stopped.creation_series_queue).toMatchObject([{ operation_id, status: "cancelled" }]);
+    release.resolve();
+    await active;
+    await service.withSeriesIteration(id, new AbortController().signal, async () => undefined);
+    expect(sent).not.toHaveBeenCalled();
+    expect(cancel).not.toHaveBeenCalled();
+  } finally {
+    service.stopAutomaticRecovery();
+    release.resolve();
+    await active;
+  }
+});
+
 it("authorizes character introductions only on their verified visible shot", async () => {
   const { f, service, id } = await workingIntentFixture(), state = (await f.entry.sessions.get(id))!;
   const work = requireVideoCreationDocument(state.document);

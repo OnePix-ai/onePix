@@ -41,6 +41,7 @@ const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value
 type CreationCallOwner = CreationInitializationV2 | CreationIntentGrantV2 | CreationAdmissionV2;
 export interface DesktopCreationEntryDependencies {
   withSeriesIteration?<T>(id:TaskSessionId,signal:AbortSignal,run:(active:AbortSignal)=>Promise<T>):Promise<T>;
+  withSeriesEpisodeIteration?<T>(parentId:TaskSessionId,seriesId:string,nodeId:string,signal:AbortSignal,run:(active:AbortSignal)=>Promise<T>):Promise<T>;
   seriesIterationBaselines?: Pick<import("../series/iteration-baseline.js").NativeSeriesIterationBaseline, "read">;
   recordFailure?:(record:CreationRuntimeFailureDiagnostic)=>void;
   fileReferences?:{materialize(sessionId:string,reference:import("@onepix/domain").TaskAgentFileReference,signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationFileContext>};
@@ -48,7 +49,7 @@ export interface DesktopCreationEntryDependencies {
   root: string;
   cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;
   seriesRecovery?: Pick<import("../series/recovery-owner.js").NativeSeriesRecovery, "prepare">;
-  series?:{authorizeRead?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;canReusePriorScripts?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeSupplement?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeEpisodes?(root:CreationAdmissionV2,signal:AbortSignal,resume:()=>Promise<void>):Promise<void>;resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
+  series?:{authorizeRead?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;canReusePriorScripts?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeSupplement?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeEpisodes?(root:CreationAdmissionV2,signal:AbortSignal,resume:()=>Promise<void>):Promise<void>;resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;series_id:string;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize(signal:AbortSignal):Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
@@ -259,7 +260,12 @@ export class DesktopCreationEntry {
             }
           }).catch(() => undefined);
           await operation.accepted;
-          if(admission.request.pipeline_id==="asset.analysis"){await operation.completion;return this.lookup(admission);}
+          if(admission.request.pipeline_id==="asset.analysis"){
+            // The terminal observer needs the same continuation queue as this submit.
+            // Read an already persisted result without waiting for that observer.
+            const run=await d.tasks.loadRun(admission.task_id);
+            if(run&&["completed","failed","cancelled","interrupted"].includes(run.status))return this.lookup(admission);
+          }
           return {
             status: "running",
             provider_receipt: admission.task_id
@@ -536,12 +542,12 @@ export class DesktopCreationEntry {
     }
     return current.task_session_id;
   }
-  async readSeriesIteration(state: import("@onepix/application").CreationStateV2, signal = new AbortController().signal) {
+  async readSeriesIteration(state: import("@onepix/application").CreationStateV2, signal = new AbortController().signal, nodeId?: string) {
     const owner = this.dependencies.seriesIterationBaselines;
     if (state.document.work_kind !== "series" || !owner) return undefined;
     const task = await this.dependencies.metadata.get(state.session.task_session_id);
     if (!task) return undefined;
-    const baselines = await owner.read(task,state,signal);
+    const baselines = await owner.read(task,state,signal,nodeId);
     return {baselines,digest:originalDigest(baselines.map(({episode_id,task_id,work})=>({episode_id,task_id,work})))};
   }
   async planningOriginCurrent(attempt: CreationPlanningAttemptV2): Promise<boolean> {
@@ -1239,17 +1245,45 @@ export class DesktopCreationEntry {
   }
   /** Native-only derivation; callers cannot submit a model-authored child admission or replacement allowance. */
   async startSeriesChild(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal,recoveringCheckpoint=false):Promise<void>{
-    const d=this.dependencies;if(!d.series)throw Error("series_child_native_authority_required");const prepared=await d.series.prepare(rootTaskId,plan,nodeId,signal),{input,root,policy}=prepared,snapshot=await d.savedSnapshots?.loadForTask(root.task_id);
+    const d = this.dependencies, series = d.series;
+    if (!series) throw Error("series_child_native_authority_required");
+    const prepared = await series.prepare(rootTaskId,plan,nodeId,signal);
+    const {input,root,policy,series_id} = prepared;
+    const snapshot = await d.savedSnapshots?.loadForTask(root.task_id);
     if(!snapshot||!root.provider_snapshot||snapshot.snapshot_id!==root.provider_snapshot.id||originalDigest(snapshot)!==root.provider_snapshot.digest)throw Error("series_root_snapshot_unavailable");
-    const operate=async()=>{await prepared.initialize();
-    const retained=await d.snapshots.retainForTasks([input.task_id],"direct",{recoverySnapshot:snapshot});
-    try{await retained.activate();this.#ownedPins.add(input.task_id);const run=await d.tasks.loadRun(input.task_id),previous=await this.originalAdmission(input.task_id);
-    const resumable=run&&previous&&(["interrupted","failed","awaiting_review"].includes(run.status)||
-      recoveringCheckpoint&&["pending","running"].includes(run.status));
-    if(recoveringCheckpoint&&!resumable)throw Error("series_checkpoint_recovery_original_run_required");
-    if(resumable){await d.series!.verify(previous,signal);await this.resume(input.task_id,input.task_session_id);}else await this.controller.startDirect(input,this.recoveryAdmission(),undefined,policy);await this.#completion.get(input.task_id);await this.controller.recover(input.task_session_id,input.operation_id,this.recoveryAdmission());}
-    finally{this.#ownedPins.delete(input.task_id);await retained.release({preserveSnapshots:true});}
-    };if(d.ownership)await d.ownership.withTask(input.task_id,signal,operate);else await operate();
+    const operate = async (active: AbortSignal) => {
+      await prepared.initialize(active);
+      const retained = await d.snapshots.retainForTasks([input.task_id],"direct",{recoverySnapshot:snapshot});
+      try {
+        await retained.activate();
+        this.#ownedPins.add(input.task_id);
+        const run = await d.tasks.loadRun(input.task_id), previous = await this.originalAdmission(input.task_id);
+        const resumable = run && previous && (["interrupted","failed","awaiting_review"].includes(run.status) ||
+          recoveringCheckpoint && ["pending","running"].includes(run.status));
+        if (recoveringCheckpoint && !resumable) throw Error("series_checkpoint_recovery_original_run_required");
+        if (resumable) {
+          await series.verify(previous,active);
+          await this.resume(input.task_id,input.task_session_id);
+        } else {
+          await this.controller.startDirect(input,this.recoveryAdmission(),undefined,policy);
+        }
+        await this.#completion.get(input.task_id);
+        await this.controller.recover(input.task_session_id,input.operation_id,this.recoveryAdmission());
+      } finally {
+        this.#ownedPins.delete(input.task_id);
+        await retained.release({preserveSnapshots:true});
+      }
+    };
+    const owner = d.ownership;
+    const runTask = (active: AbortSignal) => owner ? owner.withTask(input.task_id,active,operate) : operate(active);
+    // A new child has no session or admission from which to resolve its episode.
+    // Use the already authenticated parent plan before creating that child.
+    // Checkpoint recovery takes these leases before reopening the original run.
+    if (!recoveringCheckpoint && input.request.pipeline_id === "short-drama" && d.withSeriesEpisodeIteration) {
+      return d.withSeriesEpisodeIteration(root.task_session_id,series_id,nodeId,signal,active =>
+        owner ? owner.withSession(input.task_session_id,active,runTask) : runTask(active));
+    }
+    return runTask(signal);
   }
   private async startSeriesRecovery(
     recovery: NonNullable<Awaited<ReturnType<NonNullable<DesktopCreationEntryDependencies["seriesRecovery"]>["prepare"]>>>,

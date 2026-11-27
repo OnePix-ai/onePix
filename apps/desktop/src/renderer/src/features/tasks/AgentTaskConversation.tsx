@@ -57,6 +57,7 @@ interface ConversationAction {
   readonly onSuccess?: (detail: TaskSessionDetailViewV1) => Promise<void>;
 }
 type RecoveryMessage = Omit<Parameters<OnePixApi["taskSession"]["send"]>[0], "expected_revision">;
+type SeriesQueueMessage = NonNullable<TaskSessionDetailViewV1["creation_series_queue"]>[number];
 
 const emptyComposition: TaskAgentCompositionV1 = {
   context_documents: [],
@@ -165,6 +166,9 @@ export function AgentTaskConversation({
   });
   const operations = useMemo(() => conversationOperations(detail.conversation), [detail.conversation]);
   const turns = useMemo(() => projectTaskConversation(detail.conversation, detail.recovery_messages), [detail.conversation, detail.recovery_messages]);
+  const seriesQueue = detail.creation_series_queue ?? [];
+  const queueByEvent = new Map(seriesQueue.map(message => [message.user_event_id, message]));
+  const displayedUserEvents = new Set(turns.map(turn => turn.user.eventId));
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
   const series = detail.creation_production?.series;
   const partialSeriesCompletion = series?.current && series.delivery_status === "partial" &&
@@ -273,7 +277,7 @@ export function AgentTaskConversation({
     timelineTaskSessionId.current = detail.task_session_id;
     if (taskChanged) followLatest.current = true;
     if (followLatest.current) timeline.scrollTop = timeline.scrollHeight;
-  }, [detail.task_session_id, operation, streamingReply?.text, turns]);
+  }, [detail.task_session_id, detail.creation_series_queue, operation, streamingReply?.text, turns]);
 
   const persistComposition = async (next: TaskAgentCompositionV1): Promise<boolean> => {
     pendingIntent.current = undefined;
@@ -320,6 +324,11 @@ export function AgentTaskConversation({
   };
   const send = async (text = message.trim(), fromComposer = true): Promise<void> => {
     const draftImages=fromComposer?imageDrafts:[];
+    const clearSentDraft = () => {
+      if (!fromComposer) return;
+      setMessage(current => current.trim() === text ? "" : current);
+      if (draftImages.length) setImageDrafts(current => current.filter(image => !draftImages.includes(image)));
+    };
     if (fromComposer && conversationOnly) {
       if (!canSendConversationOnly || text.length === 0 || activeConversationSend.current?.taskSessionId === detail.task_session_id) return;
       const stopped = Promise.withResolvers<undefined>();
@@ -328,7 +337,6 @@ export function AgentTaskConversation({
         stopUpload:()=>stopped.resolve(undefined),
       };
       activeConversationSend.current = attempt;
-      setMessage("");
       try {
         const result = await run("sending", async current => {
           if (current.task_session_id !== attempt.taskSessionId) throw Error("task_session_message_owner_changed");
@@ -338,17 +346,15 @@ export function AgentTaskConversation({
           return api.taskSession.send({schema_version:1,task_session_id:current.task_session_id,expected_revision:current.revision,
             idempotency_key:attempt.operationId,message:text,conversation_only:true,...(images.length?{images}:{})});
         });
-        if (result === undefined || attempt.phase === "cancelled") { setMessage(text); return; }
-        setImageDrafts(current=>current.filter(image=>!draftImages.includes(image)));
+        if (result !== undefined && attempt.phase !== "cancelled") clearSentDraft();
       } finally {
         if (activeConversationSend.current === attempt) activeConversationSend.current = undefined;
       }
       return;
     }
     if (!draftImages.length && canRecover && isConversationRecoveryRequest(text)) {
-      if (fromComposer) setMessage("");
       if (pendingRecoveryMessage) {
-        if (!await persistRecoveryMessage(pendingRecoveryMessage) && fromComposer) setMessage(pendingRecoveryMessage.message);
+        if (await persistRecoveryMessage(pendingRecoveryMessage)) clearSentDraft();
         return;
       }
       if (!conversationRecovery) return;
@@ -356,28 +362,23 @@ export function AgentTaskConversation({
       const afterSequence = detail.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1);
       const sentAt = new Date().toISOString();
       const recovered = await applyAction(conversationRecovery);
-      if (!recovered && fromComposer) setMessage(text);
       if (recovered && originalOperationId) {
         const saved = await persistRecoveryMessage({schema_version:1,task_session_id:detail.task_session_id,
           idempotency_key:newTaskSessionOperationId(),message:text,recovery_control:{original_operation_id:originalOperationId,after_sequence:afterSequence,sent_at:sentAt}});
-        if (!saved && fromComposer) setMessage(text);
-      }
+        if (saved) clearSentDraft();
+      } else if (recovered) clearSentDraft();
       return;
     }
     if (fromComposer && !draftImages.length && canContinueAdopted && isConversationRecoveryRequest(text)) {
-      if (await continueCreation()) setMessage(current=>current.trim()===text?"":current);
+      if (await continueCreation()) clearSentDraft();
       return;
     }
     if (!canSubmit || text.length === 0) return;
-    if (fromComposer) setMessage("");
     const management = isCreationResourceMaintenance(text);
     const needsIntent = detail.creation !== undefined && (requiresFreshIntent || pendingIntent.current !== undefined || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
       !canRetryUnknownModel && (modelsReconciled && !canResumeConfirmed || detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
         detail.creation.recoverable_status.code === "model_result_unknown")));
-    if (detail.creation === undefined && modelsReconciled && effectiveComposition && !await persistComposition(effectiveComposition)) {
-      if (fromComposer) setMessage(text);
-      return;
-    }
+    if (detail.creation === undefined && modelsReconciled && effectiveComposition && !await persistComposition(effectiveComposition)) return;
     const result = await run("sending", async current => {
       const images=pendingIntent.current?.images??await uploadMessageImages(api.project,current.task_session_id,draftImages);
       if (needsIntent && current.creation && effectiveComposition) {
@@ -413,8 +414,8 @@ export function AgentTaskConversation({
         message: text, ...(images.length?{images}:{}), schema_version: 1, task_session_id: current.task_session_id});
     });
     if (result !== undefined && needsIntent) { pendingIntent.current = undefined; pendingBudget.current=undefined; intent.committed(); }
-    if (result === undefined) { if (fromComposer) setMessage(text); return; }
-    setImageDrafts(current=>current.filter(image=>!draftImages.includes(image)));
+    if (result === undefined) return;
+    clearSentDraft();
     setRetryAction(undefined);
     await handoffPlan(result, {
       afterSequence: detail.conversation.reduce((sequence, event) => Math.max(sequence, event.sequence), -1),
@@ -427,7 +428,7 @@ export function AgentTaskConversation({
     result: TaskSessionDetailViewV1,
     {afterSequence, management = false, revise = false}: {afterSequence: number; management?: boolean; revise?: boolean},
   ): Promise<void> => {
-    if (result.creation_conversation_only_available) return;
+    if (result.creation_conversation_only_available || result.creation_series_queue?.some(message => message.status === "queued")) return;
     if (result.creation) {
       const claim = automaticPlanningClaim(api.taskSession, result, { expectedTaskSessionId: detail.task_session_id, afterSequence, management });
       if (!claim) return;
@@ -522,6 +523,12 @@ export function AgentTaskConversation({
       ...(attempt ? {conversation_only:true as const} : {}),
     }));
   };
+  const cancelQueuedMessage = (message: SeriesQueueMessage): void => {
+    void invoke("cancelling", revision => api.taskSession.cancel({
+      schema_version: 1, task_session_id: detail.task_session_id, expected_revision: revision,
+      idempotency_key: newTaskSessionOperationId(), queued_message_id: message.operation_id,
+    }));
+  };
 
   const linkedPlanTurn = [...turns].reverse().find((turn) => turn.planLinks.length > 0);
   const operationStatus = operation ?? (detail.phase === "running"
@@ -548,6 +555,7 @@ export function AgentTaskConversation({
   const actionLabel = t(active && !canContinueAdopted
     ? sendingConversationOnly ? "agent.action.stop" : "taskSession.action.cancel"
     : conversationOnly ? "taskSession.action.send" : "agent.action.start");
+  const queueCancelDisabled = !utilityReady || operation === "loading" || operation === "cancelling";
 
   return (
     <section className="task-session-conversation" aria-label={t("agent.conversation.label")}>
@@ -564,6 +572,7 @@ export function AgentTaskConversation({
       >
         {turns.map((turn, index) => {
           const latest = index === turns.length - 1;
+          const queuedMessage = turn.user.eventId === undefined ? undefined : queueByEvent.get(turn.user.eventId);
           const planningNotice=turn.items.findLast(item=>item.payload.type==="system.notice"&&item.payload.notice==="planning_failed");
           const showPlanningStatus=planningNotice!==undefined&&(turn.items.findLast(item=>item.payload.type==="assistant.reply")?.sequence??-1)<planningNotice.sequence;
           const otherNotices=turn.notices.filter(notice=>notice.notice!=="planning_failed");
@@ -582,6 +591,7 @@ export function AgentTaskConversation({
               {turn.continued?null:<article className="agent-message agent-message--user">
                 <div className="agent-message-bubble"><p>{turn.user.message}</p>{turn.user.images?.length?<SentMessageImages items={turn.user.images} session={detail.task_session_id} project={api.project}/>:null}</div>
                 <ConversationSentTime timestamp={turn.user.timestamp}/>
+                {queuedMessage && queuedMessage.status !== "queued" && <SeriesQueueStatus status={queuedMessage.status} />}
               </article>}
               {!showAssistant ? null : (
                 <article className="agent-message agent-message--assistant">
@@ -637,6 +647,18 @@ export function AgentTaskConversation({
             </div>
           );
         })}
+        {seriesQueue.filter(message => !displayedUserEvents.has(message.user_event_id)).map(message => (
+          <div className="task-session-turn" key={message.operation_id}>
+            <article className="agent-message agent-message--user">
+              <div className="agent-message-bubble">
+                <p>{message.message}</p>
+                {message.images?.length ? <SentMessageImages items={message.images} session={detail.task_session_id} project={api.project}/> : null}
+              </div>
+              <ConversationSentTime timestamp={message.timestamp}/>
+              <SeriesQueueStatus status={message.status} disabled={queueCancelDisabled} onCancel={() => cancelQueuedMessage(message)} />
+            </article>
+          </div>
+        ))}
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
         {imageOutcome ? <p role="status" className="quiet-text">{imageOutcome.asset
           ? t("taskSession.imageOutcomeUnconfirmedAsset", {name:imageOutcome.asset.name, angle:t(`creation.production.view.${imageOutcome.asset.angle}`)})
@@ -730,6 +752,16 @@ export function AgentTaskConversation({
         </div>
       </div>
     </section>
+  );
+}
+
+function SeriesQueueStatus({status, disabled, onCancel}: {status: SeriesQueueMessage["status"]; disabled?: boolean; onCancel?: () => void}): React.JSX.Element {
+  const { t } = useI18n();
+  return (
+    <div className="task-session-queue-status">
+      <span className="quiet-text" role={status === "failed" ? "alert" : "status"}>{t(`taskSession.seriesQueue.${status}`)}</span>
+      {status === "queued" && onCancel ? <button className="secondary-button" disabled={disabled} onClick={onCancel} type="button">{t("taskSession.seriesQueue.cancel")}</button> : null}
+    </div>
   );
 }
 

@@ -142,7 +142,7 @@ export function matchesRetainedAudioDelta(before: VideoCreationDocumentV2, curre
 
 /** Original JSON stage admission is also the immutable preparation record. No second effect ledger. */
 export class DesktopCreationLiveStage {
- constructor(readonly entry: DesktopCreationEntry, readonly model: CreationModelIdentityV1, readonly continuationId?:string, readonly executionInputs?:()=>Promise<import("@onepix/agent-contracts").CreationExecutionInputsV1>) {}
+ constructor(readonly entry: DesktopCreationEntry, readonly model: CreationModelIdentityV1|undefined, readonly continuationId?:string, readonly executionInputs?:()=>Promise<import("@onepix/agent-contracts").CreationExecutionInputsV1>) {}
  async authorization(state: CreationStateV2, purpose: StagePurpose = "production") {
   const intent=await currentCreationIntent(this.entry,state.session.task_session_id,this.continuationId);
   const initial = intent?.grant ?? await this.entry.initializations.get(state.session.task_session_id);
@@ -323,6 +323,8 @@ export class DesktopCreationLiveStage {
   return admission;
  }
  prepare: CreationRunnerDependencies["generation"]["prepare"] = async(command,state,binding) => {
+  const model=this.model;
+  if(!model)throw Error("creation_stage_model_required");
   const analysis=command.tool.id==="creation.asset.analyze"&&command.tool.version==="1.0.0";
   const local=command.tool.id==="creation.compose"&&command.tool.version==="1.0.0";
   if(!local&&!analysis&&(command.tool.id!=="pipeline.execute"||command.tool.version!=="1.0.0"))throw Error("creation_media_command_unsupported");
@@ -391,20 +393,20 @@ export class DesktopCreationLiveStage {
   }
   const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:typed.kind,pipeline_version:"1.0.0",input:typed.input});
   const existing=await this.entry.admissions.get(binding.operation_id);
-  if(existing){await this.verify(existing,true);if(existing.source.kind!=="stage"||!same(existing.request,request)||existing.source.model_digest!==digest(this.model)||existing.source.command_input_digest!==digest(command.input))throw Error("creation_stage_preparation_conflict");await this.entry.admissions.save(existing);await this.bind(existing);return this.prepared(existing);}
+  if(existing){await this.verify(existing,true);if(existing.source.kind!=="stage"||!same(existing.request,request)||existing.source.model_digest!==digest(model)||existing.source.command_input_digest!==digest(command.input))throw Error("creation_stage_preparation_conflict");await this.entry.admissions.save(existing);await this.bind(existing);return this.prepared(existing);}
   if(!auth.grant.capabilities.includes(typed.kind))throw Error("creation_stage_capability_denied");
   if(auth.original && !analysis && !same(request,auth.original.request))throw Error("creation_stage_approved_scope_mismatch");
   const metadata=await this.entry.dependencies.metadata.get(state.session.task_session_id);
   if(!metadata)throw Error("creation_session_missing");
   const resources=auth.original?[]:(await this.entry.dependencies.resources?.resolve(metadata,{original:state.session,stage:state.session.current_stage}))?.pages??[];
-  const oldSnapshot=analysis&&auth.initial.analysis_scope?.snapshot?providerConfigSnapshotSchema.parse(auth.initial.analysis_scope.snapshot.value):local?undefined:(await this.entry.dependencies.savedSnapshots?.loadForTask(auth.original?.task_id??task_id))??(!auth.original?this.model.provider_snapshot:undefined);
+  const oldSnapshot=analysis&&auth.initial.analysis_scope?.snapshot?providerConfigSnapshotSchema.parse(auth.initial.analysis_scope.snapshot.value):local?undefined:(await this.entry.dependencies.savedSnapshots?.loadForTask(auth.original?.task_id??task_id))??(!auth.original?model.provider_snapshot:undefined);
   if(auth.original&&!local&&!analysis&&(!oldSnapshot||oldSnapshot.snapshot_id!==auth.original.provider_snapshot?.id||digest(oldSnapshot)!==auth.original.provider_snapshot.digest))throw Error("creation_stage_approved_snapshot_missing");
   const retained=local?undefined:await this.entry.dependencies.snapshots.retainForTasks([task_id],"agent-interactive",oldSnapshot?{recoverySnapshot:oldSnapshot}:undefined);
   try {
    if(!local&&!retained?.snapshot)throw Error("creation_stage_provider_snapshot_required");
    if(oldSnapshot&&digest(retained?.snapshot)!==digest(oldSnapshot))throw Error("creation_stage_provider_snapshot_mismatch");
    await retained?.activate();
-   const source={kind:"stage" as const,continuation_id:binding.continuation_id,action_event_id:binding.action.event_id,action_digest:digest(binding.action),decision_event_id:binding.decision.event_id,decision_digest:digest(binding.decision),command_input_digest:digest(command.input),model_digest:digest(this.model),execution_policy:state.session.execution_policy,authorization:auth.source};
+   const source={kind:"stage" as const,continuation_id:binding.continuation_id,action_event_id:binding.action.event_id,action_digest:digest(binding.action),decision_event_id:binding.decision.event_id,decision_digest:digest(binding.decision),command_input_digest:digest(command.input),model_digest:digest(model),execution_policy:state.session.execution_policy,authorization:auth.source};
    const input={...(auth.initial.analysis_scope?{analysis_scope:auth.initial.analysis_scope}:{}),parent_allowance:auth.grant.parent_allowance,operation_id:binding.operation_id,task_id,task_session_id:state.session.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),workspace_output_owner:{schema_version:1 as const,task_session_id:state.session.task_session_id,task_id:auth.owner.task_id,original_sha256:auth.owner.original_sha256},local_tool_policy:auth.initial.local_tool_policy,document:state.document,input_revision:auth.grant.input_revision,resource_catalog_revision:state.session.resource_catalog_revision,resources:auth.original?.resources??resources.map(creationAppliedResourceProof),models:auth.original?.models??Object.entries(retained?.snapshot?.defaults??{}).flatMap(([capability,selection])=>selection?[{capability,profile_id:selection.profile_id,model_id:selection.model_id,digest:digest({snapshot_id:retained!.snapshot!.snapshot_id,selection})}]:[]),...(retained?.snapshot?{provider_snapshot:{id:retained.snapshot.snapshot_id,digest:digest(retained.snapshot)}}:{}),budget:{max_calls:auth.grant.max_calls,...(auth.grant.max_tool_calls!==undefined?{max_tool_calls:auth.grant.max_tool_calls}:{}),...(auth.grant.max_no_progress_retries!==undefined?{max_no_progress_retries:auth.grant.max_no_progress_retries}:{}),max_cost_microunits:auth.grant.max_cost_microunits,...(auth.grant.cost_policy?{cost_policy:auth.grant.cost_policy}:{})},estimated_cost:local||analysis?{kind:"known" as const,microunits:0}:{kind:"unknown" as const},request};
    const admission=creationAdmissionSchema.parse({...input,schema_version:2,source,input_digest:digest(request),identity_digest:digest({...input,source}),admitted_at:this.entry.dependencies.clock.now().toISOString(),intent_journal_revision:(await this.entry.journal.readHead(state.session.task_session_id))?.revision??null});
    await this.verify(admission,true);
@@ -448,7 +450,7 @@ export class DesktopCreationLiveStage {
   for(const item of command.comparisons??[])comparisons.push({role:item.role,purpose:item.purpose,source:await resolve(item.artifact)});
   return creationAssetAnalysisInputSchema.parse({schema_version:2,source,comparisons,mode:command.mode,question:command.question,selection,...(command.audio_range?{audio_range:command.audio_range}:{}),...(command.transition_frames?{transition_frames:command.transition_frames}:{}),...(command.video_frame_range?{video_frame_range:command.video_frame_range}:{}),authorization_digest:digest(scope),limits:scope.limits,deadline:due});
  }
- project=async(operationId:string)=>{
+ project=async(operationId:string,signal=this.entry.dependencies.resources?.signal??new AbortController().signal)=>{
   const admission=await this.entry.admissions.get(operationId);if(!admission)throw Error("analysis_original_missing");
   const result=await this.entry.completedAnalysis(admission);if(!result)throw Error("analysis_completed_evidence_missing");
   const events=await this.entry.dependencies.events?.read(admission.task_id),terminal=events?.findLast(event=>event.kind==="pipeline"&&event.event.type==="pipeline.completed");
@@ -459,9 +461,9 @@ export class DesktopCreationLiveStage {
    const state=await this.entry.sessions.get(admission.task_session_id);
    if(state&&same(state.document,admission.document)){
     const quality=this.entry.dependencies.quality;if(!quality?.publishAnalysis)throw Error("quality_analysis_publication_unavailable");
-    const report=await quality.publishAnalysis(admission.task_session_id,admission.operation_id,this.entry.dependencies.resources?.signal??new AbortController().signal);
+    const report=await quality.publishAnalysis(admission.task_session_id,admission.operation_id,signal);
     quality_report={id:report.id,work:report.work};
-    await this.finishContinuityAnalysis(admission,this.entry.dependencies.resources?.signal??new AbortController().signal,true);
+    await this.finishContinuityAnalysis(admission,signal,true);
    }else quality_report={status:"not-published",reason:"The current work differs from the original analysis work"};
   }
   // The immutable resource retains complete proof; model observations have a separate small projection.

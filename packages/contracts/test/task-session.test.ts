@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   ipcContract,
+  taskSessionCancelRequestSchema,
   taskSessionCreateAgentRequestSchema,
   taskSessionCreateManualRequestSchema,
   taskSessionCreationConfirmReviewRequestSchema,
@@ -72,6 +73,13 @@ describe("task session desktop contracts", () => {
       schema_version: 1,
       task_session_id: taskSessionId,
     })).toThrow();
+  });
+
+  it("scopes queued message cancellation separately from conversation cancellation", () => {
+    const request = {schema_version:1,task_session_id:taskSessionId,expected_revision:1,
+      idempotency_key:`task_session_operation_${"a".repeat(26)}`,queued_message_id:`task_session_operation_${"b".repeat(26)}`};
+    expect(taskSessionCancelRequestSchema.parse(request)).toEqual(request);
+    expect(() => taskSessionCancelRequestSchema.parse({...request,conversation_only:true})).toThrow();
   });
 
   it("exposes named, task-scoped channels through the shared IPC contract", () => {

@@ -8,7 +8,7 @@ import type {PlanningAdoptedImage} from "../assets/adopted-image-sources.js";
 import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
 import {retainedPlanningFeedback,assertOriginalPlanningFeedback,retainPlanningFeedback,seriesPlanningRetryOperationId} from "./creation-planning-feedback.js";
 import {cancelledAdmittedPipeline,cancelledLocalComposition,cancelledUnadmittedAssetAdoption,cancelledUnadmittedPipeline} from "./cancelled-pipeline-recovery.js";
-import {matchesRetainedAudioDelta} from "./creation-live-stage.js";
+import {DesktopCreationLiveStage,matchesRetainedAudioDelta} from "./creation-live-stage.js";
 import {retainedFinalAudioBase} from "./creation-retained-final-audio.js";
 import {failedCreationContinue} from "./creation-failed-continue.js";
 import {confirmedCreationResume} from "./creation-confirmed-resume.js";
@@ -29,12 +29,13 @@ import { ONE_CLICK_PROVIDER_CALL_LIMIT } from "./creation-one-click-budget.js";
 import { currentCreationIntent, intentDigest, intentNotice } from "./creation-intent.js";
 import { resolveActivatedCreationIntent } from "../../creation-intent-authority.js";
 import {canRetireStandaloneApproval} from "./creation-standalone-approval.js";
-import { AgentStoreError, FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore, type ProjectOutputIntentStore } from "@onepix/persistence";
+import { AgentStoreError, FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore, FileSeriesConversationQueue, type ProjectOutputIntentStore, type SeriesConversationQueueRecord } from "@onepix/persistence";
 import { creationActivityTurn, creationIntentGrantSchema } from "@onepix/agent-contracts";
 import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
 import { creationAppliedResourceProof, currentCreationResourceChoices } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
+import { setTimeout as wait } from "node:timers/promises";
 import { canonicalCreationValue } from "@onepix/application";
 import { canonicalJson, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
@@ -73,12 +74,24 @@ const conflict = () => Object.assign(Error("task_session_conflict"), {
   code: "REVISION_CONFLICT"
 });
 const executionBusy = () => Object.assign(Error("execution_busy"), {code:"EXECUTION_BUSY"});
+const isExecutionBusy = (error: unknown) => error !== null && typeof error === "object" && "code" in error && error.code === "EXECUTION_BUSY";
 const creationExecutionEvent = (event:CreationJournalEventV2) =>
   event.payload.type!=="recovery.chat.message"&&event.payload.type!=="recovery.chat.reply";
 type OriginalSeriesChild = {
   readonly proof: NonNullable<CreationAdmissionV2["series_parent"]>;
   readonly pipelineId: string;
 };
+type SeriesIterationFamily = { id: TaskSessionId; child?: OriginalSeriesChild; seriesId?: string };
+
+function seriesIterationKey(id: TaskSessionId, nodeId?: string, seriesId?: string): TaskSessionId {
+  const scope = nodeId ? ["series-episode-iteration", id, seriesId ?? null, nodeId] : ["series-iteration", id];
+  return `task_session_${intentDigest(scope).slice(0, 26)}`;
+}
+
+function seriesFamilyIterationKey(family: SeriesIterationFamily): TaskSessionId {
+  return seriesIterationKey(family.id, family.child?.proof.node_id, family.seriesId);
+}
+
 type TaskSessionSummary = NonNullable<ipc.TaskSessionSummaryViewV1["latest_episode"]>;
 type AgentActivityBoundary = {turn: NonNullable<TaskSessionSummary["activity_turn"]>; timestamp?: string};
 
@@ -215,13 +228,29 @@ export const requiresContinuationReconciliation = (cursor: CreationContinuationV
 };
 type CancelledLocalComposition = NonNullable<Awaited<ReturnType<typeof cancelledLocalComposition>>>;
 type RecoveryChat = {operationId:string; controller:AbortController};
+type SeriesMessage =
+  | { kind: "new_intent"; request: ipc.TaskSessionCreationNewIntentRequestV1 }
+  | { kind: "send"; request: ipc.TaskSessionSendRequestV1 };
+type QueuedSeriesMessage = SeriesConversationQueueRecord<SeriesMessage>;
+
+function parseSeriesMessage(value: unknown): SeriesMessage {
+  if (value === null || typeof value !== "object" || !("kind" in value) || !("request" in value)) throw Error("series_message_invalid");
+  if (value.kind === "new_intent") return { kind: value.kind, request: ipc.taskSessionCreationNewIntentRequestSchema.parse(value.request) };
+  if (value.kind === "send") {
+    const request = ipc.taskSessionSendRequestSchema.parse(value.request);
+    if (request.recovery_control || request.conversation_only) throw Error("series_message_invalid");
+    return { kind: value.kind, request };
+  }
+  throw Error("series_message_invalid");
+}
+
 export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerPort, "plan"> {
   plan(request: ipc.AgentPlanRequestHostV1, signal?: AbortSignal, origin?: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
   recoverGenerate(request: ipc.TaskSessionGenerateHostRequestV1, signal: AbortSignal | undefined, origin: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
 }
 export interface CreationTaskSessionServiceDependencies {
   ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">
-    & Partial<Pick<NativeExecutionOwnership,"isTaskActive"|"holdsSession">>;
+    & Partial<Pick<NativeExecutionOwnership,"isTaskActive"|"holdsSession"|"retain">>;
   entry: DesktopCreationEntry;
   recoveryChat?: (state: CreationStateV2, metadata: TaskSessionV1, events: readonly CreationJournalEventV2[], message: CreationJournalEventV2, signal: AbortSignal) => Promise<string>;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
@@ -259,12 +288,20 @@ export class CreationTaskSessionService {
   readonly #planningRuns = new Map<TaskSessionId,{operation_id:string;request:ipc.TaskSessionGenerateHostRequestV1;origin:PlanningGenerateOrigin;controller:AbortController;finished:ReturnType<typeof Promise.withResolvers<void>>}>();
   readonly #batchActivities = new Map<TaskId, ipc.BatchActivityV1>();
   readonly #automaticRecovery=new AbortController();
+  readonly #seriesMessageDrains = new Map<TaskSessionId, { requested: boolean }>();
   readonly #finalizedRetryAfter = new Map<TaskId, number>();
   readonly #finalizedReplays = new Map<TaskId, Promise<boolean>>();
   readonly dependencies: CreationTaskSessionServiceDependencies;
   constructor(dependencies: CreationTaskSessionServiceDependencies) { this.dependencies = dependencies; }
-  async initialize():Promise<void> {
-    // Views load current JSON on demand. Startup cannot recover or dispatch another host's task.
+  async initialize({ resumeSeriesMessages = true } = {}):Promise<void> {
+    // Only explicit, durable queue submissions authorize startup execution.
+    // The native iteration lease still guards against another host owning them.
+    if (!resumeSeriesMessages || !this.dependencies.ownership) return;
+    const discovery = this.seriesMessages().listPending().then(pending => {
+      for (const familyId of new Set(pending.map(message => message.family_id))) this.resumeSeriesMessages(familyId);
+    });
+    this.dependencies.ownership.retain?.(discovery);
+    void discovery.catch(() => undefined);
   }
   /** Stop new recovery attempts before shutdown starts joining accepted work. */
   stopAutomaticRecovery():void {this.#automaticRecovery.abort(Error("host_shutdown"));}
@@ -503,14 +540,16 @@ export class CreationTaskSessionService {
     this.#continuations.set(id,pending);
     try{return await pending;}finally{if(this.#continuations.get(id)===pending)this.#continuations.delete(id);}
   }
-  private async seriesIterationFamily(id: TaskSessionId) {
+  private async seriesIterationFamily(id: TaskSessionId): Promise<SeriesIterationFamily | undefined> {
     const {entry, metadata} = this.dependencies;
     const [state, task] = await Promise.all([entry.sessions.get(id), metadata.get(id)]);
     if (!task) return undefined;
     if (state?.document.work_kind === "series") return {id};
     const child = await this.readOriginalSeriesChild(task);
     const parent = child && await this.readSeriesParent(task, child);
-    return parent ? {id:parent.session.task_session_id, child, seriesId:parent.input.series_id} : undefined;
+    if (!parent || !child) return undefined;
+    const seriesId = productionIdSchema.safeParse(parent.input.series_id);
+    return { id: parent.session.task_session_id, child, ...(seriesId.success ? { seriesId: seriesId.data } : {}) };
   }
   async withSeriesIteration<T>(id: TaskSessionId, signal: AbortSignal, run: (signal: AbortSignal) => Promise<T>, options: {
     control?: boolean; nonblocking?: boolean; allowHistory?: boolean;
@@ -519,13 +558,14 @@ export class CreationTaskSessionService {
     if (!ownership) return run(signal);
     const family = await this.seriesIterationFamily(id);
     if (!family) return options.control ? ownership.withSessionControl(id, signal, run) : ownership.withSession(id, signal, run);
-    // A separate family lease keeps the normal task controls available while an edit is running.
-    const familyKey = `task_session_${intentDigest(["series-iteration", family.id]).slice(0,26)}`;
-    const acquire = () => ownership.withSession(familyKey, signal, active => ownership.withSession(id, active, async owned=>{
+    // Use the stable episode node across regeneration. Siblings and the root
+    // take distinct execution leases, while normal task controls remain available.
+    const iterationKey = seriesFamilyIterationKey(family);
+    const acquire = () => ownership.withSession(iterationKey, signal, active => ownership.withSession(id, active, async owned=>{
       const {child} = family;
       if (!options.allowHistory && child?.pipelineId === "short-drama" && this.dependencies.entry.dependencies.seriesIterationBaselines) {
         const state = await this.dependencies.entry.sessions.get(family.id);
-        const current = state && (await this.dependencies.entry.readSeriesIteration(state,owned))?.baselines.find(row=>row.original.series_parent?.node_id === child.proof.node_id);
+        const current = state && (await this.dependencies.entry.readSeriesIteration(state, owned, child.proof.node_id))?.baselines.find(row => row.original.series_parent?.node_id === child.proof.node_id);
         if (current && current.task_session_id !== id) {
           const parent = await this.dependencies.metadata.get(family.id);
           const rootTask = current.original.series_parent?.task_id;
@@ -539,8 +579,150 @@ export class CreationTaskSessionService {
       }
       return run(owned);
     }));
-    return options.nonblocking || ownership.holdsSession?.(familyKey) ? acquire() : this.schedule(familyKey,acquire);
+    return options.nonblocking || ownership.holdsSession?.(iterationKey) ? acquire() : this.schedule(iterationKey,acquire);
   }
+  async withSeriesEpisodeIteration<T>(parentId: TaskSessionId, seriesId: string, nodeId: string, signal: AbortSignal,
+      run: (active: AbortSignal) => Promise<T>): Promise<T> {
+    const ownership = this.dependencies.ownership;
+    if (!ownership) return run(signal);
+    const key = seriesIterationKey(parentId, nodeId, seriesId);
+    if (ownership.holdsSession?.(key)) return ownership.withSession(key, signal, run);
+    return this.schedule(key, async () => {
+      for (;;) {
+        let acquired = false;
+        try {
+          return await ownership.withSession(key, signal, active => {
+            acquired = true;
+            return run(active);
+          });
+        } catch (error) {
+          if (acquired || !isExecutionBusy(error)) throw error;
+          await wait(1_000, undefined, { signal, ref: false });
+        }
+      }
+    });
+  }
+  private seriesMessages() {
+    return new FileSeriesConversationQueue(this.dependencies.entry.dependencies.root, parseSeriesMessage);
+  }
+
+  private async queueSeriesMessage(familyId: TaskSessionId, input: SeriesMessage, signal?: AbortSignal) {
+    const { request } = input;
+    const id = request.task_session_id;
+    const operationId = input.kind === "new_intent" ? input.request.operation_id : input.request.idempotency_key;
+    const store = this.seriesMessages();
+    const previous = await store.get(familyId, operationId);
+    if (previous) {
+      if (intentDigest(previous.request) !== intentDigest(input)) throw conflict();
+    } else {
+      signal?.throwIfAborted();
+      const [state, metadata] = await Promise.all([this.dependencies.entry.sessions.get(id), this.required(id)]);
+      if (!state || (input.kind === "new_intent"
+        ? input.request.expected_revision !== state.revision || input.request.document_revision !== state.document.revision || input.request.expected_metadata_revision !== metadata.revision
+        : input.request.expected_revision !== metadata.revision)) throw conflict();
+      await this.verifyMessageImages(request, signal);
+      try {
+        await store.put({ schema_version: 1, family_id: familyId, operation_id: operationId, created_at: this.dependencies.clock.now().toISOString(),
+          work_id: state.document.id, request: input, status: "queued" }, async () => { signal?.throwIfAborted(); });
+      } catch (error) {
+        if (error instanceof Error && error.message === "series_conversation_queue_operation_conflict") throw conflict();
+        throw error;
+      }
+    }
+    try {
+      return await this.publish(id, undefined, { reconcile: false });
+    } finally {
+      this.resumeSeriesMessages(familyId);
+    }
+  }
+
+  private resumeSeriesMessages(familyId: TaskSessionId) {
+    if (this.#automaticRecovery.signal.aborted) return;
+    const pending = this.#seriesMessageDrains.get(familyId);
+    if (pending) {
+      pending.requested = true;
+      return;
+    }
+    const wake = { requested: false };
+    this.#seriesMessageDrains.set(familyId, wake);
+    const lifetime = this.drainSeriesMessages(familyId).finally(() => {
+      this.#seriesMessageDrains.delete(familyId);
+      if (wake.requested) this.resumeSeriesMessages(familyId);
+    });
+    this.dependencies.ownership?.retain?.(lifetime);
+    void lifetime.catch(() => undefined);
+  }
+
+  private async drainSeriesMessages(familyId: TaskSessionId) {
+    const store = this.seriesMessages();
+    const stopping = this.#automaticRecovery.signal;
+    let retriedUnsent: string | undefined;
+    while (!stopping.aborted) {
+      const [message] = await store.listPending(familyId);
+      if (!message || stopping.aborted) return;
+      const id = message.request.request.task_session_id;
+      let unsent = false;
+      try {
+        await this.withSeriesIteration(id, new AbortController().signal, async active => {
+          if (stopping.aborted) return;
+          // Other hosts can also wake the queue. Recheck its head after taking
+          // the iteration lock, before binding a request to the latest work.
+          const [head] = await store.listPending(familyId);
+          if (head?.operation_id !== message.operation_id) return;
+          try { await this.executeSeriesMessage(head, active); }
+          catch (error) { unsent = error instanceof CreationModelNotDispatchedError; throw error; }
+        });
+      } catch (error) {
+        if (stopping.aborted) return;
+        if (unsent && retriedUnsent !== message.operation_id && !this.dependencies.entry.dependencies.resources?.signal?.aborted) {
+          retriedUnsent = message.operation_id;
+          continue;
+        }
+        if (isExecutionBusy(error)) {
+          // A different host can still own this series or task after startup.
+          await wait(1_000, undefined, { signal: stopping, ref: false }).catch(() => undefined);
+          continue;
+        }
+        const current = await store.get(familyId, message.operation_id);
+        if (current?.status === "queued" && await store.save(current, { ...current, status: "failed" })) {
+          await this.publish(id, undefined, { reconcile: false });
+        }
+      }
+    }
+  }
+
+  private async executeSeriesMessage(message: QueuedSeriesMessage, signal: AbortSignal) {
+    const store = this.seriesMessages();
+    const id = message.request.request.task_session_id;
+    if (!message.execution_request) await this.reconcileBeforeCreationMessage(id, signal);
+    const [state, metadata, family] = await Promise.all([
+      this.dependencies.entry.sessions.get(id), this.required(id), this.seriesIterationFamily(id),
+    ]);
+    if (!state || state.document.id !== message.work_id || !family || seriesFamilyIterationKey(family) !== message.family_id) throw conflict();
+    const authorize = async () => {
+      signal.throwIfAborted();
+      const admission = this.dependencies.ownership?.currentSignal() ? this.dependencies.entry.recoveryAdmission() : undefined;
+      await admission?.verify();
+      admission?.assertActive?.();
+    };
+    let ready = message;
+    if (!ready.execution_request) {
+      const { request } = ready;
+      const execution_request: SeriesMessage = request.kind === "new_intent"
+        ? { kind: request.kind, request: { ...request.request, expected_metadata_revision: metadata.revision,
+          expected_revision: state.revision, document_revision: state.document.revision } }
+        : { kind: request.kind, request: { ...request.request, expected_revision: metadata.revision } };
+      ready = { ...ready, execution_request };
+      if (!await store.save(message, ready, authorize)) return;
+    }
+    const input = ready.execution_request!;
+    if (input.kind === "new_intent") await this.creationNewIntentOwned(input.request, signal);
+    else await this.sendOwned(input.request, signal, () => undefined);
+    if (await store.save(ready, { ...ready, status: "accepted" }, authorize)) {
+      await this.publish(id, undefined, { reconcile: false });
+    }
+  }
+
   private run(id:TaskSessionId, operation:string, signal?:AbortSignal){
     const owner=this.dependencies.ownership?.currentSignal();if(owner)signal=signal?AbortSignal.any([signal,owner]):owner;
     return this.schedule(id,()=>this.continueCurrent(id,operation,signal));
@@ -815,6 +997,10 @@ export class CreationTaskSessionService {
       finally { clear(); }
     }
     if(!ownership)return this.sendOwned(raw,signal);
+    if (!raw.recovery_control) {
+      const family = await this.seriesIterationFamily(raw.task_session_id);
+      if (family) return this.queueSeriesMessage(seriesFamilyIterationKey(family), parseSeriesMessage({ kind: "send", request: raw }), signal);
+    }
     return ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(async accept=>{
       for(let attempt=0;attempt<2;attempt++){
         let unsent=false;
@@ -847,9 +1033,7 @@ export class CreationTaskSessionService {
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
-    await this.reconcileRejectedFeedback(request.task_session_id,signal);
-    await this.reconcileCancelledResearch(request.task_session_id,signal);
-    await this.finishNativeCompletion(request.task_session_id,signal);
+    await this.reconcileBeforeCreationMessage(request.task_session_id, signal);
     await this.requireCurrentCreationIntent(metadata);
     await this.verifyMessageImages(request,signal);
     await this.dependencies.entry.controller.send({
@@ -1431,6 +1615,18 @@ export class CreationTaskSessionService {
     return this.publish(current.task_session_id);
   }
   async cancel(raw: ipc.TaskSessionCancelRequestV1, signal?:AbortSignal) {
+    if (raw.queued_message_id) {
+      const request = ipc.taskSessionCancelRequestSchema.parse(raw);
+      const store = this.seriesMessages();
+      const message = (await store.list(undefined, request.task_session_id)).find(row => row.operation_id === request.queued_message_id);
+      if (!message) throw conflict();
+      if (message.status !== "cancelled") {
+        if (message.status !== "queued" || message.execution_request) throw conflict();
+        const saved = await store.save(message, { ...message, status: "cancelled" }, async () => { signal?.throwIfAborted(); });
+        if (!saved) throw conflict();
+      }
+      return this.publish(request.task_session_id, undefined, { reconcile: false });
+    }
     const ownership=this.dependencies.ownership;
     return ownership?ownership.withSessionControl(raw.task_session_id,new AbortController().signal,ownerSignal=>this.cancelOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal)):this.cancelOwned(raw,signal);
   }
@@ -1531,18 +1727,26 @@ export class CreationTaskSessionService {
   }
   async creationNewIntent(raw:ipc.TaskSessionCreationNewIntentRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
+    if (ownership) {
+      const family = await this.seriesIterationFamily(raw.task_session_id);
+      if (family) return this.queueSeriesMessage(seriesFamilyIterationKey(family), parseSeriesMessage({ kind: "new_intent", request: raw }), signal);
+    }
     return ownership?ownership.untilAccepted<ipc.TaskSessionDetailViewV1>(accept=>this.withSeriesIteration(raw.task_session_id,new AbortController().signal,async ownerSignal=>{
       const result=await this.creationNewIntentOwned(raw,signal?AbortSignal.any([signal,ownerSignal]):ownerSignal,accept);
       accept(result);
     })):this.creationNewIntentOwned(raw,signal);
   }
+  private async reconcileBeforeCreationMessage(id: TaskSessionId, signal?: AbortSignal) {
+    await this.reconcileRejectedFeedback(id, signal);
+    await this.reconcileCancelledResearch(id, signal);
+    await this.finishNativeCompletion(id, signal);
+  }
+
   private async creationNewIntentOwned(raw:ipc.TaskSessionCreationNewIntentRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request=ipc.taskSessionCreationNewIntentRequestSchema.parse(raw);
     signal?.throwIfAborted();
     return this.schedule(request.task_session_id,async()=>{
-      await this.reconcileRejectedFeedback(request.task_session_id,signal);
-      await this.reconcileCancelledResearch(request.task_session_id,signal);
-      await this.finishNativeCompletion(request.task_session_id,signal);
+      await this.reconcileBeforeCreationMessage(request.task_session_id, signal);
       const entry=this.dependencies.entry,store=new FileCreationIntentStore(entry.dependencies.root);
       let grant=await store.get(request.operation_id);
       if(grant&&grant.request_digest!==intentDigest(request))throw conflict();
@@ -2199,13 +2403,62 @@ export class CreationTaskSessionService {
     this.#finalizedReplays.set(taskId, replay);
     return replay;
   }
-  private async reconcileCompleted(metadata: TaskSessionV1, state: CreationStateV2 | undefined, signal?: AbortSignal): Promise<boolean> {
+  private async reconcileAbandonedAnalysis(metadata:TaskSessionV1, operation:CreationStateV2["operations"][number], taskId:TaskId, signal?:AbortSignal) {
+    const {entry,ownership}=this.dependencies,id=metadata.task_session_id;
+    if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return false;
+    const head=await entry.journal.readHead(id);
+    if(head?.continuation?.status!=="active")return false;
+    const settle=async(active:AbortSignal)=>{
+      const latest=await this.required(id),state=await entry.sessions.get(id),cursor=(await entry.journal.readHead(id))?.continuation;
+      const current=state?.operations.at(-1),admission=await entry.admissions.get(operation.id),run=await entry.dependencies.tasks.loadRun(taskId);
+      if(latest.run_task_ids.at(-1)!==taskId||!state||current?.id!==operation.id||!current.dispatched_at||current.cancel_requested_at||
+         !["dispatched","running","unknown","succeeded","failed"].includes(current.status)||
+         current.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched")||
+         !admission||admission.task_session_id!==id||admission.task_id!==taskId||admission.source.kind!=="stage"||
+         "kind" in admission.request||admission.request.pipeline_id!=="asset.analysis"||
+         intentDigest(state.document)!==intentDigest(admission.document)||cursor?.status!=="active"||
+         cursor.continuation_id!==admission.source.continuation_id||cursor.active_request||cursor.conversation||
+         (cursor.active_action&&cursor.active_action.operation_id!==current.id)||
+         !run||run.task_id!==taskId||run.pipeline_id!==admission.request.pipeline_id||run.pipeline_version!==admission.request.pipeline_version||
+         run.origin?.kind!=="creation"||run.origin.operation_id!==current.id||run.origin.task_session_id!==id||
+         (run.status!=="completed"&&(run.status!=="failed"||run.error?.retryable!==false)))return false;
+      const terminal=(await entry.dependencies.events?.read(taskId))?.findLast(row=>row.kind==="pipeline"&&["pipeline.completed","pipeline.failed","pipeline.cancelled"].includes(row.event.type));
+      if(terminal?.kind!=="pipeline"||(run.status==="completed"?terminal.event.type!=="pipeline.completed":
+         terminal.event.type!=="pipeline.failed"||intentDigest(terminal.event.error)!==intentDigest(run.error)))return false;
+      const owner=entry.recoveryAdmission(),activeSignal=owner?AbortSignal.any([active,owner.signal]):active;
+      const verify=async()=>{activeSignal.throwIfAborted();await checkCreationCommitAdmission(owner);};
+      await verify();
+      const outcome=await entry.lookup(admission),expected=run.status==="completed"?"succeeded":"failed";
+      if(outcome.status!==expected)return false;
+      const reconciled=await entry.controller.reconcileSubmitted(id,current.id,{signal:activeSignal,verify,...(owner?.assertActive?{assertActive:owner.assertActive}:{})});
+      if(reconciled.status!==expected||reconciled.outcome?.status!==expected||intentDigest(reconciled.outcome)!==intentDigest(outcome))return false;
+      if(state.pending_continuity_analysis){
+        const stage=new DesktopCreationLiveStage(entry,undefined,admission.source.continuation_id);
+        if(expected==="failed")await stage.settled(current.id,activeSignal);
+        else await stage.project(current.id,activeSignal);
+      }
+      const finished=await finishNativeCreationCompletion(entry,id,()=>this.dependencies.clock.now().toISOString(),activeSignal,{operationId:current.id,verify});
+      return finished||(await entry.sessions.get(id))?.revision!==state.revision;
+    };
+    try {
+      const active=signal??new AbortController().signal;
+      return ownership?await ownership.withSession(id,active,settle):await settle(active);
+    } catch(error) {
+      if(error&&typeof error==="object"&&"code" in error&&error.code==="EXECUTION_BUSY")return false;
+      throw error;
+    }
+  }
+  private async reconcileCompleted(metadata: TaskSessionV1, state: CreationStateV2 | undefined, signal?: AbortSignal, recoverAbandonedAnalysis=false): Promise<boolean> {
     const { entry, ownership } = this.dependencies;
     // The live original lifetime owns its completion. Reads only settle an abandoned,
     // already-completed kernel result after acquiring this session's current OS lease.
-    if (!state?.operations.some(op => this.completionPending(state, op)) || ownership?.currentSignal()) return false;
+    if (!state||ownership?.currentSignal()) return false;
     const latestTaskId = metadata.run_task_ids.at(-1);
     if (!latestTaskId) return false;
+    const latestOperation=state.operations.at(-1);
+    if(recoverAbandonedAnalysis&&latestOperation?.capability==="asset.analysis"&&
+        await this.reconcileAbandonedAnalysis(metadata,latestOperation,latestTaskId,signal))return true;
+    if(!state.operations.some(op=>this.completionPending(state,op)))return false;
     const historicalSeries = (owner: TaskSessionV1, current: CreationStateV2, op: CreationStateV2["operations"][number], admission: CreationAdmissionV2) =>
       current.document.work_kind === "series" && admission.document.work_kind === "series" &&
       current.document.id === admission.document.id && !admission.series_parent &&
@@ -2555,7 +2808,7 @@ export class CreationTaskSessionService {
     let state = originalState.state;
     const replayed = !historical && mode === "read" && await this.reopenFinalizedComposition(metadata, state);
     signal?.throwIfAborted();
-    const reconciled = replayed || !historical && mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal);
+    const reconciled = replayed || !historical && mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal,mode==="read");
     if (reconciled) {
       metadata = await this.required(request.task_session_id);
       state = await this.dependencies.entry.sessions.get(request.task_session_id);
@@ -2795,8 +3048,15 @@ export class CreationTaskSessionService {
       ? await this.dependencies.seriesAdoption?.read(metadata.task_session_id, active, creationAssessment)
       : undefined;
     const iteration = state && includeSeriesVersions ? await this.dependencies.entry.readSeriesIteration(state,active) : undefined;
+    const seriesQueue = !historical && state ? (await this.seriesMessages().list(undefined, request.task_session_id)).flatMap(row => {
+      if (row.status === "accepted") return [];
+      const { message, images } = row.request.request;
+      return [{ operation_id: row.operation_id, user_event_id: row.operation_id, status: row.status,
+        message, ...(images?.length ? { images } : {}), timestamp: row.created_at }];
+    }) : [];
     const detail = ipc.taskSessionDetailViewSchema.parse({
       ...display,
+      ...(seriesQueue.length ? { creation_series_queue: seriesQueue } : {}),
       ...(activityTurn ? {activity_turn: activityTurn} : {}),
       ...(adoptionView !== undefined ? {series_episode_adoption: adoptionView} : {}),
       ...(iteration ? {series_iteration:{episodes:iteration.baselines.map(({episode_id, task_session_id, task_id, work})=>

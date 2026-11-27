@@ -5,6 +5,7 @@ import { creationFixture } from "../../../../packages/application/test/creation-
 import { finishNativeCreationCompletion } from "../../../../packages/node-engine/src/internal/utility/task-session/creation-native-completion.js";
 import { intentDigest } from "../../../../packages/node-engine/src/internal/utility/task-session/creation-intent.js";
 import type { DesktopCreationEntry } from "../../src/utility/task-session/creation-entry.js";
+import { CreationTaskSessionService } from "../../src/utility/task-session/creation-service.js";
 
 function fixture() {
  const id=`task_session_${"n".repeat(26)}`,now="2026-10-26T07:22:22.332Z",run={continuation_id:"original_native"};
@@ -82,6 +83,65 @@ it("finishes a partial native response without another observation or acknowledg
  expect(f.events.filter(event=>event.payload.type==="action.observation"&&event.payload.status==="succeeded")).toHaveLength(1);
  expect(f.events.filter(event=>event.payload.type==="assistant.response")).toHaveLength(1);
  expect(f.head().continuation!.status).toBe("finished");
+});
+
+async function abandonedAnalysisFixture(status:"failed"|"succeeded") {
+ const f=await fixture();
+ if(f.decision.payload.type!=="model.decision"||f.decision.payload.decision.type!=="command")throw Error("fixture_expected_analysis_decision");
+ f.decision.payload.decision.tool.id="creation.asset.analyze";
+ f.admission.source.decision_digest=intentDigest(f.decision);
+ f.state.document.revision=f.action.document_revision;
+ f.state.session.phase="working";
+ const result={status,provider_receipt:f.admission.task_id,...(status==="failed"?{error:{code:"WORKFLOW_FAILED",retryable:false}}:{artifacts:[]})};
+ Object.assign(f.admission,{request:{pipeline_id:"asset.analysis",pipeline_version:"1.0.0"},document:structuredClone(f.state.document)});
+ Object.assign(f.state.operations[0]!,{status,outcome:result,capability:"asset.analysis",document_revision:f.action.document_revision,provider_id:"desktop_pipeline",provider_receipt:f.admission.task_id});
+ f.lookup.mockResolvedValue(result as Awaited<ReturnType<DesktopCreationEntry["lookup"]>>);
+ return {...f,result};
+}
+it.each(["failed", "succeeded"] as const)("closes the exact abandoned %s analysis without another model request or changing the video work", async status => {
+ const f=await abandonedAnalysisFixture(status);
+ const before=structuredClone(f.state), charged=structuredClone(f.head().continuation!.execution_time);
+ const recovery={operationId:f.admission.operation_id,verify:vi.fn(async()=>{})};
+ expect(await finishNativeCreationCompletion(f.owner,f.id,()=>f.now)).toBe(false);
+ expect(await finishNativeCreationCompletion(f.owner,f.id,()=>f.now,undefined,recovery)).toBe(true);
+ expect(f.events.at(-3)?.payload).toMatchObject({type:"action.observation",status,output:f.result});
+ expect(f.events.at(-2)?.payload).toMatchObject({type:"assistant.response",text:status==="failed"?"Asset analysis failed. You can continue with a new message.":"Asset analysis completed.",verified_previews:[]});
+ expect(f.events.at(-1)?.payload).toMatchObject({type:"continuation.finish",reason:status==="failed"?"failed":"completed"});
+ expect(f.state).toEqual(before);
+ expect(f.head().continuation).toMatchObject({status:"finished",execution_time:charged});
+ expect(f.events.filter(event=>event.payload.type==="model.request")).toHaveLength(1);
+ expect(await finishNativeCreationCompletion(f.owner,f.id,()=>f.now,undefined,recovery)).toBe(false);
+ expect(recovery.verify).toHaveBeenCalledTimes(3);
+});
+
+it.each(["exact", "previously-settled", "awaiting-review", "superseded-journal", "running", "mismatched-event", "foreign-owner", "live-lease"] as const)("recovers an abandoned analysis on detail read with %s proof",async mode=>{
+ const f=await abandonedAnalysisFixture("failed"),op=f.state.operations[0]!;
+ Object.assign(f.state,{receipts:[]});
+ const settled=mode==="previously-settled"||mode==="awaiting-review";
+ Object.assign(op,{dispatched_at:f.now,...(settled?{}:{status:"dispatched",outcome:undefined,provider_receipt:undefined})});
+ const review={id:"continuity_review_original",stage:"final",document_revision:f.state.document.revision};
+ if(mode==="awaiting-review")Object.assign(f.state.session,{phase:"awaiting_review",pending_review:review});
+ if(mode==="superseded-journal")await f.append({type:"user.message",text:"Continue with new feedback"});
+ const taskId=f.admission.task_id,error={code:"WORKFLOW_FAILED",message:"Pipeline execution failed",retryable:false};
+ const run={task_id:taskId,pipeline_id:"asset.analysis",pipeline_version:"1.0.0",status:mode==="running"?"running":"failed",error,origin:{kind:"creation",task_session_id:f.id,operation_id:mode==="foreign-owner"?"another_operation":op.id}};
+ const reconcileSubmitted=vi.fn(async()=>{
+  if(op.status!=="failed")f.state.revision++;
+  Object.assign(op,{status:"failed",outcome:f.result,provider_receipt:taskId});
+  return op;
+ });
+ const active=new AbortController().signal, verify=vi.fn(async()=>{});
+ const withSession=vi.fn(async(_id:string,_signal:AbortSignal,settle:(signal:AbortSignal)=>Promise<boolean>)=>settle(active));
+ const entry={...f.owner,controller:{reconcileSubmitted},recoveryAdmission:()=>({signal:active,verify}),dependencies:{tasks:{loadRun:async()=>run},events:{read:async()=>[{kind:"pipeline",event:{type:"pipeline.failed",error:mode==="mismatched-event"?{...error,code:"CONFIG_MISSING"}:error}}]}}};
+ const metadata={task_session_id:f.id,run_task_ids:[taskId]};
+ const service=new CreationTaskSessionService({entry,metadata:{get:async()=>metadata},clock:{now:()=>new Date(f.now)},ownership:{currentSignal:()=>mode==="live-lease"?active:undefined,withSession}} as never);
+ const reconcile=service as unknown as {reconcileCompleted(metadata:unknown,state:unknown,signal:AbortSignal,recoverAbandonedAnalysis:boolean):Promise<boolean>};
+ const finished=mode==="exact"||settled,changed=finished||mode==="superseded-journal";
+ expect(await reconcile.reconcileCompleted(metadata,f.state,active,true)).toBe(changed);
+ expect(reconcileSubmitted).toHaveBeenCalledTimes(changed?1:0);
+ expect(f.head().continuation?.status).toBe(finished?"finished":"active");
+ expect(f.events.filter(event=>event.payload.type==="model.request")).toHaveLength(1);
+ if(mode==="awaiting-review")expect(f.state.session).toMatchObject({phase:"awaiting_review",pending_review:review});
+ if(mode==="live-lease")expect(withSession).not.toHaveBeenCalled();
 });
 
 async function failedProductionFixture(){

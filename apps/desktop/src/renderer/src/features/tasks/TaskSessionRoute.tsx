@@ -118,7 +118,7 @@ export function TaskSessionRoute({
   };
   const latestConversationEvent = detail.conversation.at(-1);
   const failureOwnedByConversation = state.error?.operation==="sending" && detail.kind === "agent" &&
-    latestConversationEvent?.payload.type === "assistant.failure";
+    latestConversationEvent?.payload.type === "assistant.failure" && latestConversationEvent.sequence > (state.error.afterSequence ?? -1);
   return (
     <section
       className={`task-session-route task-session-route--${showConversation ? "agent" : "manual"}`}

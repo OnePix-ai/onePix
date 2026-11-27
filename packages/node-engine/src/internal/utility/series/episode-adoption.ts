@@ -362,7 +362,7 @@ export class NativeSeriesEpisodeAdoption {
       ...(proposal ? {proposal_id: proposal.proposal_id} : {})}};
   }
 
-  /** Called under the series and child session leases after recording human acceptance. */
+  /** Called under the episode and child session leases after recording human acceptance. */
   async acceptCurrentEpisode(id: TaskSessionId, signal: AbortSignal): Promise<TaskSessionId | undefined> {
     const state = await this.entry.sessions.get(id);
     if (!state || state.document.work_kind !== "video" || busy(state)) return undefined;
@@ -375,29 +375,32 @@ export class NativeSeriesEpisodeAdoption {
     if (!retainedOrigin && !await this.compareStory(origin, selected.root, signal)) return undefined;
     const result = await this.result(id, origin, state, signal);
     if (!result) return undefined;
-    const record = await this.record(selected.root, selected.reference);
-    const current = await this.projection(selected.delivery, record, signal);
-    const episode = current.delivery.episodes.find(row => row.episode_id === origin.episodeId && row.node_id === origin.node.id);
-    if (!episode) return undefined;
-    if (episode.task_id === result.taskId && same(episode.output?.final_video, result.output.final_video)) return parentId;
-
-    const active = current.selected.get(origin.episodeId)?.proposal;
-    if (active) {
-      if (active.child_original_task_id !== origin.child.task_id || result.ordinal <= active.output_ordinal) return undefined;
-    } else if (!retainedOrigin && origin.root.task_id !== selected.root.task_id) return undefined;
-
     const parentDigest = productionDigest(selected.state.document);
-    const retained = record?.proposals.findLast(row => row.child_task_session_id === id && row.child_original_task_id === origin.child.task_id &&
-      row.task_id === result.taskId && row.output_ordinal === result.ordinal &&
-      row.document_revision === state.document.revision && row.subject_digest === result.subjectDigest &&
-      same(row.assessment, result.acceptanceRecord) && row.parent_document_digest === parentDigest && same(row.base_episode, episode) &&
-      !record.confirmations.some(confirmation => confirmation.proposal_id === row.proposal_id));
-    const digest = productionDigest({root: selected.root.identity_digest, parent: parentDigest, episode,
-      child: id, document_revision: state.document.revision, result: result.taskId, assessment: result.acceptanceRecord});
-    const proposal = retained ?? this.proposal(selected, origin, state, result, episode, `auto_propose_${digest.slice(0,40)}`, digest);
-    await this.commitSelection(selected, state, result, current, record, proposal,
-      {operation_id: `auto_accept_${digest.slice(0,40)}`, request_digest: digest}, signal);
-    return parentId;
+    for (let retry = 0; retry < 8; retry++) {
+      signal.throwIfAborted();
+      const record = await this.record(selected.root, selected.reference);
+      const current = await this.projection(selected.delivery, record, signal);
+      const episode = current.delivery.episodes.find(row => row.episode_id === origin.episodeId && row.node_id === origin.node.id);
+      if (!episode) return undefined;
+      if (episode.task_id === result.taskId && same(episode.output?.final_video, result.output.final_video)) return parentId;
+
+      const active = current.selected.get(origin.episodeId)?.proposal;
+      if (active) {
+        if (active.child_original_task_id !== origin.child.task_id || result.ordinal <= active.output_ordinal) return undefined;
+      } else if (!retainedOrigin && origin.root.task_id !== selected.root.task_id) return undefined;
+
+      const retained = record?.proposals.findLast(row => row.child_task_session_id === id && row.child_original_task_id === origin.child.task_id &&
+        row.task_id === result.taskId && row.output_ordinal === result.ordinal &&
+        row.document_revision === state.document.revision && row.subject_digest === result.subjectDigest &&
+        same(row.assessment, result.acceptanceRecord) && row.parent_document_digest === parentDigest && same(row.base_episode, episode) &&
+        !record.confirmations.some(confirmation => confirmation.proposal_id === row.proposal_id));
+      const digest = productionDigest({root: selected.root.identity_digest, parent: parentDigest, episode,
+        child: id, document_revision: state.document.revision, result: result.taskId, assessment: result.acceptanceRecord});
+      const proposal = retained ?? this.proposal(selected, origin, state, result, episode, `auto_propose_${digest.slice(0,40)}`, digest);
+      if (await this.commitSelection(selected, state, result, current, record, proposal,
+        {operation_id: `auto_accept_${digest.slice(0,40)}`, request_digest: digest}, signal)) return parentId;
+    }
+    return conflict();
   }
 
   async request(request: Request, signal: AbortSignal): Promise<void> {
@@ -457,8 +460,8 @@ export class NativeSeriesEpisodeAdoption {
           result.assessment.human.status !== "pass" || !same(result.assessment.human.record, proposal.assessment)) return stale();
       const current = await this.projection(selected.delivery, record, active);
       if (!current.delivery.episodes.some(row => same(row, proposal.base_episode))) return stale();
-      await this.commitSelection(selected, childState, result, current, record, proposal,
-        {operation_id: request.operation_id, request_digest: requestDigest}, active);
+      if (!await this.commitSelection(selected, childState, result, current, record, proposal,
+        {operation_id: request.operation_id, request_digest: requestDigest}, active)) return conflict();
     };
     // Submission only holds the child. Confirmation may acquire it under the parent, never in reverse.
     const owner = this.entry.dependencies.ownership;
@@ -508,8 +511,8 @@ export class NativeSeriesEpisodeAdoption {
     const base = record ?? {schema_version: 1, root_task_id: selected.root.task_id, original_delivery: selected.reference,
       root_identity_digest: selected.root.identity_digest, revision: 0, proposals: [], confirmations: []} as const;
     const existing = base.proposals.some(row => row.proposal_id === proposal.proposal_id);
-    if (!await this.store.save(record, {...base, revision: base.revision + (existing ? 1 : 2),
-      proposals: existing ? [...base.proposals] : [...base.proposals, proposal], confirmations: [...base.confirmations, confirmation]}, check)) return conflict();
+    return this.store.save(record, {...base, revision: base.revision + (existing ? 1 : 2),
+      proposals: existing ? [...base.proposals] : [...base.proposals, proposal], confirmations: [...base.confirmations, confirmation]}, check);
   }
 
   async protectDeletion(id: TaskSessionId, signal: AbortSignal): Promise<void> {

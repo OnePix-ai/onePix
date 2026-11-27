@@ -49,6 +49,22 @@ it("keeps a notified series creative version when an earlier read completes at t
  expect(result.current.detail?.series_iteration?.episodes[0]?.document_revision).toBe(2);
 });
 
+it("keeps a queued message cancellation when an older read finishes at the same task revision", async () => {
+ const outstanding = deferred<TaskSessionDetailViewV1>();
+ const operationId = `task_session_operation_${"q".repeat(26)}`;
+ const preview = (status: "queued" | "cancelled"): TaskSessionDetailViewV1 => ({ ...detail(), creation_series_queue: [{
+  operation_id: operationId, user_event_id: operationId, status, message: "调整本集配乐", timestamp: detail().updated_at,
+ }] });
+ let receive!: (event: TaskSessionSubscriptionEventV1) => void;
+ const get = vi.fn<TaskSessionApi["get"]>().mockImplementationOnce(() => outstanding.promise).mockResolvedValue(preview("cancelled"));
+ const api = { get, subscribe: (_id: string, callback: typeof receive) => { receive = callback; return () => undefined; } } as unknown as TaskSessionApi;
+ const { result } = renderHook(() => useTaskSession(api, ID, true));
+ await waitFor(() => expect(get).toHaveBeenCalledOnce());
+ await act(async () => receive({ schema_version: 1, task_session_id: ID, detail: preview("cancelled"), sequence: 1, timestamp: detail().updated_at }));
+ await act(async () => outstanding.resolve(preview("queued")));
+ expect(result.current.detail?.creation_series_queue?.[0]?.status).toBe("cancelled");
+});
+
 it("retains episode versions when newer updates omit them and clears them on replacement or navigation", async () => {
  const first = deferred<TaskSessionDetailViewV1>();
  const oldId = `task_session_${"p".repeat(26)}`;

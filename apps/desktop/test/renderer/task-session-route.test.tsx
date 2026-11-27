@@ -1287,6 +1287,115 @@ describe("TaskSessionRoute", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it("keeps a series message in the composer until the queue acknowledges it", async () => {
+    const initial = detail();
+    const pending = Promise.withResolvers<TaskSessionDetailViewV1>();
+    const { send } = renderRoute(vi.fn(), initial);
+    send.mockImplementationOnce(() => pending.promise);
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "对话消息" });
+    const message = "给反超这一集加背景音乐";
+    await userEvent.type(input, message);
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(input.value).toBe(message);
+
+    const operationId = send.mock.calls[0]![0].idempotency_key;
+    const accepted = {
+      ...initial, revision: 2,
+      creation_series_queue: [{ operation_id: operationId, user_event_id: operationId, status: "queued" as const,
+        message, timestamp: initial.updated_at }],
+    };
+    await act(async () => pending.resolve(accepted));
+    const timeline = screen.getByRole("log");
+    expect(await within(timeline).findByText(message)).toBeDefined();
+    expect(within(timeline).getByText("已发送，等待当前任务处理")).toBeDefined();
+    expect(input.value).toBe("");
+  });
+
+  it("cancels the exact queue entry before its user message enters the conversation", async () => {
+    const initial = detail();
+    initial.phase = "running";
+    const operationId = `task_session_operation_${"q".repeat(26)}`;
+    const message = "给反超这一集加背景音乐";
+    const queued = { operation_id: operationId, user_event_id: operationId, status: "queued" as const, message, timestamp: initial.updated_at };
+    const { cancel } = renderRoute(vi.fn(), { ...initial, creation_series_queue: [queued] });
+    const cancelled = { ...initial, revision: 2, creation_series_queue: [{ ...queued, status: "cancelled" as const }] };
+    cancel.mockResolvedValueOnce(cancelled);
+
+    const timeline = await screen.findByRole("log");
+    const cancelMessage = await within(timeline).findByRole("button", { name: "取消这条消息" });
+    expect(within(timeline).getAllByText(message)).toHaveLength(1);
+    await userEvent.click(cancelMessage);
+    await waitFor(() => expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ task_session_id: ID, queued_message_id: operationId })));
+    expect(await within(timeline).findByText("已取消这条排队消息")).toBeDefined();
+    expect(within(timeline).queryByRole("button", { name: "取消这条消息" })).toBeNull();
+  });
+
+  it("shows one user turn and removes queue cancellation once its journal message appears", async () => {
+    const initial = detail();
+    const operationId = `task_session_operation_${"q".repeat(26)}`;
+    const message = "给反超这一集加背景音乐";
+    const queued = { ...initial, creation_series_queue: [{ operation_id: operationId, user_event_id: operationId,
+      status: "queued" as const, message, timestamp: initial.updated_at }] };
+    const { api } = renderRoute(vi.fn(), queued);
+    const timeline = await screen.findByRole("log");
+    expect(within(timeline).getByRole("button", { name: "取消这条消息" })).toBeDefined();
+
+    const dispatched: TaskSessionDetailViewV1 = { ...queued, conversation: [...initial.conversation, {
+      ...initial.conversation[0]!, event_id: `task_session_event_${"q".repeat(26)}`,
+      creation: { event_id: operationId, document_revision: 0, stage: "brief" }, sequence: 3,
+      payload: { type: "user.message", message },
+    }] };
+    const listener = vi.mocked(api.taskSession.subscribe).mock.calls[0]![1];
+    await act(async () => listener(subscriptionDetail(dispatched, 1)));
+
+    expect(within(timeline).getAllByText(message)).toHaveLength(1);
+    expect(within(timeline).queryByRole("button", { name: "取消这条消息" })).toBeNull();
+    expect(within(timeline).queryByText("已发送，等待当前任务处理")).toBeNull();
+  });
+
+  it("does not let an older assistant failure hide a new message admission error", async () => {
+    const initial = detail();
+    initial.conversation.push({ ...initial.conversation[2]!, event_id: `task_session_event_${"f".repeat(26)}`, sequence: 3,
+      payload: { type: "assistant.failure", code: "WORKFLOW_FAILED", stage: "conversation", retryable: true } });
+    const { send } = renderRoute(vi.fn(), initial);
+    send.mockRejectedValueOnce({ code: "unavailable", retryable: true });
+    const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "对话消息" });
+    const message = "重新提交修改";
+    await userEvent.type(input, message);
+    await userEvent.click(screen.getByRole("button", { name: "开始" }));
+    expect(await screen.findByText(/操作失败.*unavailable/u)).toBeDefined();
+    expect(input.value).toBe(message);
+  });
+
+  it("defers a ready planning claim until the queued series message begins execution", async () => {
+    const initial = detail();
+    initial.creation = { schema_version: 2, task_session_id: ID, creation_id: "work_queued", aggregate_revision: 1,
+      document_revision: 0, current_stage: "brief", current_mode: "plan_review", phase: "working",
+      recoverable_status: { code: "awaiting_plan_approval", label: "Plan approval required" },
+      artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } };
+    const oldReady = { reply_sequence: 2, user_event_id: "earlier_message",
+      request: { schema_version: 1 as const, task_session_id: ID, expected_revision: 1, idempotency_key: `task_session_operation_${"p".repeat(26)}` } };
+    const operationId = `task_session_operation_${"q".repeat(26)}`;
+    const queued = { ...initial, creation_planning_ready: oldReady, creation_series_queue: [{ operation_id: operationId, user_event_id: operationId,
+      status: "queued" as const, message: "用新要求继续制作", timestamp: initial.updated_at }] };
+    const generated = { ...initial, revision: 2, creation_planning_ready: {
+      reply_sequence: 4, user_event_id: operationId,
+      request: { ...oldReady.request, expected_revision: 2, idempotency_key: `task_session_operation_${"r".repeat(26)}` },
+    }, creation_series_queue: [] };
+    let publish: ((event: TaskSessionSubscriptionEventV1) => void) | undefined;
+    const generate = vi.fn<OnePixApi["taskSession"]["generate"]>(async () => generated);
+    const api = { agent: availableAgentApi(), taskResources: taskResourceApi(), taskSession: {
+      get: async () => queued, generate,
+      subscribe: (_id: string, listener: (event: TaskSessionSubscriptionEventV1) => void) => { publish = listener; return () => undefined; },
+    } } as unknown as OnePixApi;
+    renderTaskRoute(api);
+    await screen.findByText("你希望画风偏卡通还是写实？");
+    expect(generate).not.toHaveBeenCalled();
+    await act(async () => publish?.(subscriptionDetail(generated, 2)));
+    await waitFor(() => expect(generate).toHaveBeenCalledExactlyOnceWith(generated.creation_planning_ready.request));
+  });
+
   it("renders persisted assistant Markdown as readable blocks inside the existing reply bubble", async () => {
     const initial = detail();
     initial.conversation[2] = {

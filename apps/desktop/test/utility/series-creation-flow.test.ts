@@ -29,6 +29,46 @@ import {taskSessionPageViewSchema, taskSessionSummaryViewSchema} from "@onepix/c
 import {creationFixture} from "../../../../packages/domain/test/creation-fixture.js";
 import {seriesChildFixture} from "../../../../packages/application/test/series-child-fixture.js";
 
+it("reopens the original series checkpoint under the episode, child session, and task leases in that order",async()=>{
+ const {input}=await seriesProductionFixture(["E1","E2"]);
+ const parentId=`task_session_${"p".repeat(26)}`,childId=`task_session_${"c".repeat(26)}`,nodeId="episode_E1",taskId="task_episode_checkpoint";
+ const original={task_id:"task_episode_parent",task_session_id:parentId,request:{pipeline_id:"series-production",input}} as unknown as import("@onepix/agent-contracts").CreationAdmissionV2;
+ const reference={schema_version:1,task_id:original.task_id,id:`res_${"a".repeat(26)}`,digest:"a".repeat(64)};
+ const node=seriesRunNodeSchema.parse({id:nodeId,task_session_id:childId,task_id:taskId,pipeline_id:"short-drama",episode_id:"E1",
+  operation_id:"recover_episode",work_id:"episode_work",plan:reference,request:reference,document:reference,input_snapshot:reference,
+  status:"failed",cancel_requested:false,checkpoint_recovery:{checkpoint_digest:"b".repeat(64),failure_digest:"c".repeat(64)}});
+ const trace:string[]=[];
+ const host={
+  dependencies:{
+   withSeriesEpisodeIteration:async <T>(id:string,seriesId:string,episode:string,signal:AbortSignal,run:(active:AbortSignal)=>Promise<T>)=>{
+    expect([id,seriesId,episode]).toEqual([parentId,input.series_id,nodeId]);trace.push("episode");return run(signal);
+   },
+   ownership:{
+    withSession:async <T>(id:string,signal:AbortSignal,run:(active:AbortSignal)=>Promise<T>)=>{
+     expect(id).toBe(childId);trace.push("session");return run(signal);
+    },
+    withTask:async <T>(id:string,signal:AbortSignal,run:(active:AbortSignal)=>Promise<T>)=>{
+     expect(id).toBe(taskId);trace.push("task");return run(signal);
+    },
+   },
+   tasks:{loadRun:async()=>({status:"failed"})},
+  },
+  startSeriesChild:async (_root:string,_plan:unknown,id:string,_signal:AbortSignal,checkpoint:boolean)=>{
+   expect([id,checkpoint]).toEqual([nodeId,true]);trace.push("start");
+  },
+ };
+ const children=new NativeSeriesChildEntry({
+  entry:()=>host,
+  checkpointRecovery:{
+   canResumeCheckpoint:async()=>{trace.push("verify");return true;},
+   reopenCheckpoint:async()=>{trace.push("reopen");},
+  },
+ } as unknown as ConstructorParameters<typeof NativeSeriesChildEntry>[0]);
+ vi.spyOn(children,"lookup").mockResolvedValue({status:"running"});
+ await expect(children.recover(original,node,{} as never,new AbortController().signal)).resolves.toEqual({status:"running"});
+ expect(trace).toEqual(["episode","session","task","verify","reopen","start"]);
+});
+
 it("updates both views after accepting the current episode output and ignores historical acceptance replays",async()=>{
  const child=`task_session_${"c".repeat(26)}`,parent=`task_session_${"p".repeat(26)}`;
  const record=vi.fn().mockResolvedValueOnce({current:false}).mockResolvedValue({current:true});
@@ -108,33 +148,24 @@ it("uses the actual Controller, pinned snapshot and immutable native child ident
   },
  };
  const editing = new CreationTaskSessionService({...service.dependencies, ownership:owner as NonNullable<typeof service.dependencies.ownership>});
- const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>(), identifiedChild = Promise.withResolvers<void>();
+ const entered = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
  const edit = vi.spyOn(editing as unknown as {creationEditOwned(request:{task_session_id:string}): Promise<unknown>}, "creationEditOwned").mockImplementation(async request=>{
   if (request.task_session_id === rootSession) {
    entered.resolve();
    await release.promise;
   }
  });
- const internal = editing as unknown as {seriesIterationFamily(id:string):Promise<unknown>};
- const readFamily = internal.seriesIterationFamily.bind(internal);
- const family = vi.spyOn(internal,"seriesIterationFamily").mockImplementation(async id=>{
-  const result = await readFamily(id);
-  if (id === node.task_session_id) identifiedChild.resolve();
-  return result;
- });
  try {
   const first = editing.creationEdit({task_session_id:rootSession} as Parameters<typeof editing.creationEdit>[0],signal);
   await entered.promise;
-  const second = editing.creationEdit({task_session_id:node.task_session_id} as Parameters<typeof editing.creationEdit>[0],signal);
-  await identifiedChild.promise;
-  await Promise.resolve();
-  expect(leaseTrace).toEqual([expect.any(String),rootSession]);
+  await editing.creationEdit({task_session_id:node.task_session_id} as Parameters<typeof editing.creationEdit>[0],signal);
+  expect(leaseTrace).toEqual([expect.any(String), rootSession, expect.any(String), node.task_session_id]);
+  expect(leaseTrace[2]).not.toBe(leaseTrace[0]);
   release.resolve();
-  await Promise.all([first,second]);
-  expect(leaseTrace).toEqual([expect.any(String), rootSession, leaseTrace[0], node.task_session_id]);
+  await first;
   expect(leaseTrace[0]).not.toBe(rootSession);
   expect(edit).toHaveBeenCalledTimes(2);
- } finally { release.resolve(); edit.mockRestore(); family.mockRestore(); }
+ } finally { release.resolve(); edit.mockRestore(); }
 
  const parentState = (await entry.sessions.get(rootSession))!;
  let versionDigest = "a".repeat(64);

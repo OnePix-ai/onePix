@@ -26,6 +26,7 @@ export interface TaskConversationPlanLink {
 export interface TaskConversationReply extends Omit<ReplyPayload, "type"> {}
 
 export interface TaskConversationUser extends Omit<UserPayload, "type"> {
+  readonly eventId?: string;
   readonly sequence: number;
   readonly timestamp?: string;
   readonly recoveryControl?: true;
@@ -104,7 +105,7 @@ export function projectTaskConversation(
         key: event.event_id,
         notices: [],
         planLinks: [],
-        user: { message: payload.message, sequence: event.sequence, timestamp: event.timestamp, ...(payload.images?.length?{images:payload.images}:{}) },
+        user: { message: payload.message, eventId: event.creation?.event_id ?? event.event_id, sequence: event.sequence, timestamp: event.timestamp, ...(payload.images?.length?{images:payload.images}:{}) },
       };
       turns.push(current);
       if (event.creation?.event_id) userTurns.set(event.creation.event_id, current);

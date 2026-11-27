@@ -1260,6 +1260,14 @@ button:disabled {
   gap: 8px;
 }
 
+.task-session-queue-status {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
+}
+
 .task-session-streaming-reply .assistant-markdown > :last-child::after {
   animation: task-session-stream-caret 0.9s steps(1, end) infinite;
   border-right: 2px solid currentColor;

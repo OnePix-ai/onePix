@@ -23,12 +23,13 @@ const matches = (a: unknown, b: unknown) => productionDigest(a) === productionDi
 const rootInput = (root: CreationAdmissionV2) =>
   "kind" in root.request || root.request.pipeline_id !== "series-production" ? undefined : seriesProductionInputSchema.parse(root.request.input);
 const finalPipelines = new Set(["short-drama", "creation.compose"]);
+const episodeNodeId = (episodeId: string) => `episode_${productionDigest(episodeId).slice(0,40)}`;
 
 /** Bind the creative iteration to terminal, retained work. An unrendered child draft cannot move the baseline. */
 export class NativeSeriesIterationBaseline {
   constructor(private readonly options: { host: NativeSeriesHost }) {}
 
-  async read(parent: TaskSessionV1, state: CreationStateV2, signal: AbortSignal): Promise<SeriesIterationBaseline[]> {
+  async read(parent: TaskSessionV1, state: CreationStateV2, signal: AbortSignal, nodeId?: string): Promise<SeriesIterationBaseline[]> {
     const { host } = this.options;
     const entry = host.options.entry();
     const delivery = state.document.work_kind === "series" ? state.document.series.delivery : undefined;
@@ -54,10 +55,10 @@ export class NativeSeriesIterationBaseline {
       if (!input || input.series_id !== selectedInput.series_id) continue;
       // Formal delivery may still reference an earlier root while a new creative cut awaits acceptance.
       if (ordinal > latestIndex) await host.authorize(root,signal,"retain");
-      ids ??= input.manifest.order;
+      ids ??= nodeId === undefined ? input.manifest.order : input.manifest.order.filter(id => episodeNodeId(id) === nodeId);
       for (const episodeId of input.requested_episode_ids) {
         if (!ids.includes(episodeId) || episodes.has(episodeId)) continue;
-        const derived = await seriesChildIdentity(root.identity_digest, `episode_${productionDigest(episodeId).slice(0,40)}`);
+        const derived = await seriesChildIdentity(root.identity_digest, episodeNodeId(episodeId));
         try {
           const child = await entry.originalAdmission(derived.task_id);
           if (!child?.series_parent || child.task_session_id !== derived.task_session_id || child.operation_id !== derived.operation_id ||
@@ -96,7 +97,7 @@ export class NativeSeriesIterationBaseline {
     const input = rootInput(origin), recipe = input?.episodes.find(episode => episode.episode_id === episodeId)?.recipe;
     if (origin.task_session_id !== root.task_session_id || origin.project_id !== root.project_id || origin.document.id !== root.document.id ||
         previousIndex < 0 || previousIndex >= newIndex || input?.series_id !== rootInput(root)?.series_id ||
-        child.series_parent.node_id !== `episode_${productionDigest(episodeId).slice(0,40)}` || !recipe) return undefined;
+        child.series_parent.node_id !== episodeNodeId(episodeId) || !recipe) return undefined;
     const edition = await this.readChild(episodeId, child, recipe, signal, pinned);
     if (!edition || !edition.document.audio_tracks.some(track => track.role === cue.role &&
         track.clips.some(clip => clip.artifact.id === source.id && clip.artifact.revision === source.revision))) return undefined;
