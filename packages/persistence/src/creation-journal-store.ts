@@ -186,6 +186,12 @@ export class FileCreationJournalStore implements CreationJournalStore {
       return head;
     });
   }
+  /** Change detector for a caller that has already replayed this exact journal.
+   * A count alone does not authenticate any historical event. */
+  async readCommittedEventCount(rawTask: string): Promise<number> {
+    const task = taskSessionIdSchema.parse(rawTask);
+    return (await readHead(this.root, task))?.event_count ?? 0;
+  }
   async append(rawEvent: CreationJournalEventV2, expectedRevision: number | null): Promise<CreationJournalAppendResult> {
     // Must detach synchronously before the first await, including while waiting on CAS lease.
     const parsed = creationJournalEventSchema.safeParse(rawEvent);

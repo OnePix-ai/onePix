@@ -1,5 +1,5 @@
 import {createHash} from "node:crypto";
-import {expect,it} from "vitest";
+import {expect,it,vi} from "vitest";
 import {DEFAULT_CREATION_ANALYSIS_LIMITS,artifactRefSchema,resourceRefSchema} from "@onepix/domain";
 import {canonicalCreationValue,creationAssetAnalysisInputSchema,creationMaterializationProofSchema} from "@onepix/application";
 import type {VisionAnalysisRequest,ProviderRegistryLease} from "@onepix/model-ports";
@@ -48,8 +48,17 @@ function fixture(maxFrames=3,deliveryFps?:number){
   const source={kind:"workspace-adoption" as const,origin:{id:`adoption_${"a".repeat(26)}`,receipt_digest:hash("adoption")},artifact:original.content};input.comparisons.push({role:"reference",purpose:"identity",source});proof.comparisons.push({role:"reference",purpose:"identity",proof:{schema_version:2,source,target,task_session_id:session,work_id:document.id,role:"analysis-input",byte_count:bytes.length,media_type:"image/png"}});
   Object.assign(media,{imagePreview:async(job:{output:{id:string}})=>{const path="samples/reference.png";artifactBytes.set(path,bytes);records.push({path,sha256:target.digest,size:bytes.length});return{kind:"image-preview",source_digest:target.digest,source_width:64,source_height:48,orientation:1,width:64,height:48,path,artifact:artifactRefSchema.parse({schema_version:1,id:job.output.id,task_id,kind:"image",digest:target.digest})};}});
  };
- return{document,options,lease,admission,input,proof,requests,reference,scoped,timestamps:()=>timestamps,response:(value:unknown)=>response=value,run:(original?:Uint8Array)=>analyzeCreationVideo(options,lease,admission as never,input,proof,async()=>{},signal,original)};
+ return{document,options,lease,admission,input,proof,requests,reference,scoped,timestamps:()=>timestamps,response:(value:unknown)=>response=value,run:(original?:Uint8Array,verifyBeforeProvider?:()=>Promise<void>)=>analyzeCreationVideo(options,lease,admission as never,input,proof,async()=>{},signal,original,verifyBeforeProvider)};
 }
+
+it("requires fresh authorization after scoped sampling before calling the vision provider",async()=>{
+ const h=fixture(),original=h.scoped();h.input.video_frame_range={start_frame:5,end_frame:8};
+ const verify=vi.fn(async()=>{throw Error("creation_original_cancelled");});
+ await expect(h.run(original,verify)).rejects.toThrow("creation_original_cancelled");
+ expect(h.timestamps()).toEqual([1250,1500,1750]);
+ expect(verify).toHaveBeenCalledOnce();
+ expect(h.requests).toHaveLength(0);
+});
 
 it("compares authenticated shot samples together with one accounted structured vision call",async()=>{
  const h=fixture(),evidence=await h.run();

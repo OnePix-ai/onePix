@@ -1,4 +1,4 @@
-import {it,expect} from "vitest";
+import {it,expect,vi} from "vitest";
 import {createHash} from "node:crypto";
 import {mkdtemp} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -37,9 +37,13 @@ async function fixture(mode:"video"|"transcription"="video",audio_range?:{start_
  const input=creationAssetAnalysisInputSchema.parse({comparisons:[],schema_version:2,source,mode,question:"Review exact samples",selection,...(audio_range?{audio_range}:{}),authorization_digest:hash(scope),limits:scope.limits,deadline:"2026-10-02T00:01:00Z"});
  await new FsTaskStore(tasksRoot).saveMetadata(taskId,taskMetadataSchema.parse({task_id:taskId,status:"running",input,created_at:now}));
  const admission={task_id:taskId,task_session_id:id,operation_id:"analysis",source:{kind:"direct"},scope:"global",document,request:{pipeline_id:"asset.analysis",input},analysis_scope:scope,workspace_output_owner:{original_sha256:hash("original")},input_digest:hash({pipeline_id:"asset.analysis",input}),identity_digest:hash("admission"),input_revision:0,budget:{max_calls:1,max_cost_microunits:0}};
- let allowed=true;const operation={id:"analysis",status:"running",dispatched_at:now,input_digest:admission.input_digest,authorization:creationAdmissionAuthorization(admission as never),provider_calls:[] as unknown[]},state={document,session:{scope:"global"},operations:[operation]};
+ let allowed=true,elapsed=0;const operation={id:"analysis",status:"running",dispatched_at:now,input_digest:admission.input_digest,authorization:creationAdmissionAuthorization(admission as never),provider_calls:[] as unknown[]},state={document,session:{scope:"global"},operations:[operation]};
+ const events: import("@onepix/agent-contracts").CreationJournalEventV2[] = [];
+ const visit=vi.fn(async (_id:string,read:(event:typeof events[number])=>void)=>events.forEach(read));
+ const readCommittedEventCount=vi.fn(async()=>events.length);
  // Current entry/admission/publication readers are controlled boundaries here; copy uses the actual guarded store.
- const entry={dependencies:{root,clock,workspaces,metadata:{get:async()=>({output_policy:"global"})},tasks:{loadRun:async()=>({status:"running",origin:{kind:"creation",operation_id:"analysis",task_session_id:id},created_at:now}),loadMetadata:async()=>({input,created_at:now})},quality:{verifyAnalysisSource:async(actual:unknown,work:unknown)=>{if(!allowed)throw Error("publication_revoked");expect(actual).toEqual(input.source);expect(work).toEqual(document);return {source:input.source,bytes,mediaType:"video/mp4"};}}},originalAdmission:async()=>admission,sessions:{get:async()=>state},journal:{visit:async()=>{}}};
+ const verifySource=vi.fn(async(actual:unknown,work:unknown,active:AbortSignal)=>{active.throwIfAborted();if(!allowed)throw Error("publication_revoked");expect(actual).toEqual(input.source);expect(work).toEqual(document);return {source:input.source,bytes,mediaType:"video/mp4"};});
+ const entry={dependencies:{root,clock:{now:()=>new Date(clock.now().getTime()+elapsed)},workspaces,metadata:{get:async()=>({output_policy:"global"})},tasks:{loadRun:async()=>({status:"running",origin:{kind:"creation",operation_id:"analysis",task_session_id:id},created_at:now}),loadMetadata:async()=>({input,created_at:now})},quality:{verifyAnalysisSource:verifySource}},originalAdmission:async()=>admission,sessions:{get:async()=>state},journal:{visit,readCommittedEventCount}};
  const media={async executeAnalysisSource(job:{start_sample:number;end_sample:number;video:{digest:string}},inputBytes:Uint8Array){
   expect(inputBytes).toEqual(bytes);expect(job.video.digest).toBe(sha);
   const pcm=new Int16Array(job.end_sample-job.start_sample);if(!silence)pcm[0]=32;
@@ -54,8 +58,39 @@ async function fixture(mode:"video"|"transcription"="video",audio_range?:{start_
   return output;
  }})};
  const factory=createUtilityAssetAnalysisTaskServiceFactory({entry:()=>entry as never,resources,media:media as never}),analysis=factory.create(lease as never).services.analysis;
- return {root,resources,input,analysis,bytes,operation,revoke:()=>allowed=false};
+ return {root,resources,input,analysis,bytes,operation,visit,verifySource,expire:()=>elapsed=60_000,revoke:()=>allowed=false,
+  cancel:()=>events.push({schema_version:2,task_session_id:id,event_id:"cancelled",sequence:events.length,timestamp:now,stage:"final",document_revision:0,payload:{type:"control.notice",text:"The user cancelled future progression."}})};
 }
+
+it("reuses the validated journal during intermediate writes and rechecks a committed cancellation",async()=>{
+ const stable=await fixture();
+ await stable.analysis.materialize(taskId,stable.input,signal);
+ expect(stable.visit).toHaveBeenCalledTimes(1);
+
+ const changed=await fixture(),put=changed.resources.putDerivedMedia.bind(changed.resources);
+ vi.spyOn(changed.resources,"putDerivedMedia").mockImplementationOnce(async (...args)=>{changed.cancel();return put(...args);});
+ await expect(changed.analysis.materialize(taskId,changed.input,signal)).rejects.toThrow("creation_original_cancelled");
+ expect(changed.visit).toHaveBeenCalledTimes(2);
+});
+
+it("validates a cancellation committed while the journal snapshot was being checked",async()=>{
+ const h=await fixture();
+ h.visit.mockImplementationOnce(async()=>{h.cancel();});
+ await expect(h.analysis.materialize(taskId,h.input,signal)).rejects.toThrow("creation_original_cancelled");
+ expect(h.visit).toHaveBeenCalledTimes(2);
+ expect(h.verifySource).not.toHaveBeenCalled();
+});
+
+it("uses the sealed deadline for analysis source validation and reports expiration before further work",async()=>{
+ const h=await fixture("transcription",{start_ms:47000,end_ms:49000},true);
+ const proof=await h.analysis.materialize(taskId,h.input,signal);
+ await h.analysis.analyze(taskId,h.input,proof,signal);
+ expect(h.verifySource.mock.lastCall?.[2]).not.toBe(signal);
+ const reads=h.verifySource.mock.calls.length;
+ h.expire();
+ await expect(h.analysis.analyze(taskId,h.input,proof,signal)).rejects.toMatchObject({message:"Asset analysis exceeded its time limit",code:"WORKFLOW_FAILED",retryable:false});
+ expect(h.verifySource).toHaveBeenCalledTimes(reads);
+});
 it("copies exact composition bytes into the actual analysis task and refuses a video transcription",async()=>{
  const h=await fixture(),proof=await h.analysis.materialize(taskId,h.input,signal);
  expect(proof.source.kind).toBe("composition-publication");expect(proof.target.task_id).toBe(taskId);expect(proof.target.id).toMatch(/^res_/);expect(proof.role).toBe("analysis-input");expect((await h.resources.resolve(proof.target,signal)).bytes).toEqual(h.bytes);

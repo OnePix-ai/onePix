@@ -3,7 +3,7 @@ import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
 import {analyzeCreationImage,verifyCreationImageEvidence} from "./creation-image-analysis.js";
 import {assertCreationAdmissionNotCancelled} from "./creation-cancellation.js";
-import {currentCreationIntent} from "./creation-intent.js";
+import {resolveActivatedCreationIntentFromEvents} from "../../creation-intent-authority.js";
 import {creationAdmissionAuthorization} from "@onepix/agent-contracts";
 import {analyzeCreationVideo,verifyCreationVideoEvidence} from "./creation-video-analysis.js";
 import {analyzeCreationDocument,verifyCreationDocumentEvidence} from "./creation-document-analysis.js";
@@ -15,7 +15,7 @@ import {compositionLimits,mediaLimits} from "@onepix/media";
 import {inspectDialogueWav} from "@onepix/media/node";
 import {audioTranscriptionRequestSchema,audioTranscriptionResultSchema,type ProviderRegistryLease} from "@onepix/model-ports";
 import {FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
-import type {CreationAdmissionV2} from "@onepix/agent-contracts";
+import type {CreationAdmissionV2,CreationJournalEventV2} from "@onepix/agent-contracts";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import {resolveCreationWorkspaceArtifact} from "./creation-source-adoption.js";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -38,21 +38,71 @@ async function original(options:Options,taskId:string,input:CreationAssetAnalysi
  if(!same(input.selection,scope.selections[input.mode==="transcription"?"transcription":"vision"]))throw Error("analysis_selection_changed");
  return admission;
 }
-async function current(options:Options,admission:CreationAdmissionV2,signal:AbortSignal,live=false){
- signal.throwIfAborted();const entry=options.entry(),state=await entry.sessions.get(admission.task_session_id),owner=await new FileWorkspaceOwnerStore(entry.dependencies.root).get(admission.task_session_id);
+async function current(options:Options,admission:CreationAdmissionV2,signal:AbortSignal,verifyJournal?:()=>Promise<void>){
+ signal.throwIfAborted();
+ const entry=options.entry(),[state,owner,run]=await Promise.all([
+  entry.sessions.get(admission.task_session_id),new FileWorkspaceOwnerStore(entry.dependencies.root).get(admission.task_session_id),
+  verifyJournal ? entry.dependencies.tasks.loadRun(admission.task_id) : undefined,
+ ]);
  if(!state||!owner||owner.revoked||owner.original_sha256!==admission.workspace_output_owner?.original_sha256||state.document.id!==admission.document.id||state.session.scope!==admission.scope||state.session.project_id!==admission.project_id||owner.scope.kind!==admission.scope||owner.scope.kind==="project"&&owner.scope.project_id!==admission.project_id)throw Error("analysis_work_access_denied");
- if(live){
+ if(verifyJournal){
   if(Date.parse(creationAssetAnalysisInputSchema.parse(admission.request.input).deadline)<=entry.dependencies.clock.now().getTime())throw Error("analysis_deadline_expired");
-  const run=await entry.dependencies.tasks.loadRun(admission.task_id);if(run?.status!=="running"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)throw Error("analysis_run_not_live");
+  if(run?.status!=="running"||run.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||run.origin.task_session_id!==admission.task_session_id)throw Error("analysis_run_not_live");
   const operation=state.operations.find(value=>value.id===admission.operation_id);
   if(!operation||!operation.dispatched_at||!same(state.document,admission.document)||operation.cancel_requested_at||!["dispatched","running"].includes(operation.status)||operation.input_digest!==admission.input_digest||!same(operation.authorization,creationAdmissionAuthorization(admission))||admission.source.kind==="stage"&&operation.admission_digest!==admission.identity_digest)throw Error("analysis_operation_not_live");
-  await assertCreationAdmissionNotCancelled(admission,entry.journal);
-  if(admission.source.kind==="stage"){const intent=await currentCreationIntent(entry,admission.task_session_id);if(intent&&(admission.source.authorization.kind!=="intent"||intent.grant.identity_digest!==admission.source.authorization.identity_digest))throw Error("analysis_intent_changed");}
+  await verifyJournal();
  }
  signal.throwIfAborted();
 }
+
+function analysisChecks(options:Options,admission:CreationAdmissionV2,signal:AbortSignal){
+ const entry=options.entry(),id=admission.task_session_id,journal=entry.journal;
+ const intentEvidence={root:entry.dependencies.root,journal,initializations:entry.initializations,admissions:entry.admissions};
+ let verifiedCount: number|undefined;
+ const verify=async(fresh:boolean)=>{
+  if(!fresh&&verifiedCount!==undefined&&await journal.readCommittedEventCount(id)===verifiedCount)return;
+  for(;;){
+   signal.throwIfAborted();
+   const events:CreationJournalEventV2[]=[];
+   await journal.visit(id,event=>{events.push(event);});
+   await assertCreationAdmissionNotCancelled(admission,{visit:async(_id,visitor)=>events.forEach(visitor)});
+   if(admission.source.kind==="stage"){
+    const intent=await resolveActivatedCreationIntentFromEvents(intentEvidence,id,events);
+    if(intent&&(admission.source.authorization.kind!=="intent"||intent.grant.identity_digest!==admission.source.authorization.identity_digest))throw Error("analysis_intent_changed");
+   }
+   // An event may have been committed while resolving the immutable grant.
+   if(await journal.readCommittedEventCount(id)===events.length){
+    verifiedCount=events.length;
+    return;
+   }
+  }
+ };
+ // Intermediate private artifacts can reuse a replay while its head is current.
+ // Paid dispatch and final evidence authenticate the original history again.
+ return {
+  intermediate:()=>current(options,admission,signal,()=>verify(false)),
+  verified:()=>current(options,admission,signal,()=>verify(true)),
+ };
+}
+
+async function withinAnalysisDeadline<T>(options:Options,input:CreationAssetAnalysisInput,signal:AbortSignal,run:(bounded:AbortSignal)=>Promise<T>){
+ const deadline=Date.parse(input.deadline),clock=options.entry().dependencies.clock;
+ const timeout={code:"WORKFLOW_FAILED",message:"Asset analysis exceeded its time limit",retryable:false} as const;
+ signal.throwIfAborted();
+ const remaining=Math.min(input.limits.max_duration_ms,deadline-clock.now().getTime());
+ if(remaining<=0)throw timeout;
+ const timer=AbortSignal.timeout(remaining),bounded=AbortSignal.any([signal,timer]);
+ try{
+  const result=await run(bounded);
+  bounded.throwIfAborted();
+  if(clock.now().getTime()>=deadline)throw timeout;
+  return result;
+ }
+ catch(error){if(!signal.aborted&&(timer.aborted||clock.now().getTime()>=deadline))throw timeout;throw error;}
+}
+
 async function source(options:Options,admission:CreationAdmissionV2,input:CreationAssetAnalysisInput,signal:AbortSignal,mode:"current"|"historical"="historical"){
- const entry=options.entry();await current(options,admission,signal,mode==="current");
+ const entry=options.entry();
  const read=async(raw:CreationAssetAnalysisInput["source"]):Promise<{bytes:Uint8Array;mediaType:string;resource?:import("@onepix/domain").ResourceRef}>=>{
   if(raw.kind==="generated-publication"||raw.kind==="asset-version-adoption"){
    const verified=await entry.dependencies.analysis?.verifySource?.(admission,raw,signal,mode);
@@ -154,7 +204,7 @@ function transcriptionEvidence(taskId:string,input:CreationAssetAnalysisInput,pr
 export async function verifyCreationAnalysis(options:Options,admission:CreationAdmissionV2,raw:unknown,signal:AbortSignal=new AbortController().signal){
  const input=creationAssetAnalysisInputSchema.parse(admission.request.input),output=creationAssetAnalysisOutputSchema.parse(raw);
  if(output.task_id!==admission.task_id||output.input_digest!==hash(input))throw Error("analysis_output_mismatch");
- await original(options,admission.task_id,input);await source(options,admission,input,signal);
+ await original(options,admission.task_id,input);await current(options,admission,signal);await source(options,admission,input,signal);
  const saved=await options.resources.resolve(output.result_ref,signal),evidence=creationAssetAnalysisEvidenceSchema.parse(JSON.parse(new TextDecoder().decode(saved.bytes)));
  if(evidence.task_id!==admission.task_id||evidence.input_digest!==output.input_digest||evidence.mode!==input.mode||!same(evidence.source.source,input.source)||evidence.source.task_session_id!==admission.task_session_id||evidence.source.work_id!==admission.document.id)throw Error("analysis_evidence_mismatch");
  await verifyMaterialization(options,admission,input,evidence.source,signal);
@@ -179,42 +229,51 @@ export function createUtilityAssetAnalysisTaskServiceFactory(options:Options){
  return {create(lease:ProviderRegistryLease){
  const analysis:CreationAssetAnalysisPort={
   async materialize(taskId,raw,signal){
-   const input=creationAssetAnalysisInputSchema.parse(raw);const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");signal=AbortSignal.any([signal,AbortSignal.timeout(remaining)]);const admission=await original(options,taskId,input),sources=await source(options,admission,input,signal,"current");
-   const entry=options.entry(),run=await entry.dependencies.tasks.loadRun(taskId),metadata=await entry.dependencies.tasks.loadMetadata(taskId),workspace=await entry.dependencies.workspaces.load(taskId),destination=await entry.dependencies.metadata.get(admission.task_session_id);
-   if(run?.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||!metadata||!same(metadata.input,input)||metadata.created_at!==run.created_at||!workspace||taskOwnershipScope(workspace).kind!==admission.scope||workspace.project_id!==admission.project_id||!destination||destination.output_policy!==workspace.output_policy||destination.project_id!==workspace.project_id)throw Error("analysis_target_task_unowned");
-   const admit=()=>current(options,admission,signal,true),proofs:import("@onepix/application").CreationMaterializationProof["comparisons"][number]["proof"][]=[];
-   for(const [index,value] of sources.entries()){
+   const input=creationAssetAnalysisInputSchema.parse(raw);
+   return withinAnalysisDeadline(options,input,signal,async bounded=>{
+    const admission=await original(options,taskId,input),admit=analysisChecks(options,admission,bounded).intermediate;
     await admit();
-    const range=index===0?requestedAudioSamples(input):undefined,snapshot=index===0?videoSnapshot(input):undefined;
-    const target=range?await materializeAudioRange(options,taskId,input,value.bytes,admit,signal):snapshot?await options.resources.putJson(taskId,snapshot,signal,admit):value.resource?await options.resources.copyInto(taskId,value.resource,admit,signal):await options.resources.putDerivedMedia(taskId,{bytes:value.bytes,mediaType:value.mediaType,displayName:index===0?"Original review input":`Comparison ${index}`},admit,signal);
-    const bytes=await options.resources.resolve(target,signal);
-    proofs.push({schema_version:2,source:index===0?input.source:input.comparisons[index-1]!.source,target,task_session_id:admission.task_session_id,work_id:admission.document.id,role:"analysis-input",byte_count:bytes.size,media_type:bytes.mediaType,...(range?{source_audio_range:range}:{}),...(snapshot?{video_snapshot:true as const}:{})});
-   }
-   return creationMaterializationProofSchema.parse({...proofs[0],comparisons:input.comparisons.map((item,i)=>({role:item.role,purpose:item.purpose,proof:proofs[i+1]}))});
+    const sources=await source(options,admission,input,bounded,"current"),entry=options.entry();
+    const [run,metadata,workspace,destination]=await Promise.all([entry.dependencies.tasks.loadRun(taskId),entry.dependencies.tasks.loadMetadata(taskId),entry.dependencies.workspaces.load(taskId),entry.dependencies.metadata.get(admission.task_session_id)]);
+    if(run?.origin?.kind!=="creation"||run.origin.operation_id!==admission.operation_id||!metadata||!same(metadata.input,input)||metadata.created_at!==run.created_at||!workspace||taskOwnershipScope(workspace).kind!==admission.scope||workspace.project_id!==admission.project_id||!destination||destination.output_policy!==workspace.output_policy||destination.project_id!==workspace.project_id)throw Error("analysis_target_task_unowned");
+    const proofs: CreationMaterializationProof["comparisons"][number]["proof"][]=[];
+    for(const [index,value] of sources.entries()){
+     await admit();
+     const range=index===0?requestedAudioSamples(input):undefined,snapshot=index===0?videoSnapshot(input):undefined;
+     const target=range?await materializeAudioRange(options,taskId,input,value.bytes,admit,bounded):snapshot?await options.resources.putJson(taskId,snapshot,bounded,admit):value.resource?await options.resources.copyInto(taskId,value.resource,admit,bounded):await options.resources.putDerivedMedia(taskId,{bytes:value.bytes,mediaType:value.mediaType,displayName:index===0?"Original review input":`Comparison ${index}`},admit,bounded);
+     const bytes=await options.resources.resolve(target,bounded);
+     proofs.push({schema_version:2,source:index===0?input.source:input.comparisons[index-1]!.source,target,task_session_id:admission.task_session_id,work_id:admission.document.id,role:"analysis-input",byte_count:bytes.size,media_type:bytes.mediaType,...(range?{source_audio_range:range}:{}),...(snapshot?{video_snapshot:true as const}:{})});
+    }
+    return creationMaterializationProofSchema.parse({...proofs[0],comparisons:input.comparisons.map((item,i)=>({role:item.role,purpose:item.purpose,proof:proofs[i+1]}))});
+   });
   },
   async analyze(taskId,input,proof,signal){
-   const admission=await original(options,taskId,input),sources=await source(options,admission,input,signal,"current");await verifyMaterialization(options,admission,input,proof,signal);await current(options,admission,signal,true);
-   const remaining=Math.min(input.limits.max_duration_ms,Date.parse(input.deadline)-options.entry().dependencies.clock.now().getTime());if(remaining<=0)throw Error("analysis_deadline_expired");
-   if(input.mode==="document"||input.mode==="video"||input.mode==="vision"){
-    const bounded=AbortSignal.any([signal,AbortSignal.timeout(remaining)]),admit=()=>current(options,admission,bounded,true);
-    const evidence=await (input.mode==="video"?analyzeCreationVideo(options,lease,admission,input,proof,admit,bounded,proof.video_snapshot?sources[0]?.bytes:undefined):(input.mode==="document"?analyzeCreationDocument:analyzeCreationImage)(options,lease,admission,input,proof,admit,bounded));
-    const result_ref=await options.resources.putJson(taskId,evidence,bounded,admit);return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
-   }
-   if(input.mode==="transcription"&&!proof.media_type.startsWith("audio/"))throw Error("analysis_media_mode_mismatch");
-   const bounded=AbortSignal.any([signal,AbortSignal.timeout(remaining)]),admit=()=>current(options,admission,bounded,true);
-   const range=await audioRangeEvidence(options,admission,proof,bounded);
-   if(range&&range.peak_dbfs===null){
-    const result_ref=await options.resources.putJson(taskId,transcriptionEvidence(taskId,input,proof,range),bounded,admit);
-    await admit();return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
-   }
-   const expected=request(taskId,input,proof);
-   const result=audioTranscriptionResultSchema.parse(await lease.resolveTranscription(input.selection!).transcribe(expected.value,bounded));
-   if(Buffer.byteLength(result.transcript,"utf8")>input.limits.max_text_bytes)throw Error("analysis_text_limit");
-   const state=await options.entry().sessions.get(admission.task_session_id),call=state?.operations.find(op=>op.id===admission.operation_id)?.provider_calls?.find(call=>call.request_digest===hash(expected.value)&&call.provider_task_id===taskId);
-   if(call?.status!=="succeeded"||!call.result_ref)throw Error("analysis_provider_result_unproven");
-   const evidence=transcriptionEvidence(taskId,input,proof,range,{ref:call.result_ref,result});
-   await admit();const result_ref=await options.resources.putJson(taskId,evidence,bounded,admit);await admit();
-   return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
+   return withinAnalysisDeadline(options,input,signal,async bounded=>{
+    const admission=await original(options,taskId,input),checks=analysisChecks(options,admission,bounded);
+    await checks.intermediate();
+    const sources=await source(options,admission,input,bounded,"current");
+    await verifyMaterialization(options,admission,input,proof,bounded);
+    const publish=async(evidence:ReturnType<typeof creationAssetAnalysisEvidenceSchema.parse>)=>{
+     await checks.verified();
+     const result_ref=await options.resources.putJson(taskId,evidence,bounded,checks.intermediate);
+     return creationAssetAnalysisOutputSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),result_ref});
+    };
+    if(input.mode==="video")return publish(await analyzeCreationVideo(options,lease,admission,input,proof,checks.intermediate,bounded,proof.video_snapshot?sources[0]?.bytes:undefined,checks.verified));
+    if(input.mode==="document"||input.mode==="vision"){
+     const analyze=input.mode==="document"?analyzeCreationDocument:analyzeCreationImage;
+     return publish(await analyze(options,lease,admission,input,proof,checks.verified,bounded));
+    }
+    if(!proof.media_type.startsWith("audio/"))throw Error("analysis_media_mode_mismatch");
+    const range=await audioRangeEvidence(options,admission,proof,bounded);
+    if(range&&range.peak_dbfs===null)return publish(transcriptionEvidence(taskId,input,proof,range));
+    const expected=request(taskId,input,proof);
+    await checks.verified();
+    const result=audioTranscriptionResultSchema.parse(await lease.resolveTranscription(input.selection!).transcribe(expected.value,bounded));
+    if(Buffer.byteLength(result.transcript,"utf8")>input.limits.max_text_bytes)throw Error("analysis_text_limit");
+    const state=await options.entry().sessions.get(admission.task_session_id),call=state?.operations.find(op=>op.id===admission.operation_id)?.provider_calls?.find(call=>call.request_digest===hash(expected.value)&&call.provider_task_id===taskId);
+    if(call?.status!=="succeeded"||!call.result_ref)throw Error("analysis_provider_result_unproven");
+    return publish(transcriptionEvidence(taskId,input,proof,range,{ref:call.result_ref,result}));
+   });
   },
   async verify(taskId,input,output,signal){return verifyCreationAnalysis(options,await original(options,taskId,input),output,signal);},
  };

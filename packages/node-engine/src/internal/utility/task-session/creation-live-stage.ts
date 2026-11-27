@@ -245,13 +245,17 @@ export class DesktopCreationLiveStage {
   }
   return {artifact,...(comparisons.length?{comparisons}:{})};
  };
- private async finishContinuityAnalysis(admission:CreationAdmissionV2,signal:AbortSignal,assessed:boolean){
+ async recoverYieldedContinuityFailure(admission:CreationAdmissionV2,signal:AbortSignal,verifyOwner:()=>Promise<void>){
+  return this.finishContinuityAnalysis(admission,signal,false,verifyOwner);
+ }
+ private async finishContinuityAnalysis(admission:CreationAdmissionV2,signal:AbortSignal,assessed:boolean,verifyYieldedOwner?:()=>Promise<void>){
   const state=await this.entry.sessions.get(admission.task_session_id),pending=state?.pending_continuity_analysis;
-  if(!state||!pending||pending.document_revision!==state.document.revision)return;
+  if(!state||!pending||pending.document_revision!==state.document.revision)return false;
   const producer=state.operations.find(op=>op.id===pending.pipeline_operation_id);
-  if(!producer||producer.status!=="succeeded"||producer.outcome?.status!=="succeeded"||producer.cancel_requested_at)return;
+  if(!producer||producer.status!=="succeeded"||producer.outcome?.status!=="succeeded"||producer.cancel_requested_at)return false;
   const originalProducer=await this.entry.admissions.get(producer.id),attempt=state.operations.find(op=>op.id===admission.operation_id);
-  if(!originalProducer||originalProducer.task_session_id!==admission.task_session_id||!attempt||!["succeeded","failed"].includes(attempt.status)||attempt.outcome?.status!==attempt.status||attempt.cancel_requested_at)return;
+  const outcome=attempt?.outcome;
+  if(!originalProducer||originalProducer.task_session_id!==admission.task_session_id||!attempt||!outcome||!["succeeded","failed"].includes(attempt.status)||outcome.status!==attempt.status||attempt.cancel_requested_at)return false;
   const outputs=producer.outcome.artifacts;
   const authentic=async(owner:CreationAdmissionV2,operation:typeof producer)=>{
    if(operation.cancel_requested_at||operation.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched")||owner.input_digest!==digest(owner.request)||owner.identity_digest!==digest(creationAdmissionIdentity(owner))||!same(await this.entry.originalAdmission(owner.task_id),owner)||!same(await this.entry.lookup(owner),operation.outcome))return false;
@@ -261,15 +265,50 @@ export class DesktopCreationLiveStage {
   const current=async()=>{
    signal.throwIfAborted();
    try{
+    await verifyYieldedOwner?.();
     const fresh=await this.entry.sessions.get(admission.task_session_id);
     if(!fresh||fresh.revision!==state.revision||!same(fresh.pending_continuity_analysis,pending)||!same(fresh.document,state.document)||!await authentic(originalProducer,producer)||!await authentic(admission,attempt))return false;
     const freshnessOwner=admission.operation_id!==producer.id?admission:originalProducer;
-    let boundary=(freshnessOwner.intent_journal_revision??0)-1,decision:CreationJournalEventV2|undefined,action:CreationJournalEventV2|undefined,latestIntent=-1;
-    await this.entry.journal.visit(admission.task_session_id,event=>{if(freshnessOwner.source.kind==="stage"){if(event.event_id===freshnessOwner.source.decision_event_id)decision=event;if(event.event_id===freshnessOwner.source.action_event_id)action=event;}if(event.payload.type==="user.message"||event.payload.type==="control.notice")latestIntent=Math.max(latestIntent,event.sequence);});
+    let boundary=(freshnessOwner.intent_journal_revision??0)-1,decision:CreationJournalEventV2|undefined,action:CreationJournalEventV2|undefined,latestIntent=-1,previousIntent=-1;
+    const recoveryTail:CreationJournalEventV2[]=[];
+    await this.entry.journal.visit(admission.task_session_id,event=>{
+     if(freshnessOwner.source.kind==="stage"){
+      if(event.event_id===freshnessOwner.source.decision_event_id)decision=event;
+      if(event.event_id===freshnessOwner.source.action_event_id)action=event;
+     }
+     if(event.payload.type==="user.message"||event.payload.type==="control.notice"){
+      previousIntent=latestIntent;
+      latestIntent=event.sequence;
+     }
+     if(verifyYieldedOwner){
+      if(recoveryTail.length===4)recoveryTail.shift();
+      recoveryTail.push(event);
+     }
+    });
     if(admission.operation_id===producer.id&&pending.adoption_journal_revision!==undefined)boundary=(pending.adoption_journal_revision??0)-1;
     else if(freshnessOwner.source.kind==="stage"){
      if(decision?.payload.type!=="model.decision"||action?.payload.type!=="action.intent"||decision.sequence>=action.sequence||action.payload.operation_id!==freshnessOwner.operation_id)return false;
      boundary=decision.sequence;
+    }
+    if(verifyYieldedOwner){
+     const source=admission.source,head=await this.entry.journal.readHead(admission.task_session_id),cursor=head?.continuation,last=recoveryTail.at(-1);
+     if(source.kind!=="stage"||outcome.status!=="failed"||decision?.payload.type!=="model.decision"||
+        decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.asset.analyze"||
+        decision.payload.decision.tool.version!=="1.0.0"||action?.stage!=="final"||action.document_revision!==fresh.document.revision||
+        !last||head?.event_count!==last.sequence+1||cursor?.continuation_id!==source.continuation_id||cursor.status!=="yielded"||
+        cursor.active_action||cursor.active_decision||cursor.active_request||cursor.active_compaction||cursor.unknown_compaction||cursor.conversation||cursor.phase_feedback)return false;
+     const reason="recovery_not_allowed";
+     const ownNotice=last.payload.type==="control.notice"&&last.event_id===`control_${digest(`${admission.operation_id}:blocked:${reason}`)}`&&
+        last.payload.text===`Creation capability unavailable: ${reason}`&&!last.payload.restart_recovery;
+     const [observed,response,yielded]=(ownNotice?recoveryTail.slice(0,-1):recoveryTail).slice(-3);
+     if(observed?.payload.type!=="action.observation"||observed.payload.status!=="failed"||observed.payload.operation_id!==attempt.id||
+        observed.payload.action_event_id!==source.action_event_id||observed.payload.continuation_id!==source.continuation_id||
+        observed.payload.conversation_id||observed.sequence<=action.sequence||!same(observed.payload.output,outcome)||
+        response?.payload.type!=="assistant.response"||response.payload.decision_event_id!==source.decision_event_id||
+        response.payload.continuation_id!==source.continuation_id||response.payload.conversation_id||
+        yielded?.payload.type!=="continuation.yield"||yielded.payload.continuation_id!==source.continuation_id||yielded.payload.reason!==reason||
+        [observed,response,yielded,last].some(event=>event.stage!=="final"||event.document_revision!==fresh.document.revision))return false;
+     if(ownNotice)latestIntent=previousIntent;
     }
     if(latestIntent>boundary)return false;
     const authorization=await this.authorization(fresh,"analysis");
@@ -279,15 +318,21 @@ export class DesktopCreationLiveStage {
     if(admission.operation_id!==producer.id){
      if("kind"in admission.request||admission.request.pipeline_id!=="asset.analysis"||!same(admission.document,fresh.document))return false;
      const input=creationAssetAnalysisInputSchema.parse(admission.request.input);
-     if(input.mode!=="video"||input.transition_frames||input.video_frame_range||input.source.kind!=="composition-publication"||input.source.proof.publication.parent_operation_id!==producer.id||input.source.proof.work.digest!==digest(fresh.document)||!outputs.some(ref=>same(ref,input.source.kind==="composition-publication"?input.source.artifact:undefined)))return false;
+     if(input.mode!=="video"||input.source.kind!=="composition-publication"||input.source.proof.publication.parent_operation_id!==producer.id||input.source.proof.work.digest!==digest(fresh.document)||!outputs.some(ref=>same(ref,input.source.kind==="composition-publication"?input.source.artifact:undefined)))return false;
+     // A definite scoped failure can restore the final policy with unavailable findings.
+     if(assessed?(outcome.status!=="succeeded"||input.transition_frames||input.video_frame_range):
+        (outcome.status!=="failed"||outcome.error?.retryable!==false))return false;
      if(assessed){const quality=await this.entry.dependencies.quality?.current(admission.task_session_id,signal);if(!quality||quality.status!=="current"||!same(quality.publication.output,input.source.artifact)||!quality.report.analysis?.some(row=>row.operation_id===admission.operation_id))return false;}
     }
     return true;
    }catch(error){signal.throwIfAborted();return false;}
   };
-  if(!await current())return;
+  if(!await current())return false;
   const superseded=Error("creation_continuity_completion_superseded"),beforeCommit=async()=>{if(!await current())throw superseded;};
-  try{await this.entry.sessions.submitReview({task_session_id:admission.task_session_id,operation_id:`continuity_review_${digest([admission.operation_id,pending]).slice(0,40)}`,expected_revision:state.revision,stage:"final",document_revision:state.document.revision,artifacts:state.document.artifacts.filter(item=>outputs.some(ref=>same(ref,item.content))).map(({id,revision})=>({id,revision})),summary:assessed?"Final output ready; sampled continuity assessment attached.":"Final output ready; continuity assessment unavailable. See the uncovered quality findings."},beforeCommit);}catch(error){if(error!==superseded)throw error;}
+  try{
+   await this.entry.sessions.submitReview({task_session_id:admission.task_session_id,operation_id:`continuity_review_${digest([admission.operation_id,pending]).slice(0,40)}`,expected_revision:state.revision,stage:"final",document_revision:state.document.revision,artifacts:state.document.artifacts.filter(item=>outputs.some(ref=>same(ref,item.content))).map(({id,revision})=>({id,revision})),summary:assessed?"Final output ready; sampled continuity assessment attached.":"Final output ready; continuity assessment unavailable. See the uncovered quality findings."},beforeCommit);
+   return true;
+  }catch(error){if(error!==superseded)throw error;return false;}
  }
  /** Normal completed generation stays in its original continuation until its authorized check settles. */
  settled:NonNullable<CreationRunnerDependencies["generation"]["settled"]>=async(operationId,signal)=>{
@@ -298,12 +343,12 @@ export class DesktopCreationLiveStage {
   if(pending.pipeline_operation_id===operationId&&operation.status==="succeeded"){
    const required=await this.reviewCheck(state,"final",signal);
    if(required)return {status:"required",required_action:{tool:{id:"creation.asset.analyze",version:"1.0.0"},input:{schema_version:2,...required,mode:"video",question:"Check declared continuity across shots: identity and apparent age, clothing, scene and art style."}}};
-   await this.finishContinuityAnalysis(admission,signal,false);return {status:"unavailable"};
+   return await this.finishContinuityAnalysis(admission,signal,false)?{status:"unavailable"}:undefined;
   }
   if(operation.capability!=="asset.analysis"||operation.status!=="failed"||"kind" in admission.request||admission.request.pipeline_id!=="asset.analysis")return;
   const input=creationAssetAnalysisInputSchema.parse(admission.request.input),current=await this.entry.dependencies.quality?.current(admission.task_session_id,signal);
-  if(input.mode!=="video"||input.transition_frames||input.video_frame_range||input.source.kind!=="composition-publication"||!current||current.status!=="current"||!same(input.source.artifact,current.publication.output)||!same(admission.document,state.document))return;
-  await this.finishContinuityAnalysis(admission,signal,false);return {status:"unavailable"};
+  if(input.mode!=="video"||input.source.kind!=="composition-publication"||!current||current.status!=="current"||!same(input.source.artifact,current.publication.output)||!same(admission.document,state.document))return;
+  if(await this.finishContinuityAnalysis(admission,signal,false))return {status:"unavailable"};
  };
  async verify(admission: CreationAdmissionV2, fresh: boolean) {
   if(admission.source.kind!=="stage" || admission.input_digest!==digest(admission.request) || admission.identity_digest!==digest(creationAdmissionIdentity(admission)))throw Error("creation_stage_identity_mismatch");

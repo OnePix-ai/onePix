@@ -2433,7 +2433,9 @@ export class CreationTaskSessionService {
     const {entry,ownership}=this.dependencies,id=metadata.task_session_id;
     if(this.#activeContinuations.has(id)||this.#resuming.has(id)||this.#planningRuns.has(id))return false;
     const head=await entry.journal.readHead(id);
-    if(head?.continuation?.status!=="active")return false;
+    const status=head?.continuation?.status;
+    const yielded=Boolean(status==="yielded"&&operation.status==="failed"&&ownership);
+    if(status!=="active"&&!yielded)return false;
     const settle=async(active:AbortSignal)=>{
       const latest=await this.required(id),state=await entry.sessions.get(id),cursor=(await entry.journal.readHead(id))?.continuation;
       const current=state?.operations.at(-1),admission=await entry.admissions.get(operation.id),run=await entry.dependencies.tasks.loadRun(taskId);
@@ -2442,7 +2444,7 @@ export class CreationTaskSessionService {
          current.provider_calls?.some(call=>call.status==="unknown"||call.status==="dispatched")||
          !admission||admission.task_session_id!==id||admission.task_id!==taskId||admission.source.kind!=="stage"||
          "kind" in admission.request||admission.request.pipeline_id!=="asset.analysis"||
-         intentDigest(state.document)!==intentDigest(admission.document)||cursor?.status!=="active"||
+         intentDigest(state.document)!==intentDigest(admission.document)||!cursor||cursor.status!==status||
          cursor.continuation_id!==admission.source.continuation_id||cursor.active_request||cursor.conversation||
          (cursor.active_action&&cursor.active_action.operation_id!==current.id)||
          !run||run.task_id!==taskId||run.pipeline_id!==admission.request.pipeline_id||run.pipeline_version!==admission.request.pipeline_version||
@@ -2456,6 +2458,12 @@ export class CreationTaskSessionService {
       await verify();
       const outcome=await entry.lookup(admission),expected=run.status==="completed"?"succeeded":"failed";
       if(outcome.status!==expected)return false;
+      if(yielded){
+        if(!owner||!state.pending_continuity_analysis||current.status!=="failed"||outcome.status!=="failed"||
+           outcome.provider_receipt!==taskId||current.outcome?.status!=="failed"||intentDigest(current.outcome)!==intentDigest(outcome))return false;
+        const stage=new DesktopCreationLiveStage(entry,undefined,admission.source.continuation_id);
+        return stage.recoverYieldedContinuityFailure(admission,activeSignal,verify);
+      }
       const reconciled=await entry.controller.reconcileSubmitted(id,current.id,{signal:activeSignal,verify,...(owner?.assertActive?{assertActive:owner.assertActive}:{})});
       if(reconciled.status!==expected||reconciled.outcome?.status!==expected||intentDigest(reconciled.outcome)!==intentDigest(outcome))return false;
       if(state.pending_continuity_analysis){

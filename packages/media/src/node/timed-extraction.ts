@@ -7,7 +7,7 @@ import {sampledFramesSchema,sceneCutCandidatesSchema,type SampledFrames} from ".
 import {CompositionError,compositionLimits} from "../contracts/composition.js";
 import {FfmpegProbeAdapter} from "./probe-adapter.js";
 import {MediaExecutionError} from "./media-executor.js";
-import {inspectFrameClock,compositionProcess,boundedCompositionBytes,type CompositionIO} from "./composition-inspection.js";
+import {inspectFrameClock,boundedCompositionBytes,type CompositionIO} from "./composition-inspection.js";
 import {inspectPng} from "./png-inspection.js";
 type Job=Extract<MediaJob,{kind:"sampleFrames"|"detectSceneCuts"}>;
 /** Half-open decoded intervals. Gaps and overlapping coverage are not guessed. */
@@ -26,8 +26,10 @@ export function coveringFrameIndex(frames:readonly {pts:string;duration:string}[
  return selected;
 }
 
-async function decodeCompositionSamples(io:CompositionIO,inputPath:string,frameIndices:readonly number[],width:number,height:number) {
- const indices=[...new Set(frameIndices)];
+async function decodeSamples(io:CompositionIO,inputPath:string,frameIndices:readonly number[],width:number,height:number) {
+ // FFmpeg writes selected frames in decoded order. Resolve output paths by
+ // frame ordinal so multiple requested offsets can reuse the same decoded image.
+ const indices=[...new Set(frameIndices)].sort((a,b)=>a-b);
  const candidate=await io.workspace.createCandidate("png");
  const paths=indices.map((_,index)=>join(candidate.root,`sample-${String(index+1).padStart(2,"0")}.png`));
  const selection=indices.map(index=>`eq(n\\,${index})`).join("+");
@@ -60,10 +62,11 @@ export async function executeTimedExtraction(job:Job,io:CompositionIO,store:Arti
    return coveringFrameIndex(frames,time_base,requested_ms);
   });
   await check();
-  const paths=composition?await decodeCompositionSamples(io,input.path,selected,width,height):undefined;
+  const paths=await decodeSamples(io,input.path,selected,width,height);
   for(const [i,requested_ms] of job.timestamps_ms.entries()){
    const index=selected[i]!;
-   await check();const path=paths?.get(index)??await compositionProcess(io,["-noautorotate","-i",input.path,"-map","0:v:0","-an","-vf",`trim=start_frame=${index}:end_frame=${index+1},setpts=PTS-STARTPTS,scale=${width}:${height},setsar=1`,"-frames:v","1","-c:v","png","-update","1"],"png");
+   await check();const path=paths.get(index);
+   if(!path)throw new CompositionError("OUTPUT_INVALID",[],"Decoded sample is missing");
    const bytes=await boundedCompositionBytes(path,4*1024*1024);inspectPng(bytes,{width,height,maxBytes:4*1024*1024});
    const artifact=artifactRefSchema.parse({...job.outputs[i],digest:createHash("sha256").update(bytes).digest("hex")}),relative=relativeArtifactPathSchema.parse(`media/${artifact.id}.png`);
    await check();const record=await store.put({task_id:artifact.task_id,kind:"image",path:relative,bytes,admit:check});

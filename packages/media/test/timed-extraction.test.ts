@@ -1,17 +1,61 @@
-import {coveringFrameIndex} from "../src/node/timed-extraction.js";
+import {coveringFrameIndex,executeTimedExtraction} from "../src/node/timed-extraction.js";
 import {it,expect} from "vitest";
 import {join,resolve} from "node:path";
-import {writeFile} from "node:fs/promises";
+import {mkdtemp,rm,writeFile} from "node:fs/promises";
+import {tmpdir} from "node:os";
 import {PNG} from "pngjs";
 import {resourceRefSchema} from "@onepix/domain";
 import {FsArtifactStore} from "@onepix/persistence";
 import {FfmpegMediaExecutor} from "../src/node/media-executor.js";
 import {inspectDialogueWav} from "../src/node/dialogue-driving-audio.js";
 import {MediaProcessSupervisor} from "../src/node/process-supervisor.js";
+import {TaskMediaWorkspace} from "../src/node/workspace.js";
+import type {MediaProcessRunner} from "../src/node/probe-adapter.js";
 import type {MediaJob} from "../src/index.js";
-import {context,digest,harness,taskId} from "./composition-fixture.js";
+import {context,digest,harness,imageBytes,taskId} from "./composition-fixture.js";
 import {installCleanupNativeEvidence,runCleanupOwnerOperation} from "../../../tests/support/configuration-cleanup-native-evidence.js";
 const packet=resolve(".superpowers/sdd/2026-09-07-creation-resource-integration/asset-understanding/fix1/fixtures");
+it("decodes unscoped samples in one pass and reuses pixels for offsets covered by the same native frame",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"onepix-timed-samples-"));
+ try{
+  const workspace=await TaskMediaWorkspace.create(root,taskId);
+  const bytes=new Uint8Array([1,2,3]);
+  const video=resourceRefSchema.parse({schema_version:1,task_id:taskId,id:`res_${"a".repeat(26)}`,digest:digest(bytes)});
+  const decoded:number[][]=[];
+  const runner:MediaProcessRunner={async run(request){
+   request.signal.throwIfAborted();
+   let stdout="";
+   if(request.argv.includes("-show_frames"))stdout=Array.from({length:8},(_,i)=>`${5000+i*250}|250`).join("\n");
+   else if(request.executable==="ffprobe")stdout=JSON.stringify({
+    format:{duration:"2",format_name:"mov,mp4"},
+    streams:[{index:0,codec_type:"video",codec_name:"h264",width:64,height:48,pix_fmt:"yuv420p",r_frame_rate:"4/1",time_base:"1/1000",start_pts:5000,duration_ts:2000,nb_read_frames:"8"}],
+   });
+   else{
+    const filter=request.argv[request.argv.indexOf("-vf")+1]!;
+    const ordinals=[...filter.matchAll(/eq\(n\\,(\d+)\)/gu)].map(match=>Number(match[1]));
+    if(!ordinals.length)ordinals.push(Number(/trim=start_frame=(\d+)/u.exec(filter)?.[1]));
+    decoded.push(ordinals);
+    const paths=request.candidatePaths??[];
+    expect(paths).toHaveLength(ordinals.length);
+    for(const [i,path] of paths.entries())await writeFile(path,imageBytes([ordinals[i]!*20,0,0],64,48));
+   }
+   return {ok:true,exitCode:0,stdout,stderr:""};
+  }};
+  const outputs=["b","c","d","e"].map(id=>({schema_version:1 as const,task_id:taskId,id:`art_${id.repeat(26)}`,kind:"image" as const}));
+  const store=new FsArtifactStore(join(root,"artifacts"),{now:()=>new Date("2026-10-01T00:00:00Z")});
+  const samples=await executeTimedExtraction({kind:"sampleFrames",operation:"sample_native_frames",video,timestamps_ms:[0,120,1000,1900],outputs},
+   {workspace,runner,context,snapshot:async()=>({path:join(root,"source.mp4"),bytes})},store);
+  if(samples.kind!=="sampled-frames")throw Error("Expected exact samples");
+  expect(decoded).toEqual([[0,4,7]]);
+  expect(samples.frames.map(frame=>[frame.requested_ms,frame.frame_index,frame.pts,frame.width,frame.height,frame.artifact.id])).toEqual([
+   [0,0,"5000",64,48,outputs[0]!.id],[120,0,"5000",64,48,outputs[1]!.id],
+   [1000,4,"6000",64,48,outputs[2]!.id],[1900,7,"6750",64,48,outputs[3]!.id],
+  ]);
+  expect(samples.frames[0]!.artifact.digest).toBe(samples.frames[1]!.artifact.digest);
+  expect(samples.frames[2]!.artifact.digest).toBe(digest(imageBytes([80,0,0],64,48)));
+ }finally{await rm(root,{recursive:true,force:true});}
+});
+
 it("extracts an exact half-open audio interval beyond two minutes from the decoded composition",async()=>{
  const h=await harness();
  try{
