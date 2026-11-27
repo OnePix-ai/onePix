@@ -1479,6 +1479,132 @@ it("preserves only finite confirmed kernel failure evidence across original look
  await expect(restarted.lookup(admission)).rejects.toThrow("creation_original_origin_mismatch");
  expect(f.starts).toEqual([taskId]);
 });
+
+it.each(["exact", "saved scripts", "interrupted handoff", "foreign correlation", "foreign stage"] as const)("settles only the original terminal series script configuration failure on detail read (%s)", async boundary => {
+ const f=await desktopFixture(),id=`task_session_${"s".repeat(26)}`;
+ const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+ const {approvedTaskId}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-plan-entry.js");
+ const {agentPlanBundleSchema}=await import("@onepix/agent-contracts");
+ const {taskEventRecordSchema,taskMetadataSchema,pipelineCheckpointSchema}=await import("@onepix/domain");
+ const {createProfileFromTemplate,createProviderConfigSnapshot}=await import("@onepix/provider-adapters");
+ const {input}=await (await import("../../../../packages/application/test/series-production-fixture.js")).seriesProductionFixture(["E1"]);
+ const project_id=input.manifest.project_id,plan=summary("1"),agentId=`agt_${"1".repeat(32)}`;
+ const task=approvedTaskId(plan.bundle_digest),opId=`plan_${digest(task).slice(0,40)}`;
+ const profile=createProfileFromTemplate({template_id:"openai",profile_id:`provider_profile_${"a".repeat(26)}`,alias:"Original text provider"});
+ const model={...profile.models[0]!,verified:true};
+ const selection={model_id:model.model_id,provider_id:profile.provider_id,profile_id:profile.profile_id};
+ const snapshot=createProviderConfigSnapshot({schema_version:6,revision:1,profiles:[{...profile,enabled:true,credential_ref:`credential_${"a".repeat(26)}`,models:[model]}],defaults:{},agent_defaults:{}});
+ const provider_snapshot={id:snapshot.snapshot_id,digest:digest(snapshot)};
+ const document=seriesCreationDocumentSchema.parse({schema_version:2,work_kind:"series",id:"script_failure_series",revision:0,
+  brief:{title:"Original series",objective:"Prepare the retained series",language:"en"},resource_bindings:[],artifacts:[],series:{}});
+ const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"series-production",pipeline_version:"1.0.0",input:{...input,
+  work:{id:document.id,revision:document.revision,digest:digest(document)},script_model:selection}});
+ const bundle=agentPlanBundleSchema.parse({schema_version:1,agent_session_id:agentId,plan_id:plan.plan_id,bundle_digest:plan.bundle_digest,context_digest:plan.context_digest,
+  model_digest:"d".repeat(64),prompt_digest:"e".repeat(64),registry_digest:"f".repeat(64),skill_set_digest:"a".repeat(64),skill:plan.skill,citations:[],status:"awaiting_approval",
+  execution_request:{kind:"series-production",input:request.input},plan:{schema_version:1,pipeline:{id:"series-production",version:"1.0.0"},budget:plan.budget,
+   capability_requirements:[],constraints:{},approval_points:[],max_steps:1,estimates:plan.estimates,
+   steps:[{id:"scripts",description:"Prepare the series scripts",stage:"prepare_scripts",version:"1.0.0",tools:[]}],target_artifacts:[{kind:"video",path:"agent/series.mp4"}]}});
+ const initial=await f.entry.sessions.create({task_session_id:id,scope:"project",project_id,document,resource_catalog_revision:0,execution_policy:{schema_version:1,mode:"plan_review",approved_plan_revision:null}});
+ const stage="final",execution_policy={schema_version:1,mode:"plan_review",approved_plan_revision:4} as const;
+ expect(await f.entry.sessions.store.save({...initial,revision:initial.revision+1,session:{...initial.session,current_stage:stage}},initial.revision)).toBe(true);
+ await f.entry.sessions.setPolicy({task_session_id:id,expected_revision:initial.revision+1,operation_id:`approve_${digest(opId)}`,execution_policy});
+ const base=creationAdmissionSchema.parse({schema_version:2,task_id:task,task_session_id:id,operation_id:opId,scope:"project",project_id,document,input_revision:0,
+  resource_catalog_revision:0,resources:[],models:[],request,provider_snapshot,budget:{max_calls:8,max_cost_microunits:0},estimated_cost:{kind:"unknown"},
+  intent_journal_revision:null,input_digest:digest(request),identity_digest:"0".repeat(64),admitted_at:f.now,
+  source:{kind:"approved_plan",plan_revision:4,bundle,approval_id:"approved_series",approved_at:f.now}});
+ const admission=await f.entry.admissions.save({...base,identity_digest:digest(creationAdmissionIdentity(base))});
+ const correlation_id=`correlation_${"c".repeat(26)}`,capability="text";
+ const call={id:`provider_${digest({task_id:task,capability,correlation_id}).slice(0,48)}`,status:"unknown",capability,provider_task_id:task,
+  provider_snapshot_digest:provider_snapshot.digest,request_digest:"b".repeat(64),estimated_cost:{kind:"unknown"},created_at:f.now,updated_at:f.now} as const;
+ const operation={id:opId,capability:"series-production",provider_id:"desktop_pipeline",provider_receipt:task,stage,document_revision:0,input_revision:0,input_digest:admission.input_digest,
+  resource_versions:document.resource_bindings,authorization:creationAdmissionAuthorization(admission),estimated_cost:admission.estimated_cost,
+  status:"failed",outcome:{status:"failed",provider_receipt:task,error:{code:"CONFIG_MISSING",retryable:false}},provider_calls:[call],created_at:f.now,updated_at:f.now,dispatched_at:f.now} as const;
+ const state=(await f.entry.sessions.get(id))!;
+ expect(await f.entry.sessions.store.save({...state,revision:state.revision+1,operations:[{...operation,provider_calls:[call]}]},state.revision)).toBe(true);
+ await f.metadata.save({schema_version:1,task_session_id:id,project_id,kind:"agent",phase:"running",revision:0,created_at:f.now,updated_at:f.now,
+  display_title:"Original series",output_policy:"project",agent_session_ids:[agentId],current_agent_session_id:agentId,run_task_ids:[task],
+  agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}}},null);
+ const error={code:"CONFIG_MISSING",message:"Provider operation failed (CONFIG_INVALID)",retryable:false,
+  diagnostic:{stage:boundary==="foreign stage"?"prepare_shared_assets":"prepare_scripts",provider:{code:"CONFIG_INVALID",phase:"connect",provider_id:selection.provider_id,
+   correlation_id:boundary==="foreign correlation"?`correlation_${"z".repeat(26)}`:correlation_id}}} as const;
+ f.runs.set(task,{schema_version:1,task_id:task,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,provider_invocation_scope:"agent-interactive",
+  status:"failed",error,created_at:f.now,updated_at:f.now,origin:{kind:"creation",task_session_id:id,operation_id:opId}});
+ f.dependencies.tasks.loadMetadata=async task_id=>task_id===task?taskMetadataSchema.parse({task_id,created_at:f.now,status:"running",input:request.input}):undefined;
+ f.dependencies.workspaces.load=async task_id=>task_id===task?{schema_version:1,task_id,display_title:"Original series",output_policy:"project",project_id,created_at:f.now,updated_at:f.now}:undefined;
+ f.dependencies.savedSnapshots={loadForTask:async task_id=>task_id===task?snapshot:undefined};
+ const resolved=resourceRefSchema.parse({schema_version:1,task_id:task,id:`res_${"r".repeat(26)}`,digest:"e".repeat(64)});
+ f.dependencies.checkpoints={load:async task_id=>task_id===task?pipelineCheckpointSchema.parse({schema_version:1,task_id:task,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,
+  request_sha256:admission.input_digest,original_request:request,updated_at:f.now,external_task_refs:{},completed_stage:"resolve_series",next_stage:"prepare_scripts",
+  context:{schema_version:1,task_id:task,input:request.input,provider_snapshot:{provider_snapshot_id:provider_snapshot.id,provider_snapshot_sha256:provider_snapshot.id.slice("provider_snapshot_".length)},
+   resolved,scripts:null,shared_assets:null,episodes:null,sealed:null,journal:null,assessment:null,output:null,verified:false}}):undefined};
+ const events=[{type:"pipeline.started",pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version},
+  {type:"stage.started",stage:"setup_environment"},{type:"stage.completed",stage:"setup_environment"},
+  {type:"stage.started",stage:"resolve_series"},{type:"stage.completed",stage:"resolve_series"},{type:"stage.started",stage:"prepare_scripts"},{type:"pipeline.failed",error}];
+ f.dependencies.events={read:async task_id=>task_id===task?events.map((event,sequence)=>taskEventRecordSchema.parse({schema_version:1,task_id:task,journal_sequence:sequence,
+  kind:"pipeline",event:{schema_version:1,sequence,timestamp:f.now,...event}})):[]};
+ const unexpected=async()=>{throw Error("Unexpected fresh execution");};
+ const available=boundary==="saved scripts"||boundary==="interrupted handoff";
+ const canReusePriorScripts=vi.fn(async()=>available);
+ const resumeRoot=vi.fn(async(original:typeof admission)=>{
+  expect(original).toEqual(admission);
+  const current=(await f.entry.sessions.get(id))!;
+  const [failed]=current.operations;
+  expect(failed?.provider_calls?.[0]?.status).toBe("failed");
+  await f.entry.sessions.store.save({...current,revision:current.revision+1,operations:[{...failed!,status:"running",outcome:{status:"running",provider_receipt:task}}]},current.revision);
+ });
+ const resume=vi.fn(async(original:typeof admission)=>{
+  expect(original).toEqual(admission);
+  const {error:_failure,...run}=f.runs.get(task)!;
+  f.runs.set(task,{...run,status:"running"});
+ });
+ const series={prepare:unexpected,verify:unexpected,canReusePriorScripts,resumeRoot};
+ f.dependencies.series=series;
+ f.dependencies.approved={submit:unexpected,lookup:original=>f.entry.lookup(original),cancel:unexpected,resume,
+  verifyResume:async original=>{expect(original).toEqual(admission);}};
+ const recoveryChat=vi.fn(async()=>"The original script request failed.");
+ const service=new adapter.CreationTaskSessionService({...f.service().dependencies,recoveryChat});
+ const get=()=>service.get({schema_version:1,task_session_id:id});
+ const detail=await get(),settled=(await f.entry.sessions.get(id))!;
+ expect(detail.runs).toMatchObject([{task_id:task,status:"failed",selected:true}]);
+ expect(settled.operations[0]?.outcome).toEqual(operation.outcome);
+ expect(await f.entry.admissions.get(opId)).toEqual(admission);
+ expect(f.starts).toEqual([]);
+ if(boundary==="foreign correlation"||boundary==="foreign stage"){
+  expect(settled.operations[0]?.provider_calls).toEqual([call]);
+  expect(detail.creation?.recoverable_status.code).toBe("execution_result_unknown");
+  return;
+ }
+ const recordedCall={...call,status:"failed",updated_at:new Date(f.now).toISOString()};
+ expect(settled.operations[0]?.provider_calls).toEqual([recordedCall]);
+ expect(detail.creation?.recoverable_status.code).not.toBe("execution_result_unknown");
+ await get();
+ expect(await f.entry.sessions.get(id)).toEqual(settled);
+ const replied=await service.send({schema_version:1,task_session_id:id,expected_revision:detail.revision,idempotency_key:`task_session_operation_${"t".repeat(26)}`,
+  message:"Where did the series stop?",conversation_only:true});
+ expect(replied.conversation.at(-1)?.payload).toMatchObject({type:"assistant.reply",message:"The original script request failed."});
+ expect(await f.entry.sessions.get(id)).toEqual(settled);
+ expect(resume).not.toHaveBeenCalled();
+ let expected_revision=settled.revision;
+ if(boundary==="interrupted handoff"){
+  const [failed]=settled.operations;
+  // The outer recovery receipt committed, but the original kernel never started.
+  expected_revision++;
+  expect(await f.entry.sessions.store.save({...settled,revision:expected_revision,
+   operations:[{...failed!,status:"running",outcome:{status:"running",provider_receipt:task}}]},settled.revision)).toBe(true);
+ }
+ await service.creationContinue({schema_version:1,task_session_id:id,expected_revision,document_revision:document.revision,
+  operation_id:`task_session_operation_${"u".repeat(26)}`});
+ if(available){
+  expect(resumeRoot).toHaveBeenCalledExactlyOnceWith(admission,expect.any(AbortSignal));
+  expect(resume).toHaveBeenCalledExactlyOnceWith(admission);
+  expect((await f.entry.sessions.get(id))?.operations[0]?.provider_calls).toEqual([recordedCall]);
+ }else{
+  expect(resumeRoot).not.toHaveBeenCalled();
+  expect(resume).not.toHaveBeenCalled();
+ }
+ expect(f.starts).toEqual([]);
+});
+
 it("projects only exact finite Video refusal causes from the authenticated original failed run",async()=>{
  const f=await desktopFixture(),taskId="task_finite_video_refusal";
  f.dependencies.kernel.startWithAcceptance=(id,request,options)=>{f.starts.push(id);f.runs.set(id,{schema_version:1,task_id:id,pipeline_id:request.pipeline_id,pipeline_version:request.pipeline_version,status:"running",created_at:f.now,updated_at:f.now,provider_invocation_scope:"direct",origin:options!.origin!});return{accepted:Promise.resolve(),completion:Promise.resolve()};};

@@ -42,6 +42,36 @@ function deferred<Value>() {
 }
 
 describe("TaskRunPanel", () => {
+  it.each([
+    ["provider_endpoint_rejected", "服务地址或代理未通过本地连接策略校验。"],
+    [undefined, "连接服务商时配置校验失败。"],
+  ] as const)("shows the actionable cause of a failed provider endpoint check (%s)", async (issue, reason) => {
+    const stored = await failedSeriesHistoryFixture();
+    const error = {
+      code: "CONFIG_MISSING", message: "Provider operation failed (CONFIG_INVALID)", retryable: false,
+      diagnostic: { stage: "prepare_scripts", provider: {
+        code: "CONFIG_INVALID", correlation_id: `correlation_${"d".repeat(26)}`, phase: "connect",
+        provider_id: "openai", ...(issue === undefined ? {} : { configuration_issue: issue }),
+      } },
+    } as const;
+    const detail = historyDetailSchema.parse(projectHistoryBundle({
+      ...stored,
+      run: { ...stored.run, error },
+      events: stored.events.map(row => row.kind === "pipeline" && row.event.type === "pipeline.failed"
+        ? { ...row, event: { ...row.event, error } } : row),
+    }));
+    const run = { ...newer, task_id: stored.run.task_id, updated_at: stored.run.updated_at };
+    const api = { history: { get: vi.fn(async () => detail) } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get: async () => ({ui_language: "zh-CN"}), update: async settings => settings}} systemLanguages={["zh-CN"]}>
+      <TaskRunPanel api={api} runs={[run]} />
+    </LocaleProvider>);
+
+    expect(await screen.findByText(reason)).toBeTruthy();
+    expect(screen.getByText("核对服务地址、代理和网络设置，再继续任务。")).toBeTruthy();
+    expect(screen.getByText("CONFIG_INVALID")).toBeTruthy();
+    expect(screen.queryByText("CONFIG_MISSING")).toBeNull();
+  });
+
   it("labels the adopted prefix as a stage preview and offers to save that preview",async()=>{
     const detail={export_eligible:true,summary:{task_id:older.task_id,status:"completed",stage_preview:true,has_final_video:false},final_media:{url:"onepix-media://preview/prefix"}};
     const api={history:{get:vi.fn(async()=>detail),saveVideo:vi.fn()}} as unknown as OnePixApi;

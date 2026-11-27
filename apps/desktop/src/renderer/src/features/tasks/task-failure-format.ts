@@ -1,3 +1,4 @@
+import type { OnePixErrorRecord } from "@onepix/domain";
 import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 import type { TaskConversationFailure } from "./task-conversation-turns.js";
@@ -25,8 +26,16 @@ export function formatTaskConversationFailure(
   failure: Pick<TaskConversationFailure, "code" | "stage" | "reason" | "retryable">,
   t: Translate,
 ): { readonly reason: string; readonly action: string } {
-  let action: MessageKey = failure.retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable";
-  switch (failure.reason) {
+  return formatTaskFailure(failure.reason, failure.retryable, t);
+}
+
+function formatTaskFailure(
+  reason: string | undefined,
+  retryable: boolean,
+  t: Translate,
+): { readonly reason: string; readonly action: string } {
+  let action: MessageKey = retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable";
+  switch (reason) {
     case "model_output_incomplete":
       action = "taskSession.failure.action.retryIncompleteOutput"; break;
     case "model_output_schema_mismatch": case "model_output_invalid_json":
@@ -40,6 +49,14 @@ export function formatTaskConversationFailure(
     case "provider_rate_limited": action = "taskSession.failure.action.waitRetry"; break;
     case "provider_quota_exceeded": action = "taskSession.failure.action.checkQuota"; break;
   }
-  const reason = failure.reason ?? "";
-  return { reason: t(Object.hasOwn(reasons, reason) ? reasons[reason]! : "taskSession.failure.reason.unknown"), action: t(action) };
+  const reasonKey = reason !== undefined && Object.hasOwn(reasons, reason) ? reasons[reason]! : "taskSession.failure.reason.unknown";
+  return { reason: t(reasonKey), action: t(action) };
+}
+
+export function formatTaskRunProviderFailure(error: OnePixErrorRecord, t: Translate) {
+  const provider = error.diagnostic?.provider;
+  if (provider?.code !== "CONFIG_INVALID") return undefined;
+  const reason = provider.configuration_issue ?? (provider.phase === "connect" ? "provider_connection_configuration_invalid" : undefined);
+  if (reason === undefined) return undefined;
+  return { code: provider.code, ...formatTaskFailure(reason, error.retryable, t) };
 }

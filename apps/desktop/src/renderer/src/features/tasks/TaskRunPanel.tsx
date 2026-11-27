@@ -9,6 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { historyStatusLabel } from "../history/history-format.js";
+import { formatTaskRunProviderFailure } from "./task-failure-format.js";
 
 const PENDING_LATEST_RETRY_LIMIT = 4;
 const PENDING_LATEST_RETRY_MS = 150;
@@ -207,6 +208,8 @@ export function TaskRunPanel({
   }, [api.history, reloadRevision, retryRevision, runIdentity, runKey, t]);
 
   const detail = selected === undefined ? undefined : details.get(selected);
+  const terminal = detail?.terminal_diagnostic;
+  const providerFailure = terminal == null ? undefined : formatTaskRunProviderFailure(terminal, t);
   const finalMedia=detail?.final_media;
   const match=(ref:{task_id:string;digest:string})=>!!finalMedia&&ref.task_id===finalMedia.task_id&&ref.digest===finalMedia.digest;
   const current=creation?.creation_document;
@@ -299,10 +302,11 @@ export function TaskRunPanel({
               {(detail.warnings ?? []).map((warning) => <li key={warning}>{warning}</li>)}
             </ul>
           )}
-          {detail.terminal_diagnostic == null ? null : (
+          {terminal == null ? null : (
             <div className="history-diagnostic" role="alert">
-              <code>{detail.terminal_diagnostic.code}</code>
-              <p>{detail.terminal_diagnostic.message}</p>
+              <code>{providerFailure?.code ?? terminal.code}</code>
+              <p>{providerFailure?.reason ?? terminal.message}</p>
+              {providerFailure === undefined ? null : <p>{providerFailure.action}</p>}
             </div>
           )}
           {detail.final_media === undefined ? (

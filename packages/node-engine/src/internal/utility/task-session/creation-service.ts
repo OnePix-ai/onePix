@@ -2463,7 +2463,10 @@ export class CreationTaskSessionService {
       operation.status === "unknown" && operation.outcome?.status === "unknown" && operation.provider_receipt === lastRun &&
         operation.provider_calls?.some(call => call.provider_task_id === lastRun && call.status === "failed" && call.result_ref) ||
       operation.status === "failed" && operation.outcome?.status === "failed" && operation.outcome.error?.provider_rejection &&
-      operation.provider_calls?.some(call => call.provider_task_id === lastRun && call.capability === "video" && call.status === "unknown"))) {
+      operation.provider_calls?.some(call => call.provider_task_id === lastRun && call.capability === "video" && call.status === "unknown") ||
+      operation.capability === "series-production" && operation.status === "failed" && operation.outcome?.status === "failed" &&
+      operation.outcome.error?.code === "CONFIG_MISSING" &&
+      operation.provider_receipt === lastRun && operation.provider_calls?.some(call => call.provider_task_id === lastRun && call.capability === "text" && call.status === "unknown"))) {
       const active = signal ?? new AbortController().signal;
       const settle = (ownerSignal: AbortSignal) => this.dependencies.entry.reconcileTerminalProviderFailure(request.task_session_id, lastRun, ownerSignal);
       const ownership = this.dependencies.ownership;

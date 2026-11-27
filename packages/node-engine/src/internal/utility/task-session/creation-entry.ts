@@ -2,6 +2,7 @@ import {currentCreationIntent} from "./creation-intent.js";
 import {cancelledLocalComposition} from "./cancelled-pipeline-recovery.js";
 import {terminalArkImageSelection} from "./creation-terminal-image-failure.js";
 import {isProvenStandardRateLimit,isTerminalDashScopeVideoFailure} from "./creation-terminal-video-failure.js";
+import {readTerminalSeriesScriptFailure, seriesScriptConfigurationFailure} from "./creation-terminal-series-script-failure.js";
 import {capabilitySelectionSchema,shortDramaPipelineInputSchema} from "@onepix/application";
 import {creationRuntimeFailureDiagnostic,type CreationRuntimeFailureDiagnostic,type CreationRuntimeDirectFailureFacts} from "./creation-runtime-diagnostic.js";
 import {requiresCreationContinuityAnalysis} from "./creation-continuity-analysis-readiness.js";
@@ -44,7 +45,7 @@ export interface DesktopCreationEntryDependencies {
   root: string;
   cancelledResearchLookup?:import("./cancelled-research-recovery.js").CancelledResearchLookup;
   seriesRecovery?: Pick<import("../series/recovery-owner.js").NativeSeriesRecovery, "prepare">;
-  series?:{authorizeRead?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;resumeSupplement?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeEpisodes?(root:CreationAdmissionV2,signal:AbortSignal,resume:()=>Promise<void>):Promise<void>;resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
+  series?:{authorizeRead?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;canReusePriorScripts?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeSupplement?(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>;resumeEpisodes?(root:CreationAdmissionV2,signal:AbortSignal,resume:()=>Promise<void>):Promise<void>;resumeRoot?(root:CreationAdmissionV2,signal:AbortSignal):Promise<void>;prepare(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal):Promise<{root:CreationAdmissionV2;input:import("@onepix/agent-contracts").CreationDirectInput;policy:import("@onepix/domain").ExecutionPolicyV1;initialize():Promise<void>}>;verify(admission:CreationAdmissionV2,signal:AbortSignal):Promise<CreationAdmissionV2>};
   analysis?: {
     source?(taskSessionId:string,artifact:import("@onepix/domain").ArtifactRef,signal:AbortSignal):Promise<import("@onepix/application").CreationProductionAnalysisSource|undefined>;
     verifySource?(admission:CreationAdmissionV2,source:import("@onepix/application").CreationProductionAnalysisSource,signal:AbortSignal,mode:"current"|"historical"):Promise<{source:import("@onepix/application").CreationProductionAnalysisSource;bytes:Uint8Array;mediaType:string}>;
@@ -996,8 +997,10 @@ export class DesktopCreationEntry {
   /** Resume a pristine setup or prepared checkpoint under its original approval. */
   async resumePreparedPipeline(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
     const { checkpoints, approved, tasks, inputs, productionPhase } = this.dependencies;
-    if (!checkpoints || !approved?.resume || !inputs) return false;
+    if (!checkpoints || !approved?.resume) return false;
     const run = await tasks.loadRun(taskId);
+    if (seriesScriptConfigurationFailure(run)) return this.resumeRetainedSeriesScripts(taskSessionId, taskId, signal, accepted);
+    if (!inputs) return false;
     if (run?.status !== "failed" || !["standard","short-drama"].includes(run.pipeline_id) ||
         run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId) return false;
     const original = await this.originalAdmission(taskId);
@@ -1187,6 +1190,35 @@ export class DesktopCreationEntry {
     await this.controller.recover(taskSessionId, operation.id, this.recoveryAdmission());
     return true;
   }
+
+  private async resumeRetainedSeriesScripts(taskSessionId: string, taskId: TaskId, signal: AbortSignal, accepted: () => Promise<void>): Promise<boolean> {
+    const { approved, ownership, series, tasks } = this.dependencies;
+    if (!approved?.resume || !approved.verifyResume || !series?.canReusePriorScripts || !series.resumeRoot) return false;
+    const { resume, verifyResume } = approved, { canReusePriorScripts, resumeRoot } = series;
+    const continueFromCheckpoint = async (active: AbortSignal) => {
+      const run = await tasks.loadRun(taskId);
+      if (!run || run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId || !seriesScriptConfigurationFailure(run)) return false;
+      const original = await this.originalAdmission(taskId);
+      const state = await this.sessions.get(taskSessionId);
+      if (!original || !state) return false;
+      const stopped = await readTerminalSeriesScriptFailure(this.dependencies, original, state, run, active);
+      if (!stopped || !await canReusePriorScripts(original, active)) return false;
+      await verifyResume(original);
+      if (stopped.call.status === "unknown" && !await this.reconcileTerminalProviderFailure(taskSessionId, taskId, active)) return false;
+      if (await this.cancelled(original) || originalDigest(await tasks.loadRun(taskId)) !== originalDigest(run) ||
+          originalDigest(await this.dependencies.checkpoints?.load(taskId)) !== originalDigest(stopped.checkpoint)) return false;
+      active.throwIfAborted();
+      await resumeRoot(original, active);
+      try {
+        await accepted();
+        await resume(original);
+      } finally {
+        await this.controller.recover(taskSessionId, original.operation_id, this.recoveryAdmission());
+      }
+      return true;
+    };
+    return ownership ? ownership.withTask(taskId, signal, continueFromCheckpoint) : continueFromCheckpoint(signal);
+  }
   /** Native-only derivation; callers cannot submit a model-authored child admission or replacement allowance. */
   async startSeriesChild(rootTaskId:string,plan:ResourceRef,nodeId:string,signal:AbortSignal,recoveringCheckpoint=false):Promise<void>{
     const d=this.dependencies;if(!d.series)throw Error("series_child_native_authority_required");const prepared=await d.series.prepare(rootTaskId,plan,nodeId,signal),{input,root,policy}=prepared,snapshot=await d.savedSnapshots?.loadForTask(root.task_id);
@@ -1266,7 +1298,22 @@ export class DesktopCreationEntry {
     if (!events) return false;
     const run = await tasks.loadRun(taskId);
     if (run?.task_id !== taskId || run.origin?.kind !== "creation" || run.origin.task_session_id !== taskSessionId ||
-        !["asset-preparation", "short-drama", "standard"].includes(run.pipeline_id) || run.status !== "failed") return false;
+        run.status !== "failed") return false;
+    if (seriesScriptConfigurationFailure(run)) {
+      const original = await this.originalAdmission(taskId), state = await this.sessions.get(taskSessionId);
+      if (!original || !state) return false;
+      const evidence = await readTerminalSeriesScriptFailure(this.dependencies, original, state, run, signal);
+      if (!evidence || evidence.call.status !== "unknown") return false;
+      if (await this.cancelled(original) || (await this.sessions.get(taskSessionId))?.revision !== state.revision ||
+          originalDigest(await tasks.loadRun(taskId)) !== originalDigest(run)) return false;
+      signal.throwIfAborted();
+      await checkCreationCommitAdmission(this.recoveryAdmission());
+      // Keep the charge unknown and leave no receipt that could authorize replay of this call.
+      await this.callAccountingService(taskSessionId, original).settleProviderCall({ task_session_id: taskSessionId,
+        operation_id: evidence.operation.id, call_id: evidence.call.id, request_digest: evidence.call.request_digest, status: "failed" });
+      return true;
+    }
+    if (!["asset-preparation", "short-drama", "standard"].includes(run.pipeline_id)) return false;
     const isImage = run.pipeline_id !== "standard";
     const operationId = run.origin.operation_id;
     const original = await this.originalAdmission(taskId);
@@ -1480,6 +1527,10 @@ export class DesktopCreationEntry {
       if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
     }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
+    if (seriesScriptConfigurationFailure(waiting) && admission.source.kind === "approved_plan") {
+      if (await this.resumePreparedPipeline(admission.task_session_id, taskId, signal, async () => {})) return;
+      throw Error("series_retained_scripts_unavailable");
+    }
     if (waiting?.status === "failed" && waiting.pipeline_id === "short-drama" && waiting.error?.code === "WORKFLOW_FAILED" && admission.source.kind === "approved_plan") {
       const state = await this.sessions.get(admission.task_session_id);
       if (state && await this.retainedAudioSetupFailure(state, taskId, signal)) throw Error("creation_retained_audio_requires_new_intent");

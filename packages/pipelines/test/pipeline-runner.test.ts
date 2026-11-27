@@ -132,6 +132,38 @@ it("records a provider timeout with its stage and correlation without retrying t
   expect(JSON.stringify(events)).not.toContain("upstream detail stays private");
 });
 
+it.each([
+  ["provider_endpoint_rejected", "provider_endpoint_rejected"],
+  ["provider_credential_unavailable", "provider_credential_unavailable"],
+  ["private provider response text", undefined],
+] as const)("keeps only a bounded configuration issue in the provider failure record for %s", async (detail, expected) => {
+  const events: PipelineEventV1[] = [];
+  const definition = createDefinition();
+  const failure = new ProviderOperationError({
+    adapter: { id: "llm-text", version: "1.0.0" },
+    code: "CONFIG_INVALID",
+    correlation_id: `correlation_${"c".repeat(26)}`,
+    detail,
+    phase: "connect",
+    provider_id: "openai",
+    retryable: false,
+  });
+  const steps = definition.steps.map(step => step.id === "generate_content" ? { ...step, async execute() { throw failure; } } : step);
+
+  await expect(createRunner(events).run({
+    definition: { ...definition, steps }, input: { seed: 1 }, services: createServices(),
+    signal: new AbortController().signal, taskId: "task_provider_config",
+  })).rejects.toBe(failure);
+
+  const terminal = events.at(-1);
+  expect(terminal).toMatchObject({ type: "pipeline.failed", error: {
+    code: "CONFIG_MISSING", retryable: false,
+    diagnostic: { stage: "generate_content", provider: { code: "CONFIG_INVALID", phase: "connect" } },
+  } });
+  expect(terminal?.type === "pipeline.failed" && terminal.error.diagnostic?.provider?.configuration_issue).toBe(expected);
+  expect(JSON.stringify(terminal)).not.toContain("private provider response text");
+});
+
 it("retains an already normalized provider diagnostic at the failed stage", async () => {
   const events: PipelineEventV1[] = [];
   const definition = createDefinition();

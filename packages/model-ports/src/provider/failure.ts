@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { OnePixErrorCode, OnePixErrorRecord } from "@onepix/domain";
+import { providerLocalConfigurationIssueSchema, type OnePixErrorCode, type OnePixErrorRecord } from "@onepix/domain";
 import {textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "../generation/output-diagnostic.js";
 
 import {
@@ -32,10 +32,7 @@ export const providerFailureCodeSchema = z.enum([
 ]);
 export type ProviderFailureCode = z.infer<typeof providerFailureCodeSchema>;
 
-export const providerLocalConfigurationIssueSchema = z.enum([
-  "provider_credential_unavailable",
-  "provider_endpoint_rejected",
-]);
+export { providerLocalConfigurationIssueSchema };
 
 export const providerFailurePhaseSchema = z.enum([
   "configure",
@@ -108,8 +105,9 @@ export function providerFailureErrorCode(code: ProviderFailureCode) {
 }
 
 /** Only allowlisted request metadata belongs in persistent task errors. */
-export function providerFailureDiagnostic({ code, correlation_id, phase, provider_id }: ProviderFailure) {
-  return { code, correlation_id, phase, provider_id };
+export function providerFailureDiagnostic({ code, correlation_id, detail, phase, provider_id }: ProviderFailure) {
+  const issue = code === "CONFIG_INVALID" ? providerLocalConfigurationIssueSchema.safeParse(detail).data : undefined;
+  return { code, correlation_id, phase, provider_id, ...(issue === undefined ? {} : { configuration_issue: issue }) };
 }
 
 /** Adapter retryability alone cannot authorize retrying an entire pipeline stage. */

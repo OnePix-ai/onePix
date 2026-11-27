@@ -17,6 +17,7 @@ export {
 export {
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
+  providerLocalConfigurationIssueSchema,
   type OnePixErrorCode,
   type OnePixErrorRecord,
 } from "./errors.js";

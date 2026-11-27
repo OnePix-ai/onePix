@@ -109,6 +109,48 @@ export class NativeSeriesHost {
    await assertCreationAdmissionNotCancelled(root,entry.journal);const saved=await this.stages(root).readSnapshot("series_environment",signal);if(saved){const env=environment.parse(saved),project=await this.options.projects.get(root.project_id!);if(!project||project.root_identity!==env.root_identity||project.revision!==env.revision||env.provider_snapshot_digest!==root.provider_snapshot.digest)throw Error("series_root_scope_revoked");}
   };await verify();const service=new CreationOperationService({admission:entry.recoveryAdmission(),store:entry.sessions.store,clock:entry.dependencies.clock,authorization:{resolve:async()=>({scope:root.scope,project_id:root.project_id!,capabilities:["series-production"],...creationAdmissionAuthorization(root)})},port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("series_recovery_submit_forbidden");},lookup:async()=>({status:"unknown"})}});await service.beginNativePipelineRecovery({task_session_id:root.task_session_id,operation_id:root.operation_id,provider_task_id:root.task_id},verify);
  }
+ private reusableScriptRequest(root:CreationAdmissionV2) {
+  if(root.scope!=="project"||!root.project_id||root.series_parent||root.document.work_kind!=="series"||!root.provider_snapshot||
+     "kind" in root.request||root.request.pipeline_id!=="series-production")return undefined;
+  const input=seriesProductionInputSchema.parse(root.request.input);
+  if(input.recovery||!input.script_model||input.scripts.some(row=>row.retained_screenplay)||
+     input.manifest.project_id!==root.project_id||input.work.id!==root.document.id||
+     input.work.revision!==root.document.revision||input.work.digest!==productionDigest(root.document))return undefined;
+  return {request:buildSeriesScriptRequest(input,root.provider_snapshot.digest),selection:input.script_model};
+ }
+ private async priorScriptBundle(root:CreationAdmissionV2,key:string,signal:AbortSignal):Promise<unknown|undefined>{
+  const current=this.reusableScriptRequest(root),delivery=root.document.work_kind==="series"?root.document.series.delivery:undefined;
+  if(!current||productionDigest(current.request)!==key||!delivery||delivery.task_id===root.task_id)return undefined;
+  const previous=await this.options.entry().originalAdmission(delivery.task_id);
+  if(!previous||previous.task_id!==delivery.task_id||previous.task_session_id!==root.task_session_id||
+     previous.project_id!==root.project_id||previous.document.id!==root.document.id||previous.document.revision>=root.document.revision||
+     !same(previous.provider_snapshot,root.provider_snapshot))return undefined;
+  const original=this.reusableScriptRequest(previous);
+  if(!original||!same(original.selection,current.selection)||!same(original.request,current.request))return undefined;
+  await this.authorize(previous,signal,"read");
+  return this.stages(previous).readSnapshot(`series_script_bundle_${key}`,signal);
+ }
+ /** Verify the selected prior preparation through the same deterministic script replay. */
+ async canReusePriorScripts(root:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>{
+  signal.throwIfAborted();
+  try{
+   const current=this.reusableScriptRequest(root);
+   if(!current||root.document.work_kind!=="series"||!root.document.series.delivery)return false;
+   await this.authorize(root,signal,"read");
+   const key=productionDigest(current.request),bundle=await this.priorScriptBundle(root,key,signal);
+   if(bundle===undefined)return false;
+   const owner=new NativeSeriesScriptOwner({
+    authorize:(_input,active)=>this.authorize(root,active,"read"),
+    model:{prepare:async()=>{throw Error("series_script_reuse_model_forbidden");}},
+    retained:{read:async digest=>digest===key?bundle:undefined,save:async()=>{throw Error("series_script_reuse_write_forbidden");}},
+   });
+   await owner.prepare(current.request,signal);
+   return true;
+  }catch{
+   signal.throwIfAborted();
+   return false;
+  }
+ }
  private async assertScriptCallsSettled(root: CreationAdmissionV2, signal: AbortSignal) {
   signal.throwIfAborted();
   const state = await this.options.entry().sessions.get(root.task_session_id);
@@ -129,7 +171,14 @@ export class NativeSeriesHost {
  private async preflight(root:CreationAdmissionV2,lease:ProviderRegistryLease,signal:AbortSignal){await this.authorize(root,signal,"dispatch");const input=seriesProductionInputSchema.parse((root.request as {input:unknown}).input);if(!root.provider_snapshot||root.provider_snapshot.id!==lease.snapshot_id||root.provider_snapshot.digest!==productionDigest(lease.snapshot))throw Error("series_original_snapshot_changed");if(input.repair_limits.paid_rounds>0&&root.source.kind!=="approved_plan")throw Error("series_paid_repair_original_grant_required");await this.options.acceptance.assertCurrent(root,signal);await this.sourcesCurrent(root,signal);const project=await this.options.projects.get(root.project_id!);if(!project?.root_identity)throw Error("series_root_unbound");if(root.workspace_output_owner){const owner=await new FileWorkspaceOwnerStore(this.options.root).get(root.task_session_id);if(!owner||owner.root_identity!==project.root_identity||owner.root_revision!==project.revision)throw Error("series_root_scope_revoked");}
   const recovered = input.recovery ? await this.options.recovery?.().approved(root,signal) : undefined;
   if (input.recovery && !recovered) throw Error("series_recovery_approval_required");
-  if(!recovered&&input.scripts.some(row=>!row.retained_screenplay)){if(!input.script_model)throw Error("series_script_model_selection_required");lease.resolveText(input.script_model);}
+  let scriptCalls=input.scripts.filter(row=>!row.retained_screenplay).length;
+  if(!recovered&&scriptCalls){
+   if(await this.canReusePriorScripts(root,signal))scriptCalls=0;
+   else{
+    if(!input.script_model)throw Error("series_script_model_selection_required");
+    lease.resolveText(input.script_model);
+   }
+  }
   // Before script generation only admitted ordered slots/cast constrain authorship. No synthetic screenplay grants media semantics.
   buildSeriesScriptRequest(input,root.provider_snapshot.digest);
   if (!recovered) for(const episode of input.episodes){const source=input.scripts.find(row=>row.context.outline.episode_id===episode.episode_id);if(source?.retained_screenplay){const actual=await this.options.retained.adopt(root,source.retained_screenplay,signal),script=screenplaySchema.parse(actual.adopted.value);resolveNativeDramaCapabilities(shortDramaPipelineInputSchema.parse({...episode.recipe,work:input.work,screenplay:{kind:"inline",value:script},asset_preparation:input.shared_assets}),lease,script);}}
@@ -138,7 +187,7 @@ export class NativeSeriesHost {
    if (row.kind === "retained_export") return count;
    const recipe = input.episodes.find(episode => episode.episode_id === row.episode_id)!.recipe;
    return count + recipe.shots.length * (recipe.video.dialogue_route === "postprocess" ? 3 : 2) + row.decisions.filter(cue => cue.kind === "synthesize").length;
-  }, 0) : input.scripts.filter(row=>!row.retained_screenplay).length+input.shared_assets.plan.assets.reduce((n,row)=>n+row.nodes.filter(node=>node.kind==="generate").length,0)+input.episodes.reduce((n,row)=>n+row.recipe.shots.length*2+row.recipe.shots.reduce((m,shot)=>m+shot.dialogue_cues.length*(row.recipe.video.dialogue_route==="postprocess"?2:1),0),0),maximum=root.budget.max_calls;if(maximum!==null&&used+calls>maximum)throw Error("series_original_allowance_insufficient");
+  }, 0) : scriptCalls+input.shared_assets.plan.assets.reduce((n,row)=>n+row.nodes.filter(node=>node.kind==="generate").length,0)+input.episodes.reduce((n,row)=>n+row.recipe.shots.length*2+row.recipe.shots.reduce((m,shot)=>m+shot.dialogue_cues.length*(row.recipe.video.dialogue_route==="postprocess"?2:1),0),0),maximum=root.budget.max_calls;if(maximum!==null&&used+calls>maximum)throw Error("series_original_allowance_insufficient");
   const manifest=await this.files(root).putJson(input.manifest,signal);await this.stages(root).retain("series_environment",environment.parse({schema_version:1,project_id:root.project_id,root_identity:project.root_identity,revision:project.revision,manifest,provider_snapshot_digest:root.provider_snapshot.digest}),signal);
  }
  async publicationOwner(admission:CreationAdmissionV2,workspace:import("@onepix/domain").TaskWorkspaceRecordV1):Promise<import("../task-session/workspace-publication-owner.js").WorkspacePublicationOwner|undefined>{
@@ -180,8 +229,19 @@ export class NativeSeriesHost {
   }
   episodes.push({episode_id:episode.episode_id,input,...(evidence?{evidence}:{})});
  }return assessSeriesDelivery({schema_version:1,task_session_id:root.task_session_id,delivery,episodes});}
- private async actors(taskId:string,lease:ProviderRegistryLease){const root=await this.options.entry().originalAdmission(taskId);if(!root)throw Error("series_original_root_missing");const files=this.files(root),stages=this.stages(root),plans=this.plans(root),input=seriesProductionInputSchema.parse((root.request as {input:unknown}).input),recovered=input.recovery?await this.options.recovery?.().approved(root,new AbortController().signal):undefined,model=!input.recovery&&input.script_model?new BoundedSeriesScriptAdapter({task_id:root.task_id,selection:input.script_model,max_output_tokens:8192,reasoning_mode:lease.snapshot.agent_defaults.reasoning_mode??"auto",text:lease.resolveText(input.script_model)}):undefined,scripts=new NativeSeriesScriptOwner({authorize:async(_input,signal)=>{await this.authorize(root,signal,"dispatch");await this.sourcesCurrent(root,signal);},model:{prepare:async(value,signal)=>{if(!model)throw Error("series_script_model_selection_required");await this.assertScriptCallsSettled(root,signal);return model.prepare(value,signal);}},retained:{read:async(key,signal)=>{
-  if (!input.recovery) return stages.read(`series_script_bundle_${key}`,signal);
+ private async actors(taskId:string,lease:ProviderRegistryLease){const root=await this.options.entry().originalAdmission(taskId);if(!root)throw Error("series_original_root_missing");const files=this.files(root),stages=this.stages(root),plans=this.plans(root),input=seriesProductionInputSchema.parse((root.request as {input:unknown}).input),recovered=input.recovery?await this.options.recovery?.().approved(root,new AbortController().signal):undefined;
+ let model:BoundedSeriesScriptAdapter|undefined;
+ const scripts=new NativeSeriesScriptOwner({authorize:async(_input,signal)=>{await this.authorize(root,signal,"dispatch");await this.sourcesCurrent(root,signal);},model:{prepare:async(value,signal)=>{
+  const selection=input.script_model;
+  if(input.recovery||!selection)throw Error("series_script_model_selection_required");
+  await this.assertScriptCallsSettled(root,signal);
+  model??=new BoundedSeriesScriptAdapter({task_id:root.task_id,selection,max_output_tokens:8192,reasoning_mode:lease.snapshot.agent_defaults.reasoning_mode??"auto",text:lease.resolveText(selection)});
+  return model.prepare(value,signal);
+ }},retained:{read:async(key,signal)=>{
+  if (!input.recovery) {
+   const cached=await stages.read(`series_script_bundle_${key}`,signal);
+   return cached===undefined?this.priorScriptBundle(root,key,signal):cached;
+  }
   if (!recovered) throw Error("series_recovery_approval_required");
   const ref = await this.stages(recovered.original).read(`series_scripts_${key}`,signal);
   if (!same(ref, recovered.approval.scripts)) throw Error("series_recovery_original_scripts");
