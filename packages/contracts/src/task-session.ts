@@ -579,7 +579,8 @@ export function projectTaskSessionActivity(detail: TaskSessionDetailViewV1, time
   const { task_session_id, project_id, kind, updated_at, revision, last_outcome } = detail;
   const latest = detail.runs.at(-1);
   const recoverable = detail.creation?.recoverable_status.code;
-  const phase = detail.phase !== "planning" && recoverable === "working" ? "running" : detail.phase;
+  const stoppedComposition = detail.creation_composition_resume_available === true && latest?.selected && latest.status === "failed";
+  const phase = detail.phase !== "planning" && recoverable === "working" && !stoppedComposition ? "running" : detail.phase;
   const active = phase === "running" || phase === "planning";
   const finalMessage = detail.conversation_next_cursor === undefined ? detail.conversation.at(-1)?.payload : undefined;
   const currentTurn = detail.activity_turn?.superseded_by_run ? undefined : detail.activity_turn;

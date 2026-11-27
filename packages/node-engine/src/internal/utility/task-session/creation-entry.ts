@@ -36,6 +36,7 @@ import type { ProviderConfigSnapshot } from "@onepix/model-ports";
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 import type { captureCreationAnalysisProviderSnapshot } from "./creation-analysis-authority.js";
 import type { DefaultTaskCoordinator } from "@onepix/application";
+import type { OwnedTaskCoordinator } from "../../../owned-task-coordinator.js";
 const originalDigest = (value: unknown) => createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const hash = (value: unknown) => createHash("sha256").update(canonicalJson(value)).digest("hex");
 type CreationCallOwner = CreationInitializationV2 | CreationIntentGrantV2 | CreationAdmissionV2;
@@ -112,7 +113,7 @@ export interface DesktopCreationEntryDependencies {
     recheck?(metadata:TaskSessionV1,boundary:CreationResourceBoundary):Promise<void>;
     resolve(metadata: TaskSessionV1, boundary?: CreationResourceBoundary): Promise<CreationResolvedResources>;
   };
-  kernel: Pick<DefaultTaskCoordinator, "startWithAcceptance" | "cancel"> & Partial<Pick<DefaultTaskCoordinator, "resume">>;
+  kernel: Pick<DefaultTaskCoordinator, "startWithAcceptance" | "cancel"> & Partial<Pick<OwnedTaskCoordinator, "resume" | "interruptAbandoned">>;
   savedSnapshots?: {
     loadForTask(id: TaskId): Promise<ProviderConfigSnapshot | undefined>;
   };

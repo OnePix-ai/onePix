@@ -1,10 +1,10 @@
-import {mkdtemp,mkdir,realpath,rm} from "node:fs/promises";
+import {mkdtemp,mkdir,realpath,rm,writeFile} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {afterEach,expect,it} from "vitest";
 import {DefaultTaskCoordinator,type TaskStore} from "@onepix/application";
 import {FsEventStore,FsTaskStore} from "@onepix/persistence";
-import type {TaskEventRecordV1} from "@onepix/domain";
+import type {TaskEventRecordV1,TaskRunV1} from "@onepix/domain";
 import {OwnedTaskCoordinator} from "../src/owned-task-coordinator.js";
 import {NativeExecutionOwnership} from "../src/execution-ownership.js";
 import {createOnePixUserDataLayoutFromRoot,onePixPathFlavorForPlatform} from "../src/internal/shared/onepix-user-data-layout.js";
@@ -13,6 +13,47 @@ const withTaskControl:NativeExecutionOwnership["withTaskControl"]=async(_id,sign
 const emptyTasks={observeRunForRecovery:async()=>undefined,interruptObservedRun:async()=>{}};
 const homes:string[]=[];
 afterEach(async()=>{for(const home of homes.splice(0))await rm(home,{recursive:true,force:true});});
+it.each(["authorized","declined at commit","changed bytes"] as const)("interrupts only the authenticated abandoned run (%s) without dispatch",async mode=>{
+ const directory=await realpath(await mkdtemp(join(tmpdir(),"onepix-owned-orphan-"))); homes.push(directory);
+ const tasks=new FsTaskStore(directory),at="2026-11-01T00:00:00.000Z",now="2026-11-02T00:00:00.000Z";
+ const run:TaskRunV1={schema_version:1,task_id:taskId,pipeline_id:"creation.compose",pipeline_version:"1.0.0",provider_invocation_scope:"agent-interactive",
+  status:"running",created_at:at,updated_at:at,origin:{kind:"creation",operation_id:"compose-original",task_session_id:`task_session_${"s".repeat(26)}`}};
+ await tasks.saveRun(run);
+ let lease=false,checks=0;
+ const unexpected=()=>{throw Error("must not dispatch or stop a worker");};
+ const coordinator=new OwnedTaskCoordinator({tasks,clock:{now:()=>new Date(now)},
+  ownership:{withTaskControl,verifyTask:async id=>{expect(id).toBe(taskId);expect(lease).toBe(true);},
+   withTask:async(id,active,operation)=>{expect(id).toBe(taskId);lease=true;try{return await operation(active);}finally{lease=false;}}},
+  coordinator:{startWithAcceptance:unexpected,cancel:unexpected,interrupt:unexpected,resume:unexpected},
+ });
+ const interrupt=coordinator.interruptAbandoned(taskId,async(original,active)=>{
+  expect(lease).toBe(true);expect(active.aborted).toBe(false);expect(original).toEqual(run);
+  if(++checks===2&&mode==="changed bytes")await writeFile(join(directory,taskId,"run.json"),JSON.stringify({...run,updated_at:now}));
+  return mode!=="declined at commit"||checks===1;
+ },new AbortController().signal);
+ if(mode==="changed bytes")await expect(interrupt).rejects.toMatchObject({code:"STORAGE_FAILED"});
+ else await expect(interrupt).resolves.toBe(mode==="authorized");
+ expect(checks).toBeGreaterThan(1);
+ expect(await tasks.loadRun(taskId)).toEqual({...run,status:mode==="authorized"?"interrupted":"running",updated_at:mode==="declined at commit"?at:now});
+});
+
+it.each(["local","foreign"] as const)("does not inspect or interrupt a live %s owner",async mode=>{
+ const active=new AbortController().signal,release=Promise.withResolvers<void>();
+ const unexpected=()=>{throw Error("must not read or stop a live worker");};
+ const coordinator=new OwnedTaskCoordinator({clock:{now:()=>new Date()},
+  ownership:{withTaskControl,verifyTask:async()=>{},withTask:async(_id,signal,operation)=>{
+   if(mode==="foreign")throw Object.assign(Error("busy"),{code:"EXECUTION_BUSY"});return operation(signal);
+  }},
+  tasks:{observeRunForRecovery:unexpected,interruptObservedRun:unexpected},
+  coordinator:{startWithAcceptance:()=>({accepted:Promise.resolve(),completion:release.promise}),cancel:unexpected,interrupt:unexpected,resume:unexpected},
+ });
+ const original=mode==="local"?coordinator.startWithAcceptance(taskId,{} as never):undefined;
+ try{
+  await original?.accepted;
+  await expect(coordinator.interruptAbandoned(taskId,unexpected,active)).resolves.toBe(false);
+ }finally{release.resolve();await original?.completion;}
+});
+
 it.each(["external","session"] as const)("commits cancellation from an independent %s caller under the running native task owner",async caller=>{
  const home=await realpath(await mkdtemp(join(tmpdir(),"onepix-owned-cancel-")));homes.push(home);
  const onePixRoot=join(home,".onepix"),layout=createOnePixUserDataLayoutFromRoot(onePixRoot,onePixPathFlavorForPlatform(process.platform));

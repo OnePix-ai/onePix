@@ -1,7 +1,7 @@
 import {AsyncLocalStorage} from "node:async_hooks";
 import {type Clock,type TaskCoordinator,type TaskStartOperation,type DefaultTaskCoordinator} from "@onepix/application";
 import type {FsTaskStore} from "@onepix/persistence";
-import type {TaskId} from "@onepix/domain";
+import type {TaskId,TaskRunV1} from "@onepix/domain";
 import type {NativeExecutionOwnership} from "./execution-ownership.js";
 interface Dependencies {ownership:Pick<NativeExecutionOwnership,"withTask"|"withTaskControl"|"verifyTask">;coordinator:Pick<DefaultTaskCoordinator,"startWithAcceptance"|"cancel"|"interrupt"|"resume">;tasks:Pick<FsTaskStore,"observeRunForRecovery"|"interruptObservedRun">;clock:Clock}
 interface LocalOwner {scope:ReturnType<typeof AsyncLocalStorage.snapshot>;stopped?:Error;transition:Promise<void>;stop?:Promise<void>}
@@ -18,6 +18,46 @@ export class OwnedTaskCoordinator implements TaskCoordinator {
   void completion.catch(reject);return {accepted,completion};
  }
  async start(...args:Parameters<TaskCoordinator["start"]>):Promise<void>{return this.startWithAcceptance(...args).completion;}
+ /** Settle an abandoned run under its exact task lease without resuming or stopping a worker. */
+ async interruptAbandoned(taskId:TaskId,authorize:(run:TaskRunV1,signal:AbortSignal)=>Promise<boolean>,signal:AbortSignal):Promise<boolean>{
+  signal.throwIfAborted();
+  const available=()=>!this.#closed&&!this.#running.has(taskId);
+  if(!available())return false;
+  let acquired=false;
+  try{
+   return await this.dependencies.ownership.withTask(taskId,signal,async active=>{
+    acquired=true;
+    if(!available())return false;
+    const {tasks,ownership,clock}=this.dependencies;
+    const original=await tasks.observeRunForRecovery(taskId);
+    if(original?.run.status!=="running"||original.run.task_id!==taskId)return false;
+    const verifyOriginal=()=>authorize(structuredClone(original.run),active);
+    if(!await verifyOriginal())return false;
+    let declined=false;
+    const refuse=()=>{declined=true;throw Error("abandoned_run_authority_changed");};
+    const assertActive=()=>{
+     active.throwIfAborted();
+     if(!available())refuse();
+    };
+    try{
+     // The store authenticates the same bytes and file identity after each callback.
+     await tasks.interruptObservedRun(original,clock.now().toISOString(),async()=>{
+      assertActive();
+      if(!await verifyOriginal())refuse();
+      await ownership.verifyTask(taskId);
+      assertActive();
+     },assertActive);
+     return true;
+    }catch(error){
+     if(declined)return false;
+     throw error;
+    }
+   });
+  }catch(error){
+   if(!acquired&&error instanceof Error&&"code" in error&&error.code==="EXECUTION_BUSY")return false;
+   throw error;
+  }
+ }
  async resume(taskId:TaskId):Promise<void>{return this.#owned(taskId,async(owner,signal)=>{
   const original=await this.dependencies.tasks.observeRunForRecovery(taskId);if(owner.stopped)throw owner.stopped;
   if(original?.run.status==="running"||original?.run.status==="pending"){

@@ -198,6 +198,9 @@ export function AgentTaskConversation({
     detail.runs.some(run => run.selected && run.status === "awaiting_review");
   const canResumeLocalComposition = detail.creation_composition_resume_available === true && resumeMatchesWork &&
     detail.runs.some(run => run.selected && run.status === "failed");
+  const interruptedCompositionStage = canResumeLocalComposition ? detail.conversation.findLast(event =>
+    event.creation?.document_revision === detail.creation?.document_revision && event.payload.type === "creation.stage" &&
+    event.payload.summary?.tool === "creation.compose") : undefined;
   const canResumeOriginal = canResumeConfirmed || canResumeLocalComposition;
   const planningRecovery=detail.phase==="planning"&&detail.planning_status==="recovery_required"?detail.planning_request:undefined;
   const stoppedUnknownModel = detail.creation_model_unknown_stopped === true &&
@@ -209,8 +212,9 @@ export function AgentTaskConversation({
   const sendingConversationOnly = operation === "sending" && activeConversationSend.current?.taskSessionId === detail.task_session_id;
   const active = operation === "sending" || operation === "generating" ||
     operation === "cancelling" || !conversationOnly && (
-      detail.phase === "planning" && !planningRecovery || detail.phase === "running" && !waitingForCurrentReview ||
-      !stoppedUnknownModel && turns.at(-1)?.activities.some(({ status }) => status === "running") === true);
+      detail.phase === "planning" && !planningRecovery || !canResumeLocalComposition && (
+        detail.phase === "running" && !waitingForCurrentReview ||
+        !stoppedUnknownModel && turns.at(-1)?.activities.some(({ status }) => status === "running") === true));
   const composerBusy = savingComposition || operation !== undefined || active || detail.phase === "awaiting_approval";
   const settingsBusy = composerBusy || detail.phase === "running";
   const pinnedModels = active || detail.phase === "running" || detail.phase === "awaiting_approval";
@@ -603,7 +607,11 @@ export function AgentTaskConversation({
                       const payload=item.payload;
                       if(payload.type==="resource.activity")return <div key={first.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}<OperationAttempts events={group?.events}/></div>;
                       if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision} onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} saveVideo={detail.runs.some(run=>run.artifact_available&&run.task_id===ref.task_id)?savePreview:undefined}/>)}</div>;
-                      if(payload.type==="creation.stage")return <CreationStageCard key={first.event_id} attempts={group?.events} payload={payload} stage={item.creation?.stage} revision={item.creation?.document_revision} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
+                      if(payload.type==="creation.stage") {
+                        // The host confirmed that this exact composition stopped after its last journal checkpoint.
+                        const interrupted = payload.status === "running" && item.event_id === interruptedCompositionStage?.event_id;
+                        return <CreationStageCard key={first.event_id} attempts={group?.events} payload={interrupted ? {...payload, status:"yielded", label:"Creation paused"} : payload} stage={item.creation?.stage} revision={item.creation?.document_revision} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
+                      }
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
                     })}

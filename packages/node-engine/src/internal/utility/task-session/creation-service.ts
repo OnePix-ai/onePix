@@ -188,14 +188,15 @@ function requiresOperationReconciliation(state: CreationStateV2, superseded = su
 }
 /** Both projections use current canonical execution state; list reads do not
  * need the conversation, resource evidence, or media to derive these fields. */
-function projectTaskSessionPhase(metadata: TaskSessionV1, state: CreationStateV2 | undefined, latestRun: ipc.TaskSessionRunSummaryV1 | undefined, activeContinuation: boolean, showPlan: boolean) {
+function projectTaskSessionPhase(metadata: TaskSessionV1, state: CreationStateV2 | undefined, latestRun: ipc.TaskSessionRunSummaryV1 | undefined, activeContinuation: boolean, showPlan: boolean, interruptedComposition?: string) {
   const manualRun = metadata.kind === "manual" ? latestRun : undefined;
   const batchRun = metadata.manual_draft?.kind === "batch" ? manualRun : undefined;
   // A newly accepted manual run can precede its journal operation. The previous
   // generation's terminal operation must not hide this run's cancel control.
   const active = activeContinuation || manualRun?.status === "running" ||
     manualRun?.status === "queued" && metadata.phase === "running" ||
-    state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status));
+    state?.operations.some(op => ["prepared", "dispatched", "running", "unknown"].includes(op.status) &&
+      !(op.id === interruptedComposition && op.capability === "creation.compose" && op.provider_receipt === latestRun?.task_id));
   const terminal = state?.operations.at(-1)?.status;
   const terminalOutcome = terminal === "succeeded" ? "completed" as const : terminal === "failed" || terminal === "cancelled" ? terminal : undefined;
   const phase = active ? "running" as const : metadata.phase === "planning" || metadata.phase === "awaiting_approval" && showPlan ? metadata.phase : state?.session.phase === "completed" || terminalOutcome !== undefined || batchRun && ["completed", "cancelled", "failed"].includes(batchRun.status) ? "idle" as const : metadata.kind === "agent" ? "conversing" as const : "draft" as const;
@@ -2149,7 +2150,7 @@ export class CreationTaskSessionService {
       accept(result);
     },{control:true})):this.creationContinueOwned(raw,signal);
   }
-  private async localProductionResumePosition(id:TaskSessionId, documentRevision:number) {
+  private async localProductionResumePosition(id:TaskSessionId, documentRevision:number, includePersistedRunning = false) {
     const entry=this.dependencies.entry,metadata=await this.dependencies.metadata.get(id);
     const task=metadata?.run_task_ids.at(-1);
     if(!metadata||!task)return;
@@ -2161,7 +2162,8 @@ export class CreationTaskSessionService {
     if(!state||state.document.revision!==documentRevision||run?.task_id!==task||
       run.origin?.kind!=="creation"||run.origin.task_session_id!==id||
       checkpoint?.task_id!==task||checkpoint.pipeline_id!==run.pipeline_id)return;
-    const composition=isStoppedCompositionRun(run);
+    const composition=isStoppedCompositionRun(run) || includePersistedRunning && run.status === "running" &&
+      run.pipeline_id === "creation.compose" && run.pipeline_version === "1.0.0";
     if(!composition&&(run.pipeline_id!=="short-drama"||!["failed","interrupted"].includes(run.status)))return;
     const admission=await entry.admissions.get(run.origin.operation_id);
     if(admission?.task_session_id!==id||admission.task_id!==task||admission.operation_id!==run.origin.operation_id)return;
@@ -2199,8 +2201,32 @@ export class CreationTaskSessionService {
         intentDigest(decision.payload.decision.input)!==source.command_input_digest||
         events.some(event=>event.sequence>action.sequence&&(event.payload.type==="user.message"||event.payload.type==="control.notice")))return;
     }
-    return {task,state,admission,composition,digest:intentDigest({metadata,state,admission,run,checkpoint})};
+    return {task,state,admission,composition,run,digest:intentDigest({metadata,state,admission,run,checkpoint})};
   }
+  private async reconcileAbandonedComposition(metadata: TaskSessionV1, state: CreationStateV2 | undefined, signal?: AbortSignal) {
+    const { entry, ownership } = this.dependencies;
+    const id = metadata.task_session_id, task = metadata.run_task_ids.at(-1);
+    if (!task || !state || state.operations.at(-1)?.capability !== "creation.compose" || !ownership || this.#automaticRecovery.signal.aborted ||
+        ownership.currentSignal() || ownership.isTaskActive?.(task) || this.#activeContinuations.has(id) ||
+        this.#localProductionResumes.has(id) || this.#resuming.has(id) || this.#planningRuns.has(id)) return false;
+    const kernel = entry.dependencies.kernel;
+    if (!kernel.interruptAbandoned) return false;
+    const position = await this.localProductionResumePosition(id, state.document.revision, true);
+    if (!position?.composition || position.task !== task || position.run.status !== "running") return false;
+    try {
+      return await ownership.withSession(id, signal ?? new AbortController().signal, active =>
+        kernel.interruptAbandoned!(task, async (run, authoritySignal) => {
+          authoritySignal.throwIfAborted();
+          const current = await this.localProductionResumePosition(id, state.document.revision, true);
+          await checkCreationCommitAdmission(entry.recoveryAdmission());
+          return current?.digest === position.digest && intentDigest(run) === intentDigest(position.run);
+        }, active));
+    } catch (error) {
+      if (isExecutionBusy(error)) return false;
+      throw error;
+    }
+  }
+
   private async resumeLocalProduction(
     request:ipc.TaskSessionCreationContinueRequestV1,task:TaskId,signal:AbortSignal,
     accept?: (detail:ipc.TaskSessionDetailViewV1)=>void,previous?:{sequence:number;position_digest:string},
@@ -2609,7 +2635,7 @@ export class CreationTaskSessionService {
     const { schema_version: _schema, created_at: _created, identity_digest, ...input } = initialization;
     return identity_digest === intentDigest(input);
   }
-  private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<{summary: ipc.TaskSessionRunSummaryV1; terminalRunTime?: string}> {
+  private async readRunSummary(metadata: TaskSessionV1, index: number): Promise<{summary: ipc.TaskSessionRunSummaryV1; terminalRunTime?: string; interruptedComposition?: string}> {
     const task_id = metadata.run_task_ids[index]!;
     const run = await this.dependencies.entry.dependencies.tasks.loadRun(task_id);
     if (run && (run.task_id !== task_id || run.origin?.kind === "creation" && run.origin.task_session_id !== metadata.task_session_id)) throw Error("task_session_original_run_mismatch");
@@ -2628,7 +2654,9 @@ export class CreationTaskSessionService {
       updated_at: metadata.updated_at,
     };
     const terminal = run && ["completed", "failed", "interrupted", "cancelled"].includes(run.status);
-    return {summary: runSummary, ...(terminal ? {terminalRunTime: run.updated_at} : {})};
+    return {summary: runSummary, ...(terminal ? {terminalRunTime: run.updated_at} : {}),
+      ...(run?.status === "interrupted" && run.pipeline_id === "creation.compose" && run.origin?.kind === "creation"
+        ? {interruptedComposition: run.origin.operation_id} : {})};
   }
   private async showCurrentPlan(metadata: TaskSessionV1, state: CreationStateV2 | undefined, activeIntent: Awaited<ReturnType<typeof currentCreationIntent>>): Promise<boolean> {
     if (!metadata.current_agent_session_id) return false;
@@ -2774,11 +2802,11 @@ export class CreationTaskSessionService {
     const latestRun = run?.summary, activityTurn = projectActivityTurn(boundary, run?.terminalRunTime);
     const seriesChild = await this.readSeriesChildSummary(metadata);
     const active = this.#activeContinuations.has(metadata.task_session_id)||this.#resuming.has(metadata.task_session_id);
-    const initialPhase = projectTaskSessionPhase(metadata, state, latestRun, active, false);
+    const initialPhase = projectTaskSessionPhase(metadata, state, latestRun, active, false, run?.interruptedComposition);
     // Only a dormant approval row depends on fresh original plan authority.
     const showPlan = metadata.phase === "awaiting_approval" && initialPhase.phase !== "running"
       ? await this.showCurrentPlan(metadata, state, await currentCreationIntent(this.dependencies.entry, metadata.task_session_id)) : false;
-    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, latestRun, this.#activeContinuations.has(metadata.task_session_id)||this.#resuming.has(metadata.task_session_id), showPlan);
+    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, latestRun, active, showPlan, run?.interruptedComposition);
     signal?.throwIfAborted();
     return ipc.taskSessionSummaryViewSchema.parse({
       schema_version: 1,
@@ -2806,6 +2834,9 @@ export class CreationTaskSessionService {
     const originalState = await this.readSessionState(metadata);
     const historical = originalState.historical;
     let state = originalState.state;
+    const interrupted = !historical && mode === "read" && !request.creation_preview && request.conversation_after_sequence === undefined &&
+      await this.reconcileAbandonedComposition(metadata, state, signal);
+    if (interrupted) await this.publish(request.task_session_id, undefined, { reconcile: false });
     const replayed = !historical && mode === "read" && await this.reopenFinalizedComposition(metadata, state);
     signal?.throwIfAborted();
     const reconciled = replayed || !historical && mode !== "snapshot" && await this.reconcileCompleted(metadata, state, signal,mode==="read");
@@ -2933,7 +2964,9 @@ export class CreationTaskSessionService {
       run_task_ids: _runs,
       ...display
     } = metadata;
-    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, runs.at(-1), this.#activeContinuations.has(request.task_session_id)||this.#resuming.has(request.task_session_id), showPlan);
+    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, runs.at(-1),
+      this.#activeContinuations.has(request.task_session_id)||this.#resuming.has(request.task_session_id)||this.#localProductionResumes.has(request.task_session_id),
+      showPlan, runRecords.at(-1)?.interruptedComposition);
     const initialization=await this.dependencies.entry.initializations.get(request.task_session_id);
     if (workspaceOutputOwner === undefined && state) {
       const owner = await new FileWorkspaceOwnerStore(this.dependencies.entry.dependencies.root).get(metadata.task_session_id).catch(() => undefined);

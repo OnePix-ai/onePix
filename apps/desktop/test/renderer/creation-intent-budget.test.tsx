@@ -734,6 +734,38 @@ it.each(["button", "message", "still running"] as const)("resumes only the origi
  expect(h.generate).not.toHaveBeenCalled();
 });
 
+it("shows the stopped local composition and resumes it beside stale running journal activity", async () => {
+ const task_session_id = `task_session_${"a".repeat(26)}`;
+ const document = { ...creationFixture(), revision: 3 };
+ const stamp = "2026-09-02T00:00:00.000Z";
+ const shared = { schema_version: 1 as const, task_session_id, timestamp: stamp };
+ const current = fixture({
+  phase: "conversing", creation_composition_resume_available: true, creation_document: document,
+  creation_capabilities: ["creation.compose"],
+  runs: [{ task_id: "task_original", ordinal: 1, selected: true, status: "failed", artifact_available: false, updated_at: stamp }],
+  creation: { schema_version: 2, task_session_id, creation_id: document.id, aggregate_revision: 7, document_revision: 3, current_stage: "final",
+   current_mode: "plan_review", phase: "working", recoverable_status: { code: "working", label: "Creation in progress" },
+   artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } },
+  conversation: [
+   { ...shared, event_id: "user_composition", sequence: 0, payload: { type: "user.message", message: "继续制作" } },
+   { ...shared, event_id: "running_activity", sequence: 1, payload: { type: "process.activity", kind: "planning", item_count: 1, status: "running" } },
+   { ...shared, event_id: "running_composition", sequence: 2, creation: { event_id: "running_composition", stage: "final", document_revision: 3 },
+    payload: { type: "creation.stage", label: "Action running", status: "running", review: false,
+     summary: { operation: "command", tool: "creation.compose", facts: [] } } },
+  ],
+ });
+ const h = mount(current);
+ expect(screen.queryByText("正在发送消息")).toBeNull();
+ expect(screen.getByText("创作已暂停").closest("section")?.getAttribute("data-stage-status")).toBe("yielded");
+ expect(screen.getByText("本地合成已停止，可继续制作以恢复原任务。")).toBeDefined();
+ const button = await creationControl("继续制作");
+ expect(button).toHaveProperty("disabled", false);
+ await act(async () => fireEvent.click(button));
+ expect(h.creationContinue).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ task_session_id, expected_revision: 7, document_revision: 3 }));
+ expect(h.creationNewIntent).not.toHaveBeenCalled();
+ expect(h.send).not.toHaveBeenCalled();
+});
+
 it("starts a fresh grant for a failed video continuation that forbids saving the retained assets again",async()=>{
  const current=fixture({last_outcome:"failed",creation:{aggregate_revision:2,document_revision:3,phase:"working",current_mode:"plan_review",recoverable_status:{code:"ready_to_continue"}} as TaskSessionDetailViewV1["creation"]}),h=mount(current);
  const message="继续当前三镜头视频。保留已绑定的参考图，不重复下载或保存资产。请准备新的执行方案供审批，批准后完成真实视频。";

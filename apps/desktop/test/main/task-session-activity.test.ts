@@ -67,6 +67,23 @@ it("keeps an in-flight model request running until its unknown result is confirm
     .toHaveProperty("abnormal", true);
 });
 
+it.each([
+  { resume: true, runStatus: "failed", phase: "conversing", abnormal: true },
+  { resume: false, runStatus: "failed", phase: "running", abnormal: false },
+  { resume: true, runStatus: "running", phase: "running", abnormal: false },
+] as const)("uses the exact stopped composition state instead of the working journal hint ($resume, $runStatus)", ({ resume, runStatus, phase, abnormal }) => {
+  const creation = {
+    schema_version: 2, task_session_id, creation_id: "work_composition", aggregate_revision: 2, document_revision: 1,
+    current_stage: "final", current_mode: "plan_review", phase: "working", recoverable_status: { code: "working", label: "Creation in progress" },
+    artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 },
+  };
+  const run = { ordinal: 1, selected: true, updated_at, status: runStatus, artifact_available: false, task_id: "task_composition" };
+  const activity = projectTaskSessionActivity(detail({ phase: "conversing", creation, runs: [run],
+    ...(resume ? { creation_composition_resume_available: true } : {}) }), timestamp);
+  expect(activity.phase).toBe(phase);
+  expect(activity.abnormal === true).toBe(abnormal);
+});
+
 it("converts a native interruption to an abnormal status for the exact previously active task session", () => {
   const observe = taskSessionActivity.createTaskSessionActivityProjection();
   const run = { ordinal: 1, selected: true, updated_at, status: "running", artifact_available: false, task_id: "task_interrupted" };

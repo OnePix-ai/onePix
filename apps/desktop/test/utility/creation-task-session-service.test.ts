@@ -731,7 +731,7 @@ it.each(["settled", "interrupted", "foreign-owner", "in-flight"] as const)("repl
   }
 });
 
-it.each(["original", "adopts output", "changed work", "newer intent", "other operation", "foreign checkpoint", "cancelled after editing"] as const)("continues only the stopped native composition under its original action (%s)", async variant => {
+it.each(["original", "adopts output", "abandoned running", "live owner", "running foreign checkpoint", "changed work", "newer intent", "other operation", "foreign checkpoint", "cancelled after editing"] as const)("continues only the stopped native composition under its original action (%s)", async variant => {
   const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry;
   const id=`task_session_${"c".repeat(26)}`,operationId="original_local_composition";
   const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -795,10 +795,12 @@ it.each(["original", "adopts output", "changed work", "newer intent", "other ope
     intent_journal_revision:action.sequence+1,input_digest:digest(request),identity_digest:"a".repeat(64),admitted_at:f.now,source,
     ...(cancelled?{workspace_output_owner:{schema_version:1,task_session_id:id,task_id:ownerTask,original_sha256:originalInitialization.identity_digest}}:{})});
   const admission=await entry.admissions.save({...base,identity_digest:digest(creationAdmissionIdentity(base))});
+  const wasRunning = ["abandoned running", "live owner", "running foreign checkpoint"].includes(variant);
+  const originalStatus = wasRunning ? "running" : "unknown";
   const operation={id:operationId,capability:"creation.compose",stage:"final",document_revision:document.revision,input_revision:document.revision,input_digest:admission.input_digest,
     admission_digest:admission.identity_digest,command_input_digest:source.command_input_digest,resource_versions:document.resource_bindings,estimated_cost:admission.estimated_cost,
-    authorization:creationAdmissionAuthorization(admission),provider_id:"desktop_pipeline",provider_receipt:task,status:"unknown",
-    outcome:{status:"unknown",provider_receipt:task},created_at:f.now,updated_at:f.now,dispatched_at:f.now} as const;
+    authorization:creationAdmissionAuthorization(admission),provider_id:"desktop_pipeline",provider_receipt:task,status:originalStatus,
+    outcome:{status:originalStatus,provider_receipt:task},created_at:f.now,updated_at:f.now,dispatched_at:f.now} as const;
   const state={...initial,revision:initial.revision+1,document:variant==="changed work"?{...document,revision:document.revision+1}:document,
     session:{...initial.session,current_stage:"final" as const,execution_policy},operations:[operation,
       ...(variant==="other operation"?[{...operation,id:"other_operation",provider_receipt:"task_other",outcome:{status:"unknown" as const,provider_receipt:"task_other"}}]:[])]};
@@ -808,9 +810,9 @@ it.each(["original", "adopts output", "changed work", "newer intent", "other ope
   const metadata=(await f.metadata.get(id))!;
   expect(await f.metadata.save({...metadata,revision:metadata.revision+1,run_task_ids:[task]},metadata.revision)).toBe(true);
   const error={code:"WORKFLOW_FAILED",message:"Original post-production stopped",retryable:false} as const;
-  f.runs.set(task,{schema_version:1,task_id:task,pipeline_id:"creation.compose",pipeline_version:"1.0.0",status:"failed",error,
+  f.runs.set(task,{schema_version:1,task_id:task,pipeline_id:"creation.compose",pipeline_version:"1.0.0",...(wasRunning?{status:"running"}:{status:"failed",error}),
     provider_invocation_scope:"agent-interactive",created_at:f.now,updated_at:f.now,origin:{kind:"creation",task_session_id:id,operation_id:operationId}});
-  f.dependencies.checkpoints={load:async()=>({schema_version:1,task_id:variant==="foreign checkpoint"?"task_foreign":task,pipeline_id:"creation.compose",pipeline_version:"1.0.0",
+  f.dependencies.checkpoints={load:async()=>({schema_version:1,task_id:variant.endsWith("foreign checkpoint")?"task_foreign":task,pipeline_id:"creation.compose",pipeline_version:"1.0.0",
     completed_stage:"setup_environment",next_stage:"post_production",context:{schema_version:1,task_id:task,admitted:true,input:request.input,receipt_ref:null,output:null},
     external_task_refs:{},original_request:request,request_sha256:admission.input_digest,updated_at:f.now})};
   const finalVideo=artifactRefSchema.parse({schema_version:1,id:`art_${"v".repeat(26)}`,task_id:task,kind:"video",digest:"c".repeat(64)});
@@ -830,6 +832,15 @@ it.each(["original", "adopts output", "changed work", "newer intent", "other ope
     f.runs.set(taskId,{...run,updated_at:"2026-09-07T00:00:01Z",...(variant==="adopts output"?{status:"completed",error:undefined}:{})});
   });
   f.dependencies.kernel.resume=resume;
+  const interrupt = vi.fn(async (taskId: string, authorize: (run: import("@onepix/domain").TaskRunV1, signal: AbortSignal) => Promise<boolean>, signal: AbortSignal) => {
+    if (variant === "live owner") throw Object.assign(Error("execution_busy"), { code: "EXECUTION_BUSY" });
+    const run = f.runs.get(taskId)!;
+    if (!await authorize(run, signal)) return false;
+    f.runs.set(taskId, { ...run, status: "interrupted", updated_at: "2026-09-07T00:00:00.500Z" });
+    return true;
+  });
+  const lifetimes = wasRunning ? retainFixtureOwnership(service) : [];
+  if (wasRunning) f.dependencies.kernel.interruptAbandoned = interrupt;
   const continuation=vi.spyOn(entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
   if (cancelled) {
     const cancelledAt=new Date(Date.parse(f.now)+1000).toISOString();
@@ -878,9 +889,23 @@ it.each(["original", "adopts output", "changed work", "newer intent", "other ope
     return;
   }
   const control={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"d".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision};
-  const resumable=variant==="original"||variant==="adopts output";
-  expect((await service.get({schema_version:1,task_session_id:id})).creation_composition_resume_available).toBe(resumable?true:undefined);
+  const abandoned = variant === "abandoned running";
+  const resumable=variant==="original"||variant==="adopts output"||abandoned;
+  const detail = await service.get({schema_version:1,task_session_id:id});
+  expect(detail.creation_composition_resume_available).toBe(resumable?true:undefined);
+  if (wasRunning) {
+    expect(f.runs.get(task)?.status).toBe(abandoned ? "interrupted" : "running");
+    expect(detail.phase).toBe(abandoned ? "conversing" : "running");
+    if (!abandoned) {
+      expect(resume).not.toHaveBeenCalled();
+      if (variant === "running foreign checkpoint") expect(interrupt).not.toHaveBeenCalled();
+      return;
+    }
+    expect(projectTaskSessionActivity(detail, f.now).phase).toBe("conversing");
+    expect((await service.list({schema_version:1})).items[0]?.phase).toBe("conversing");
+  }
   await service.creationContinue(control);
+  await Promise.all(lifetimes);
   if(resumable){
     expect(resume).toHaveBeenCalledExactlyOnceWith(task);
     expect(continuation).not.toHaveBeenCalled();
