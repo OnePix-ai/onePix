@@ -207,11 +207,21 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<StrictJsonRecord> {
+    const wantsJson = request.response_format === "json";
+    const nativeJson = wantsJson &&
+      resolveModelCapability(this.#profile, this.#model, "json_object") === "supported";
+    const prompt = wantsJson && !nativeJson
+      ? `${request.prompt}\nReturn only valid JSON in the requested structure, without surrounding prose.`
+      : request.prompt;
+    const jsonThinking = wantsJson
+      ? tokenPlanModelBindingForDescriptor(this.#model).json_vision_enable_thinking
+      : undefined;
     const buildJson = (dataUrls: readonly string[]): StrictJsonRecord => ({
+      ...(jsonThinking === undefined ? {} : { enable_thinking: jsonThinking }),
       max_completion_tokens: request.max_output_tokens,
       messages: [{
         content: [
-          { text: request.prompt, type: "text" },
+          { text: prompt, type: "text" },
           ...dataUrls.map((url, index) => request.inputs[index]!.kind === "image"
             ? { image_url: { url }, type: "image_url" }
             : { type: "video_url", video_url: { url } }),
@@ -220,7 +230,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
       }],
       model: request.selection.model_id,
       n: 1,
-      ...(request.response_format === "json"
+      ...(nativeJson
         ? { response_format: { type: "json_object" } }
         : {}),
       stream: false,
@@ -298,6 +308,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
       request.selection.model_id !== this.#model.model_id ||
       !binding.capabilities.includes("vision") ||
       (request.response_format === "json" &&
+        !binding.output_modalities.includes("json") &&
         resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported")
     ) throw invalidAdapter();
   }

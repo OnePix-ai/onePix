@@ -69,6 +69,7 @@ function binding(
   protocols: readonly TokenPlanProtocol[],
   harnessTools: readonly TokenPlanHarnessTool[] = [],
   outputModalities: TokenPlanModelBinding["output_modalities"] = ["text", "json"],
+  jsonVisionEnableThinking?: false,
 ): TokenPlanModelBinding {
   const chat = protocols.includes("chat-completions");
   return tokenPlanModelBindingSchema.parse({
@@ -77,6 +78,7 @@ function binding(
     chat_path: chat ? "/chat/completions" : null,
     harness_tools: harnessTools,
     input_modalities: inputModalities,
+    ...(jsonVisionEnableThinking === undefined ? {} : { json_vision_enable_thinking: jsonVisionEnableThinking }),
     model_id: modelId,
     output_modalities: outputModalities,
     protocols,
@@ -154,6 +156,9 @@ const tokenPlanModelBindings = Object.freeze([
     ["text", "vision"],
     ["text", "image", "video"],
     ["chat-completions"],
+    [],
+    undefined,
+    false,
   ),
   binding(
     "qwen3.7-max",
@@ -333,6 +338,7 @@ export function tokenPlanModelBindingForDescriptor(
     protocols,
     harnessTools,
     model.output_modalities,
+    bindingsByModelId.get(model.model_id)?.json_vision_enable_thinking,
   );
 }
 

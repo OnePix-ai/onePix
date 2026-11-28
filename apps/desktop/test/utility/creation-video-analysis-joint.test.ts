@@ -80,9 +80,70 @@ it("retains short-shot coverage and records the shots omitted by the original fr
  expect(evidence.video).toMatchObject({continuity:{requirements:[{id:"children",sample_indices:[0],uncovered_shot_ids:["shot_3"]},{id:"art",uncovered_shot_ids:["shot_3"]}]}});
 });
 
-it.each(["foreign-sample","foreign-scope","incomplete-positive"])("refuses %s model evidence instead of manufacturing a continuity verdict",async(mode)=>{
- const h=fixture();h.response({frames:[0,1,2].map(sample_index=>({sample_index,description:"Observed"})),continuity:[{requirement_id:mode==="foreign-scope"?"invented":"children",dimension:"identity-age",status:mode==="incomplete-positive"?"consistent":"concern",sample_indices:mode==="foreign-sample"?[1]:[0],explanation:"Claim"},{requirement_id:"children",dimension:"clothing",status:"consistent",sample_indices:[0,2],explanation:"Observed"},{requirement_id:"art",dimension:"style",status:"concern",sample_indices:[0,1,2],explanation:"Observed"}]});
- await expect(h.run()).rejects.toThrow(/continuity|sample/);
+it.each(["foreign-sample","foreign-scope","wrong-dimension","incomplete-positive","missing"])("preserves independent observations when the continuity response has %s evidence",async(mode)=>{
+ const h=fixture();
+ const invalidRow={requirement_id:mode==="foreign-scope"?"invented":"children",dimension:mode==="wrong-dimension"?"scene":"identity-age",status:mode==="incomplete-positive"?"consistent":"concern",sample_indices:mode==="foreign-sample"?[1]:[0],explanation:"Unproven claim"};
+ h.response({frames:[0,1,2].map(sample_index=>({sample_index,description:"Observed"})),continuity:[
+  ...(mode==="missing"?[]:[invalidRow]),
+  {requirement_id:"children",dimension:"clothing",status:"consistent",sample_indices:[0,2],explanation:"Clothing observed"},
+  {requirement_id:"art",dimension:"style",status:"concern",sample_indices:[0,1,2],explanation:"Style observed"},
+ ]});
+
+ const evidence=await h.run();
+ expect(evidence.coverage).toEqual({kind:"sampled-video",sample_count:3,complete:false});
+ expect(evidence.video?.continuity?.observations).toMatchObject([
+  {requirement_id:"children",dimension:"identity-age",status:"unavailable",sample_indices:[]},
+  {requirement_id:"children",dimension:"clothing",status:"consistent",sample_indices:[0,2],explanation:"Clothing observed"},
+  {requirement_id:"art",dimension:"style",status:"concern",sample_indices:[0,1,2],explanation:"Style observed"},
+ ]);
+ expect(evidence.video?.continuity?.observations[0]?.explanation).not.toBe("Unproven claim");
+ expect(await verifyCreationVideoEvidence(h.options,h.admission as never,h.input,evidence,signal)).toEqual(evidence);
+});
+
+it("ignores a comparison image reported as a sampled frame",async()=>{
+ const h=fixture(1);h.reference();
+ h.response({frames:[
+  {sample_index:0,description:"Valid video sample"},
+  {sample_index:1,description:"Only the comparison image"},
+ ],continuity:[]});
+
+ const evidence=await h.run();
+ expect(h.requests[0]?.inputs).toHaveLength(2);
+ expect(evidence.coverage).toEqual({kind:"sampled-video",sample_count:1,complete:false});
+ expect(evidence.video?.scenes[0]).toMatchObject({sample_indices:[0],basis:"sampled-visual-evidence"});
+ expect(evidence.text).toContain("Valid video sample");
+ expect(evidence.text).not.toContain("Only the comparison image");
+ expect(await verifyCreationVideoEvidence(h.options,h.admission as never,h.input,evidence,signal)).toEqual(evidence);
+});
+
+it("keeps an unambiguous frame when other reports are duplicated or missing",async()=>{
+ const h=fixture();
+ h.response({frames:[
+  {sample_index:0,description:"Ambiguous first report"},
+  {sample_index:0,description:"Ambiguous second report"},
+  {sample_index:1,description:"Independent valid frame"},
+ ],continuity:[
+  {requirement_id:"children",dimension:"clothing",status:"consistent",sample_indices:[0,2],explanation:"Claims coverage of two unobserved shots"},
+  {requirement_id:"art",dimension:"style",status:"concern",sample_indices:[1],explanation:"Style concern in the valid frame"},
+ ]});
+
+ const evidence=await h.run();
+ expect(evidence.coverage).toEqual({kind:"sampled-video",sample_count:1,complete:false});
+ expect(evidence.text).toContain("Independent valid frame");
+ expect(evidence.text).not.toContain("Ambiguous");
+ expect(evidence.video?.scenes[0]).toMatchObject({sample_indices:[1],basis:"sampled-visual-evidence"});
+ expect(evidence.video?.continuity?.observations).toMatchObject([
+  {requirement_id:"children",dimension:"identity-age",status:"unavailable",sample_indices:[]},
+  {requirement_id:"children",dimension:"clothing",status:"unavailable",sample_indices:[]},
+  {requirement_id:"art",dimension:"style",status:"concern",sample_indices:[1]},
+ ]);
+ expect(await verifyCreationVideoEvidence(h.options,h.admission as never,h.input,evidence,signal)).toEqual(evidence);
+});
+
+it("rejects a response when no unambiguous video frame was observed",async()=>{
+ const h=fixture(1);
+ h.response({frames:[{sample_index:1,description:"No match in the video samples"}],continuity:[]});
+ await expect(h.run()).rejects.toThrow(/sample.*observation|sample.*evidence/);
 });
 
 it("describes composed shots without declaring a shared cast when no continuity scope is authored",async()=>{

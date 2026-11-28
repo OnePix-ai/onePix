@@ -5,6 +5,7 @@ import {
   safeProviderProfileV4Schema,
   visionAnalysisRequestSchema,
   type ProviderSnapshotId,
+  type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
   createProfileFromTemplate,
@@ -20,6 +21,7 @@ import type {
   ProviderMediaHttpRequest,
   ProviderMediaHttpTransport,
 } from "../src/node/index.js";
+import { parseTokenPlanOpenAiModelCatalog } from "../src/token-plan/index.js";
 import { createProviderMediaHttpBoundary } from
   "../src/node/utility-media-http-boundary.js";
 
@@ -31,12 +33,13 @@ const created = createProfileFromTemplate({
   profile_id: PROFILE_ID,
   template_id: "aliyun-token-plan-personal",
 });
-const PROFILE = withJsonObjectEvidence(safeProviderProfileV4Schema.parse({
+const UNPROBED_PROFILE = safeProviderProfileV4Schema.parse({
   ...created,
   credential_ref: "credential_01j90000000000000000000000",
   enabled: true,
   models: listTokenPlanReviewedModelDescriptors(),
-}));
+});
+const PROFILE = withJsonObjectEvidence(UNPROBED_PROFILE);
 const MODEL = PROFILE.models.find(({ model_id }) => model_id === "qwen3.8-max")!;
 
 class Clock implements ProviderSemaphoreClock {
@@ -113,23 +116,27 @@ const resources: DirectMediaResourceResolver = {
 function adapterFor(options: {
   readonly media?: MediaHttp;
   readonly resources?: DirectMediaResourceResolver;
+  readonly profile?: SafeProviderProfileV4;
+  readonly modelId?: string;
 } = {}) {
   const clock = new Clock();
   const concurrency = new ProviderConcurrencyRegistry(clock);
   const control = new ControlHttp();
   const media = options.media ?? new MediaHttp();
+  const profile = options.profile ?? PROFILE;
+  const model = profile.models.find(({ model_id }) => model_id === (options.modelId ?? MODEL.model_id))!;
   const registration = createTokenPlanRegistration({
     clock,
     concurrency,
     http: control,
-    profile: PROFILE,
+    profile,
     snapshot_id: SNAPSHOT_ID,
     vision: { http: media, resources: options.resources ?? resources },
   });
-  const adapter = registration.createVision!(MODEL, {
+  const adapter = registration.createVision!(model, {
     concurrency,
     http: control as never,
-    profile: PROFILE,
+    profile,
     snapshot_id: SNAPSHOT_ID,
   });
   return { adapter, media };
@@ -181,6 +188,72 @@ function jsonResponse(status: number, value: unknown): ProviderHttpResponse {
 }
 
 describe("Token Plan Vision adapter", () => {
+  it.each(["unknown", "unsupported"] as const)("keeps structured vision output with %s native JSON support", async (status) => {
+    const profile: SafeProviderProfileV4 = status === "unknown" ? UNPROBED_PROFILE : {
+      ...PROFILE,
+      models: PROFILE.models.map(model => ({
+        ...model,
+        capability_observations: model.capability_observations!.map(observation => ({
+          ...observation,
+          state: "unsupported" as const,
+          reason: "unsupported-response-format" as const,
+        })),
+      })),
+    };
+    const { adapter, media } = adapterFor({ profile, modelId: "qwen3.6-flash" });
+    media.response = jsonResponse(200, {
+      choices: [{ finish_reason: "stop", index: 0, message: { content: '{"scene":"blue"}', role: "assistant" } }],
+    });
+    const request = visionRequest({
+      response_format: "json",
+      selection: { model_id: "qwen3.6-flash", profile_id: profile.profile_id, provider_id: profile.provider_id },
+    });
+
+    await expect(adapter.analyze(request, new AbortController().signal))
+      .resolves.toMatchObject({ response: { scene: "blue" }, response_format: "json" });
+    expect(media.requests).toHaveLength(1);
+    expect(media.requests[0]?.json).not.toHaveProperty("response_format");
+    expect(media.requests[0]?.json).toHaveProperty("enable_thinking", false);
+    expect(media.requests[0]?.json).toMatchObject({
+      messages: [{ content: [expect.objectContaining({ text: expect.stringMatching(/json/i) }), expect.anything(), expect.anything()] }],
+    });
+  });
+
+  it("continues to validate model content when native JSON support is unknown", async () => {
+    const { adapter, media } = adapterFor({ profile: UNPROBED_PROFILE });
+    await expect(adapter.analyze(visionRequest({ response_format: "json" }), new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "decode", retryable: false } });
+    expect(media.requests).toHaveLength(1);
+    expect(media.requests[0]?.json).not.toHaveProperty("response_format");
+  });
+
+  it("honors verified native JSON on a discovered vision model with only a text declaration", async () => {
+    const modelId = "fixture-vision";
+    const catalog = new TextEncoder().encode(JSON.stringify({
+      object: "list", data: [{ id: modelId, object: "model" }],
+    }));
+    const model = parseTokenPlanOpenAiModelCatalog(catalog).find(item => item.model_id === modelId)!;
+    expect(model.output_modalities).toEqual(["text"]);
+    const discovered = { ...UNPROBED_PROFILE, models: [model] };
+    const request = visionRequest({
+      response_format: "json",
+      selection: { ...visionRequest().selection, model_id: model.model_id },
+    });
+    const candidate = adapterFor({ profile: discovered, modelId: model.model_id });
+    await expect(candidate.adapter.analyze(request, new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "CAPABILITY_UNAVAILABLE" } });
+    expect(candidate.media.requests).toHaveLength(0);
+
+    const verified = adapterFor({ profile: withJsonObjectEvidence(discovered), modelId: model.model_id });
+    verified.media.response = jsonResponse(200, {
+      choices: [{ finish_reason: "stop", index: 0, message: { content: '{"scene":"blue"}', role: "assistant" } }],
+    });
+    await expect(verified.adapter.analyze(request, new AbortController().signal))
+      .resolves.toMatchObject({ response: { scene: "blue" }, response_format: "json" });
+    expect(verified.media.requests[0]?.json).toHaveProperty("response_format", { type: "json_object" });
+    expect(verified.media.requests[0]?.json).not.toHaveProperty("enable_thinking");
+  });
+
   it.each([
     '```json\n{"scene":"blue"}\n```',
     '\uFEFF```json\n{"scene":"blue"}\n```',
@@ -192,6 +265,7 @@ describe("Token Plan Vision adapter", () => {
     });
     await expect(adapter.analyze(visionRequest({ response_format: "json" }), new AbortController().signal))
       .resolves.toMatchObject({ response: { scene: "blue" }, response_format: "json" });
+    expect(media.requests[0]?.json).toHaveProperty("response_format", { type: "json_object" });
   });
 
   it.each([

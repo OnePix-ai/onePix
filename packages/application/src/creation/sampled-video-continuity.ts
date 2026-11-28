@@ -8,7 +8,12 @@ export const sampledVideoContinuityObservationSchema=z.object({requirement_id:z.
 export const sampledVideoContinuitySchema=z.object({policy_version:z.literal("sampled-continuity-v1"),requirements:z.array(requirement).max(64),observations:z.array(sampledVideoContinuityObservationSchema).max(128)}).strict();
 const transitionFields={cut_frame:z.number().int().positive(),status:z.enum(["consistent","concern","unavailable"]),explanation:z.string().min(1).max(2048)};
 export const sampledVideoTransitionSchema=z.object({...transitionFields,left_shot_id:z.string().min(1).max(128),right_shot_id:z.string().min(1).max(128),left_sample:index,right_sample:index}).strict();
-export const sampledVideoJointObservationSchema=z.object({frames:z.array(z.object({sample_index:index,description:z.string().min(1).max(1024)}).strict()).min(1).max(12),continuity:z.array(sampledVideoContinuityObservationSchema).max(128),transitions:z.array(z.object(transitionFields).strict()).max(6).optional()}).strict();
+const modelContinuityRows=z.array(z.unknown()).max(128);
+export const sampledVideoJointObservationSchema=z.object({
+ frames:z.array(z.object({sample_index:z.number().int().min(0).max(15),description:z.string().min(1).max(1024)}).strict()).min(1).max(16),
+ continuity:modelContinuityRows.default([]),
+ transitions:z.array(z.object(transitionFields).strict()).max(6).optional(),
+}).strict();
 type Sample=Readonly<{frame_index:number}>;
 export function sampledVideoShotId(document:VideoCreationDocumentV2,frame:Sample){
  const authored=document.brief.output.fps,delivery=document.delivery_fps;
@@ -20,14 +25,29 @@ export function sampledVideoContinuityRequirements(document:VideoCreationDocumen
  return(document.continuity?.requirements??[]).map(({visual_inputs:_inputs,...row})=>({...row,sample_indices:frames.flatMap((frame,index)=>row.shot_ids.includes(sampledVideoShotId(document,frame)??"")?[index]:[]),uncovered_shot_ids:row.shot_ids.filter(id=>!frames.some(frame=>sampledVideoShotId(document,frame)===id))}));
 }
 /** The host owns scopes and frame identities. Model output can only describe those exact samples. */
-export function createSampledVideoContinuity(document:VideoCreationDocumentV2,frames:readonly Sample[],raw:unknown){
- const requirements=sampledVideoContinuityRequirements(document,frames),observations=z.array(sampledVideoContinuityObservationSchema).max(128).parse(raw),expected=requirements.flatMap(row=>(row.kind==="character"?["identity-age","clothing"]:row.kind==="appearance"?["clothing"]:[row.kind]).map(dimension=>({row,dimension}))),seen=new Set<string>();
- if(observations.length!==expected.length)throw Error("analysis_continuity_observation_count");
- for(const observed of observations){
-  const key=`${observed.requirement_id}:${observed.dimension}`,match=expected.find(value=>value.row.id===observed.requirement_id&&value.dimension===observed.dimension);
-  if(!match||seen.has(key)||observed.sample_indices.some(index=>!match.row.sample_indices.includes(index))||observed.status!=="unavailable"&&!observed.sample_indices.length)throw Error("analysis_continuity_observation_mismatch");
-  if(observed.status==="consistent"&&(match.row.uncovered_shot_ids.length||match.row.shot_ids.some(id=>!observed.sample_indices.some(index=>sampledVideoShotId(document,frames[index]!)===id))))throw Error("analysis_continuity_positive_coverage_missing");
+export function createSampledVideoContinuity(document:VideoCreationDocumentV2,frames:readonly Sample[],raw:unknown,describedFrames?:ReadonlySet<number>){
+ const requirements=sampledVideoContinuityRequirements(document,frames);
+ const dimensions={character:["identity-age","clothing"],appearance:["clothing"],scene:["scene"],style:["style"]} as const;
+ const expected=new Map(requirements.flatMap(row=>dimensions[row.kind].map(dimension=>[`${row.id}:${dimension}`,{row,dimension}] as const)));
+ const seen=new Set<string>(),accepted=new Map<string,z.infer<typeof sampledVideoContinuityObservationSchema>>();
+ for(const candidate of modelContinuityRows.parse(raw)){
+  const parsed=sampledVideoContinuityObservationSchema.safeParse(candidate);
+  if(!parsed.success)continue;
+  const observed=parsed.data,key=`${observed.requirement_id}:${observed.dimension}` as const;
+  const match=expected.get(key);
+  if(!match)continue;
+  if(seen.has(key)){accepted.delete(key);continue;}
   seen.add(key);
+  const citesUnverifiedSample=observed.sample_indices.some(index=>
+   !match.row.sample_indices.includes(index)||describedFrames&&!describedFrames.has(index));
+  if(citesUnverifiedSample||observed.status!=="unavailable"&&!observed.sample_indices.length)continue;
+  if(observed.status==="consistent"&&match.row.shot_ids.some(id=>
+   !observed.sample_indices.some(index=>sampledVideoShotId(document,frames[index]!)===id)))continue;
+  accepted.set(key,observed);
  }
+ // Preserve the original ordering of complete evidence when verifying retained results.
+ const observations=accepted.size===expected.size?[...accepted.values()]:[...expected].map(([key,{row,dimension}])=>accepted.get(key)??{
+  requirement_id:row.id,dimension,status:"unavailable" as const,sample_indices:[],explanation:"No valid sampled observation was returned for this requirement and dimension.",
+ });
  return sampledVideoContinuitySchema.parse({policy_version:"sampled-continuity-v1",requirements,observations});
 }

@@ -87,6 +87,7 @@ export interface TokenPlanModelBinding {
   readonly chat_path: "/chat/completions" | null;
   readonly harness_tools: readonly TokenPlanHarnessTool[];
   readonly input_modalities: readonly ModelModality[];
+  readonly json_vision_enable_thinking?: false;
   readonly model_id: string;
   readonly output_modalities: readonly ModelModality[];
   readonly protocols: readonly TokenPlanProtocol[];
@@ -99,6 +100,7 @@ export const tokenPlanModelBindingSchema: z.ZodType<TokenPlanModelBinding> =
     chat_path: z.literal("/chat/completions").nullable(),
     harness_tools: z.array(tokenPlanHarnessToolSchema),
     input_modalities: z.array(modelModalitySchema).min(1),
+    json_vision_enable_thinking: z.literal(false).optional(),
     model_id: modelIdSchema,
     output_modalities: z.array(modelModalitySchema).min(1),
     protocols: z.array(tokenPlanProtocolSchema).min(1),
