@@ -1,4 +1,4 @@
-import { textOutputTokenAllowance } from '@onepix/model-ports';
+import { textOutputTokenAllowance } from '@onepix/model-ports/text-reasoning';
 import { z } from 'zod';
 
 const DEFAULT_CONTEXT_WINDOW_TOKENS = 131_072;

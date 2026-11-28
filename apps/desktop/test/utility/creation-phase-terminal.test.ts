@@ -7,7 +7,7 @@ import {compositionDigest} from "../../src/utility/media/creation-composition-au
 import type {ProductionPlan,CreationStateV2,CreationOperationV1} from "@onepix/application";
 import type {CreationAdmissionV2} from "@onepix/agent-contracts";
 function fixture(){
- const h=phaseFeedbackFixture(),parent=h.parent as CreationAdmissionV2,operation={id:parent.operation_id,document_revision:0,status:"succeeded",outcome:{status:"succeeded",artifacts:[h.owner.document.artifacts[0]!.content]}} as CreationOperationV1;
+ const h=phaseFeedbackFixture(),parent=h.parent as CreationAdmissionV2,operation={id:parent.operation_id,document_revision:0,status:"succeeded",authorization:{input_revision:0,approved_plan_revision:null,max_calls:3,max_cost_microunits:0},outcome:{status:"succeeded",artifacts:[h.owner.document.artifacts[0]!.content]}} as CreationOperationV1;
  const document={...h.proposed,revision:3},plan={document,work:{id:document.id,revision:3,digest:compositionDigest(document)},phase_id:h.proof.original.phase_id} as ProductionPlan;
  const state={...h.state,revision:4,document,operations:[operation],production_phase:{...h.state.production_phase,production:plan}} as unknown as CreationStateV2;
  return {h,parent,operation,plan,state};

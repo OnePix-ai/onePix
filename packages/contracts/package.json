@@ -14,7 +14,8 @@
     "./provider-voice-catalog": "./src/provider-voice-catalog.ts",
     "./search-connectors": "./src/search-connectors.ts",
     "./settings": "./src/settings.ts",
-    "./task-creation": "./src/task-creation.ts"
+    "./task-creation": "./src/task-creation.ts",
+    "./task-session-activity": "./src/task-session-activity.ts"
   },
   "dependencies": {
     "@onepix/agent-contracts": "workspace:*",

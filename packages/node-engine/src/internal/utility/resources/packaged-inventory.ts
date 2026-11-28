@@ -54,26 +54,30 @@ const key = (ref: ResourceIdentity) => `${ref.kind}:${ref.id}`;
 const schemas = { knowledge: knowledgeResourceBodySchema, skill: skillResourceBodySchema, style: styleSourceBodySchema };
 
 /** Start only the current pair; join every started publication before advancing or rejecting. */
-async function publishInPairs<T>(operations: readonly (() => Promise<T>)[]): Promise<T[]> {
+async function publishInPairs<T>(operations: readonly (() => Promise<T>)[], signal?: AbortSignal): Promise<T[]> {
   const values: T[] = [];
   for (let offset = 0; offset < operations.length; offset += 2) {
+    signal?.throwIfAborted();
     const settled = await Promise.allSettled(operations.slice(offset, offset + 2).map(operation => Promise.resolve().then(operation)));
     for (const result of settled) {
       if (result.status === "rejected") throw result.reason;
       values.push(result.value);
     }
+    signal?.throwIfAborted();
   }
   return values;
 }
 
 /** New immutable typed projections of verified package sources, never custom commits. */
-export async function loadPackagedCreationResources(options: { readonly root: string; readonly resourcesRoot: string; readonly state?: (ref: ResourceRevisionRef) => Promise<ResourceState | undefined>; readonly onAttachmentStorageFailure?: (error: unknown) => void | Promise<void> }) {
+export async function loadPackagedCreationResources(options: { readonly root: string; readonly resourcesRoot: string; readonly signal?: AbortSignal; readonly state?: (ref: ResourceRevisionRef) => Promise<ResourceState | undefined>; readonly onAttachmentStorageFailure?: (error: unknown) => void | Promise<void> }) {
+  options.signal?.throwIfAborted();
   const [knowledgeResult, skillsResult, examplesResult] = await Promise.allSettled([
     loadPackagedKnowledgeSources(options.resourcesRoot), loadCompiledAgentSkills(options.resourcesRoot), loadPackagedResourceExamples(options.resourcesRoot),
   ]);
   if (knowledgeResult.status === "rejected") throw knowledgeResult.reason;
   if (skillsResult.status === "rejected") throw skillsResult.reason;
   if (examplesResult.status === "rejected") throw examplesResult.reason;
+  options.signal?.throwIfAborted();
   const knowledge = knowledgeResult.value, skills = skillsResult.value, examples = examplesResult.value;
   if (Object.keys(examples.body.skills).sort().join("\n") !== skills.bundles.map(bundle => bundle.manifest.id).sort().join("\n")) throw new TypeError("Every packaged skill requires an exact example inventory entry");
   const owned = new Map<string, ResourceOwnedCurrent<unknown>>();
@@ -99,7 +103,7 @@ export async function loadPackagedCreationResources(options: { readonly root: st
       const [snapshot, section] = await publishInPairs([
         () => attachment(identity, "application/json", source.bytes),
         () => attachment(identity, "text/plain", bytes(document.content)),
-      ]);
+      ], options.signal);
       if (!snapshot || !section) throw new TypeError("Packaged document attachments are incomplete");
       add("knowledge", identity.id, document.display_name, source.body.description, { schema_version: 1, subtype: "document", collection, source: { origin: { kind: "file", scope, relative_path: source.path }, snapshot, captured_at: timestamp, attribution: `onePix packaged ${source.body.collection_id}@${source.body.version}; document ${identity.id}; original sha256:${source.digest}`, usage: { state: "unknown" } }, interpretation: "source_material", evidence: { authority: { level: "unassessed", rationale: "" }, inference: null, assessments: [], human_reviews: [] }, sections: [{ id: "content", title: document.display_name, format: "text", content: section }] }, [collection]);
     }
@@ -132,7 +136,7 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     };
     const publications = originalFiles.map(file => async () => ({ path: file.path, encoding: file.encoding, ref: await attachment(identity, file.media_type, file.encoding === "utf8" ? bytes(file.content) : Buffer.from(file.content, "base64")) }));
     publications.push(async () => ({ path: provenancePath, encoding: "utf8" as const, ref: await attachment(identity, "application/json", bytes(`${canonicalAgentJson(provenance)}\n`)) }));
-    const files = await publishInPairs(publications);
+    const files = await publishInPairs(publications, options.signal);
     const ref = add("skill", id, id, bundle.manifest.description, { schema_version: 1, manifest: bundle.manifest, markdown: markdown.content, files, resource_dependencies: dependencies, examples: skillExamples }, dependencies);
     visiting.delete(id); return ref;
   };
@@ -222,7 +226,9 @@ export async function loadPackagedCreationResources(options: { readonly root: st
     }),
   });
   return Object.freeze({ isSystemId, files, read,
-    headers: async () => Promise.all([...owned.values()].map(async value => { const current = (await overlay(value))!; return { metadata: current.content.metadata, state: current.state }; })),
+    headers: async (kind?: ResourceIdentity["kind"]) => Promise.all([...owned.values()]
+      .filter(value => kind === undefined || value.content.metadata.ref.kind === kind)
+      .map(async value => { const current = (await overlay(value))!; return { metadata: current.content.metadata, state: current.state }; })),
     repositoryOptions: <T>(kind: ResourceIdentity["kind"], body: z.ZodType<T>) => {
       const schema = createResourceOwnerSchemas(body).revision;
       const typed = (value: ResourceOwnedCurrent<unknown> | undefined) => value ? { content: schema.parse(value.content), state: value.state } : undefined;

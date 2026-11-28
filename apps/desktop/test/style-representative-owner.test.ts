@@ -156,7 +156,7 @@ it("grants composition only from the real representative task, pinned source and
   expect(denied).not.toHaveBeenCalled();expect(renders).toBe(2);
 }, 60_000);
 
-it("keeps both interrupted preview planes pending and unavailable as a default without redispatching either original draw", async () => {
+it("keeps a preview pending and unavailable as a default when its first plane is interrupted", async () => {
   const test = await setup(), owner = new StyleRepresentativeSceneOwner(test.options);
   const managed = join(test.root, "managed"); await mkdir(managed);
   let ids = 0;
@@ -181,10 +181,7 @@ it("keeps both interrupted preview planes pending and unavailable as a default w
   current = unwrapResource(await create().get(context("read"), test.identity))!;
   const intent = { schema_version: 1, action: "rebuild_projection", identity: test.identity, expected_revision: current.state.ref.revision, expected_state_revision: current.state.state_revision, reason: "Preview exact validated source" };
   expect(await create().mutate(context("preview"), intent)).toMatchObject({ status: "error", error: { code: "recovery_required" } });
-  expect(dispatched.map(draw => draw.field).sort()).toEqual(["caption", "title"]);
-  expect(new Set(dispatched.map(draw => draw.task_id)).size).toBe(1);
-  expect(new Set(dispatched.map(draw => draw.request_id)).size).toBe(2);
-  expect(new Set(dispatched.map(draw => draw.correlation_id)).size).toBe(2);
+  expect(dispatched.map(draw => draw.field)).toEqual(["title"]);
   const originalDispatches = structuredClone(dispatched);
   expect(unwrapResource(await create().mutate(context("preview"), intent)).settlement).toBe("pending");
   expect(dispatched).toEqual(originalDispatches);

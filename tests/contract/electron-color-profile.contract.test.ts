@@ -18,10 +18,13 @@ const desktopPackage = JSON.parse(
   await readFile(join(repositoryRoot, "apps/desktop/package.json"), "utf8"),
 ) as { scripts: Record<string, string> };
 
-const entrypoints = [
+const entrypoints: readonly (Parameters<typeof inspectElectronColorProfileEntrypoint>[1] & {
+  path: string;
+})[] = [
   {
     importPath: "./electron-color-profile.js",
     path: join(repositoryRoot, "apps/desktop/src/main/index.ts"),
+    profileInitializer: "startDesktop",
     startup: "bootstrap",
   },
   {
@@ -64,12 +67,10 @@ const trackedElectronLaunchers = [
 describe("Electron color-profile startup integration", () => {
   it.each(entrypoints)(
     "applies sRGB before $startup starts in $path",
-    async ({ importPath, path, startup }) => {
+    async ({ path, ...entrypoint }) => {
       const source = await readFile(path, "utf8");
 
-      expect(
-        inspectElectronColorProfileEntrypoint(source, { importPath, startup }),
-      ).toEqual({
+      expect(inspectElectronColorProfileEntrypoint(source, entrypoint)).toEqual({
         profileAppliedBeforeGuard: true,
         profileImport: true,
         readinessBeforeCreation: true,
@@ -143,6 +144,30 @@ describe("Electron color-profile contract mutation sensitivity", () => {
     );
 
     expect(inspection.readinessBeforeCreation).toBe(false);
+  });
+
+  it("rejects a wrapped startup with an unguarded second call", () => {
+    const inspection = inspectElectronColorProfileEntrypoint(`
+      import { app, BrowserWindow } from "electron";
+      import { applyDeterministicElectronColorProfile } from "./electron-color-profile.js";
+      startDesktop();
+      void bootstrap();
+      function startDesktop() {
+        const ready = applyDeterministicElectronColorProfile(app, process.argv);
+        if (ready) { void bootstrap(); }
+      }
+      async function bootstrap() {
+        await app.whenReady();
+        new BrowserWindow({});
+      }
+    `, {
+      importPath: "./electron-color-profile.js",
+      profileInitializer: "startDesktop",
+      startup: "bootstrap",
+    });
+
+    expect(inspection.profileAppliedBeforeGuard).toBe(true);
+    expect(inspection.startupOnlyInReadyConsequent).toBe(false);
   });
 
   it("rejects an unawaited readiness call", () => {

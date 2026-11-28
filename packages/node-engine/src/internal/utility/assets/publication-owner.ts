@@ -83,7 +83,7 @@ export class NativeAssetPublicationPayload {
    await admit();
    // Bounded media already has an authenticated byte-reader path. Avoid
    // repeating the full host action admission for every 64 KiB of a small image.
-   // Larger media keeps the bounded streaming path and its per-chunk admission.
+   // Larger media is streamed into private staging and revalidated before publication.
    if(entry.byte_count>16*1024*1024&&entry.metadata.kind!=="json"&&this.options.source.withStream&&this.options.artifacts.putStream){
     await this.options.source.withStream(intent,entry,async reader=>{
      if(reader.size!==entry.byte_count||reader.sha256!==entry.digest)throw Error("asset_publication_source_changed");

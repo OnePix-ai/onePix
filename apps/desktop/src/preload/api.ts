@@ -759,7 +759,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         taskId: IpcRequest<typeof ipcChannels.historySaveVideo>["task_id"],
       ) => invoke(ipcChannels.historySaveVideo, { task_id: taskId }),
     }),
-    taskResources:Object.freeze({
+    taskResources: Object.freeze({
       settings:(request:IpcRequest<typeof ipcChannels.taskResourcesSettings>)=>invoke(ipcChannels.taskResourcesSettings,request),
       list:(request:IpcRequest<typeof ipcChannels.taskResourcesList>)=>invoke(ipcChannels.taskResourcesList,request),
       resolve:(request:IpcRequest<typeof ipcChannels.taskResourcesResolve>)=>invoke(ipcChannels.taskResourcesResolve,request),

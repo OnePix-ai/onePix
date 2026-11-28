@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import { acquireFixedRecordLease } from "./agent-record-lease.js";
 import { z } from "zod";
-import { createResourceOwnerSchemas, type ResourceAccessContext, type ResourceAttachmentStore, type ResourceMutationContext } from "@onepix/application";
+import { createResourceOwnerSchemas, type ResourceAccessContext, type ResourceAttachmentStore, type ResourceMutationContext, type ResourceResult, type ResourceVersionEffectGuard } from "@onepix/application";
 import { resourceIdSchema, resourceRevisionRefSchema, sameResourceRevision, sha256Schema, type ResourceAttachmentRef } from "@onepix/domain";
 import { knowledgeDocumentBodySchema, knowledgeSearchInputSchema, readOwnedResourceBytes, type KnowledgeDocumentRevision, type KnowledgeProjectionPort, type KnowledgeSearchHit, type KnowledgeSearchInput, type KnowledgeSearchPage } from "@onepix/library-management";
 import { ingestAgentDocument, tokenizeRetrievalText } from "@onepix/retrieval";
@@ -28,15 +28,21 @@ const manifestSchema = z.object({
   chunks: z.array(rowSchema).min(1).max(4_096)
 }).strict().refine(value => value.chunks.every((row, index) => row.ordinal === index), "Projection chunks must have contiguous identities");
 type Chunk = z.infer<typeof chunkSchema>;
-type ProjectionGuard = import("@onepix/application").ResourceVersionEffectGuard;
 interface ProjectionRecord {
   readonly id: string;
   readonly value: unknown;
   readonly schema: z.ZodType;
+  readonly manifest?: true;
 }
+interface PreparedProjection {
+  readonly ref: KnowledgeDocumentRevision["metadata"]["ref"];
+  readonly records: readonly ProjectionRecord[];
+}
+const readyProjection = (ref: PreparedProjection["ref"]) => ({ref, state: "ready" as const, issues: []});
 const manifestRecordSchema = z.object({ manifest: manifestSchema, digest: sha256Schema }).strict();
 // Do not monopolize the shared index namespace for a large imported document.
 const MAX_RECORDS_PER_LEASE = 32;
+const PACKAGED_READ_BATCH_SIZE = 4;
 const byteDigest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const key = (content: KnowledgeDocumentRevision) => `knowledge:${canonicalAgentJson(content.metadata.ref)}`;
 export interface FileKnowledgeProjectionStoreOptions {
@@ -59,91 +65,116 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       } : {})
     };
   }
-  ensure(context:ResourceMutationContext,content:KnowledgeDocumentRevision,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+  ensure(context:ResourceMutationContext,content:KnowledgeDocumentRevision,guard?:ResourceVersionEffectGuard) {
     return this.#build(context,content,guard,true);
   }
-  rebuild(context:ResourceMutationContext,content:KnowledgeDocumentRevision,guard?:import("@onepix/application").ResourceVersionEffectGuard) {
+  rebuild(context:ResourceMutationContext,content:KnowledgeDocumentRevision,guard?:ResourceVersionEffectGuard) {
     return this.#build(context,content,guard,false);
   }
-  #build(rawContext: ResourceMutationContext, rawContent: KnowledgeDocumentRevision,guard:import("@onepix/application").ResourceVersionEffectGuard|undefined,repair:boolean) {
-    return resourceResult(async () => {
-      await guard?.check();
-      const context = resourceAccess(rawContext);
-      const content = this.#content(context, rawContent);
-      const files = new Map<string, Uint8Array>();
-      const read = async (ref: ResourceAttachmentRef) => {
-        await guard?.check();
-        let bytes = files.get(ref.id);
-        if (!bytes) {
-          bytes = await readOwnedResourceBytes(this.#options.files, context, ref);
-          if (byteDigest(bytes) !== ref.digest) throw new ResourceStoreFailure("recovery_required", "Knowledge reference bytes do not match their complete source digest");
-          files.set(ref.id, bytes);
-        }
-        return bytes;
-      };
-      await read(content.body.source.snapshot);
-      const chunks: Chunk[] = [];
-      for (const section of content.body.sections) {
-        const bytes = await read(section.content);
-        const extension = {
-          text: "txt",
-          markdown: "md",
-          srt: "srt",
-          vtt: "vtt"
-        }[section.format];
-        const ingested = ingestAgentDocument({
-          bytes,
-          display_name: `section.${extension}`,
-          document_id: `knowledge_${content.metadata.ref.digest}`,
-          scope: content.metadata.ref.scope.kind === "global" ? "user:global" : `project:${content.metadata.ref.scope.project_id}`
-        });
-        for (const chunk of ingested.chunks) {
-          if (chunks.length >= 4_096) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index exceeds 4096 chunks; split this source into documents");
-          chunks.push(chunkSchema.parse({
-            schema_version: 1,
-            ref: content.metadata.ref,
-            ordinal: chunks.length,
-            section_id: section.id,
-            digest: chunk.content_sha256,
-            text: chunk.content
+
+  /** Package startup can share bounded native leases after verifying each source independently. */
+  async ensurePackaged(context: ResourceMutationContext, contents: readonly KnowledgeDocumentRevision[], guard: ResourceVersionEffectGuard) {
+    const prepared: ResourceResult<PreparedProjection>[] = [];
+    for (let offset = 0; offset < contents.length; offset += PACKAGED_READ_BATCH_SIZE) {
+      await guard.check();
+      // These are reads of distinct exact package attachments. Join every started
+      // read before opening a write lease or honoring a cancellation.
+      const batch = contents.slice(offset, offset + PACKAGED_READ_BATCH_SIZE);
+      prepared.push(...await Promise.all(batch.map(content => resourceResult(() => this.#prepare(context, content, guard)))));
+    }
+    const records = prepared.flatMap(result => result.status === "ok" ? result.value.records : []);
+    const directory = records.length ? await resourceResult(() => this.#directory()) : undefined;
+    await guard.check();
+    if (directory?.status === "error") return prepared.map(result => result.status === "error" ? result : directory);
+    if (directory) {
+      try {
+        await this.#ensureRecords(directory.value, records, guard);
+        await guard.check();
+      } catch {
+        // A damaged record can terminate its lease. Recheck each document under its
+        // own lease so one unsafe entry cannot disable the rest of the package.
+        const recovered: ResourceResult<ReturnType<typeof readyProjection>>[] = [];
+        for (const result of prepared) {
+          await guard.check();
+          recovered.push(result.status === "error" ? result : await resourceResult(async () => {
+            await this.#ensureRecords(directory.value, result.value.records, guard);
+            await guard.check();
+            return readyProjection(result.value.ref);
           }));
         }
+        return recovered;
       }
-      const manifest = manifestSchema.parse({
-        schema_version: 1,
-        ref: content.metadata.ref,
-        source_digest: content.body.source.snapshot.digest,
-        chunks: chunks.map(({
-          ordinal,
-          section_id,
-          digest
-        }) => ({
-          ordinal,
-          section_id,
-          digest
-        }))
-      });
-      if (Buffer.byteLength(JSON.stringify(manifest), "utf8") > 1_000_000) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index inventory exceeds its JSON boundary; split this document");
+    }
+    await guard.check();
+    return prepared.map((result): ResourceResult<ReturnType<typeof readyProjection>> => result.status === "error" ? result : {status: "ok", value: readyProjection(result.value.ref)});
+  }
+
+  #build(context: ResourceMutationContext, content: KnowledgeDocumentRevision, guard: ResourceVersionEffectGuard | undefined, repair: boolean) {
+    return resourceResult(async () => {
+      const {ref, records} = await this.#prepare(context, content, guard);
       const directory = await this.#directory();
-      const documentKey = key(content);
-      const records: ProjectionRecord[] = chunks.map(chunk => ({ id: `${documentKey}:chunk:${chunk.ordinal}`, value: chunk, schema: chunkSchema }));
-      const terminal = { id: documentKey, value: { manifest, digest: resourceHash(manifest) }, schema: manifestRecordSchema };
-      records.push(terminal);
       if (repair) {
         await this.#ensureRecords(directory, records, guard);
       } else {
         for (const record of records) {
-          if (record === terminal) await this.#options.hooks?.beforeManifest?.();
+          if (record.manifest) await this.#options.hooks?.beforeManifest?.();
           await this.#save(directory, record.id, record.value, record.schema, guard);
         }
       }
       await guard?.check();
-      return {
-        ref: content.metadata.ref,
-        state: "ready" as const,
-        issues: []
-      };
+      return readyProjection(ref);
     });
+  }
+
+  async #prepare(rawContext: ResourceMutationContext, rawContent: KnowledgeDocumentRevision, guard?: ResourceVersionEffectGuard): Promise<PreparedProjection> {
+    await guard?.check();
+    const context = resourceAccess(rawContext);
+    const content = this.#content(context, rawContent);
+    const files = new Map<string, Uint8Array>();
+    const read = async (ref: ResourceAttachmentRef) => {
+      await guard?.check();
+      let bytes = files.get(ref.id);
+      if (!bytes) {
+        bytes = await readOwnedResourceBytes(this.#options.files, context, ref);
+        if (byteDigest(bytes) !== ref.digest) throw new ResourceStoreFailure("recovery_required", "Knowledge reference bytes do not match their complete source digest");
+        files.set(ref.id, bytes);
+      }
+      return bytes;
+    };
+    await read(content.body.source.snapshot);
+    const chunks: Chunk[] = [];
+    for (const section of content.body.sections) {
+      const bytes = await read(section.content);
+      const extension = { text: "txt", markdown: "md", srt: "srt", vtt: "vtt" }[section.format];
+      const ingested = ingestAgentDocument({
+        bytes,
+        display_name: `section.${extension}`,
+        document_id: `knowledge_${content.metadata.ref.digest}`,
+        scope: content.metadata.ref.scope.kind === "global" ? "user:global" : `project:${content.metadata.ref.scope.project_id}`
+      });
+      for (const chunk of ingested.chunks) {
+        if (chunks.length >= 4_096) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index exceeds 4096 chunks; split this source into documents");
+        chunks.push(chunkSchema.parse({
+          schema_version: 1,
+          ref: content.metadata.ref,
+          ordinal: chunks.length,
+          section_id: section.id,
+          digest: chunk.content_sha256,
+          text: chunk.content
+        }));
+      }
+    }
+    const manifest = manifestSchema.parse({
+      schema_version: 1,
+      ref: content.metadata.ref,
+      source_digest: content.body.source.snapshot.digest,
+      chunks: chunks.map(({ordinal, section_id, digest}) => ({ordinal, section_id, digest}))
+    });
+    if (Buffer.byteLength(JSON.stringify(manifest), "utf8") > 1_000_000) throw new ResourceStoreFailure("unsupported_capability", "Knowledge index inventory exceeds its JSON boundary; split this document");
+    const documentKey = key(content);
+    const records: ProjectionRecord[] = chunks.map(chunk => ({ id: `${documentKey}:chunk:${chunk.ordinal}`, value: chunk, schema: chunkSchema }));
+    records.push({ id: documentKey, value: { manifest, digest: resourceHash(manifest) }, schema: manifestRecordSchema, manifest: true });
+    return {ref: content.metadata.ref, records};
   }
   search(rawContext: ResourceAccessContext, rawContent: KnowledgeDocumentRevision, rawQuery: KnowledgeSearchInput) {
     return resourceResult(async () => {
@@ -240,19 +271,23 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       return schema.parse(envelope.record);
     },directory.identity);
   }
-  async #ensureRecords(directory: TaskDirectoryReference, records: readonly ProjectionRecord[], guard?: ProjectionGuard) {
+  async #ensureRecords(directory: TaskDirectoryReference, records: readonly ProjectionRecord[], guard?: ResourceVersionEffectGuard) {
     for (let offset = 0; offset < records.length; offset += MAX_RECORDS_PER_LEASE) {
       await guard?.check();
       await withDirectoryGuard(directory.path, async original => {
+        await guard?.check();
+        guard?.assertActive();
         const native = await acquireFixedRecordLease({ root: this.#options.root, namespace: "resource-knowledge-index-v1", directory: original.identityToken(), originalHandle: original.nativeOriginalHandle() });
         try {
+          await original.assertStable(true);
+          const names = new Set(await readdir(directory.path));
           for (const record of records.slice(offset, offset + MAX_RECORDS_PER_LEASE)) {
-            if (record === records.at(-1)) await this.#options.hooks?.beforeManifest?.();
+            if (record.manifest) await this.#options.hooks?.beforeManifest?.();
             await original.assertStable(true);
             await guard?.check();
             const name = recordFileName(record.id);
             const expected = Buffer.from(canonicalAgentJson({ schema_version: 1, digest: resourceHash(record.value), record: record.value }) + "\n");
-            if ((await readdir(directory.path)).includes(name)) {
+            if (names.has(name)) {
               if (!native.read) throw Error("record_read_unavailable");
               if (Buffer.from((await native.read(name)).bytes).equals(expected)) continue;
               // Preserve corrupt derived evidence under the same original-directory lease.
@@ -262,6 +297,7 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
             await guard?.check();
             guard?.assertActive();
             await native.write({ name, bytes: expected, createOnly: true });
+            names.add(name);
             await original.assertStable(true);
             await guard?.check();
           }
@@ -269,7 +305,7 @@ export class FileKnowledgeProjectionStore implements KnowledgeProjectionPort {
       }, directory.identity);
     }
   }
-  async #save<T>(directory: TaskDirectoryReference, id: string, value: T, schema: z.ZodType<T>, guard?: ProjectionGuard) {
+  async #save<T>(directory: TaskDirectoryReference, id: string, value: T, schema: z.ZodType<T>, guard?: ResourceVersionEffectGuard) {
     await guard?.check();
     const encoded = { schema_version: 1, digest: resourceHash(value), record: value };
     let existing: T | undefined = await this.#read(directory, id, schema);

@@ -27,6 +27,7 @@ import {
   createProviderMediaHttpBoundary,
   isAuthenticDirectMediaUploadGrantIssuer,
   type DirectMediaUploadGrantIssuer,
+  type WaveSpeedUploadAuthority,
 } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import {
   generationResourceRefSchema,
@@ -44,6 +45,8 @@ import {
   type MediaWorkspace,
   type VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
+
+export type { WaveSpeedUploadAuthority };
 
 const SAFE_FILENAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 const UPLOAD_EXTENSIONS: Readonly<Record<string, string>> = {

@@ -8,7 +8,8 @@ import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js"
 import { resourceChangesPageSchema, artifactRefSchema, creationProcessSummarySchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { z } from "zod";
 import { taskMessageImagesSchema } from "@onepix/domain";
-import { providerFailurePhaseSchema, providerLocalConfigurationIssueSchema } from "@onepix/model-ports";
+import { providerFailurePhaseSchema } from "@onepix/model-ports/provider-failure";
+import { providerLocalConfigurationIssueSchema } from "@onepix/domain";
 import {productionAssessmentSchema} from "@onepix/domain";
 import { creationDecisionSchema, creationPlanningObservationSchema, creationPlanningPreflightSchema } from "./creation.js";
 import { preflightJsonValue, type JsonValue } from "./safety.js";

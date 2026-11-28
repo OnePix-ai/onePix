@@ -2809,12 +2809,12 @@ export class CreationTaskSessionService {
     const run = metadata.run_task_ids.length ? await this.readRunSummary(metadata, metadata.run_task_ids.length - 1) : undefined;
     const latestRun = run?.summary, activityTurn = projectActivityTurn(boundary, run?.terminalRunTime);
     const seriesChild = await this.readSeriesChildSummary(metadata);
-    const active = this.#activeContinuations.has(metadata.task_session_id)||this.#resuming.has(metadata.task_session_id);
-    const initialPhase = projectTaskSessionPhase(metadata, state, latestRun, active, false, run?.interruptedComposition);
+    const isActive = () => this.#activeContinuations.has(metadata.task_session_id) || this.#resuming.has(metadata.task_session_id);
+    const initialPhase = projectTaskSessionPhase(metadata, state, latestRun, isActive(), false, run?.interruptedComposition);
     // Only a dormant approval row depends on fresh original plan authority.
     const showPlan = metadata.phase === "awaiting_approval" && initialPhase.phase !== "running"
       ? await this.showCurrentPlan(metadata, state, await currentCreationIntent(this.dependencies.entry, metadata.task_session_id)) : false;
-    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, latestRun, active, showPlan, run?.interruptedComposition);
+    const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, latestRun, isActive(), showPlan, run?.interruptedComposition);
     signal?.throwIfAborted();
     return ipc.taskSessionSummaryViewSchema.parse({
       schema_version: 1,

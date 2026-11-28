@@ -17,7 +17,7 @@ function LanguageSwitch() {
 }
 
 function mountForm() {
-  const create = vi.fn(async () => ({ profile_id: "provider_profile_01j00000000000000000000000" }));
+  const create = vi.fn(async (_request: unknown) => ({ profile_id: "provider_profile_01j00000000000000000000000" }));
   const api = { providers: { create } } as unknown as Window["onePix"];
   render(<LocaleProvider settings={{ get: async () => ({ ui_language: "en-US" }), update: async value => value }}>
     <LanguageSwitch />
@@ -42,13 +42,13 @@ it("keeps a manually edited alias through language switching and submits stable 
   const { create } = mountForm();
   await userEvent.clear(screen.getByLabelText("Alias"));
   await userEvent.type(screen.getByLabelText("Alias"), "My studio");
-  await userEvent.clear(screen.getByLabelText("Model ID"));
-  await userEvent.type(screen.getByLabelText("Model ID"), "deepseek-chat");
+  expect(screen.queryByLabelText("Model ID")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "中文" }));
   expect(await screen.findByRole("option", { name: "深度求索" })).toBeDefined();
   expect((screen.getByLabelText("别名") as HTMLInputElement).value).toBe("My studio");
   await userEvent.click(screen.getByRole("button", { name: "创建服务商" }));
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ alias: "My studio", template_id: "deepseek", model_ids: ["deepseek-chat"] }));
+  expect(create).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ alias: "My studio", template_id: "deepseek" }));
+  expect(create.mock.calls[0]?.[0]).not.toHaveProperty("model_ids");
 });
 
 it("numbers default aliases consistently across profiles created in either language", () => {

@@ -765,10 +765,19 @@ it("revalidates live tool permission after the model proposed its command", asyn
   const events = (await s.journal.page(id)).items;
   expect(events.some(e => e.payload.type === "action.observation" && e.payload.status === "failed")).toBe(true);
 });
-it("rejects a generation estimate outside the durable grant before provider submission", async () => {
+it("rejects a generation beyond the durable call allowance before provider submission", async () => {
   const s = await setup([{ schema_version: 2, type: "command", assistant_message: "Generate", tool, input: { query: "film" } }, reply()]);
   s.dependencies.registry = new AgentCommandRegistry([{ ...tool, approval: "always", description: "Generate", idempotency: "keyed", sideEffect: "external-cost", inputSchema: z.object({ query: z.string() }), outputSchema: z.unknown(), execute: async () => {} }]);
-  s.dependencies.generation.prepare = async command => ({ input_digest:createHash("sha256").update(canonicalCreationValue(command.input)).digest("hex"), capability: "image", input_revision: 0, estimated_cost: { kind: "known", microunits: 101 } });
+  for (let index = 0; index < 4; index += 1) {
+    await s.dependencies.operations.reserveModelCall({
+      task_session_id: id,
+      call_id: `prior_call_${index}`,
+      kind: "auxiliary",
+      request_digest: "b".repeat(64),
+      model_digest: "a".repeat(64),
+      estimated_cost: { kind: "known", microunits: 1 },
+    });
+  }
   expect(await s.run()).toMatchObject({status:"blocked",reason:"recovery_not_allowed"});expect(s.counts().submits).toBe(0);
   expect((await s.journal.page(id,{limit:100})).items).toContainEqual(expect.objectContaining({payload:expect.objectContaining({type:"action.observation",status:"failed",output:{reason:"BUDGET_EXCEEDED"}})}));
 });

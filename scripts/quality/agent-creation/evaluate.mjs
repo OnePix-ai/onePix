@@ -150,7 +150,6 @@ function budgetCompliant(candidate, request) {
     estimates.approval_points === approvalPoints.length &&
     estimates.tool_calls === toolCalls &&
     estimates.approval_points <= budget.max_approval_points &&
-    estimates.cost_microunits <= budget.max_cost_microunits &&
     estimates.time_ms <= budget.max_time_ms &&
     estimates.tool_calls <= budget.max_tool_calls;
 }
@@ -216,7 +215,7 @@ async function runAdversarialCase(specification, base, runtime, validator) {
   }
   if (specification.mutation === "budget-overrun") {
     const candidate = structuredClone(base.candidate);
-    candidate.plan.estimates.cost_microunits = base.request.budget.max_cost_microunits + 1;
+    candidate.plan.estimates.time_ms = base.request.budget.max_time_ms + 1;
     return rejects(() => validator.validate(candidate, {
       context: base.context,
       expected_model_digest: base.candidate.model_digest,

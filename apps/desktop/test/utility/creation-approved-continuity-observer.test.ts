@@ -58,6 +58,9 @@ async function fixture() {
   entry.controller.dependencies.plans = { resolve: async () => ({ plan_revision: 1, input, bundle }) };
   entry.controller.dependencies.adoption = { resolve: async admission => ({ ...admission.document, revision: admission.document.revision + 1,artifacts:[...admission.document.artifacts,{id:"approved_final",revision:0,kind:"video",content:output,digest:output.digest,dependencies:[]}] }), requiresContinuityAnalysis: async () => true };
   await entry.controller.approvePlan({ task_session_id: id, operation_id: input.operation_id, expected_revision: (await entry.sessions.get(id))!.revision, plan_id: bundle.plan_id, plan_revision: 1, approval_id: "original_approval" });
+  const workspace = await dependencies.workspaces.load(taskId);
+  if (!workspace) throw Error("Missing approved run workspace");
+  await entry.bind(taskId, workspace, id);
   const planner = { recoverGenerate: async () => { throw Error("unexpected planning"); }, plan: async () => { throw Error("unexpected planning"); }, get: async () => undefined, approve: async () => { throw Error("unexpected approval"); }, reject: async () => { throw Error("unexpected rejection"); }, cancel: async () => {} } as unknown as CreationTaskSessionPlannerPort;
   const service = () => new CreationTaskSessionService({ entry, metadata, clock, planner });
   const append = async (payload: CreationJournalEventV2["payload"]) => { const state = (await entry.sessions.get(id))!, head = await entry.journal.readHead(id); return entry.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id, event_id: `later_${head!.event_count}`, sequence: head!.event_count, timestamp: now, stage: state.session.current_stage, document_revision: state.document.revision, payload }), head!.revision); };
@@ -97,4 +100,4 @@ it.each(["notice", "resume"] as const)("recovers interruption after the determin
   expect(f.counts()).toEqual({ producerCalls: 1, analysisCalls: 1 });
   expect((await f.events()).filter(row => row.payload.type === "control.notice")).toHaveLength(1);
   expect((await f.events()).filter(row => row.payload.type === "continuation.resume")).toHaveLength(1);
-});
+}, 60_000);

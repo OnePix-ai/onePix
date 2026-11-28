@@ -160,7 +160,10 @@ describe("media-resources contracts", () => {
 
   test("rejects budgets that exceed media-resources hard limits", () => {
     expect(() =>
-      renderRequestSchema.parse({ ...renderRequest(), timeout_ms: mediaLimits.renderTimeoutMs + 1 }),
+      renderRequestSchema.parse({ ...renderRequest(), timeout_ms: mediaLimits.maxRenderTimeoutMs }),
+    ).not.toThrow();
+    expect(() =>
+      renderRequestSchema.parse({ ...renderRequest(), timeout_ms: mediaLimits.maxRenderTimeoutMs + 1 }),
     ).toThrow();
     expect(() =>
       renderRequestSchema.parse({ ...renderRequest(), max_png_bytes: mediaLimits.maxPngBytes + 1 }),

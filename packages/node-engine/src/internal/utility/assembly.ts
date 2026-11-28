@@ -355,6 +355,8 @@ export interface NodeCreationHostOptions {
   installation:{onePixRoot:string;resourcesRoot:string;nativeFsGuardResourcesRoot:string;repositoryRoot:string;documentRuntimeRoot:string;executionMode:import("../utility-execution-mode.js").UtilityExecutionMode};
   events:Pick<UtilityPort,"postMessage">;
   availableResearch?:boolean;
+  startupSignal?:AbortSignal;
+  deferPackagedKnowledge?:boolean;
   adapters(context:{layout:ReturnType<typeof createOnePixUserDataLayoutFromRoot>;clock:{now():Date};artifactStore:FsArtifactStore;taskResourceStore:TaskResourceStore;bundleLoader:CompositeTemplateBundleLoader;providerRemovals:ProviderRemovalReservationBarrier}):Promise<{
     render:Pick<UtilityRenderBridgeClient,"render">;
     credentials:Pick<ProviderCredentialBridgeClient,"resolve"> & {assertSnapshot?(snapshot:import("@onepix/model-ports").ProviderConfigSnapshot):void};
@@ -366,6 +368,7 @@ export interface NodeCreationHostOptions {
 /** The one Node assembly shared by Desktop Utility and the delivered CLI. */
 export async function createNodeCreationHost(options:NodeCreationHostOptions){
  if(!options?.installation||![options.installation.onePixRoot,options.installation.resourcesRoot,options.installation.nativeFsGuardResourcesRoot,options.installation.repositoryRoot,options.installation.documentRuntimeRoot].every(isTrustedAbsoluteRoot)||typeof options.adapters!=="function"||typeof options.events?.postMessage!=="function")throw Error("node_host_installation_required");
+ options.startupSignal?.throwIfAborted();
  const {onePixRoot}=options.installation;
  let taskSessionServiceRef: CreationTaskSessionService | undefined;
  const utilityPort: Pick<UtilityPort,"postMessage"> = {postMessage(event) {
@@ -1323,9 +1326,17 @@ const creationResourceAccess = createDesktopCreationResourceAccess({...(managedA
   prepare:(trigger,access,signal,check)=>trigger.ref.kind==="style"?systemStylePreparation.prepareCreator(trigger,access,signal,check):systemKnowledgePreparation.prepareCreator(trigger,access,signal,check),
 }});
 const creatorResourcePublication = new AbortController();
-const compositionSources = await creationResourceAccess.initialize(creatorResourcePublication.signal);
+const resourceStartupSignal = options.startupSignal
+  ? AbortSignal.any([options.startupSignal, creatorResourcePublication.signal])
+  : creatorResourcePublication.signal;
+const compositionSources = await creationResourceAccess.initialize(resourceStartupSignal,
+  options.deferPackagedKnowledge ? creatorResourcePublication.signal : undefined).catch(async error => {
+  try { await assetSource.dispose(); }
+  finally { providerHost.dispose(); }
+  throw error;
+});
 const creationFonts = new CreationFonts(taskResourceStore, new StyleFontLoader({ packagedRoot: resourcesRoot, files: compositionSources.files }));
-const productionStyles=new NativeProductionStyleOwner({originalAdmission:taskId=>creationEntry.originalAdmission(taskId),styles:compositionSources.repositories.style,neutral:async signal=>{signal.throwIfAborted();const ref=(await compositionSources.inventory.headers()).find(header=>header.metadata.ref.id==="onepix-neutral.layout"&&header.metadata.ref.scope.kind==="global")?.metadata.ref;if(!ref)throw Error("production_style_neutral_missing");return ref;}});
+const productionStyles=new NativeProductionStyleOwner({originalAdmission:taskId=>creationEntry.originalAdmission(taskId),styles:compositionSources.repositories.style,neutral:async signal=>{signal.throwIfAborted();const ref=(await compositionSources.inventory.headers("style")).find(header=>header.metadata.ref.id==="onepix-neutral.layout"&&header.metadata.ref.scope.kind==="global")?.metadata.ref;if(!ref)throw Error("production_style_neutral_missing");return ref;}});
 const bootstrapCompositionRuntime = await resolveFfmpegRuntime();
 const systemStylePreparation = new DesktopSystemStylePreparation({
   root: agentRoot, tasksRoot, sources: compositionSources, tasks: taskStore, workspaces: taskWorkspaceStore, checkpoints: checkpointStore,
@@ -1797,6 +1808,7 @@ return {
     const executionResult=await Promise.allSettled([executionOwnership.settle()]);
     creatorResourcePublication.abort(new Error("host_shutdown"));
     settingsResourcePublication.abort(new Error("host_shutdown"));
+    await compositionSources.settleKnowledge();
     const results=await Promise.allSettled([systemStylePreparation.close(),systemKnowledgePreparation.close(),assetSource.dispose()]);
     if([...executionResult,...results].some(result=>result.status==="rejected")||originalResults?.some(result=>result.status==="rejected"))throw Error("node_host_drain_failed");
   },

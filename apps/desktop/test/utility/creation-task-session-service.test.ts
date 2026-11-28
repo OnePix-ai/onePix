@@ -491,6 +491,9 @@ it("orders an independently approved media result and Agent replies by the origi
   const owned = await f.entry.prepareApproved({task_id: "task_approved_independent", operation_id: "approved_independent",
     task_session_id: id, request: {schema_version: 1, pipeline_id: "standard", pipeline_version: "1.0.0", input: {topic: "Plan"}},
     budget: {max_calls: 3, max_cost_microunits: 0, cost_policy: {kind: "unknown_allowed"}}, estimated_cost: {kind: "unknown"}});
+  const workspace = await f.entry.dependencies.workspaces.load(owned.task_id);
+  if (!workspace) throw Error("Missing approved run workspace");
+  await f.entry.bind(owned.task_id, workspace, id);
   const failedAt = "2026-09-07T00:01:00.000Z", repliedAt = "2026-09-07T00:02:00.000Z";
   f.runs.set(owned.task_id, {schema_version: 1, task_id: owned.task_id, pipeline_id: "standard", pipeline_version: "1.0.0",
     origin: {kind: "creation", task_session_id: id, operation_id: owned.operation_id}, provider_invocation_scope: "agent-interactive",

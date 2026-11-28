@@ -13,7 +13,11 @@ const recordSchema = z.object({
 
 /** The result is an independent, create-only reference under the original series namespace. */
 export class FileSeriesSupplementStore {
-  constructor(private readonly root: string) {}
+  private readonly root: string;
+
+  constructor(root: string) {
+    this.root = root;
+  }
 
   load(taskId: string) {
     const id = taskIdSchema.parse(taskId);

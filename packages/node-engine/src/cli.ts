@@ -3,7 +3,7 @@ import { runAgentCli } from "@onepix/agent-execution";
 import type { EphemeralCredentials } from "./credentials.js";
 import type { createStandaloneCreationHost, StandaloneCreationHostOptions, StandaloneInstallation } from "./standalone.js";
 
-interface NodeCreationCliOptions extends Omit<StandaloneCreationHostOptions, "credentials"> {
+interface NodeCreationCliOptions extends Omit<StandaloneCreationHostOptions, "credentials" | "startupSignal"> {
   readonly bindInstallation?: (installation: StandaloneInstallation) => StandaloneInstallation;
 }
 
@@ -69,6 +69,7 @@ export async function runNodeCreationCli(
         try {
           host = await createStandaloneCreationHost(installation, {
             ...hostOptions,
+            startupSignal: operationSignal ?? signal,
             ...(credentials ? { credentials } : {}),
           });
         } catch (error) {

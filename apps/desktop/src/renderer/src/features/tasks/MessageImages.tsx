@@ -111,7 +111,7 @@ function MessageImageThumbnail({item,session,project,onPreview}:{
   return <button ref={ref} type="button" className="sent-message-image" title={reference.display_name}
     aria-label={t("agent.images.preview",{name:reference.display_name})} onClick={()=>onPreview(reference.display_name,load)}>
     {src?<img src={src} alt={reference.display_name} onError={()=>setSrc(undefined)}/>:<Image aria-hidden="true" size={20}/>}
-    <span>{reference.display_name}</span>{frame&&<small>{(frame.timestamp_ms/1000).toFixed(3)}s</small>}
+    <span>{reference.display_name}</span>{frame&&<small>{t("agent.images.frameTimestamp", { time: (frame.timestamp_ms / 1000).toFixed(3) })}</small>}
   </button>;
 }
 

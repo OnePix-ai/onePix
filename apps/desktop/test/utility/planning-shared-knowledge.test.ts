@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, test } from "vitest";
 import { z } from "zod";
-import { unwrapResource } from "@onepix/application";
+import { unwrapResource, type ResourceCatalogQuery } from "@onepix/application";
 import { agentPlanRequestHostSchema, agentAvailabilitySchema } from "@onepix/contracts";
 import { AgentPlanningCoordinator, ContextAssembler, PlanValidator, DeterministicAgentExecutionRequestNormalizer, parseAgentExecutionRequest } from "@onepix/agent-planning";
 
@@ -12,6 +12,7 @@ import { DeterministicTokenRetriever, sha256Utf8 } from "@onepix/retrieval";
 import { DynamicSkillCatalog, SkillRegistry } from "@onepix/skills";
 import { ToolRegistry, type ToolDefinition } from "@onepix/tools";
 import { FileAgentSessionStore, FileDocumentStore, FilePlanningAttachmentStore, FileTaskSessionStore } from "@onepix/persistence";
+import { loadPackagedKnowledgeSources } from "@onepix/resources/node";
 import { agentCitationSchema, creationAppliedResourceProof, type AgentContextV2, type AgentPlanRequestV2, type AgentPlanResult, type PlanningWorkerDecisionV1, agentPlanResultSchema } from "@onepix/agent-contracts";
 import { CreationResourceSourceReader, SkillResourceOwner } from "@onepix/library-management";
 import { AgentDocumentGrantReader, AgentDocumentImportService } from "../../src/main/agent-document-import-service.js";
@@ -40,8 +41,10 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     await mkdir(workspaceRoot);
     const filePath = join(workspaceRoot, "attachment.md");
     await writeFile(filePath, "Film selected attachment has an exact receipt.");
-    const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,
-      root, resourcesRoot: resolve("resources"),
+    const resourcesRoot = resolve("resources");
+    const packagedKnowledge = await loadPackagedKnowledgeSources(resourcesRoot);
+    const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal,
+      root, resourcesRoot,
       policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) },
     });
     const access = {
@@ -49,7 +52,9 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
       timestamp: "2026-09-30T00:00:00Z",
     };
     // Actual owner records precede the factual document in the real catalog snapshot.
-    for (let index = 0; index < 16; index++) {
+    const paginationCollections = 16;
+    for (let index = 0; index < paginationCollections; index++) {
+      signal.throwIfAborted();
       unwrapResource(await host.knowledge.mutate({
         ...access, operation_id: `resource_operation_catalog_${index}`,
       }, {
@@ -66,7 +71,7 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
         display_name: "Launch facts.md",
         base64: Buffer.from("Spectralquartz evidence says orbit color is amber.\nSpectralquartz evidence says orbit color is amber.\r\n").toString("base64"),
       },
-      check: async () => undefined, signal: new AbortController().signal,
+      check: async () => undefined, signal,
     });
     // Explicit original human readiness precedes this planning attempt. No planning effect prepares it.
     const methodIdentity = { kind: "skill" as const, id: "actual-text-method", scope: access.task_scope };
@@ -83,7 +88,7 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     unwrapResource(await methodOwner.mutate({ ...access, operation_id: "resource_operation_method_create" }, { schema_version: 1, action: "create", identity: methodIdentity, fields: { name: methodIdentity.id, summary: "Real source method", applicability: { stages: [], tags: [], languages: [], condition: "" } }, body: methodBody, reason: "Explicit original human method source" }));
     const methodBefore = unwrapResource(await methodOwner.get(access, methodIdentity))!;
     unwrapResource(await methodOwner.mutate({ ...access, operation_id: "resource_operation_method_validate" }, { schema_version: 1, action: "validate", identity: methodIdentity, expected_revision: methodBefore.state.ref.revision, expected_state_revision: methodBefore.state.state_revision, reason: "Existing readiness before this plan" }));
-    const catalogQueries: unknown[] = [];
+    const catalogQueries: ResourceCatalogQuery[] = [];
     const actualList = host.catalog.list.bind(host.catalog);
     host.catalog.list = async (context, query) => {
       catalogQueries.push(query);
@@ -150,7 +155,7 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     const guidance = new DesktopPlanningGuidance({
       attachments, documents, sessions, sources: async () => host,
       tasks: { get: async () => undefined }, projectExists: async () => false,
-      signal: new AbortController().signal,
+      signal,
     });
     let captured: { context: AgentContextV2; request: AgentPlanRequestV2 } | undefined;
     let planningActive = true;
@@ -310,10 +315,17 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     const citations = captured!.context.context_items.flatMap(item => item.citation ? [item.citation] : []);
     const shared = citations.find(citation => "kind" in citation && citation.proof.kind === "indexed_excerpt" && citation.proof.resource_ref.id === fact.ref.id);
     expect(shared).toBeDefined();
-    expect(catalogQueries.some(query => "cursor" in (query as object))).toBe(true);
+    const knowledgeQueries = catalogQueries.filter(query => query.kinds.length === 1 && query.kinds[0] === "knowledge");
+    expect(knowledgeQueries.some(query => query.cursor !== undefined)).toBe(true);
+    const pageOffsets = new Set(knowledgeQueries.map(query => query.cursor?.offset ?? 0));
+    const expectedDocuments = 1 + packagedKnowledge.reduce((count, source) => count + source.body.documents.length, 0);
+    // The file import also creates its owning collection.
+    const expectedEntries = expectedDocuments + packagedKnowledge.length + paginationCollections + 1;
     expect(captured!.context.knowledge_query).toMatchObject({
-      schema_version: 1, catalog: { pages: 2, complete: true },
-      documents: { eligible: 7, queried: 7, indexed: 7, searched: 7, unindexed: 0 }, supplied_count: expect.any(Number), remaining_hits: 0, remaining_hits_lower_bound: false,
+      schema_version: 1,
+      catalog: { pages: pageOffsets.size, scanned: expectedEntries, total: expectedEntries, complete: true },
+      documents: { eligible: expectedDocuments, queried: expectedDocuments, indexed: expectedDocuments, searched: expectedDocuments, unindexed: 0 },
+      supplied_count: expect.any(Number), remaining_hits: 0, remaining_hits_lower_bound: false,
     });
     expect(captured!.context.knowledge_query!.supplied_count).toBe(citations.filter(citation=>"kind" in citation&&citation.proof.kind==="indexed_excerpt").length);
     expect(citations.some(citation => !("kind" in citation) && citation.document_id === attachment.document_id)).toBe(true);

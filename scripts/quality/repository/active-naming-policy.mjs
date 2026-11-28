@@ -55,6 +55,24 @@ const APPROVED_OPAQUE_MILESTONE_MATCHES = Object.freeze(new Map([
     ])),
   ],
   [
+    "docs/user-guide/onePix-User-Guide-EN.md",
+    // The audio file format listed in the supported import limits.
+    Object.freeze(new Set([[" M", "4A"].join("")])),
+  ],
+  [
+    "docs/user-guide/onePix-User-Guide-ZH.md",
+    Object.freeze(new Set([["、M", "4A"].join("")])),
+  ],
+  [
+    "packages/provider-adapters/test/http-transport.test.ts",
+    // Exact substrings of the frozen transport and signature test fixtures.
+    Object.freeze(new Set([["m", "2BKK"].join("")])),
+  ],
+  [
+    "packages/provider-adapters/test/volcengine-signature.test.ts",
+    Object.freeze(new Set([["zM", "2E0NDI5Mzk2MDZjNjFmMjc2MjRjMzg"].join("")])),
+  ],
+  [
     "tests/fixtures/compatibility/templates/projection-cases.json",
     // Exact substrings from the frozen gzip/Base64 compatibility payload.
     Object.freeze(new Set([
