@@ -99,6 +99,40 @@ jobs:
           cargo +1.85.1 test --locked --manifest-path native/onepix-fs-guard/Cargo.toml --target "$RC_RUST_TARGET" --test windows_native -- --test-threads=1 --nocapture
       - name: Test native package finalization
         run: node --test --test-name-pattern=afterPack scripts/test/release-package-policy.test.mjs
+      - name: Prepare restricted Windows build output directories
+        if: matrix.target == 'win32-x64'
+        shell: pwsh
+        run: |
+          # Both cached and packaged helpers require a safe ACL at runtime.
+          $principals = @(
+            [Security.Principal.WindowsIdentity]::GetCurrent().User
+            [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
+            [Security.Principal.SecurityIdentifier]::new('S-1-5-32-544')
+          )
+          foreach ($output in @('.cache/native-fs-guard/win32-x64', 'release/rc-test')) {
+            $path = $env:GITHUB_WORKSPACE
+            foreach ($segment in $output.Split('/')) {
+              $path = Join-Path $path $segment
+              $directory = [IO.Directory]::CreateDirectory($path)
+              if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Build output path contains a reparse point: $output"
+              }
+            }
+            if (Get-ChildItem -LiteralPath $path -Force) {
+              throw "Build output must be empty before setting its ACL: $output"
+            }
+            $acl = [Security.AccessControl.DirectorySecurity]::new()
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($principal in $principals) {
+              $rule = [Security.AccessControl.FileSystemAccessRule]::new(
+                $principal, [Security.AccessControl.FileSystemRights]::FullControl,
+                [Security.AccessControl.InheritanceFlags]'ContainerInherit, ObjectInherit',
+                [Security.AccessControl.PropagationFlags]::None,
+                [Security.AccessControl.AccessControlType]::Allow)
+              $acl.AddAccessRule($rule)
+            }
+            Set-Acl -LiteralPath $path -AclObject $acl
+          }
       - name: Build and verify native helper
         run: |
           pnpm native-fs-guard:build -- --target "$RC_TARGET"
