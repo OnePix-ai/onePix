@@ -24,11 +24,11 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 
 ## Install and update
 
-The current preview is available as an unsigned DMG for Intel Macs (x64). For a first install, choose `0.1.0-rc.9`, open the DMG, and drag onePix to Applications. [Download from GitHub Releases](https://github.com/OnePix-ai/onePix/releases)
+Choose the unsigned installer for your computer. On Mac, choose the Intel (x64) or Apple Silicon (arm64) DMG, open it, and drag onePix to Applications. On Windows x64, run the EXE and follow the installer prompts. [Download from GitHub Releases](https://github.com/OnePix-ai/onePix/releases)
 
 If macOS warns that it cannot verify the developer or check the app, confirm that the DMG came from the release page and that its SHA-256 matches the release's `SHA256SUMS.txt`. After trying to launch onePix, go to **System Settings → Privacy & Security**, select **Open Anyway**, and confirm. [Apple Support](https://support.apple.com/en-us/102445)
 
-To test the in-app update, install and open `0.1.0-rc.8` first. Go to **Settings → About onePix → Updates** and select **Check for updates**. After onePix downloads and verifies the update, select **Install update** to open the new DMG. Quit onePix, then replace the previous version in Applications.
+To update an existing installation, go to **Settings → About onePix → Updates** and select **Check for updates**. After onePix downloads and verifies the update, select **Install update** to open the new installer. Quit onePix before replacing the app on Mac or completing the installer on Windows.
 
 ## Set up models and a workspace
 
