@@ -69,4 +69,20 @@ describe("unsigned RC native security regression gate", () => {
       expect(index(gateName)).toBeLessThan(index(name));
     }
   });
+
+  it("sets restricted inheritable ACLs on the Windows build outputs before building", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const steps = workflow.jobs.package.steps as { name?: string; run?: string; if?: string; shell?: string }[];
+    const gate = steps.findIndex(step => step.name === "Prepare restricted Windows build output directories");
+    expect(gate).toBeGreaterThan(steps.findIndex(step => step.name === "Check immutable source and native host"));
+    expect(gate).toBeLessThan(steps.findIndex(step => step.name === "Build and verify native helper"));
+    expect(steps[gate]).toMatchObject({ if: "matrix.target == 'win32-x64'", shell: "pwsh" });
+    const command = steps[gate]?.run;
+    expect(command).toContain(".cache/native-fs-guard/win32-x64");
+    expect(command).toContain("release/rc-test");
+    expect(command).toContain("SetAccessRuleProtection($true, $false)");
+    expect(command).toContain("ContainerInherit, ObjectInherit");
+  });
 });
