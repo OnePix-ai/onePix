@@ -51,11 +51,9 @@ installer stays ready after relaunch even with automatic downloads turned off.
 **Install update** verifies the file again and opens the local DMG or EXE.
 Quit onePix before completing the installation.
 
-The current update-validation pair provides Intel Mac x64 DMGs. Install `rc.8`
-and open **Settings → About onePix → Updates → Check for updates**. After onePix
-finds, downloads and verifies `rc.9`, choose **Install update** to open the DMG.
-Each release page provides the installer checksum and a link to the accompanying
-FFmpeg source materials. [rc.8](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.8) · [rc.9](https://github.com/OnePix-ai/onePix/releases/tag/v0.1.0-rc.9)
+Use **Settings → About onePix → Updates → Check for updates** to look for a
+newer version. The release page provides installer checksums and the accompanying
+FFmpeg source materials. [GitHub Releases](https://github.com/OnePix-ai/onePix/releases)
 
 When preparing an upgrade test, publish two versions on the same channel. Install
 the earlier version and verify that it discovers, downloads, verifies and opens

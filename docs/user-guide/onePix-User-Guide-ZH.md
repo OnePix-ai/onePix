@@ -24,11 +24,11 @@ onePix 可以根据自然语言规划和制作视频，也可以按表单参数�
 
 ## 安装与更新
 
-目前提供适用于 Intel Mac（x64）的无签名 DMG。首次安装请选择 `0.1.0-rc.9`，打开 DMG 后将 onePix 拖入「应用程序」。[GitHub Releases 下载](https://github.com/OnePix-ai/onePix/releases)
+请选择适合本机的无签名安装包。Mac 用户按芯片选择 Intel（x64）或 Apple 芯片（arm64）的 DMG，打开后将 onePix 拖入「应用程序」。Windows x64 用户运行 EXE，按照安装向导完成安装。 [GitHub Releases 下载](https://github.com/OnePix-ai/onePix/releases)
 
 如果首次打开时 macOS 提示无法验证开发者或检查应用，请先确认 DMG 来自上述发布页，且 SHA-256 与该版的 `SHA256SUMS.txt` 一致。尝试打开 onePix 后，在「系统设置 → 隐私与安全性」中选择「仍要打开」，并确认。 [Apple 支持](https://support.apple.com/zh-cn/102445)
 
-验证应用内升级时，先安装并打开 `0.1.0-rc.8`。进入 **设置 → 关于 onePix → 更新**，点击 **检查更新**。更新下载并校验完成后，点击 **安装更新** 打开新版 DMG，退出 onePix 后再替换「应用程序」中的旧版。
+更新已安装的版本时，进入 **设置 → 关于 onePix → 更新**，点击 **检查更新**。下载并校验完成后，点击 **安装更新** 打开新版安装包。退出 onePix，再在 Mac 上替换应用，或在 Windows 上完成安装向导。
 
 ## 配置模型和工作区
 
