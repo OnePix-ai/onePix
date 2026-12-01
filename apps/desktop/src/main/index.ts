@@ -232,6 +232,7 @@ import { createUpdateReminderScheduler } from "./update-reminders.js";
 import { WorkflowActivityGate } from "./workflow-activity-gate.js";
 import { ExecutionPowerGuard } from "./execution-power-guard.js";
 import { createLogger } from "../shared/logging.js";
+import { electronPublicUpdateFetch } from "./electron-public-update-fetch.js";
 import { PublicInstallerCache } from "./public-installer-cache.js";
 import { PublicReleaseUpdateAdapter } from "./public-release-update-adapter.js";
 import {
@@ -1211,7 +1212,8 @@ async function bootstrap(): Promise<void> {
       channel: updateChannel,
       platform: process.platform,
       arch: process.arch,
-      installerCache: new PublicInstallerCache({ cacheRoot: layout.cacheRoot }),
+      fetch: electronPublicUpdateFetch,
+      installerCache: new PublicInstallerCache({ cacheRoot: layout.cacheRoot, fetch: electronPublicUpdateFetch }),
       async openInstaller(path) {
         if (await shell.openPath(path) !== "") {
           throw new Error("Unable to open the downloaded onePix installer");
