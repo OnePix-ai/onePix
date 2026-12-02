@@ -119,6 +119,7 @@ describe("active capability naming policy", () => {
     ["kM", "2Iry0G9hpr7"].join(""),
     ["bM", "8VfEQdmSMqcImWeeRbHwZjBjIFki"].join(""),
     ["yM", "4KPDFBwas08BgEob6Jw"].join(""),
+    ["gM", "6FBxavitj7KaDq"].join(""),
   ])("recognizes only the exact reviewed package-integrity substring %s", integrityMatch => {
     expect(isApprovedOpaqueMilestoneMatch("pnpm-lock.yaml", integrityMatch)).toBe(true);
     expect(isApprovedOpaqueMilestoneMatch("package.json", integrityMatch)).toBe(false);

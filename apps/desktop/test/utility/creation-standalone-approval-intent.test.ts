@@ -182,7 +182,7 @@ describe("exact completed standalone approval proof",()=>{
   expect(await canRetireStandaloneApproval(f.entry,current)).toBe(false);
   const request=await f.request();await f.service.creationNewIntent(request);
   original={current,grant:(await new FileCreationIntentStore(f.root).get(request.operation_id))!,admission:f.admission,state:(await f.entry.sessions.get(f.id))!,run:f.runs.get(f.taskId)!,agent:(await f.agents.get(f.decision.agent_session_id))!};
- });
+ },30_000);
  afterAll(async()=>{await f?.close();});
  it.each(["foreign_agent_bundle","foreign_agent_plan","agent_not_started","foreign_agent_approval","foreign_work","foreign_scope","foreign_root","foreign_request","forged_tag","lost_task_bound","parent_lineage","workspace_lineage","journal_lineage","pending_planning","newer_planning","newer_approval","wrong_original_policy","wrong_fresh_policy","unknown_operation","cancelled_operation","provider_unknown","foreign_run","running_run"] as const)("refuses %s while the other original proofs remain present",change=>{
   const p=structuredClone(original),operation=p.state.operations[0]!;

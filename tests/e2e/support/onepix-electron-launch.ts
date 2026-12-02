@@ -24,6 +24,8 @@ export function onePixElectronArgs(
     throw new TypeError("onePix Electron E2E storage root is invalid");
   }
   return [
+    // Temporary macOS test profiles use Chromium's in-memory keychain.
+    ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
     ...flags,
     fixtureMain,
     join(storageRoot, "home"),
@@ -32,7 +34,13 @@ export function onePixElectronArgs(
 }
 
 /** Observe the original kernel start after resource preparation, before timing its business steps. */
-export async function waitForInitializedTask(app: ElectronApplication, storageRoot: string, ordinal: number): Promise<void> {
+export async function waitForInitializedTask(
+  app: ElectronApplication,
+  storageRoot: string,
+  ordinal: number,
+  // The first task in a fresh profile may initialize the packaged knowledge index.
+  { timeout = ordinal === 1 ? 100_000 : 75_000 }: { timeout?: number } = {},
+): Promise<void> {
   let kernelStarts: string[] = [];
   await expect.poll(async () => {
     let journal: string;
@@ -49,7 +57,7 @@ export async function waitForInitializedTask(app: ElectronApplication, storageRo
         row.event?.kind === "pipeline" && row.event.event?.type === "pipeline.started" ? [row.task_id] : [];
     }))];
     return kernelStarts.length === ordinal;
-  }, { timeout: 75_000 }).toBe(true);
+  }, { timeout }).toBe(true);
   const starts = await app.evaluate(({ app }) => {
     const hook = (app as typeof app & Record<symbol, unknown>)[Symbol.for("onepix.e2e.desktop-diagnostics.v1")];
     if (!hook || typeof hook !== "object" || !("snapshot" in hook) || typeof hook.snapshot !== "function") throw Error("Desktop diagnostics hook is unavailable");

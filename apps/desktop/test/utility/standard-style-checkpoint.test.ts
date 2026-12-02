@@ -8,10 +8,10 @@ import {pipelineCheckpointSchema,styleSourceRevisionSchema,styleSelectionSchema,
 import {loadPackagedCreationResources} from "../../src/utility/resources/packaged-inventory.js";
 import {compositionDigest} from "../../src/utility/media/creation-composition-authority.js";
 
-it("persists the actual packaged video style plan in a Standard checkpoint without changing its source digest",async()=>{
+it("persists the actual packaged video style plan in a Standard checkpoint without changing its source digest",async({signal})=>{
  const root=await mkdtemp(join(tmpdir(),"onepix-standard-style-checkpoint-"));
  try{
-  const inventory=await loadPackagedCreationResources({root:join(root,"sources"),resourcesRoot:resolve("resources")}),headers=await inventory.headers();
+  const inventory=await loadPackagedCreationResources({root:join(root,"sources"),resourcesRoot:resolve("resources"),signal}),headers=await inventory.headers();
   const preset=headers.find(row=>row.metadata.ref.id==="onepix.1080x1920.video-default")!.metadata.ref,neutral=headers.find(row=>row.metadata.ref.id==="onepix-neutral.layout")!.metadata.ref;
   const sources:ReturnType<typeof styleSourceRevisionSchema.parse>[]=[],read=async(ref:ResourceRevisionRef):Promise<void>=>{
    if(sources.some(source=>compositionDigest(source.metadata.ref)===compositionDigest(ref)))return;
@@ -26,4 +26,4 @@ it("persists the actual packaged video style plan in a Standard checkpoint witho
   await store.save(checkpoint);expect(await store.load(task_id)).toEqual(checkpoint);
   expect(plan.root).toEqual(preset);expect(context.resolved_style_plan).toEqual(plan);
  }finally{await rm(root,{recursive:true,force:true});}
-});
+},120_000);

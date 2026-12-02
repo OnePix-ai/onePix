@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
-import {mkdtemp,rm} from "node:fs/promises";
+import {constants} from "node:fs";
+import {cp,mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {cleanup,screen,waitFor} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {it,expect} from "vitest";
+import {afterAll,beforeAll,it,expect} from "vitest";
 import {ipcChannels,type UtilityCommand,type UtilityEvent} from "@onepix/contracts";
 import {unwrapResource} from "@onepix/application";
 import {CreationResourceSourceReader} from "@onepix/library-management";
@@ -14,6 +15,27 @@ import {TaskResourceUtilityClient} from "../../src/main/task-resource-utility-cl
 import {createOnePixApi} from "../../src/preload/api.js";
 import {KnowledgeWorkbench} from "../../src/renderer/src/features/libraries/KnowledgeWorkbench.js";
 import {renderSettings} from "./settings-resource-fixture.js";
+
+const settingsOwnerDeadlineMs=180_000;
+const settingsDrainMs=30_000;
+let packagedSeedRoot:string|undefined;
+
+function openResources(root:string,signal:AbortSignal){
+ return createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+}
+beforeAll(async()=>{
+ packagedSeedRoot=await mkdtemp(join(tmpdir(),"onepix-settings-packaged-seed-"));
+ await openResources(packagedSeedRoot,AbortSignal.timeout(settingsOwnerDeadlineMs));
+},settingsOwnerDeadlineMs+settingsDrainMs);
+afterAll(async()=>{
+ if(packagedSeedRoot)await rm(packagedSeedRoot,{recursive:true,force:true});
+});
+async function reopenResources(root:string,signal:AbortSignal){
+ if(!packagedSeedRoot)throw Error("Packaged settings fixture is unavailable");
+ // Reopen the real packaged index without copying either case's user resources.
+ await cp(packagedSeedRoot,root,{recursive:true,mode:constants.COPYFILE_FICLONE});
+ return openResources(root,signal);
+}
 
 function trackResourceRequests() {
  const pending=new Set<Promise<void>>(),errors:unknown[]=[];
@@ -43,10 +65,11 @@ async function finishResourceFixture(input:{root:string;client:TaskResourceUtili
 }
 it("connects actual existing pages through preload/main/utility to shared owner publications and creator reads",async()=>{
  const root=await mkdtemp(join(tmpdir(),"onepix-settings-ui-"));
+ const signal=AbortSignal.timeout(settingsOwnerDeadlineMs);
  let client:TaskResourceUtilityClient|undefined,service:DesktopTaskResourceService|undefined;
  const handles=trackResourceRequests();let bodyFailed=false,bodyError:unknown;
  try{
-  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await reopenResources(root,signal);
   const context={actor:"agent" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_ui_ai",timestamp:"2026-09-12T00:00:00Z"};
   const identity={kind:"knowledge" as const,id:"knowledge.guidance",scope:context.task_scope};
   unwrapResource(await host.knowledge.mutate({...context,allow_global_write:true},{schema_version:1,action:"create",identity,fields:{name:"AI 建议",summary:"",applicability:{stages:[],tags:[],languages:[],condition:""}},body:{schema_version:1,subtype:"collection",description:"可能偏好简洁"},reason:"Save draft creation guidance"}));
@@ -54,8 +77,8 @@ it("connects actual existing pages through preload/main/utility to shared owner 
   service=new DesktopTaskResourceService({sources:async()=>host,resolve:async()=>({kind:"global"}),emit:event=>listener(event)});
   client=new TaskResourceUtilityClient({resolve:async()=>({kind:"global"}),nextId:()=>`ui_${++sequence}`,now:()=>context.timestamp,reader:{select:async()=>({grant_id:"agent_grant_"+"a".repeat(32)}),read:async()=>({display_name:"真实资料.txt",bytes:new TextEncoder().encode("用户原始资料🙂")}),revoke:async()=>{}},supervisor:{request:command=>{handles.request(service!,command);},subscribe:callback=>{listener=callback;return()=>{};},onGenerationReady:callback=>{ready=callback;return()=>{};},onGenerationDisposed:()=>()=>{}}});ready();
   const api=createOnePixApi({invoke:async(channel,request)=>{
-   if(channel===ipcChannels.taskResourcesSettings)return {ok:true,value:await client!.invoke({...request as import("@onepix/contracts").SettingsResourceRequest,kind:"settings"},new AbortController().signal)};
-   if(channel===ipcChannels.taskResourcesImport)return {ok:true,value:await client!.invoke({...request as {target:{kind:"workspace"}},kind:"import"},new AbortController().signal)};
+   if(channel===ipcChannels.taskResourcesSettings)return {ok:true,value:await client!.invoke({...request as import("@onepix/contracts").SettingsResourceRequest,kind:"settings"},signal)};
+   if(channel===ipcChannels.taskResourcesImport)return {ok:true,value:await client!.invoke({...request as {target:{kind:"workspace"}},kind:"import"},signal)};
    throw Error("Unexpected route");
   },subscribe:()=>()=>{}});
   renderSettings(KnowledgeWorkbench,api.taskResources);const user=userEvent.setup();
@@ -72,17 +95,19 @@ it("connects actual existing pages through preload/main/utility to shared owner 
   const imported=catalog.items[0]!;expect(imported.status.effective_ref).toEqual(imported.ref);
   const original=unwrapResource(await host.knowledge.readRevision(context,imported.ref))!;expect(original.body).toMatchObject({subtype:"document",source:{origin:{kind:"imported_file",display_name:"真实资料.txt"},usage:{state:"unknown"}}});
   if(original.body.subtype!=="document")throw Error("document");expect(unwrapResource(await host.knowledge.readSection(context,imported.ref,original.body.sections[0]!.id,{offset:0,limit:65536})).text).toBe("用户原始资料🙂");
+  signal.throwIfAborted();
  }catch(error){bodyFailed=true;bodyError=error;}finally{await finishResourceFixture({root,client,service,handles,bodyFailed,bodyError});}
-},90000);
+},settingsOwnerDeadlineMs+settingsDrainMs);
 
 it("completes actual knowledge document lifecycle with original source preservation",async()=>{
  const root=await mkdtemp(join(tmpdir(),"onepix-settings-lifecycle-"));let client:TaskResourceUtilityClient|undefined,service:DesktopTaskResourceService|undefined;
+ const signal=AbortSignal.timeout(settingsOwnerDeadlineMs);
  const handles=trackResourceRequests();let bodyFailed=false,bodyError:unknown;
  try{
-  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await reopenResources(root,signal);
   const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_lifecycle_seed",timestamp:"2026-09-12T00:00:00Z"};
   const {importKnowledgeFile}=await import("../../src/utility/resources/task-selection.js");
-  let ref = (await importKnowledgeFile({host,context,source:{display_name:"Lifecycle source.txt",base64:Buffer.from("Original imported source").toString("base64")},check:async()=>{},signal:new AbortController().signal})).ref;
+  let ref = (await importKnowledgeFile({host,context,source:{display_name:"Lifecycle source.txt",base64:Buffer.from("Original imported source").toString("base64")},check:async()=>{},signal})).ref;
   const owner = {
    get: async (ctx: typeof context, id: import("@onepix/domain").ResourceIdentity) => unwrapResource(await host.knowledge.get(ctx,id)),
    readRevision: async (ctx: typeof context, revision: import("@onepix/domain").ResourceRevisionRef) => unwrapResource(await host.knowledge.readRevision(ctx,revision)),
@@ -94,8 +119,8 @@ it("completes actual knowledge document lifecycle with original source preservat
   service=new DesktopTaskResourceService({sources:async()=>host,resolve:async()=>({kind:"global"}),emit:event=>listener(event)});
   client=new TaskResourceUtilityClient({resolve:async()=>({kind:"global"}),nextId:()=>`ui_${++sequence}`,now:()=>context.timestamp,reader:{select:async()=>({grant_id:"agent_grant_"+"a".repeat(32)}),read:async()=>({display_name:"真实资料.txt",bytes:new TextEncoder().encode("用户原始资料🙂")}),revoke:async()=>{}},supervisor:{request:command=>{handles.request(service!,command);},subscribe:callback=>{listener=callback;return()=>{};},onGenerationReady:callback=>{ready=callback;return()=>{};},onGenerationDisposed:()=>()=>{}}});ready();
   const api=createOnePixApi({invoke:async(channel,request)=>{
-   if(channel===ipcChannels.taskResourcesSettings){ actions.push((request as import("@onepix/contracts").SettingsResourceRequest).action); return {ok:true,value:await client!.invoke({...request as import("@onepix/contracts").SettingsResourceRequest,kind:"settings"},new AbortController().signal)};}
-   if(channel===ipcChannels.taskResourcesImport)return {ok:true,value:await client!.invoke({...request as {target:{kind:"workspace"}},kind:"import"},new AbortController().signal)};
+   if(channel===ipcChannels.taskResourcesSettings){ actions.push((request as import("@onepix/contracts").SettingsResourceRequest).action); return {ok:true,value:await client!.invoke({...request as import("@onepix/contracts").SettingsResourceRequest,kind:"settings"},signal)};}
+   if(channel===ipcChannels.taskResourcesImport)return {ok:true,value:await client!.invoke({...request as {target:{kind:"workspace"}},kind:"import"},signal)};
    throw Error("Unexpected route");
   },subscribe:()=>()=>{}});
 
@@ -136,5 +161,6 @@ it("completes actual knowledge document lifecycle with original source preservat
    const {readOwnedResourceBytes}=await import("@onepix/library-management");
    expect(new TextDecoder().decode(await readOwnedResourceBytes(host.files,context,original.body.source.snapshot))).toBe("Original imported source");
   }
+  signal.throwIfAborted();
  }catch(error){bodyFailed=true;bodyError=error;}finally{await finishResourceFixture({root,client,service,handles,bodyFailed,bodyError});}
-},90000);
+},settingsOwnerDeadlineMs+settingsDrainMs);

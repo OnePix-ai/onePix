@@ -255,14 +255,18 @@ describe("ProviderUtilityClient", () => {
     const command = supervisor.commands.at(-1)!;
     const started = { request_id: command.request_id, schema_version: 1 as const, timestamp: "2026-07-29T00:00:10.000Z", type: "provider.workflow-refresh-started" as const, profile_id: PROFILE_ID, snapshot_id: snapshot.snapshot_id, workload: { source_count: 21, concurrency: 4 } };
     timer.advanceBy(10_000);
-    supervisor.emit({ ...started, snapshot_id: SNAPSHOT.snapshot_id });
+    supervisor.emit({ ...started, snapshot_id: SNAPSHOT.snapshot_id, workload: { ...started.workload, source_count: 1 } });
     supervisor.emit(started);
     timer.advanceBy(190_000);
-    supervisor.emit(started);
-    timer.advanceBy(189_999);
+    supervisor.emit({ ...started, workload: { ...started.workload, source_count: 25 } });
+    // Twenty-one sources at concurrency four need six provider deadlines.
+    const deadlineMs = 6 * profile.limits.total_timeout_ms + 30_000;
+    timer.advanceBy(deadlineMs - timer.now - 1);
     await settle();
     expect(completed).toBe(false);
     timer.advanceBy(1);
+    await settle();
+    expect(completed).toBe(true);
     await expect(pending).resolves.toMatchObject({ code: "PROVIDER_UTILITY_TIMEOUT" });
     client.dispose();
   });
@@ -328,10 +332,12 @@ describe("ProviderUtilityClient", () => {
     await markReady(client, supervisor, snapshot.snapshot_id);
     let completed = false;
     const pending = client.testConnection(PROFILE_ID, new AbortController().signal).catch(error => { completed = true; return error; });
-    timer.advanceBy(209_999);
+    timer.advanceBy(profile.limits.total_timeout_ms + 30_000 - 1);
     await settle();
     expect(completed).toBe(false);
     timer.advanceBy(1);
+    await settle();
+    expect(completed).toBe(true);
     await expect(pending).resolves.toMatchObject({ code: "PROVIDER_UTILITY_TIMEOUT" });
     client.dispose();
   });

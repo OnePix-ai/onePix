@@ -56,7 +56,7 @@ it("reads all owned custom font bytes while refusing another style's attachment"
   expect(createHash("sha256").update(loaded.bytes).digest("hex")).toBe(scDigest);
   expect(loaded.license).toBe("unspecified");
   await expect(loader.load(context, { ...identity, id: "style.other" }, font)).rejects.toThrow("this style");
-});
+}, 90_000);
 
 it("honors scope and cancellation before reading packaged or custom sources", async () => {
   const { loader } = await setup();

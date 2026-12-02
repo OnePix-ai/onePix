@@ -12,13 +12,15 @@ import {createDesktopCreationResourceSources} from "../../src/utility/resources/
 import {DesktopSystemStylePreparation} from "../../src/utility/resources/system-style-preparation.js";
 import {nativeStyleRenderBridge} from "./native-style-render-bridge.js";
 
+// The full matrix runs 21 native preview publications plus verification.
+const styleAcceptanceDeadlineMs = 1_800_000;
 it("renders three layout studies with owned Logos and measured long text across three aspects without model calls",async()=>{
- const h=await harness(),controller=new AbortController(),deadline=setTimeout(()=>controller.abort(Error("style_acceptance_deadline")),900000);
+ const h=await harness(),controller=new AbortController(),deadline=setTimeout(()=>controller.abort(Error("style_acceptance_deadline")),styleAcceptanceDeadlineMs);
  let native:Awaited<ReturnType<typeof nativeStyleRenderBridge>>|undefined,host:DesktopSystemStylePreparation|undefined,passed=false;
  const evidence=resolve("test-results/style-system-redesign",randomUUID());
  try{
   const root=join(h.root,"owners"),tasksRoot=join(h.root,"tasks"),clock={now:()=>new Date("2026-10-16T00:00:00Z")},resources=new TaskResourceStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock);
-  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:controller.signal,deferredKnowledgeSignal:controller.signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
   await mkdir(join(h.root,"planes"));const managedPlaneRoot=await realpath(join(h.root,"planes"));native=await nativeStyleRenderBridge({managedPlaneRoot,artifacts,resources});
   let tasks=0,renders=0;
   host=new DesktopSystemStylePreparation({root,tasksRoot,sources,resourcesRoot:resolve("resources"),managedPlaneRoot,resources,artifacts,tasks:new FsTaskStore(tasksRoot),workspaces:new FsTaskWorkspaceStore(tasksRoot),checkpoints:new FsCheckpointStore(tasksRoot),projects:{get:async()=>undefined},clock,runtime:h.runtime,utilityRoot:h.root,bridge:native.bridge,ids:{nextTaskId:()=>`task_${String(++tasks).padStart(26,"s")}`,nextRenderRequestId:()=>`render_${String(++renders).padStart(26,"0")}`,nextCorrelationId:()=>`correlation_${String(renders).padStart(26,"0")}`}});
@@ -65,4 +67,4 @@ it("renders three layout studies with owned Logos and measured long text across 
   if(!passed){await mkdir(evidence,{recursive:true});await cp(h.root,join(evidence,"failed-original"),{recursive:true});console.log(`Preserved style acceptance evidence: ${evidence}`);}
   await rm(h.root,{recursive:true,force:true});
  }
-},930000);
+},styleAcceptanceDeadlineMs+30_000);

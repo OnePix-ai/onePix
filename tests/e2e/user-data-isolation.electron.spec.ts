@@ -37,6 +37,7 @@ async function launch(
   ]);
   const app = await electron.launch({
     args: [
+      ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []),
       "--force-color-profile=srgb",
       "--lang=en-US",
       electronMain,
@@ -51,7 +52,7 @@ async function launch(
     },
     timeout: 20_000,
   });
-  const page = await app.firstWindow({ timeout: 20_000 });
+  const page = await app.firstWindow({ timeout: 60_000 });
   await expect(page.locator('main[data-onepix-workbench="ready"]')).toBeVisible();
   return { app, page };
 }

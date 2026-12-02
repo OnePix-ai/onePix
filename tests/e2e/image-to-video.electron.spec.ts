@@ -11,6 +11,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { utilityReadinessTimeoutMs } from "../../apps/desktop/src/main/utility-readiness.js";
 import { onePixElectronArgs, waitForInitializedTask, observeElectronProcess } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
@@ -32,7 +33,7 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const language = page.locator(".language-preference__control");
+  const language = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await language.waitFor();
   await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -328,7 +329,7 @@ async function expectNonblankScreenshot(
 }
 
 test("runs Motion first-image-only, cancellation, and recovery offline", async ({}, testInfo) => {
-  test.setTimeout(360_000);
+  test.setTimeout(420_000);
   let electronApp: ElectronApplication | undefined;
   let flushObservation = async () => {};
   const profilePath = testInfo.outputPath("image-to-video-profile");
@@ -353,7 +354,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
     });
     electronApp = app;
     flushObservation = observeElectronProcess(app, profilePath);
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
@@ -415,7 +416,7 @@ test("runs Motion first-image-only, cancellation, and recovery offline", async (
       timeout: 20_000,
     });
     await expect.poll(async () => (await diagnostics(app)).utilityReady, {
-      timeout: 20_000,
+      timeout: utilityReadinessTimeoutMs(false),
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
     await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 75_000 });

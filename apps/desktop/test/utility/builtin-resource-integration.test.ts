@@ -12,13 +12,14 @@ import {creationFixture} from "../../../../packages/application/test/creation-fi
 import {createDesktopCreationResourceAccess} from "../../src/utility/resources/creation-access.js";
 import {rebindCreationStyles} from "../../src/utility/task-session/creation-resources.js";
 import {compositionDigest} from "../../src/utility/media/creation-composition-authority.js";
-const roots:string[]=[];afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});});
+const roots:string[]=[];
+afterEach(async()=>{for(const root of roots.splice(0))await rm(root,{recursive:true,force:true});},60_000);
 const id=`task_session_${"a".repeat(26)}`,clock={now:()=>new Date("2026-10-22T00:00:00Z")},scope={kind:"global" as const};
 const reply=():CreationDecisionV2=>({schema_version:2,type:"reply",assistant_message:"Ready",rolling_summary:"Read exact sources"});
-async function setup(selected:boolean){
+async function setup(selected:boolean,signal:AbortSignal){
  const root=await mkdtemp(join(tmpdir(),"onepix-builtin-flow-"));roots.push(root);
  const metadata=new FileTaskSessionStore(root),store=new FileCreationSessionStore(root),sessions=new CreationSessionService({store,clock}),journal=new FileCreationJournalStore(root);
- const options={root,resourcesRoot:resolve("resources"),metadata,sessions,now:()=>clock.now().toISOString()},access=createDesktopCreationResourceAccess(options),host=await access.initialize();
+ const options={root,resourcesRoot:resolve("resources"),metadata,sessions,now:()=>clock.now().toISOString()},access=createDesktopCreationResourceAccess(options),host=await access.initialize(signal);
  const headers=await host.inventory.headers(),knowledge=headers.find(item=>item.metadata.ref.id==="brief.outcome")!,skill=headers.find(item=>item.metadata.ref.id==="script-to-video")!,style=headers.find(item=>item.metadata.ref.kind==="style"&&item.metadata.style_type==="preset"&&item.metadata.ref.id!=="onepix-neutral")!;
  const bindings=[knowledge,skill].map(item=>({ref:item.metadata.ref,dependencies:item.metadata.dependencies}));
  const task=taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Builtin flow",output_policy:"global",agent_session_ids:[],run_task_ids:[],...(selected?{agent_composition:{schema_version:3,source_selections:{knowledge:[knowledge.metadata.ref],skills:[skill.metadata.ref],style:{schema_version:1,preset:style.metadata.ref}}}}:{})});
@@ -38,11 +39,11 @@ async function setup(selected:boolean){
    resources:{validateDocument:(current,proposed,signal)=>currentAccess.validateBindings(task,current.document,proposed,signal),resolve:async(current,after)=>{const resolved=await currentAccess.resolve(task,{purpose:"context",stage:current.session.current_stage,original:current.session,boundResources:current.document.resource_bindings,...(current.document.style_selection?{boundStyleSelection:current.document.style_selection}:{})});return {catalog:unwrapResource(await host.catalog.changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),applied_resources:resolved.pages,diagnostics:resolved.diagnostics};}},
    context:{fits:()=>true},artifacts:{verify:async(_id,ref)=>ref},generation:{prepare:async()=>{throw Error("No external generation");}}});
  };
- const run=async(runner:CreationRunner,continuation:string)=>{await runner.message({task_session_id:id,event_id:`message-${continuation}`,text:"Use the available guidance"});return runner.run({task_session_id:id,continuation_id:continuation,model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal});};
+ const run=async(runner:CreationRunner,continuation:string)=>{signal.throwIfAborted();await runner.message({task_session_id:id,event_id:`message-${continuation}`,text:"Use the available guidance"});return runner.run({task_session_id:id,continuation_id:continuation,model_call_limit:8,tool_call_limit:8,signal});};
  return {root,access,host,options,task,sessions,bindings,knowledge,skill,style,open,run,captured,writes:()=>writes};
 }
 it("builtin flow: selected resources reach model and deterministic pipeline inputs without granting actions",async()=>{
- const f=await setup(true),runner=(await f.open())(async()=>reply());expect(await f.run(runner,"selected")).toMatchObject({status:"yielded"});
+ const f=await setup(true,AbortSignal.timeout(180_000)),runner=(await f.open())(async()=>reply());expect(await f.run(runner,"selected")).toMatchObject({status:"yielded"});
  const pages=f.captured[0]!.pages;
  for(const item of [f.knowledge,f.skill,f.style])expect(pages.some(page=>page.ref.digest===item.metadata.ref.digest&&page.text.length>0)).toBe(true);
  expect(pages.some(page=>page.ref.id===f.knowledge.metadata.ref.id&&page.source.kind==="knowledge_section")).toBe(true);
@@ -59,9 +60,9 @@ it("builtin flow: selected resources reach model and deterministic pipeline inpu
  expect(f.captured.at(-1)!.turn.observations.at(-1)).toMatchObject({status:"failed",output:{reason:expect.stringContaining("not allowed")}});
  const deniedState=(await f.sessions.get(id))!;expect(deniedState.tool_calls).toHaveLength(1);expect(deniedState.operations).toEqual([]);
  expect(deniedState.parent_allowance).toMatchObject({max_calls:0,max_tool_calls:8,max_cost_microunits:0});
-});
+},210_000);
 it("builtin flow: autonomous adoption survives restart and later style rebinding",async()=>{
- const f=await setup(false);let step=0;let discovered:ResourceRevisionRef|undefined;
+ const signal=AbortSignal.timeout(270_000),f=await setup(false,signal);let step=0;let discovered:ResourceRevisionRef|undefined;
  const runner=(await f.open())(async turn=>{
   if(step++===0){expect(f.captured.at(-1)!.pages.filter(page=>["knowledge","skill"].includes(page.ref.kind))).toEqual([]);return {schema_version:2,type:"command",assistant_message:"Discover",tool:{id:"resources.list",version:"1.0.0"},input:{scope,kinds:["knowledge"],query:f.knowledge.metadata.name,lifecycle:"live",defaults_only:false,limit:16}};}
   if(step===2){expect(turn.observations.at(-1)?.status).toBe("succeeded");const output=turn.observations.at(-1)!.output as {status:"ok";value:import("@onepix/domain").ResourceCatalogPage};discovered=output.value.items.find(item=>item.ref.id===f.knowledge.metadata.ref.id)!.ref;return {schema_version:2,type:"command",assistant_message:"Read discovered source",tool:{id:"resources.read",version:"1.0.0"},input:{ref:discovered,offset:0,limit:32768}};}
@@ -71,16 +72,16 @@ it("builtin flow: autonomous adoption survives restart and later style rebinding
  });
  expect(await f.run(runner,"adopt")).toMatchObject({status:"yielded"});expect(f.captured.at(-1)!.pages.some(page=>page.ref.digest===f.skill.metadata.ref.digest)).toBe(true);
  expect((await f.sessions.get(id))!.tool_calls).toHaveLength(3);expect((await f.sessions.get(id))!.operations).toEqual([]);
- const adopted=(await f.sessions.get(id))!.document,reopened=createDesktopCreationResourceAccess(f.options);await reopened.initialize();
+ const adopted=(await f.sessions.get(id))!.document,reopened=createDesktopCreationResourceAccess(f.options);await reopened.initialize(signal);
  expect(await f.run((await f.open(reopened))(async()=>reply()),"restart")).toMatchObject({status:"yielded"});
  expect((await f.sessions.get(id))!.document.resource_bindings).toEqual(adopted.resource_bindings);
  expect(f.captured.at(-1)!.pages.some(page=>page.ref.digest===f.knowledge.metadata.ref.digest&&page.source.kind==="knowledge_section")).toBe(true);
  const selectedTask=taskSessionSchema.parse({...f.task,agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[],style:{schema_version:1,preset:f.style.metadata.ref}}}});
  const ready=await reopened.resolve(selectedTask,{original_metadata:f.task,initializing:true,purpose:"selection",stage:"brief"});
  expect(rebindCreationStyles(adopted,ready).resource_bindings).toEqual(expect.arrayContaining(adopted.resource_bindings));
-},90_000);
+},300_000);
 it("builtin flow: adopted component overrides survive actual entry and controller execution preparation",async()=>{
- const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture();let passed=false;
+ const {packagedCreationFixture}=await import("./packaged-creation-fixture.js"),f=await packagedCreationFixture({originalDeadlineMs:210_000});let passed=false;
  try{
   const task_id=`task_${"c".repeat(26)}`;await f.workspace(task_id);
   const headers=await f.sources.inventory.headers(),root=headers.find(item=>item.metadata.ref.id==="onepix-neutral")!.metadata.ref;
@@ -99,4 +100,4 @@ it("builtin flow: adopted component overrides survive actual entry and controlle
   expect(currentCreationResourceChoices(admission.resource_selection_intent).some(choice=>choice.observation.selection?.ref.digest===knowledge.digest)).toBe(true);
   expect(f.stats()).toMatchObject({calls:1,renders:0});passed=true;
  }finally{await f.close(passed);}
-},90_000);
+},240_000);

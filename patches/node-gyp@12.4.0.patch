@@ -1,0 +1,117 @@
+diff --git a/lib/install.js b/lib/install.js
+--- a/lib/install.js
++++ b/lib/install.js
+@@ -197,64 +197,37 @@
+       log.error('error while extracting tarball', code, message)
+     }
+
+-    // download the tarball and extract!
+-    // Omitted on Windows if only new node.lib is required
+-
+-    // there can be file errors from tar if parallel installs
+-    // are happening (not uncommon with multiple native modules) so
+-    // extract the tarball to a temp directory first and then copy over
++    // Keep the downloaded archive private until its checksum is verified.
++    // Omitted on Windows if only new node.lib is required.
+     const tarExtractDir = await fs.mkdtemp(path.join(os.tmpdir(), 'node-gyp-tmp-'))
+-
+-    try {
+-      if (shouldDownloadTarball) {
+-        if (tarPath) {
+-          await tar.extract({
+-            file: tarPath,
+-            strip: 1,
+-            filter: isValid,
+-            onwarn,
+-            cwd: tarExtractDir
+-          })
+-        } else {
+-          try {
+-            const res = await download(gyp, release.tarballUrl)
+-
+-            if (res.status !== 200) {
+-              throw new Error(`${res.status} response downloading ${release.tarballUrl}`)
+-            }
+-
+-            await pipeline(
+-              res.body,
+-              // content checksum
+-              new ShaSum((_, checksum) => {
+-                const filename = path.basename(release.tarballUrl).trim()
+-                contentShasums[filename] = checksum
+-                log.verbose('content checksum', filename, checksum)
+-              }),
+-              tar.extract({
+-                strip: 1,
+-                cwd: tarExtractDir,
+-                filter: isValid,
+-                onwarn
+-              })
+-            )
+-          } catch (err) {
+-          // something went wrong downloading the tarball?
+-            if (err.code === 'ENOTFOUND') {
+-              throw new Error('This is most likely not a problem with node-gyp or the package itself and\n' +
++    const downloadedTarPath = path.join(tarExtractDir, 'headers.tar.gz')
++
++    try {
++      if (shouldDownloadTarball && !tarPath) {
++        try {
++          const res = await download(gyp, release.tarballUrl)
++
++          if (res.status !== 200) {
++            throw new Error(`${res.status} response downloading ${release.tarballUrl}`)
++          }
++
++          await pipeline(
++            res.body,
++            new ShaSum((_, checksum) => {
++              const filename = path.basename(release.tarballUrl).trim()
++              contentShasums[filename] = checksum
++              log.verbose('content checksum', filename, checksum)
++            }),
++            createWriteStream(downloadedTarPath, { flags: 'wx', mode: 0o600 })
++          )
++        } catch (err) {
++          if (err.code === 'ENOTFOUND') {
++            throw new Error('This is most likely not a problem with node-gyp or the package itself and\n' +
+               'is related to network connectivity. In most cases you are behind a proxy or have bad \n' +
+               'network settings.')
+-            }
+-            throw err
+           }
+-        }
+-
+-        // invoked after the tarball has finished being extracted
+-        if (extractErrors || extractCount === 0) {
+-          throw new Error('There was a fatal problem while downloading/extracting the tarball')
+-        }
+-
+-        log.verbose('tarball', 'done parsing tarball')
++          throw err
++        }
+       }
+
+       const installVersionPath = path.resolve(tarExtractDir, 'installVersion')
+@@ -274,6 +247,21 @@
+         if (contentShasums[k] !== expectShasums[k]) {
+           throw new Error(k + ' local checksum ' + contentShasums[k] + ' not match remote ' + expectShasums[k])
+         }
++      }
++
++      if (shouldDownloadTarball) {
++        await tar.extract({
++          file: tarPath || downloadedTarPath,
++          strip: 1,
++          filter: isValid,
++          onwarn,
++          cwd: tarExtractDir
++        })
++        if (extractErrors || extractCount === 0) {
++          throw new Error('There was a fatal problem while downloading/extracting the tarball')
++        }
++        log.verbose('tarball', 'done parsing tarball')
++        if (!tarPath) await fs.unlink(downloadedTarPath)
+       }
+
+       // copy over the files from the temp tarball extract directory to devDir

@@ -6,6 +6,20 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 describe("unsigned RC native security regression gate", () => {
+  it("verifies the signed apps inside both staged macOS installers before upload", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const steps = workflow.jobs.package.steps as { name?: string; run?: string; if?: string }[];
+    const gate = steps.findIndex(step => step.name === "Verify macOS installer signatures");
+    expect(gate).toBeGreaterThan(steps.findIndex(step => step.name === "Collect installers and checksums"));
+    expect(gate).toBeLessThan(steps.findIndex(step => step.name === "Upload verified unsigned test installers"));
+    expect(steps[gate]).toMatchObject({
+      if: "startsWith(matrix.target, 'darwin-')",
+      run: 'bash scripts/release/verify-rc-macos-installers.sh "$RC_UNPACKED" "$RC_TARGET" "$RC_VERSION"',
+    });
+  });
+
   it("passes a workspace-root config as one argument through the actual Bash package command", async () => {
     const workflow = parse(await readFile(new URL(
       "../../.github/workflows/rc-test-installers.yml", import.meta.url,

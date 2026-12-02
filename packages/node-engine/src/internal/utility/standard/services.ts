@@ -116,6 +116,7 @@ export interface UtilityStandardServiceDependencies {
   readonly fixtureCapabilities: boolean;
   readonly fixtureCapabilityAudit?: ((operation: string) => void) | undefined;
   readonly fixtureVideoBytes?: Uint8Array | undefined;
+  readonly fixtureVideoDurationSeconds?: number | undefined;
   readonly ids: UtilityStandardIds;
   readonly renderBridge: UtilityRenderBridgePort;
   readonly renderResources?: {
@@ -195,6 +196,7 @@ export function createUtilityStandardServices(
         ids: dependencies.ids,
         onCall: dependencies.fixtureCapabilityAudit,
         videoBytes: new Uint8Array(dependencies.fixtureVideoBytes ?? []),
+        videoDurationSeconds: dependencies.fixtureVideoDurationSeconds,
       })
     : undefined;
   const speech = dependencies.fixtureCapabilities

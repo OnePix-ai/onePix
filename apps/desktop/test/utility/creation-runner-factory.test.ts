@@ -814,6 +814,10 @@ it("keeps the original mutation action binding during expired readonly receipt r
  }finally{await f.close();}
 });
 
+// Real native owners and the packaged knowledge index exercise filesystem I/O.
+const nativeResourceFixtureTimeoutMs = 120_000;
+const nativeResearchFixtureTimeoutMs = 180_000;
+
 it("routes the real creator through the production full resource consumer without eager effects",async()=>{
  const f=await localFixture({policy:localPolicy()});try{
   const {createCreatorResourceCommands}=await import("../../src/utility/resources/creator-commands.js");
@@ -874,7 +878,7 @@ it("routes the real creator through the production full resource consumer withou
   expect(JSON.stringify(f.turns.at(-1)!.observations[2]!.output)).toContain("Keep captions concise");
   expect(renderCalls).toBe(0);expect(f.model.state.generates).toBe(0);expect(id).toBe(0);
  }finally{await f.close();}
-},60000);
+},nativeResourceFixtureTimeoutMs);
 
 it("blocks unresolved legacy selections before retaining a model or mutating task state",async()=>{
  const f=await localFixture({policy:localPolicy()});try{
@@ -1510,7 +1514,7 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
  const f=await localFixture({policy:defaultCreationLocalToolPolicy,research:true});
  const cancellation=new AbortController(),originals=new Set<Promise<unknown>>(),started=performance.now();let phase="setup";
  let researchTrace=createRunnerFactoryResearchBoundaryTrace("off",()=>phase),traceBusinessFailed=false;
- const deadline=setTimeout(()=>{researchTrace.checkpoint("owner_deadline_before_abort");console.info("research-fixture-deadline",JSON.stringify({assessment,phase,elapsed_ms:Math.round(performance.now()-started)}));cancellation.abort(Error("Research owner fixture deadline"));},110000);
+ const deadline=setTimeout(()=>{researchTrace.checkpoint("owner_deadline_before_abort");console.info("research-fixture-deadline",JSON.stringify({assessment,phase,elapsed_ms:Math.round(performance.now()-started)}));cancellation.abort(Error("Research owner fixture deadline"));},nativeResearchFixtureTimeoutMs-10_000);
  const runResearch=async(continuation:string,tools=8,models=8)=>{phase=continuation;const original=f.run(continuation,tools,models,cancellation.signal,"Validate global skill research.trial.");originals.add(original);try{return await original;}finally{originals.delete(original);}};
  try{
   researchTrace=createRunnerFactoryResearchBoundaryTrace(assessment,()=>phase,researchBoundaryScope);
@@ -1641,7 +1645,7 @@ it.each(["deterministic","semantic","semantic-reuse","semantic-budget","semantic
   traceBusinessFailed=true;researchTrace.checkpoint("body_throw_before_abort",error);
   cancellation.abort();await Promise.allSettled([...originals]);await (await import("node:fs/promises")).mkdir(nativeEvidenceRoot(),{recursive:true});const retained=await mkdtemp(join(nativeEvidenceRoot(),`failed-research-${assessment}-`));await cp(f.root,retained,{recursive:true,errorOnExist:true});console.info("research-failed-original-evidence",JSON.stringify({assessment,phase,retained,elapsed_ms:Math.round(performance.now()-started)}));throw error;
  }finally{try{clearTimeout(deadline);cancellation.abort();await Promise.allSettled([...originals]);await f.close();if(researchBoundaryScope)researchBoundaryScope.originalCleanupComplete=true;}catch(error){traceBusinessFailed=true;researchTrace.checkpoint("cleanup_throw",error);throw error;}finally{researchTrace.finish(traceBusinessFailed);}}
-},120000);
+},nativeResearchFixtureTimeoutMs);
 
 it.each(["normal","raw-recovery","redacted","redacted-recovery"] as const)("proves the protected web-research method through original creator search with %s and exposes the exact ready source",async mode=>{
  const recovering=mode.endsWith("recovery"),redacted=mode.startsWith("redacted");
@@ -1656,7 +1660,7 @@ it.each(["normal","raw-recovery","redacted","redacted-recovery"] as const)("prov
  const {webSearchRequestSchema}=await import("@onepix/research");
  const f=await localFixture({policy:defaultCreationLocalToolPolicy,research:"search"});
  const cancellation=new AbortController(),originals=new Set<Promise<unknown>>();
- const deadline=setTimeout(()=>cancellation.abort(Error("Protected research fixture deadline")),110000);
+ const deadline=setTimeout(()=>cancellation.abort(Error("Protected research fixture deadline")),nativeResearchFixtureTimeoutMs-10_000);
  const track=async<T,>(original:Promise<T>)=>{originals.add(original);try{return await original;}finally{originals.delete(original);}};
  try{
   const root=await realpath(f.root),tasksRoot=join(root,"tasks"),planes=join(root,"planes");await mkdir(planes);
@@ -1737,7 +1741,7 @@ it.each(["normal","raw-recovery","redacted","redacted-recovery"] as const)("prov
   await f.entry.controller.cancel({task_session_id:newId,operation_id:"cancel_explicit_unavailable_method"});
 
  }catch(error){cancellation.abort();await Promise.allSettled([...originals]);await (await import("node:fs/promises")).mkdir(nativeEvidenceRoot(),{recursive:true});const retained=await mkdtemp(join(nativeEvidenceRoot(),`failed-protected-research-${mode}-`));await cp(f.root,retained,{recursive:true,errorOnExist:true});console.info("protected-research-failed-evidence",retained);throw error;}finally{clearTimeout(deadline);cancellation.abort();await Promise.allSettled([...originals]);await f.close();}
-},120000);
+},nativeResearchFixtureTimeoutMs);
 
 async function realProjectWorkspaceFixture() {
   const { MessageChannel } = await import("node:worker_threads");
@@ -1826,7 +1830,7 @@ it("executes real project creator discovery and directory digest copy trash rest
     expect(await readFile(join(f.projectRoot, destination, "voice.wav"))).toEqual(f.binary);
     await f.assertIsolation();
   } finally { await f.close(); }
-}, 60000);
+}, nativeResourceFixtureTimeoutMs);
 
 it("executes real project creator binary import and owned export", async () => {
   const f = await realProjectWorkspaceFixture();

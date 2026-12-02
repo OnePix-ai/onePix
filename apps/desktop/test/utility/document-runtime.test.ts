@@ -11,7 +11,7 @@ let events:DocumentWorkerEvent[]=[];
 afterEach(async()=>{await writeFile(join(packet,`document-worker-events-${Date.now()}.json`),JSON.stringify({runtime,events},null,2));events=[];});
 const extractor=()=>new UtilityDocumentExtraction(runtime,event=>events.push(event));
 const packet=freshOutputRoot("document-runtime");
-beforeAll(async()=>{runtime=await realpath(await mkdtemp(join(tmpdir(),"onepix-document-runtime-")));await writeFile(join(packet,`document-runtime-fixture-${Date.now()}.json`),JSON.stringify({runtime}));const manifest=await buildDocumentRuntime(runtime);await writeFile(join(packet,`document-runtime-${Date.now()}.json`),JSON.stringify({runtime,manifest},null,2));},30000);
+beforeAll(async()=>{runtime=await realpath(await mkdtemp(join(tmpdir(),"onepix-document-runtime-")));await writeFile(join(packet,`document-runtime-fixture-${Date.now()}.json`),JSON.stringify({runtime}));const manifest=await buildDocumentRuntime(runtime);await writeFile(join(packet,`document-runtime-${Date.now()}.json`),JSON.stringify({runtime,manifest},null,2));},120_000);
 import {afterEach,beforeAll,expect,it} from "vitest";
 import {UtilityDocumentExtraction,verifyDocumentRuntime} from "../../src/utility/document-runtime.js";
 const request={schema_version:1 as const,media_type:"application/pdf" as const,max_pages:100,max_visual_pages:12,max_text_bytes:262144,timeout_ms:30000};

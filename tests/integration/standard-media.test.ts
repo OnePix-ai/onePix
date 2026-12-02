@@ -186,6 +186,7 @@ describe("Standard real-media Utility integration", () => {
     owned = await createStandardRealMediaOwnerFixture({ home: root, repositoryRoot, resourcesRoot,
       initializationSignal: signal,
       clock, runtime, fixtureVideoBytes: compositionFixtureBytes,
+      fixtureVideoDurationSeconds: compositionFixtureProbe.format.duration,
       localSnapshot: createProviderConfigSnapshot({ schema_version: 6, revision: 1,
         agent_defaults: {}, defaults: {}, profiles: [] }),
       async collect(request, signal, original) {

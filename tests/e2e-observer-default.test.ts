@@ -15,7 +15,15 @@ it("pins installation identities only for the exact fresh original product-entry
   const unrelated=join(invocation,"e2e-other.el-abc-real-output","original-12345678-1234-1234-1234-123456789abc");mkdirSync(unrelated,{recursive:true});
   expect(JSON.parse(readFileSync(observerConfigFor(join(unrelated,"model.jsonl")).config,"utf8")).install_executable_snapshot).toBeUndefined();
   const outputName = "e2e-agent-planning.electro-bd4e3-nto-durable-output-controls";
-  for (const [directory, expected] of [[outputName,true], [outputName+"-similar",false], [join(outputName,"nested"),false]] as const) {
+  const scriptOutput = "e2e-product-entry-resource-974cf--script-across-cold-restart";
+  const original = "original-12345678-1234-1234-1234-123456789abc";
+  for (const [directory, expected] of [
+    [outputName, true], [outputName + "-similar", false], [join(outputName, "nested"), false],
+    [join(scriptOutput, original), true],
+    [join(scriptOutput + "-similar", original), false],
+    [join(scriptOutput, original, "nested"), false],
+    [join(scriptOutput, "original-invalid"), false],
+  ] as const) {
     delete process.env.ONEPIX_PRODUCT_ENTRY_OBSERVER;
     delete process.env.ONEPIX_QUALITY_OBSERVER_CONFIG;
     const output = join(invocation,directory);

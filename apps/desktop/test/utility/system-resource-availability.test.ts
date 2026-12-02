@@ -1,9 +1,10 @@
 import {freshOutputRoot} from "../../../../tests/support/invocation-output.js";
 import { createHash } from "node:crypto";
+import { constants } from "node:fs";
 import { mkdtemp, rm, cp, readFile, readdir, rename, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { unwrapResource } from "@onepix/application";
 import { KnowledgeResourceOwner, knowledgeResourceBodySchema, describeResource, StyleResourceOwner } from "@onepix/library-management";
 import { FileResourceCatalog, FileResourceIntentAdmissionStore, FileResourceOwnerRepository, FileKnowledgeProjectionStore, FileSystemResourceAvailabilityStore } from "@onepix/persistence";
@@ -15,8 +16,37 @@ import { canonicalAgentJson, recordFileName } from "../../../../packages/persist
 import { StyleFontLoader } from "../../../../packages/resources/src/node/style-font-loader.js";
 import { StyleSourceValidator } from "../../../../packages/resources/src/node/style-source-validator.js";
 
+// These tests reopen real package sources and verify durable native receipts.
+vi.setConfig({ testTimeout: 60_000 });
+
 const roots: string[] = [];
+const packagedAttachments = "packaged-resource-cache-v1";
+let packagedSeedRoot: string;
+
+beforeAll(async () => {
+  packagedSeedRoot = await mkdtemp(join(tmpdir(), "onepix-system-availability-seed-"));
+  await loadPackagedCreationResources({ root: packagedSeedRoot, resourcesRoot: resolve("resources"), signal: AbortSignal.timeout(90_000) });
+}, 120_000);
+afterAll(async () => {
+  try {
+    if (packagedSeedRoot) await rm(packagedSeedRoot, { recursive: true, force: true });
+  } finally {
+    vi.resetConfig();
+  }
+});
 afterEach(async ({task}) => {vi.restoreAllMocks();for(const root of roots.splice(0)){if(task.result?.state==="fail")await cp(root,join(freshOutputRoot("system-resource-availability-failed"),root.split("/").pop()!),{recursive:true});await rm(root,{recursive:true,force:true});}});
+
+async function createResourceRoot(prefix: string): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), prefix));
+  roots.push(root);
+  // Only immutable attachments are shared. Each test owns its receipts, indexes and mutations.
+  await cp(join(packagedSeedRoot, packagedAttachments), join(root, packagedAttachments), {
+    recursive: true,
+    mode: constants.COPYFILE_FICLONE,
+  });
+  return root;
+}
+
 const scope = { kind: "global" } as const;
 const access = { actor: "agent", task_scope: scope, allow_global: true } as const;
 const hash = (value: unknown) => createHash("sha256").update(canonicalAgentJson(value)).digest("hex");
@@ -24,7 +54,7 @@ const policy = hash({ owner: "knowledge", parser: 1, indexer: 1 });
 const query = { scope, kinds: [] as ("knowledge")[], query: "", lifecycle: "all", defaults_only: false, limit: 64 } as const;
 async function setup(existingRoot?: string, options: { policyKey?: string; beforeManifest?: () => Promise<void> } = {}) {
   const selectedPolicy = options.policyKey ?? policy;
-  const root = existingRoot ?? await mkdtemp(join(tmpdir(), "onepix-system-availability-")); if (!existingRoot) roots.push(root);
+  const root = existingRoot ?? await createResourceRoot("onepix-system-availability-");
   let availability: DesktopSystemResourceAvailability | undefined;
   const storageFailures: unknown[] = [];
   const inventory = await loadPackagedCreationResources({ root, resourcesRoot: resolve("resources"), state: (ref: ResourceRevisionRef): Promise<ResourceState | undefined> => availability?.read(ref) ?? Promise.resolve(undefined),
@@ -200,14 +230,14 @@ it("does not fabricate availability when original source bytes or a protected re
   const f = await setup();
   const body = knowledgeResourceBodySchema.parse((await f.inventory.read(f.ref))!.content.body);
   if (body.subtype !== "document") throw new Error("Expected actual document");
-  const manifest = join(f.root, "packaged-resource-cache-v1", "resource-knowledge-files-v1", recordFileName(body.sections[0]!.content.id));
+  const manifest = join(f.root, packagedAttachments, "resource-knowledge-files-v1", recordFileName(body.sections[0]!.content.id));
   await rename(manifest, `${manifest}.unavailable`);
   expect(await f.availability.ensure(access, f.ref)).toMatchObject({ status: "error" });
   expect((await f.inventory.read(f.ref))!.state.status.effective_ref).toBeNull();
   const admission = unwrapResource(await f.store.get({ ref: f.ref, policy_key: policy }))!;
   expect(admission.validation).toBeUndefined();
   await rename(`${manifest}.unavailable`, manifest);
-  const chunk = join(f.root, "packaged-resource-cache-v1", "resource-knowledge-files-v1", recordFileName(`${body.sections[0]!.content.id}:chunk:0`));
+  const chunk = join(f.root, packagedAttachments, "resource-knowledge-files-v1", recordFileName(`${body.sections[0]!.content.id}:chunk:0`));
   const originalChunk = await readFile(chunk);
   const damaged = JSON.parse(originalChunk.toString("utf8")) as { data: string }; damaged.data = Buffer.from("corrupted source bytes").toString("base64");
   await writeFile(chunk, JSON.stringify(damaged));
@@ -225,7 +255,7 @@ it("does not fabricate availability when original source bytes or a protected re
 });
 
 it("uses the actual style source and font validator while an unavailable preview remains pending", async () => {
-  const root = await mkdtemp(join(tmpdir(), "onepix-system-style-")); roots.push(root);
+  const root = await createResourceRoot("onepix-system-style-");
   let availability: DesktopSystemResourceAvailability | undefined;
   const inventory = await loadPackagedCreationResources({ root, resourcesRoot: resolve("resources"), state: ref => availability?.read(ref) ?? Promise.resolve(undefined) });
   const fonts = new StyleFontLoader({ packagedRoot: resolve("resources"), files: inventory.files });

@@ -165,6 +165,9 @@ jobs:
           git diff --cached --exit-code
       - name: Collect installers and checksums
         run: node scripts/release/rc-test-artifacts.mjs --target "$RC_TARGET" --version "$RC_VERSION"
+      - name: Verify macOS installer signatures
+        if: startsWith(matrix.target, 'darwin-')
+        run: bash scripts/release/verify-rc-macos-installers.sh "$RC_UNPACKED" "$RC_TARGET" "$RC_VERSION"
       - name: Upload verified unsigned test installers
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:

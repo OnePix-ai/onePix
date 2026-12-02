@@ -38,6 +38,7 @@ test("retired writers and managed discovery are absent from the current public s
     /import\s*\{\s*createNodeCreationHost\s*\}\s*from\s*["']@onepix\/node-engine\/host["']/u,
   );
   expect(desktopFacade).toMatch(/\bawait\s+createNodeCreationHost\s*\(/u);
+  expect(desktopFacade).toMatch(/\bdeferPackagedKnowledge:\s*true\b/u);
   expect(desktopFacade).not.toContain("ImmutableTemplateCatalog");
   expect(desktopFacade).not.toContain("CompositeTemplateCatalog");
   expect(desktopFacade).not.toContain("ManagedRenderStyleBundleCompiler");

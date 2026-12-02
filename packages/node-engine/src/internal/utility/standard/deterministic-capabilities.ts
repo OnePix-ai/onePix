@@ -50,6 +50,7 @@ export interface DeterministicStandardCapabilityDependencies {
   };
   readonly onCall?: ((operation: string) => void) | undefined;
   readonly videoBytes: Uint8Array;
+  readonly videoDurationSeconds?: number | undefined;
 }
 
 export interface DeterministicStandardCapabilities {
@@ -359,7 +360,7 @@ class DeterministicVideoPort implements VideoGenerationPort {
       adapter,
       artifact,
       diagnostics: [],
-      duration_seconds: 1,
+      duration_seconds: this.#dependencies.videoDurationSeconds ?? 1,
       height: request.height,
       mime_type: "video/mp4" as const,
       task_id: request.task_id,

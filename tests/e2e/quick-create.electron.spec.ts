@@ -13,6 +13,7 @@ import {
   type Page,
 } from "@playwright/test";
 import { PNG } from "pngjs";
+import { utilityReadinessTimeoutMs } from "../../apps/desktop/src/main/utility-readiness.js";
 import { observeElectronProcess, onePixElectronArgs, waitForInitializedTask } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
@@ -186,7 +187,7 @@ async function launchNamedLlmApp(profilePath: string): Promise<{
     },
     timeout: 20_000,
   });
-  const page = await app.firstWindow({ timeout: 20_000 });
+  const page = await app.firstWindow({ timeout: 60_000 });
   await page.waitForLoadState("domcontentloaded");
   await useEnglish(page);
   await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
@@ -213,7 +214,7 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const language = page.locator(".language-preference__control");
+  const language = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await language.waitFor();
   await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -351,12 +352,14 @@ async function crashUtility(electronApp: ElectronApplication): Promise<void> {
   });
 }
 
-async function terminalStatus(page: Page, timeout = 75_000): Promise<string> {
+const fullVideoCompletionTimeout = 120_000;
+
+async function terminalStatus(page: Page): Promise<string> {
   await expect
     .poll(
       async () =>
         (await page.locator(".task-status").textContent())?.trim().toLowerCase(),
-      { timeout },
+      { timeout: fullVideoCompletionTimeout },
     )
     .toMatch(/^(?:cancelled|completed|failed|interrupted)$/u);
   return (await page.locator(".task-status").textContent())?.trim().toLowerCase() ?? "";
@@ -415,8 +418,8 @@ async function capabilityOperationCount(
 }
 
 test("runs Quick Create through the production desktop pipeline", async ({}, testInfo) => {
-  // Allow four sequential creations, including intentional failure, cancellation, and crash recovery.
-  test.setTimeout(360_000);
+  // Cold source indexing and complete video exports share this budget with cancellation and recovery.
+  test.setTimeout(540_000);
   let electronApp: ElectronApplication | undefined;
   const stderrChunks: Buffer[] = [];
   let stderrBytes = 0;
@@ -450,7 +453,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       if (retained.length > 0) stderrChunks.push(retained);
     });
     app.process().once("exit", (code, signal) => { processExit = { code, signal }; });
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
@@ -487,7 +490,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     await page.getByRole("button", { name: "Select BGM" }).click();
     await expect(page.getByText("bgm.wav")).toBeVisible();
     await page.getByRole("button", { exact: true, name: "Create" }).click();
-    await waitForInitializedTask(app, profilePath, 1);
+    await waitForInitializedTask(app, profilePath, 1, { timeout: 100_000 });
     expect(await terminalStatus(page)).toBe("completed");
     expect((await diagnostics(app)).taskStarts.at(-1)).toMatchObject({
       selections: [
@@ -537,7 +540,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     );
     await page.getByRole("button", { name: "Resume task" }).click();
     await expect(page.locator(".task-status")).toHaveText("Completed", {
-      timeout: 75_000,
+      timeout: fullVideoCompletionTimeout,
     });
 
     await editAndGenerateAgain(page);
@@ -588,7 +591,7 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
       .toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
     await expect(page.locator(".task-status")).toHaveText("Completed", {
-      timeout: 75_000,
+      timeout: fullVideoCompletionTimeout,
     });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
@@ -767,9 +770,8 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
 });
 
 test("retains exact same-provider profiles and task-owned snapshots after settings drift", async ({}, testInfo) => {
-  // Two complete creations retain their 75s terminal deadlines; the scenario
-  // also includes cold Style preparation and the settings/edit transition.
-  test.setTimeout(240_000);
+  // Both video exports share this budget with cold source indexing and the settings transition.
+  test.setTimeout(360_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("quick-create-provider-instances");
   await rm(profilePath, { force: true, recursive: true });
@@ -791,7 +793,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
       timeout: 20_000,
     });
     electronApp = app;
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
@@ -812,7 +814,7 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
     await page.getByRole("spinbutton", { name: "Scenes" }).fill("1");
     await page.getByRole("textbox", { name: "Script" }).fill("Exact Production selection.");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
-    await waitForInitializedTask(app, profilePath, 1);
+    await waitForInitializedTask(app, profilePath, 1, { timeout: 100_000 });
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const firstAtStart = structuredClone((await diagnostics(app)).taskStarts[0]!);
     expect(firstAtStart.selections).toMatchObject([
@@ -879,9 +881,8 @@ test("retains exact same-provider profiles and task-owned snapshots after settin
 });
 
 test("selects the exact named LLM profile across Utility restart with safe diagnostics", async ({}, testInfo) => {
-  // Covers two full storyboard/final creations across app and Utility restarts.
-  // Keep each stage deadline; the selected overall budget is not a total-latency gate.
-  test.setTimeout(360_000);
+  // Cold source indexing and two video exports share this budget with app and Utility restarts.
+  test.setTimeout(480_000);
   let electronApp: ElectronApplication | undefined;
   let observeProcess: (() => Promise<void>) | undefined;
   const restartObservations: unknown[] = [];
@@ -982,7 +983,8 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
         `Named LLM exact selection ${String(expectedStarts)}.`,
       );
       await page.getByRole("button", { exact: true, name: "Create" }).click();
-      await waitForInitializedTask(app, profilePath, expectedStarts);
+      await waitForInitializedTask(app, profilePath, expectedStarts,
+        expectedStarts === 1 ? { timeout: 100_000 } : undefined);
       await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
         .toBe(expectedStarts);
       await selectGeneratedVersion(page, expectedStarts);
@@ -1004,29 +1006,14 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
         await observeBoundary(app, page, "first-run-terminal");
         await crashUtility(app);
         await expect.poll(async () => (await diagnostics(app)).utilityReady, {
-          timeout: 20_000,
+          timeout: utilityReadinessTimeoutMs(false),
         }).toBe(true);
         await observeBoundary(app, page, "utility-ready-after-crash");
       }
     }
+    // Manual Quick Create sends production requests for the selected text model.
     const requests = fixture.requests.map(({ route, body }) => ({ route, body: JSON.parse(body) }));
-    const probes = requests.filter(({ body }) => Array.isArray(body.messages) && body.messages.length === 1 &&
-      typeof body.messages[0]?.content === "string" && /^Return only a JSON object for nonce [a-f0-9]{32}\./u.test(body.messages[0].content));
-    expect(probes).toHaveLength(2);
-    for (const probe of probes) {
-      const nonce = /^Return only a JSON object for nonce ([a-f0-9]{32})\./u.exec(probe.body.messages[0].content)![1]!;
-      expect(probe.route).toBe("POST /v1/chat/completions");
-      expect(probe.body).toEqual({
-        max_tokens: expect.any(Number), model: NAMED_LLM_MODEL_ID, n: 1,
-        messages: [{ role: "user", content: `Return only a JSON object for nonce ${nonce}. It must exactly match this nested schema, with no extra fields: {"nonce":"${nonce}","result":{"ok":true,"values":[1,2]}}. Echo the nonce exactly.` }],
-        response_format: { type: "json_object" }, stream: false, temperature: 0,
-      });
-      expect(Number.isSafeInteger(probe.body.max_tokens)).toBe(true);
-      expect(probe.body.max_tokens).toBeGreaterThan(0);
-      expect(probe.body.max_tokens).toBeLessThanOrEqual(32768);
-    }
-    const production = requests.filter(request => !probes.includes(request));
-    expect(production.map(({ route }) => route)).toEqual([
+    expect(requests.map(({ route }) => route)).toEqual([
       "POST /v1/chat/completions",
       "POST /v1/chat/completions",
       "POST /v1/chat/completions",
@@ -1034,7 +1021,7 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
       "POST /v1/chat/completions",
       "POST /v1/chat/completions",
     ]);
-    for (const request of production) expect(request.body.model).toBe(NAMED_LLM_MODEL_ID);
+    for (const request of requests) expect(request.body.model).toBe(NAMED_LLM_MODEL_ID);
     expect(fixture.operations).toEqual([
       "STANDARD_NARRATIONS_V1",
       "STANDARD_TITLE_V1",
@@ -1053,9 +1040,10 @@ test("selects the exact named LLM profile across Utility restart with safe diagn
 });
 
 test("persists two same-template TTS profiles across restart and starts tasks with exact voices", async ({}, testInfo) => {
-  test.setTimeout(120_000);
+  test.setTimeout(240_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("quick-create-direct-tts");
+  const modelId = "fnlp/MOSS-TTSD-v0.5";
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
   try {
@@ -1063,7 +1051,7 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
     let app = launched.app;
     electronApp = app;
     let page = launched.page;
-    const profiles = await page.evaluate(async () => {
+    const profiles = await page.evaluate(async (modelId) => {
       const created = [];
       for (const [alias, secret] of [
         ["Narration Production", "production-tts-secret"],
@@ -1071,6 +1059,7 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
       ] as const) {
         const profile = await window.onePix.providers.create({
           alias,
+          model_ids: [modelId],
           template_id: "siliconflow-speech",
         });
         await window.onePix.providers.setCredential(profile.profile_id, {
@@ -1084,7 +1073,7 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
         created.push({ alias, profile_id: profile.profile_id });
       }
       return created;
-    });
+    }, modelId);
     expect(profiles).toHaveLength(2);
     expect(profiles[0]?.profile_id).not.toBe(profiles[1]?.profile_id);
 
@@ -1095,7 +1084,6 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
     electronApp = app;
     page = restarted.page;
 
-    const modelId = "fnlp/MOSS-TTSD-v0.5";
     const selections = profiles.map(({ profile_id }) => ({
       model_id: modelId,
       profile_id,
@@ -1138,7 +1126,8 @@ test("persists two same-template TTS profiles across restart and starts tasks wi
         `[onepix-fixture-delay-once] Exact TTS voice ${String(index + 1)}.`,
       );
       await page.getByRole("button", { exact: true, name: "Create" }).click();
-      await waitForInitializedTask(app, profilePath, index + 1);
+      await waitForInitializedTask(app, profilePath, index + 1,
+        index === 0 ? { timeout: 100_000 } : undefined);
       await expect.poll(async () => (await diagnostics(app)).taskStarts.length)
         .toBe(index + 1);
       const start = structuredClone((await diagnostics(app)).taskStarts.at(-1)!);

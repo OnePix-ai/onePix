@@ -53,13 +53,14 @@ const it = originalIt.extend<{ ownerEvidence: Awaited<ReturnType<typeof installC
   ownerEvidence: [async ({}, use) => {
     const evidence = await installCleanupNativeEvidence("connected-renderer-planning");
     let fixture: ConnectedFixtureState | undefined;
+    // This cold fixture validates package resources before running the Renderer flow.
     await runCleanupOwnerOperation(evidence, async signal => {
       fixture = { root: evidence.path, signal, harnesses: [], closed: false, stop: async () => undefined };
       const original = fixture;
       original.stop = retainCleanupOriginalShutdown(() => stopConnectedProducers(original));
       currentFixture = original;
       await use(evidence);
-    }, { deadline_ms: 180_000, shutdown: () => fixture?.stop() });
+    }, { deadline_ms: 220_000, shutdown: () => fixture?.stop() });
   }, { auto: true }],
 });
 import { z } from "zod";

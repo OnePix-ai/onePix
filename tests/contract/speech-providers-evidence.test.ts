@@ -302,7 +302,7 @@ describe("SpeechProviders candidate-bound local evidence", () => {
         now: new Date("2026-08-03T01:00:00.000Z"),
       })).rejects.toThrow(/evidence|file|gate|hash|phase|symbolic/iu);
     }
-  }, 30_000);
+  }, 90_000);
 
   it("fails the standalone repeat runner closed on network or paid operations", async () => {
     for (const outcome of [

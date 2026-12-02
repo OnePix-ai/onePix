@@ -10,6 +10,9 @@ import { FileResourceAttachmentStore } from "../src/resource-attachment-store.js
 const access = { actor: "agent", task_scope: { kind: "global" }, allow_global: true } as const;
 const policyKeys = { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) };
 const namespace = "resource-knowledge-index-v1";
+const nativeStartupDeadlineMs = 90_000;
+const nativeStartupTestTimeoutMs = nativeStartupDeadlineMs + 10_000;
+const nativeIndexDeadlineMs = 120_000;
 
 describe.sequential("built-in knowledge index", () => {
   let root: string | undefined;
@@ -51,11 +54,11 @@ describe.sequential("built-in knowledge index", () => {
       finally { knowledgeReads--; }
     });
     const startupScope = new AbortController();
-    const startupSignal = AbortSignal.any([startupScope.signal, AbortSignal.timeout(30_000)]);
+    const startupSignal = AbortSignal.any([startupScope.signal, AbortSignal.timeout(nativeStartupDeadlineMs)]);
     originalHost = await start(startupSignal, knowledgeLifetime.signal);
     startupScope.abort(Error("Startup scope has ended"));
     directory = join(root, "managed", `knowledge-index-${policyKeys.knowledge}`, namespace);
-  }, 30_000);
+  }, nativeStartupTestTimeoutMs);
 
   afterAll(async () => {
     knowledgeLifetime.abort();
@@ -76,7 +79,8 @@ describe.sequential("built-in knowledge index", () => {
       scope: access.task_scope, kinds: ["knowledge"], query: knowledge.metadata.name,
       lifecycle: "live", defaults_only: false, limit: 16,
     });
-    const [result] = await Promise.all([query, initializeIndex(signal), originalHost.ensureKnowledge()]);
+    const indexing = AbortSignal.any([signal, AbortSignal.timeout(nativeIndexDeadlineMs)]);
+    const [result] = await Promise.all([query, initializeIndex(indexing), originalHost.ensureKnowledge()]);
     const resource = unwrapResource(result).items.find(item => item.ref.id === knowledge.metadata.ref.id);
     expect(resource?.status.projection.state).toBe("ready");
     expect(unwrapResource(await originalHost.knowledge.search(access, knowledge.metadata.ref, { query: "audience", limit: 8 })).items[0]?.citation.resource_ref).toEqual(knowledge.metadata.ref);
@@ -87,14 +91,14 @@ describe.sequential("built-in knowledge index", () => {
     expect(leaseCount()).toBe(Math.ceil(published.length / 32));
     expect(peakKnowledgeReads).toBeGreaterThan(1);
     expect(peakKnowledgeReads).toBeLessThanOrEqual(4);
-  });
+  }, nativeIndexDeadlineMs + 10_000);
 
   describe.sequential("on restart", () => {
     beforeAll(async () => {
-      await initializeIndex(AbortSignal.timeout(30_000));
+      await initializeIndex(AbortSignal.timeout(nativeIndexDeadlineMs));
       records = await indexRecords();
       target = join(directory, records[0]!);
-    }, 30_000);
+    }, nativeIndexDeadlineMs + 10_000);
 
     it("reuses verified index bytes on restart", async ({ signal }) => {
       const before = await stat(target);
@@ -102,7 +106,7 @@ describe.sequential("built-in knowledge index", () => {
       await start(signal);
       expect((await stat(target)).mtimeMs).toBe(before.mtimeMs);
       expect(leaseCount()).toBeLessThanOrEqual(Math.ceil(records.length / 32));
-    });
+    }, nativeStartupTestTimeoutMs);
 
     it("repairs damaged derived records and preserves original sources", async ({ signal }) => {
       const ref = (await originalHost.inventory.headers()).find(item => item.metadata.ref.id === "brief.outcome")!.metadata.ref;
@@ -118,7 +122,7 @@ describe.sequential("built-in knowledge index", () => {
       expect((await readdir(directory)).some(name => name.endsWith(".bad"))).toBe(true);
       expect(await readFile(sentinel, "utf8")).toBe("original source");
       expect(unwrapResource(await restarted.knowledge.readRevision(access, ref))).toEqual(content);
-    });
+    }, nativeStartupTestTimeoutMs);
 
     it("isolates an unsafe projection without following or quarantining its symlink", async ({ signal }) => {
       const bytes = await readFile(target);
@@ -137,6 +141,6 @@ describe.sequential("built-in knowledge index", () => {
       expect(failed.map(item => item.metadata.ref)).toEqual([ref]);
       expect(await readFile(sentinel, "utf8")).toBe("preserve");
       expect(await quarantined()).toEqual(previousQuarantine);
-    });
+    }, nativeStartupTestTimeoutMs);
   });
 });

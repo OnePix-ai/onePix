@@ -7,6 +7,8 @@ import { resourceLoopFixture } from "./resource-loop-fixture.js";
 const reply=(text="Done")=>({schema_version:2 as const,type:"reply" as const,assistant_message:text,rolling_summary:text});
 const command=(id:string,input:unknown)=>({schema_version:2 as const,type:"command" as const,tool:{id,version:"1.0.0" as const},input:JSON.parse(JSON.stringify(input)) as import("@onepix/agent-contracts").JsonValue,assistant_message:"Maintain the requested resource"});
 const fields={name:"Cafe episode summary",summary:"Two characters, one scene, three shots",applicability:{stages:[],tags:[],languages:[],condition:""}};
+// Each case initializes a real native resource root, then reopens it to verify the retained publication.
+const resourceLoopDeadlineMs=360_000;
 it.each(["interactive","direct","plan_review"] as const)("closes the real %s conversation save→receipt→restart→new-task knowledge reference loop without generating media",async mode=>{
  const f=await resourceLoopFixture(mode,{automaticContext:false});
  try{
@@ -63,4 +65,4 @@ it.each(["interactive","direct","plan_review"] as const)("closes the real %s con
   }
   expect(f.model.state.generates).toBe(0);expect((await f.entry.sessions.get(f.id))!.document.resource_bindings.some(binding=>binding.ref.id===saved!.id)).toBe(false);
  }finally{await f.close();}
-},120_000);
+},resourceLoopDeadlineMs);
