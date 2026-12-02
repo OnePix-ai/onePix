@@ -5,24 +5,21 @@ import {LocaleProvider} from "../../src/renderer/src/localization/LocaleProvider
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { TaskSessionApi } from "../../src/preload/task-session-api.js";
 import { CreationWork } from "../../src/renderer/src/features/tasks/CreationWork.js";
+import { readPlaywrightInjectedSelectorSource } from "./playwright-injected-source.js";
 
 const bytes = readFileSync(resolve("tests/fixtures/product-entry/direct01-completed-policy-detail.json"));
 const original = JSON.parse(bytes.toString());
 const detail = original.response.response.value as TaskSessionDetailViewV1;
 const require = createRequire(import.meta.url);
-const playwrightRequire = createRequire(require.resolve("@playwright/test"));
 // Execute the installed Playwright label/CSS engines, not Testing Library's
 // distinct label-text algorithm. This does not start a browser or product host.
-const bundle = readFileSync(join(dirname(playwrightRequire.resolve("playwright-core")), "lib/coreBundle.js"), "utf8");
-const injectedLiteral = bundle.match(/source4 = ('(?:\\.|[^'\\])*');/);
-if (!injectedLiteral) throw Error("Installed Playwright injected source missing");
-const injectedSource = new Function(`return ${injectedLiteral[1]}`)() as string;
+const injectedSource = readPlaywrightInjectedSelectorSource();
 const injectedModule = { exports: {} as Record<string, any> };
 new Function("module", `${injectedSource}\nmodule.exports.boundary = {InjectedScript, SelectorEvaluatorImpl, getElementLabels, parseCSS, customCSSNames};`)(injectedModule);
 const { InjectedScript, SelectorEvaluatorImpl, getElementLabels, parseCSS, customCSSNames } = injectedModule.exports.boundary;

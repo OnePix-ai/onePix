@@ -6,7 +6,7 @@ afterPack: build/after-pack.mjs
 asarUnpack:
   - out/renderer/**
 electronDist: ../../node_modules/electron/dist
-electronVersion: 43.1.0
+electronVersion: 43.8.13
 
 directories:
   output: ../../release

@@ -37,7 +37,7 @@ describe("Tool boundary contract for downstream Skill registry", () => {
       "@onepix/agent-contracts": "workspace:*",
       "@onepix/application": "workspace:*",
       "@onepix/domain": "workspace:*",
-      zod: "4.4.3",
+      zod: "4.6.7",
     });
   });
 
@@ -155,7 +155,7 @@ describe("declarative Skill boundary", () => {
       "@onepix/agent-contracts": "workspace:*",
       "@onepix/domain": "workspace:*",
       "@onepix/tools": "workspace:*",
-      zod: "4.4.3",
+      zod: "4.6.7",
     });
   });
 

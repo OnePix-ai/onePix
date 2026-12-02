@@ -110,7 +110,7 @@ test("renders and compares all reviewed production templates in real Electron", 
     launch,
   );
   expect(result.fatal).toBeUndefined();
-  expect(result.electron).toBe("43.1.0");
+  expect(result.electron).toBe("43.8.13");
   expect(result.platform).toBe(process.platform);
   expect(result.runtimeArch).toBe(process.arch);
   expect(result.templates).toHaveLength(

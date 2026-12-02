@@ -2,14 +2,14 @@
 
 import { createHash } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { safeProviderProfileV4Schema } from "@onepix/model-ports";
 import { VoiceSelect } from "../../src/renderer/src/features/providers/VoiceSelect.js";
 import { directTtsProtocolBindingForProfile } from "../../../../packages/provider-adapters/src/tts/catalog.js";
 import { initialCatalog } from "../../../../packages/provider-adapters/src/tts/voice-catalog.js";
+import { readPlaywrightInjectedSelectorSource } from "./playwright-injected-source.js";
 
 const bytes = readFileSync(resolve("tests/fixtures/product-entry/direct02-chatterbox-profile.json"));
 const original = JSON.parse(bytes.toString());
@@ -17,12 +17,7 @@ const profile = safeProviderProfileV4Schema.parse(original.profile);
 const model = profile.models.find(value => value.model_id === "chatterbox")!;
 const binding = directTtsProtocolBindingForProfile(profile);
 const catalog = initialCatalog(profile, model, binding);
-const require = createRequire(import.meta.url);
-const playwrightRequire = createRequire(require.resolve("@playwright/test"));
-const bundle = readFileSync(join(dirname(playwrightRequire.resolve("playwright-core")), "lib/coreBundle.js"), "utf8");
-const literal = bundle.match(/source4 = ('(?:\\.|[^'\\])*');/);
-if (!literal) throw Error("Installed Playwright injected source missing");
-const source = new Function(`return ${literal[1]}`)() as string;
+const source = readPlaywrightInjectedSelectorSource();
 const module = { exports: {} as Record<string, any> };
 new Function("module", `${source}\nmodule.exports.boundary = {getAriaRole, createRoleEngine};`)(module);
 const { getAriaRole, createRoleEngine } = module.exports.boundary;
