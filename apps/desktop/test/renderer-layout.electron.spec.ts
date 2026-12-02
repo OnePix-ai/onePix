@@ -35,8 +35,8 @@ if (
 ) {
   throw new Error("Renderer layout Electron executable is outside the package dist directory");
 }
-if (electronPackageVersion !== "43.1.0") {
-  throw new Error("Renderer layout Electron package version is not pinned to 43.1.0");
+if (electronPackageVersion !== "43.8.13") {
+  throw new Error("Renderer layout Electron package version is not pinned to 43.8.13");
 }
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(testDirectory, "..");

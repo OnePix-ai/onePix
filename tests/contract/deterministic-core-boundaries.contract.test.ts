@@ -437,7 +437,7 @@ describe("Deterministic core import scanner", () => {
       "@onepix/application": "workspace:*",
       "@onepix/domain": "workspace:*",
       pngjs: "7.0.0",
-      zod: "4.4.3",
+      zod: "4.6.7",
     });
     expect(media.exports).toEqual({
       ".": "./src/index.ts",
@@ -448,9 +448,9 @@ describe("Deterministic core import scanner", () => {
       "@onepix/application": "workspace:*",
       "@onepix/domain": "workspace:*",
       parse5: "8.0.0",
-      postcss: "8.5.6",
+      postcss: "8.5.34",
       "postcss-value-parser": "4.2.0",
-      zod: "4.4.3",
+      zod: "4.6.7",
     });
     expect(resources.exports).toEqual({
       ".": "./src/index.ts",
@@ -459,7 +459,7 @@ describe("Deterministic core import scanner", () => {
     expect(modelPorts.dependencies).toEqual({
       "@onepix/application": "workspace:*",
       "@onepix/domain": "workspace:*",
-      zod: "4.4.3",
+      zod: "4.6.7",
     });
     expect(modelPorts.exports).toEqual({
       ".": "./src/index.ts",

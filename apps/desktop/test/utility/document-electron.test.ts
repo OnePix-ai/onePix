@@ -49,5 +49,5 @@ it("runs the built document transport in a real Electron Utility process and awa
  }finally{
   try{if(!closed){child.kill("SIGTERM");await settled;}}finally{clearTimeout(timer);clearTimeout(fallback);}
  }
- expect(terminal).toEqual({code:0,signal:null});const result=JSON.parse(await readFile(join(root,"result.json"),"utf8"));expect(result.versions.electron).toBe("43.1.0");expect(result.events.filter((e:{event:string})=>e.event==="exit")).toHaveLength(4);
+ expect(terminal).toEqual({code:0,signal:null});const result=JSON.parse(await readFile(join(root,"result.json"),"utf8"));expect(result.versions.electron).toBe("43.8.13");expect(result.events.filter((e:{event:string})=>e.event==="exit")).toHaveLength(4);
 },90000);

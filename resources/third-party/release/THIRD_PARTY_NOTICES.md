@@ -1,6 +1,6 @@
 # Third-Party Notices
 
-Generated deterministically from the frozen pnpm lockfile and reviewed onePix resource manifests.
+Generated deterministically from the frozen pnpm lockfile, reviewed vendored package notices, and onePix resource manifests.
 
 ## lxgw-marker-gothic.woff2 v1.012
 
@@ -791,12 +791,24 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/@hono/node-server/-/node-server-2.0.12.tgz
 - SHA-512: 796a5062bebbb6a24b79a49497443e4eabae61f51d4e26e9389954315d857d43fbf8aa820b94ee7e7c279572fa9a86d90496c601845ded9bc404309b2c89e386
 
+## @hono/node-server 2.1.5
+
+- License: MIT
+- Identity: pkg:npm/%40hono/node-server@2.1.5
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## @modelcontextprotocol/sdk 1.30.0
 
 - License: MIT
 - Identity: pkg:npm/%40modelcontextprotocol/sdk@1.30.0
 - Source: https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.30.0.tgz
 - SHA-512: c4a77c388ce5a8dcdca9c36e98601aea0f8f5b69230f9beba5c28e9df95d0143cfde3ee59ea30fc254d7426f2017e5301fbdb3d25a9a45b8ebf61a86cf47884c
+
+## @modelcontextprotocol/sdk 1.32.0
+
+- License: MIT
+- Identity: pkg:npm/%40modelcontextprotocol/sdk@1.32.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## @napi-rs/canvas-android-arm64 1.0.9
 
@@ -921,6 +933,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/@openai/agents/-/agents-0.13.5.tgz
 - SHA-512: ce654442b976808bc3d17abd65cc4f3174647da7e06a2b4448753f08703e8a5975d00f0e42ee3fa4a80a5b8a166fdf4a9c90ff94fe139e7f6f5f42e00b1f68bb
 
+## @sec-ant/readable-stream 0.4.1
+
+- License: MIT
+- Identity: pkg:npm/%40sec-ant/readable-stream@0.4.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## @types/debug 4.1.13
 
 - License: MIT
@@ -1019,10 +1037,17 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/accepts/-/accepts-2.0.0.tgz
 - SHA-512: e5cbe0e82b4ac1f81d995a98d562225ca7374356e446a18b8bed96ffa6a8fba63b82efd10b046e021184ce1e41e0a96ccd2b932e0658baa16aa396c89a334a9e
 
+## agent-base 9.0.0
+
+- License: MIT
+- Identity: pkg:npm/agent-base@9.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## ajv-formats 3.0.1
 
 - License: MIT
 - Identity: pkg:npm/ajv-formats@3.0.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/ajv-formats/-/ajv-formats-3.0.1.tgz
 - SHA-512: f2252a979d04511fae51c7514371c3a9ae84572a3776870bf20e5627714d7169aeeb621b90652e7bfa44c8b056f1518a2ae7133e0a9e92ce1f214d43038ca8c1
 
@@ -1030,8 +1055,21 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/ajv@8.20.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/ajv/-/ajv-8.20.0.tgz
 - SHA-512: 4e16e58be3a53a3fa230f60505505f2773a60809da4b2367e0cd6fcfd4fa1a46b926df5b6bf1c8479ea3a32eb9b58ea4c7f142179557341f35f58eff194ac118
+
+## ansi-colors 4.1.3
+
+- License: MIT
+- Identity: pkg:npm/ansi-colors@4.1.3
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## ansi-regex 5.0.1
+
+- License: MIT
+- Identity: pkg:npm/ansi-regex@5.0.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## argparse 1.0.10
 
@@ -1061,6 +1099,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/bail/-/bail-2.0.2.tgz
 - SHA-512: d313ba99877b241d987acc432a995a7d1a6c88eccfb7d574d9d74f08b6d8d716063ce5f6e0d4f2379d2a9d4c6008f712a183212a902e0538d0a1164202450347
 
+## balanced-match 4.0.4
+
+- License: MIT
+- Identity: pkg:npm/balanced-match@4.0.4
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## base64-js 1.5.1
 
 - License: MIT
@@ -1075,6 +1119,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/body-parser/-/body-parser-2.3.0.tgz
 - SHA-512: d9c1a626ea5a36083e414c152c0b9c0ee5aea0c67a117f621c346cc19e65b0d6049b03da4649cc3c22d9cf4ef24f356affcde9e28ff0cdb0d96c1ad3bc619323
 
+## brace-expansion 5.0.12
+
+- License: MIT
+- Identity: pkg:npm/brace-expansion@5.0.12
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## buffer-crc32 0.2.13
 
 - License: MIT
@@ -1086,8 +1136,15 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/buffer-crc32@1.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/buffer-crc32/-/buffer-crc32-1.0.0.tgz
 - SHA-512: 0dbd526e0052fdf83fdfdd806e5acc264f7b2a0826bd886be290796483135ad6a2bc23cc58b9266fb9b6d5c26fa6f80af89de7b14d829a68b1341671e2f163ff
+
+## buffer-from 1.1.2
+
+- License: MIT
+- Identity: pkg:npm/buffer-from@1.1.2
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## builder-util-runtime 9.7.0
 
@@ -1096,10 +1153,17 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/builder-util-runtime/-/builder-util-runtime-9.7.0.tgz
 - SHA-512: 83f911e76d208801589125d3cdc985de4a90abbc22f05e8de92cde0e066ba9304df951dd9a058ec93743d720fb0004c321dff25cbbee3f7e02c56e3afc1c0277
 
+## bundle-name 4.1.0
+
+- License: MIT
+- Identity: pkg:npm/bundle-name@4.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## bytes 3.1.2
 
 - License: MIT
 - Identity: pkg:npm/bytes@3.1.2
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/bytes/-/bytes-3.1.2.tgz
 - SHA-512: fcd7fb4f2cd3c7a4b7c9124e6ce015efde7aafc72bdbe3a3f000b976df3048fdc1400a1e5f9f0da07c8253c3fccc690d5d2b634d28ba7f33ba174a4175c61b12
 
@@ -1152,12 +1216,30 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/character-reference-invalid/-/character-reference-invalid-2.0.1.tgz
 - SHA-512: 881678178c116f239156cbb48cf57b81790eb066231873e6032bfe1e21c6f208b93ed0bd288da3d7ebfcfed9626d1be3a165f4dbbca9986fe7d07b4ee6deee9f
 
+## chokidar 4.0.3
+
+- License: MIT
+- Identity: pkg:npm/chokidar@4.0.3
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## colors 1.4.0
+
+- License: MIT
+- Identity: pkg:npm/colors@1.4.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## comma-separated-tokens 2.0.3
 
 - License: MIT
 - Identity: pkg:npm/comma-separated-tokens@2.0.3
 - Source: https://registry.npmjs.org/comma-separated-tokens/-/comma-separated-tokens-2.0.3.tgz
 - SHA-512: 16ee2125dbf37b29427d03e9f5219689da73accb3bb53ae5bba55bf1719a446724f1048d649269e77f16adbeb42dac787cfc11eb8562638ebc3885136d194666
+
+## commander 15.0.0
+
+- License: MIT
+- Identity: pkg:npm/commander@15.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## content-disposition 1.1.0
 
@@ -1170,6 +1252,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/content-type@1.0.5
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/content-type/-/content-type-1.0.5.tgz
 - SHA-512: 9d38ea7dc045122a4a7570afe180d05827e670b64a9bcd65745d29028a53bf2ac51956dc47a3ff54001de46ecdfb4b53afc42a894d2d15a743e852b836d27038
 
@@ -1208,12 +1291,13 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/cors/-/cors-2.8.6.tgz
 - SHA-512: b49b590411c0eaf8c801a17a12721aaba95a0413fd6aafd8de8b9526311fa076d105c1c100761c321ff0f0b0eb9363ef20c32af209a8a5ae43e15f1199baf11b
 
-## cross-spawn 7.0.6
+## cross-spawn 7.1.0
 
 - License: MIT
-- Identity: pkg:npm/cross-spawn@7.0.6
-- Source: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.0.6.tgz
-- SHA-512: b95d903963f69d6ceccb668ca7c69189b862f5d9731791e0879487681f4e893184c834e2249cb1d2ecb9d505ddc966ed00736e6b85c9cd429c6b73b3294777bc
+- Identity: pkg:npm/cross-spawn@7.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Source: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz
+- SHA-512: fcf1d4215d71fe164ba4937c2a6c95d9a6244fca65978463439f539a1c242fff41e0774eb65050da9a2cea207671f551ce91879371d79516bcb1d558acf8c863
 
 ## csstype 3.2.3
 
@@ -1226,6 +1310,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/debug@4.4.3
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/debug/-/debug-4.4.3.tgz
 - SHA-512: 446c305a7c10be455f6af295b76d8518bc3ec5849dcc04709b4aeee83853540dee994e6165cdbc57790ee2cb6062bcab4e52e9baf808f468a28e5b408cd6dca8
 
@@ -1235,6 +1320,24 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/decode-named-character-reference@1.3.0
 - Source: https://registry.npmjs.org/decode-named-character-reference/-/decode-named-character-reference-1.3.0.tgz
 - SHA-512: 1ada50601dbcdcaacfa7a9d1c39d2add4f7f55f3aeb5939ed74dea94dec13cfe80776ef16273885afe253f3a3c1c200bfa6319a1f27d284cb7d1faba31f68ae9
+
+## default-browser-id 5.0.1
+
+- License: MIT
+- Identity: pkg:npm/default-browser-id@5.0.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## default-browser 5.5.0
+
+- License: MIT
+- Identity: pkg:npm/default-browser@5.5.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## define-lazy-prop 3.0.0
+
+- License: MIT
+- Identity: pkg:npm/define-lazy-prop@3.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## depd 2.0.0
 
@@ -1257,12 +1360,24 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/devlop/-/devlop-1.1.0.tgz
 - SHA-512: 456988aa17057f5951601bcd9abeea4cdbb20adffbfe7b368dba69d7e3da96013fac341c053d1f8a848c52927dde2ae55210b986b838718a9ee94fb42265b4ac
 
+## diff 9.0.0
+
+- License: BSD-3-Clause
+- Identity: pkg:npm/diff@9.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## dingbat-to-unicode 1.0.2
 
 - License: BSD-2-Clause
 - Identity: pkg:npm/dingbat-to-unicode@1.0.2
 - Source: https://registry.npmjs.org/dingbat-to-unicode/-/dingbat-to-unicode-1.0.2.tgz
 - SHA-512: 4746d17ab633cbf1193fa4330f71e497a2635030353279fea5df76f30d275a33f38a19db011e9d7231891a2472ce78f91384b576e10acd6ad3ab0d360cf71dce
+
+## dotenv 17.4.2
+
+- License: BSD-2-Clause
+- Identity: pkg:npm/dotenv@17.4.2
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## duck 0.1.12
 
@@ -1292,12 +1407,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/electron-updater/-/electron-updater-6.8.9.tgz
 - SHA-512: 66157133d88638d52964623517174c4602635055e2ec060655ae4fc0a94ed6d575ff8cc3c5099f2a95ce1d5ced2ab77a2fdacb7058c446f8b531fdafc724e48a
 
-## electron 43.1.0
+## electron 43.8.13
 
 - License: MIT
-- Identity: pkg:npm/electron@43.1.0
-- Source: https://registry.npmjs.org/electron/-/electron-43.1.0.tgz
-- SHA-512: 0cf7f1a502dde0d2f7049f030716007e62d428a7ac179471f5d431e45c9ccc03fc6e138f49c8c7138f0602b55e5eeebc2e501a8a7bb092641342f759c2920801
+- Identity: pkg:npm/electron@43.8.13
+- Source: https://registry.npmjs.org/electron/-/electron-43.8.13.tgz
+- SHA-512: 22fb510d5b1b100389b57c344ed1aa5681d0ff60d5a449a0b502f4889bc445d9b84dcc1b69755bba1a5789fbda3c33bef597493b734c4b63ac67b6f33f977e91
 
 ## encodeurl 2.0.0
 
@@ -1305,6 +1420,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/encodeurl@2.0.0
 - Source: https://registry.npmjs.org/encodeurl/-/encodeurl-2.0.0.tgz
 - SHA-512: 4349fd1d18b89ba26e188575785966bc907b644571bbddc8accca232c182d25acc24c5b3460c7a586aaec9f4206556f7d6f8468179df98f34d5e6c673a4441ae
+
+## enquirer 2.4.1
+
+- License: MIT
+- Identity: pkg:npm/enquirer@2.4.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## entities 6.0.1
 
@@ -1366,6 +1487,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/eventsource-parser@3.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/eventsource-parser/-/eventsource-parser-3.1.0.tgz
 - SHA-512: 9097b3163f5814030b78e4728bb6822f12db0f9fea58c427a0c56554fc8722597b96044909cdc95659fd56097d9f0422d1890c9e17464cc367ec2911440a6d32
 
@@ -1373,6 +1495,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/eventsource@3.0.7
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/eventsource/-/eventsource-3.0.7.tgz
 - SHA-512: 0914f5593cae4280fbef5196e7a5c464543f66849f5a27756a52860d832692ddb297c517ad5478a6ca6a58d11ca8abd523383a3c096d5a3c5c4923eb6e803888
 
@@ -1401,6 +1524,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/fast-deep-equal@3.1.3
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz
 - SHA-512: 7f7a90f68432f63d808417bf1fd542f75c0b98a042094fe00ce9ca340606e61b303bb04b2a3d3d1dce4760dcfd70623efb19690c22200da8ad56cd3701347ce1
 
@@ -1410,6 +1534,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/fast-uri@3.1.3
 - Source: https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.3.tgz
 - SHA-512: 8bbd0bc0659476e5eace270a5d6b21a28abeb162f52b7594539aca64d1bfd22ddad4e4a85f71ea847e566d6c139aa59fa2be2ead46a418f89141c95e4594f03a
+
+## fast-uri 3.1.9
+
+- License: BSD-3-Clause
+- Identity: pkg:npm/fast-uri@3.1.9
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## fd-slicer 1.1.0
 
@@ -1453,6 +1583,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/function-bind/-/function-bind-1.1.2.tgz
 - SHA-512: ed71cdc47eea5fdc46e66230c6486e993a31fcc21135c3a00ebc56b0cb76a40af6dd61e9e8cad194dec50521690a9afea153b417be38894811f369c931f1b648
 
+## get-east-asian-width 1.6.0
+
+- License: MIT
+- Identity: pkg:npm/get-east-asian-width@1.6.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## get-intrinsic 1.3.0
 
 - License: MIT
@@ -1467,6 +1603,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/get-proto/-/get-proto-1.0.1.tgz
 - SHA-512: b1349f063a17069f3d26f20a21e7eac3b53608279bb1cef892263a6b0886a202ada1219b823604fc6ffe97db05dcc5853cd73d21ca0e0b83837ca1dfc459a9d2
 
+## get-stream 9.0.1
+
+- License: MIT
+- Identity: pkg:npm/get-stream@9.0.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## gopd 1.2.0
 
 - License: MIT
@@ -1478,8 +1620,15 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: ISC
 - Identity: pkg:npm/graceful-fs@4.2.11
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.11.tgz
 - SHA-512: 45b279fe398570d342703579a3d7939c12c9fc7b33595d0fef76dcf857f89d2feb263f98692e881b288e2f45680585fe9755ab97793ade1fcaac7fa7849d17bd
+
+## has-flag 4.0.0
+
+- License: MIT
+- Identity: pkg:npm/has-flag@4.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## has-symbols 1.1.0
 
@@ -1516,6 +1665,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/hono/-/hono-4.13.0.tgz
 - SHA-512: 8e1ba7bdf1d6c5dec9e4415f4a01f8c6c609cd27bf95fa9b502c62cb279a41ab14b177841d7b7356277eec438607273926715adb749214bdd8d9157fcf54fe79
 
+## hono 4.13.12
+
+- License: MIT
+- Identity: pkg:npm/hono@4.13.12
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## html-url-attributes 3.0.1
 
 - License: MIT
@@ -1529,6 +1684,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/http-errors@2.0.1
 - Source: https://registry.npmjs.org/http-errors/-/http-errors-2.0.1.tgz
 - SHA-512: e056d17405fe6d2766a3801416e4b458d88fcfc36016dfabf138603569a5ae3423b7543b651f7ecd395c7b6f39f71e0a497af022c69e4ea0e82909ad3fca4b99
+
+## https-proxy-agent 9.1.0
+
+- License: MIT
+- Identity: pkg:npm/https-proxy-agent@9.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## iconv-lite 0.7.3
 
@@ -1551,6 +1712,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/inherits/-/inherits-2.0.4.tgz
 - SHA-512: 93fbc6697e3f6256b75b3c8c0af4d039761e207bea38ab67a8176ecd31e9ce9419cc0b2428c859d8af849c189233dcc64a820578ca572b16b8758799210a9ec1
 
+## ini 7.0.0
+
+- License: ISC
+- Identity: pkg:npm/ini@7.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## inline-style-parser 0.2.7
 
 - License: MIT
@@ -1564,6 +1731,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/ip-address@10.4.0
 - Source: https://registry.npmjs.org/ip-address/-/ip-address-10.4.0.tgz
 - SHA-512: a122bde86ae6dda3fa3ab4b6eb7c55c5b3431952fbaf306d61da46aa50c6f2241da1e9c3a13b3f9e4922f837e561b00413c5e5ea8e58c61c65acabc8de7a8a5d
+
+## ip-address 10.7.2
+
+- License: MIT
+- Identity: pkg:npm/ip-address@10.7.2
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## ipaddr.js 1.9.1
 
@@ -1593,12 +1766,30 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/is-decimal/-/is-decimal-2.0.1.tgz
 - SHA-512: 00007d862a2642ce435d6711075aeab31194b2d6d1ae814e3cf540a26364ff75c74792721190a13b24d67b6a1ac8a9ec4acaff91c1aa17ecfacae1fa1c7a4dd0
 
+## is-docker 3.0.0
+
+- License: MIT
+- Identity: pkg:npm/is-docker@3.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## is-hexadecimal 2.0.1
 
 - License: MIT
 - Identity: pkg:npm/is-hexadecimal@2.0.1
 - Source: https://registry.npmjs.org/is-hexadecimal/-/is-hexadecimal-2.0.1.tgz
 - SHA-512: 0e0650a76e3573ca0ee9c03549b4c45a25dea31578daf95c271807f81de18b5022aaa2abb9947764617c227ddf8f8fbfcbfeeb1ef94e64b66d809ff8b6d60666
+
+## is-in-ssh 1.0.0
+
+- License: MIT
+- Identity: pkg:npm/is-in-ssh@1.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## is-inside-container 1.0.0
+
+- License: MIT
+- Identity: pkg:npm/is-inside-container@1.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## is-plain-obj 4.1.0
 
@@ -1614,6 +1805,18 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/is-promise/-/is-promise-4.0.0.tgz
 - SHA-512: 86fa6823a928ae124c9de8f6f3975283a9eed7e7babb1b3bcc6dc16009b96f2a83b2024d5b0c7333acfa8998808104784c9df42660533b0a99530dd69721f701
 
+## is-stream 4.0.1
+
+- License: MIT
+- Identity: pkg:npm/is-stream@4.0.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## is-wsl 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/is-wsl@3.1.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## isarray 1.0.0
 
 - License: MIT
@@ -1625,6 +1828,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: ISC
 - Identity: pkg:npm/isexe@2.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz
 - SHA-512: 447c4c2e9f659ca1c61d19e0f5016144231b600715a67ebdb2648672addfdfac638155564e18f8aaa2db4cb96aed2b23f01f9f210d44b8210623694ab3241e23
 
@@ -1634,6 +1838,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/jose@6.2.8
 - Source: https://registry.npmjs.org/jose/-/jose-6.2.8.tgz
 - SHA-512: 06c763c26dd0b1dfcfd2347e0470dedcbcad0df63b581ab61e60822c8c2e5511ccb840bd69eeff478ef818851d1753600b2663cd5a3f03d0ce88e06d5eaf19a1
+
+## jpeg-js 0.4.4
+
+- License: BSD-3-Clause
+- Identity: pkg:npm/jpeg-js@0.4.4
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## js-yaml 4.3.0
 
@@ -1653,6 +1863,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/json-schema-traverse@1.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-1.0.0.tgz
 - SHA-512: 34cf3f3fd9f75e35e12199f594b86415a0024ce5114178d6855e0103f4673aff31be0aadaa9017f483b89914314b1d51968e2dab37aa6f4b0e96bb9a3b2dddba
 
@@ -1662,6 +1873,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/json-schema-typed@8.0.2
 - Source: https://registry.npmjs.org/json-schema-typed/-/json-schema-typed-8.0.2.tgz
 - SHA-512: 7d08685dd72f737576f31ec2ec132ce0fe7e90d96051445eda39944f54fffe8051303aeacb540f7a52629b0646a3b1e0f553d5dc4415e419eae216c5cb6bdeb4
+
+## json5 2.2.3
+
+- License: MIT
+- Identity: pkg:npm/json5@2.2.3
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## jsonfile 6.2.1
 
@@ -2083,19 +2300,32 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/mime-types/-/mime-types-3.0.2.tgz
 - SHA-512: 2db833764d21e23ba843d7c22975b86f2d1426a8fe9ce3ab23d309d6c4a3e2723c688d9ea35aa6bd01227b8543d6096c4b6e749f5e4bb16b18b42ba0892b52e4
 
+## mime 4.1.0
+
+- License: MIT
+- Identity: pkg:npm/mime@4.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## minimatch 10.2.5
+
+- License: BlueOak-1.0.0
+- Identity: pkg:npm/minimatch@10.2.5
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## ms 2.1.3
 
 - License: MIT
 - Identity: pkg:npm/ms@2.1.3
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/ms/-/ms-2.1.3.tgz
 - SHA-512: e85973b9b4cb646dc9d9afcd542025784863ceae68c601f268253dc985ef70bb2fa1568726afece715c8ebf5d73fab73ed1f7100eb479d23bfb57b45dd645394
 
-## nanoid 3.3.15
+## nanoid 3.3.20
 
 - License: MIT
-- Identity: pkg:npm/nanoid@3.3.15
-- Source: https://registry.npmjs.org/nanoid/-/nanoid-3.3.15.tgz
-- SHA-512: cbb5b282fffb9843afc53b8440307c4ad5dd3110567f5911fed961033051505901da37dc2ce0313bf48798e3b6ce0cf5a5580adbdfe4caea67d39f7f6c21dd8c
+- Identity: pkg:npm/nanoid@3.3.20
+- Source: https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz
+- SHA-512: b8a760d86dc63422909fd6f260ea716c6aab4f67c63b9291b7927ff1bde9a24f2b4faab119617a871332262118b407fe155c98b83f6145a0ea5f9b8f15827865
 
 ## negotiator 1.0.0
 
@@ -2131,6 +2361,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/once@1.4.0
 - Source: https://registry.npmjs.org/once/-/once-1.4.0.tgz
 - SHA-512: 94d689808fb643951140191c7042874d038f697754c67659125413658d0c15402e684a9ed44f8dcaf81dcff688c8d8ba67d3333b976fd47f27e7cfc610ba77fb
+
+## open 11.0.0
+
+- License: MIT
+- Identity: pkg:npm/open@11.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## openai 6.49.0
 
@@ -2178,6 +2414,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/path-key@3.1.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz
 - SHA-512: a2399e374a9dfb2d23b3312da18e3caf43deab97703049089423aee90e5fe3595f92cc17b8ab58ae18284e92e7c887079b6e1486ac7ee53aa6d889d2c0b844e9
 
@@ -2199,6 +2436,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/pend@1.2.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/pend/-/pend-1.2.0.tgz
 - SHA-512: 1776acbf8d94b97721773b7ec57a9f5b538695505efa6c5ada6a88d29839c801d93ef16663763a76b49ffc643503ce9681610df4ace1fd6ae029aea219c1d72e
 
@@ -2213,20 +2451,22 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/pkce-challenge@5.0.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/pkce-challenge/-/pkce-challenge-5.0.1.tgz
 - SHA-512: c10d1bfd6e05af4d6ab691e5a92aaca5c8f712106f8a6b1d8742a51e11fc1d166732c11ad1e6b67d350b397392f5c710af7a26f86706464e1efa2b2b65657ca9
 
-## playwright-core 1.61.1
+## playwright-core 1.65.2
 
 - License: Apache-2.0
-- Identity: pkg:npm/playwright-core@1.61.1
-- Source: https://registry.npmjs.org/playwright-core/-/playwright-core-1.61.1.tgz
-- SHA-512: 87b425b7a9b8444a76e6abc876f6c3b55983e0ba955dfa51c61391bfd2f48f3113334e69e1fb8f27774acae4974310d26d79e64bbf470208bde7cf65192a4b92
+- Identity: pkg:npm/playwright-core@1.65.2
+- Source: https://registry.npmjs.org/playwright-core/-/playwright-core-1.65.2.tgz
+- SHA-512: 687bbd178e8cc7985af62881f952d931452d7b1dcf070e1a9bd307a6d734217689873fbee985ec1fde9e1324e1c02c0c90852207c4dd65cc17aa76f7c4a0f398
 
 ## pngjs 7.0.0
 
 - License: MIT
 - Identity: pkg:npm/pngjs@7.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/pngjs/-/pngjs-7.0.0.tgz
 - SHA-512: 2ca5aa589461b2dc98a3da46be0a2bfe2be4db0f787928c4dd1195bb32c696bdcd983f1b7fb45c606cded6635d10744fe9344feab32e0c7939b78e219d3472a3
 
@@ -2237,12 +2477,18 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/postcss-value-parser/-/postcss-value-parser-4.2.0.tgz
 - SHA-512: d4d342b3abaeadf9156de5c6e12f09153f6dd7d9b8e480a789ff3358b779a0f499e74427c0c7caf87de3bf8d3c7788f0ffb06db6fe5ac52e48887a0b69534779
 
-## postcss 8.5.6
+## postcss 8.5.34
 
 - License: MIT
-- Identity: pkg:npm/postcss@8.5.6
-- Source: https://registry.npmjs.org/postcss/-/postcss-8.5.6.tgz
-- SHA-512: dd86e2d6d02ec003fdb34af5510d89e27e58d06d396c99295083b4fdb23d321c260fbd12e5a4d66d7181c311eb7a54fe5ccd64e9d334a64f92c0d9294d137b3e
+- Identity: pkg:npm/postcss@8.5.34
+- Source: https://registry.npmjs.org/postcss/-/postcss-8.5.34.tgz
+- SHA-512: 3f54338f45d766331d6bbe02eea8959c11bdd1428d6f235400e7904415bc5fadd1b08315e7b81ebd1aa39e410b770b59fd2dbfb90164b09866c2e37cc5284b3f
+
+## powershell-utils 0.1.0
+
+- License: MIT
+- Identity: pkg:npm/powershell-utils@0.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## process-nextick-args 2.0.1
 
@@ -2251,6 +2497,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/process-nextick-args/-/process-nextick-args-2.0.1.tgz
 - SHA-512: de8b943a9421b60adb39ad7b27bfaec4e4e92136166863fbfc0868477f80fbfd5ef6c92bcde9468bf757cc4632bdbc6e6c417a5a7db2a6c7132a22891459f56a
 
+## progress 2.0.3
+
+- License: MIT
+- Identity: pkg:npm/progress@2.0.3
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## property-information 7.2.0
 
 - License: MIT
@@ -2258,12 +2510,24 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/property-information/-/property-information-7.2.0.tgz
 - SHA-512: 200b73201eac52259a258ad7f6c9a9dd5e3aa4119b05e2c5446761db9920d77df855c0650fc1f384f78d216407f738469a8da2b487b6e441edf5d40fec6e619a
 
-## proxy-addr 2.0.7
+## proxy-addr 2.0.8
 
 - License: MIT
-- Identity: pkg:npm/proxy-addr@2.0.7
-- Source: https://registry.npmjs.org/proxy-addr/-/proxy-addr-2.0.7.tgz
-- SHA-512: 96542c30b4940d43d3e388ddad4fcedfbaa59e27e2b433fe670ae699972848ac8b2afb59c69c95d27dbf6c3fcde2d040019fe024475953b28cadaa0ad7e5d802
+- Identity: pkg:npm/proxy-addr@2.0.8
+- Source: https://registry.npmjs.org/proxy-addr/-/proxy-addr-2.0.8.tgz
+- SHA-512: e679f1d321b2554718eadf519d6700456b704fd1750fc3bdaedd3c86d3ef9dde3d5b522066d98b921bbd59f333423d5c1718c720ee9ca279d43555b993b015c9
+
+## proxy-agent-negotiate 1.1.0
+
+- License: MIT
+- Identity: pkg:npm/proxy-agent-negotiate@1.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## proxy-from-env 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/proxy-from-env@2.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## qs 6.15.3
 
@@ -2314,6 +2578,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/readable-stream/-/readable-stream-2.3.8.tgz
 - SHA-512: f29d00524e173838087b04a2d25f04a63b3e1159d688aecda03204194d07844efe67263c0f520c63ba1dbb9951ac55c683bd4bd79286f10acf9ae9b8e514ed74
 
+## readdirp 4.1.2
+
+- License: MIT
+- Identity: pkg:npm/readdirp@4.1.2
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## remark-gfm 4.0.1
 
 - License: MIT
@@ -2349,12 +2619,24 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/require-from-string/-/require-from-string-2.0.2.tgz
 - SHA-512: 5dfd2759ee91b1ece214cbbe029f5b8a251b9a996ae92f7fa7eef0ed85cffc904786b5030d48706bebc0372b9bbaa7d9593bde53ffc36151ac0c6ed128bfef13
 
+## retry 0.13.1
+
+- License: MIT
+- Identity: pkg:npm/retry@0.13.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## router 2.2.0
 
 - License: MIT
 - Identity: pkg:npm/router@2.2.0
 - Source: https://registry.npmjs.org/router/-/router-2.2.0.tgz
 - SHA-512: 9cb4eb50a9b653288beeb9616a9bbf665e3917036091919a0a965b2076a30d883094908eccb4a4f9c20f027b04a95f79e468c82c99ca6dd402d6754fcfe80061
+
+## run-applescript 7.1.0
+
+- License: MIT
+- Identity: pkg:npm/run-applescript@7.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## safe-buffer 5.1.2
 
@@ -2423,6 +2705,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/shebang-command@2.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz
 - SHA-512: 907c6bdb366962d766acdd6a0e3aeb5ff675ad1d641bc0f1fa09292b51b87979af5ecc26704d614d6056614ce5ada630d7fc99a7a62e0d8efb62dbdb3747660c
 
@@ -2430,6 +2713,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/shebang-regex@3.0.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz
 - SHA-512: efef9d161b5cc77df9dee05aabc0c347836ec417ad0730bb6503a19934089c711de9b4ab5dd884cb30af1b4ed9e3851874b4a1594c97b7933fca1cfc7a471bd4
 
@@ -2461,12 +2745,48 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/side-channel/-/side-channel-1.1.1.tgz
 - SHA-512: eb1e9d2bacc97694f3178b1078d631c2dbc1cdfe848381ad95eb12f781cebd3b9d51ec8ad965c06887e60e0b32b2562b441785225b22e78018b05194ba19afad
 
-## source-map-js 1.2.1
+## signal-exit 4.1.0
+
+- License: ISC
+- Identity: pkg:npm/signal-exit@4.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## smart-buffer 4.2.0
+
+- License: MIT
+- Identity: pkg:npm/smart-buffer@4.2.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## socks-proxy-agent 10.1.0
+
+- License: MIT
+- Identity: pkg:npm/socks-proxy-agent@10.1.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## socks 2.8.9
+
+- License: MIT
+- Identity: pkg:npm/socks@2.8.9
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## source-map-js 1.2.2
 
 - License: BSD-3-Clause
-- Identity: pkg:npm/source-map-js@1.2.1
-- Source: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.1.tgz
-- SHA-512: 51758c2a12cec1529bef6f0852d40f5f17d853ebac7726ed52b2bff2e184f0240cbeb84ea70bf30c1c23d108522fb31073bbc8b084811bc550f3e203431a5f40
+- Identity: pkg:npm/source-map-js@1.2.2
+- Source: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.2.tgz
+- SHA-512: 2868fff18e37c77e5a6550edb7e27898ad61a0b18750b3187d290e0c93508cd0c2de85b53ea3e8c4cc28d292d4b1633f5041b338dfcdc5e1f2c047cd5cd3f757
+
+## source-map-support 0.5.21
+
+- License: MIT
+- Identity: pkg:npm/source-map-support@0.5.21
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## source-map 0.6.1
+
+- License: BSD-3-Clause
+- Identity: pkg:npm/source-map@0.6.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## space-separated-tokens 2.0.2
 
@@ -2503,6 +2823,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/stringify-entities/-/stringify-entities-4.0.4.tgz
 - SHA-512: 2307c1a6d6ad94ef90089528d7d02abeb3cdaa554ca56f5810bd8b21563e469bf6aac8c21b16832cd460786b1058985f22d79bb8986c1922e36816cd490fa27a
 
+## strip-ansi 6.0.1
+
+- License: MIT
+- Identity: pkg:npm/strip-ansi@6.0.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## style-to-js 1.1.21
 
 - License: MIT
@@ -2516,6 +2842,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Identity: pkg:npm/style-to-object@1.0.14
 - Source: https://registry.npmjs.org/style-to-object/-/style-to-object-1.0.14.tgz
 - SHA-512: 2c837bad42c8d2306c716418692b30a6dc9d7ab95aac592343eb7bf67cedcbcb5c20071e5689845652f31f954fe029acbfa32d2a1b3ba9a022c25729f8c81ac7
+
+## supports-color 7.2.0
+
+- License: MIT
+- Identity: pkg:npm/supports-color@7.2.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## tiny-typed-emitter 2.1.0
 
@@ -2566,12 +2898,12 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz
 - SHA-512: 02cb82cdf7c61c9c9b49a46b9abe5e1ebf359b0254de48f0e8cfaea6b5af09788d78df52386c10dc99fc8dbf26dd9ea2cd58249e7d51d054c21003f642b2d8ff
 
-## undici 7.28.0
+## undici 7.30.2
 
 - License: MIT
-- Identity: pkg:npm/undici@7.28.0
-- Source: https://registry.npmjs.org/undici/-/undici-7.28.0.tgz
-- SHA-512: 711658ad30f05b39e59d188f8e08001b16576a7b72e8cf115757dff169b82d65c1a7bfc81bcbf90e73a6ef80ed501a7d38e3692bbe5894f9c88d0a97d1d043b4
+- Identity: pkg:npm/undici@7.30.2
+- Source: https://registry.npmjs.org/undici/-/undici-7.30.2.tgz
+- SHA-512: 98bc8f4271f053168cfeb89d7a82bff8a2fc0da0092d197868109f997e38e1a0922e721aa26a8f2ed3517b68dd09872c939c19cd7ac32100bc65e60d44063220
 
 ## unified 11.0.5
 
@@ -2661,6 +2993,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: ISC
 - Identity: pkg:npm/which@2.0.2
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/which/-/which-2.0.2.tgz
 - SHA-512: 04b2374e5d535b73ef97bd25df2ab763ae22f9ac29c17aac181616924a8cb676d782b303fb28fbae15b492e103c7325a6171a3116e6881aa4a34c10a34c8e26c
 
@@ -2675,8 +3008,15 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: MIT
 - Identity: pkg:npm/ws@8.21.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/ws/-/ws-8.21.0.tgz
 - SHA-512: 56ca76f1bec345c8a6150bebaaed967a4df3d626310c25aa1d807c42c9e4fd2e117da090ccf18fc8136e563255ddc77a5222ad52da7ab0d33bee05afcdc087fa
+
+## wsl-utils 0.3.1
+
+- License: MIT
+- Identity: pkg:npm/wsl-utils@0.3.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## xmlbuilder 10.1.1
 
@@ -2689,6 +3029,7 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: ISC
 - Identity: pkg:npm/yaml@2.9.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/yaml/-/yaml-2.9.0.tgz
 - SHA-512: d80be1357de66fccdde99cbb20d4ed4a9975175e475ba5a7aa3d2cad696428b729625fe03083098b2b86ab629e236605c543e376507edcb735d2c78c2ed2f870
 
@@ -2699,10 +3040,17 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 - Source: https://registry.npmjs.org/yauzl/-/yauzl-2.10.0.tgz
 - SHA-512: a786bd23a5fa9eee888681a606a01c6c9cb59a50b88f6eef10f657f45e0be3fbd94f72f2ab5564147c3f57f3d4701f41ba8f831b7887913d31dd0c9ae7ccdcde
 
+## yauzl 3.4.0
+
+- License: MIT
+- Identity: pkg:npm/yauzl@3.4.0
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
 ## yazl 3.3.1
 
 - License: MIT
 - Identity: pkg:npm/yazl@3.3.1
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/yazl/-/yazl-3.3.1.tgz
 - SHA-512: 05b1130d5586f9570c5257b7ee4e45aa9fffed20ce2b6ff5f93ed7f130fde8cdc3f46f232b954b51d4157558c68bc8a6ec51a46b35fb924e61914f17e0be419e
 
@@ -2710,15 +3058,17 @@ Generated deterministically from the frozen pnpm lockfile and reviewed onePix re
 
 - License: ISC
 - Identity: pkg:npm/zod-to-json-schema@3.25.2
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/zod-to-json-schema/-/zod-to-json-schema-3.25.2.tgz
 - SHA-512: 3bf3e07e7a53d712920de4184827d12391b2de13dff7598a543b982d41d924c883169b6f3f8d4c4a75a87e6f1d9c29b4db9e9935f64833b0d2cee48c0059e31c
 
-## zod 4.4.3
+## zod 4.6.7
 
 - License: MIT
-- Identity: pkg:npm/zod@4.4.3
-- Source: https://registry.npmjs.org/zod/-/zod-4.4.3.tgz
-- SHA-512: cad10d163209165d94c1882575eda37215b61f09b818914b0e249759d4eb25004837d15cca9ee7e0387124489634024c575fc1a967d6fe4920ef55037072724d
+- Identity: pkg:npm/zod@4.6.7
+- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Source: https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
+- SHA-512: 83c5b60f6914e9af2e9ed734e777d7d6e5412b333bcaa0315bfdf3c24f37fba472176f9228eb95f9cd30043854c335753da19aa66647fab99c5333dffb7086c2
 
 ## zwitch 2.0.4
 

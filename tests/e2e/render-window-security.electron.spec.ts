@@ -303,7 +303,7 @@ test("renders through a DPR1 isolated Session and denies every untrusted capabil
     await launch;
 
     expect(result.fatal).toBeUndefined();
-    expect(result.electron).toBe("43.1.0");
+    expect(result.electron).toBe("43.8.13");
     expect(result.runtimeArch).toBe(process.arch);
     expect(resolve(result.executable)).toBe(resolve(electronExecutable));
     expect(result.render).toMatchObject({
