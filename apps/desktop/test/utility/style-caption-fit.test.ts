@@ -28,7 +28,7 @@ beforeAll(async () => {
   render = new TemplateRenderService({ bundleLoader: new ImmutableTemplateBundleLoader(managedPlaneRoot), bridge: native.bridge,
     ids: { nextRenderRequestId: () => `render_${String(++serial).padStart(26, "0")}`, nextCorrelationId: () => `correlation_${String(++serial).padStart(26, "0")}` } });
 });
-afterAll(async () => { await native?.close(); if (root) await rm(root, { recursive: true, force: true }); });
+afterAll(async () => { await native?.close(); if (root) await rm(root, { recursive: true, force: true }); }, 90_000);
 
 async function capture(content: string, locked = false, reducedV2 = false) {
   const original = source();

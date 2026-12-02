@@ -8,9 +8,10 @@ const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
 const access = { actor: "agent", task_scope: { kind: "global" }, allow_global: true } as const;
 const policies = { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) };
-it("opens actual packaged and custom resource sources without media or evaluation dependencies", async () => {
+const resourceSourceTestTimeoutMs = 240_000;
+it("opens actual packaged and custom resource sources without media or evaluation dependencies", async ({ signal }) => {
   const root = await mkdtemp(join(tmpdir(), "onepix-source-host-")); roots.push(root);
-  const host = await sources.createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: policies });
+  const host = await sources.createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal, root, resourcesRoot: resolve("resources"), policyKeys: policies });
   const page = unwrapResource(await host.catalog.list(access, { scope: access.task_scope, kinds: [], query: "", lifecycle: "live", defaults_only: false, limit: 64 }));
   expect(page.total_count).toBe((await host.inventory.headers()).length);
   expect(page.items.every(item => item.status.effective_ref !== null)).toBe(true);
@@ -23,11 +24,11 @@ it("opens actual packaged and custom resource sources without media or evaluatio
   expect(content.subtype).toBe("document");
   expect(await read.execute({ ref: { ...ref, digest: "f".repeat(64) }, offset: 0, limit: 64 }, { access })).toMatchObject({ status: "error" });
   expect(await read.execute({ ref, offset: 0, limit: 64 }, { access: { ...access, task_scope: { kind: "project", project_id: `project_${"b".repeat(26)}` }, allow_global: false } })).toMatchObject({ status: "error", error: { code: "scope_denied" } });
-});
+}, resourceSourceTestTimeoutMs);
 
-it("observes initialized availability and custom edits through the shared source stores", async () => {
+it("observes initialized availability and custom edits through the shared source stores", async ({ signal }) => {
   const root = await mkdtemp(join(tmpdir(), "onepix-source-host-state-")); roots.push(root);
-  const host = await sources.createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: policies });
+  const host = await sources.createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal, root, resourcesRoot: resolve("resources"), policyKeys: policies });
   const page = unwrapResource(await host.catalog.list(access, { scope: access.task_scope, kinds: ["knowledge"], query: "", lifecycle: "live", defaults_only: false, limit: 64 }));
   const ref = page.items.find(item => item.ref.id === "brief.outcome")!.ref;
   await host.readiness.assert(ref);
@@ -44,7 +45,7 @@ it("observes initialized availability and custom edits through the shared source
   const result = await read.execute({ ref: original, offset: 0, limit: 65_536 }, { access });
   expect(result).toMatchObject({ status: "ok", value: { ref: original } });
   expect(JSON.parse((result as { value: { text: string } }).value.text)).toEqual(body);
-  const reopened = await sources.createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: policies });
+  const reopened = await sources.createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal, root, resourcesRoot: resolve("resources"), policyKeys: policies });
   expect(unwrapResource(await reopened.repositories.knowledge.get(access, { id: ref.id, kind: ref.kind, scope: ref.scope }))!.state).toEqual(ready!.state);
   expect(unwrapResource(await reopened.repositories.knowledge.get(access, identity))!.content.metadata.ref.revision).toBe(1);
-});
+}, resourceSourceTestTimeoutMs);

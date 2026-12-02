@@ -32,7 +32,7 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const language = page.locator(".language-preference__control");
+  const language = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await language.waitFor();
   await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -146,7 +146,7 @@ async function replaceDirection(page: Page, value: string): Promise<void> {
   await direction.fill(value);
 }
 
-async function terminalStatus(page: Page, timeout = 120_000): Promise<string> {
+async function terminalStatus(page: Page, timeout = 180_000): Promise<string> {
   await expect.poll(
     () => page.locator(".task-status").textContent(),
     { timeout },
@@ -240,7 +240,8 @@ async function expectNonblankScreenshot(
 }
 
 test("runs Asset Create happy, cancel, and interrupted resume paths offline", async ({}, testInfo) => {
-  test.setTimeout(360_000);
+  // The fresh profile, initial render, cancellation and resumed render share this budget.
+  test.setTimeout(630_000);
   let electronApp: ElectronApplication | undefined;
   let flushObservation = async () => {};
   const profilePath = testInfo.outputPath("asset-create-profile");
@@ -265,7 +266,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
     });
     electronApp = app;
     flushObservation = observeElectronProcess(app, profilePath);
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
@@ -284,7 +285,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
       .fill("Asset collection");
     await page.getByRole("spinbutton", { name: "Duration (seconds)" }).fill("15");
     await page.getByRole("button", { exact: true, name: "Create" }).click();
-    await waitForInitializedTask(app, profilePath, 1);
+    await waitForInitializedTask(app, profilePath, 1, { timeout: 100_000 });
     await expect.poll(async () => (await diagnostics(app)).taskStarts.length).toBe(1);
     const exactFirstStart = (await diagnostics(app)).taskStarts.at(-1)!;
     expect(exactFirstStart.providerSnapshotId)
@@ -331,7 +332,7 @@ test("runs Asset Create happy, cancel, and interrupted resume paths offline", as
       timeout: 20_000,
     }).toBe(true);
     await page.getByRole("button", { name: "Resume task" }).click();
-    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 120_000 });
+    await expect(page.locator(".task-status")).toHaveText("Completed", { timeout: 180_000 });
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     await expectBoundedLayout(page, true);

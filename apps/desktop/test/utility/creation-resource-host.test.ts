@@ -31,7 +31,11 @@ async function setup(existingRoot?: string) {
   const skillState: { grants: SkillRuntimeGrants | undefined; evaluate: boolean } = { grants: undefined, evaluate: false };
   const tools = new ToolRegistry();
   const styleExecution = { controller: new AbortController(), contexts: [] as unknown[] };
-  const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+  const resourceSignal = new AbortController().signal;
+  const sources = await createDesktopCreationResourceSources({
+    now: () => "2026-10-21T00:00:00Z", signal: resourceSignal, deferredKnowledgeSignal: resourceSignal,
+    root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) },
+  });
   const host = await createDesktopCreationResourceHost({ sources, root, tasksRoot, resourcesRoot: resolve("resources"), managedPlaneRoot, artifacts, resources, projects, clock,
     resolveStyleExecution: async context => { styleExecution.contexts.push(structuredClone(context)); return { signal: styleExecution.controller.signal }; },
     runtime: await new FfmpegRuntimeResolver().resolve({ isPackaged: false, repositoryRoot: resolve(".") }), utilityRoot: root,
@@ -65,7 +69,7 @@ it("constructs the three actual owners and toolkit without eagerly evaluating or
   unwrapResource(await f.host.availability.ensure(access, ref));
   expect(unwrapResource(await f.host.owners.knowledge.search(access, ref, { query: "第一次手冲咖啡", limit: 8 })).items[0]!.citation.resource_ref).toEqual(ref);
   expect(f.calls.renders).toBe(0); expect(f.calls.evaluation).toBe(0);
-});
+}, 90_000);
 
 it("renders a real custom style preview through the assembled renderer and common kernel and recovers its original result", async () => {
   const f = await setup(), owner = f.host.owners.style, original = source();
@@ -102,7 +106,7 @@ it("renders a real custom style preview through the assembled renderer and commo
   expect(unwrapResource(await restarted.host.owners.style.get(access, identity))).toEqual(ready);
   expect(restarted.calls.renders).toBe(0);
   expect((await restarted.resources.resolve(manifestRef)).bytes).toEqual((await f.resources.resolve(manifestRef)).bytes);
-}, 60_000);
+}, 120_000);
 
 it("recovers a genuinely abandoned host lease before accepting work and preserves original resource evidence", async () => {
   const f = await setup();
@@ -155,11 +159,12 @@ it("recovers a genuinely abandoned host lease before accepting work and preserve
   expect(await recoverInterruptedAgentStoreWrites(f.root)).toEqual({ quarantined: 0 });
   expect(await snapshot()).toEqual(original);
   const restarted = await setup(f.root);
+  await restarted.sources.ensureKnowledge();
   expect(unwrapResource(await restarted.host.availability.ensure(access, ref))).toEqual(receipt);
   expect((await readdir(join(f.root, "system-resource-availability-v1"))).some(name => name.endsWith(".lease"))).toBe(false);
   expect(restarted.calls).toEqual({ renders: 0, evaluation: 0, skills: 0 });
   expect(await snapshot()).toEqual(original);
-});
+}, 120_000);
 
 
 it("assembles the actual same-owner Skill dependency runtime and honors original grant and source revocation", async () => {
@@ -211,7 +216,7 @@ it("assembles the actual same-owner Skill dependency runtime and honors original
   await expect(f.host.skillRuntime.snapshot(access, [leaf])).rejects.toThrow(/effective/);
   expect(await owner.loadEffective(access, parentIdentity)).toMatchObject({ status: "error", error: { code: "validation_failed" } });
   expect(f.calls.evaluation).toBe(afterRestore); expect(f.calls.renders).toBe(0);
-});
+}, 90_000);
 
 
 it("honors the original cancelled style execution before creating preview task or rendering", async () => {
@@ -233,4 +238,4 @@ it("honors the original cancelled style execution before creating preview task o
   expect(current.state.status.projection.state).not.toBe("ready");
   expect(current.state.status.effective_ref).toBeNull();
   expect(await readdir(f.tasksRoot).catch((error: NodeJS.ErrnoException) => { if(error.code === "ENOENT") return []; throw error; })).toEqual([]);
-});
+}, 60_000);

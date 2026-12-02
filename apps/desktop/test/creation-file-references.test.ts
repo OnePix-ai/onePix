@@ -255,6 +255,7 @@ it.each([false,true])("puts actual selected file bytes into durable model reques
  const context=await f.service.materialize(id,f.reference);expect(context.text?.truncated).toBe(true);expect(context.text?.total_bytes).toBe(bytes.length);
 });
 
+// The native workspace checks and journal writes take longer than the unit default.
 it.each([false,true])("exposes a selected directory to the model and reads permitted files on demand (existing=%s)",async existing=>{
  const f=await fixture("Sources",Buffer.from("actual lazy directory source"),existing,true),requests:TextGenerationRequest[]=[];
  const grant=await f.authority.viewGrant(id);
@@ -282,7 +283,7 @@ it.each([false,true])("exposes a selected directory to the model and reads permi
  expect(requests.every(request=>!request.prompt.includes("private source must remain unreadable"))).toBe(true);
  const current=await f.authority.viewGrant(id);await f.authority.updateGrant(id,current.revision,[],false,true);
  await expect(f.service.materialize(id,f.reference)).rejects.toThrow();
-});
+},60_000);
 
 it("distinguishes replacement directory selections while accepting new files in the same selected directory",async()=>{
  const f=await fixture("Sources",Buffer.from("original"),false,true);

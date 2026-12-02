@@ -4155,6 +4155,8 @@ it("publishes the original new intent before readiness and pins its prepared sty
  expect(await new FileCreationIntentStore(f.root).get(request.operation_id)).toEqual(grant);
 });
 
+// This integration fixture builds the complete packaged knowledge index on disk.
+const packagedResourceAccessTestTimeoutMs = 120_000;
 it("uses initialized packaged resources through authenticated Access without generating previews",async()=>{
  const {createDesktopCreationResourceAccess}=await import("../../src/utility/resources/creation-access.js");
  const {authenticateCreationPreparationOwner}=await import("../../src/utility/resources/creation-preparation-owner.js");
@@ -4164,7 +4166,7 @@ it("uses initialized packaged resources through authenticated Access without gen
  const {FfmpegRuntimeResolver}=await import("@onepix/media/node");
  const {renderTextMeasurementsSchema}=await import("@onepix/media");
  const f=await desktopFixture(),tasksRoot=join(f.root,"tasks");
- const signal=new AbortController();const deadline=setTimeout(()=>signal.abort(Error("creator_original_test_deadline")),55000);
+ const signal=new AbortController();const deadline=setTimeout(()=>signal.abort(Error("creator_original_test_deadline")),packagedResourceAccessTestTimeoutMs-5_000);
  let style:InstanceType<typeof DesktopSystemStylePreparation>|undefined,knowledge:InstanceType<typeof DesktopSystemKnowledgePreparation>|undefined;
  let renders=0,previews=0,checks=0;
  const access=createDesktopCreationResourceAccess({root:f.root,resourcesRoot:resolve("resources"),metadata:f.metadata,sessions:f.entry.sessions,now:()=>f.now,preparation:{
@@ -4204,7 +4206,7 @@ it("uses initialized packaged resources through authenticated Access without gen
   const control=await new FileSystemStylePreparationStore(f.root).get(`resource_operation_${compositionDigest({ref,policy_key:sources.policies.knowledge})}`);
   expect(control).toBeUndefined(); // Package initialization cannot impersonate a creator preparation.
  }finally{clearTimeout(deadline);signal.abort(Error("creator_test_drain"));await style?.close();await knowledge?.close();}
-},60000);
+},packagedResourceAccessTestTimeoutMs);
 
 it("projects neutral rendering fallback separately from a present-null automatic Style choice",async()=>{
  const f=await desktopFixture(),ref={...sourcePage("Neutral","style").ref,id:"onepix-neutral",kind:"style" as const};

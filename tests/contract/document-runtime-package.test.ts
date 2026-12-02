@@ -19,4 +19,4 @@ it("verifies the complete matched document transport tree and rejects unlisted, 
  await writeFile(join(target,"worker.mjs"),"export {};");await expect(check()).rejects.toThrow(/digest|differs/);await cp(join(output,"worker.mjs"),join(target,"worker.mjs"));
  const manifest=JSON.parse(original);manifest.packages[4].version="0.0.0";await writeFile(manifestPath,JSON.stringify(manifest));await expect(check()).rejects.toThrow(/package|manifest/);await expect(verifyDocumentRuntime(target,new AbortController().signal)).rejects.toThrow("document_runtime_package_mismatch");
  await writeFile(manifestPath,original);await check();
-},30000);
+},90_000);

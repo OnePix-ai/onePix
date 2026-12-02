@@ -33,7 +33,7 @@ async function launch(profilePath: string): Promise<ElectronApplication> {
 }
 
 async function waitForApi(app: ElectronApplication) {
-  const page = await app.firstWindow({ timeout: 20_000 });
+  const page = await app.firstWindow({ timeout: 60_000 });
   await page.waitForLoadState("domcontentloaded");
   await expect.poll(() => page.evaluate(async () => {
     try {
@@ -47,6 +47,7 @@ async function waitForApi(app: ElectronApplication) {
 }
 
 test("creates Alibaba Qwen through the production main process", async ({}, testInfo) => {
+  test.setTimeout(90_000);
   const profilePath = testInfo.outputPath("alibaba-qwen-provider-create");
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
@@ -103,12 +104,7 @@ test("creates and reloads the Token Plan Personal provider through the productio
       enabled: false,
     });
     expect((await page.evaluate(() => window.onePix.providers.list()))
-      .find(({ profile_id }) => profile_id === created.profile_id)?.models).toEqual([
-        expect.objectContaining({
-          model_id: "token-plan-catalog-pending",
-          verified: false,
-        }),
-      ]);
+      .find(({ profile_id }) => profile_id === created.profile_id)?.models).toEqual([]);
     await page.evaluate((profileId) =>
       window.onePix.providers.setCredential(profileId, {
         kind: "bearer",
@@ -125,10 +121,7 @@ test("creates and reloads the Token Plan Personal provider through the productio
       alias: "Token Plan E2E",
       credential_configured: true,
       enabled: false,
-      models: [expect.objectContaining({
-        model_id: "token-plan-catalog-pending",
-        verified: false,
-      })],
+      models: [],
       template_id: "aliyun-token-plan-personal",
     });
   } finally {

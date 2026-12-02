@@ -677,6 +677,35 @@ describe("media-resources FFmpeg audited supply chain", () => {
     expect(source).not.toMatch(/\b(?:TODO|TBD|placeholder)\b/iu);
   });
 
+  it("publishes audited ZIP contents with private local permissions", async () => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-ffmpeg-zip-"));
+    const destination = join(root, "destination");
+    const expectedExecutables = ["bin/ffmpeg", "bin/ffprobe"];
+    try {
+      const archive = await writeZipFixture(root, "reviewed build", [
+        { name: "bin/", data: "", externalAttributes: 0o040755 << 16 },
+        { name: "bin/ffmpeg", data: "ffmpeg bytes", externalAttributes: 0o100755 << 16 },
+        { name: "bin/ffprobe", data: "ffprobe bytes", externalAttributes: 0o100755 << 16 },
+        { name: "NOTICE.txt", data: "reviewed notice" },
+      ]);
+      const result = await extractAuditedZip(archive, destination, {
+        expectedExecutables,
+      });
+      expect(result.executablePaths).toEqual(expectedExecutables);
+      expect(await readFile(join(destination, "bin", "ffmpeg"), "utf8")).toBe("ffmpeg bytes");
+      expect(await readFile(join(destination, "bin", "ffprobe"), "utf8")).toBe("ffprobe bytes");
+      expect(await readFile(join(destination, "NOTICE.txt"), "utf8")).toBe("reviewed notice");
+      expect((await readdir(root)).sort()).toEqual(["destination", "reviewed-build.zip"]);
+      if (process.platform !== "win32") {
+        expect((await stat(join(destination, "bin"))).mode & 0o777).toBe(0o700);
+        expect((await stat(join(destination, "bin", "ffmpeg"))).mode & 0o777).toBe(0o700);
+        expect((await stat(join(destination, "NOTICE.txt"))).mode & 0o777).toBe(0o600);
+      }
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
+  });
+
   it("rejects every malicious ZIP before publishing extracted files", async () => {
     for (const fixture of maliciousZipCases) {
       const root = await mkdtemp(join(tmpdir(), "onepix-ffmpeg-zip-"));

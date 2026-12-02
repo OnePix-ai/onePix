@@ -784,31 +784,31 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:generic/onepix-fs-guard@0.1.0
 - SHA-256: 59cc39512f68226cb94f8d14fc70e56d6b04d41ba39c7cf8d77c63e24e70842a
 
-## @hono/node-server 2.0.12
-
-- License: MIT
-- Identity: pkg:npm/%40hono/node-server@2.0.12
-- Source: https://registry.npmjs.org/@hono/node-server/-/node-server-2.0.12.tgz
-- SHA-512: 796a5062bebbb6a24b79a49497443e4eabae61f51d4e26e9389954315d857d43fbf8aa820b94ee7e7c279572fa9a86d90496c601845ded9bc404309b2c89e386
-
 ## @hono/node-server 2.1.5
 
 - License: MIT
 - Identity: pkg:npm/%40hono/node-server@2.1.5
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
-## @modelcontextprotocol/sdk 1.30.0
+## @hono/node-server 2.1.6
 
 - License: MIT
-- Identity: pkg:npm/%40modelcontextprotocol/sdk@1.30.0
-- Source: https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.30.0.tgz
-- SHA-512: c4a77c388ce5a8dcdca9c36e98601aea0f8f5b69230f9beba5c28e9df95d0143cfde3ee59ea30fc254d7426f2017e5301fbdb3d25a9a45b8ebf61a86cf47884c
+- Identity: pkg:npm/%40hono/node-server@2.1.6
+- Source: https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.6.tgz
+- SHA-512: a7f287f4c9df35cb26dec47ac7894d826e63f9037812df2cacaade765f4365f5e2c99d54437690d9856914b6ea92d60de4923e0c1f9564528cd8fa84e612ca8d
 
 ## @modelcontextprotocol/sdk 1.32.0
 
 - License: MIT
 - Identity: pkg:npm/%40modelcontextprotocol/sdk@1.32.0
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## @modelcontextprotocol/sdk 1.32.2
+
+- License: MIT
+- Identity: pkg:npm/%40modelcontextprotocol/sdk@1.32.2
+- Source: https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.2.tgz
+- SHA-512: 496b15b47ff4bd42d2412b6867ac711f62b4f4b8bc7d7613302eb865ea2009da59dd74a2d5e08f381c95d4ea6e271b88dce7261e1a2c0d66328a2d3bb693ec2f
 
 ## @napi-rs/canvas-android-arm64 1.0.9
 
@@ -1112,12 +1112,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz
 - SHA-512: 00aa5a6251e7f2de1255b3870b2f9be7e28a82f478bebb03f2f6efadb890269b3b7ca0d3923903af2ea38b4ad42630b49336cd78f2f0cf1abc8b2a68e35a9e58
 
-## body-parser 2.3.0
+## body-parser 2.4.0
 
 - License: MIT
-- Identity: pkg:npm/body-parser@2.3.0
-- Source: https://registry.npmjs.org/body-parser/-/body-parser-2.3.0.tgz
-- SHA-512: d9c1a626ea5a36083e414c152c0b9c0ee5aea0c67a117f621c346cc19e65b0d6049b03da4649cc3c22d9cf4ef24f356affcde9e28ff0cdb0d96c1ad3bc619323
+- Identity: pkg:npm/body-parser@2.4.0
+- Source: https://registry.npmjs.org/body-parser/-/body-parser-2.4.0.tgz
+- SHA-512: 21f93529c2ebc5a1add6871c41a81034534d3aa46dd4b16e7a11271c7cc1f19e9c460231454d5305a888b14882740fa0cb93cbed8d485f7d4334a9119b1b578d
 
 ## brace-expansion 5.0.12
 
@@ -1262,6 +1262,13 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/content-type@2.0.0
 - Source: https://registry.npmjs.org/content-type/-/content-type-2.0.0.tgz
 - SHA-512: 8ff3bf77b19c642c8d97bfe1c1901beb4eabcea932bda0dcb4b99c91bc4bcc7bc50734c91ee1847687404dc3f7c884680eb2c790801326ebf36c5969fe48b671
+
+## content-type 2.1.0
+
+- License: MIT
+- Identity: pkg:npm/content-type@2.1.0
+- Source: https://registry.npmjs.org/content-type/-/content-type-2.1.0.tgz
+- SHA-512: 9a3ed43d71348daa9a3acba435945411f122d8070bec2fefc26c1c1d5d0ef7b78ed44d69c4166eca3959af1e6c79368d060d54ebea37e70a5adf941f71cfbb6a
 
 ## cookie-signature 1.2.2
 
@@ -1528,18 +1535,13 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz
 - SHA-512: 7f7a90f68432f63d808417bf1fd542f75c0b98a042094fe00ce9ca340606e61b303bb04b2a3d3d1dce4760dcfd70623efb19690c22200da8ad56cd3701347ce1
 
-## fast-uri 3.1.3
-
-- License: BSD-3-Clause
-- Identity: pkg:npm/fast-uri@3.1.3
-- Source: https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.3.tgz
-- SHA-512: 8bbd0bc0659476e5eace270a5d6b21a28abeb162f52b7594539aca64d1bfd22ddad4e4a85f71ea847e566d6c139aa59fa2be2ead46a418f89141c95e4594f03a
-
 ## fast-uri 3.1.9
 
 - License: BSD-3-Clause
 - Identity: pkg:npm/fast-uri@3.1.9
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Source: https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.9.tgz
+- SHA-512: 852ff45addd86b4e37a0a5ecd2c231acca4a4084d784c2c8ad500a2978b8828cc60bdbfb6115959d7219ce334f4ced3633d05dc4b096a8ad7245780dce257225
 
 ## fd-slicer 1.1.0
 
@@ -1658,18 +1660,18 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/hast-util-whitespace/-/hast-util-whitespace-3.0.0.tgz
 - SHA-512: f3c254374ea2a4bc2c9eff9d567f8e2183af02ebc1332fd0a22e8eee6407c5d3d7a63cbe09deb14645b0bb1ec328efb8b1820bb4b05120a82c7694b681073bab
 
-## hono 4.13.0
-
-- License: MIT
-- Identity: pkg:npm/hono@4.13.0
-- Source: https://registry.npmjs.org/hono/-/hono-4.13.0.tgz
-- SHA-512: 8e1ba7bdf1d6c5dec9e4415f4a01f8c6c609cd27bf95fa9b502c62cb279a41ab14b177841d7b7356277eec438607273926715adb749214bdd8d9157fcf54fe79
-
 ## hono 4.13.12
 
 - License: MIT
 - Identity: pkg:npm/hono@4.13.12
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## hono 4.13.16
+
+- License: MIT
+- Identity: pkg:npm/hono@4.13.16
+- Source: https://registry.npmjs.org/hono/-/hono-4.13.16.tgz
+- SHA-512: 00e2ce121beb57e887f76c570a716bff9fb72a33ca708df13fadd726d5f9b290279339cf7478a3948b144e98bbffd1215aaad309e930e5ce738752be62c570ec
 
 ## html-url-attributes 3.0.1
 
@@ -1725,18 +1727,18 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/inline-style-parser/-/inline-style-parser-0.2.7.tgz
 - SHA-512: 35bd9cb4ec8d47c0ea4284743b0446f79b8d5880b40b594281fe4d6b3e47e898bbd8a67c39c1592f3d8fe6c360c25ca827c6227f5d6832e62ce690506bce9cb0
 
-## ip-address 10.4.0
-
-- License: MIT
-- Identity: pkg:npm/ip-address@10.4.0
-- Source: https://registry.npmjs.org/ip-address/-/ip-address-10.4.0.tgz
-- SHA-512: a122bde86ae6dda3fa3ab4b6eb7c55c5b3431952fbaf306d61da46aa50c6f2241da1e9c3a13b3f9e4922f837e561b00413c5e5ea8e58c61c65acabc8de7a8a5d
-
 ## ip-address 10.7.2
 
 - License: MIT
 - Identity: pkg:npm/ip-address@10.7.2
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+
+## ip-address 10.7.4
+
+- License: MIT
+- Identity: pkg:npm/ip-address@10.7.4
+- Source: https://registry.npmjs.org/ip-address/-/ip-address-10.7.4.tgz
+- SHA-512: 0d604c2b278cdb90fbd27ac889392042d879f7f1be9da28e4dea7a86e17d8fe1a678adc3303eb466fc60e5de6a427cfedfc007828bba79a9f62c4097fa5aca0e
 
 ## ipaddr.js 1.9.1
 
@@ -1845,12 +1847,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/jpeg-js@0.4.4
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
-## js-yaml 4.3.0
+## js-yaml 4.3.2
 
 - License: MIT
-- Identity: pkg:npm/js-yaml@4.3.0
-- Source: https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.0.tgz
-- SHA-512: d6d77bf3c6809e7679aaced5d90211975a308ed6296cab7be3d637c5abaa420c0820617fc575b3d70313101c793b72cade55cb56ea973dd3f18f6068147696f5
+- Identity: pkg:npm/js-yaml@4.3.2
+- Source: https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.2.tgz
+- SHA-512: 48534ebd227e0e07fff409fdd38631f828129483c2908a5aa38aa8e7596979edb94c845e8dd1f7ae1478119306a0dc77fd33f73bec335ae893165e2ca9b96dcc
 
 ## json-dup-key-validator 1.0.3
 
@@ -2529,12 +2531,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/proxy-from-env@2.1.0
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
-## qs 6.15.3
+## qs 6.16.1
 
 - License: BSD-3-Clause
-- Identity: pkg:npm/qs@6.15.3
-- Source: https://registry.npmjs.org/qs/-/qs-6.15.3.tgz
-- SHA-512: 3bd825df30a5e61e5b970d4a194cd02a1039a145d297caf0508339a344b79c25cc9624afcb90f3c7bfc325c23e4b08080aff889de499c21061d684b210703bd4
+- Identity: pkg:npm/qs@6.16.1
+- Source: https://registry.npmjs.org/qs/-/qs-6.16.1.tgz
+- SHA-512: e4fc7a27badf1c1006521350ddeb3863370e741070d120dc56d4e126697845d9cac38b4ab367a903490f67e2bc5fe5a21e4b53f7744755c43fdf29b96930a0b6
 
 ## range-parser 1.3.0
 
@@ -3009,8 +3011,13 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - License: MIT
 - Identity: pkg:npm/ws@8.21.0
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/ws/-/ws-8.21.0.tgz
-- SHA-512: 56ca76f1bec345c8a6150bebaaed967a4df3d626310c25aa1d807c42c9e4fd2e117da090ccf18fc8136e563255ddc77a5222ad52da7ab0d33bee05afcdc087fa
+
+## ws 8.23.1
+
+- License: MIT
+- Identity: pkg:npm/ws@8.23.1
+- Source: https://registry.npmjs.org/ws/-/ws-8.23.1.tgz
+- SHA-512: d6bcd60d237434e8b7b69c201ec404c63591a0a506b630a427681945a691b738582dba0ccad388f698fd3d4ef20a0637edabaa75de0ec8ba1f6436e47ae6663c
 
 ## wsl-utils 0.3.1
 

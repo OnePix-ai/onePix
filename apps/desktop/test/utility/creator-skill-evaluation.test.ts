@@ -69,7 +69,22 @@ async function fixture(options:{waiting?:boolean;v2?:boolean;replay?:boolean;unk
   const mutation:ResourceMutationContext={...execution.access,operation_id:execution.resource_operation_id!,timestamp:execution.action.timestamp};
   return frames.run({execution,signal:context.signal},async()=>unwrapResource(await owner.mutate(mutation,input)));
  }}]});
- return {root,entry,id,outcomes,model,counts:()=>({generated,allocated,replays}),run:async()=>{const timer=setTimeout(()=>controller.abort(Error("Bounded test execution expired")),150_000);try{if(reviewing){await entry.controller.send({task_session_id:id,event_id:"original-review",text:"Review this work first"});expect((await entry.controller.continue({task_session_id:id,continuation_id:"one",model_call_limit:8,tool_call_limit:8,signal})).status).toBe("awaiting_review");reviewing=false;}await entry.controller.send({task_session_id:id,event_id:"message-one",text:"Test my saved writing skill"});return await entry.controller.continue({task_session_id:id,continuation_id:"one",model_call_limit:options.limit??8,tool_call_limit:8,signal});}finally{clearTimeout(timer);}},close:()=>{controller.abort();return rm(root,{recursive:true,force:true});}};
+ const run=async()=>{
+  const timer=setTimeout(()=>controller.abort(Error("Bounded test execution expired")),150_000);
+  try{
+   if(reviewing){
+    await entry.controller.send({task_session_id:id,event_id:"original-review",text:"Review this work first"});
+    const review=await entry.controller.continue({task_session_id:id,continuation_id:"one",model_call_limit:8,tool_call_limit:8,signal});
+    const diagnostics=review.status==="awaiting_review"?undefined:(await entry.journal.page(id,{limit:100})).items
+      .filter(event=>["action.observation","model.failure","continuation.yield"].includes(event.payload.type));
+    expect(review.status,JSON.stringify({review,diagnostics})).toBe("awaiting_review");
+    reviewing=false;
+   }
+   await entry.controller.send({task_session_id:id,event_id:"message-one",text:"Test my saved writing skill"});
+   return await entry.controller.continue({task_session_id:id,continuation_id:"one",model_call_limit:options.limit??8,tool_call_limit:8,signal});
+  }finally{clearTimeout(timer);}
+ };
+ return {root,entry,id,outcomes,model,counts:()=>({generated,allocated,replays}),run,close:()=>{controller.abort();return rm(root,{recursive:true,force:true});}};
 }
 it("uses original creator model, actual task and shared claims; reconstruction reads original calls",async()=>{const f=await fixture({limit:3});try{const run=await f.run();expect(run).toMatchObject({status:"yielded"});expect(f.outcomes,JSON.stringify((await f.entry.journal.page(f.id,{limit:100})).items)).not.toHaveLength(0);expect(f.counts(),JSON.stringify({outcomes:f.outcomes,events:(await f.entry.journal.page(f.id,{limit:100})).items.filter(e=>["action.observation","model.failed"].includes(e.payload.type))})).toEqual({generated:2,allocated:1,replays:1});expect(f.outcomes[0]).toMatchObject({status:"ok",value:{state:"completed",cases:[{checks:[{passed:true}]}]}});const events=(await f.entry.journal.page(f.id,{limit:100})).items;expect(events.filter(e=>e.payload.type==="auxiliary.model.reserve")).toHaveLength(2);expect(f.model.state.restored.every(value=>(value as {snapshot:{revision:number}}).snapshot.revision===1)).toBe(true);}finally{await f.close();}},180000);
 it("keeps unknown original provider dispatch reserved without restart resubmission",async()=>{const f=await fixture({unknown:true});try{await f.run();expect(f.counts()).toEqual({generated:1,allocated:1,replays:1});expect(f.outcomes[0]).toMatchObject({status:"ok",value:{state:"pending"}});}finally{await f.close();}},180000);
@@ -86,4 +101,19 @@ it("rejects existing attempt replay without repairing removed auxiliary metadata
  }finally{await f.close();}
 },180000);
 
-for(const v2 of [false,true])it(`validates a real Skill in the original waiting conversation with v2=${v2}`,async()=>{const f=await fixture({waiting:true,v2,replay:false});try{await f.run();expect(f.counts(),JSON.stringify({outcomes:f.outcomes,events:(await f.entry.journal.page(f.id,{limit:100})).items.filter(e=>["action.observation","model.failed"].includes(e.payload.type))})).toEqual({generated:2,allocated:1,replays:0});expect(f.outcomes[0]).toMatchObject({status:"ok",value:{state:"completed"}});expect((await f.entry.sessions.get(f.id))?.session.pending_review).toBeDefined();}finally{await f.close();}},v2?110000:90000);
+// Both policy versions cold-build the packaged index before the original review and evaluation.
+for (const v2 of [false, true]) {
+  it(`validates a real Skill in the original waiting conversation with v2=${v2}`, async () => {
+    const f = await fixture({ waiting: true, v2, replay: false });
+    try {
+      await f.run();
+      const events = (await f.entry.journal.page(f.id, { limit: 100 })).items
+        .filter(event => ["action.observation", "model.failed"].includes(event.payload.type));
+      expect(f.counts(), JSON.stringify({ outcomes: f.outcomes, events })).toEqual({ generated: 2, allocated: 1, replays: 0 });
+      expect(f.outcomes[0]).toMatchObject({ status: "ok", value: { state: "completed" } });
+      expect((await f.entry.sessions.get(f.id))?.session.pending_review).toBeDefined();
+    } finally {
+      await f.close();
+    }
+  }, 240_000);
+}

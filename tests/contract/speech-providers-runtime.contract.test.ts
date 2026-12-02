@@ -80,6 +80,7 @@ describe("Speech providers runtime contract", () => {
   });
 
   it("pins the selected ws runtime and exact MIT source evidence", async () => {
+    const version = "8.23.1";
     const desktopPackage = JSON.parse(await readFile(
       join(repositoryRoot, "apps", "desktop", "package.json"),
       "utf8",
@@ -100,19 +101,19 @@ describe("Speech providers runtime contract", () => {
       "utf8",
     );
 
-    expect(desktopPackage.dependencies.ws).toBe("8.21.0");
+    expect(desktopPackage.dependencies.ws).toBe(version);
     expect(desktopPackage.devDependencies["@types/ws"]).toBe("8.18.1");
     expect(desktopPackage.dependencies).not.toHaveProperty("msedge-tts");
     expect(source).toEqual({
-      integrity: "sha512-Vsp28b7DRcimFQvrqu2Wek3z1iYxDCWqHYB8Qsnk/S4RfaCQzPGPyBNuVjJV3cd6UiKtUtp6sNM77gWvzcCH+g==",
+      integrity: "sha512-1rzWDSN0NOi3tpwgHsQExjWRoKUGtjCkJ2gZRaaRtzhYLboMytOI9pj9PU7yCgY37auqdd4OyLofZDbkeuZmPA==",
       license: "MIT",
       package: "ws",
       repository: "https://github.com/websockets/ws",
-      source: "https://registry.npmjs.org/ws/-/ws-8.21.0.tgz",
-      version: "8.21.0",
+      source: `https://registry.npmjs.org/ws/-/ws-${version}.tgz`,
+      version,
     });
     expect(license).toContain("Permission is hereby granted, free of charge");
-    expect(notice).toContain("Version: 8.21.0");
+    expect(notice).toContain(`Version: ${version}`);
     expect(notice).toContain("MIT");
   });
 

@@ -7,7 +7,16 @@ artifactName: ${productName}-${version}-${os}-${arch}-unsigned.${ext}
 publish: null
 
 mac:
-  identity: null
+  identity: "-"
+  hardenedRuntime: false
+  notarize: false
+  timestamp: none
+  # The outer app seal covers these files. Preserve pinned bytes and the
+  # native helper signature already recorded by afterPack.
+  signIgnore:
+    - '/Contents/Resources/ffmpeg/(ffmpeg|ffprobe)$'
+    - '/Contents/Resources/document-runtime/canvas\.node$'
+    - '/Contents/Resources/native/onepix-fs-guard/onepix-fs-guard$'
   target:
     - target: dmg
     - target: zip

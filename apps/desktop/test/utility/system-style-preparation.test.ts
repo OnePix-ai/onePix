@@ -83,12 +83,12 @@ it.each(["human-short", "scene-long-zh", "short-drama-presentation"] as const)("
  }
 },360000);
 
-it("builtin style: effective source does not require a preview",async()=>{
+it("builtin style: effective source does not require a preview",async({signal})=>{
  const h={root:await mkdtemp(join(tmpdir(),"onepix-style-source-"))};let owner:preparation.DesktopSystemStylePreparation|undefined;
  try{
   const root=join(h.root,"owners"),tasksRoot=join(h.root,"tasks"),clock={now:()=>new Date("2026-10-22T00:00:00Z")};
   const tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),checkpoints=new FsCheckpointStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot);
-  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),now:()=>clock.now().toISOString(),signal:new AbortController().signal,policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
+  const sources=await createDesktopCreationResourceSources({root,resourcesRoot:resolve("resources"),now:()=>clock.now().toISOString(),signal,deferredKnowledgeSignal:signal,policyKeys:{knowledge:"a".repeat(64),style:"b".repeat(64),skill:"c".repeat(64)}});
   const run={schema_version:1 as const,task_id:taskId,pipeline_id:"standard" as const,pipeline_version:"1.0.0" as const,origin:{kind:"standalone" as const},provider_invocation_scope:"direct" as const,status:"running" as const,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString()};
   await tasks.saveRun(run);await workspaces.create({schema_version:1,task_id:taskId,display_title:"Source ready",output_policy:"global",created_at:run.created_at,updated_at:run.created_at});
   const input=createStandardInput({schema_version:2,mode:"fixed",text:"Local source",visual:{mode:"none"},text_selection:{model_id:"fixture",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture"},authoring:{schema_version:1,narration:false,visual_kind:"image"}},{defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)})});
@@ -107,4 +107,4 @@ it("builtin style: effective source does not require a preview",async()=>{
   expect(plan.shots[0]?.slots.layout.ref).toEqual(plan.task_slots.layout.ref);expect(render).not.toHaveBeenCalled();
   await checkpoints.save({...checkpoint,request_sha256:"f".repeat(64)});await expect(owner.prepare(taskId,new AbortController().signal)).rejects.toThrow("request_mismatch");
  }finally{await owner?.close();await rm(h.root,{recursive:true,force:true});}
-});
+},120_000);

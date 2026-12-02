@@ -127,7 +127,7 @@ describe("ReleaseHardening deterministic release inventory", () => {
     expect(identities).toContain(`pkg:npm/%40onepix/desktop@${desktopPackage.version}`);
     expect(identities).toContain("pkg:npm/%40onepix/application@0.1.0");
     expect(identities).toContain("pkg:npm/electron@43.8.13");
-    expect(identities).toContain("pkg:npm/ws@8.21.0");
+    expect(identities).toContain("pkg:npm/ws@8.23.1");
     expect(identities).toContain("pkg:generic/ffmpeg@8.0.1");
     expect([...identities].some((identity) => identity.startsWith("file:font/")))
       .toBe(true);
@@ -155,14 +155,24 @@ describe("ReleaseHardening deterministic release inventory", () => {
     expect(vendors).toHaveLength(80);
     expect(vendors).toEqual(expect.arrayContaining([
       expect.objectContaining({ "bom-ref": "pkg:npm/cross-spawn@7.1.0" }),
-      expect.objectContaining({ "bom-ref": "pkg:npm/ws@8.21.0" }),
       expect.objectContaining({
         "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.0",
         hashes: [],
       }),
     ]));
-    expect(vendors.filter(({ "bom-ref": ref }) => ref === "pkg:npm/ws@8.21.0"))
-      .toHaveLength(1);
+    const websocketComponents = sbom.components.filter(({ name }) => name === "ws");
+    expect(websocketComponents).toHaveLength(2);
+    expect(websocketComponents).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        "bom-ref": "pkg:npm/ws@8.21.0",
+        hashes: [],
+        properties: [{ name: "onepix:kind", value: "npm-vendored" }, bundledIn],
+      }),
+      expect.objectContaining({
+        "bom-ref": "pkg:npm/ws@8.23.1",
+        properties: [{ name: "onepix:kind", value: "npm" }],
+      }),
+    ]));
     expect(notices_bytes).toContain(`- Bundled in: ${bundledIn.value}`);
   });
 

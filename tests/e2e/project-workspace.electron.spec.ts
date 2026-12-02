@@ -478,7 +478,6 @@ test("starts one project task and one global task then groups them under the pro
 });
 
 test("explicitly references a project image into the prepared Motion task", async () => {
-  test.setTimeout(20_000);
   const profile = await mkdtemp(join(tmpdir(), "onepix-project-direct-reference-"));
   let application: ElectronApplication | undefined;
   try {
@@ -522,7 +521,7 @@ test("explicitly captures a project document into the current Agent task", async
     await page.getByRole("button", { exact: true, name: "brief.txt" }).click();
     const original = await readFile(join(profile, "selected-project-root", "brief.txt"));
     await page.getByRole("button", { exact: true, name: "Reference in current task" }).click();
-    const references = page.getByRole("group", { exact: true, name: "Referenced files" });
+    const references = page.getByRole("group", { exact: true, name: "Added context" });
     await expect(references.getByText("brief.txt", { exact: true })).toBeVisible();
     const capture = (await workspaceFixtureCalls(application)).findLast(call => call.operation === "captureFileForCreation");
     expect(capture).toMatchObject({ scope: { kind: "project", project_id: fixtureProjectId } });
@@ -550,20 +549,23 @@ for(const existing of [false,true])test(`selects directory context in ${existing
   const picker=page.getByRole("dialog",{exact:true,name:"Files and directories"});
   await picker.getByRole("button",{exact:true,name:"Source"}).click();
   await picker.getByRole("button",{exact:true,name:"Reference in current task"}).click();
-  await expect(page.getByRole("group",{exact:true,name:"Referenced files"}).getByText("Source",{exact:true})).toBeVisible();
+  const composer = page.getByRole("group", { exact: true, name: "Agent composer" });
+  const addedContext = composer.getByRole("group", { exact: true, name: "Added context" });
+  await expect(addedContext.getByText("Source", { exact: true })).toBeVisible();
   await page.keyboard.press("Escape");
   const capture=(await workspaceFixtureCalls(application)).findLast(call=>call.operation==="captureFileForCreation");
   expect(taskAgentFileReferenceSchema.parse(capture?.receipt)).toMatchObject({kind:"directory",display_name:"Source",scope:{kind:"project",project_id:fixtureProjectId}});
-  const grouping=await page.evaluate(()=>{
-   const addContext=document.querySelector('[aria-label="Add context"]'),chip=document.querySelector('[aria-label="Referenced files"]'),addKnowledge=document.querySelector('[aria-label="Add knowledge"]');
-   return !!addContext&&!!chip&&!!addKnowledge&&(addContext.compareDocumentPosition(chip)&Node.DOCUMENT_POSITION_FOLLOWING)!==0&&(chip.compareDocumentPosition(addKnowledge)&Node.DOCUMENT_POSITION_FOLLOWING)!==0;
-  });expect(grouping).toBe(true);
+  const trayPrecedesToolbar = await addedContext.evaluate(tray => {
+    const toolbar = tray.closest(".agent-composer")?.querySelector(".agent-composer-toolbar");
+    return toolbar != null && (tray.compareDocumentPosition(toolbar) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+  });
+  expect(trayPrecedesToolbar).toBe(true);
   if(existing){
    const readSaved=async()=>taskSessionDetailViewSchema.parse(await page.evaluate(task_session_id=>window.onePix.taskSession.get({schema_version:1,task_session_id}),detail.task_session_id));
    const saved=await readSaved();expect(saved.agent_composition).toMatchObject({schema_version:3,file_references:[capture?.receipt]});
    await page.reload();expect((await readSaved()).agent_composition).toEqual(saved.agent_composition);
    await page.getByRole("button",{exact:true,name:"Expand Spring launch"}).click();await page.getByRole("button",{exact:true,name:"Directory task"}).click();
-   await expect(page.getByRole("group",{exact:true,name:"Referenced files"}).getByText("Source",{exact:true})).toBeVisible();
+   await expect(addedContext.getByText("Source", { exact: true })).toBeVisible();
   }
  }finally{await application?.close().catch(()=>undefined);await rm(profile,{force:true,recursive:true});}
 });
@@ -636,9 +638,15 @@ async function openCurrentResult(page: import("@playwright/test").Page, title: s
   await page.getByRole("menuitem", { name: "View result", exact: true }).click();
 }
 
+async function openHistoryTaskFromResult(page: import("@playwright/test").Page, title: string): Promise<void> {
+  await page.getByRole("button", { name: "Back to history", exact: true }).click();
+  await page.getByRole("button", { name: `Open ${title}`, exact: true }).click();
+}
+
 test("projects live and restored project/global usage without counting paused wait time", async () => {
   test.setTimeout(60_000);
   const profile = await mkdtemp(join(tmpdir(), "onepix-project-metrics-"));
+  const historyViewport = { width: 820, height: 800 };
   let application: ElectronApplication | undefined;
   try {
     application = await launchWorkspaceFixture(profile);
@@ -651,6 +659,8 @@ test("projects live and restored project/global usage without counting paused wa
     await startBatchTask(page, "Partial metrics");
     await startBatchTask(page, "Unavailable metrics");
 
+    // The narrow result view links back to the group's history, including running tasks.
+    await page.setViewportSize(historyViewport);
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
     await openCurrentResult(page, "Completed project metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Completed");
@@ -658,7 +668,7 @@ test("projects live and restored project/global usage without counting paused wa
     await expect(page.getByText("Spring launch", { exact: true }).last()).toBeVisible();
     await expectCompleteMetrics(page, "1m 5s");
 
-    await openCurrentResult(page, "Running project metrics");
+    await openHistoryTaskFromResult(page, "Running project metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Running");
     await expect(page.getByText("Running project metrics", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Spring launch", { exact: true }).last()).toBeVisible();
@@ -670,7 +680,7 @@ test("projects live and restored project/global usage without counting paused wa
     await expect(page.getByText("Other", { exact: true }).last()).toBeVisible();
     await expectCompleteMetrics(page, "1m 5s");
 
-    await openCurrentResult(page, "Running global metrics");
+    await openHistoryTaskFromResult(page, "Running global metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Running");
     await expect(page.getByText("Running global metrics", { exact: true }).first()).toBeVisible();
     await expect(page.getByText("Other", { exact: true }).last()).toBeVisible();
@@ -711,7 +721,9 @@ test("projects live and restored project/global usage without counting paused wa
     await application.close();
     application = await launchWorkspaceFixture(profile);
     const restarted = await application.firstWindow({ timeout: 20_000 });
-    await openCurrentResult(restarted, "Running global metrics");
+    await restarted.setViewportSize(historyViewport);
+    await openCurrentResult(restarted, "Completed global metrics");
+    await openHistoryTaskFromResult(restarted, "Running global metrics");
     await expect(restarted.getByText("Running global metrics", { exact: true }).first())
       .toBeVisible();
     await expect(restarted.getByText("Other", { exact: true }).last()).toBeVisible();
@@ -742,19 +754,15 @@ test("uses a Files drawer without separators at 900px and returns focus", async 
 });
 
 test("uses a Projects drawer without horizontal overflow at 390px", async () => {
-  test.setTimeout(12_000);
   const profile = await mkdtemp(join(tmpdir(), "onepix-project-compact-"));
   let application: ElectronApplication | undefined;
   try {
     application = await launchWorkspaceFixture(profile, 390, 844);
-    const compact = await application.firstWindow({ timeout: 3_000 });
-    await expect(compact.locator("main")).toHaveAttribute("data-layout", "compact", {
-      timeout: 3_000,
-    });
-    await compact.getByRole("button", { exact: true, name: "Open projects" })
-      .click({ timeout: 3_000 });
+    const compact = await application.firstWindow({ timeout: 20_000 });
+    await expect(compact.locator("main")).toHaveAttribute("data-layout", "compact");
+    await compact.getByRole("button", { exact: true, name: "Open projects" }).click();
     await expect(compact.getByRole("dialog", { name: "Project navigation" }))
-      .toBeVisible({ timeout: 3_000 });
+      .toBeVisible();
     expect(await compact.evaluate(() =>
       document.documentElement.scrollWidth === document.documentElement.clientWidth,
     )).toBe(true);

@@ -1,6 +1,6 @@
 {
   "name": "onepix",
-  "version": "0.1.0-rc.13",
+  "version": "0.1.0-rc.14",
   "private": true,
   "description": "onePix / 一素 - Agent-ready desktop video creation",
   "license": "Apache-2.0",
@@ -167,7 +167,6 @@
     "electron-builder": "26.15.3",
     "electron-vite": "5.0.0",
     "esbuild": "0.28.1",
-    "extract-zip": "2.0.1",
     "happy-dom": "21.0.4",
     "json-dup-key-validator": "1.0.3",
     "pngjs": "7.0.0",
@@ -178,7 +177,8 @@
     "typescript": "7.0.2",
     "vite": "7.3.7",
     "vitest": "4.1.12",
-    "ws": "8.21.0",
+    "ws": "8.23.1",
+    "yauzl": "3.4.0",
     "yaml": "2.9.0"
   },
   "dependencies": {

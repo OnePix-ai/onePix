@@ -1,15 +1,40 @@
 import { ToolRegistry } from "@onepix/tools";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { unwrapResource } from "@onepix/application";
 import { taskSessionSchema, type ResourceScope, type ResourceRevisionRef, type CreationStage } from "@onepix/domain";
 import { SkillResourceOwner, StyleResourceOwner } from "@onepix/library-management";
 import { createDesktopCreationResourceSources } from "../../src/utility/resources/sources.js";
 import { loadCreationResources } from "../../src/utility/task-session/creation-resources.js";
+
+// These owner integration cases verify the actual packaged index via native leases.
+vi.setConfig({ testTimeout: 75_000 });
+
 const roots: string[] = [];
+let packagedSeedRoot: string;
+const openSources = (root: string, signal: AbortSignal) => createDesktopCreationResourceSources({
+  now: () => "2026-10-21T00:00:00Z",
+  signal,
+  root,
+  resourcesRoot: resolve("resources"),
+  policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) },
+});
+
+beforeAll(async () => {
+  packagedSeedRoot = await mkdtemp(join(tmpdir(), "onepix-creator-packaged-seed-"));
+  await openSources(packagedSeedRoot, AbortSignal.timeout(150_000));
+}, 180_000);
+afterAll(async () => {
+  try {
+    if (packagedSeedRoot) await rm(packagedSeedRoot, { recursive: true, force: true });
+  } finally {
+    vi.resetConfig();
+  }
+});
 afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
 const global = { kind: "global" } as const;
 const project = { kind: "project", project_id: `project_${"p".repeat(26)}` } as const;
@@ -67,7 +92,9 @@ it.each(["absent","unknown"] as const)("builtin style: verified source ignores o
 });
 async function fixture() {
  const root = await mkdtemp(join(tmpdir(), "onepix-creator-context-")); roots.push(root);
- const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge:"1".repeat(64), style:"2".repeat(64), skill:"3".repeat(64) } });
+ // Reopen an isolated copy of the verified package, as on a warm restart.
+ await cp(packagedSeedRoot, root, { recursive: true, mode: constants.COPYFILE_FICLONE });
+ const host = await openSources(root, new AbortController().signal);
  const owner = host.knowledge;
  let sequence=0;
  const access=(scope:ResourceScope=global)=>({actor:"user" as const,task_scope:scope,allow_global:true,operation_id:`resource_operation_context_${++sequence}`,timestamp:now});
@@ -306,11 +333,12 @@ it("builtin integration: oversized explicit selections report context_limit with
  const styles=headers.filter(item=>item.metadata.ref.kind==="style");
  const styleRef=(id:string)=>({...styles.find(item=>item.metadata.ref.id===id)!.metadata.ref,kind:"style" as const});
  const art=styles.find(item=>item.metadata.style_type==="art")!,camera=styles.find(item=>item.metadata.style_type==="camera")!;
- f.setTask({...f.task,agent_composition:{schema_version:3,source_selections:{
-  knowledge:headers.filter(item=>item.metadata.ref.kind==="knowledge").map(item=>({...item.metadata.ref,kind:"knowledge" as const})),
+ // Stay within the explicit selection contract and overflow the assembled prompt instead.
+ f.setTask(taskSessionSchema.parse({...f.task,agent_composition:{schema_version:3,source_selections:{
+  knowledge:headers.filter(item=>item.metadata.ref.kind==="knowledge").slice(0,32).map(item=>({...item.metadata.ref,kind:"knowledge" as const})),
   skills:headers.filter(item=>item.metadata.ref.kind==="skill").map(item=>({...item.metadata.ref,kind:"skill" as const})),
   style:{schema_version:1,preset:styleRef("onepix-neutral"),components:{layout:styleRef("onepix-neutral.layout"),brand:styleRef("onepix-neutral.brand"),art:{...art.metadata.ref,kind:"style"},camera:{...camera.metadata.ref,kind:"style"}}}
- }}});
+ }}}));
  await expect(f.load()).rejects.toThrow("context_limit");
 });
 

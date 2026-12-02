@@ -95,6 +95,32 @@ test("desktop configs place one target helper and manifest outside ASAR", async 
   assert.equal(release.linux.target[0].target, "AppImage");
 });
 
+test("macOS RC packages use an ad-hoc app seal and preserve reviewed Mach-O resources", async () => {
+  const rc = parseYaml(await readFile(join(root, "electron-builder.rc-test.yml"), "utf8"));
+  assert.equal(rc.mac.identity, "-");
+  assert.equal(rc.mac.hardenedRuntime, false);
+  assert.equal(rc.mac.notarize, false);
+  assert.equal(rc.mac.timestamp, "none");
+  const ignored = rc.mac.signIgnore.map(pattern => new RegExp(pattern, "u"));
+  const resources = "/tmp/onePix.app/Contents/Resources";
+  for (const path of [
+    "ffmpeg/ffmpeg",
+    "ffmpeg/ffprobe",
+    "document-runtime/canvas.node",
+    "native/onepix-fs-guard/onepix-fs-guard",
+  ]) {
+    assert.ok(ignored.some(pattern => pattern.test(`${resources}/${path}`)), path);
+  }
+  for (const path of [
+    "/tmp/onePix.app/Contents/MacOS/onePix",
+    "/tmp/onePix.app/Contents/Frameworks/Electron Framework.framework",
+    `${resources}/ffmpeg/other-helper`,
+    `${resources}/document-runtime/other.node`,
+  ]) {
+    assert.ok(!ignored.some(pattern => pattern.test(path)), path);
+  }
+});
+
 test("installed builder lifecycle signs Windows extra resources before afterPack and outer app signing", async () => {
   const require = createRequire(join(root, "apps/desktop/package.json"));
   const electronBuilderEntry = require.resolve("electron-builder");

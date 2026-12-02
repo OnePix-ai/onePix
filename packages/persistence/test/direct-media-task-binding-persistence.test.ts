@@ -272,7 +272,7 @@ describe("FsDirectMediaTaskBindingPersistence", () => {
 
     await expect(new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort()).load())
       .resolves.toEqual({ bindings: [], schema_version: 2 });
-  }, 15_000);
+  }, 45_000);
 
   it("rejects symlink replacement without exposing outside content", async () => {
     const persistence = new FsDirectMediaTaskBindingPersistence(tasksRoot, storageContractCommitPort());

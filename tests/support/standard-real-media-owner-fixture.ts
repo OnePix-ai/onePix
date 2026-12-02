@@ -75,6 +75,7 @@ export interface StandardRealMediaFixtureOptions {
   readonly runtime: VerifiedFfmpegRuntime;
   readonly clock: Clock;
   readonly fixtureVideoBytes: Uint8Array;
+  readonly fixtureVideoDurationSeconds?: number;
   readonly initializationSignal?: AbortSignal;
   /** Actual provider host for the provider suite; Media retains controlled local capabilities. */
   readonly provider?: UtilityProviderHost;
@@ -222,8 +223,18 @@ export async function createStandardRealMediaOwnerFixture(options: StandardRealM
     return result;
   } };
   const ids = createStandardRealMediaFixtureIds(layout.tasksRoot);
-  const sourceOwners = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:options.initializationSignal ?? new AbortController().signal, root: layout.agentRoot,
+  // Match the standalone host: validate system knowledge on use while retaining real resource owners.
+  const knowledgeController = new AbortController();
+  const deferredKnowledgeSignal = options.initializationSignal === undefined
+    ? knowledgeController.signal : AbortSignal.any([options.initializationSignal, knowledgeController.signal]);
+  const sourceOwners = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:options.initializationSignal ?? new AbortController().signal,
+    deferredKnowledgeSignal, root: layout.agentRoot,
     resourcesRoot: options.resourcesRoot, policyKeys: desktopCreationResourcePolicyKeys });
+  const closeKnowledge = async () => {
+    knowledgeController.abort(Error("Standard resource owner closed"));
+    await sourceOwners.settleKnowledge();
+  };
+  initializationClosers.push(closeKnowledge);
   options.initializationSignal?.throwIfAborted();
   const styles = new DesktopSystemStylePreparation({ root: layout.agentRoot, tasksRoot: layout.tasksRoot,
     resourcesRoot: options.resourcesRoot, managedPlaneRoot: layout.renderStylesRoot, sources: sourceOwners,
@@ -418,6 +429,7 @@ export async function createStandardRealMediaOwnerFixture(options: StandardRealM
   };
   const assembly = createUtilityStandardServices({ artifactStore: artifacts, bundleLoader,
     clock: options.clock, fixtureCapabilities: true, fixtureVideoBytes: options.fixtureVideoBytes, ids,
+    fixtureVideoDurationSeconds: options.fixtureVideoDurationSeconds,
     productionPhase: phase, composition: composition.fullPipeline, renderBridge: bridge,
     resourceBytes: { async resolve(reference, signal) { const actual = await resources.resolve(reference, signal); return { reference: actual.reference, bytes: actual.bytes }; } },
     runtimeResolver: async () => options.runtime, taskStore: tasks, templateCatalog: catalog,
@@ -513,7 +525,7 @@ export async function createStandardRealMediaOwnerFixture(options: StandardRealM
     await join(() => coordinator.interruptAll());
     await Promise.allSettled([...pending]);
     await join(() => coordinator.close()); await join(() => ownership.settle());
-    await join(() => styles.close()); await join(() => render.close());
+    await join(() => styles.close()); await join(closeKnowledge); await join(() => render.close());
     const started = renderLifecycle.filter(event => event.kind === "render_started").map(event => event.request_id).sort();
     const settled = renderLifecycle.filter(event => event.kind === "render_settled").map(event => event.request_id).sort();
     await join(async () => { assert.deepEqual(settled, started); assert.equal(renderLifecycle.filter(event => event.kind === "browser_closed").length, 1); });

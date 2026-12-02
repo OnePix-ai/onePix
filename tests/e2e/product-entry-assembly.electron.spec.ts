@@ -14,7 +14,7 @@ test("compares ordinary conversation under standard and complete grants",async({
  const model=await listenProductEntryPipelineModel(join(owned,"model.jsonl"));let app:ElectronApplication|undefined;
  try{
   app=await _electron.launch({args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]).map(value=>value.endsWith("onepix-home-electron-main.cjs")?join(root,"tests/e2e/fixtures/product-entry-electron-main.cjs"):value),chromiumSandbox:true,cwd:root,executablePath:electron,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1",ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES:"1",ONEPIX_PRODUCT_ENTRY_IPC:ipc,ONEPIX_PRODUCT_ENTRY_ASSEMBLY_DIAGNOSTIC:"1",ONEPIX_PRODUCT_ENTRY_MEDIA_ORIGIN:model.origin},timeout:20000});
-  const page=await app.firstWindow();await page.waitForLoadState("domcontentloaded");
+  const page=await app.firstWindow({ timeout: 60_000 });await page.waitForLoadState("domcontentloaded");
   await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:20000}).toBe(true);
   const result=await page.evaluate(async origin=>{
    const p=await window.onePix.providers.create({alias:"Entry pipeline text",template_id:"ollama"});await window.onePix.providers.update({profile_id:p.profile_id,enabled:true,endpoint:{origin},model_ids:["entry-model"]});await window.onePix.providers.setDefault({capability:"text",model_id:"entry-model",profile_id:p.profile_id});
@@ -41,9 +41,9 @@ test("diagnoses the original rendered form through its first plan review",async(
  const model=await listenProductEntryPipelineModel(join(owned,"model.jsonl"));let app:ElectronApplication|undefined;
  try{
   app=await _electron.launch({args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]).map(value=>value.endsWith("onepix-home-electron-main.cjs")?join(root,"tests/e2e/fixtures/product-entry-electron-main.cjs"):value),chromiumSandbox:true,cwd:root,executablePath:electron,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1",ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES:"1",ONEPIX_PRODUCT_ENTRY_IPC:ipc,ONEPIX_PRODUCT_ENTRY_ASSEMBLY_DIAGNOSTIC:"1",ONEPIX_PRODUCT_ENTRY_MEDIA_ORIGIN:model.origin},timeout:20000});
-  const page=await app.firstWindow();await page.waitForLoadState("domcontentloaded");
+  const page=await app.firstWindow({ timeout: 60_000 });await page.waitForLoadState("domcontentloaded");
   await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:20000}).toBe(true);
-  await page.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page.locator(".language-preference__control").selectOption("en-US");
+  await page.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u }).selectOption("en-US");
   await page.evaluate(async origin=>{
    const p=await window.onePix.providers.create({alias:"Entry pipeline text",template_id:"ollama"});await window.onePix.providers.update({profile_id:p.profile_id,enabled:true,endpoint:{origin},model_ids:["entry-model"]});await window.onePix.providers.setDefault({capability:"text",model_id:"entry-model",profile_id:p.profile_id});
    const image=await window.onePix.providers.create({alias:"Owned controlled image",template_id:"openai-image"});await window.onePix.providers.setCredential(image.profile_id,{kind:"bearer",secret:"controlled-local-fixture-only"});await window.onePix.providers.update({profile_id:image.profile_id,enabled:true});

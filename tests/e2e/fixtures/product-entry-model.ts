@@ -46,8 +46,9 @@ export async function listenProductEntryModel(log:string, options: {resourceKind
     }else throw Error("actual_creation_or_text_skill_envelope_required");
     const record={at:new Date().toISOString(),kind:"skill-evaluation",prompt,content};calls.push(record);appendJsonl(log,record);response.writeHead(200,{"content-type":"application/json"});response.end(JSON.stringify({choices:[{finish_reason:"stop",index:0,message:{role:"assistant",content}}],model:"entry-model",usage:{prompt_tokens:10,completion_tokens:10,total_tokens:20}}));return;
    }
-   const envelope=JSON.parse(prompt.slice(start,end<0?undefined:end)) as {trusted_state:{task_session_id:string;current_stage:unknown;phase:string};current_document:unknown;conversation:{role:string;text:string}[];available_tools:{tool:{id:string;version:string};description:string}[];evidence:{observations:{tool:{id:string};status:string;output:unknown}[]}};
-   const document=videoCreationDocumentSchema.parse(envelope.current_document),stage=creationStageSchema.parse(envelope.trusted_state.current_stage),user=envelope.conversation.findLast(item=>item.role==="user")?.text??"";
+   const envelope=JSON.parse(prompt.slice(start,end<0?undefined:end)) as {trusted_state:{task_session_id:string;current_stage:unknown;phase:string};current_document:unknown;current_user_request?:{text:string};conversation:{role:string;text?:string}[];available_tools:{tool:{id:string;version:string};description:string}[];evidence:{observations:{tool:{id:string};status:string;output:unknown}[]}};
+   const document=videoCreationDocumentSchema.parse(envelope.current_document),stage=creationStageSchema.parse(envelope.trusted_state.current_stage);
+   const user=envelope.current_user_request?.text??envelope.conversation.findLast(item=>item.role==="user")?.text??"";
    let decision:unknown;
    if(envelope.evidence.observations.at(-1)?.status === "failed"&&!research?.acceptsFailure) {
     decision={schema_version:2,type:"reply",assistant_message:"Controlled entry stopped after the original action failed.",rolling_summary:"Inspect the original failed receipt before another trial."};
@@ -61,7 +62,7 @@ export async function listenProductEntryModel(log:string, options: {resourceKind
     decision={schema_version:2,type:"reply",assistant_message:`Automatic ${kind} adoption verified: ${perceived.ref.id} revision ${perceived.ref.revision}. Current guidance: ${guidance}`,rolling_summary:"Actual exact whole source and ref received in this distinct fresh task."};
    }else if(user.includes("Research the original dynamic library source")){if(!research)throw Error("research_fixture_not_configured");decision=research.decide(envelope);
    }else if(user.includes("Exercise the original file lifecycle")){decision=(user.includes("granted global folder")?globalFiles:files).decide(envelope);
-   }else if(user.includes("Exercise the complete resource lifecycle")){const kind=lifecycleKinds.find(kind=>user.includes(`for ${kind},`)),current=kind&&lifecycles.get(kind);if(!current)throw Error("exact_lifecycle_kind_required");if(user.includes("Continue cloning the published original"))current.continueClone();decision=current.decide(envelope);
+   }else if(user.includes("Exercise the complete resource lifecycle")){const kind=lifecycleKinds.find(kind=>user.includes(`for ${kind},`)),current=kind&&lifecycles.get(kind);if(!current)throw Error("exact_lifecycle_kind_required");if(user.includes("Continue cloning the published original"))current.continueClone();decision=current.decide(envelope,user);
    }else if(user.includes("Create all three entry resources")){
     const key=envelope.trusted_state.task_session_id+":"+user,state=maintenance.get(key)??{step:0};maintenance.set(key,state);
     if(state.pending){
