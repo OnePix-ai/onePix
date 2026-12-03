@@ -1,3 +1,5 @@
+import { SunMoon } from "lucide-react";
+
 import type {
   ThemePreference as ThemePreferenceValue,
 } from "@onepix/contracts/settings";
@@ -14,7 +16,10 @@ export function ThemePreference(): React.JSX.Element {
   const { preference, setPreference } = useTheme();
   return (
     <div className="theme-preference">
-      <span className="theme-preference__label">{t("settings.theme")}</span>
+      <div className="theme-preference__label">
+        <SunMoon aria-hidden="true" size={17} />
+        <span>{t("settings.theme")}</span>
+      </div>
       <div aria-label={t("settings.themeGroup")} className="segmented-choice theme-preference__control" role="group">
         {PREFERENCES.map((candidate) => (
           <button

@@ -82,7 +82,8 @@ describe("ThemeProvider", () => {
     renderTheme({ ui_theme: "light", ui_language: "en-US" });
 
     const english = within(await screen.findByRole("group", { name: "Interface theme" }));
-    expect(screen.getByText("Theme")).toBeTruthy();
+    const themeLabel = screen.getByText("Theme");
+    expect(themeLabel.previousElementSibling?.matches('svg[aria-hidden="true"][width="17"][height="17"]')).toBe(true);
     expect(english.getAllByRole("button").map(button => button.textContent)).toEqual(["System", "Light", "Dark"]);
     expect(english.getByRole("button", { name: "Light", pressed: true })).toBeTruthy();
 
