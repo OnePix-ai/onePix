@@ -234,7 +234,8 @@ function snapshot(
         max_attempts: 1,
         retry_base_delay_ms: 1,
         retry_max_delay_ms: 1,
-        total_timeout_ms: 60_000,
+        // Held fixture requests must wait for explicit interruption or cancellation.
+        total_timeout_ms: standardMediaCaseDeadlineMs,
       },
       models: [{
         adapter,

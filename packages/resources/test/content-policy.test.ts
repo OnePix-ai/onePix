@@ -1,4 +1,5 @@
-import { describe, expect, it } from "vitest";
+import postcss from "postcss";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   type TemplateFileRecord,
@@ -52,6 +53,17 @@ describe("scriptless template content policy", () => {
       "images/poster.webp",
     ]);
     expect(Object.isFrozen(dependencies)).toBe(true);
+  });
+
+  it("disables source maps when parsing template CSS", () => {
+    const css = ".hero { background-image: url(../images/cover.png); }";
+    const parse = vi.spyOn(postcss, "parse");
+    try {
+      expect(validateTemplateCss(css, files, "styles/base.css")).toEqual(["images/cover.png"]);
+      expect(parse).toHaveBeenCalledWith(css, expect.objectContaining({ map: false }));
+    } finally {
+      parse.mockRestore();
+    }
   });
 
   it("accepts local fonts and assets in nested CSS with deterministic uniqueness", () => {

@@ -1,19 +1,39 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { constants } from "node:fs";
+import { cp, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, it } from "vitest";
 import { unwrapResource } from "@onepix/application";
 import { createDesktopCreationResourceSources } from "../../src/utility/resources/sources.js";
 import * as discovery from "../../../../packages/node-engine/src/internal/utility/resources/creation-resource-discovery.js";
 
 const roots: string[] = [];
-afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); });
+afterEach(async () => { await Promise.all(roots.splice(0).map(root => rm(root, { recursive: true, force: true }))); }, 30_000);
 const scope = { kind: "global" } as const;
 const access = { actor: "agent", task_scope: scope, allow_global: true } as const;
 const signal = () => new AbortController().signal;
+let packagedSeedRoot: string;
+
+function openSources(root: string, signal: AbortSignal) {
+  return createDesktopCreationResourceSources({
+    root, resourcesRoot: resolve("resources"), now: () => "2026-10-23T00:00:00Z", signal,
+    policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) },
+  });
+}
+
+beforeAll(async () => {
+  packagedSeedRoot = await mkdtemp(join(tmpdir(), "onepix-managed-discovery-packaged-"));
+  await openSources(packagedSeedRoot, AbortSignal.timeout(150_000));
+}, 180_000);
+afterAll(async () => {
+  if (packagedSeedRoot) await rm(packagedSeedRoot, { recursive: true, force: true });
+});
+
 async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "onepix-managed-discovery-")); roots.push(root);
-  const host = await createDesktopCreationResourceSources({ root, resourcesRoot: resolve("resources"), now: () => "2026-10-23T00:00:00Z", signal: signal(), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+  // Every case opens its own copy of the original package before creating owner records.
+  await cp(packagedSeedRoot, root, { recursive: true, mode: constants.COPYFILE_FICLONE });
+  const host = await openSources(root, signal());
   let operation = 0;
   const context = () => ({ ...access, actor: "user" as const, operation_id: `resource_operation_discovery_${++operation}`, timestamp: "2026-10-23T00:00:00Z" });
   const knowledge = host.knowledge;
@@ -48,9 +68,7 @@ it("finds relevant knowledge beyond the first managed page without reading or ap
   const exactName = await discovery.readCreationManagedResourceDirectory(f.host, access, signal(), { query: "制作一个梦的视频" });
   expect(exactName.items).toContainEqual(expect.objectContaining({ managed_reference: { kind: "resource", ref: named }, automatic_candidate: true }));
   expect(exactName.coverage).toContainEqual(expect.objectContaining({ kind: "knowledge", query: "制作一个梦的视频" }));
-
-
-},90_000);
+}, 150_000);
 it("continues scoped source pages and honors explicit-null defaults, disablement and exact source choices", async () => {
   expect(discovery.readCreationManagedResourceDirectory).toBeDefined();
   const f = await fixture(), refs: import("@onepix/domain").ResourceRevisionRef[] = [];

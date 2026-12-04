@@ -96,7 +96,7 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const language = page.locator(".language-preference__control");
+  const language = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await language.waitFor();
   await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -141,7 +141,7 @@ test.skip("runs the legacy History Workbench offline without leaking native path
       },
       timeout: 20_000,
     });
-    const page = await electronApp.firstWindow({ timeout: 20_000 });
+    const page = await electronApp.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await expect.poll(async () => (await diagnostics(electronApp!)).utilityReady, {
       timeout: 20_000,

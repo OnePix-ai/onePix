@@ -945,6 +945,65 @@ describe("Kling Video protocol", () => {
     },
   );
 
+  it.each([
+    ["kling-v2-6", 8, "10"],
+    ["kling-v2-5-turbo", 5.01, "10"],
+    ["kling-v3", 7.2, "8"],
+  ] as const)("requests a supported duration for an authored %s cut", async (modelId, minimum, duration) => {
+    const selectedModel = model(modelId);
+    const http = new ScriptedHttp(accepted(), poll("succeed"));
+    const { adapter } = adapterFor(selectedModel, http);
+
+    await adapter.generate(request(selectedModel, { minimum_duration_seconds: minimum }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toHaveProperty("duration", duration);
+  });
+
+  it.each([
+    ["kling-v3", 720, 1280, "9:16", "std", "on"],
+    ["kling-v2-6", 720, 1280, "9:16", "std", "off"],
+    ["kling-v2-5-turbo", 1080, 1920, "9:16", "pro", undefined],
+  ] as const)("derives ratio and mode for a %s portrait canvas", async (modelId, width, height, aspect_ratio, mode, sound) => {
+    const selectedModel = model(modelId);
+    const http = new ScriptedHttp(accepted(), poll("succeed"));
+    const { adapter } = adapterFor(selectedModel, http);
+
+    await adapter.generate(request(selectedModel, { width, height }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({ aspect_ratio, mode });
+    expect(http.requests[0]!.json?.sound).toBe(sound);
+  });
+
+  it("keeps image-to-video aspect implicit and selects mode for the requested canvas", async () => {
+    const selectedModel = model("kling-v3");
+    const http = new ScriptedHttp(accepted(), poll("succeed"));
+    const { adapter } = adapterFor(selectedModel, http);
+
+    await adapter.generate(request(selectedModel, {
+      height: 1280,
+      inputs: [firstFrame()],
+      width: 720,
+    }), new AbortController().signal);
+
+    expect(http.requests[0]).toMatchObject({ path: "/v1/videos/image2video", json: { mode: "std" } });
+    expect(http.requests[0]!.json).not.toHaveProperty("aspect_ratio");
+  });
+
+  it.each([
+    ["kling-v2-6", { minimum_duration_seconds: 10.01 }],
+    ["kling-v3", { minimum_duration_seconds: 15.01 }],
+    ["kling-v2-5-turbo", { minimum_duration_seconds: 6, parameters: { duration: 5 } }],
+    ["kling-v2-6", { width: 720, height: 1280, parameters: { sound: "on" } }],
+  ] as const)("rejects incompatible %s requirements before POST (%j)", async (modelId, overrides) => {
+    const selectedModel = model(modelId);
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(selectedModel, http);
+
+    await failure(adapter.generate(request(selectedModel, overrides), new AbortController().signal), "CONFIG_INVALID");
+
+    expect(http.requests).toHaveLength(0);
+  });
+
   it("reconciles one ambiguous v3 submission by exact external ID without resubmitting", async () => {
     const selectedModel = model("kling-v3");
     const clock = new TestClock();
@@ -1008,13 +1067,14 @@ describe("Kling Video protocol", () => {
     expect(JSON.stringify(error)).not.toMatch(/camera move|ambiguous transport|private/u);
   });
 
-  it("recovers an accepted task without resolving input or submitting again", async () => {
+  it.each([{}, { minimum_duration_seconds: 15.01 }])("recovers an accepted task without resolving input or submitting again (%j)", async (overrides) => {
     const selectedModel = model("kling-v3");
     const selectedProfile = profile(selectedModel);
     const selectedBinding = binding(selectedModel);
     const selectedSnapshot = snapshot(selectedProfile);
+    const generation = request(selectedModel, { inputs: [firstFrame()], ...overrides });
     const recovery = createDirectMediaTaskRecovery({
-      request_digest: createHash("sha256").update(canonicalProviderJson(request(selectedModel, {inputs:[firstFrame()]}))).digest("hex"),
+      request_digest: createHash("sha256").update(canonicalProviderJson(generation)).digest("hex"),
       credential_ref: CREDENTIAL_REF,
       external_task_ref: "kling-task-1",
       model: selectedModel,
@@ -1035,9 +1095,7 @@ describe("Kling Video protocol", () => {
       store,
     });
 
-    await harness.adapter.generate(request(selectedModel, {
-      inputs: [firstFrame()],
-    }), new AbortController().signal);
+    await harness.adapter.generate(generation, new AbortController().signal);
 
     expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /v1/videos/image2video/kling-task-1",

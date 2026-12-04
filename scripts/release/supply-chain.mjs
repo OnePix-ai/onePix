@@ -7,6 +7,7 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -367,6 +368,65 @@ function npmComponent(record, metadata, licenseOverrides, reviewedCanvas = new M
   };
 }
 
+async function includePlaywrightBundle(repositoryRoot, external, components) {
+  const reviewed = await readJson(join(
+    repositoryRoot, "resources/third-party/release/playwright-vendor-metadata.json",
+  ));
+  const engineRequire = createRequire(join(repositoryRoot, "packages/node-engine/package.json"));
+  const installed = engineRequire.resolve("playwright-core/package.json");
+  const manifest = await readJson(installed);
+  const locked = external.get(`playwright-core@${reviewed.version}`);
+  if (reviewed.schemaVersion !== 1 || locked === undefined || locked.integrity !== reviewed.integrity ||
+      manifest.name !== "playwright-core" || manifest.version !== reviewed.version) {
+    throw new TypeError("Supply chain Playwright vendor evidence does not match the installed lockfile package");
+  }
+
+  const bundlePath = "lib/utilsBundle.js";
+  const [bundle, notices] = await Promise.all([
+    readFile(join(dirname(installed), bundlePath)),
+    readFile(join(dirname(installed), `${bundlePath}.LICENSE`)),
+  ]);
+  if (sha256(bundle) !== reviewed.bundleSha256 || sha256(notices) !== reviewed.noticesSha256) {
+    throw new TypeError("Supply chain Playwright vendor bundle or notices digest differs from the reviewed archive");
+  }
+
+  const bundledIn = `${npmPurl(manifest.name, manifest.version)}#${bundlePath}`;
+  const licenses = new Map(Object.entries(reviewed.licenses));
+  const existing = new Map(components.map((component) => [component.bom_ref, component]));
+  for (const [, name, version] of notices.toString("utf8").matchAll(/^- (@?[^@\s]+)@([^()\s]+) \([^\r\n]+\)$/gmu)) {
+    const identity = `${name}@${version}`;
+    const license = licenses.get(identity);
+    if (license === undefined) {
+      throw new TypeError(`Supply chain Playwright vendor license is missing or repeated: ${identity}`);
+    }
+    licenses.delete(identity);
+    const bomRef = npmPurl(name, version);
+    const component = existing.get(bomRef);
+    if (component !== undefined) {
+      if (component.license !== license) {
+        throw new TypeError(`Supply chain Playwright vendor license conflicts with npm metadata: ${identity}`);
+      }
+      component.bundled_in = bundledIn;
+    } else {
+      components.push({
+        bom_ref: bomRef,
+        bundled_in: bundledIn,
+        hashes: [],
+        integrity: null,
+        kind: "npm-vendored",
+        license,
+        name,
+        reviewed: true,
+        source: null,
+        version,
+      });
+    }
+  }
+  if (licenses.size > 0) {
+    throw new TypeError("Supply chain Playwright vendor metadata contains entries missing from the official notices");
+  }
+}
+
 async function electronComponent(lockfile, metadata, licenseOverrides) {
   const record = lockfile.importers?.["."]?.devDependencies?.electron;
   if (record === undefined) throw new TypeError("Supply chain Electron pin is missing");
@@ -524,6 +584,9 @@ function cycloneDxComponent(component) {
     name: component.name,
     properties: [
       { name: "onepix:kind", value: component.kind },
+      ...(component.bundled_in === undefined ? [] : [{
+        name: "onepix:bundled-in", value: component.bundled_in,
+      }]),
       ...(component.metadata_origin === undefined ? [] : [{
         name: "onepix:metadata-origin", value: component.metadata_origin,
       }]),
@@ -546,7 +609,7 @@ function notices(components) {
   const lines = [
     "# Third-Party Notices",
     "",
-    "Generated deterministically from the frozen pnpm lockfile and reviewed onePix resource manifests.",
+    "Generated deterministically from the frozen pnpm lockfile, reviewed vendored package notices, and onePix resource manifests.",
     "",
   ];
   for (const component of components.filter(({ kind }) => kind !== "workspace")) {
@@ -554,6 +617,7 @@ function notices(components) {
     lines.push("");
     lines.push(`- License: ${component.license}`);
     lines.push(`- Identity: ${component.bom_ref}`);
+    if (component.bundled_in !== undefined) lines.push(`- Bundled in: ${component.bundled_in}`);
     if (component.metadata_origin === "reviewed-source-manifest") {
       lines.push("- Metadata: Reviewed own manifest from lock-SRI-verified tarball");
     }
@@ -616,6 +680,7 @@ export async function generateSupplyChainArtifacts(repositoryRoot) {
     ...await fontComponents(root),
     ...await templateComponents(root),
   ];
+  await includePlaywrightBundle(root, external, components);
   const normalized = assertSupplyChainComponents(components);
   await assertWsEvidence(root, normalized);
   const sbom = {

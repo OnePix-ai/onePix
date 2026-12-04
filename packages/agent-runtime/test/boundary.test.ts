@@ -32,7 +32,7 @@ describe("@onepix/agent-runtime package boundary", () => {
       "@onepix/domain": "workspace:*",
       "@onepix/model-ports": "workspace:*",
       "@openai/agents": "0.13.5",
-      zod: "4.4.3",
+      zod: "4.6.7",
     });
     expect(workspace.dependencies?.["@onepix/agent-runtime"]).toBeUndefined();
     expect(workspace.devDependencies?.["@onepix/agent-runtime"]).toBe("workspace:*");

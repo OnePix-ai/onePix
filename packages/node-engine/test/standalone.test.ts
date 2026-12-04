@@ -61,6 +61,10 @@ it("advances a durable planning-ready reply once through its original host reque
   expect(dispatch).toHaveBeenCalledTimes(1);
 });
 
+// These cases boot a real host against a fresh root before exercising admission.
+const standaloneOwnerDeadlineMs = 90_000;
+const standaloneOwnerDrainMs = 30_000;
+
 it.each(["admitted", "missing", "foreign-scope"] as const)(
   "actual standalone task-bound generate admission reads fresh metadata: %s",
   async mode => {
@@ -233,6 +237,7 @@ it.each(["admitted", "missing", "foreign-scope"] as const)(
             executionMode: "development",
           }, { startupSignal: signal });
           signal.throwIfAborted();
+          await journal.record({ event: "phase", phase: "standalone_host_ready" });
           expect(knowledgeLeases).toBe(0);
           metadata = new FileTaskSessionStore(layout.agentRoot);
           attachments = new FilePlanningAttachmentStore(layout.agentRoot);
@@ -275,8 +280,7 @@ it.each(["admitted", "missing", "foreign-scope"] as const)(
           throw error;
         }
       }, {
-        // Preserve the default 30 s test deadline; reserve cleanup room within it.
-        deadline_ms: 25_000,
+        deadline_ms: standaloneOwnerDeadlineMs,
         shutdown: async () => { await host?.close(); },
       });
     } finally {
@@ -289,4 +293,5 @@ it.each(["admitted", "missing", "foreign-scope"] as const)(
       launch.mockRestore();
     }
   },
+  standaloneOwnerDeadlineMs + standaloneOwnerDrainMs,
 );

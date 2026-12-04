@@ -1431,7 +1431,7 @@ describe("desktop package configuration", () => {
     const installedElectronVersion = (
       await readFile(installedElectronVersionPath, "utf8")
     ).trim();
-    expect(installedElectronVersion).toBe("43.1.0");
+    expect(installedElectronVersion).toBe("43.8.13");
     expect(config.mac.target).toEqual([{ target: "dmg" }]);
     expect(config.win.target).toEqual([{ target: "nsis" }]);
     expect(config.nsis).toEqual({

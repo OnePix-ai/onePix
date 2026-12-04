@@ -127,7 +127,7 @@ function darwinManifest(change: Record<string, unknown> = {}) {
     os: ["darwin"], cpu: ["x64"], license: "MIT", ...change });
 }
 
-async function generateWithCanvasInstallation(installedNames: readonly string[]) {
+async function generateWithCanvasInstallations(installations: readonly (readonly string[])[]) {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "onepix-canvas-supply-chain-fixture-"));
   try {
     for (const path of ["pnpm-lock.yaml", "package.json"]) {
@@ -149,14 +149,24 @@ async function generateWithCanvasInstallation(installedNames: readonly string[])
       await symlink(join(root, "node_modules", ".pnpm", entry.name, "node_modules"),
         join(storeEntry, "node_modules"), "junction");
     }
-    for (const name of installedNames) {
-      const record = requireFixtureEntry(document.packages.find((entry) => entry.name === name));
-      const packageRoot = join(storeRoot, `${name.replace("/", "+")}@${record.version}`,
-        "node_modules", ...name.split("/"));
-      await mkdir(packageRoot, { recursive: true });
-      await writeFile(join(packageRoot, "package.json"), record.ownManifestText, "utf8");
+    const artifacts = [];
+    for (const installedNames of installations) {
+      const installedRoots: string[] = [];
+      for (const name of installedNames) {
+        const record = requireFixtureEntry(document.packages.find((entry) => entry.name === name));
+        const storeEntry = join(storeRoot, `${name.replace("/", "+")}@${record.version}`);
+        const packageRoot = join(storeEntry, "node_modules", ...name.split("/"));
+        await mkdir(packageRoot, { recursive: true });
+        await writeFile(join(packageRoot, "package.json"), record.ownManifestText, "utf8");
+        installedRoots.push(storeEntry);
+      }
+      artifacts.push(await generateSupplyChainArtifacts(temporaryRoot));
+      // Preserve the common dependencies and clear the Canvas variant before the next scan.
+      for (const installedRoot of installedRoots) {
+        await rm(installedRoot, { recursive: true, force: true });
+      }
     }
-    return await generateSupplyChainArtifacts(temporaryRoot);
+    return artifacts;
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true });
   }
@@ -164,15 +174,16 @@ async function generateWithCanvasInstallation(installedNames: readonly string[])
 
 describe("ReleaseHardening reviewed Canvas optional metadata", () => {
   it("generates identical reviewed artifacts across host-specific Canvas installations", async () => {
-    const x64 = await generateWithCanvasInstallation(["@napi-rs/canvas-darwin-x64"]);
-    const digest = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
-    for (const installedNames of [
+    const [first, ...others] = await generateWithCanvasInstallations([
+      ["@napi-rs/canvas-darwin-x64"],
       ["@napi-rs/canvas-darwin-arm64"],
       ["@napi-rs/canvas-win32-x64-msvc"],
       [],
       fixture().document.packages.map(({ name }) => name),
-    ]) {
-      const actual = await generateWithCanvasInstallation(installedNames);
+    ]);
+    const x64 = requireFixtureEntry(first);
+    const digest = (bytes: string) => createHash("sha256").update(bytes).digest("hex");
+    for (const actual of others) {
       expect(actual.components).toEqual(x64.components);
       expect(digest(actual.sbom_bytes)).toBe(digest(x64.sbom_bytes));
       expect(digest(actual.notices_bytes)).toBe(digest(x64.notices_bytes));
@@ -182,7 +193,7 @@ describe("ReleaseHardening reviewed Canvas optional metadata", () => {
     expect(optional.every(({ metadata_origin }) => metadata_origin === "reviewed-source-manifest"))
       .toBe(true);
     expect(x64.notices_bytes).not.toContain("(not installed)");
-  });
+  }, 75_000);
 
   // Run this exact test first, after adding only the reviewed JSON and this
   // test file. The current generator must fail on absent Android metadata.

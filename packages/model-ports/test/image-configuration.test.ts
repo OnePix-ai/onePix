@@ -15,3 +15,14 @@ it("bounds set/range selection, rejects impossible ranges and preserves an expli
  expect(()=>selectImageGenerationSize(exact,impossible)).toThrow("image_generation_dimensions_unavailable");
  expect(()=>imageGenerationConstraintsSchema.parse({...constraints,dimensions:{...constraints.dimensions,max_edge:1000000}})).toThrow();
 });
+
+it("can omit redundant evidence while retaining the declaration for adjusted dimensions", () => {
+  const declared = imageGenerationConstraintsSchema.parse({ ...constraints, include_in_unchanged_request: false });
+  const unsupported = { width: 1080, height: 1920 };
+  const supported = { width: 1088, height: 1920 };
+
+  expect(selectImageGenerationSize(supported, declared)).toEqual(supported);
+  expect(selectImageGenerationSize(unsupported, declared, supported)).toEqual(supported);
+  expect(() => selectImageGenerationSize(supported, declared, unsupported)).toThrow("image_generation_dimensions_unavailable");
+  expect(selectImageGenerationSize(unsupported, declared)).toEqual({ ...supported, dimension_constraints: declared });
+});

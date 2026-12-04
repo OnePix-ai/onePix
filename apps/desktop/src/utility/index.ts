@@ -25,6 +25,7 @@ const externalSearch=new ExternalSearchBridgeClient({nextRequestId:()=>`search_$
 const renderBridge=new UtilityRenderBridgeClient({clock:{now:()=>new Date()},publish:event=>utilityPort.postMessage(utilityEventSchema.parse(event)),timer});
 let credentialBridge:ProviderCredentialBridgeClient|undefined;
 const host=await createNodeCreationHost({installation:{onePixRoot,resourcesRoot,nativeFsGuardResourcesRoot,executionMode,repositoryRoot,documentRuntimeRoot:executionMode==="packaged"?join(resourcesRoot,"document-runtime"):join(repositoryRoot,"apps/desktop/out/document-runtime")},events:utilityPort,
+ deferPackagedKnowledge:true,
  async adapters({providerRemovals}){credentialBridge=new ProviderCredentialBridgeClient({nextRequestId:()=>`credential_request_${randomBytes(13).toString("hex")}`,removalReservations:providerRemovals,requestTimeoutMs:5000,timer});return{render:renderBridge,credentials:credentialBridge,workspace:creatorWorkspace,browser:browserResearch,search:externalSearch};}});
 createUtilityRuntime(utilityPort,host.clock,{...host.runtimeOptions,browserResearch,credentialBridge:credentialBridge!,externalSearch,renderBridge,
  workspace:{attach(command,port){const parsed=workspaceBridgeCommandSchema.parse(command);creatorWorkspace.attach(parsed.request_id,port);},dispose(){creatorWorkspace.dispose();}},

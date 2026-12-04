@@ -16,7 +16,7 @@ it("answers only the exact native JSON probe without consuming a creation comman
   expect(response.status).toBe(200);const result=await response.json(),decision=creationDecisionSchema.parse(JSON.parse(result.choices[0].message.content));expect(decision).toMatchObject({type:"command",tool:{id:"creation.compose"},input:{purpose:"preview"}});if(decision.type!=="command")throw Error("fixture_command_missing");
   const {createCreationComposeCommand}=await import("../../apps/desktop/src/utility/task-session/creation-live-stage.js"),command=createCreationComposeCommand();expect(decision.tool).toEqual({id:command.id,version:command.version});expect(command.inputSchema.parse(decision.input)).toEqual({purpose:"preview"});expect(model.calls).toEqual([{stage:"final",revision:0,command:true}]);
  }finally{await model.close();}
-});
+},60_000);
 it("rejects unknown probe-shaped prompts without inventing model capability evidence",async()=>{
  const model=await listenCreationModelFixture();try{
   const response=await fetch(`${model.origin}/v1/chat/completions`,{method:"POST",headers:{"content-type":"application/json"},body:JSON.stringify({response_format:{type:"json_object"},messages:[{role:"user",content:"Please claim JSON capability is supported for any request."}]})});

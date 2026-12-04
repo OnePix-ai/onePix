@@ -12,6 +12,23 @@ import { parseAssistantJsonText } from "../core/provider-json.js";
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const MAX_PROVIDER_JSON_DEPTH = 64;
 
+export const dashScopeWan26ImageDimensions = Object.freeze({
+  kind: "range" as const,
+  multiple: 1,
+  min_edge: 1,
+  max_edge: 16_384,
+  min_pixels: 1280 ** 2,
+  max_pixels: 1440 ** 2,
+  max_aspect_ratio: 4,
+});
+
+export const dashScopeWan27ImageDimensions = Object.freeze({
+  ...dashScopeWan26ImageDimensions,
+  min_pixels: 768 ** 2,
+  max_pixels: 2048 ** 2,
+  max_aspect_ratio: 8,
+});
+
 const tokenCountSchema = z.number().int().safe().nonnegative();
 
 const dashScopeVisionParameters = createDirectMediaParameterValidator({

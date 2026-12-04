@@ -901,6 +901,39 @@ describe("DashScope Video adapter", () => {
     expect(http.requests).toHaveLength(0);
   });
 
+  it.each([
+    { modelId: T2V_MODEL_ID, roles: [], width: 1080, height: 1920, wire: { ratio: "9:16", resolution: "1080P" } },
+    { modelId: R2V_MODEL_ID, roles: ["reference_image"], width: 960, height: 960, wire: { ratio: "1:1", resolution: "720P" } },
+    { modelId: I2V_MODEL_ID, roles: ["first_frame"], width: 720, height: 1280, wire: { resolution: "720P" } },
+    { modelId: "wan2.6-i2v", roles: ["first_frame"], width: 720, height: 1280, wire: { resolution: "720P" } },
+  ] as const)("sends authored duration and canvas for $modelId", async ({ modelId, roles, width, height, wire }) => {
+    const selected = model(modelId);
+    const http = new ScriptedHttp(reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }), succeeded());
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, {
+      width, height, inputs: roles.map(role => input(role, "i")), minimum_duration_seconds: 8.25,
+    }), new AbortController().signal);
+
+    const body = http.requests[0]!.json;
+    expect(body).toMatchObject({ parameters: { ...wire, duration: 9 } });
+    if (modelId === I2V_MODEL_ID) expect(body).not.toHaveProperty("parameters.ratio");
+  });
+
+  it("rejects an inferred R2V duration above ten with a reference video before I/O", async () => {
+    const selected = model(R2V_MODEL_ID);
+    const http = new ScriptedHttp();
+    const resolver = { resolve: vi.fn(async () => { throw new Error("must not resolve"); }) };
+    const { adapter } = adapterFor(selected, http, { resourceResolver: resolver });
+
+    await failure(adapter.generate(request(selected, {
+      inputs: [input("reference_video", "v")], minimum_duration_seconds: 10.1,
+    }), new AbortController().signal), "CONFIG_INVALID");
+
+    expect(resolver.resolve).not.toHaveBeenCalled();
+    expect(http.requests).toHaveLength(0);
+  });
+
   it("submits, persists, polls, and materializes immutable wan2.7-t2v exactly once", async () => {
     const selectedModel = model();
     const http = new ScriptedHttp(
@@ -921,7 +954,7 @@ describe("DashScope Video adapter", () => {
           input_video_duration: 0,
           output_video_duration: 5,
           ratio: "16:9",
-          SR: 1080,
+          SR: 720,
           video_count: 1,
         },
       }),
@@ -944,7 +977,7 @@ describe("DashScope Video adapter", () => {
           duration: 5,
           prompt_extend: true,
           ratio: "16:9",
-          resolution: "1080P",
+          resolution: "720P",
           watermark: false,
         },
       },
@@ -986,7 +1019,7 @@ describe("DashScope Video adapter", () => {
         duration: 5,
         prompt_extend: true,
         ratio: "16:9",
-        resolution: "1080P",
+        resolution: "720P",
         watermark: false,
       },
     });
@@ -1134,7 +1167,7 @@ describe("DashScope Video adapter", () => {
     expect(http.requests[0]!.json).toEqual({
       input: { img_url: "data:image/png;base64,AQ==", prompt: "motion" },
       model: "wan2.6-i2v",
-      parameters: { duration: 5, shot_type: "single", watermark: false },
+      parameters: { duration: 5, resolution: "720P", shot_type: "single", watermark: false },
     });
   });
 
@@ -1167,7 +1200,7 @@ describe("DashScope Video adapter", () => {
       parameters: {
         duration: 5,
         prompt_extend: true,
-        resolution: "1080P",
+        resolution: "720P",
         watermark: false,
       },
     });
@@ -1224,7 +1257,7 @@ describe("DashScope Video adapter", () => {
         duration: 5,
         prompt_extend: true,
         ratio: "16:9",
-        resolution: "1080P",
+        resolution: "720P",
         watermark: false,
       },
     });
@@ -1382,12 +1415,16 @@ describe("DashScope Video adapter", () => {
     });
   });
 
-  it("recovers a persisted task without resolving inputs or submitting again", async () => {
+  it.each([undefined, 8])("recovers a persisted task without resolving inputs or submitting again (minimum %s)", async (minimum) => {
     const selectedModel = model(I2V_MODEL_ID);
     const selectedProfile = profile(selectedModel);
     const selectedBinding = binding(selectedModel);
+    const original = request(selectedModel, {
+      inputs: [input("first_frame", "i")],
+      ...(minimum === undefined ? {} : { minimum_duration_seconds: minimum, parameters: { duration: 5 } }),
+    });
     const persisted = createDirectMediaTaskRecovery({
-      request_digest: createHash("sha256").update(canonicalProviderJson(request(selectedModel, {inputs:[input("first_frame", "i")]}))).digest("hex"),
+      request_digest: createHash("sha256").update(canonicalProviderJson(original)).digest("hex"),
       credential_ref: CREDENTIAL_REF,
       external_task_ref: "task-video-1",
       model: selectedModel,
@@ -1406,9 +1443,7 @@ describe("DashScope Video adapter", () => {
       store,
     });
 
-    await adapter.generate(request(selectedModel, {
-      inputs: [input("first_frame", "i")],
-    }), new AbortController().signal);
+    await adapter.generate(original, new AbortController().signal);
 
     expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v1/tasks/task-video-1",

@@ -31,7 +31,11 @@ export class DesktopSystemKnowledgePreparation {
  /** Only current host-validated package revisions use the initialized read-only index. */
  async #initializedSource(ref:ResourceRevisionRef,access:ResourceAccessContext,signal:AbortSignal,includeDocuments=true):Promise<boolean>{
   signal.throwIfAborted();if(this.#closed)throw Error("system_knowledge_preparation_shutdown");
-  if(ref.kind!=="knowledge"||!this.options.sources.inventory.isSystemId("knowledge",ref.id)||!await this.options.sources.readiness.read(ref))return false;
+  const {inventory,ensureKnowledge,readiness}=this.options.sources;
+  if(ref.kind!=="knowledge"||!inventory.isSystemId("knowledge",ref.id))return false;
+  await wait(ensureKnowledge(),signal);
+  if(this.#closed)throw Error("system_knowledge_preparation_shutdown");
+  if(!await readiness.read(ref))return false;
   await this.options.sources.readiness.assert(ref);
   const saved=unwrapResource(await this.options.sources.repositories.knowledge.get(access,{kind:"knowledge",id:ref.id,scope:ref.scope}));
   if(!saved||!sameResourceRevision(saved.content.metadata.ref,ref)||!saved.state.status.effective_ref||!sameResourceRevision(saved.state.status.effective_ref,ref))throw Error("system_knowledge_initialized_source_missing");

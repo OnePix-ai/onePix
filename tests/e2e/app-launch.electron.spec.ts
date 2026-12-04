@@ -14,13 +14,15 @@ import {
 import { productIdentity } from "@onepix/contracts";
 
 import { trustedAppUrl } from "../../apps/desktop/src/main/security-policy.js";
+import { utilityReadinessTimeoutMs } from "../../apps/desktop/src/main/utility-readiness.js";
 import { onePixElectronArgs, waitForInitializedTask, observeElectronProcess } from "./support/onepix-electron-launch.js";
 
 const require = createRequire(import.meta.url);
 const electronExecutablePath = require("electron") as string;
 const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const desktopRoot = join(repositoryRoot, "apps", "desktop");
-const electronLaunchTimeout = 30_000;
+// Main creates the window after the bounded Utility source initialization.
+const electronLaunchTimeout = utilityReadinessTimeoutMs(false);
 async function expectedDesktopIdentity(): Promise<{
   readonly name: "onePix";
   readonly version: string;
@@ -46,7 +48,7 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const language = page.locator(".language-preference__control");
+  const language = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await language.waitFor();
   await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -124,12 +126,12 @@ const test = base.extend<ElectronFixtures>({
       await flushObservation();
     }
   },
-  page: async ({ electronApp }, use) => {
+  page: [async ({ electronApp }, use) => {
     const page = await electronApp.firstWindow({
       timeout: electronLaunchTimeout,
     });
     await use(page);
-  },
+  }, { scope: "test", timeout: electronLaunchTimeout + 5_000 }],
 });
 
 const failureTest = test.extend({
@@ -623,7 +625,7 @@ failureTest("survives a Utility crash after a task failure", async ({
   page,
   profilePath,
 }, testInfo) => {
-  failureTest.setTimeout(120_000);
+  failureTest.setTimeout(120_000 + electronLaunchTimeout);
   await expectSecureLaunch(electronApp, page);
   await page.locator(".new-task-button").click();
   await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
@@ -632,7 +634,7 @@ failureTest("survives a Utility crash after a task failure", async ({
     "[onepix-fixture-fail-until-resume] Utility crash recovery",
   );
   await page.getByRole("button", { exact: true, name: "Create" }).click();
-  await waitForInitializedTask(electronApp, profilePath, 1);
+  await waitForInitializedTask(electronApp, profilePath, 1, { timeout: 100_000 });
   await expect(page.locator(".task-status")).toHaveText("Failed");
   await expect(page.locator('.history-diagnostic[role="alert"]'))
     .toContainText("Text provider is temporarily unavailable");
@@ -644,10 +646,9 @@ failureTest("survives a Utility crash after a task failure", async ({
     const crash = (
       app as typeof app & Record<symbol, unknown>
     )[Symbol.for("onepix.e2e.crash-utility.v1")];
-    if (typeof crash !== "function") {
+    if (typeof crash !== "function" || crash() !== true) {
       throw new Error("Utility crash hook is unavailable");
     }
-    crash();
   });
 
   await expect(page.locator(".task-status")).toHaveText("Failed");
@@ -659,8 +660,8 @@ failureTest("survives a Utility crash after a task failure", async ({
   ).toBe(1);
   expect(await currentWindowId(electronApp)).toBe(windowId);
   await expect
-    .poll(() =>
-      page.evaluate(async () => {
+    .poll(
+      () => page.evaluate(async () => {
         try {
           await window.onePix.health.get();
           return true;
@@ -668,6 +669,7 @@ failureTest("survives a Utility crash after a task failure", async ({
           return false;
         }
       }),
+      { timeout: electronLaunchTimeout },
     )
     .toBe(true);
 

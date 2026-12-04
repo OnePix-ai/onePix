@@ -46,7 +46,7 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const language = page.locator(".language-preference__control");
+  const language = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await language.waitFor();
   await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -341,7 +341,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     });
     electronApp = app;
     flushObservation = observeElectronProcess(app, profilePath);
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await page.setViewportSize({ height: 800, width: 1280 });
@@ -403,6 +403,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     const directTts = await page.evaluate(async () => {
       const profile = await window.onePix.providers.create({
         alias: "Digital narration",
+        model_ids: ["chatterbox"],
         template_id: "chatterbox-local",
       });
       await window.onePix.providers.update({

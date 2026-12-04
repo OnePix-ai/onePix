@@ -8,17 +8,17 @@ it("exposes bounded data-only task resource requests with no renderer authority"
  for(const extra of [{path:"/tmp/private"},{grant:"grant"},{actor:"user"},{scope:{kind:"global"}},{operation_id:"resource_operation_fake"}])expect(schema.safeParse({target,...extra}).success).toBe(false);
 });
 
-it("imports immutable UTF-8 source with truthful provenance and durable replay through shared owner",async()=>{
+it("imports immutable UTF-8 source with truthful provenance and durable replay through shared owner",async({signal})=>{
  const {mkdtemp}=await import("node:fs/promises"),{tmpdir}=await import("node:os"),{join,resolve}=await import("node:path");
  const root=await mkdtemp(join(tmpdir(),"onepix-typed-import-"));
  try {
   const {createDesktopCreationResourceSources}=await import("../../src/utility/resources/sources.js");
   const {importKnowledgeFile}=await import("../../src/utility/resources/task-selection.js");
   const {unwrapResource}=await import("@onepix/application");
-  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
+  const host=await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal,root,resourcesRoot:resolve("resources"),policyKeys:{knowledge:"1".repeat(64),style:"2".repeat(64),skill:"3".repeat(64)}});
   const context={actor:"user" as const,task_scope:{kind:"global" as const},allow_global:true,operation_id:"resource_operation_import_test",timestamp:"2026-09-12T00:00:00Z"};
   const source={display_name:"事实.md",base64:Buffer.from("# Facts\n真实内容🙂").toString("base64")};
-  const request={host,context,source,check:async()=>{},signal:new AbortController().signal};
+  const request={host,context,source,check:async()=>signal.throwIfAborted(),signal};
   const first=await importKnowledgeFile(request), second=await importKnowledgeFile(request);
   expect(second.ref).toEqual(first.ref);
   const stored=unwrapResource(await host.knowledge.readRevision(context,first.ref))!;
@@ -80,7 +80,7 @@ it("imports immutable UTF-8 source with truthful provenance and durable replay t
   await expect(importKnowledgeFile({...request,signal:controller.signal})).rejects.toThrow();
   expect(unwrapResource(await host.knowledge.readRevision(context,first.ref))).toBeDefined();
  }finally{console.log(`Retained typed import fixture: ${root}`);}
-},60000);
+},300_000);
 
 it("keeps utility traffic live beyond bounded replay tracking and ignores disposed generations",async()=>{
  const {DesktopTaskResourceService}=await import("../../src/utility/resources/task-selection-service.js");

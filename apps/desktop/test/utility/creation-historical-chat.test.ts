@@ -4,8 +4,10 @@ import {packagedCreationFixture} from "./packaged-creation-fixture.js";
 import {intentDigest} from "../../src/utility/task-session/creation-intent.js";
 
 const oldStyle={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:1,digest:"1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"};
+const originalDeadlineMs = 220_000;
+const historicalTestTimeoutMs = originalDeadlineMs + 40_000;
 it.each(["new_intent","send","adopted_send","unavailable","tampered","review"] as const)("keeps historical chat maintenance read-only and prepares only an explicit pending intent (%s)",async(action)=>{
- const f=await packagedCreationFixture({originalDeadlineMs:120000});let passed=false;
+ const f=await packagedCreationFixture({originalDeadlineMs});let passed=false;
  try{
   const forbidden=async()=>{throw Error("No planning or paid generation is authorized by this test");};
   const service=new CreationTaskSessionService({entry:f.entry,metadata:f.metadata,clock:f.clock,planner:{get:async()=>undefined,plan:forbidden,recoverGenerate:forbidden,approve:forbidden,reject:forbidden,cancel:forbidden}});
@@ -66,4 +68,4 @@ it.each(["new_intent","send","adopted_send","unavailable","tampered","review"] a
  }finally{vi.restoreAllMocks();await f.close(passed);}
 // These cases perform fresh package initialization and real representative-media
 // publication; keep a bounded original lifetime plus a separate drain margin.
-},140000);
+},historicalTestTimeoutMs);

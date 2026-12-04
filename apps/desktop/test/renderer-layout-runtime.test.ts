@@ -97,7 +97,7 @@ describe("renderer layout runtime", () => {
     expect(source).toContain("timeout: electronLaunchTimeout");
     expect(source).toContain('document.querySelector(".history-toolbar")');
     expect(source).toContain('document.querySelector(".history-detail")');
-    expect(source).toContain('document.querySelector(".history-preview-panel > video")');
+    expect(source).toContain(`document.querySelector('.history-preview-panel video[aria-label="Final video"]')`);
     expect(source).toContain('document.querySelectorAll(".history-preview-frames > *")');
     expect(source).not.toContain("await page.close()");
     expect(source).not.toContain("chromium.executablePath");

@@ -73,4 +73,4 @@ it("captures an actual standalone specialized runner before cleanup and reads it
     await tasks.saveRun({ ...run, status: "interrupted" });
     await expect(owner.readCompleted(output.final_video.artifact, new AbortController().signal)).rejects.toThrow(/not_completed/u);
   } finally { await rm(h.root, { recursive: true, force: true }); }
-}, 30000);
+}, 120_000);

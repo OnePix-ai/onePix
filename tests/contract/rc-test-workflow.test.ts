@@ -6,6 +6,20 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 describe("unsigned RC native security regression gate", () => {
+  it("verifies the signed apps inside both staged macOS installers before upload", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const steps = workflow.jobs.package.steps as { name?: string; run?: string; if?: string }[];
+    const gate = steps.findIndex(step => step.name === "Verify macOS installer signatures");
+    expect(gate).toBeGreaterThan(steps.findIndex(step => step.name === "Collect installers and checksums"));
+    expect(gate).toBeLessThan(steps.findIndex(step => step.name === "Upload verified unsigned test installers"));
+    expect(steps[gate]).toMatchObject({
+      if: "startsWith(matrix.target, 'darwin-')",
+      run: 'bash scripts/release/verify-rc-macos-installers.sh "$RC_UNPACKED" "$RC_TARGET" "$RC_VERSION"',
+    });
+  });
+
   it("passes a workspace-root config as one argument through the actual Bash package command", async () => {
     const workflow = parse(await readFile(new URL(
       "../../.github/workflows/rc-test-installers.yml", import.meta.url,
@@ -68,5 +82,21 @@ describe("unsigned RC native security regression gate", () => {
       "Native packaged application startup smoke", "Upload verified unsigned test installers"]) {
       expect(index(gateName)).toBeLessThan(index(name));
     }
+  });
+
+  it("sets restricted inheritable ACLs on the Windows build outputs before building", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const steps = workflow.jobs.package.steps as { name?: string; run?: string; if?: string; shell?: string }[];
+    const gate = steps.findIndex(step => step.name === "Prepare restricted Windows build output directories");
+    expect(gate).toBeGreaterThan(steps.findIndex(step => step.name === "Check immutable source and native host"));
+    expect(gate).toBeLessThan(steps.findIndex(step => step.name === "Build and verify native helper"));
+    expect(steps[gate]).toMatchObject({ if: "matrix.target == 'win32-x64'", shell: "pwsh" });
+    const command = steps[gate]?.run;
+    expect(command).toContain(".cache/native-fs-guard/win32-x64");
+    expect(command).toContain("release/rc-test");
+    expect(command).toContain("SetAccessRuleProtection($true, $false)");
+    expect(command).toContain("ContainerInherit, ObjectInherit");
   });
 });

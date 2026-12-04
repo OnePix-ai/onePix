@@ -11,11 +11,19 @@ import {configureEntryTextProvider} from "./entry-text-provider.js";
 export async function launchWholeUpgradeEntry(owned:string,origin:string,projectRoot?:string){
  const profile=join(owned,"profile"),ipc=join(owned,"ipc.jsonl");await mkdir(profile,{recursive:true});
  const application=await _electron.launch({args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]).map(value=>value.endsWith("onepix-home-electron-main.cjs")?resolve(projectRoot?"tests/e2e/fixtures/whole-upgrade-project-main.cjs":"tests/e2e/fixtures/product-entry-electron-main.cjs"):value),cwd:resolve("."),chromiumSandbox:true,executablePath:createRequire(import.meta.url)("electron") as string,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1",ONEPIX_PRODUCT_ENTRY_IPC:ipc,...(projectRoot?{ONEPIX_WHOLE_UPGRADE_PROJECT:projectRoot}:{})},timeout:20000});
- application.process().stderr?.on("data",data=>void appendFile(join(owned,"app-stderr.log"),data));
- const page=await application.firstWindow();await page.waitForLoadState("domcontentloaded");await page.setViewportSize({width:1280,height:900});
- await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:20000}).toBe(true);
- await page.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page.locator(".language-preference__control").selectOption("en-US");
- await page.evaluate(configureEntryTextProvider,{alias:"Whole upgrade local text",origin});
+ let page:Page;
+ try{
+  application.process().stderr?.on("data",data=>void appendFile(join(owned,"app-stderr.log"),data));
+  // This includes Main setup before its Utility readiness watchdog begins.
+  page=await application.firstWindow({timeout:90_000});
+  await page.waitForLoadState("domcontentloaded");await page.setViewportSize({width:1280,height:900});
+  await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:20000}).toBe(true);
+  await page.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u }).selectOption("en-US");
+  await page.evaluate(configureEntryTextProvider,{alias:"Whole upgrade local text",origin});
+ }catch(error){
+  await application.close().catch(()=>undefined);
+  throw error;
+ }
  const detail=(id:string)=>page.evaluate(id=>window.onePix.taskSession.get({schema_version:1,task_session_id:id}),id);
  const records=()=>readJsonl(ipc).trim().split("\n").filter(Boolean).map(line=>JSON.parse(line) as EntryRecord);
  const currentIds=()=>records().filter(row=>row.event==="request"&&row.channel==="task-session:create-agent").map(row=>row.request!.task_session_id!);

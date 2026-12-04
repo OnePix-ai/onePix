@@ -24,10 +24,10 @@ test("current shared sources appear on the three existing pages and protected cl
   const original = await launchCleanupElectron(profile);
   const app = original.application;
   try {
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     await expect.poll(() => page.evaluate(async () => { try { await window.onePix.health.get(); return true; } catch { return false; } })).toBe(true);
     await page.getByTestId("configuration-nav").getByRole("button", { name: /^(Settings|设置)$/u }).click();
-    await page.locator(".language-preference__control").selectOption("en-US");
+    await page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u }).selectOption("en-US");
     await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("en-US");
     const fields = { name: "Cleanup shared facts", summary: "Current shared source", applicability: { stages: [], tags: [], languages: [], condition: "" } };
     expect((await settings(page, { kind: "save_collection", id: "cleanup.collection", expected_revision: null, fields: { ...fields, name: "Cleanup shared facts" }, description: "Preserved authored current facts" })).kind).toBe("mutation");
@@ -45,7 +45,10 @@ test("current shared sources appear on the three existing pages and protected cl
         const protectedSource = records.find(record => record.system_protected)!;
         expect(protectedSource).toBeDefined();
         if (kind === "style") {
-          await expect(page.getByLabel("Asset type", { exact: true })).toHaveValue("preset");
+          const assetType = page.getByLabel("Asset type", { exact: true });
+          await expect(assetType).toHaveValue("all");
+          await assetType.selectOption("preset");
+          await expect(assetType).toHaveValue("preset");
           expect(protectedSource.style_type).toBe("preset");
         }
         const select = kind === "style" ? page.locator(".render-style-table tbody tr") : page.locator(".library-row-select");

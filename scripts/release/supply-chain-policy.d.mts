@@ -3,6 +3,7 @@ export type SupplyChainComponentKind =
   | "ffmpeg-source"
   | "font"
   | "npm"
+  | "npm-vendored"
   | "template"
   | "workspace";
 
@@ -13,6 +14,7 @@ export interface NormalizedSupplyChainHash {
 
 export interface NormalizedSupplyChainComponent {
   readonly bom_ref: string;
+  readonly bundled_in?: string;
   readonly hashes: readonly NormalizedSupplyChainHash[];
   readonly integrity: string | null;
   readonly kind: SupplyChainComponentKind;

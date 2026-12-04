@@ -18,6 +18,12 @@ const imageDataUrlSchema = z.string()
   .max(MAX_PROVIDER_JSON_BYTES)
   .regex(/^data:image\/(?:gif|jpeg|png|webp);base64,[A-Za-z0-9+/]+={0,2}$/u);
 
+export const seedreamImageSizes = Object.freeze([
+  Object.freeze({ width: 1920, height: 1080 }),
+  Object.freeze({ width: 1080, height: 1920 }),
+  Object.freeze({ width: 2048, height: 2048 }),
+]);
+
 export const seedreamImageParameterValidator = createDirectMediaParameterValidator({
   guidance_scale: { kind: "number", minimum: 1, maximum: 10 },
   seed: { kind: "integer", minimum: -2_147_483_648, maximum: 2_147_483_647 },
@@ -32,7 +38,7 @@ export const seedreamImageRequestSchema = z.object({
   response_format: z.literal("b64_json"),
   seed: z.number().int().min(-2_147_483_648).max(2_147_483_647).optional(),
   sequential_image_generation: z.literal("disabled"),
-  size: z.enum(["1920x1080", "1080x1920", "2048x2048"]),
+  size: z.enum(seedreamImageSizes.map(({ width, height }) => `${width}x${height}`)),
   stream: z.literal(false),
   watermark: z.boolean(),
 }).strict();

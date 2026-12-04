@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { createWriteStream } from "node:fs";
 import {
   chmod,
   copyFile,
@@ -15,9 +15,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 
-import extractZip from "extract-zip";
+import yauzl from "yauzl";
 
 import { ffmpegSources } from "./ffmpeg-sources.mjs";
 
@@ -52,9 +53,6 @@ const defaultManifestPath = join(
   "manifest.json",
 );
 const defaultCacheRoot = join(repositoryRoot, ".cache", "ffmpeg");
-const require = createRequire(import.meta.url);
-const nestedRequire = createRequire(require.resolve("extract-zip"));
-const yauzl = nestedRequire("yauzl");
 
 export const ffmpegRuntimeManifestSchema = Object.freeze({
   parse(value) {
@@ -219,29 +217,47 @@ export async function extractAuditedZip(archivePath, destination, options = {}) 
   ) {
     throw new Error(`ZIP entry limit must be between 1 and ${MAX_DOWNLOAD_BYTES} bytes`);
   }
-  if (existsSync(destination)) {
+  if (await pathExists(destination)) {
     throw new Error(`Extraction destination already exists: ${destination}`);
   }
 
   const expected = expectedExecutables.map(normalizeExpectedArchivePath).sort();
-  const inspection = await inspectZip(archivePath, maxEntryBytes);
-  const candidates = inspection.entries
-    .filter((entry) => entry.executableCandidate)
-    .map((entry) => entry.path)
-    .sort();
-  if (!arraysEqual(candidates, expected)) {
-    throw new Error(
-      `ZIP has unexpected executable inventory: expected ${expected.join(", ")}; received ${candidates.join(", ")}`,
-    );
-  }
-
   const parent = dirname(destination);
-  await mkdir(parent, { recursive: true });
-  const staging = await mkdtemp(join(parent, ".ffmpeg-extract-"));
+  // Audit and stream the same entries from the same open archive.
+  const zip = await yauzl.openPromise(archivePath, {
+    autoClose: false,
+    decodeStrings: false,
+    // Check declared sizes against the archive budget before verifying streamed bytes.
+    validateEntrySizes: false,
+  });
+  let staging;
   try {
-    await extractZip(archivePath, { dir: staging });
+    const reviewed = await inspectZip(zip, maxEntryBytes);
+    const entries = reviewed.map(({ metadata }) => metadata);
+    const candidates = entries
+      .filter((entry) => entry.executableCandidate)
+      .map((entry) => entry.path)
+      .sort();
+    if (!arraysEqual(candidates, expected)) {
+      throw new Error(
+        `ZIP has unexpected executable inventory: expected ${expected.join(", ")}; received ${candidates.join(", ")}`,
+      );
+    }
+
+    await mkdir(parent, { recursive: true });
+    staging = await mkdtemp(join(parent, ".ffmpeg-extract-"));
+    for (const { entry, metadata } of reviewed) {
+      const path = join(staging, ...metadata.path.split("/"));
+      await mkdir(metadata.directory ? path : dirname(path), {
+        mode: 0o700,
+        recursive: true,
+      });
+      if (!metadata.directory) {
+        await extractRegularEntry(zip, entry, metadata, path);
+      }
+    }
     const extracted = await regularFileInventory(staging);
-    const expectedFiles = inspection.entries
+    const expectedFiles = entries
       .filter((entry) => !entry.directory)
       .map((entry) => entry.path)
       .sort();
@@ -251,12 +267,14 @@ export async function extractAuditedZip(archivePath, destination, options = {}) 
       );
     }
     await rename(staging, destination);
+    staging = undefined;
     await syncDirectory(parent);
-    return Object.freeze({ entries: inspection.entries, executablePaths: candidates });
-  } catch (error) {
-    await rm(staging, { force: true, recursive: true });
-    await rm(destination, { force: true, recursive: true });
-    throw error;
+    return Object.freeze({ entries: Object.freeze(entries), executablePaths: candidates });
+  } finally {
+    zip.close();
+    if (staging !== undefined) {
+      await rm(staging, { force: true, recursive: true });
+    }
   }
 }
 
@@ -558,58 +576,44 @@ function validateProbe(target, probe) {
   }
 }
 
-async function inspectZip(path, maxEntryBytes) {
-  const zip = await openZip(path);
+async function inspectZip(zip, maxEntryBytes) {
   const entries = [];
   const normalizedNames = new Set();
   let totalUncompressedBytes = 0;
-  try {
-    await new Promise((resolveEntries, rejectEntries) => {
-      const fail = (error) => {
-        zip.close();
-        rejectEntries(error);
-      };
-      zip.once("error", fail);
-      zip.on("entry", (entry) => {
-        try {
-          const decodedName = decodeZipName(entry.fileName);
-          const archiveEntry = validateZipEntry(entry, decodedName, maxEntryBytes);
-          if (normalizedNames.has(archiveEntry.path)) {
-            throw new Error(`ZIP has duplicate normalized name: ${archiveEntry.path}`);
-          }
-          normalizedNames.add(archiveEntry.path);
-          totalUncompressedBytes += entry.uncompressedSize;
-          if (totalUncompressedBytes > maxEntryBytes) {
-            throw new Error(`ZIP entries exceed the ${formatMebibytes(maxEntryBytes)} limit`);
-          }
-          entries.push(archiveEntry);
-          zip.readEntry();
-        } catch (error) {
-          fail(error);
-        }
-      });
-      zip.once("end", resolveEntries);
-      zip.readEntry();
-    });
-  } finally {
-    zip.close();
+  for await (const entry of zip.eachEntry()) {
+    const metadata = validateZipEntry(entry, decodeZipName(entry.fileName), maxEntryBytes);
+    if (normalizedNames.has(metadata.path)) {
+      throw new Error(`ZIP has duplicate normalized name: ${metadata.path}`);
+    }
+    normalizedNames.add(metadata.path);
+    totalUncompressedBytes += metadata.uncompressedSize;
+    if (totalUncompressedBytes > maxEntryBytes) {
+      throw new Error(`ZIP entries exceed the ${formatMebibytes(maxEntryBytes)} limit`);
+    }
+    entries.push({ entry, metadata });
   }
-  return Object.freeze({ entries: Object.freeze(entries) });
+  return entries;
 }
 
-function openZip(path) {
-  return new Promise((resolveZip, rejectZip) => {
-    yauzl.open(
-      path,
-      {
-        autoClose: false,
-        decodeStrings: false,
-        lazyEntries: true,
-        validateEntrySizes: false,
-      },
-      (error, zip) => error === null ? resolveZip(zip) : rejectZip(error),
-    );
+async function extractRegularEntry(zip, entry, metadata, path) {
+  const source = await zip.openReadStreamPromise(entry);
+  const destination = createWriteStream(path, {
+    flags: "wx",
+    mode: metadata.executableCandidate ? 0o700 : 0o600,
   });
+  await pipeline(source, async function* validateSize(chunks) {
+    let size = 0;
+    for await (const chunk of chunks) {
+      size += chunk.length;
+      if (size > metadata.uncompressedSize) {
+        throw new Error(`ZIP entry exceeds its reviewed size: ${metadata.path}`);
+      }
+      yield chunk;
+    }
+    if (size !== metadata.uncompressedSize) {
+      throw new Error(`ZIP entry differs from its reviewed size: ${metadata.path}`);
+    }
+  }, destination);
 }
 
 function decodeZipName(value) {
@@ -636,11 +640,17 @@ function validateZipEntry(entry, name, maxEntryBytes) {
   if (name.startsWith("/") || /^[A-Za-z]:/u.test(name)) {
     throw new Error(`ZIP entry uses an absolute path: ${name}`);
   }
-  const segments = name.split("/");
+  const segments = name.split("/").filter((segment) => segment !== "" && segment !== ".");
   if (segments.includes("..")) {
     throw new Error(`ZIP entry contains traversal: ${name}`);
   }
-  const normalized = segments.filter((segment) => segment !== "" && segment !== ".").join("/");
+  if (segments.some((segment) =>
+    /[\u0001-\u001f<>:"|?*]|[ .]$/u.test(segment) ||
+    /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³]) *(?:\.|$)/iu.test(segment)
+  )) {
+    throw new Error(`ZIP entry is not a portable file path: ${name}`);
+  }
+  const normalized = segments.join("/");
   if (normalized === "") {
     throw new Error(`ZIP entry has an empty normalized path: ${name}`);
   }
@@ -952,18 +962,6 @@ function formatMebibytes(bytes) {
 async function pathExists(path) {
   try {
     await lstat(path);
-    return true;
-  } catch (error) {
-    if (error?.code === "ENOENT") {
-      return false;
-    }
-    throw error;
-  }
-}
-
-function existsSync(path) {
-  try {
-    require("node:fs").lstatSync(path);
     return true;
   } catch (error) {
     if (error?.code === "ENOENT") {

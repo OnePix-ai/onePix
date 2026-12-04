@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { DesktopPlanningResearchPort } from "../../src/utility/agent/planning-research.js";
-import { mkdir, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import { cp, mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { expect, test } from "vitest";
+import { beforeAll, expect, test } from "vitest";
 import { z } from "zod";
 import { unwrapResource, type ResourceCatalogQuery } from "@onepix/application";
 import { agentPlanRequestHostSchema, agentAvailabilitySchema } from "@onepix/contracts";
@@ -25,6 +26,48 @@ import { createAgentCreationReviewedDataset, AGENT_CREATION_MODEL_DIGEST } from 
 import { CleanupProducerTracker } from "../../../../tests/support/configuration-cleanup-producer-tracking.js";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 
+const resourcesRoot = resolve("resources");
+const access = {
+  actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true,
+  timestamp: "2026-09-30T00:00:00Z",
+};
+const paginationCollections = 16;
+const seedDeadlineMs = 180_000;
+// A plan validates the real index both before model dispatch and when revalidating the saved bundle.
+const planDeadlineMs = 300_000;
+const ownerDrainMs = 60_000;
+let seed: { root: string; packagedKnowledge: Awaited<ReturnType<typeof loadPackagedKnowledgeSources>> };
+
+function openSources(root: string, signal: AbortSignal) {
+  return createDesktopCreationResourceSources({
+    now: () => "2026-10-21T00:00:00Z", signal, root, resourcesRoot,
+    policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) },
+  });
+}
+
+beforeAll(async () => {
+  const evidence = await installCleanupNativeEvidence("planning-shared-knowledge-seed");
+  seed = await runCleanupOwnerOperation(evidence, async signal => {
+    const root = join(evidence.path, "store");
+    const packagedKnowledge = await loadPackagedKnowledgeSources(resourcesRoot);
+    const host = await openSources(root, signal);
+    // Use the real owner to produce the common records that fill the first catalog page.
+    for (let index = 0; index < paginationCollections; index++) {
+      signal.throwIfAborted();
+      unwrapResource(await host.knowledge.mutate({
+        ...access, operation_id: `resource_operation_catalog_${index}`,
+      }, {
+        schema_version: 1, action: "create",
+        identity: { kind: "knowledge", id: `aaa-collection-${String(index).padStart(2, "0")}`, scope: access.task_scope },
+        fields: { name: `Collection ${index}`, summary: "Catalog pagination control", applicability: { stages: [], tags: [], languages: [], condition: "" } },
+        body: { schema_version: 1, subtype: "collection", description: "No factual material" },
+        reason: "Create the actual catalog pagination fixture",
+      }));
+    }
+    return { root, packagedKnowledge };
+  }, { deadline_ms: seedDeadlineMs });
+}, seedDeadlineMs + ownerDrainMs);
+
 test.each(["text", "public-research", "source-change", "core-research"] as const)("actual Main/Preparer %s uses retained shared Knowledge and exact original method proof", async (mode) => {
   const publicResearch = mode !== "text";
   const evidence = await installCleanupNativeEvidence("planning-shared-knowledge", { evidence_root: ".superpowers/sdd/2026-09-07-creation-resource-integration/configuration-cleanup/fix1/failed-fixtures" });
@@ -41,30 +84,9 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     await mkdir(workspaceRoot);
     const filePath = join(workspaceRoot, "attachment.md");
     await writeFile(filePath, "Film selected attachment has an exact receipt.");
-    const resourcesRoot = resolve("resources");
-    const packagedKnowledge = await loadPackagedKnowledgeSources(resourcesRoot);
-    const host = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal,
-      root, resourcesRoot,
-      policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) },
-    });
-    const access = {
-      actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true,
-      timestamp: "2026-09-30T00:00:00Z",
-    };
-    // Actual owner records precede the factual document in the real catalog snapshot.
-    const paginationCollections = 16;
-    for (let index = 0; index < paginationCollections; index++) {
-      signal.throwIfAborted();
-      unwrapResource(await host.knowledge.mutate({
-        ...access, operation_id: `resource_operation_catalog_${index}`,
-      }, {
-        schema_version: 1, action: "create",
-        identity: { kind: "knowledge", id: `aaa-collection-${String(index).padStart(2, "0")}`, scope: access.task_scope },
-        fields: { name: `Collection ${index}`, summary: "Catalog pagination control", applicability: { stages: [], tags: [], languages: [], condition: "" } },
-        body: { schema_version: 1, subtype: "collection", description: "No factual material" },
-        reason: "Create the actual catalog pagination fixture",
-      }));
-    }
+    // Reopen a warm copy of the same package and owner-created catalog for each independent plan.
+    await cp(seed.root, root, { recursive: true, mode: constants.COPYFILE_FICLONE });
+    const host = await openSources(root, signal);
     const fact = await importKnowledgeFile({
       host, context: { ...access, operation_id: "resource_operation_original_fact" },
       source: {
@@ -318,9 +340,9 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     const knowledgeQueries = catalogQueries.filter(query => query.kinds.length === 1 && query.kinds[0] === "knowledge");
     expect(knowledgeQueries.some(query => query.cursor !== undefined)).toBe(true);
     const pageOffsets = new Set(knowledgeQueries.map(query => query.cursor?.offset ?? 0));
-    const expectedDocuments = 1 + packagedKnowledge.reduce((count, source) => count + source.body.documents.length, 0);
+    const expectedDocuments = 1 + seed.packagedKnowledge.reduce((count, source) => count + source.body.documents.length, 0);
     // The file import also creates its owning collection.
-    const expectedEntries = expectedDocuments + packagedKnowledge.length + paginationCollections + 1;
+    const expectedEntries = expectedDocuments + seed.packagedKnowledge.length + paginationCollections + 1;
     expect(captured!.context.knowledge_query).toMatchObject({
       schema_version: 1,
       catalog: { pages: pageOffsets.size, scanned: expectedEntries, total: expectedEntries, complete: true },
@@ -385,5 +407,5 @@ test.each(["text", "public-research", "source-change", "core-research"] as const
     utility?.dispose();
     await evidence.record({ event: "phase", phase: "fixture_finally" });
   }
-  }, { deadline_ms: 180_000, shutdown: async () => { utility?.dispose(); await producers.waitForQuiescence(); } });
-}, 240_000);
+  }, { deadline_ms: planDeadlineMs, shutdown: async () => { utility?.dispose(); await producers.waitForQuiescence(); } });
+}, planDeadlineMs + ownerDrainMs);

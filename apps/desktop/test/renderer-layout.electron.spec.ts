@@ -35,8 +35,8 @@ if (
 ) {
   throw new Error("Renderer layout Electron executable is outside the package dist directory");
 }
-if (electronPackageVersion !== "43.1.0") {
-  throw new Error("Renderer layout Electron package version is not pinned to 43.1.0");
+if (electronPackageVersion !== "43.8.13") {
+  throw new Error("Renderer layout Electron package version is not pinned to 43.8.13");
 }
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const desktopRoot = join(testDirectory, "..");
@@ -513,7 +513,8 @@ async function localizedLayoutGeometry(
     const candidates = [
       ...document.querySelectorAll<HTMLElement>(
         ".band-content, button, input, select, textarea, output, " +
-          ".template-grid, .history-detail, .provider-editor__fields",
+          ".template-grid, .history-detail, .provider-editor__fields, " +
+          ".project-task-label .project-row-label-text",
       ),
     ].filter(visible);
     const lists = [
@@ -1143,8 +1144,8 @@ describe("onePix renderer Electron layout fixture", () => {
             sectionOverflow: section.scrollWidth > section.clientWidth,
           };
         });
-        expect(geometry.controls).toHaveLength(9);
-        expect(geometry.controls.map(control => control.height)).toEqual(Array(9).fill(38));
+        expect(geometry.controls).toHaveLength(8);
+        expect(geometry.controls.map(control => control.height)).toEqual(Array(8).fill(38));
         expect(await page.locator(".global-model-settings__grid").getByRole("combobox", { name: t("reasoning.label") }).inputValue()).toBe("auto");
         expect(geometry.columns).toBe(width === 390 ? 1 : 2);
         if (width === 1_280) {
@@ -1202,22 +1203,22 @@ describe("onePix renderer Electron layout fixture", () => {
           "[data-provider-row]",
           "[data-provider-actions]",
         ])).toEqual([]);
-        const settingsGeometry = await page.evaluate(() => {
-          const modelControl = document.querySelector<
-            HTMLInputElement | HTMLTextAreaElement
-          >('[name="model_id"]');
+        const settingsText = await page.locator("body").innerText();
+        await page.getByRole("button", { name: `Model settings ${longProviderModelId}` }).click();
+        const modelSettings = page.getByRole("dialog", { name: "Model settings" });
+        const modelGeometry = await modelSettings.getByLabel("Model ID").evaluate((element) => {
+          const input = element as HTMLTextAreaElement;
           return {
-            bodyText: document.body.innerText,
-            modelControl: modelControl === null ? undefined : {
-                clientHeight: modelControl.clientHeight,
-                clientWidth: modelControl.clientWidth,
-                scrollHeight: modelControl.scrollHeight,
-                scrollWidth: modelControl.scrollWidth,
-                tagName: modelControl.tagName,
-                value: modelControl.value,
-            },
+            clientHeight: input.clientHeight,
+            clientWidth: input.clientWidth,
+            scrollHeight: input.scrollHeight,
+            scrollWidth: input.scrollWidth,
+            tagName: input.tagName,
+            value: input.value,
           };
         });
+        await modelSettings.getByRole("button", { name: "Cancel", exact: true }).click();
+        await modelSettings.waitFor({ state: "hidden" });
         await navigateCentralSurface(runtime, "New task", width, height);
         const visitedSurfaces = ["tasks"];
         await page.getByRole("button", { exact: true, name: "Start" }).waitFor();
@@ -1476,7 +1477,7 @@ describe("onePix renderer Electron layout fixture", () => {
             document.querySelector(".history-detail"),
             document.querySelector(".history-detail-actions"),
             document.querySelector(".task-resource-status"),
-            document.querySelector(".history-preview-panel > video"),
+            document.querySelector('.history-preview-panel video[aria-label="Final video"]'),
             ...document.querySelectorAll(".history-detail-actions button"),
             ...historyFrames,
             ...(viewportWidth <= 859
@@ -1533,7 +1534,7 @@ describe("onePix renderer Electron layout fixture", () => {
               back: box(document.querySelector(".history-back-button")),
               detail: box(document.querySelector(".history-detail")),
               finalMedia: box(document.querySelector(
-                ".history-preview-panel > video",
+                '.history-preview-panel video[aria-label="Final video"]',
               )),
               frameItems: historyFrames.map((frame) => box(frame)),
               frames: historyFrames.length,
@@ -1600,15 +1601,11 @@ describe("onePix renderer Electron layout fixture", () => {
           geometry.viewportWidth,
         );
         expect(geometry.main?.height).toBeGreaterThan(400);
-        expect(settingsGeometry.modelControl?.tagName).toBe("TEXTAREA");
-        expect(settingsGeometry.modelControl?.value).toBe(longProviderModelId);
-        expect(settingsGeometry.modelControl?.scrollWidth).toBeLessThanOrEqual(
-          (settingsGeometry.modelControl?.clientWidth ?? 0) + 1,
-        );
-        expect(settingsGeometry.modelControl?.scrollHeight).toBeLessThanOrEqual(
-          (settingsGeometry.modelControl?.clientHeight ?? 0) + 1,
-        );
-        expect(settingsGeometry.modelControl?.clientHeight).toBeGreaterThanOrEqual(
+        expect(modelGeometry.tagName).toBe("TEXTAREA");
+        expect(modelGeometry.value).toBe(longProviderModelId);
+        expect(modelGeometry.scrollWidth).toBeLessThanOrEqual(modelGeometry.clientWidth + 1);
+        expect(modelGeometry.scrollHeight).toBeLessThanOrEqual(modelGeometry.clientHeight + 1);
+        expect(modelGeometry.clientHeight).toBeGreaterThanOrEqual(
           width <= 720 ? 44 : 38,
         );
         expect(geometry.contentWidth).toBeCloseTo(geometry.expectedContentWidth, 0);
@@ -1659,12 +1656,12 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(taskGeometry.documentOverflow).toBe(false);
         expect(taskGeometry.historyPresent).toBe(false);
         expect(taskGeometry.settingsPresent).toBe(false);
-        expect(settingsGeometry.bodyText).toContain("Providers");
+        expect(settingsText).toContain("Providers");
         expect(geometry.bodyText).toContain("Current launch reel");
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
           documentOverflow: false,
-          ellipsized: layout === "compact" ? [] : ["project-task-label"],
+          ellipsized: layout === "compact" ? [] : ["project-row-label-text"],
           lang: "en-US",
           listOverflow: [],
           order: ["history"],
@@ -1686,7 +1683,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
           documentOverflow: false,
-          ellipsized: layout === "compact" ? [] : ["project-task-label"],
+          ellipsized: layout === "compact" ? [] : ["project-row-label-text"],
           lang: "zh-CN",
           listOverflow: [],
           order: ["settings"],
@@ -2340,10 +2337,10 @@ describe("onePix renderer Electron layout fixture", () => {
         return {avatarCount:turn.querySelectorAll(".agent-message-avatar").length,
           replyUsesFullRow:Math.abs(assistant.getBoundingClientRect().width-turn.getBoundingClientRect().width)<1,
           replyHasNoGutter:Math.abs(bubble.getBoundingClientRect().left-assistant.getBoundingClientRect().left)<1,
-          timeAboveMessage:sent.getBoundingClientRect().bottom<=userBubble.getBoundingClientRect().top,
+          timeBelowMessage:sent.getBoundingClientRect().top>=userBubble.getBoundingClientRect().bottom,
           timerCount:assistant.querySelectorAll("[role=timer]").length};
       });
-      expect(messageLayout).toEqual({avatarCount:0,replyUsesFullRow:true,replyHasNoGutter:true,timeAboveMessage:true,timerCount:1});
+      expect(messageLayout).toEqual({avatarCount:0,replyUsesFullRow:true,replyHasNoGutter:true,timeBelowMessage:true,timerCount:1});
       await page.locator("main").screenshot({path:join(tmpdir(),`onepix-conversation-meta-${width}x${height}.png`)});
       const footer=page.locator(".agent-planning-actions");
       expect(await footer.getByRole("combobox",{name:"Creation mode"}).isVisible()).toBe(true);
@@ -2467,7 +2464,7 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
-  it("opens a single task result and fullscreens each individual video through its native control", async () => {
+  it("opens a single task result and fullscreens each individual video through its player controls", async () => {
     let runtime: LayoutRuntime | undefined;
     try {
       runtime = await launchRuntime(1512, 800, false, undefined, false, true);
@@ -2478,58 +2475,24 @@ describe("onePix renderer Electron layout fixture", () => {
       await page.locator(".history-detail").waitFor();
       expect(await page.locator(".history-toolbar, .history-list-pane").count()).toBe(0);
       await page.getByRole("separator", { name: "Resize context panel" }).press("Home");
-      const session = await page.context().newCDPSession(page);
-
-      const nativeFullscreen = async (label: string): Promise<void> => {
-        const player = page.getByLabel(label, { exact: true });
-        await player.hover();
-        const { root } = await session.send("DOM.getDocument", { depth: -1, pierce: true });
-        interface ControlNode {
-          readonly nodeId: number;
-          readonly nodeName: string;
-          readonly attributes?: string[];
-          readonly children?: ControlNode[];
-          readonly shadowRoots?: ControlNode[];
-        }
-        const find = (node: ControlNode, owner = ""): number | undefined => {
-          if (node.nodeName === "VIDEO") {
-            const index = node.attributes?.indexOf("aria-label") ?? -1;
-            owner = index < 0 ? "" : node.attributes?.[index + 1] ?? "";
-          }
-          if (owner === label && node.attributes?.includes("-webkit-media-controls-fullscreen-button") &&
-              !node.attributes.includes("display: none;") && !node.attributes.includes("true")) return node.nodeId;
-          for (const child of [...node.children ?? [], ...node.shadowRoots ?? []]) {
-            const found = find(child, owner);
-            if (found !== undefined) return found;
-          }
-          return undefined;
-        };
-        const nodeId = find(root);
-        expect(nodeId, label).toBeDefined();
-        const { model } = await session.send("DOM.getBoxModel", { nodeId: nodeId! });
-        const x = (model.border[0]! + model.border[4]!) / 2;
-        const y = (model.border[1]! + model.border[5]!) / 2;
-        await page.mouse.click(x, y);
-      };
-
       for (const label of ["Frame 1 preview", "Frame 2 preview"]) {
-        const player = page.getByLabel(label, { exact: true });
-        await player.evaluate(async (video: HTMLVideoElement) => { video.muted = true; await video.play(); });
-        const original = await player.elementHandle();
-        await nativeFullscreen(label);
-        await expect.poll(() => page.evaluate(() => document.fullscreenElement?.getAttribute("aria-label"))).toBe(label);
-        const fullGeometry = await player.evaluate(video => {
-          const box = video.getBoundingClientRect();
-          return { connected: video.isConnected, height: box.height, width: box.width, viewportHeight: innerHeight, viewportWidth: innerWidth };
+        const video = page.getByLabel(label, { exact: true });
+        const player = page.locator(".video-player").filter({ has: video });
+        await video.evaluate(async (element: HTMLVideoElement) => { element.muted = true; await element.play(); });
+        const original = await video.elementHandle();
+        await player.getByRole("button", { name: "Full screen", exact: true }).click();
+        await expect.poll(() => player.evaluate(element => document.fullscreenElement === element)).toBe(true);
+        const fullGeometry = await player.evaluate(element => {
+          const box = element.getBoundingClientRect();
+          return { height: box.height, width: box.width, viewportHeight: innerHeight, viewportWidth: innerWidth };
         });
-        expect(fullGeometry.connected).toBe(true);
         expect(fullGeometry.height).toBe(fullGeometry.viewportHeight);
         expect(fullGeometry.width).toBe(fullGeometry.viewportWidth);
-        await nativeFullscreen(label);
+        await player.getByRole("button", { name: "Exit full screen", exact: true }).click();
         await expect.poll(() => page.evaluate(() => document.fullscreenElement === null)).toBe(true);
         expect(await original?.evaluate(video => video.isConnected)).toBe(true);
-        expect(await player.evaluate((video, prior) => video === prior, original)).toBe(true);
-        expect(await player.evaluate((video: HTMLVideoElement) => video.readyState >= 2 && !video.paused)).toBe(true);
+        expect(await video.evaluate((element, prior) => element === prior, original)).toBe(true);
+        expect(await video.evaluate((element: HTMLVideoElement) => element.readyState >= 2 && !element.paused)).toBe(true);
       }
       await page.setViewportSize({ height: 800, width: 800 });
       await page.getByRole("button", { name: "Back to history" }).click();

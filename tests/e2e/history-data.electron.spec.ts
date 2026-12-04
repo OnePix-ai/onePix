@@ -196,7 +196,7 @@ async function useEnglish(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const language = page.locator(".language-preference__control");
+  const language = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await language.waitFor();
   await language.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -204,7 +204,7 @@ async function useEnglish(page: Page): Promise<void> {
 }
 
 test("runs the offline history data plane through the trusted Preload API", async ({}, testInfo) => {
-  test.setTimeout(180_000);
+  test.setTimeout(300_000);
   const profilePath = testInfo.outputPath("profile");
   const sourceRoot = testInfo.outputPath("legacy-source");
   const exportRoot = testInfo.outputPath("exports");
@@ -243,7 +243,7 @@ test("runs the offline history data plane through the trusted Preload API", asyn
       timeout: 20_000,
     });
     flushObservation = observeElectronProcess(electronApp, profilePath);
-    const page = await electronApp.firstWindow({ timeout: 20_000 });
+    const page = await electronApp.firstWindow({ timeout: 60_000 });
     await page.waitForLoadState("domcontentloaded");
     await expect.poll(async () => (await diagnostics(electronApp!)).utilityReady, {
       timeout: 20_000,

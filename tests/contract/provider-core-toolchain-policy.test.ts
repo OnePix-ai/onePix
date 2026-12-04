@@ -293,13 +293,17 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
 });
 
 describe("PROVIDER_CORE installed tooling identity", () => {
-  it("reads a peer-qualified root lock identity without predicting a virtual-store path", () => {
+  it("reads a peer-qualified root lock identity without predicting a virtual-store path", async () => {
+    const { devDependencies } = JSON.parse(
+      await readFile(new URL("../../package.json", import.meta.url), "utf8"),
+    ) as { devDependencies: { vitest: string } };
+    expect(devDependencies.vitest).toMatch(/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?$/u);
     expect(resolveInstalledToolingIdentity({
       lockfile: join(process.cwd(), "pnpm-lock.yaml"),
       repositoryRoot: process.cwd(),
     }, "vitest")).toMatchObject({
       name: "vitest",
-      version: "4.1.10",
+      version: devDependencies.vitest,
     });
   });
 

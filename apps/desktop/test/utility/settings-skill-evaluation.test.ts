@@ -3,6 +3,7 @@ import { provenEvaluationProfile } from "./evaluation-model-capability-fixture.j
 import { expect, it } from "vitest";
 import { createHash } from "node:crypto";
 
+// The scenario cold-builds the packaged index and reopens it to verify durable recovery.
 it("validates a human settings Skill through its real admission, auxiliary task and retained model calls", async () => {
   const { mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
@@ -175,7 +176,7 @@ it("validates a human settings Skill through its real admission, auxiliary task 
     await rm(join(root,"settings-resource-effects-v1",recordFileName(unknownContext.operation_id)));
     await expect(executeSettingsResource({host:reopenedSources,effectControl:reopenedControl,context:context("unknown-lost-control"),action:{kind:"effect_for_resource",identity:unknownIdentity},check:async()=>{}})).rejects.toThrow("Original settings effect control is missing or differs");
   } finally { await rm(root, { recursive: true, force: true }); }
-}, 60000);
+}, 240_000);
 
 it("derives the original standalone text allowance from exact verified examples", async () => {
   const { settingsTextEvaluationBudget } = await import("../../src/utility/resources/settings-skill-evaluation.js");

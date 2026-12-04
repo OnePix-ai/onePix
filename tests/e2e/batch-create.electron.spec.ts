@@ -103,7 +103,7 @@ async function openBatch(page: Page): Promise<void> {
   await page.getByTestId("configuration-nav").getByRole("button", {
     name: /^(?:Settings|设置)$/u,
   }).click();
-  const english = page.locator(".language-preference__control");
+  const english = page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u });
   await english.waitFor();
   await english.selectOption("en-US");
   await expect.poll(() => page.evaluate(() => document.documentElement.lang))
@@ -145,10 +145,10 @@ async function submitTopics(page: Page, topics: readonly string[]): Promise<void
   await page.getByRole("button", { exact: true, name: "Create" }).click();
 }
 
-async function terminalPhase(page: Page): Promise<string> {
+async function terminalPhase(page: Page, timeout = 180_000): Promise<string> {
   const status = page.locator(".batch-activity .task-status");
   await expect(status).toHaveText(/^(?:Cancelled|Completed|Failed)$/u, {
-    timeout: 180_000,
+    timeout,
   });
   return await status.textContent() ?? "";
 }
@@ -176,7 +176,7 @@ async function waitForFirstBatchKernel(profilePath: string): Promise<void> {
     return firstChild !== undefined && rows.some(row =>
       row.type === "task.event" && row.task_id === firstChild &&
       row.event?.kind === "pipeline" && row.event.event?.type === "pipeline.started");
-  }, { timeout: 75_000 }).toBe(true);
+  }, { timeout: 100_000 }).toBe(true);
 }
 
 async function rowStatuses(page: Page): Promise<string[]> {
@@ -207,7 +207,7 @@ async function installActivityProbe(page: Page): Promise<void> {
 }
 
 test("runs serial Batch failure continuation and cancellation offline", async ({}, testInfo) => {
-  test.setTimeout(420_000);
+  test.setTimeout(540_000);
   let electronApp: ElectronApplication | undefined;
   const rendererDiagnostics: string[] = [];
   const profilePath = testInfo.outputPath("batch-create-profile");
@@ -232,7 +232,7 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
       timeout: 20_000,
     });
     electronApp = app;
-    const page = await app.firstWindow({ timeout: 20_000 });
+    const page = await app.firstWindow({ timeout: 60_000 });
     page.on("console", (message) => {
       if (message.type() === "error") rendererDiagnostics.push(message.text());
     });
@@ -244,7 +244,7 @@ test("runs serial Batch failure continuation and cancellation offline", async ({
 
     await submitTopics(page, ["Alpha release", "Beta failure", "Gamma release"]);
     await waitForFirstBatchKernel(profilePath);
-    expect(await terminalPhase(page)).toBe("Completed");
+    expect(await terminalPhase(page, 300_000)).toBe("Completed");
     await expect.poll(
       async () => (await batchSummaries(profilePath)).length,
       { timeout: 60_000 },

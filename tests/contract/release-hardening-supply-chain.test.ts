@@ -126,8 +126,8 @@ describe("ReleaseHardening deterministic release inventory", () => {
     expect(identities).toContain(`pkg:npm/onepix@${rootPackage.version}`);
     expect(identities).toContain(`pkg:npm/%40onepix/desktop@${desktopPackage.version}`);
     expect(identities).toContain("pkg:npm/%40onepix/application@0.1.0");
-    expect(identities).toContain("pkg:npm/electron@43.1.0");
-    expect(identities).toContain("pkg:npm/ws@8.21.0");
+    expect(identities).toContain("pkg:npm/electron@43.8.13");
+    expect(identities).toContain("pkg:npm/ws@8.23.1");
     expect(identities).toContain("pkg:generic/ffmpeg@8.0.1");
     expect([...identities].some((identity) => identity.startsWith("file:font/")))
       .toBe(true);
@@ -139,6 +139,41 @@ describe("ReleaseHardening deterministic release inventory", () => {
     expect(components.filter(({ kind }) => kind === "npm").every(
       ({ integrity }) => typeof integrity === "string" && integrity.startsWith("sha"),
     )).toBe(true);
+  });
+
+  it("inventories the shipped Playwright bundle's dependencies with their bundle provenance", async () => {
+    const { sbom, notices_bytes } = await generateSupplyChainArtifacts(repositoryRoot);
+    const bundledIn = {
+      name: "onepix:bundled-in",
+      value: "pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js",
+    };
+    const vendors = sbom.components.filter((component) =>
+      Array.isArray(component.properties) && component.properties.some(({ name, value }) =>
+        name === bundledIn.name && value === bundledIn.value
+      )
+    );
+    expect(vendors).toHaveLength(80);
+    expect(vendors).toEqual(expect.arrayContaining([
+      expect.objectContaining({ "bom-ref": "pkg:npm/cross-spawn@7.1.0" }),
+      expect.objectContaining({
+        "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.0",
+        hashes: [],
+      }),
+    ]));
+    const websocketComponents = sbom.components.filter(({ name }) => name === "ws");
+    expect(websocketComponents).toHaveLength(2);
+    expect(websocketComponents).toEqual(expect.arrayContaining([
+      expect.objectContaining({
+        "bom-ref": "pkg:npm/ws@8.21.0",
+        hashes: [],
+        properties: [{ name: "onepix:kind", value: "npm-vendored" }, bundledIn],
+      }),
+      expect.objectContaining({
+        "bom-ref": "pkg:npm/ws@8.23.1",
+        properties: [{ name: "onepix:kind", value: "npm" }],
+      }),
+    ]));
+    expect(notices_bytes).toContain(`- Bundled in: ${bundledIn.value}`);
   });
 
   it("excludes workspaces outside the desktop production dependency closure", async () => {

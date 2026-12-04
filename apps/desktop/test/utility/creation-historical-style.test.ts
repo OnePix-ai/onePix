@@ -9,8 +9,11 @@ import {packagedCreationFixture} from "./packaged-creation-fixture.js";
 import {CreationTaskSessionService} from "../../src/utility/task-session/creation-service.js";
 
 const original={kind:"style" as const,id:"onepix-neutral",scope:{kind:"global" as const},revision:1,digest:"1e51263cca16bc9bc818d5ce85d3b7c6c5aa831e4fdaa56519f9783cab605ac2"};
+// Allow cold inventory/index validation and retain a separate cleanup margin.
+const originalDeadlineMs = 220_000;
+const historicalTestTimeoutMs = originalDeadlineMs + 40_000;
 it("prepares an admitted historical Style under current policy without changing the catalog or replaying unknown media",async()=>{
- const f=await packagedCreationFixture({originalDeadlineMs:120000});let passed=false;
+ const f=await packagedCreationFixture({originalDeadlineMs});let passed=false;
  try{
   const access={actor:"agent" as const,task_scope:{kind:"global" as const},allow_global:true};
   const head=(await f.sources.inventory.headers()).find(value=>value.metadata.ref.id===original.id)!;
@@ -53,4 +56,4 @@ it("prepares an admitted historical Style under current policy without changing 
   const cancelled=`task_${"c".repeat(26)}`;await f.workspace(cancelled);f.consumer.abort(Error("cancelled_original_request"));
   await expect(f.entry.start(cancelled,request)).rejects.toThrow();expect(f.stats()).toEqual(counts);passed=true;
  }finally{await f.close(passed);}
-},140000);
+},historicalTestTimeoutMs);

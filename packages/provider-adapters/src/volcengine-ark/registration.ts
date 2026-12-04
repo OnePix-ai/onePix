@@ -1,4 +1,5 @@
 import {
+  imageGenerationConstraintsSchema,
   safeProviderProfileV4Schema,
   type ModelDescriptor,
   type SafeProviderProfileV4,
@@ -22,7 +23,7 @@ import {
   SeedanceVideoAdapter,
   type SeedanceVideoAdapterDependencies,
 } from "./video-adapter.js";
-import { seedanceVideoParameterValidator, seedreamImageParameterValidator } from "./schemas.js";
+import { seedanceVideoParameterValidator, seedreamImageParameterValidator, seedreamImageSizes } from "./schemas.js";
 
 const ADAPTER = { id: "volcengine-ark-media", version: "1.0.0" } as const;
 const MODEL_ID = "doubao-seedream-5-0-260128";
@@ -161,6 +162,17 @@ export function createVolcengineArkRegistration(
       transport_kinds: Object.freeze(["https"] as const),
     }),
     directMediaBindings: pinnedBindings,
+    ...(capabilities.includes("image") ? {
+      image_configurations: Object.freeze({
+        [MODEL_ID]: imageGenerationConstraintsSchema.parse({
+          schema_version: 1,
+          id: `seedream-image.${MODEL_ID}`,
+          version: MODEL_VERSION,
+          include_in_unchanged_request: false,
+          dimensions: { kind: "sizes", sizes: seedreamImageSizes },
+        }),
+      }),
+    } : {}),
     dispose() {},
     models: pinnedProfile.models,
     profile_id: pinnedProfile.profile_id,

@@ -80,18 +80,32 @@ function rootDiagnosticPaths(issue: z.core.$ZodIssueUnrecognizedKeys): (string |
   const known = issue.keys.filter(key => decisionRootFields.has(key));
   return known.length ? [...(known.length < issue.keys.length ? [[]] : []), ...known.map(key => [key])] : [[]];
 }
-/** Diagnose only the explicitly selected, host-admitted initial branch; acceptance still uses the original schema. */
+/** Project declaration diagnostics from host-admitted branches while keeping the original acceptance schema. */
 function initialDeclarationIssues(turn: CreationTurnV2, received: unknown, issues: readonly z.ZodIssue[]): readonly z.ZodIssue[] {
   if (received === null || typeof received !== "object" || Array.isArray(received)) return issues;
   const proposal = received as Record<string, unknown>, document = proposal.document;
   if (proposal.type !== "revise_document" || document === null || typeof document !== "object" || Array.isArray(document)) return issues;
-  const declared = document as Record<string, unknown>, kinds = creationDocumentProposalKinds(turn.document, turn.initial_work_kinds);
+  const declared = document as Record<string, unknown>;
+  if (declared.work_kind === undefined && issues.some(issue => issue.path[0] === "document")) {
+    const alternatives = creationDocumentProposalKinds(turn.document, turn.initial_work_kinds)
+      .filter(kind => kind !== turn.document.work_kind);
+    const schemas = creationDecisionSchema.options[2].shape.document.options;
+    const currentFields = schemas.find(schema => schema.shape.work_kind.value === turn.document.work_kind)!.shape;
+    const proposedFields = Object.keys(declared).filter(key => !Object.hasOwn(currentFields, key));
+    const needsWorkKind = schemas.some(schema =>
+      alternatives.includes(schema.shape.work_kind.value) &&
+      proposedFields.some(key => Object.hasOwn(schema.shape, key))
+    );
+    if (needsWorkKind) {
+      const missing: z.ZodIssue = alternatives.length === 1
+        ? { code: "invalid_type", expected: "string", path: ["document", "work_kind"], message: "Initial work kind is required" }
+        : { code: "invalid_union", errors: [], path: ["document"], message: "Initial work kind is ambiguous" };
+      return [...issues.filter(issue => issue.path[0] !== "document"), missing];
+    }
+  }
   const selected = creationInitialDocumentProposalSchema(turn.document, turn.initial_work_kinds ?? [], declared.work_kind);
-  const alternatives = kinds.filter(kind => kind !== turn.document.work_kind);
-  const currentFields = creationDecisionSchema.options[2].shape.document.options.find(schema => schema.shape.work_kind.value === turn.document.work_kind)!.shape;
-  const missingKind = declared.work_kind === undefined && alternatives.length === 1 && Object.keys(declared).some(key => !Object.hasOwn(currentFields, key) && Object.hasOwn(creationDecisionSchema.options[2].shape.document.options.find(schema => schema.shape.work_kind.value === alternatives[0])!.shape, key));
-  if (!selected && !missingKind) return issues;
-  const result = missingKind ? z.object({ work_kind: z.string() }).safeParse({}) : selected!.safeParse(document);
+  if (!selected) return issues;
+  const result = selected.safeParse(document);
   if (result.success) return issues;
   return issues.flatMap(issue => issue.code === "invalid_union" && issue.path.length === 1 && issue.path[0] === "document"
     ? result.error.issues.map(detail => ({ ...detail, path: ["document", ...detail.path] })) : [issue]);
@@ -422,12 +436,11 @@ export class OpenAiAgentsCreationAdapter implements CreationDecisionPort {
       // No proposal was applied; only finite type/constraint facts and schema-owned paths become feedback.
       const schema = portableJsonSchemaFromZod(decisionSchema(turn));
       const audioEditFields = new Set(["bind_audio_sources", "bind_audio_tracks", "replace_dialogue_range", "adjust_audio_range"]);
-      const isAudioEdit = (issue: z.core.$ZodIssue) => typeof issue.path[1] === "string" && audioEditFields.has(issue.path[1]);
-      const bindingSchema = error instanceof z.ZodError && error.issues.some(isAudioEdit)
-        ? portableJsonSchemaFromZod(modelDecisionSchema(turn, sources)) : undefined;
+      const isAudioEdit = (issue: z.core.$ZodIssue) => issue.path[0] === "document" &&
+        typeof issue.path[1] === "string" && audioEditFields.has(issue.path[1]);
       const issues = error instanceof z.ZodError ? initialDeclarationIssues(turn, received, error.issues).slice(0, 16).flatMap(issue => {
         if(issue.code==="unrecognized_keys"&&issue.path.length===0)return rootDiagnosticPaths(issue).map(path=>({code:issue.code,path}));
-        return creationOutputDiagnosticIssues(isAudioEdit(issue) && bindingSchema ? bindingSchema : schema,[issue]);
+        return creationOutputDiagnosticIssues(isAudioEdit(issue) ? output.schema : schema,[issue]);
       }).slice(0, 16) : [{ code: "invalid_json", path: [] }];
       const decision_type = creationOutputDecisionType(result.finalOutput);
       const diagnostic = creationOutputDiagnosticSchema.parse({ schema_version: 1, ...(decision_type ? { decision_type } : {}), issues });

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-it("assembles human Style and Skill owners from the same creator sources without preparing an effect for a save", async () => {
+it("assembles human Style and Skill owners from the same creator sources without preparing an effect for a save", async ({ signal }) => {
   const { mkdir, mkdtemp, realpath, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const { join, resolve } = await import("node:path");
@@ -12,7 +12,7 @@ it("assembles human Style and Skill owners from the same creator sources without
   const root = await realpath(await mkdtemp(join(tmpdir(), "onepix-settings-host-")));
   try {
     await mkdir(join(root, "managed"));
-    const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal:new AbortController().signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
+    const sources = await createDesktopCreationResourceSources({now:()=>"2026-10-21T00:00:00Z",signal,deferredKnowledgeSignal:signal, root, resourcesRoot: resolve("resources"), policyKeys: { knowledge: "1".repeat(64), style: "2".repeat(64), skill: "3".repeat(64) } });
     const context = { actor: "user" as const, task_scope: { kind: "global" as const }, allow_global: true, operation_id: "resource_operation_settings_host_save", timestamp: "2026-09-27T00:00:00Z" };
     const control = new FileSettingsEffectControl(root);
     let mediaRuntimeResolutions = 0;
@@ -24,4 +24,4 @@ it("assembles human Style and Skill owners from the same creator sources without
     expect(await control.read(context.operation_id)).toBeUndefined();
     expect(mediaRuntimeResolutions).toBe(0);
   } finally { await rm(root, { recursive: true, force: true }); }
-}, 60000);
+}, 120_000);

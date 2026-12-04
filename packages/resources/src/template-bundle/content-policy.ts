@@ -468,7 +468,7 @@ export function validateTemplateCss(
   }
   let root: Root;
   try {
-    root = postcss.parse(source, { from: undefined });
+    root = postcss.parse(source, { from: undefined, map: false });
   } catch {
     throw new TypeError("CSS source is invalid");
   }

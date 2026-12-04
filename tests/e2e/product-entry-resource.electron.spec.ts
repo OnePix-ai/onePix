@@ -23,7 +23,7 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
  const model=await listenProductEntryModel(join(owned,"model.jsonl"),scenario==="files-research"?{originalObservation:{scenario_started_at:scenarioStarted,deadline_at:scenarioStarted+1330000}}:{});let app:ElectronApplication|undefined,page:Page|undefined;
  const launch=async()=>{
   const application=await _electron.launch({args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]).map(value=>value.endsWith("onepix-home-electron-main.cjs")?join(root,"tests/e2e/fixtures/product-entry-electron-main.cjs"):value),chromiumSandbox:true,cwd:root,executablePath:electron,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1",ONEPIX_STANDARD_PIPELINE_FIXTURE_CAPABILITIES:"1",ONEPIX_PRODUCT_ENTRY_IPC:ipc,...(["research","files-research"].includes(scenario)?{ONEPIX_PRODUCT_ENTRY_RESEARCH_ORIGIN:model.origin}:{})},timeout:20000});
-  app=application;const surface=await application.firstWindow();page=surface;await surface.waitForLoadState("domcontentloaded");
+  app=application;const surface=await application.firstWindow({ timeout: 90_000 });page=surface;await surface.waitForLoadState("domcontentloaded");
   application.process().stderr?.on("data",data=>{void appendFile(join(owned,"app-stderr.log"),data);});
   await expect.poll(()=>surface.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:20000}).toBe(true);
   return surface;
@@ -51,7 +51,7 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
  };
  try{
   await launch();
-  await page!.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page!.locator(".language-preference__control").selectOption("en-US");
+  await page!.getByTestId("configuration-nav").getByRole("button",{name:/^(Settings|设置)$/u}).click();await page!.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u }).selectOption("en-US");
   // User provider configuration only. No task, document, review, resource or pipeline record is seeded.
   await page!.evaluate(configureEntryTextProvider,{alias:"Product entry local text",origin:model.origin});
   if(["research","files-research"].includes(scenario))await page!.evaluate(async()=>{const api=window.onePix.searchConnectors;if(!api)throw Error("Actual search settings unavailable");await api.setCredential("tavily","synthetic-local-fixture-only");await api.setEnabled("tavily",true);await api.setPrimary("tavily");});

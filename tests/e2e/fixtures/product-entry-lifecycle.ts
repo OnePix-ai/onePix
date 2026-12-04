@@ -4,7 +4,7 @@ import {source} from "../../../packages/resources/test/style-profile-fixture.js"
 
 export const lifecycleKinds=["style","knowledge","skill"] as const;
 type Kind=typeof lifecycleKinds[number];
-type Envelope={conversation:{role:string;text:string}[];available_tools:{tool:{id:string;version:string}}[];evidence:{observations:{tool:{id:string};status:string;output:unknown}[]}};
+type Envelope={conversation:{role:string;text?:string}[];available_tools:{tool:{id:string;version:string}}[];evidence:{observations:{tool:{id:string};status:string;output:unknown}[]}};
 /** A bounded controlled model script which advances only from actual owner observations. */
 export function resourceLifecycle(kind:Kind,group:"publication"|"lifecycle"="publication"){
  const scope={kind:"global" as const},identity={kind,id:`entry.lifecycle.${kind}`,scope},clone={...identity,id:`entry.clone.${kind}`};
@@ -36,7 +36,7 @@ export function resourceLifecycle(kind:Kind,group:"publication"|"lifecycle"="pub
   ()=>command("resources.read",{ref:cloneRef,offset:0,limit:65536}),
   ()=>command("resources.list",{scope,kinds:[kind],query:"Entry",lifecycle:"live",defaults_only:false,limit:64}),
  ];
- return {marker,group,observed,get ref(){return ref;},continueClone(){if(cloneExisting)return;if(group!=="publication"||step!==actions().length||pending||!ref)throw Error("original_publication_not_complete");cloneExisting=true;step=0;},decide(envelope:Envelope):unknown{
+ return {marker,group,observed,get ref(){return ref;},continueClone(){if(cloneExisting)return;if(group!=="publication"||step!==actions().length||pending||!ref)throw Error("original_publication_not_complete");cloneExisting=true;step=0;},decide(envelope:Envelope,user=envelope.conversation.findLast(row=>row.role==="user")?.text??""):unknown{
   if(pending){
    const last=envelope.evidence.observations.at(-1);if(!last||last.tool.id!==pending.tool.id||last.status!=="succeeded")throw Error("original_lifecycle_observation_required");
    const result=last.output as {status:string;value:unknown;error?:{code:string}};observed.push({step,command:pending,output:last.output});
@@ -55,7 +55,7 @@ export function resourceLifecycle(kind:Kind,group:"publication"|"lifecycle"="pub
    }
    step++;pending=undefined;
   }
-  if(kind==="skill"&&group==="publication"&&!cloneExisting&&step===4&&envelope.conversation.findLast(row=>row.role==="user")?.text.includes("Prepare publication only"))return {schema_version:2,type:"reply",assistant_message:`Prepared skill source. I fully read: ${marker} Validation and publication await your next request; the current work and review are unchanged.`,rolling_summary:"Original Skill source saved and fully read; validation is not yet requested."};
+  if(kind==="skill"&&group==="publication"&&!cloneExisting&&step===4&&user.includes("Prepare publication only"))return {schema_version:2,type:"reply",assistant_message:`Prepared skill source. I fully read: ${marker} Validation and publication await your next request; the current work and review are unchanged.`,rolling_summary:"Original Skill source saved and fully read; validation is not yet requested."};
   const next=actions()[step];if(!next)return {schema_version:2,type:"reply",assistant_message:`Lifecycle complete. I read and will use this permitted content: ${marker} The confirmed work pins and pending review are unchanged.`,rolling_summary:group==="publication"?`Validated ${kind} revision 1 is the future creation default; prior work pins stay exact.`:`Original ${kind} and its restored clone retain their actual read content; prior work pins stay exact.`};
   pending=next();if(!envelope.available_tools.some(row=>row.tool.id===pending!.tool.id))throw Error(`actual_lifecycle_tool_unavailable:${pending.tool.id}`);return pending;
  }};

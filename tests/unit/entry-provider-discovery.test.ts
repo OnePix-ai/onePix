@@ -84,10 +84,15 @@ it("keeps the default script's three feedback rounds within the actual review de
   const parent = resolve("test-results/playwright"); await mkdir(parent, { recursive: true });
   const root = await mkdtemp(join(parent, "entry-script-review-"));
   const model = await listenProductEntryModel(join(root, "model.jsonl"), { resourceKinds: [] });
+  const original = "Create a short video. Review the script before producing any media. Keep source facts accurate.";
   let document = creationFixture(); document.shots = []; document.artifacts = []; document.resource_bindings = []; document.timeline = { clips: [] }; delete document.continuity;
   const decide = async (stage: string, text: string) => {
     const envelope = { capabilities: [], trusted_state: { task_session_id: "task_session_fixture", current_stage: stage, phase: "planning" }, current_document: document,
-      conversation: [{ role: "user", text }], available_tools: [], evidence: { observations: [] } };
+      current_user_request: { event_id: "current-request", sequence: text === original ? 0 : 1, text },
+      conversation: [
+        ...(text === original ? [] : [{ role: "user", text: original }]),
+        { role: "user", text_ref: "current_user_request.text" },
+      ], available_tools: [], evidence: { observations: [] } };
     const response = await fetch(`${model.origin}/v1/chat/completions`, { method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ messages: [{ content: `${JSON.stringify(envelope)}\n\n[OUTPUT_JSON_SCHEMA]` }] }) });
     expect(response.status).toBe(200);
@@ -95,7 +100,6 @@ it("keeps the default script's three feedback rounds within the actual review de
     return creationDecisionSchema.parse(JSON.parse(wire.choices[0]!.message.content));
   };
   try {
-    const original = "Create a short video. Review the script before producing any media. Keep source facts accurate.";
     for (const stage of ["brief", "research"]) expect(await decide(stage, original)).toMatchObject({ type: "submit_review", stage, document_revision: document.revision, artifacts: [] });
     const revisions = [original, "Revision 1: Open with the source fact.", "Revision 2: Explain the second sentence more clearly.", "Revision 3: End with a concrete next step."];
     for (const [index, text] of revisions.entries()) {

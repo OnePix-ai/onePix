@@ -13,7 +13,7 @@ export async function launchCleanupElectron(profile: string, options: { observeR
   const parentJournal = join(journalRoot, "parent.jsonl");
   const executablePath = createRequire(import.meta.url)("electron") as string;
   const args = onePixElectronArgs(profile, ["--force-color-profile=srgb"]);
-  if (options.observeRequests) args[1] = resolve("tests/e2e/fixtures/asset-understanding-electron-main.cjs");
+  if (options.observeRequests) args[args.length - 3] = resolve("tests/e2e/fixtures/asset-understanding-electron-main.cjs");
   const record = (value: object) => appendFile(parentJournal, JSON.stringify({ ...value, observed_at: new Date().toISOString() }) + "\n");
   await record({ event: "launch_requested", args, cwd: resolve("."), executablePath });
   const application = await _electron.launch({

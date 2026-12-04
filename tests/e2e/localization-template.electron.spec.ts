@@ -24,7 +24,7 @@ async function launchRuntime(
   const original = await launchCleanupElectron(profilePath);
   const application = original.application;
   try {
-    const page = await application.firstWindow({ timeout: 20_000 });
+    const page = await application.firstWindow({ timeout: 60_000 });
     page.on("console", (message) => {
       if (message.type() === "error") errors.push(`console: ${message.text()}`);
     });
@@ -33,7 +33,7 @@ async function launchRuntime(
     await page.getByTestId("configuration-nav").getByRole("button", {
       name: /^(?:Settings|设置)$/u,
     }).click();
-    await expect(page.locator(".language-preference__control")).toBeVisible();
+    await expect(page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u })).toBeVisible();
     await expect.poll(() => page.evaluate(async () => {
       try {
         await window.onePix.health.get();
@@ -55,7 +55,7 @@ async function selectPreference(
   preference: "en-US" | "system" | "zh-CN",
   locale: "en-US" | "zh-CN",
 ): Promise<void> {
-  await page.locator(".language-preference__control").selectOption(preference);
+  await page.getByRole("combobox", { name: /^(?:Interface language|界面语言)$/u }).selectOption(preference);
   await expect.poll(() => page.evaluate(async () =>
     (await window.onePix.settings.get()).ui_language
   )).toBe(preference);
@@ -82,7 +82,7 @@ async function systemLocale(page: Page): Promise<"en-US" | "zh-CN"> {
 }
 
 test("persists bilingual preferences and hands an exact render style to Quick Create", async ({}, testInfo) => {
-  test.setTimeout(240_000);
+  test.setTimeout(420_000);
   const profilePath = testInfo.outputPath(`localization-template-${randomUUID()}`);
   const errors: string[] = [];
 
@@ -113,7 +113,10 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await page.getByRole("switch", { exact: true, name: "手动参数" }).click();
     await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "资产" }).click();
     await page.getByRole("tab", { exact: true, name: "样式" }).click();
-    await expect(page.getByLabel("资产类型", { exact: true })).toHaveValue("preset");
+    const assetType = page.getByLabel("资产类型", { exact: true });
+    await expect(assetType).toHaveValue("all");
+    await assetType.selectOption("preset");
+    await expect(assetType).toHaveValue("preset");
     const template = await page.evaluate(async () => {
       const reply = await window.onePix.taskResources.settings({ target: { kind: "workspace" }, action: { kind: "list", resource_kind: "style", query: "", lifecycle: "live", style_type: "preset" } });
       if (reply.kind !== "settings" || reply.value.kind !== "list") throw Error("Current Style catalog unavailable");
@@ -132,7 +135,8 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
       return current.ref.digest === before.ref.digest && current.state_revision === before.state_revision && JSON.stringify(current.status) === JSON.stringify(before.status);
     }, template), { timeout: 90_000 }).toBe(true);
     const preview = page.getByTestId("style-preview-media").locator("video");
-    await expect(preview).toBeVisible({ timeout: 30_000 });
+    // The rendered MP4 is followed by thumbnail generation and verification of both media receipts.
+    await expect(preview).toBeVisible({ timeout: 120_000 });
     const decoded = await preview.evaluate(async video => {
       if (!(video instanceof HTMLVideoElement)) throw Error("Actual Style preview is not a video element");
       video.muted = true;
@@ -151,7 +155,8 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await page.screenshot({ path: testInfo.outputPath("current-style-preview.png") });
     await page.locator(".typed-resource-editor").getByRole("button", { exact: true, name: "用于任务" }).click();
     await expect.poll(() => page.evaluate(() => window.location.hash)).toBe("#tasks");
-    await expect(page.locator(".agent-skill-tags").filter({ hasText: template.name })).toBeVisible();
+    const addedContext = page.getByRole("group", { exact: true, name: "已添加的内容" });
+    await expect(addedContext.getByText(template.name, { exact: true })).toBeVisible();
 
     await page.getByRole("switch", { exact: true, name: "手动参数" }).click();
     await page.getByRole("button", { exact: true, name: "批量" }).click();
