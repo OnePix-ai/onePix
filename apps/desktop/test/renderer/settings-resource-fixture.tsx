@@ -4,7 +4,16 @@ import { useCallback, useState } from "react";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 import { resourceDescriptor, taskResourceApi } from "../task-resource-fixtures.js";
 import type { OnePixApi } from "../../src/preload/api.js";
-import type { ResourceDescriptor } from "@onepix/domain";
+import type { ResourceDescriptor, ResourceRevisionRef } from "@onepix/domain";
+import type { SettingsResourceValue } from "@onepix/contracts";
+
+export function knowledgeDocumentRead(descriptor: ResourceDescriptor, collection: ResourceRevisionRef): Extract<SettingsResourceValue, { kind: "read" }> {
+ const file = { schema_version: 1, id: `resource_file_${"a".repeat(64)}`, owner: { kind: "knowledge", scope: descriptor.ref.scope, id: descriptor.ref.id }, digest: "a".repeat(64), manifest_digest: "a".repeat(64), media_type: "text/plain", byte_length: 6 };
+ const body = { schema_version: 1, subtype: "document", collection, source: { origin: { kind: "url", url: "https://example.org/research" }, snapshot: file, captured_at: descriptor.updated_at, attribution: "", usage: { state: "unknown" } }, interpretation: "source_material", evidence: { authority: { level: "unassessed", rationale: "" }, inference: null, assessments: [], human_reviews: [] }, sections: [{ id: "text", title: "正文", format: "text", content: file }] };
+ const state = { ref: descriptor.ref, state_revision: descriptor.state_revision, status: descriptor.status };
+ const text = JSON.stringify(body);
+ return { kind: "read", page: { format: "json", ref: descriptor.ref, metadata: descriptor, recorded_state: state, current_state: state, text, offset: 0, total_bytes: new TextEncoder().encode(text).length } };
+}
 export function settingsFixture() {
  const descriptor = resourceDescriptor("knowledge.first", "knowledge", "资料集合", 0);
  const body = { schema_version: 1, subtype: "collection", description: "原始集合说明" };

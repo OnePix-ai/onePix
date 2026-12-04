@@ -19,6 +19,9 @@ export function mockSettingsScroll() {
   }
   vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
   return {
+    isObserving(container: ParentNode) {
+      return [...targets.keys()].some(target => container.contains(target));
+    },
     reveal(container: ParentNode = document) {
       for (const [target, callback] of Array.from(targets)) {
         if (container.contains(target)) {

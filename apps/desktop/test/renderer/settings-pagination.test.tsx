@@ -6,7 +6,7 @@ import type { RendererProjectSummaryV1 } from "@onepix/contracts";
 import { KnowledgeWorkbench } from "../../src/renderer/src/features/libraries/KnowledgeWorkbench.js";
 import { useSettingsResources, type SettingsScopeFilter } from "../../src/renderer/src/features/libraries/ResourceSettingsData.js";
 import { resourceDescriptor } from "../task-resource-fixtures.js";
-import { renderSettings, settingsFixture } from "./settings-resource-fixture.js";
+import { knowledgeDocumentRead, renderSettings, settingsFixture } from "./settings-resource-fixture.js";
 
 import { mockSettingsScroll } from "./settings-scroll-fixture.js";
 
@@ -92,6 +92,7 @@ it("keeps rows mounted and makes one request when the bottom remains visible dur
   expect(screen.queryByRole("button", { name: "上一页" })).toBeNull();
   expect(release).toBeUndefined();
 
+  await waitFor(() => expect(scroll.isObserving(collections)).toBe(true));
   act(() => {
     scroll.reveal(collections);
     scroll.reveal(collections);
@@ -113,10 +114,12 @@ it("rearms the visible bottom after each immediately available batch", async () 
   const collections = screen.getByRole("region", { name: "知识集合" });
   await screen.findByRole("button", { name: "选择资料集合" });
 
+  await waitFor(() => expect(scroll.isObserving(collections)).toBe(true));
   await act(async () => scroll.reveal(collections));
   await screen.findByRole("button", { name: "选择Second page" });
   expect(screen.queryByRole("button", { name: "选择Project page" })).toBeNull();
 
+  await waitFor(() => expect(scroll.isObserving(collections)).toBe(true));
   await act(async () => scroll.reveal(collections));
   await screen.findByRole("button", { name: "选择Project page" });
   expect(screen.getByRole("button", { name: "选择资料集合" })).toBeDefined();
@@ -135,6 +138,7 @@ it("stops automatic loading on an append failure and retains the first page for 
   renderSettings(KnowledgeWorkbench, fixture.api);
   const collections = screen.getByRole("region", { name: "知识集合" });
   const first = await screen.findByRole("button", { name: "选择资料集合" });
+  await waitFor(() => expect(scroll.isObserving(collections)).toBe(true));
   act(() => scroll.reveal(collections));
   const retry = await screen.findByRole("button", { name: "重试" });
   act(() => scroll.reveal(collections));
@@ -153,16 +157,23 @@ it("fills short knowledge panes independently and restarts only documents when a
   const original = fixture.settings.getMockImplementation()!;
   const documentA = resourceDescriptor("knowledge.document-a", "knowledge", "Document A", 0);
   const documentB = resourceDescriptor("knowledge.document-b", "knowledge", "Document B", 0);
-  fixture.records.push(documentA, documentB);
+  const documentC = resourceDescriptor("knowledge.document-c", "knowledge", "Document C", 0);
+  fixture.records.push(documentA, documentB, documentC);
   fixture.settings.mockImplementation(async request => {
-    const response = await original(request);
     const action = request.action;
+    if (action.kind === "read") {
+      const document = [documentA, documentB, documentC].find(item => item.ref.id === action.page.ref.id);
+      const collection = fixture.records.find(item => item.ref.id === (document === documentC ? "knowledge.second" : fixture.descriptor.ref.id));
+      if (document && collection) return { kind: "settings", value: knowledgeDocumentRead(document, collection.ref) };
+    }
+    const response = await original(request);
     if (action.kind !== "list" || action.knowledge_subtype !== "document" || response.kind !== "settings" || response.value.kind !== "list") return response;
     const offset = action.cursor?.offset ?? 0;
-    const items = action.knowledge_collection ? [documentB] : [documentA, documentB];
+    const collection = action.knowledge_collection?.id;
+    const items = collection === fixture.descriptor.ref.id ? [documentA, documentB] : collection === "knowledge.second" ? [documentC] : [];
     return { kind: "settings", value: { kind: "list", page: {
       ...response.value.page, total_count: items.length, offset, items: items.slice(offset, offset + 1),
-      ...(!action.knowledge_collection && offset === 0 ? { next_cursor: fixture.continuation } : {}),
+      ...(offset + 1 < items.length ? { next_cursor: fixture.continuation } : {}),
     } } };
   });
   renderSettings(KnowledgeWorkbench, fixture.api);
@@ -170,11 +181,13 @@ it("fills short knowledge panes independently and restarts only documents when a
   const documents = screen.getByRole("region", { name: "集合文档" });
   const firstCollection = await within(collections).findByRole("button", { name: "选择资料集合" });
   const firstDocument = await within(documents).findByRole("button", { name: "选择Document A" });
+  await waitFor(() => expect(scroll.isObserving(collections)).toBe(true));
   act(() => scroll.reveal(collections));
   const collection = await within(collections).findByRole("button", { name: "选择Second page" });
   expect(within(collections).getByRole("button", { name: "选择资料集合" })).toBe(firstCollection);
   expect(within(documents).queryByRole("button", { name: "选择Document B" })).toBeNull();
 
+  await waitFor(() => expect(scroll.isObserving(documents)).toBe(true));
   act(() => scroll.reveal(documents));
   await within(documents).findByRole("button", { name: "选择Document B" });
   expect(within(documents).getByRole("button", { name: "选择Document A" })).toBe(firstDocument);
@@ -184,7 +197,7 @@ it("fills short knowledge panes independently and restarts only documents when a
   fixture.settings.mockClear();
   fireEvent.click(collection);
   await waitFor(() => expect(within(documents).queryByRole("button", { name: "选择Document A" })).toBeNull());
-  await within(documents).findByRole("button", { name: "选择Document B" });
+  await within(documents).findByRole("button", { name: "选择Document C" });
   expect(collections.scrollTop).toBe(137);
   expect(documents.scrollTop).toBe(0);
   expect(within(collections).getByRole("button", { name: "选择Second page" })).toBe(collection);

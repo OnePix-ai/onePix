@@ -1823,8 +1823,6 @@ describe("onePix renderer Electron layout fixture", () => {
         };
       });
       expect(await geometry()).toMatchObject({ sideBySide: true, contained: true, documentOverflow: false });
-      await page.evaluate(() => document.documentElement.style.setProperty("--font-size-ui", "18px"));
-      expect(await page.locator(".knowledge-all-documents").evaluate(element => getComputedStyle(element).fontSize)).toBe("18px");
       await page.setViewportSize({ height: 844, width: 390 });
       await page.evaluate(() => window.dispatchEvent(new Event("resize")));
       await expect.poll(async () => (await geometry()).stacked).toBe(true);

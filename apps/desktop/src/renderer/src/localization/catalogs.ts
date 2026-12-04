@@ -405,7 +405,8 @@ export const enUS = Object.freeze({
 
   "resourceSettings.selectedCollection": "Selected collection: {name} @{revision}. Reselect if it becomes unavailable.",
   "resourceSettings.pendingImport": "An imported source has an unknown result. Retry the retained original file.",
-  "resourceSettings.allDocuments": "All documents",
+  "resourceSettings.importCollectionRequired": "To import a source file, select an enabled custom collection that has passed validation.",
+  "resourceSettings.error.collection_unavailable": "The import collection is unavailable. The source file is retained. Enable the collection or select an available custom collection, then retry the import.",
   "resourceSettings.recoverCopy": "Import preserved copy",
   "resourceSettings.status": "Saved revision {revision} · validation {validation} · index {projection}",
   "resourceSettings.validation.unverified": "Not verified",
@@ -2376,7 +2377,8 @@ export const zhCN = Object.freeze({
 
   "resourceSettings.selectedCollection": "已选集合：{name} @{revision}。不可用时请重新选择。",
   "resourceSettings.pendingImport": "已有导入来源结果未知，请重试保留的原文件。",
-  "resourceSettings.allDocuments": "全部文档",
+  "resourceSettings.importCollectionRequired": "请选择已启用的自定义集合，并确认集合已通过校验。",
+  "resourceSettings.error.collection_unavailable": "导入集合不可用，原文件已保留。请启用该集合或选择一个可用的自建集合，再重试导入。",
   "resourceSettings.recoverCopy": "导入保留副本",
   "resourceSettings.status": "已保存版本 {revision} · 校验 {validation} · 索引 {projection}",
   "resourceSettings.validation.unverified": "待校验",

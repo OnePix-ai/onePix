@@ -26,6 +26,7 @@ const diagnostics: Readonly<Record<string, MessageKey>> = {
   revision_conflict: "resourceSettings.changed",
   validation_failed: "resourceSettings.error.validation_failed",
   dependency_conflict: "resourceSettings.error.dependency_conflict",
+  collection_unavailable: "resourceSettings.error.collection_unavailable",
   not_found: "resourceSettings.error.not_found",
   operation_conflict: "resourceSettings.pending",
   cursor_invalid: "resourceSettings.error.cursor",

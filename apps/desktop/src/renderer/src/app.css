@@ -5727,8 +5727,7 @@ h4 {
   background: color-mix(in srgb, var(--color-surface) 86%, var(--color-accent) 14%);
 }
 
-.knowledge-collection-name,
-.knowledge-all-documents {
+.knowledge-collection-name {
   font-size: var(--font-size-ui);
   font-weight: 700;
   overflow-wrap: anywhere;

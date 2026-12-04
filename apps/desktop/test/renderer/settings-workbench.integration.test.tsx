@@ -65,13 +65,28 @@ it("connects actual existing pages through preload/main/utility to shared owner 
   await waitFor(async()=>expect(unwrapResource(await host.knowledge.get(context,identity))!.state.status.effective_ref?.revision).toBe(1),{timeout:15000});
   const saved=unwrapResource(await host.knowledge.get(context,identity))!;expect(unwrapResource(await host.repositories.knowledge.readPublication(context,saved.content.metadata.ref))!.actor).toBe("user");
   expect(unwrapResource(await new CreationResourceSourceReader({toolkit:host.toolkit,bytesDigest:host.bytesDigest}).read(context,{ref:saved.content.metadata.ref,source:{kind:"body"},offset:0,limit:65536})).text).toContain("以后总是保持简洁");
-  cleanup();renderSettings(KnowledgeWorkbench,api.taskResources);await user.click(await screen.findByRole("button",{name:"导入源文件"}));
+  const importCollection = { ...identity, id: "knowledge.import-target" };
+  const userContext = { ...context, actor: "user" as const };
+  const created = unwrapResource(await host.knowledge.mutate({ ...userContext, operation_id: "resource_operation_ui_import_target" }, {
+   schema_version: 1, action: "create", identity: importCollection,
+   fields: { name: "导入资料集合", summary: "", applicability: { stages: [], tags: [], languages: [], condition: "" } },
+   body: { schema_version: 1, subtype: "collection", description: "人工导入" }, reason: "Create source import collection",
+  }));
+  unwrapResource(await host.knowledge.mutate({ ...userContext, operation_id: "resource_operation_ui_validate_import_target" }, {
+   schema_version: 1, action: "validate", identity: importCollection,
+   expected_revision: created.receipt.resource_ref!.revision, expected_state_revision: created.receipt.state_revision!, reason: "Validate source import collection",
+  }));
+  cleanup();renderSettings(KnowledgeWorkbench,api.taskResources);
+  await user.click(await screen.findByRole("button",{name:"选择导入资料集合"},{timeout:15000}));
+  await user.click(screen.getByRole("button",{name:"导入源文件"}));
   await waitFor(()=>expect(screen.getByRole("button",{name:"导入源文件"}).hasAttribute("disabled")).toBe(false),{timeout:20000});
   await screen.findByRole("button",{name:"选择真实资料.txt"},{timeout:20000});
   const catalog=unwrapResource(await host.catalog.list(context,{scope:context.task_scope,kinds:["knowledge"],query:"真实资料",lifecycle:"all",defaults_only:false,limit:32}));
   const imported=catalog.items[0]!;expect(imported.status.effective_ref).toEqual(imported.ref);
   const original=unwrapResource(await host.knowledge.readRevision(context,imported.ref))!;expect(original.body).toMatchObject({subtype:"document",source:{origin:{kind:"imported_file",display_name:"真实资料.txt"},usage:{state:"unknown"}}});
-  if(original.body.subtype!=="document")throw Error("document");expect(unwrapResource(await host.knowledge.readSection(context,imported.ref,original.body.sections[0]!.id,{offset:0,limit:65536})).text).toBe("用户原始资料🙂");
+  if(original.body.subtype!=="document")throw Error("document");
+  expect(original.body.collection.id).toBe(importCollection.id);
+  expect(unwrapResource(await host.knowledge.readSection(context,imported.ref,original.body.sections[0]!.id,{offset:0,limit:65536})).text).toBe("用户原始资料🙂");
  }catch(error){bodyFailed=true;bodyError=error;}finally{await finishResourceFixture({root,client,service,handles,bodyFailed,bodyError});}
 },90000);
 
@@ -89,6 +104,8 @@ it("completes actual knowledge document lifecycle with original source preservat
   };
   let identity={kind:ref.kind,id:ref.id,scope:ref.scope};
   const original=(await owner.readRevision(context,ref))!;
+  if (original.body.subtype !== "document") throw Error("Expected imported document");
+  const sourceCollection = (await owner.readRevision(context, original.body.collection))!;
   const actions:import("@onepix/contracts").SettingsResourceAction[]=[];
   let listener=(_event:UtilityEvent)=>{},ready=()=>{},sequence=0;
   service=new DesktopTaskResourceService({sources:async()=>host,resolve:async()=>({kind:"global"}),emit:event=>listener(event)});
@@ -101,8 +118,8 @@ it("completes actual knowledge document lifecycle with original source preservat
 
   renderSettings(KnowledgeWorkbench,api.taskResources);const user=userEvent.setup();
   const eventually=(assertion:()=>unknown|Promise<unknown>)=>waitFor(assertion,{timeout:15000});
-  await eventually(()=>expect(screen.getByRole("button",{name:`选择${original.metadata.name}`})).toBeDefined());
-  await user.click(screen.getByRole("button",{name:`选择${original.metadata.name}`}));
+  await user.click(await screen.findByRole("button", { name: `选择${sourceCollection.metadata.name}` }, { timeout: 15000 }));
+  await user.click(await screen.findByRole("button", { name: `选择${original.metadata.name}` }, { timeout: 15000 }));
   const current=async()=>(await owner.get(context,identity))!;
   const click=async(name:string)=>{await eventually(()=>expect(screen.getByRole("button",{name}).hasAttribute("disabled")).toBe(false));await user.click(screen.getByRole("button",{name}));};
   const toggle=async(enabled:boolean)=>{

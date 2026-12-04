@@ -81,7 +81,7 @@ export function useSettingsResources(props: ResourceSettingsProps, kind: "knowle
     projects
   } = props;
   const collectionScope = filters.knowledge_collection?.scope;
-  const scopesKey = JSON.stringify(scopeFilter === "all" && collectionScope?.kind === "project" ? [collectionScope] : scopeFilter === "all" ? [{
+  const scopesKey = JSON.stringify(scopeFilter === "all" && collectionScope ? [collectionScope] : scopeFilter === "all" ? [{
     kind: "global"
   }, ...projects.map(project => ({
     kind: "project",
