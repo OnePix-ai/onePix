@@ -2,7 +2,7 @@ import { PinnedResourcePreview } from "./PinnedResourcePreview.js";
 
 import { Plus, RefreshCw } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { ResourceScope } from "@onepix/domain";
+import { sameResourceScope, type ResourceRevisionRef, type ResourceScope } from "@onepix/domain";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { LibraryWorkbench, scopeLabel, updatedLabel } from "./LibraryWorkbench.js";
 import { ResourceSettingsEditor } from "./ResourceSettingsEditor.js";
@@ -25,16 +25,47 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
   const [updated, setUpdated] = useState("all");
   const [lifecycle, setLifecycle] = useState<"live" | "trashed" | "all">(props.initialReference ? "all" : "live");
   const [creating, setCreating] = useState<"collection" | "document">();
-  const [selectedCollection, setSelectedCollection] = useState<SettingsRow>();
-  const collectionKey = selectedCollection ? resourceIdentityKey(selectedCollection.descriptor.ref) : undefined;
+  const [selectedCollection, setSelectedCollection] = useState<{ ref: ResourceRevisionRef; name: string }>();
   const updatedAfter = useMemo(() => updated === "recent" ? new Date(Date.now() - 7 * 86400000).toISOString() : undefined, [updated]);
   const catalogFilters = { ...(origin === "all" ? {} : { origin }), ...(updatedAfter ? { updated_after: updatedAfter } : {}) };
   const data = useSettingsResources(props, "knowledge", scope, search, lifecycle, { ...catalogFilters, knowledge_subtype: "collection" });
-  const collectionReference = selectedCollection?.descriptor.ref;
-  const documentData = useSettingsResources(props, "knowledge", scope, search, lifecycle, {
+  const selected = data.detail;
+  const selectedBody = selected && data.selected === resourceIdentityKey(selected.descriptor.ref) ? selected.body : undefined;
+  const collectionDetail = selectedBody && "subtype" in selectedBody && selectedBody.subtype === "collection" ? selected?.descriptor : undefined;
+  const pinnedSelection = props.initialReference?.kind === "knowledge" && data.selected === resourceIdentityKey(props.initialReference);
+  const pinnedCollection = pinnedSelection && selectedBody && "subtype" in selectedBody && selectedBody.subtype === "document" ? selectedBody.collection : undefined;
+  const collections = data.records;
+  const requestedCollection = collectionDetail?.ref ?? selectedCollection?.ref ?? pinnedCollection;
+  const requestedCollectionKey = requestedCollection ? resourceIdentityKey(requestedCollection) : undefined;
+  const activeCollection = requestedCollectionKey
+    ? collections.find(item => resourceIdentityKey(item.descriptor.ref) === requestedCollectionKey)?.descriptor ?? collectionDetail
+    : pinnedSelection ? undefined : collections[0]?.descriptor;
+  const collectionReference = activeCollection?.ref ?? requestedCollection;
+  const collectionKey = collectionReference ? resourceIdentityKey(collectionReference) : undefined;
+  const collectionTitle = activeCollection?.name ?? selectedCollection?.name;
+  const importBlocked = activeCollection && (activeCollection.system_protected || activeCollection.origin !== "user" || !activeCollection.status.effective_ref);
+  const importHint = importBlocked ? t("resourceSettings.importCollectionRequired") : undefined;
+  const searchDocuments = Boolean(search.trim()) && !pinnedSelection;
+  const documentData = useSettingsResources({
+    ...props,
+    utilityReady: utilityReady && Boolean(collectionReference || searchDocuments),
+  }, "knowledge", scope, search, lifecycle, {
     ...catalogFilters, knowledge_subtype: "document",
     ...(collectionReference ? { knowledge_collection: { kind: "knowledge" as const, scope: collectionReference.scope, id: collectionReference.id } } : {})
   }, undefined, true);
+  const documents = collectionReference || searchDocuments ? documentData.records : [];
+  const firstDocumentKey = documents[0] ? resourceIdentityKey(documents[0].descriptor.ref) : undefined;
+  const automaticDetail = useRef<{ identity: string; key: string | undefined } | undefined>(undefined);
+  useEffect(() => {
+    if (creating || selectedCollection || pinnedSelection) return;
+    const previous = automaticDetail.current;
+    if (data.selected && data.selected !== collectionKey && data.selected !== previous?.key) return;
+    if (previous?.identity === documentData.identity && previous.key === data.selected && data.selected !== collectionKey) return;
+    const next = firstDocumentKey ?? collectionKey;
+    automaticDetail.current = { identity: documentData.identity, key: next };
+    if (next === data.selected) return;
+    data.select(next);
+  }, [collectionKey, creating, data.select, data.selected, documentData.identity, firstDocumentKey, pinnedSelection, selectedCollection]);
   const collectionsPane = useRef<HTMLElement>(null);
   const documentsPane = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
@@ -58,24 +89,19 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
     };
   }
   const [importing, setImporting] = useState(false);
-  const [importError, setImportError] = useState(false);
+  const [importFailure, setImportFailure] = useState<{ scope: ResourceScope; message: string }>();
   useEffect(() => {
     setCreating(undefined);
     setSelectedCollection(undefined);
-    setImportError(false);
+    setImportFailure(undefined);
     setImporting(false);
   }, [api, scope]);
-  const collections = data.records.filter(item => item.subtype === "collection");
-  const activeCollection = selectedCollection ?? collections[0];
-  const collectionTitle = collections.find(item => resourceIdentityKey(item.descriptor.ref) === collectionKey)?.descriptor.name ?? selectedCollection?.descriptor.name;
-  const documents = documentData.records;
   const actualScope: ResourceScope = scope.startsWith("project:") ? {
     kind: "project",
     project_id: scope.slice(8)
   } : {
     kind: "global"
   };
-  const selected = data.detail;
   const mutate: typeof data.mutate = async (targetScope, action) => {
     const saved = await data.mutate(targetScope, action);
     if (saved) documentData.refresh();
@@ -84,13 +110,15 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
   const editorKind = creating ?? (selected && "subtype" in selected.body ? selected.body.subtype : "collection");
   const editor = creating || selected ? <ResourceSettingsEditor key={`${data.identity}:${creating ? `new:${creating}` : resourceIdentityKey(selected!.descriptor.ref)}`} api={api} projects={projects} kind={editorKind} {...creating || !selected ? {} : {
     record: selected
-  }} scope={creating === "document" && activeCollection ? activeCollection.descriptor.ref.scope : actualScope} collections={collections} {...activeCollection ? {
-    selectedCollection: activeCollection.descriptor.ref
+  }} scope={creating === "document" && collectionReference ? collectionReference.scope : actualScope} collections={collections} {...collectionReference ? {
+    selectedCollection: collectionReference
   } : {}} busy={data.submitting || data.settling || data.pending.length > 0} mutate={mutate} onSaved={() => setCreating(undefined)} /> : <p className="library-detail-state">{t("library.detail.empty")}</p>;
   const select = (row: SettingsRow) => {
     setCreating(undefined);
     if (row.subtype === "collection") {
-      setSelectedCollection(row);
+      setSelectedCollection(row.descriptor);
+    } else if (collectionReference && (!selectedCollection || resourceIdentityKey(selectedCollection.ref) !== collectionKey)) {
+      setSelectedCollection({ ref: collectionReference, name: collectionTitle ?? collectionReference.id });
     }
     data.select(resourceIdentityKey(row.descriptor.ref));
   };
@@ -101,13 +129,8 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
     <div className="knowledge-master-detail">
       <section className="knowledge-collections-pane" aria-label={t("knowledge.collections")} ref={collectionsPane} tabIndex={0}>
         <h3>{t("knowledge.collections")}</h3>
-        <button
-          className="knowledge-collection-select knowledge-all-documents"
-          aria-current={!collectionKey ? "true" : undefined}
-          type="button"
-          onClick={() => { setSelectedCollection(undefined); }}
-        >{t("resourceSettings.allDocuments")}</button>
-        {data.error ? <div className="library-error" role="alert"><ResourceDiagnostics issues={[data.error]} /></div> : data.loading ? <p className="library-detail-state" role="status">{t("common.loading")}</p> : <div className="library-record-list knowledge-collection-list" role="list" aria-label={t("knowledge.collections")}>
+        {data.error ? <div className="library-error" role="alert"><ResourceDiagnostics issues={[data.error]} /></div> : null}
+        {data.loading ? <p className="library-detail-state" role="status">{t("common.loading")}</p> : collections.length ? <div className="library-record-list knowledge-collection-list" role="list" aria-label={t("knowledge.collections")}>
           {collections.map(item => <div className="knowledge-collection-row" role="listitem" key={resourceIdentityKey(item.descriptor.ref)}>
             <button
               className="knowledge-collection-select"
@@ -126,7 +149,7 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
               </span>
             </button>
           </div>)}
-        </div>}
+        </div> : <p className="library-detail-state">{t("library.empty")}</p>}
         <ResourceLoadMore loadMore={data.loadMore} loading={data.loadingMore} error={data.loadMoreError} disabled={data.loading || !utilityReady || data.submitting || data.settling} />
       </section>
       <section className="knowledge-documents-pane" aria-label={t("knowledge.documents")} ref={documentsPane} tabIndex={0}>
@@ -138,22 +161,17 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
       </section>
     </div>
   </div>;
-  const importFile = async (retainedScope?: ResourceScope) => {
-    if (importBusy.current) return;
+  const importFile = async () => {
+    const targetCollection = activeCollection?.status.effective_ref ?? collectionReference;
+    if (importBusy.current || !targetCollection || importBlocked) return;
     importBusy.current = true;
     setImporting(true);
-    setImportError(false);
-    const epoch = importEpoch.current,
-      targetScope = retainedScope ?? activeCollection?.descriptor.ref.scope ?? actualScope;
+    setImportFailure(undefined);
+    const epoch = importEpoch.current;
     try {
       const result = await api.importKnowledge({
-        target: settingsTarget(targetScope),
-        ...(activeCollection ? {
-          collection_ref: {
-            ...activeCollection.descriptor.ref,
-            kind: "knowledge"
-          }
-        } : {})
+        target: settingsTarget(targetCollection.scope),
+        collection_ref: { ...targetCollection, kind: "knowledge" },
       });
       if (epoch !== importEpoch.current) return;
       if (result.kind === "error") throw Error(result.code);
@@ -161,8 +179,7 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
       documentData.refresh();
     } catch (failure) {
       if (epoch === importEpoch.current) {
-        setImportError(true);
-        data.setError(String(failure));
+        setImportFailure({ scope: targetCollection.scope, message: failure instanceof Error ? failure.message : String(failure) });
       }
     } finally {
       if (epoch === importEpoch.current) {
@@ -171,6 +188,8 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
       }
     }
   };
+  const importError = collectionReference && importFailure && sameResourceScope(importFailure.scope, collectionReference.scope) ? importFailure.message : undefined;
+  const retainedImport = collectionReference && data.imports.some(item => sameResourceScope(item, collectionReference.scope));
   return <LibraryWorkbench
     heading={t("knowledge.heading")}
     description={t("knowledge.workbenchDescription")}
@@ -187,8 +206,8 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
         <Plus aria-hidden="true" size={15} />{t("knowledge.new")}
       </button>
       <button className="action-button library-control" type="button" onClick={() => setCreating("document")}>{t("knowledge.newDocument")}</button>
-      <button className="secondary-button library-control" type="button" disabled={importing} onClick={() => void importFile()}>
-        {t(importError ? "resourceSettings.retryImport" : "resourceSettings.import")}
+      <button className="secondary-button library-control" type="button" disabled={importing || !collectionReference || importBlocked} title={importHint} onClick={() => void importFile()}>
+        {t(importError || retainedImport ? "resourceSettings.retryImport" : "resourceSettings.import")}
       </button>
       <button className="secondary-button library-control library-toolbar-refresh" type="button" disabled={data.loading || !utilityReady} onClick={() => {
         data.refresh();
@@ -218,10 +237,9 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
       </select>
     </>}
     list={<>
-      {data.imports.map(importScope => <div role="alert" className="library-conflict" key={JSON.stringify(importScope)}>
-        <p>{t("resourceSettings.pendingImport")}</p>
-        <button className="secondary-button library-control" type="button" disabled={importing} onClick={() => void importFile(importScope)}>{t("resourceSettings.retryImport")}</button>
-      </div>)}
+      {importError ? <div className="library-error" role="alert"><ResourceDiagnostics issues={[importError]} /></div> : null}
+      {importHint && !importError ? <p className="library-detail-state">{importHint}</p> : null}
+      {retainedImport && !importError ? <div role="status" className="library-conflict"><p>{t("resourceSettings.pendingImport")}</p></div> : null}
       {data.pending.map(operation => <div className="library-conflict" role="alert" key={JSON.stringify(operation.scope)}>
         <p>{t("resourceSettings.pending")}: {operation.action.kind}</p>
         <button className="secondary-button library-control" type="button" disabled={data.submitting || operation.running} onClick={() => void mutate(operation.scope, { kind: "retry" })}>{t("resourceSettings.retry")}</button>
