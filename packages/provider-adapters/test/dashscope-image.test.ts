@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   imageGenerationRequestSchema,
   ProviderOperationError,
+  selectImageGenerationSize,
   type ModelDescriptor,
   type ProviderConfigSnapshot,
   type SafeProviderProfileV4,
@@ -1356,6 +1357,16 @@ describe("DashScope Image adapter", () => {
     expect(registration.descriptor.capabilities).toEqual(["vision", "image"]);
     expect(registration.createVision).toBeTypeOf("function");
     expect(registration.createImage).toBeTypeOf("function");
+    const canvas = { width: 1280, height: 720 };
+    const legacy = registration.image_configurations?.["wan2.6-t2i"];
+    const sync = registration.image_configurations?.["wan2.7-image"];
+    expect(legacy?.dimensions).toMatchObject({ min_pixels: 1280 ** 2, max_pixels: 1440 ** 2, max_aspect_ratio: 4 });
+    expect(sync?.dimensions).toMatchObject({ min_pixels: 768 ** 2, max_pixels: 2048 ** 2, max_aspect_ratio: 8 });
+    expect(registration.image_configurations?.["wan2.7-image-pro"]).toBeUndefined();
+    const selected = selectImageGenerationSize(canvas, legacy);
+    expect(selected.width * selected.height).toBeGreaterThanOrEqual(1280 ** 2);
+    expect(() => selectImageGenerationSize(canvas, legacy, canvas)).toThrow("image_generation_dimensions_unavailable");
+    expect(selectImageGenerationSize(canvas, sync)).toEqual(canvas);
     expect(() => createDashScopeRegistration(selectedProfile, allBindings.slice(0, -1), dependencies)).toThrow(TypeError);
     expect(() => createDashScopeRegistration(selectedProfile, [...allBindings, allBindings[1]!], dependencies)).toThrow(TypeError);
   });

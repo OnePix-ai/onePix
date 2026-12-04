@@ -423,6 +423,16 @@ describe("Agent Plan video", () => {
     await fails(adapterFor(refused).adapter.generate(request({...dimensions,minimum_duration_seconds:6,parameters:{duration:5}}),new AbortController().signal),"CONFIG_INVALID");
     expect(refused.requests).toHaveLength(0);
   });
+  it("submits automatic duration only when a new request has no minimum", async () => {
+    const parameters = { duration: -1 };
+    const automatic = new Http([accepted(), succeeded()]);
+    await adapterFor(automatic).adapter.generate(request({ parameters }), new AbortController().signal);
+    expect(automatic.requests[0]?.json).toMatchObject(parameters);
+
+    const tooShort = new Http([accepted(), succeeded()]);
+    await fails(adapterFor(tooShort).adapter.generate(request({ parameters, minimum_duration_seconds: 8 }), new AbortController().signal), "CONFIG_INVALID", false);
+    expect(tooShort.requests).toHaveLength(0);
+  });
   it("refuses an unsupported implied resolution or duration before submitting",async()=>{
     const model = {...MODEL, model_id:"doubao-seedance-2.0-fast", parameter_schema:agentPlanVideoParameterValidator("doubao-seedance-2.0-fast").parameter_schema};
     for (const shape of [{width:1920,height:1080},{width:1280,height:720,minimum_duration_seconds:15.1}]) {
@@ -492,6 +502,17 @@ describe("Agent Plan video", () => {
     expect(result.reported_model_id).toBe("serving-backend-02");
     expect(http.requests.map((r)=>r.method)).toEqual(["GET"]);
     await fails(adapterFor(new Http(),{recovery}).adapter.generate(request({task_id:"task_01j00000000000000000000001"}),new AbortController().signal),"CONFIG_INVALID");
+  });
+  it("only polls an already accepted automatic-duration request with a retained minimum", async () => {
+    const original = request({ parameters: { duration: -1 }, minimum_duration_seconds: 8 });
+    const recovery = createDirectMediaTaskRecovery({
+      request_digest: createHash("sha256").update(canonicalProviderJson(original)).digest("hex"),
+      credential_ref: CREDENTIAL_REF, external_task_ref: "cgt-1", model: MODEL,
+      profile: PROFILE, protocol: binding().protocol, snapshot: snapshot(), task_id: TASK_ID,
+    });
+    const http = new Http([succeeded()]);
+    await adapterFor(http, { recovery }).adapter.generate(original, new AbortController().signal);
+    expect(http.requests.map(row => row.method)).toEqual(["GET"]);
   });
   it("rejects obsolete parameters and invalid duration", () => {
     for (const p of [{frames:29}, {duration:3}, {seed:1}, {draft:true}, {duration:31}]) expect(() => PARAMETERS.parse(p)).toThrow();

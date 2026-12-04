@@ -60,7 +60,6 @@ const MODEL_VERSION = "260128";
 const PROTOCOL = "ark-image-v3-sync";
 const GENERATION_PATH = "/api/v3/images/generations";
 const FALLBACK_CORRELATION_ID = "correlation_00000000000000000000000000";
-const SUPPORTED_SIZES = new Set(["1920x1080", "1080x1920", "2048x2048"]);
 const explicitSubmitRejectionStatuses = new Set([400, 401, 402, 403, 404, 405, 413, 415, 422, 429]);
 type ArkImageFailureClass = "invalid_request" | "permission" | "quota" | "content_policy" | "upstream" | "unknown";
 export interface ArkImageSubmitRejection {
@@ -583,7 +582,7 @@ export class SeedreamImageAdapter implements ImageGenerationPort {
 }
 
 function assertRequestShape(request: ImageGenerationRequest): void {
-  if (request.inputs.length > 6 || !SUPPORTED_SIZES.has(`${request.width}x${request.height}`)) {
+  if (request.inputs.length > 6 || !seedreamImageRequestSchema.shape.size.safeParse(`${request.width}x${request.height}`).success) {
     throw new TypeError();
   }
 }

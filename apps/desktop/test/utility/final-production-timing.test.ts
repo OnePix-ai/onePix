@@ -52,9 +52,15 @@ it.each(["image-bytes","request-digest","configuration","unknown-call","frame-in
  }finally{await f.close();}
 });
 
-it("verifies completed batch image timing without restoring the original provider catalog",async()=>{
- const imageConfiguration={schema_version:1 as const,id:"original-image",version:"1",dimensions:{kind:"sizes" as const,sizes:[{width:1024,height:1920}]}};
- const f=await finalTimingFixture({visualKind:"image",imageConfiguration,batch:true});try{
+it.each([
+ { name:"adjusted with default evidence", width:1024, omitRedundantEvidence:false },
+ { name:"adjusted with necessary evidence", width:1024, omitRedundantEvidence:true },
+ { name:"unchanged with original request shape", width:1080, omitRedundantEvidence:true },
+])("verifies completed batch image timing without restoring the provider catalog ($name)",async({width,omitRedundantEvidence})=>{
+ const unchanged=width===1080;
+ const imageConfiguration={schema_version:1 as const,id:"original-image",version:"1",dimensions:{kind:"sizes" as const,sizes:[{width,height:1920}]},...(omitRedundantEvidence?{include_in_unchanged_request:false as const}:{})};
+ const f=await finalTimingFixture({visualKind:"image",...(unchanged?{}:{imageConfiguration}),batch:true});try{
+  if(unchanged)Object.assign(f.options,{retainedImageConfiguration:async()=>imageConfiguration});
   const before=structuredClone(f.checkpoint),signal=new AbortController().signal,port=new DesktopPipelineRunCompositionPort(f.options);
   const timing=await port.resolveFinalTiming({task_id:f.taskId,pipeline_id:"standard",context:f.checkpoint.context},signal);
   expect(timing).toBeDefined();expect(timing!.sources[0]!.visual.artifact.kind).toBe("image");expect(timing!.sources[0]!.visual.timing).toBeUndefined();
@@ -69,6 +75,7 @@ it("verifies completed batch image timing without restoring the original provide
 
   const resource=f.resources.get(timing!.receipt_ref.id) as { bytes: Uint8Array };
   const receipt=JSON.parse(new TextDecoder().decode(resource.bytes)) as {sources: {provider_proof:{request:{dimension_constraints?:typeof imageConfiguration}}}[]};
+  expect(receipt.sources[1]!.provider_proof.request.dimension_constraints).toEqual(unchanged?undefined:imageConfiguration);
   receipt.sources[1]!.provider_proof.request.dimension_constraints={...imageConfiguration,dimensions:{kind:"sizes",sizes:[{width:512,height:512}]}};
   const changedTiming={...timing!,receipt_ref:f.resource(receipt,"u")};
   const changedCheckpoint={...verified.checkpoint,context:z.record(z.string(),z.json()).parse({...verified.checkpoint.context,final_timing:changedTiming})};

@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   imageGenerationRequestSchema,
   ProviderOperationError,
+  selectImageGenerationSize,
   type ImageGenerationRequest,
   type ModelDescriptor,
   type SafeProviderProfileV4,
@@ -342,13 +343,14 @@ describe("Seedream Image registration", () => {
     }
   });
 
-  it("pins caller-owned values and resolves through the immutable registry", () => {
+  it("pins caller-owned values and chooses a supported native size through the immutable registry", async () => {
     const callerProfile = structuredClone(PROFILE);
     const callerBinding = { ...binding() };
     const clock = new ManualClock();
+    const http = new ScriptedMediaHttp(imageReply());
     const registration = createVolcengineArkRegistration(callerProfile, [callerBinding], {
       clock, materializer: materializer().value,
-      media: new ScriptedMediaHttp(imageReply()), resources: resourceResolver().resources,
+      media: http, resources: resourceResolver().resources,
     });
     (callerProfile as unknown as { display_name: string }).display_name = "tampered";
     callerBinding.protocol = { ...callerBinding.protocol, protocol: "tampered" } as never;
@@ -370,7 +372,16 @@ describe("Seedream Image registration", () => {
       }),
       registrations: [registration], snapshot,
     });
-    expect(registry.resolveImage(REQUEST.selection)).toBeInstanceOf(SeedreamImageAdapter);
+    const adapter = registry.resolveImage(REQUEST.selection);
+    expect(adapter).toBeInstanceOf(SeedreamImageAdapter);
+    const constraints = registry.imageConfiguration(REQUEST.selection);
+    const canvas = { width: 1280, height: 720 };
+    const nativeSize = selectImageGenerationSize(canvas, constraints);
+    expect(nativeSize).toMatchObject({ width: 1920, height: 1080 });
+    expect(selectImageGenerationSize({ width: 1920, height: 1080 }, constraints)).toEqual({ width: 1920, height: 1080 });
+    expect(() => selectImageGenerationSize(canvas, constraints, canvas)).toThrow("image_generation_dimensions_unavailable");
+    await adapter.generate({ ...REQUEST, ...nativeSize }, new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({ size: "1920x1080" });
   });
 });
 

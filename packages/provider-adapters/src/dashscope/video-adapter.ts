@@ -627,13 +627,33 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
-    const parsed = this.#binding.parameters.parse((this.#protocol() === "token-plan-video-text" || this.#protocol() === "token-plan-video-reference" || this.#protocol() === "token-plan-video-wan3")
-      ? tokenPlanCanvasParameters(request)
-      : this.#protocol() === "token-plan-video-first-frame"
-      ? { ...request.parameters, resolution: request.parameters.resolution ?? (Math.min(request.width, request.height) <= 720 ? "720P" : "1080P") }
-      : request.parameters);
-    if (!Number.isSafeInteger(parsed.duration) || typeof parsed.watermark !== "boolean") throw new TypeError();
-    if (this.#protocol() === "dashscope-video-legacy-first-frame" && !["single", "multi"].includes(parsed.shot_type as string)) throw new TypeError();
+    const protocol = this.#protocol();
+    let parameters = request.parameters;
+    switch (protocol) {
+      case "token-plan-video-text":
+      case "token-plan-video-reference":
+      case "token-plan-video-wan3":
+        parameters = tokenPlanCanvasParameters(request);
+        break;
+      case "token-plan-video-first-frame":
+        parameters = { ...parameters, resolution: parameters.resolution ?? (Math.min(request.width, request.height) <= 720 ? "720P" : "1080P") };
+        break;
+      case "dashscope-video-text":
+      case "dashscope-video-reference":
+      case "dashscope-video-wan-media":
+      case "dashscope-video-legacy-first-frame":
+        parameters = dashScopeGenerationCanvasParameters(request, protocol);
+        break;
+    }
+    const parsed = this.#binding.parameters.parse(parameters);
+    if (typeof parsed.duration !== "number" || !Number.isSafeInteger(parsed.duration) || typeof parsed.watermark !== "boolean") throw new TypeError();
+    if (protocol === "dashscope-video-legacy-first-frame" && !["single", "multi"].includes(parsed.shot_type as string)) throw new TypeError();
+    const minimum = request.minimum_duration_seconds;
+    // Editing's duration trims the input clip. Recoveries poll the original job.
+    if (protocol !== "dashscope-video-edit" && this.#dependencies.recovery === undefined && minimum !== undefined && parsed.duration < minimum) {
+      if (request.parameters.duration !== undefined) throw new TypeError("Video duration cannot cover the requested source interval");
+      return this.#binding.parameters.parse({ ...parsed, duration: Math.ceil(minimum) });
+    }
     return parsed;
   }
 
@@ -864,7 +884,11 @@ function buildLegacyFirstFrame(
 ): StrictJsonRecord {
   const frame = exactlyOne(inputs, "first_frame");
   if (inputs.length !== 1) throw new TypeError();
-  return providerBody(modelId, { img_url: frame.url, prompt }, parameters);
+  const resolution = parameters.resolution;
+  return providerBody(modelId, { img_url: frame.url, prompt }, {
+    ...parameters,
+    ...(typeof resolution === "string" ? { resolution: resolution.toUpperCase() } : {}),
+  });
 }
 
 function buildWanMedia(
@@ -1153,13 +1177,37 @@ function mediaConstraints(
     : undefined;
 }
 
+const commonVideoCanvases = [
+  [1920, 1080, "16:9", "1080P"],
+  [1080, 1920, "9:16", "1080P"],
+  [1280, 720, "16:9", "720P"],
+  [720, 1280, "9:16", "720P"],
+] as const;
+const dashScopeGenerationCanvases = [
+  ...commonVideoCanvases,
+  [1440, 1440, "1:1", "1080P"],
+  [1648, 1248, "4:3", "1080P"],
+  [1248, 1648, "3:4", "1080P"],
+  [960, 960, "1:1", "720P"],
+  [1104, 832, "4:3", "720P"],
+  [832, 1104, "3:4", "720P"],
+] as const;
+
+function dashScopeGenerationCanvasParameters(request: VideoGenerationRequest, protocol: DashScopeVideoProtocol): StrictJsonRecord {
+  const canvas = dashScopeGenerationCanvases.find(([width, height]) => request.width === width && request.height === height);
+  if (!canvas) return request.parameters;
+  const [, , ratio, resolution] = canvas;
+  const legacy = protocol === "dashscope-video-legacy-first-frame";
+  return {
+    ...request.parameters,
+    resolution: request.parameters.resolution ?? (legacy ? resolution.toLowerCase() : resolution),
+    ...(protocol === "dashscope-video-text" || protocol === "dashscope-video-reference"
+      ? { ratio: request.parameters.ratio ?? ratio } : {}),
+  };
+}
+
 function tokenPlanCanvasParameters(request: VideoGenerationRequest): StrictJsonRecord {
-  const canvas = ([
-    [1920, 1080, "16:9", "1080P"],
-    [1080, 1920, "9:16", "1080P"],
-    [1280, 720, "16:9", "720P"],
-    [720, 1280, "9:16", "720P"],
-  ] as const).find(([width, height]) => request.width === width && request.height === height);
+  const canvas = commonVideoCanvases.find(([width, height]) => request.width === width && request.height === height);
   if (canvas === undefined) {
     // Other aspect ratios have model-specific pixel budgets rather than fixed short edges.
     if (request.parameters.ratio === undefined || request.parameters.resolution === undefined) {

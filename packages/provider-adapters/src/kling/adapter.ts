@@ -339,6 +339,29 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     deadlineAtMs: number,
   ): Promise<StrictJsonRecord> {
     this.#throwIfStopped(signal, deadlineAtMs, request.correlation_id);
+    const modelId = this.#model.model_id as KlingModelId;
+    const { width, height, minimum_duration_seconds: minimum } = request;
+    const canvasAspect = canvasAspectRatio(width, height);
+    const standardCanvas = canvasAspect !== undefined && Math.min(width, height) === 720;
+    const mode = request.parameters.mode === undefined && standardCanvas ? "std" : parameters.mode;
+    const silentStandard = modelId === "kling-v2-6" && standardCanvas && mode === "std";
+    if (silentStandard && request.parameters.sound === "on") {
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+    let duration = parameters.duration;
+    if (minimum !== undefined && request.parameters.duration === undefined) {
+      duration = modelId === "kling-v3" ? Math.ceil(minimum) : minimum <= 5 ? 5 : 10;
+    }
+    const rules = modelRules(modelId, {
+      ...parameters,
+      duration,
+      mode,
+      sound: silentStandard ? "off" : parameters.sound,
+    });
+    if (minimum !== undefined && Number(rules.duration) < minimum) {
+      throw this.#failure("CONFIG_INVALID", request.correlation_id, "configure", false);
+    }
+
     let image: string | undefined;
     if (endpoint === "image2video") {
       try {
@@ -377,10 +400,9 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     }
     this.#throwIfStopped(signal, deadlineAtMs, request.correlation_id);
 
-    const rules = modelRules(this.#model.model_id as KlingModelId, parameters);
     return {
       ...(endpoint === "text2video"
-        ? { aspect_ratio: parameters.aspect_ratio }
+        ? { aspect_ratio: request.parameters.aspect_ratio ?? canvasAspect ?? parameters.aspect_ratio }
         : { image: image! }),
       duration: rules.duration,
       external_task_id: externalTaskId,
@@ -855,6 +877,13 @@ function protocolFor(modelId: string): {
 
 function endpointFor(request: VideoGenerationRequest): KlingEndpoint {
   return request.inputs.length === 0 ? "text2video" : "image2video";
+}
+
+function canvasAspectRatio(width: number, height: number): KlingVideoParameters["aspect_ratio"] | undefined {
+  if (width === height) return "1:1";
+  if (width * 9 === height * 16) return "16:9";
+  if (width * 16 === height * 9) return "9:16";
+  return undefined;
 }
 
 function operationFor(

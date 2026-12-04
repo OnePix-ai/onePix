@@ -1306,6 +1306,76 @@ it.each(["resource","artifact"])("projects actual workflow continuity into its e
  const output=await produceAssets(initialized,services as StandardServices,new AbortController().signal,h.runtime);expect(submit.mock.calls[0]![0].resources).toEqual(mode==="resource"?[ref]:[]);expect(submit.mock.calls[0]![0].artifacts).toEqual(mode==="artifact"?[artifact]:[]);expect(output.continuity_results).toContainEqual({shot_id:"shot_1",pin_id:"hero",role:"reference_image",status:"applied",resource:ref});
 });
 
+it("submits native workflow image sizes while preserving the final canvas", async () => {
+  const harness = createHarness({ descriptor: () => workflowDescriptor("image") });
+  const base = contextFixture({ frameCount: 2, visualWorkflow: true });
+  const canvas = { width: 1080, height: 1920 };
+  const nativeSize = { width: 768, height: 1024 };
+  const context = standardContextSchema.parse({
+    ...base,
+    input: {
+      ...base.input,
+      speech: null,
+      authoring: {
+        schema_version: 1,
+        narration: false,
+        visual_kind: "image",
+        shots: [
+          { id: "native", visual_kind: "image", image_size: nativeSize },
+          { id: "default", visual_kind: "image" },
+        ],
+      },
+    },
+  });
+  const initialized = await initializeStoryboard(context, { clock: harness.services.clock, taskId });
+  const produced = await produceAssets(initialized, harness.services, new AbortController().signal, harness.runtime);
+
+  expect(harness.submissions.map(({ parameters }) => parameters)).toEqual([
+    expect.objectContaining({ frame_index: 0, operation: "image", ...nativeSize }),
+    expect.objectContaining({ frame_index: 1, operation: "image", ...canvas }),
+  ]);
+  expect(harness.registered).toEqual(new Map([
+    ["frame.0.image.authored-size", "job_image_0"],
+    ["frame.1.image", "job_image_1"],
+  ]));
+  expect(standardAuthoredWork(produced).brief.output).toMatchObject(canvas);
+});
+
+it.each([
+  { key: "frame.0.image", width: 1080, height: 1920 },
+  { key: "frame.0.image.authored-size", width: 768, height: 1024 },
+])("collects the exact saved workflow image request for $key", async ({ key, width, height }) => {
+  const descriptor = workflowDescriptor("image");
+  const harness = createHarness({ descriptor: () => descriptor });
+  harness.registered.set(key, "job_saved_image");
+  const base = contextFixture({ frameCount: 1, visualWorkflow: true });
+  const context = standardContextSchema.parse({
+    ...base,
+    input: {
+      ...base.input,
+      speech: null,
+      authoring: {
+        ...base.input.authoring,
+        narration: false,
+        shots: [{ id: "native", visual_kind: "image", image_size: { width: 768, height: 1024 } }],
+      },
+    },
+  });
+  const initialized = await initializeStoryboard(context, { clock: harness.services.clock, taskId });
+  await produceAssets(initialized, harness.services, new AbortController().signal, harness.runtime);
+
+  expect(harness.submissions).toEqual([]);
+  expect(harness.registered).toEqual(new Map([[key, "job_saved_image"]]));
+  expect(harness.collections).toEqual([{
+    external_task_ref: "job_saved_image",
+    request: {
+      artifacts: [], resources: [], correlation_id: `correlation_${"0".repeat(24)}im`,
+      parameters: { caption_color: "white", frame_index: 0, height, operation: "image", prompt: "Visual 0", width },
+      selection: descriptor.selection, task_id: taskId,
+    },
+  }]);
+});
+
 it.each(["supported","unsupported","unknown"] as const)("preflights mixed native video sizes before generation (%s)", async mode => {
   const h = createHarness(), base = contextFixture({category:"video",frameCount:3});
   const hd = {width:1920,height:1080}, medium = {width:1280,height:720}, small = {width:854,height:480};
@@ -1342,6 +1412,34 @@ it.each([false,true])("keeps portrait output while binding legal declared materi
  const result=await produceAssets(initialized,services,new AbortController().signal,h.runtime);
  expect(generate).toHaveBeenCalledWith(expect.objectContaining({width:1088,height:1920,dimension_constraints:dimensions}),expect.anything());
  expect(standardAuthoredWork(result).brief.output).toMatchObject({width:1080,height:1920});
+});
+
+it("selects a supported native image for a 720p work canvas", async () => {
+  const base = contextFixture({ frameCount: 1 });
+  const output = {
+    schema_version: 1 as const, width: 1280, height: 720,
+    fps: { numerator: 30, denominator: 1 }, duration_frames: 150, duration_tolerance_frames: 0,
+  };
+  const imageConfiguration = {
+    schema_version: 1 as const, id: "seedream-image.doubao-seedream-5-0-260128", version: "260128",
+    include_in_unchanged_request: false as const,
+    dimensions: { kind: "sizes" as const, sizes: [
+      { width: 1920, height: 1080 }, { width: 1080, height: 1920 }, { width: 2048, height: 2048 },
+    ] },
+  };
+  const harness = createHarness({
+    descriptor: () => ({ ...directVisualDescriptor("image"), image_configuration: imageConfiguration }),
+  });
+  const generateImage = vi.fn(harness.services.assets.generateImage);
+  const input = { ...base.input, speech: null, authoring: { ...base.input.authoring, narration: false, output } };
+  const initialized = await initializeStoryboard(standardContextSchema.parse({ ...base, input }), { clock: harness.services.clock, taskId });
+  const services = { ...harness.services, assets: { ...harness.services.assets, generateImage } };
+  const produced = await produceAssets(initialized, services, new AbortController().signal, harness.runtime);
+
+  expect(generateImage).toHaveBeenCalledWith(expect.objectContaining({
+    width: 1920, height: 1080, dimension_constraints: imageConfiguration,
+  }), expect.anything());
+  expect(standardAuthoredWork(produced).brief.output).toEqual(output);
 });
 
 it.each(["photographic","watercolor","ink"] as const)("accepts a two-person three-shot scene with %s guidance, exact identities and retained audio",async medium=>{
