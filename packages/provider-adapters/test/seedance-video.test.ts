@@ -339,14 +339,26 @@ describe("Seedance Video", () => {
       source: { kind: "url", url: "https://result-01.tos-cn-beijing.volces.com/video.mp4?X-Tos-Signature=secret" } });
   });
 
-  it("adds optional first_frame after text and forwards frames/options without duration", async () => {
+  it("adds optional first_frame after text and forwards duration and video options", async () => {
     const http = new Http([accepted(), succeeded()]);
-    await adapterFor(http).adapter.generate(request({ inputs: [firstFrame()], parameters: { frames: 33, generate_audio: true,
+    await adapterFor(http).adapter.generate(request({ inputs: [firstFrame()], parameters: { duration: 5, generate_audio: true,
       ratio: "9:16", resolution: "480p", return_last_frame: true, seed: -1, watermark: true } }), new AbortController().signal);
     expect(http.requests[0]!.json).toEqual({
       content: [{ text: request().prompt, type: "text" }, { image_url: { url: "data:image/png;base64,AQ==" }, role: "first_frame", type: "image_url" }],
-      frames: 33, generate_audio: true, model: MODEL_ID, ratio: "9:16", resolution: "480p", return_last_frame: true, seed: -1, watermark: true,
+      duration: 5, generate_audio: true, model: MODEL_ID, ratio: "9:16", resolution: "480p", return_last_frame: true, seed: -1, watermark: true,
     });
+  });
+
+  it.each([
+    ["without a minimum duration", {}],
+    ["with a minimum duration", { minimum_duration_seconds: 8 }],
+  ])("rejects explicit Seedance 2.0 frames %s before resources or network", async (_label, overrides) => {
+    const resolver = { resolve: vi.fn(resources.resolve) };
+    const http = new Http([accepted(), succeeded()]);
+    const value = request({ inputs: [firstFrame()], parameters: { frames: 193 }, ...overrides });
+    await fails(adapterFor(http, { resolver }).adapter.generate(value, new AbortController().signal), "CONFIG_INVALID", false);
+    expect(resolver.resolve).not.toHaveBeenCalled();
+    expect(http.requests).toHaveLength(0);
   });
 
   it.each([["neither duration nor frames", {}], ["duration plus frames", { duration: 5, frames: 33 }], ["invalid frame cadence", { frames: 30 }]])
@@ -357,14 +369,18 @@ describe("Seedance Video", () => {
     expect(resolver.resolve).not.toHaveBeenCalled(); expect(http.requests).toHaveLength(0);
   });
 
-  it("recovers without resolving or submitting", async () => {
+  it.each([
+    ["duration", {}],
+    ["historical frames", { parameters: { frames: 193 }, minimum_duration_seconds: 8 }],
+  ])("recovers an exact accepted %s request without resolving or submitting", async (_label, overrides) => {
+    const value = request({ inputs: [firstFrame()], ...overrides });
     const selectedBinding = binding();
     const recovery = createDirectMediaTaskRecovery({ credential_ref: CREDENTIAL_REF, external_task_ref: "cgt-1", model: MODEL,
-      request_digest:createHash("sha256").update(canonicalProviderJson(request({inputs:[firstFrame()]}))).digest("hex"),
+      request_digest: createHash("sha256").update(canonicalProviderJson(value)).digest("hex"),
       profile: PROFILE, protocol: selectedBinding.protocol, snapshot: snapshot(), task_id: TASK_ID });
     const resolver = { resolve: vi.fn(async () => { throw new Error("no resolve"); }) };
     const store = new Store(recovery); const http = new Http([succeeded()]);
-    await adapterFor(http, { recovery, resolver, selectedBinding, store }).adapter.generate(request({ inputs: [firstFrame()] }), new AbortController().signal);
+    await adapterFor(http, { recovery, resolver, selectedBinding, store }).adapter.generate(value, new AbortController().signal);
     expect(http.requests.map(({ method, path }) => `${method} ${path}`)).toEqual(["GET /api/v3/contents/generations/tasks/cgt-1"]);
     expect(resolver.resolve).not.toHaveBeenCalled();
   });

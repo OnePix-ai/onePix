@@ -394,22 +394,29 @@ async function visualForFrame(
   };
 
   if (descriptor.execution === "workflow") {
+    const key = `frame.${frame.index}.${kind}`;
+    const authoredSize = kind === "image" ? shot.image_size : undefined;
+    // An existing workflow ref must be collected using its original request.
+    const useAuthoredSize = authoredSize !== undefined &&
+      (authoredSize.width !== plan.output.width || authoredSize.height !== plan.output.height) &&
+      runtime.externalTaskRef(key) === undefined;
+    const { width, height } = useAuthoredSize ? authoredSize : plan.output;
     const request: Parameters<StandardAssetPort["submitWorkflow"]>[0] = Object.freeze({
       artifacts: workflowContinuity!.artifacts,
       correlation_id: correlationId(frame.index, kind),
       parameters: {
         ...parameters,
-        height: plan.output.height,
+        height,
         operation: kind,
         prompt: mediaPrompt,
-        width: plan.output.width,
+        width,
       },
       resources: workflowContinuity!.resources,
       selection: descriptor.selection,
       task_id: context.task_id,
     });
     return finish(await collectWorkflow(
-      `frame.${frame.index}.${kind}`,
+      useAuthoredSize ? `${key}.authored-size` : key,
       request,
       descriptor,
       services,

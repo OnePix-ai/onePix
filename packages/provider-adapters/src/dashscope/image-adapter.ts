@@ -53,6 +53,8 @@ import {
   dashScopeImageCancelResponseSchema,
   dashScopeImageSyncResponseSchema,
   dashScopeQwenImageSyncResponseSchema,
+  dashScopeWan26ImageDimensions,
+  dashScopeWan27ImageDimensions,
   parseDashScopeProviderJson,
 } from "./schemas.js";
 
@@ -788,13 +790,15 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     const pixels = width * height;
     if (!Number.isSafeInteger(pixels)) throw new TypeError();
     if (protocol === "dashscope-image-2.6-sync") {
-      if (request.inputs.length !== 0 || pixels < 1280 * 1280 || pixels > 1440 * 1440 || !ratioWithin(width, height, 4)) throw new TypeError();
+      const { min_pixels, max_pixels, max_aspect_ratio } = dashScopeWan26ImageDimensions;
+      if (request.inputs.length !== 0 || pixels < min_pixels || pixels > max_pixels || !ratioWithin(width, height, max_aspect_ratio)) throw new TypeError();
       return;
     }
-    if (request.inputs.length > 9 || pixels < 768 * 768 || !ratioWithin(width, height, 8)) throw new TypeError();
+    const { min_pixels, max_pixels, max_aspect_ratio } = dashScopeWan27ImageDimensions;
+    if (request.inputs.length > 9 || pixels < min_pixels || !ratioWithin(width, height, max_aspect_ratio)) throw new TypeError();
     const maxPixels = protocol === "dashscope-image-2.7-async" && request.inputs.length === 0
       ? 4096 * 4096
-      : 2048 * 2048;
+      : max_pixels;
     if (pixels > maxPixels) throw new TypeError();
   }
 

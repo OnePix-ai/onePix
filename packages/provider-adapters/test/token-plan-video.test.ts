@@ -363,6 +363,61 @@ function adapterFor(
 }
 
 describe("Token Plan Video adapter", () => {
+  it.each([
+    { modelId: "happyhorse-1.1-t2v", inputs: [] },
+    { modelId: "happyhorse-1.1-i2v", inputs: [resource("first_frame")] },
+    { modelId: "happyhorse-1.1-r2v", inputs: [resource("reference_image")] },
+  ] as const)("sends the authored minimum duration for $modelId", async ({ modelId, inputs }) => {
+    const selected = model(modelId);
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, { inputs, minimum_duration_seconds: 8 }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({ model: modelId, parameters: { duration: 8 } });
+  });
+
+  it.each([
+    { minimum: 8, parameters: {}, duration: 8 },
+    { minimum: 8.25, parameters: {}, duration: 9 },
+    { minimum: 3, parameters: {}, duration: 5 },
+    { minimum: 8, parameters: { duration: 12 }, duration: 12 },
+  ])("sends a Wan3 duration covering $minimum seconds", async ({ minimum, parameters, duration }) => {
+    const selected = model("wan3.0-video");
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+
+    await adapter.generate(request(selected, {
+      width: 1080,
+      height: 1920,
+      minimum_duration_seconds: minimum,
+      parameters,
+    }), new AbortController().signal);
+
+    expect(http.requests[0]!.json).toMatchObject({
+      model: "wan3.0-video",
+      parameters: { duration, ratio: "9:16", resolution: "1080P" },
+    });
+  });
+
+  it.each([
+    { minimum: 8, parameters: { duration: 5 } },
+    { minimum: 30.01, parameters: {} },
+  ])("rejects a Wan3 duration that cannot cover $minimum seconds before submission", async ({ minimum, parameters }) => {
+    const selected = model("wan3.0-video");
+    const http = new Http(accepted(), succeeded());
+    const { adapter, store } = adapterFor(selected, http);
+
+    await expect(adapter.generate(request(selected, {
+      minimum_duration_seconds: minimum,
+      parameters,
+    }), new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID", phase: "configure", retryable: false },
+    });
+    expect(http.requests).toHaveLength(0);
+    expect(store.events).toEqual([]);
+  });
+
   it("sends Wan3 reference audio as its own typed media input rather than a timbre field", async () => {
     const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http);
     await f.adapter.generate(request(selected,{inputs:[resource("reference_image"),resource("reference_audio")],parameters:{duration:12,audio:true}}),new AbortController().signal);

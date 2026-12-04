@@ -728,6 +728,10 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     const hasDuration = Object.prototype.hasOwnProperty.call(request.parameters, "duration");
     const hasFrames = Object.prototype.hasOwnProperty.call(request.parameters, "frames");
     if (hasDuration && hasFrames) throw new TypeError();
+    // Preserve historical frames bindings for exact recovery. Seedance 2.0 cannot submit them.
+    if (hasFrames && this.#model.model_id === MODEL_ID && this.#dependencies.recovery === undefined) {
+      throw new TypeError("Seedance 2.0 does not support frames for new tasks");
+    }
   }
 
   #parameters(request: VideoGenerationRequest): StrictJsonRecord {
@@ -737,9 +741,6 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     const adaptive = (this.#plan && this.#model.catalog_status === "available") ||
       request.inputs.some(input => input.kind === "first_frame" || input.kind === "last_frame");
     const minimum = request.minimum_duration_seconds;
-    if (minimum !== undefined && typeof given.duration === "number" && given.duration >= 0 && given.duration < minimum) {
-      throw new TypeError("Video duration cannot cover the requested source interval");
-    }
     const parsed = this.#binding.parameters.parse({
       ...given,
       ...(canvas && given.resolution === undefined ? {resolution: canvas.resolution} : {}),
@@ -748,6 +749,10 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
         ? {duration: Math.max(4, Math.ceil(minimum))} : {}),
     });
     if (parsed.frames !== undefined && (!Number.isSafeInteger(parsed.frames) || (Number(parsed.frames) - 1) % 4 !== 0)) throw new TypeError();
+    if (minimum !== undefined && this.#dependencies.recovery === undefined &&
+      typeof parsed.duration === "number" && parsed.duration < minimum) {
+      throw new TypeError("Video duration cannot cover the requested source interval");
+    }
     return parsed;
   }
 

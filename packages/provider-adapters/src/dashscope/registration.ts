@@ -1,5 +1,5 @@
 import {dashScopeProductionCapability} from "./production-capability.js";
-import { safeProviderProfileV4Schema, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
+import { safeProviderProfileV4Schema, type ImageGenerationConstraints, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
@@ -18,6 +18,8 @@ import {
   dashScopeVideoParameterValidator,
   dashScopeVisionModelVersion,
   dashScopeVisionParameterValidator,
+  dashScopeWan26ImageDimensions,
+  dashScopeWan27ImageDimensions,
 } from "./schemas.js";
 import { DashScopeVideoAdapter, type DashScopeVideoAdapterDependencies } from "./video-adapter.js";
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
@@ -77,6 +79,17 @@ export function createDashScopeRegistration(profile: SafeProviderProfileV4, bind
   if (capabilities.includes("image") && dependencies.image === undefined) throw invalidRegistration();
   if (capabilities.includes("video") && dependencies.video === undefined) throw invalidRegistration();
   const profileJson = canonicalProviderJson(pinned);
+  const imageConfigurations = Object.fromEntries(pinned.models.flatMap(({ model_id, version }) => {
+    const dimensions = model_id === "wan2.6-t2i" ? dashScopeWan26ImageDimensions
+      : model_id === "wan2.7-image" ? dashScopeWan27ImageDimensions : undefined;
+    return dimensions ? [[model_id, Object.freeze({
+      schema_version: 1,
+      id: `dashscope-image.${model_id}`,
+      version,
+      include_in_unchanged_request: false,
+      dimensions,
+    } satisfies ImageGenerationConstraints)]] : [];
+  }));
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
     ...(capabilities.includes("image") ? { createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
@@ -113,6 +126,7 @@ export function createDashScopeRegistration(profile: SafeProviderProfileV4, bind
     } } : {}),
     descriptor: Object.freeze({ adapter: ADAPTER, capabilities, config_schema_version: 1 as const, display_name: pinned.display_name, provider_id: pinned.provider_id, transport_kinds: Object.freeze(["https"] as const) }),
     directMediaBindings: pinnedBindings,
+    image_configurations: Object.freeze(imageConfigurations),
     production_capabilities:Object.fromEntries(pinned.models.flatMap(model=>{const descriptor=dashScopeProductionCapability(model.model_id,model.version);return descriptor?[[model.model_id,descriptor]]:[];})),
     dispose() {},
     models: pinned.models,

@@ -3,6 +3,7 @@ const edge=z.number().int().positive().max(16384);
 export const imageGenerationSizeSchema=z.object({width:edge,height:edge}).strict();
 export const imageGenerationConstraintsSchema=z.object({
  schema_version:z.literal(1),id:z.string().min(1).max(128),version:z.string().min(1).max(64),
+ include_in_unchanged_request: z.literal(false).optional(),
  dimensions:z.discriminatedUnion("kind",[
   z.object({kind:z.literal("sizes"),sizes:z.array(imageGenerationSizeSchema).min(1).max(64)}).strict(),
   z.object({kind:z.literal("range"),multiple:edge,min_edge:edge,max_edge:edge,min_pixels:z.number().int().positive().max(16384**2),max_pixels:z.number().int().positive().max(16384**2),max_aspect_ratio:z.number().min(1).max(16384)}).strict(),
@@ -16,7 +17,12 @@ export function selectImageGenerationSize(output:ImageGenerationSize,raw?:ImageG
  if(!raw)return locked??preferred;
  const constraints=imageGenerationConstraintsSchema.parse(raw),d=constraints.dimensions;
  const allowed=({width:w,height:h}:ImageGenerationSize)=>d.kind==="sizes"?d.sizes.some(s=>s.width===w&&s.height===h):w%d.multiple===0&&h%d.multiple===0&&Math.min(w,h)>=d.min_edge&&Math.max(w,h)<=d.max_edge&&w*h>=d.min_pixels&&w*h<=d.max_pixels&&Math.max(w,h)<=Math.min(w,h)*d.max_aspect_ratio;
- if(locked){if(!allowed(locked))throw Error("image_generation_dimensions_unavailable");return {...locked,dimension_constraints:constraints};}
+ const original = locked ?? preferred;
+ const withEvidence = (size: ImageGenerationSize) => {
+  if (constraints.include_in_unchanged_request === false && size.width === original.width && size.height === original.height) return size;
+  return { ...size, dimension_constraints: constraints };
+ };
+ if(locked){if(!allowed(locked))throw Error("image_generation_dimensions_unavailable");return withEvidence(locked);}
  let best:ImageGenerationSize|undefined,score=Infinity;
  const consider=(size:ImageGenerationSize)=>{if(!allowed(size))return;const distance=((size.width-preferred.width)/preferred.width)**2+((size.height-preferred.height)/preferred.height)**2;if(distance<score||distance===score&&size.width*size.height>(best?.width??0)*(best?.height??0)){best=size;score=distance;}};
  if(d.kind==="sizes")for(const size of d.sizes)consider(size);
@@ -26,5 +32,5 @@ export function selectImageGenerationSize(output:ImageGenerationSize,raw?:ImageG
   if(lower>upper)continue;
   for(const height of [Math.max(lower,Math.min(upper,Math.floor(preferred.height/d.multiple)*d.multiple)),Math.max(lower,Math.min(upper,Math.ceil(preferred.height/d.multiple)*d.multiple))])consider({width,height});
  }
- if(!best)throw Error("image_generation_dimensions_unavailable");return {...best,dimension_constraints:constraints};
+ if(!best)throw Error("image_generation_dimensions_unavailable");return withEvidence(best);
 }
