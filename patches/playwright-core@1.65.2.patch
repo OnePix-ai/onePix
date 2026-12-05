@@ -1,0 +1,184 @@
+diff --git a/lib/utilsBundle.js b/lib/utilsBundle.js
+--- a/lib/utilsBundle.js
++++ b/lib/utilsBundle.js
+@@ -46480,13 +46480,19 @@
+   }
+ });
+
++// onePix backport of cross-spawn v7.1.2 (GHSA-w3gc-668g-rf8f).
++// Source: https://github.com/moxystudio/node-cross-spawn/tree/9bfd202a902078177b7e80d5eed4514ee6efc2d0
+ // node_modules/cross-spawn/lib/util/resolveCommand.js
+ var require_resolveCommand = __commonJS({
+   "node_modules/cross-spawn/lib/util/resolveCommand.js"(exports2, module2) {
+     "use strict";
+-    var path4 = require("path");
+-    var which = require_which();
+-    var getPathKey = require_path_key();
++    const path = require("path");
++    const which = require_which();
++    const getPathKey = require_path_key();
++    function getPathExt(env) {
++      const key = Object.keys(env).find((name) => name.toUpperCase() === "PATHEXT");
++      return key ? env[key] : void 0;
++    }
+     function resolveCommandAttempt(parsed, withoutPathExt) {
+       const env = parsed.options.env || process.env;
+       const cwd = process.cwd();
+@@ -46502,7 +46508,7 @@
+       try {
+         resolved = which.sync(parsed.command, {
+           path: env[getPathKey({ env })],
+-          pathExt: withoutPathExt ? path4.delimiter : void 0
++          pathExt: withoutPathExt ? path.delimiter : getPathExt(env)
+         });
+       } catch (e) {
+       } finally {
+@@ -46511,7 +46517,7 @@
+         }
+       }
+       if (resolved) {
+-        resolved = path4.resolve(hasCustomCwd ? parsed.options.cwd : "", resolved);
++        resolved = path.resolve(hasCustomCwd ? parsed.options.cwd : "", resolved);
+       }
+       return resolved;
+     }
+@@ -46526,8 +46532,8 @@
+ var require_escape = __commonJS({
+   "node_modules/cross-spawn/lib/util/escape.js"(exports2, module2) {
+     "use strict";
+-    var metaCharsRegExp = /([()\][!^"`<>&|;, *?])/g;
+-    var lineBreakRegExp = /[\r\n]/;
++    const metaCharsRegExp = /([()\][!^"`<>&|;, *?])/g;
++    const lineBreakRegExp = /[\r\n]/;
+     function assertNoLineBreaks(arg) {
+       if (lineBreakRegExp.test(arg)) {
+         throw new TypeError("The command and its arguments cannot contain line breaks when executed through cmd.exe");
+@@ -46555,8 +46561,7 @@
+     }
+     function escapeCommand(arg) {
+       assertNoLineBreaks(arg);
+-      arg = escapePercent(arg.replace(metaCharsRegExp, "^$1"));
+-      return arg;
++      return `"${escapePercent(arg)}"`;
+     }
+     function escapeArgument(arg) {
+       arg = `${arg}`;
+@@ -46641,14 +46646,14 @@
+ var require_parse2 = __commonJS({
+   "node_modules/cross-spawn/lib/parse.js"(exports2, module2) {
+     "use strict";
+-    var path4 = require("path");
+-    var resolveCommand = require_resolveCommand();
+-    var escape3 = require_escape();
+-    var readShebang = require_readShebang();
+-    var isWin2 = process.platform === "win32";
+-    var isExecutableRegExp = /\.(?:com|exe)$/i;
+-    var isBatchFileRegExp = /\.(?:bat|cmd)$/i;
+-    var trailingDotsAndSpacesRegExp = /[. ]+$/;
++    const path = require("path");
++    const resolveCommand = require_resolveCommand();
++    const escape = require_escape();
++    const readShebang = require_readShebang();
++    const isWin = process.platform === "win32";
++    const isExecutableRegExp = /\.(?:com|exe)$/i;
++    const isBatchFileRegExp = /\.(?:bat|cmd)$/i;
++    const trailingDotsAndSpacesRegExp = /[.\s]+$/;
+     function detectShebang(parsed) {
+       parsed.file = resolveCommand(parsed);
+       const shebang = parsed.file && readShebang(parsed.file);
+@@ -46664,23 +46669,24 @@
+         return isBatchFileRegExp.test(commandFile.replace(trailingDotsAndSpacesRegExp, ""));
+       }
+       const command = parsed.command.replace(trailingDotsAndSpacesRegExp, "");
+-      const file2 = command !== parsed.command ? resolveCommand(Object.assign({}, parsed, { command })) : null;
+-      return isBatchFileRegExp.test(file2 || command);
++      const file = command !== parsed.command ? resolveCommand(Object.assign({}, parsed, { command })) : null;
++      return isBatchFileRegExp.test(file || command);
+     }
+     function parseNonShell(parsed) {
+-      if (!isWin2) {
++      if (!isWin) {
+         return parsed;
+       }
++      parsed.command = parsed.command.replace(/"/g, "");
+       const commandFile = detectShebang(parsed);
+       const needsShell = !isExecutableRegExp.test(commandFile);
+       if (parsed.options.forceShell || needsShell) {
+-        parsed.command = path4.normalize(parsed.command);
++        parsed.command = path.normalize(parsed.command);
+         if (isBatchFile(parsed, commandFile)) {
+-          parsed.command = escape3.batchCommand(parsed.command);
+-          parsed.args = parsed.args.map((arg) => escape3.batchArgument(arg));
++          parsed.command = escape.batchCommand(commandFile ? path.normalize(commandFile) : parsed.command);
++          parsed.args = parsed.args.map((arg) => escape.batchArgument(arg));
+         } else {
+-          parsed.command = escape3.command(parsed.command);
+-          parsed.args = parsed.args.map((arg) => escape3.argument(arg));
++          parsed.command = escape.command(parsed.command);
++          parsed.args = parsed.args.map((arg) => escape.argument(arg));
+         }
+         const shellCommand = [parsed.command].concat(parsed.args).join(" ");
+         parsed.args = ["/d", "/e:on", "/v:off", "/s", "/c", `"${shellCommand}"`];
+@@ -46689,26 +46695,26 @@
+       }
+       return parsed;
+     }
+-    function parse3(command, args, options2) {
++    function parse(command, args, options) {
+       if (args && !Array.isArray(args)) {
+-        options2 = args;
++        options = args;
+         args = null;
+       }
+       args = args ? args.slice(0) : [];
+-      options2 = Object.assign({}, options2);
++      options = Object.assign({}, options);
+       const parsed = {
+         command,
+         args,
+-        options: options2,
++        options,
+         file: void 0,
+         original: {
+           command,
+           args
+         }
+       };
+-      return options2.shell ? parsed : parseNonShell(parsed);
++      return options.shell ? parsed : parseNonShell(parsed);
+     }
+-    module2.exports = parse3;
++    module2.exports = parse;
+   }
+ });
+
+diff --git a/lib/utilsBundle.js.LICENSE b/lib/utilsBundle.js.LICENSE
+--- a/lib/utilsBundle.js.LICENSE
++++ b/lib/utilsBundle.js.LICENSE
+@@ -22,7 +22,7 @@
+ - colors@1.4.0 (https://github.com/Marak/colors.js)
+ - commander@15.0.0 (https://github.com/tj/commander.js)
+ - content-type@1.0.5 (https://github.com/jshttp/content-type)
+-- cross-spawn@7.1.0 (https://github.com/moxystudio/node-cross-spawn)
++- cross-spawn@7.1.2 (https://github.com/moxystudio/node-cross-spawn)
+ - debug@4.4.3 (https://github.com/debug-js/debug)
+ - default-browser-id@5.0.1 (https://github.com/sindresorhus/default-browser-id)
+ - default-browser@5.5.0 (https://github.com/sindresorhus/default-browser)
+@@ -540,7 +540,7 @@
+ =========================================
+ END OF content-type@1.0.5 NOTICES AND INFORMATION
+
+-%% cross-spawn@7.1.0 NOTICES AND INFORMATION BEGIN HERE
++%% cross-spawn@7.1.2 NOTICES AND INFORMATION BEGIN HERE
+ =========================================
+ The MIT License (MIT)
+
+@@ -564,7 +564,7 @@
+ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+ THE SOFTWARE.
+ =========================================
+-END OF cross-spawn@7.1.0 NOTICES AND INFORMATION
++END OF cross-spawn@7.1.2 NOTICES AND INFORMATION
+
+ %% debug@4.4.3 NOTICES AND INFORMATION BEGIN HERE
+ =========================================

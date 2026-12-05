@@ -15,11 +15,16 @@ minimumReleaseAgeExclude:
 
 patchedDependencies:
   'node-gyp@12.4.0': patches/node-gyp@12.4.0.patch
+  'playwright-core@1.65.2': patches/playwright-core@1.65.2.patch
 
 overrides:
   '@modelcontextprotocol/sdk@1': '1.32.2'
   '@hono/node-server@2': '2.1.6'
-  '@electron/universal>minimatch': '11.0.10'
+  '@electron/asar@4.3.4>glob': '14.0.6'
+  'app-builder-lib@26.15.3>@electron/asar': '4.3.4'
+  'app-builder-lib@26.15.3>@electron/universal': '3.0.6'
+  # onePix builds NSIS installers. The unused Squirrel peer still pulls in glob 7.
+  'app-builder-lib@26.15.3>electron-builder-squirrel-windows': '-'
   'app-builder-lib>minimatch': '11.0.10'
   'app-builder-lib>tar': '8.0.5'
   'baseline-browser-mapping@2': '2.11.0'
@@ -27,7 +32,7 @@ overrides:
   'brace-expansion@1': '1.1.21'
   'brace-expansion@2': '2.1.7'
   'browserslist@4': '4.28.7'
-  'cross-spawn@7': '7.1.0'
+  'cross-spawn@7': '7.1.2'
   'fast-uri@3': '3.1.9'
   'hono@4': '4.13.16'
   'ip-address@10': '10.7.4'

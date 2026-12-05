@@ -153,8 +153,9 @@ describe("ReleaseHardening deterministic release inventory", () => {
       )
     );
     expect(vendors).toHaveLength(80);
+    expect(vendors.filter(({ name }) => name === "cross-spawn").map(({ version }) => version))
+      .toEqual(["7.1.2"]);
     expect(vendors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ "bom-ref": "pkg:npm/cross-spawn@7.1.0" }),
       expect.objectContaining({
         "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.0",
         hashes: [],
