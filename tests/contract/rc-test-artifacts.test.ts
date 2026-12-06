@@ -18,9 +18,10 @@ const roots: string[] = [];
 const version = "0.1.0-rc.3";
 const target = `${process.platform}-${process.arch}`;
 const supportedTargets = ["darwin-x64", "darwin-arm64", "win32-x64"];
-const assetNames = process.platform === "darwin"
-  ? [`onePix-${version}-mac-${process.arch}-unsigned.dmg`, `onePix-${version}-mac-${process.arch}-unsigned.zip`]
-  : [`onePix-${version}-win-x64-unsigned.exe`];
+const nativeAssetNames = (releaseVersion: string) => process.platform === "darwin"
+  ? [`onePix-${releaseVersion}-mac-${process.arch}-unsigned.dmg`, `onePix-${releaseVersion}-mac-${process.arch}-unsigned.zip`]
+  : [`onePix-${releaseVersion}-win-x64-unsigned.exe`];
+const assetNames = nativeAssetNames(version);
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 async function fixture(rootVersion = version, desktopVersion = rootVersion) {
@@ -39,11 +40,12 @@ async function fixture(rootVersion = version, desktopVersion = rootVersion) {
     "commit", "--quiet", "-m", "Fixture",
   ], { cwd: repositoryRoot });
   const { stdout } = await execFileAsync("git", ["rev-parse", "HEAD"], { cwd: repositoryRoot });
-  for (const name of assetNames) await writeFile(join(releaseRoot, name), `installer bytes: ${name}\n`);
+  const installerNames = nativeAssetNames(rootVersion);
+  for (const name of installerNames) await writeFile(join(releaseRoot, name), `installer bytes: ${name}\n`);
   // Electron's ordinary unpacked output and blockmaps are not upload subjects.
   await mkdir(join(releaseRoot, "unpacked"));
   await writeFile(join(releaseRoot, "unpacked", "private-state.txt"), "must not be staged");
-  await writeFile(join(releaseRoot, `${assetNames[0]}.blockmap`), "blockmap");
+  await writeFile(join(releaseRoot, `${installerNames[0]}.blockmap`), "blockmap");
   return { repositoryRoot, releaseRoot, sourceCommit: stdout.trim(), outputDirectory: join(releaseRoot, "installers") };
 }
 
@@ -189,5 +191,26 @@ describe.skipIf(!supportedTargets.includes(target))("unsigned TEST installer art
     expect(stderr).toBe("");
     expect(stdout).toBe(`RC_TEST_ARTIFACTS_PASS target=${target} version=${version} assets=${assetNames.length}\n`);
     expect(JSON.parse(await readFile(join(f.outputDirectory, "BUILD-INFO.json"), "utf8")).source_commit).toBe(f.sourceCommit);
+  });
+
+  it("stages stable-version unsigned installers when the stable channel is explicit", async () => {
+    const stableVersion = "0.1.0";
+    const f = await fixture(stableVersion);
+    const script = fileURLToPath(new URL("../../scripts/release/rc-test-artifacts.mjs", import.meta.url));
+    const names = nativeAssetNames(stableVersion);
+    const { stdout, stderr } = await execFileAsync(process.execPath, [
+      script, "--target", target, "--version", stableVersion, "--channel", "stable",
+    ], { cwd: f.repositoryRoot });
+
+    expect(stderr).toBe("");
+    expect(stdout).toBe(`STABLE_TEST_ARTIFACTS_PASS target=${target} version=${stableVersion} assets=${names.length}\n`);
+    const info = JSON.parse(await readFile(join(f.outputDirectory, "BUILD-INFO.json"), "utf8"));
+    expect(info).toMatchObject({
+      source_commit: f.sourceCommit, version: stableVersion, target,
+      unsigned_test_package: true, developer_signed: false, notarized: false,
+    });
+    expect(info.assets.map(({ name }: { name: string }) => name)).toEqual(names.sort());
+    expect((await readFile(join(f.outputDirectory, "SHA256SUMS.txt"), "utf8")).trim().split("\n"))
+      .toHaveLength(names.length + 1);
   });
 });

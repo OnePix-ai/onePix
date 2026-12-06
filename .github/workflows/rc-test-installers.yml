@@ -1,14 +1,14 @@
-name: RC test installers (unsigned)
+name: Stable-version installers (unsigned)
 
 on:
   workflow_dispatch:
     inputs:
       version:
-        description: Exact committed RC version (for example 0.1.0-rc.3)
+        description: Exact committed stable version (for example 0.1.0)
         type: string
         required: true
       source_sha:
-        description: Exact main commit to build
+        description: Exact release build commit derived from main
         type: string
         required: true
 
@@ -16,7 +16,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: rc-test-installers-${{ github.ref }}-${{ inputs.version }}
+  group: stable-version-installers-${{ github.ref }}-${{ inputs.version }}
   cancel-in-progress: false
 
 env:
@@ -27,7 +27,7 @@ env:
 
 jobs:
   package:
-    if: github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/main'
+    if: github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/codex/release-0.1.0'
     name: Test installer (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
@@ -71,16 +71,16 @@ jobs:
           node-version: "24"
       - name: Check immutable source and native host
         run: |
-          node --input-type=module -e 'import {execFileSync} from "node:child_process"; const sha=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(); if(!/^[a-f0-9]{40}$/.test(process.env.RC_SOURCE_SHA)||sha!==process.env.RC_SOURCE_SHA)throw Error("RC source commit mismatch"); if(`${process.platform}-${process.arch}`!==process.env.RC_TARGET)throw Error("RC runner architecture mismatch");'
+          node --input-type=module -e 'import {execFileSync} from "node:child_process"; const sha=execFileSync("git",["rev-parse","HEAD"],{encoding:"utf8"}).trim(); if(!/^[a-f0-9]{40}$/.test(process.env.RC_SOURCE_SHA)||sha!==process.env.RC_SOURCE_SHA)throw Error("Release source commit mismatch"); if(`${process.platform}-${process.arch}`!==process.env.RC_TARGET)throw Error("Release runner architecture mismatch");'
       - name: Enable pnpm
         run: corepack enable
       - name: Install pinned dependencies
         run: pnpm install --frozen-lockfile
       - name: Test package bootstrap environment
         run: node node_modules/vitest/vitest.mjs run tests/contract/provider-core-bootstrap.test.ts -t 'PROVIDER_CORE immutable execution context'
-      - name: Validate RC version and local packaging policy
+      - name: Validate stable version and local packaging policy
         run: |
-          pnpm release:version -- "$RC_VERSION" rc --check
+          pnpm release:version -- "$RC_VERSION" stable --check
           node scripts/release/package-policy.mjs --mode local
       - name: Install Electron
         run: pnpm electron:install
@@ -164,7 +164,7 @@ jobs:
           git diff --exit-code
           git diff --cached --exit-code
       - name: Collect installers and checksums
-        run: node scripts/release/rc-test-artifacts.mjs --target "$RC_TARGET" --version "$RC_VERSION"
+        run: node scripts/release/rc-test-artifacts.mjs --target "$RC_TARGET" --version "$RC_VERSION" --channel stable
       - name: Verify macOS installer signatures
         if: startsWith(matrix.target, 'darwin-')
         run: bash scripts/release/verify-rc-macos-installers.sh "$RC_UNPACKED" "$RC_TARGET" "$RC_VERSION"

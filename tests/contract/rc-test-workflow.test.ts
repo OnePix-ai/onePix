@@ -5,7 +5,23 @@ import { promisify } from "node:util";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-describe("unsigned RC native security regression gate", () => {
+describe("unsigned native installer regression gate", () => {
+  it("builds and stages stable-version artifacts on the isolated release build branch", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const job = workflow.jobs.package;
+    const steps = job.steps as { name?: string; run?: string }[];
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(job.if).toBe("github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/codex/release-0.1.0'");
+    expect(job.strategy.matrix.include.map(({ target }: { target: string }) => target))
+      .toEqual(["darwin-x64", "darwin-arm64", "win32-x64"]);
+    expect(steps.find(step => step.name === "Validate stable version and local packaging policy")?.run)
+      .toContain('pnpm release:version -- "$RC_VERSION" stable --check');
+    expect(steps.find(step => step.name === "Collect installers and checksums")?.run)
+      .toContain('--version "$RC_VERSION" --channel stable');
+  });
+
   it("verifies the signed apps inside both staged macOS installers before upload", async () => {
     const workflow = parse(await readFile(new URL(
       "../../.github/workflows/rc-test-installers.yml", import.meta.url,

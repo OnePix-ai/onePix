@@ -12,7 +12,7 @@ const execFileAsync = promisify(execFile);
 const targets = new Set(["darwin-x64", "darwin-arm64", "win32-x64"]);
 
 function fail(message) {
-  throw new TypeError(`RC TEST artifacts ${message}`);
+  throw new TypeError(`Unsigned TEST artifacts ${message}`);
 }
 
 async function readHead(repositoryRoot) {
@@ -81,7 +81,8 @@ export async function collectRcTestArtifacts(input) {
   const hostTarget = `${process.platform}-${process.arch}`;
   if (!targets.has(hostTarget) || input.target !== hostTarget) fail("target must match a supported native host");
   const repositoryRoot = await realpath(resolve(input.repositoryRoot));
-  const { version } = await readReleaseVersionState({ repositoryRoot, version: input.version, channel: "rc" });
+  const channel = input.channel ?? "rc";
+  const { version } = await readReleaseVersionState({ repositoryRoot, version: input.version, channel });
   const sourceCommit = await readHead(repositoryRoot);
   const releaseRoot = await assertPhysicalReleaseRoot(repositoryRoot);
   const platform = input.target.startsWith("darwin-") ? "mac" : "win";
@@ -110,7 +111,7 @@ export async function collectRcTestArtifacts(input) {
     assets.push({ name: source.name, ...copied });
   }
   await assertInstallerInventory(releaseRoot, expectedNames);
-  await readReleaseVersionState({ repositoryRoot, version, channel: "rc" });
+  await readReleaseVersionState({ repositoryRoot, version, channel });
   if (sourceCommit !== await readHead(repositoryRoot)) fail("git HEAD changed while staging");
   const info = {
     schema_version: 1,
@@ -134,15 +135,18 @@ export async function collectRcTestArtifacts(input) {
 }
 
 function parseArguments(args) {
-  if (args.length !== 4 || args[0] !== "--target" || args[2] !== "--version") {
-    fail("usage: node scripts/release/rc-test-artifacts.mjs --target <native-target> --version <rc-version>");
+  const hasChannel = args.length === 6 && args[4] === "--channel";
+  if ((!hasChannel && args.length !== 4) || args[0] !== "--target" || args[2] !== "--version") {
+    fail("usage: node scripts/release/rc-test-artifacts.mjs --target <native-target> --version <version> [--channel rc|stable]");
   }
-  return { repositoryRoot: process.cwd(), target: args[1], version: args[3] };
+  return { repositoryRoot: process.cwd(), target: args[1], version: args[3], channel: args[5] ?? "rc" };
 }
 
 if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  collectRcTestArtifacts(parseArguments(process.argv.slice(2))).then(({ info }) => {
-    process.stdout.write(`RC_TEST_ARTIFACTS_PASS target=${info.target} version=${info.version} assets=${info.assets.length}\n`);
+  const input = parseArguments(process.argv.slice(2));
+  collectRcTestArtifacts(input).then(({ info }) => {
+    const marker = input.channel === "stable" ? "STABLE_TEST_ARTIFACTS_PASS" : "RC_TEST_ARTIFACTS_PASS";
+    process.stdout.write(`${marker} target=${info.target} version=${info.version} assets=${info.assets.length}\n`);
   }).catch(error => {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exitCode = 1;
