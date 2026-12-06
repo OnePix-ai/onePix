@@ -571,31 +571,30 @@ describe("PROVIDER_CORE bootstrap", () => {
     temporaryRoots.push(root);
     const logPath = join(root, "loads.jsonl");
     const preloadPath = join(root, "preload.cjs");
+    const scannerPackages = ["@electron/asar", "@babel/parser", "esbuild"];
     await writeFile(preloadPath, `
       const fs = require("node:fs");
-      const Module = require("node:module");
+      const { registerHooks } = require("node:module");
       const childProcess = require("node:child_process");
       const net = require("node:net");
-      const originalLoad = Module._load;
       const originalSpawn = childProcess.spawn;
       const originalConnect = net.Socket.prototype.connect;
-      Module._load = function guardedLoad(request, ...args) {
-        const name = String(request);
-        const packageName = [
-          "@electron/asar",
-          "@babel/parser",
-          "esbuild",
-        ].find((candidate) => name.includes(candidate));
-        if (packageName !== undefined) {
-          fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({
-            controlsInstalled:
-              childProcess.spawn !== originalSpawn &&
-              net.Socket.prototype.connect !== originalConnect,
-            packageName,
-          }) + "\\n");
-        }
-        return Reflect.apply(originalLoad, this, [request, ...args]);
-      };
+      const scannerPackages = ${JSON.stringify(scannerPackages)};
+      registerHooks({
+        load(url, context, nextLoad) {
+          const packageName = scannerPackages.find((candidate) =>
+            url.includes("/node_modules/" + candidate + "/"));
+          if (packageName !== undefined) {
+            fs.appendFileSync(${JSON.stringify(logPath)}, JSON.stringify({
+              controlsInstalled:
+                childProcess.spawn !== originalSpawn &&
+                net.Socket.prototype.connect !== originalConnect,
+              packageName,
+            }) + "\\n");
+          }
+          return nextLoad(url, context);
+        },
+      });
     `, "utf8");
 
     await expect(execFileAsync(
@@ -617,9 +616,7 @@ describe("PROVIDER_CORE bootstrap", () => {
       .trim()
       .split("\n")
       .map((line) => JSON.parse(line));
-    expect(new Set(loads.map(({ packageName }) => packageName))).toEqual(
-      new Set(["@electron/asar", "@babel/parser", "esbuild"]),
-    );
+    expect(new Set(loads.map(({ packageName }) => packageName))).toEqual(new Set(scannerPackages));
     expect(loads.every(({ controlsInstalled }) => controlsInstalled))
       .toBe(true);
   });

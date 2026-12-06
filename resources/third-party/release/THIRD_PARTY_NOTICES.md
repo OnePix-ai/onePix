@@ -1298,13 +1298,13 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/cors/-/cors-2.8.6.tgz
 - SHA-512: b49b590411c0eaf8c801a17a12721aaba95a0413fd6aafd8de8b9526311fa076d105c1c100761c321ff0f0b0eb9363ef20c32af209a8a5ae43e15f1199baf11b
 
-## cross-spawn 7.1.0
+## cross-spawn 7.1.2
 
 - License: MIT
-- Identity: pkg:npm/cross-spawn@7.1.0
+- Identity: pkg:npm/cross-spawn@7.1.2
 - Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.0.tgz
-- SHA-512: fcf1d4215d71fe164ba4937c2a6c95d9a6244fca65978463439f539a1c242fff41e0774eb65050da9a2cea207671f551ce91879371d79516bcb1d558acf8c863
+- Source: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz
+- SHA-512: f013cadabfac2960bcb038a74702f0ac532ada55d3041c33618101f4b882ce77ccbab3a2e053af41f96add738b186f873dd3125697be93fb3debe02d0c43a03e
 
 ## csstype 3.2.3
 

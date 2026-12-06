@@ -670,6 +670,17 @@ async function installArchiveMainChunk(
 }
 
 describe("desktop package configuration", () => {
+  it("resolves the packaging toolchain without the affected glob and cross-spawn packages", async () => {
+    const lockfile = parse(await readFile(join(repositoryRoot, "pnpm-lock.yaml"), "utf8")) as {
+      packages: Record<string, unknown>;
+    };
+    const packages = Object.keys(lockfile.packages);
+
+    expect(packages.filter(name => name.startsWith("glob@"))).toEqual(["glob@14.0.6"]);
+    expect(packages.filter(name => name.startsWith("cross-spawn@"))).toEqual(["cross-spawn@7.1.2"]);
+    expect(packages.some(name => name.startsWith("electron-builder-squirrel-windows@"))).toBe(false);
+  });
+
   describe("packaged application icon", () => {
     it.runIf(process.platform === "darwin")(
       "requires the exact repository-owned macOS brand icon",
@@ -1532,7 +1543,7 @@ describe("desktop package configuration", () => {
     );
     expect(config.electronVersion).toBe(rootPackage.devDependencies.electron);
     expect(config.electronVersion).toBe(installedElectronVersion);
-    expect(rootPackage.devDependencies["@electron/asar"]).toBe("3.4.1");
+    expect(rootPackage.devDependencies["@electron/asar"]).toBe("4.3.4");
     expect(desktopPackage.scripts.package).toBe(
       "electron-builder --config ../../electron-builder.yml --publish never",
     );
@@ -1648,7 +1659,7 @@ describe("desktop package configuration", () => {
     expect(rootPackage.devDependencies.esbuild).toBe("0.28.1");
   });
 
-  it("extracts canonical entries from archives with Windows lookup separators", async () => {
+  it("extracts canonical entries using native ASAR lookup paths", async () => {
     const fixtureRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-package-contract-")));
     const archiveSource = await realpath(await mkdtemp(join(tmpdir(), "onepix-asar-contract-")));
     const archivePath = join(packagedResourcesRoot(fixtureRoot), "app.asar");
@@ -1668,9 +1679,7 @@ describe("desktop package configuration", () => {
       await mkdir(dirname(archivePath), { recursive: true });
       await writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8");
       for (const [first, second, name, contents] of entries) {
-        const entryPath = process.platform === "win32"
-          ? join(archiveSource, first, second, name)
-          : join(archiveSource, `${first}\\${second}\\${name}`);
+        const entryPath = join(archiveSource, first, second, name);
         await mkdir(dirname(entryPath), { recursive: true });
         await writeFile(entryPath, contents, "utf8");
       }
