@@ -12,9 +12,9 @@ onePix 通过 GitHub Releases 分发预发布版本。部分创作能力需要�
 
 ## 界面预览
 
-![onePix 创作工作台，左侧为项目和任务，中间为创作进度，右侧为项目文件和成片预览](docs/images/onepix-task-workspace.png)
+![onePix 新任务工作台，左侧为项目和任务，中间为快速创作，右侧为全局文件](docs/user-guide/images/zh/workspace.png)
 
-在任务工作台中查看创作进度、管理项目文件并预览成片。
+在快速创作中描述视频需求、选择创作方式，或打开「手动参数」填写表单。
 
 ## 主要功能
 
