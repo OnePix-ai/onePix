@@ -1,4 +1,4 @@
-import type { CapabilitySelection } from "@onepix/application";
+import { isHappyWanSelection, motionMediaKind, type ImageToVideoInputV2, type CapabilitySelection } from "@onepix/application";
 import type {
   ImageToVideoCapabilityEntry,
   RendererCapabilityCatalog,
@@ -7,10 +7,15 @@ import type {
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
+  happyWanDefaults,
+  isValidVideoSourceCombination,
+  videoSourceRolesForSelection,
+  videoSourceImportPurpose,
   type ResourceRef,
   type TaskId,
   type TaskCreationDraftV1,
 } from "@onepix/domain";
+import { MotionMediaControls, type MotionSource } from "./MotionMediaControls.js";
 import { Images, Play } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -41,6 +46,7 @@ export interface ImageToVideoFormProps {
   readonly initialDraft?: Extract<TaskCreationDraftV1, { readonly kind: "motion" }>;
   readonly initialConfiguration?: Extract<TaskCreationConfigurationV1, { readonly kind: "motion" }>;
   readonly onPreparedTaskIdChange?: (taskId: TaskId | undefined) => void;
+  readonly onLocalVideoChange?: (enabled: boolean) => void;
   readonly onPlanningDefaultsChange?: (defaults: TaskCreationDefaultsV1 | undefined) => void;
   readonly omittedSelections?: readonly TaskCreationSelectionSlot[];
   readonly onStartFailed: () => void;
@@ -61,6 +67,7 @@ export function ImageToVideoForm({
   initialDraft,
   onPlanningDefaultsChange,
   onPreparedTaskIdChange,
+  onLocalVideoChange,
   omittedSelections = [],
   onStartFailed,
   onStarted,
@@ -77,6 +84,10 @@ export function ImageToVideoForm({
   const [catalogLoading, setCatalogLoading] = useState(true);
   const [error, setError] = useState<MessageKey>();
   const [images, setImages] = useState<readonly ResourceRef[]>([]);
+  const [sources, setSources] = useState<MotionSource[]>([]);
+  const [mediaRole, setMediaRole] = useState<MotionSource["input"]["kind"]>("first_frame");
+  const attachedSource = useRef<DirectFileReferenceValue | undefined>(undefined);
+  const [parameterOverrides, setParameterOverrides] = useState<ImageToVideoInputV2["parameters"]>({});
   const [loading, setLoading] = useState(true);
   const [preparedTaskId, setPreparedTaskId] = useState<string>();
   const [prompt, setPrompt] = useState(draft.prompt);
@@ -90,22 +101,38 @@ export function ImageToVideoForm({
   const startGeneration = useRef(0);
   const startInFlight = useRef(false);
 
+  const happyWan = selection !== undefined && isHappyWanSelection(selection);
+  const entry = capabilities.find(item => selection && providerOptionKey(item.selection) === providerOptionKey(selection));
+  const roles = entry?.media_roles ?? (happyWan && selection ? videoSourceRolesForSelection(selection) : []);
+  const ordered = roles.length > 0;
+  const localVideo = entry?.local_video_upload === true;
+  useEffect(() => { onLocalVideoChange?.(localVideo); return () => onLocalVideoChange?.(false); }, [localVideo,onLocalVideoChange]);
+  const legacyImages = !happyWan && (!ordered || selection && isValidVideoSourceCombination(selection, ["first_frame"], {}));
+  const parameters = useMemo(() => {
+    const preset = selection && initialConfiguration ? resolveTaskCreationParameters({
+      configured: initialConfiguration.selection, current: selection, parameters: initialConfiguration.parameters,
+    }) : undefined;
+    return happyWan ? { ...happyWanDefaults, ...preset, ...parameterOverrides } : ordered ? { ...preset, ...parameterOverrides } : preset;
+  }, [selection, initialConfiguration, parameterOverrides, happyWan, ordered]);
+
+  const changeSelection = useCallback((next: CapabilitySelection | undefined) => {
+    importGeneration.current += 1;
+    setSelection(next);
+    if (next && (isHappyWanSelection(next) || videoSourceRolesForSelection(next).length &&
+        !isValidVideoSourceCombination(next, ["first_frame"], {}))) setImages([]);
+    setSources([]);
+    setMediaRole("first_frame");
+    setParameterOverrides({});
+    setError(undefined);
+  }, []);
   const planningDefaults = useMemo<TaskCreationDefaultsV1 | undefined>(() => {
-    const reusableParameters = selection === undefined ||
-        initialConfiguration === undefined
-      ? undefined
-      : resolveTaskCreationParameters({
-        configured: initialConfiguration.selection,
-        current: selection,
-        parameters: initialConfiguration.parameters,
-      });
     return safeTaskCreationDefaults({
       capability_defaults: {
         ...(selection === undefined ? {} : {
           video: {
-            ...(reusableParameters === undefined
+            ...(parameters === undefined
               ? {}
-              : { parameters: reusableParameters }),
+              : { parameters }),
             selection,
           },
         }),
@@ -113,7 +140,7 @@ export function ImageToVideoForm({
       draft: { kind: "motion", prompt },
       schema_version: 1,
     });
-  }, [initialConfiguration, prompt, selection]);
+  }, [parameters, prompt, selection]);
   useEffect(() => {
     onPlanningDefaultsChange?.(planningDefaults);
   }, [onPlanningDefaultsChange, planningDefaults]);
@@ -171,6 +198,7 @@ export function ImageToVideoForm({
     const generation = ++prepareGeneration.current;
     importGeneration.current += 1;
     setImages([]);
+    setSources([]);
     setLoading(true);
     setPreparedTaskId(undefined);
     void api.task.prepare().then(
@@ -194,15 +222,20 @@ export function ImageToVideoForm({
   }, [onPreparedTaskIdChange, preparedTaskId]);
 
   useEffect(() => {
-    if (
-      fileReference === undefined ||
-      fileReference.resource.task_id !== preparedTaskId ||
-      !fileReference.mediaType.startsWith("image/")
-    ) return;
-    setImages((current) => current.some(({ id }) => id === fileReference.resource.id)
-      ? current
-      : [...current, fileReference.resource].slice(0, 16));
-  }, [fileReference, preparedTaskId]);
+    if (!fileReference || fileReference.resource.task_id !== preparedTaskId) return;
+    if (ordered) {
+      if (attachedSource.current === fileReference) return;
+      attachedSource.current = fileReference;
+      const mediaKind = fileReference.mediaType.split("/")[0];
+      const candidates = roles.filter(role => motionMediaKind(role) === mediaKind);
+      const kind = candidates.includes(mediaRole) ? mediaRole : candidates[0];
+      if (!kind) { setError("tasks.happywan.invalidMedia"); return; }
+      if (mediaKind === "video" && !localVideo) { setError("tasks.motion.hostedVideoHint"); return; }
+      setSources(current => [...current, { input:{ kind, resource:fileReference.resource }, label:fileReference.displayName }]);
+    } else if (fileReference.mediaType.startsWith("image/")) {
+      setImages(current => current.some(({ id }) => id === fileReference.resource.id) ? current : [...current, fileReference.resource].slice(0, 16));
+    }
+  }, [fileReference, preparedTaskId, ordered, roles, localVideo, mediaRole]);
 
   const selectImages = useCallback(async () => {
     const taskId = preparedTaskId;
@@ -228,6 +261,22 @@ export function ImageToVideoForm({
     }
   }, [active, api, preparedTaskId]);
 
+  const importSource = async (kind: MotionSource["input"]["kind"]) => {
+    if (!preparedTaskId || active || startInFlight.current) return;
+    const generation = ++importGeneration.current;
+    try {
+      const mediaKind = motionMediaKind(kind);
+      const purpose = selection && videoSourceImportPurpose(selection, mediaKind);
+      const result = await api.resource.select(preparedTaskId, mediaKind, purpose);
+      if (mounted.current && generation === importGeneration.current && result.resource) {
+        const resource = result.resource;
+        const label = result.display_name?.split(/[\\/]/u).pop() || resource.id;
+        setSources(current => [...current, { input: { kind, resource }, label }]);
+      }
+    } catch {
+      if (mounted.current && generation === importGeneration.current) setError("tasks.motion.error.import");
+    }
+  };
   const submit = async (): Promise<void> => {
     if (
       active ||
@@ -241,34 +290,29 @@ export function ImageToVideoForm({
       setError("tasks.motion.noCapability");
       return;
     }
-    if (images.length === 0) {
+    const sendOrdered = ordered && (happyWan || sources.length > 0 || images.length === 0);
+    if (!sendOrdered && images.length === 0) {
       setError("tasks.motion.error.required");
       return;
     }
-    if (prompt.trim().length === 0) {
-      setError("tasks.motion.error.prompt");
+    if (!prompt.trim() && (!happyWan || !sources.length)) {
+      setError(happyWan ? "tasks.happywan.input" : "tasks.motion.error.prompt");
       return;
     }
     let request;
     try {
-      const reusableParameters = initialConfiguration === undefined
-        ? undefined
-        : resolveTaskCreationParameters({
-          configured: initialConfiguration.selection,
-          current: selection,
-          parameters: initialConfiguration.parameters,
-        });
       request = createImageToVideoPipelineRequest({
         catalog: eligibleCatalog,
-        images,
-        ...(reusableParameters === undefined
+        images: sendOrdered ? [] : images,
+        ...(sendOrdered ? { media: sources.map(source => source.input) } : {}),
+        ...(parameters === undefined
           ? {}
-          : { parameters: reusableParameters }),
+          : { parameters }),
         prompt,
         selection,
       });
     } catch {
-      setError("tasks.error.formValues");
+      setError(sendOrdered ? "tasks.happywan.invalidMedia" : "tasks.error.formValues");
       return;
     }
 
@@ -310,7 +354,7 @@ export function ImageToVideoForm({
       void submit();
     }}>
       <div className="image-to-video-grid">
-        <div className="field-label motion-image-picker">
+        {legacyImages && !sources.length && <div className="field-label motion-image-picker">
           <span>{t("tasks.motion.images")}</span>
           <div className="motion-image-picker-row">
             <button
@@ -322,6 +366,7 @@ export function ImageToVideoForm({
               <Images aria-hidden="true" size={16} />
               <span>{t("tasks.motion.selectImages")}</span>
             </button>
+            {ordered && selectedCount > 0 && <button className="secondary-button" type="button" onClick={() => setImages([])}>{t("common.delete")}</button>}
             <div className="motion-image-summary">
               <output>{selectedCount === 0
                 ? t("tasks.motion.none")
@@ -333,7 +378,7 @@ export function ImageToVideoForm({
                 : <span>{t("tasks.motion.firstOnly")}</span>}
             </div>
           </div>
-        </div>
+        </div>}
         <label className="field-label motion-prompt-field">
           <span>{t("tasks.motion.prompt")}</span>
           <textarea
@@ -354,10 +399,16 @@ export function ImageToVideoForm({
           disabled={catalogLoading || capabilityCatalogLoading || controlsDisabled}
           entries={eligibleCatalog}
           label={t("tasks.motion.capability")}
-          onChange={setSelection}
+          onChange={changeSelection}
           value={selection}
         />
       </div>
+      {ordered && !images.length && parameters && selection && <MotionMediaControls key={providerOptionKey(selection)} happyWan={happyWan} modelName={happyWan ? "HappyWan" : selection.model_id}
+        mediaRoles={roles} options={entry?.parameter_options} httpsOnly={selection.provider_id.startsWith("volcengine-")} allowOss={selection.provider_id === "dashscope" || happyWan}
+        disabled={controlsDisabled || !preparedTaskId}
+        sources={sources} onSources={setSources} parameters={parameters} onParameters={setParameterOverrides}
+        localVideo={localVideo} onRole={setMediaRole}
+        onImport={role => void importSource(role)} />}
       <p className="quiet-text">{t("creation.directAuthorization")}</p>
       <div className="quick-create-actions">
         {error === undefined ? null : <p className="error-text" role="alert">{t(error)}</p>}

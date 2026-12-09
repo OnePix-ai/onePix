@@ -1,3 +1,4 @@
+import { videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { generationCapabilitySelectionSchema } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -16,6 +17,18 @@ const rendererSafeDisplayNameSchema = z.string().min(1).max(256)
 
 export const imageToVideoCapabilityEntrySchema = z.object({
   display_name: rendererSafeDisplayNameSchema,
+  local_video_upload: z.boolean().optional(),
+  local_video_max_bytes: z.number().int().positive().optional(),
+  media_roles: z.array(videoGenerationSourceMediaSchema.options[0].shape.kind).nonempty().optional(),
+  parameter_options: z.object({
+    duration: z.array(z.number().int()).max(90).optional(),
+    ratio: z.array(z.string().max(24)).max(16).optional(),
+    resolution: z.array(z.string().max(24)).max(16).optional(),
+    generate_audio: z.array(z.boolean()).max(2).optional(),
+    audio: z.array(z.boolean()).max(2).optional(),
+    watermark: z.array(z.boolean()).max(2).optional(),
+    audio_setting: z.array(z.string().max(24)).max(8).optional(),
+  }).strict().optional(),
   selection: generationCapabilitySelectionSchema,
   source: z.enum(["direct", "workflow"]),
 }).strict().superRefine((value, context) => {

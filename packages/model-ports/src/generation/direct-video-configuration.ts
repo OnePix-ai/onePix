@@ -3,6 +3,7 @@ import { imageGenerationSizeSchema } from "./image-configuration.js";
 
 /** Limits on a direct video request, as proven by its retained adapter. */
 export const directVideoConfigurationSchema = z.object({
+  max_reference_videos: z.number().int().nonnegative().max(50).optional(),
   max_reference_images: z.number().int().nonnegative().max(50),
   max_reference_audio: z.number().int().nonnegative().max(50),
   frames_and_references: z.literal("separate"),

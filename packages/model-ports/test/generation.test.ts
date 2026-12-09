@@ -1,3 +1,4 @@
+import { isValidVideoSourceCombination } from "@onepix/domain";
 import type { ArtifactRef, ResourceRef, TaskId } from "@onepix/domain";
 import { describe, expect, expectTypeOf, it } from "vitest";
 
@@ -1071,4 +1072,41 @@ describe("workflow lifecycle contract", () => {
       validWorkflowSubmitRequest,
     );
   });
+});
+
+describe("HappyWan generation contracts", () => {
+  const request = { ...validVideoRequest, selection: {
+    model_id: "happywan", provider_id: "dashscope", profile_id: selection.profile_id,
+  }, parameters: { reference_task_type: "reference" } };
+  const source_media = Array.from({ length: 70 }, (_, index) => ({
+    kind: index < 50 ? "reference_image" : index < 60 ? "reference_video" : "reference_audio",
+    url: `https://assets.example.com/${index}`,
+  }));
+  it("accepts ordered local and URL sources, 70 references and media-only requests", () => {
+    expect(videoGenerationRequestSchema.safeParse({ ...request, source_media, prompt: "" }).success).toBe(true);
+    expect(videoGenerationRequestSchema.safeParse({ ...request, prompt: "图".repeat(25000) }).success).toBe(true);
+    for (const invalid of [
+      { ...request, source_media: [...source_media, source_media[0]] },
+      { ...request, source_media: [{ kind: "reference_image", resource: resource(otherTaskId) }] },
+      { ...request, source_media, inputs: [{ kind: "first_frame", resource: resource() }] },
+      { ...request, source_media, selection },
+      { ...request, prompt: "" },
+      { ...request, source_media: [{ kind: "reference_video", url: "file:///tmp/source.mov" }] },
+      { ...request, source_media: [{ kind: "reference_video", url: "https:example.com/movie" }] },
+      { ...request, source_media: [{ kind: "reference_video", url: "oss://dashscope-instant/session/../movie" }] },
+    ]) expect(videoGenerationRequestSchema.safeParse(invalid).success).toBe(false);
+  });
+  it("retains only a task-owned image as the returned last frame", () => {
+    expect(videoGenerationResultSchema.parse({ ...validVideoResult, last_frame: { ...artifact("image"), id: "art_01k00000000000000000000004" } }).last_frame?.kind).toBe("image");
+    for (const last_frame of [artifact("video"), artifact("image", otherTaskId)]) {
+      expect(videoGenerationResultSchema.safeParse({ ...validVideoResult, last_frame }).success).toBe(false);
+    }
+  });
+});
+
+it("preflights the adaptive frame ratio required by reviewed Seedance 2.5 models", () => {
+  const selection = {provider_id:"volcengine-agent-plan",model_id:"doubao-seedance-2.5"};
+  expect(isValidVideoSourceCombination(selection,["first_frame"],{ratio:"16:9"})).toBe(false);
+  expect(isValidVideoSourceCombination(selection,["first_frame","last_frame"],{})).toBe(true);
+  expect(isValidVideoSourceCombination(selection,["reference_video"],{ratio:"16:9"})).toBe(true);
 });

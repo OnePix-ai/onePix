@@ -1,3 +1,4 @@
+import { TemporaryVideoUploadError } from "../src/direct-media/temporary-video-upload-error.js";
 import { describe, expect, it } from "vitest";
 import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 
@@ -114,6 +115,7 @@ const resources: DirectMediaResourceResolver = {
 };
 
 function adapterFor(options: {
+  readonly uploadTemporaryVideo?: import("../src/direct-media/index.js").TemporaryVideoUpload;
   readonly media?: MediaHttp;
   readonly resources?: DirectMediaResourceResolver;
   readonly profile?: SafeProviderProfileV4;
@@ -131,7 +133,8 @@ function adapterFor(options: {
     http: control,
     profile,
     snapshot_id: SNAPSHOT_ID,
-    vision: { http: media, resources: options.resources ?? resources },
+    vision: { http: media, resources: options.resources ?? resources,
+      ...(options.uploadTemporaryVideo && { uploadTemporaryVideo: options.uploadTemporaryVideo }) },
   });
   const adapter = registration.createVision!(model, {
     concurrency,
@@ -344,6 +347,43 @@ describe("Token Plan Vision adapter", () => {
     });
   });
 
+  it("publishes oversized vision clips together and preserves the original input order", async () => {
+    const size = 21 * 1024 * 1024;
+    const grant = boundary.grantIssuer.issue({
+      kind: "video", content_type: "video/mp4", filename: "clip.mp4", byte_length: size,
+      async *open(): AsyncGenerator<Uint8Array> { throw new Error("Large videos must use the upload stream"); },
+    });
+    const urls = ["https://selected-video.beacon.host/video-1.mp4", "https://selected-video.beacon.host/video-2.mp4"];
+    const request = visionRequest();
+    let publishes = 0;
+    const { adapter, media } = adapterFor({
+      resources: { ...resources, resolveVideoUpload: async () => ({ content_type: grant.content_type, filename: grant.filename, grant, size }) },
+      uploadTemporaryVideo: async inputs => {
+        publishes++;
+        expect(inputs.map(input => input.grant)).toEqual([grant, grant]);
+        return urls;
+      },
+    });
+    await adapter.analyze(visionRequest({inputs: [...request.inputs, request.inputs[1]]}), new AbortController().signal);
+    expect(publishes).toBe(1);
+    expect(media.requests[0]?.json).toMatchObject({ messages: [{ content: [
+      { type: "text" }, { type: "image_url" }, ...urls.map(url => ({type: "video_url", video_url: {url}})),
+    ] }] });
+  });
+
+  it("reports beacon.host capacity failure before a vision request and preserves the provider identity", async () => {
+    const size = 21 * 1024 * 1024;
+    const grant = boundary.grantIssuer.issue({ kind:"video",content_type:"video/mp4",filename:"private.mp4",byte_length:size,
+      async *open(): AsyncGenerator<Uint8Array> { throw new Error("Capacity response precedes opening the stream"); } });
+    const {adapter,media} = adapterFor({
+      resources:{...resources,resolveVideoUpload:async () => ({ content_type:grant.content_type, filename:grant.filename, grant, size })},
+      uploadTemporaryVideo:async () => { throw new TemporaryVideoUploadError("capacity"); },
+    });
+    await expect(adapter.analyze(visionRequest(),new AbortController().signal)).rejects.toMatchObject({failure:{
+      code:"QUOTA_EXCEEDED",phase:"connect",provider_id:"aliyun-token-plan",detail:expect.stringContaining("beacon.host"),retryable:false,
+    }});
+    expect(media.requests).toHaveLength(0);
+  });
   it("does not expose Vision on a Text-only Token Plan model", () => {
     const clock = new Clock();
     const concurrency = new ProviderConcurrencyRegistry(clock);

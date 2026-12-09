@@ -15,6 +15,7 @@ export {
   type DirectMediaMaterializationFailureKind,
   type DirectMediaMaterializedResult,
   type DirectMediaResolvedResource,
+  type TemporaryVideoUpload,
   type DirectMediaResourceKind,
   type DirectMediaResourceResolutionRequest,
   type DirectMediaResourceResolver,
@@ -117,3 +118,5 @@ export {
   type DirectMediaTaskTerminalObservationVerifier,
   type DirectMediaTaskTransition,
 } from "./task-bindings.js";
+
+export { TemporaryVideoUploadError, type TemporaryVideoUploadFailureReason } from "./temporary-video-upload-error.js";

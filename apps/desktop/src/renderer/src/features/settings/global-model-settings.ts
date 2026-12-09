@@ -1,5 +1,5 @@
 import type { ModelReasoningCapabilityV1, PlanningVerificationConfigurations } from "@onepix/model-ports";
-import { isModelCapabilityCandidate } from "@onepix/model-ports";
+import { isModelCapabilityCandidate, isProviderModelAvailableForScope } from "@onepix/model-ports";
 import type { AppLocale } from "../../localization/core.js";
 import { localizedProviderAlias } from "../../localization/provider-names.js";
 import type {
@@ -76,6 +76,7 @@ export function globalModelChoices(
     .filter((profile) => profile.enabled && supportsScope(profile, templates, scope))
     .flatMap((profile) => profile.models
       .filter((model) =>
+        isProviderModelAvailableForScope(profile, model.model_id, scope) &&
         isModelCapabilityCandidate(model, requiredCapability)
       )
       .map((model): GlobalModelChoice => {

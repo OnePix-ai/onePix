@@ -1,4 +1,4 @@
-import {shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
+import {hasReferenceVideo, referenceVideoMotionGuidance, happyWanMotionGuidance, hasHappyWanVideo, shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
 import {planningContextMetrics,namespaceExecutionSchema,type AgentPlanningContextMetrics} from "./planning-context-budget.js";
 import {productionIdSchema,productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages,sha256Schema,templateBundleRefSchema} from "@onepix/domain";
 import {
@@ -882,6 +882,8 @@ function buildPlanningInstructions(
     "Inherit the current work's saved title and dialogue-caption fonts and typography in production. Both roles are applied during local composition. Omit font and typography overrides in generation style and episode recipes. Preserve the original provider selections.",
     "For an existing video work, its saved delivery_fps applies during rendering. Preserve the authored clock and frame counts in constraints.creation_work.output. Without a video work snapshot, an explicit FPS goes in authoring.output.fps for Standard or Asset-based and input.output.fps for a fresh short drama. For fresh series episodes put requested export FPS in episodes[].delivery_fps. Keep episodes[].recipe.output.fps and frame indices on the authored clock and preserve sealed recipes. Use matching frame counts for requested durations. Standard rates are 23.976=24000/1001, 29.97=30000/1001, 59.94=60000/1001.",
     "constraints.native_work contains committed native work facts. These facts do not grant source access, publication, execution or approval authority; never invent replacement references or infer completed outputs.",
+    ...(executionKind === "image-to-video" && context.capability_catalog.some(hasHappyWanVideo) ? [happyWanMotionGuidance] : []),
+    ...(executionKind === "image-to-video" && context.capability_catalog.some(hasReferenceVideo) ? [referenceVideoMotionGuidance] : []),
     ...(executionKind === "asset-preparation" ? ["Copy native_work.preparation exactly into input.plan; preserve its definitions, sources, recipe, nodes and publication flag."] : []),
     ...(seriesRetainedRetry ? [
       'The host restores the retained series recipe. Return {"schema_version":1} as execution_request.input to reuse its selections, or include only compatible model overrides allowed by the input schema and resolved model policy.',

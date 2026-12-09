@@ -985,6 +985,7 @@ describe("UtilityProviderHost", () => {
       "happyhorse-1.1-i2v",
       "happyhorse-1.1-r2v",
       "happyhorse-1.1-t2v",
+      "happywan",
       "qwen-audio-3.0-asr-flash",
       "qwen-future-text",
       "qwen-image-3.0-pro",

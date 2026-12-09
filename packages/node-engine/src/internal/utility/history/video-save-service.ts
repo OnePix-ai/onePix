@@ -25,7 +25,7 @@ import {
   type HistoryVideoSaveGrantV1,
   type HistoryVideoSaveResultV1,
 } from "@onepix/contracts";
-import type { ArtifactRecord, TaskId, TaskStatus } from "@onepix/domain";
+import { videoTypeFromPath, type ArtifactRecord, type TaskId, type TaskStatus } from "@onepix/domain";
 import {
   MAX_ARTIFACT_BYTES,
   StorageFailure,
@@ -107,6 +107,7 @@ export class HistoryVideoSaveService {
         throw new StorageFailure();
       }
       const artifact = finalArtifact(bundle, grant.task_id);
+      if (videoTypeFromPath(artifact.path) !== videoTypeFromPath(grant.destination_path)) throw new StorageFailure();
       const taskRoot = await canonicalTaskRoot(this.#tasksRoot, grant.task_id);
       const sourcePath = join(taskRoot, ...artifact.path.split("/"));
       if (!isWithin(taskRoot, sourcePath)) throw new StorageFailure();

@@ -80,19 +80,39 @@ export async function observeCreationMediaResult(call:ObservedCall,resolve:Resol
 export async function observeCreationWorkflowSubmitResult(call:ObservedCall,resolve:ResolveObservedResult,signal:AbortSignal):Promise<boolean>{
  return call.capability==="workflow"&&workflowSubmissionSchema.safeParse(await observeCreationResult(call,resolve,signal)).success;
 }
-async function verifiedOriginalArtifact(store:NonNullable<CreationProviderAccountingOptions["originalArtifacts"]>["store"],capability:string,raw:unknown,taskId:string,before?:readonly import("@onepix/domain").ArtifactRecord[]){
- const speech=capability==="speech"?speechSynthesisResultSchema.parse(raw):undefined;
- const output=speech??(capability==="image"?imageGenerationResultSchema.parse(raw):videoGenerationResultSchema.parse(raw)),artifact=artifactRefSchema.parse(output.artifact);
- if(artifact.task_id!==taskId||artifact.kind!==(capability==="speech"?"audio":capability)||output.diagnostics.length)throw Error("creation_provider_artifact_mismatch");
- const extension=!speech&&"mime_type"in output?({"image/png":"png","image/jpeg":"jpg","image/webp":"webp","image/gif":"gif","video/mp4":"mp4","video/webm":"webm"} as Record<string,string>)[output.mime_type]:undefined;
- if(!speech&&!extension)throw Error("creation_provider_artifact_mismatch");
- const records=(await store.list(artifact.task_id)).map(record=>artifactRecordSchema.parse(record)),matches=speech?speechArtifactRecordCandidates(records,artifact,speech.format):records.filter(record=>record.path===`media/${artifact.id}.${extension}`&&record.task_id===artifact.task_id&&record.kind===artifact.kind&&record.sha256===artifact.digest);
- const candidates=before?matches.filter(record=>!before.some(previous=>previous.path===record.path||same(previous,record))):matches;
- if(candidates.length!==1)throw Error(before?"creation_provider_artifact_not_fresh":"creation_provider_artifact_ambiguous");
- const record=candidates[0]!;
- const bytes=store.getVerified?await store.getVerified(record):await store.get(record.task_id,record.path);
- if(!bytes||bytes.byteLength!==record.size||createHash("sha256").update(bytes).digest("hex")!==artifact.digest)throw Error("creation_provider_artifact_unavailable");
- return {artifact,record};
+async function verifiedOriginalArtifacts(
+ store: NonNullable<CreationProviderAccountingOptions["originalArtifacts"]>["store"],
+ capability: string,
+ raw: unknown,
+ taskId: string,
+ before?: readonly import("@onepix/domain").ArtifactRecord[],
+) {
+ const speech = capability === "speech" ? speechSynthesisResultSchema.parse(raw) : undefined;
+ const output = speech ?? (capability === "image" ? imageGenerationResultSchema.parse(raw) : videoGenerationResultSchema.parse(raw));
+ const primary = artifactRefSchema.parse(output.artifact);
+ if (primary.task_id !== taskId || primary.kind !== (speech ? "audio" : capability) || output.diagnostics.length) {
+  throw Error("creation_provider_artifact_mismatch");
+ }
+ const extensions: Record<string, string> = {
+  "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif",
+  "video/mp4": "mp4", "video/quicktime": "mov", "video/webm": "webm",
+ };
+ const expected = [{ artifact: primary, extension: "mime_type" in output ? extensions[output.mime_type] : undefined }];
+ if ("last_frame" in output && output.last_frame) expected.push({ artifact: artifactRefSchema.parse(output.last_frame), extension: "jpg" });
+ const records = (await store.list(primary.task_id)).map(record => artifactRecordSchema.parse(record));
+ const verified = [];
+ for (const { artifact, extension } of expected) {
+  if (!speech && !extension) throw Error("creation_provider_artifact_mismatch");
+  const matches = speech ? speechArtifactRecordCandidates(records, artifact, speech.format) : records.filter(record =>
+   record.path === `media/${artifact.id}.${extension}` && record.task_id === artifact.task_id && record.kind === artifact.kind && record.sha256 === artifact.digest);
+  const candidates = before ? matches.filter(record => !before.some(previous => previous.path === record.path || same(previous, record))) : matches;
+  if (candidates.length !== 1) throw Error(before ? "creation_provider_artifact_not_fresh" : "creation_provider_artifact_ambiguous");
+  const record = candidates[0]!;
+  const bytes = store.getVerified ? await store.getVerified(record) : await store.get(record.task_id, record.path);
+  if (!bytes || bytes.byteLength !== record.size || createHash("sha256").update(bytes).digest("hex") !== artifact.digest) throw Error("creation_provider_artifact_unavailable");
+  verified.push({ artifact, record });
+ }
+ return verified;
 }
 function selectedByInput(input:unknown,selection:unknown):boolean {
  if(input===null||typeof input!=="object")return false;
@@ -239,8 +259,9 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    if(proof.call_id!==callId||proof.request_digest!==identity.request_digest||proof.provider_task_id!==run.task_id||proof.provider_snapshot_digest!==snapshotDigest)throw Error("creation_provider_result_mismatch");
    await authority(false);
    if(options.originalArtifacts&&["speech","image","video"].includes(input.capability)){
-    const {store,manifest}=options.originalArtifacts,{artifact,record}=await verifiedOriginalArtifact(store,input.capability,proof.output,run.task_id);
-    await authority(false);signal.throwIfAborted();manifest.restoreProviderResult(proof.output as object,artifact,record);
+    const {store,manifest}=options.originalArtifacts, verified = await verifiedOriginalArtifacts(store,input.capability,proof.output,run.task_id);
+    await authority(false);signal.throwIfAborted();
+    for (const {artifact, record} of verified) manifest.restoreProviderResult(proof.output as object,artifact,record);
    }
    await options.recovery?.acknowledgeResult?.({snapshot:input.snapshot,request:input.request,output:proof.output}).catch(()=>undefined);
    return proof.output as T;
@@ -273,8 +294,8 @@ export function createCreationProviderAccounting(options:CreationProviderAccount
    const output=recovered?await recovered.execute(signal) as T:options.outputHandoff?await options.outputHandoff.run({task_id:run.task_id,call_id:callId,request_digest:identity.request_digest,provider_snapshot_digest:snapshotDigest},execute):await execute();
    boundary="result_persistence";
    if(options.originalArtifacts&&["speech","image","video"].includes(input.capability)){
-    const {artifact,record}=await verifiedOriginalArtifact(options.originalArtifacts.store,input.capability,output,run.task_id,before);
-    if(recovered)options.originalArtifacts.manifest.restoreProviderResult(output as object,artifact,record);
+    const verified = await verifiedOriginalArtifacts(options.originalArtifacts.store,input.capability,output,run.task_id,before);
+    if (recovered) for (const {artifact, record} of verified) options.originalArtifacts.manifest.restoreProviderResult(output as object,artifact,record);
    }
    // Retain an observed original response even when the caller cancelled while it ran.
    const proof=resultSchema.parse({schema_version:1,kind:"creation-provider-result",call_id:callId,request_digest:identity.request_digest,provider_task_id:run.task_id,provider_snapshot_digest:snapshotDigest,output});

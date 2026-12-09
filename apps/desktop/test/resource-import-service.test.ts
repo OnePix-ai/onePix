@@ -278,6 +278,52 @@ describe("ResourceImportService", () => {
     });
   });
 
+  it("streams a large HappyWan TIFF through a held task import and enforces its media-specific size limit", async () => {
+    const tasksRoot = join(root, "tasks");
+    const imagePath = join(root, "reference.tiff");
+    await mkdir(tasksRoot);
+    const length = 16 * 1024 * 1024 + 1;
+    await writeFile(imagePath, Buffer.alloc(length, 7));
+    const store = new TaskResourceStore(tasksRoot);
+    const importing = new ResourceImportService({
+      dialog:{showOpenDialog:async () => ({canceled:false,filePaths:[imagePath]})},store,
+    });
+    const selected = await importing.select(TASK_ID, "image", new AbortController().signal, "happywan");
+    expect(selected?.displayName).toBe("reference.tiff");
+    await store.withStream(selected!.resource, async source => {
+      expect(source.mediaType).toBe("image/tiff");
+      let count = 0;
+      for await (const bytes of source.chunks) count += bytes.length;
+      expect(count).toBe(length);
+    });
+    const { truncate } = await import("node:fs/promises");
+    await truncate(imagePath, 30 * 1024 * 1024 + 1);
+    await expect(importing.select(TASK_ID, "image", new AbortController().signal, "happywan")).rejects.toMatchObject({code:"STORAGE_FAILED"});
+  });
+
+  it("admits large MP4 and MOV only through the selected Qwen asset-analysis grant", async () => {
+    const tasksRoot = join(root, "tasks");
+    await mkdir(tasksRoot);
+    const store = new TaskResourceStore(tasksRoot);
+    const service = new ResourceImportService({
+      dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: selectedPaths }) }, store,
+    });
+    const signal = new AbortController().signal;
+    for (const extension of ["mp4", "mov", "webm", "png"]) {
+      const path = join(root, `source.${extension}`);
+      await writeFile(path, Buffer.alloc(16 * 1024 * 1024 + 1, extension.charCodeAt(1)));
+      selectedPaths = [path];
+      await expect(service.selectAssets(TASK_ID, signal)).rejects.toThrow();
+      if (["mp4", "mov"].includes(extension)) {
+        const [asset] = await service.selectAssets(TASK_ID, signal, "qwen-vision") ?? [];
+        expect(asset?.kind).toBe("video");
+        await expect(store.resolve(asset!.resource)).rejects.toThrow();
+      } else {
+        await expect(service.selectAssets(TASK_ID, signal, "qwen-vision")).rejects.toThrow();
+      }
+    }
+  });
+
   it("imports the exact Electron mixed-media fixtures through the real task store", async () => {
     const repositoryRoot = resolve(
       dirname(fileURLToPath(import.meta.url)),

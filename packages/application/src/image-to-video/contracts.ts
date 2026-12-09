@@ -1,15 +1,13 @@
-import { resourceRefSchema } from "@onepix/domain";
+export { isHappyWanSelection } from "@onepix/domain";
+import { happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, isHappyWanSelection, isValidVideoSourceCombination, videoSourceRolesForSelection, resourceRefSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import { capabilitySelectionSchema } from "../capability.js";
 import { standardSafeJsonRecordSchema } from "../standard/safety.js";
 
-const maxPromptCodePoints = 20_000;
+const maxPromptCodePoints = 25_000;
 
 const motionPromptSchema = z.string().superRefine((value, context) => {
-  if (value.trim().length === 0) {
-    context.addIssue({ code: "custom", message: "Expected a motion prompt" });
-  }
   if ([...value].length > maxPromptCodePoints) {
     context.addIssue({
       code: "custom",
@@ -18,7 +16,7 @@ const motionPromptSchema = z.string().superRefine((value, context) => {
   }
 });
 
-const imageListSchema = z.array(resourceRefSchema).min(1).max(16)
+const imageListSchema = z.array(resourceRefSchema).max(16)
   .superRefine((images, context) => {
     const owner = images[0]?.task_id;
     const resourceIds = new Set<string>();
@@ -41,23 +39,101 @@ const imageListSchema = z.array(resourceRefSchema).min(1).max(16)
     }
   });
 
+export const happyWanMediaRoles = ["first_frame", "last_frame", "reference_image", "reference_video", "reference_audio"] as const;
+// Imported files must be owned by the task. Provider-only locators pass through
+// without the renderer or engine fetching arbitrary network resources.
+const [localMedia, remoteMedia] = videoGenerationSourceMediaSchema.options;
+const orderedMediaSchema = z.array(z.union([
+  localMedia.extend({ resource: resourceRefSchema }), remoteMedia,
+])).max(70);
+type Media = z.output<typeof orderedMediaSchema>;
+type OrderedInput = {
+  images: z.output<typeof imageListSchema>;
+  media?: Media | undefined;
+  prompt: string;
+  selection: z.output<typeof capabilitySelectionSchema>;
+  parameters?: z.output<typeof standardSafeJsonRecordSchema> | undefined;
+};
+
+export function motionMediaKind(role: string): "audio" | "video" | "image" {
+  if (role === "reference_video" || role === "first_clip") return "video";
+  if (role === "reference_audio" || role === "driving_audio") return "audio";
+  return "image";
+}
+
+const happyWanParameters = z.object({
+  audio: z.boolean().optional(), duration: z.number().refine(value => happyWanDurations.includes(value)).optional(),
+  output_format: z.enum(happyWanFormats).optional(), ratio: z.enum(happyWanRatios).optional(),
+  reference_task_type: z.enum(happyWanTaskTypes).optional(), resolution: z.enum(happyWanResolutions).optional(),
+  return_last_frame: z.boolean().optional(), watermark: z.boolean().optional(),
+}).strict();
+
+function checkMotionInput(input: OrderedInput, context: z.RefinementCtx): void {
+  const { media, images, prompt, selection } = input;
+  if (!isHappyWanSelection(selection) && [...prompt].length > 20_000) {
+    context.addIssue({code:"custom",path:["prompt"],message:"Expected at most 20,000 Unicode code points"});
+  }
+  if (!isHappyWanSelection(selection) && videoSourceRolesForSelection(selection).length &&
+      (input.parameters?.reference_task_type !== undefined || input.parameters?.output_format !== undefined)) {
+    context.addIssue({code:"custom",path:["parameters"],message:"This video model does not accept HappyWan mode or format controls"});
+  }
+  if (isHappyWanSelection(selection)) {
+    const checked = happyWanParameters.safeParse(input.parameters ?? {});
+    if (!checked.success) {
+      for (const issue of checked.error.issues) context.addIssue({code:"custom",path:["parameters", ...issue.path],message:issue.message});
+    }
+  }
+  if (media === undefined) {
+    if (videoSourceRolesForSelection(selection).length && !isValidVideoSourceCombination(selection, ["first_frame"], input.parameters ?? {})) {
+      context.addIssue({code:"custom",path:["media"],message:"Select the required source media for this video model"});
+    }
+    if (!images.length) context.addIssue({code:"custom", path:["images"], message:"Select a source image"});
+    if (!prompt.trim()) context.addIssue({code:"custom", path:["prompt"], message:"Enter a motion prompt"});
+    return;
+  }
+  if (videoSourceRolesForSelection(selection).length === 0 || images.length) {
+    context.addIssue({code:"custom", path:["media"], message:"Ordered media requires a supported direct model and an empty first-image list"});
+    return;
+  }
+  if (!prompt.trim() && !media.length) context.addIssue({code:"custom",path:["prompt"],message:"Supply a prompt or media"});
+  if (!isHappyWanSelection(selection) && !prompt.trim()) {
+    context.addIssue({code:"custom",path:["prompt"],message:"Enter a motion prompt"});
+  }
+  if (selection.provider_id.startsWith("volcengine-") && media.some(item => "url" in item && !item.url.startsWith("https://"))) {
+    context.addIssue({code:"custom",path:["media"],message:"Seedance requires HTTPS media URLs"});
+  }
+  if (media.some(item => "url" in item && item.url.startsWith("oss:")) &&
+      selection.provider_id !== "dashscope" && !isHappyWanSelection(selection)) {
+    context.addIssue({code:"custom",path:["media"],message:"This provider requires HTTP(S) media URLs"});
+  }
+  if (!isValidVideoSourceCombination(selection, media.map(item => item.kind), input.parameters ?? {})) {
+    context.addIssue({code:"custom",path:["media"],message:"Incompatible generation mode, input roles, aspect ratio or duration"});
+  }
+  const resources = media.flatMap(item => "resource" in item ? [item.resource] : []);
+  if (new Set(resources.map(item => item.task_id)).size > 1) {
+    context.addIssue({code:"custom",path:["media"],message:"Local media must belong to one task"});
+  }
+}
+
 export const imageToVideoDraftInputSchema = z.object({
   images: imageListSchema,
+  media: orderedMediaSchema.optional().describe("Model-supported ordered source roles, preserving the positions referenced in the prompt. Use images: [] with this field."),
   parameters: standardSafeJsonRecordSchema.optional(),
   prompt: motionPromptSchema,
   schema_version: z.literal(2),
   selection: capabilitySelectionSchema,
-}).strict();
+}).strict().superRefine(checkMotionInput);
 
 export const imageToVideoInputSchema = z.object({
   height: z.literal([720, 1_080]).describe("Match 720 to width 1280 or 1080 to width 1920."),
   images: imageListSchema,
+  media: orderedMediaSchema.optional().describe("Model-supported ordered source roles, preserving the positions referenced in the prompt. Use images: [] with this field."),
   parameters: standardSafeJsonRecordSchema,
   prompt: motionPromptSchema,
   schema_version: z.literal(2),
   selection: capabilitySelectionSchema,
   width: z.literal([1_280, 1_920]),
-}).strict().refine(
+}).strict().superRefine(checkMotionInput).refine(
   ({ width, height }) => width * 9 === height * 16,
   { message: "Image-to-Video requires a 1280×720 or 1920×1080 canvas", path: ["height"] },
 );

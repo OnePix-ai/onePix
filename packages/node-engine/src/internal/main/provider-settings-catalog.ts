@@ -1,5 +1,10 @@
 import {
   providerCapabilitySchema,
+  isProviderModelAvailableForScope,
+  type ProviderCapability,
+  type ModelDescriptor,
+  type ProviderInvocationScope,
+  type GenerationCapabilitySelection,
   providerConfigSnapshotBodySchema,
   type ProviderConfigSnapshotBody,
   type ProviderTemplate,
@@ -9,6 +14,8 @@ import {
   assertProfileMatchesProviderTemplate,
   normalizeModelCapabilityEvidence,
   normalizeTokenPlanModelParameterSchemas,
+  tokenPlanManualModelDescriptor,
+  isHappyWanModelId,
   providerTemplateById,
   providerTemplateConfigFields,
 } from "@onepix/provider-adapters";
@@ -76,23 +83,68 @@ function templateConsistentBody(
   body: ProviderConfigSnapshotBody,
   templateById: TemplateLookup,
 ): ProviderConfigSnapshotBody {
+  const profiles = body.profiles.map(value => normalizeModelCapabilityEvidence(
+    normalizeTokenPlanModelParameterSchemas(loadProfile(value, templateById(value.template_id))),
+  ));
+  // Editable defaults may refer to capabilities assigned manually before these models were reviewed.
+  const obsoleteDefault = (selection: GenerationCapabilitySelection | undefined, capability: string, scope: ProviderInvocationScope): boolean => {
+    if (!selection || selection.workflow_id) return false;
+    const updated = (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
+      (selection.provider_id === "volcengine-agent-plan" && selection.model_id === "glm-5.4");
+    if (!updated) return false;
+    const profile = profiles.find(row => row.profile_id === selection.profile_id && row.provider_id === selection.provider_id);
+    const model = profile?.models.find(row => row.model_id === selection.model_id);
+    return !profile || !model?.capabilities.includes(capability as ProviderCapability) ||
+      !isProviderModelAvailableForScope(profile, selection.model_id, scope);
+  };
+  const { planning, managed_tools, ...agentSettings } = body.agent_defaults;
   return providerConfigSnapshotBodySchema.parse({
     ...body,
-    profiles: body.profiles.map(value => normalizeModelCapabilityEvidence(
-      normalizeTokenPlanModelParameterSchemas(loadProfile(value, templateById(value.template_id))),
-    )),
+    profiles,
+    defaults: Object.fromEntries(Object.entries(body.defaults).filter(([capability, selection]) => !obsoleteDefault(selection, capability, "direct"))),
+    agent_defaults: obsoleteDefault(planning, "text", "agent-interactive") ? agentSettings : body.agent_defaults,
   }) as ProviderConfigSnapshotBody;
 }
 
 function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate): SafeProviderProfileV4 {
-  const validated = assertProfileMatchesProviderTemplate(profile, template);
-  if (template.template_id !== "volcengine-agent-plan") return validated;
+  // A pre-support discovery or manual type may have saved this ID as pending or text-only.
+  // Rebuild the application-owned descriptor only for editable settings with the original identity.
+  const current = template.provider_id === "aliyun-token-plan" && profile.provider_id === template.provider_id
+    ? { ...profile, models: profile.models.map(model => {
+        if (!isHappyWanModelId(model.model_id) || model.adapter.id !== "aliyun-token-plan" ||
+          model.adapter.version !== profile.adapter.version || model.provider_id !== profile.provider_id) return model;
+        const reviewed = tokenPlanManualModelDescriptor(model.model_id);
+        return reviewed.version === model.version ? reviewed : model;
+      }) }
+    : profile;
+  const validated = assertProfileMatchesProviderTemplate(current, template);
+  if (template.template_id === "dashscope-media") {
+    return { ...validated, models: addNewPresetsToFactoryList(validated.models, template, isHappyWanModelId) };
+  }
+  if (!["volcengine-ark-media", "volcengine-agent-plan"].includes(template.template_id)) return validated;
   const reviewed = new Map(template.profile_defaults.models.map((model) => [model.model_id, model]));
-  return {
-    ...validated,
-    models: validated.models.map((model) =>
-      model.catalog_status === "pending" ? reviewed.get(model.model_id) ?? model : model),
-  };
+  const models = validated.models.map(model => {
+    const preset = reviewed.get(model.model_id);
+    if (!model.catalog_status && preset?.capabilities.includes("video") && preset.input_modalities.includes("video") &&
+        !model.input_modalities.includes("video")) return { ...model, input_modalities: preset.input_modalities };
+    return model.catalog_status === "pending" || (model.model_id === "glm-5.4" && model.catalog_status === "available")
+      ? preset ?? model : model;
+  });
+  if (template.template_id === "volcengine-ark-media") return { ...validated, models };
+  return { ...validated, models: addNewPresetsToFactoryList(models, template, id => id === "glm-5.4") };
+}
+
+// Membership edits and refreshes sort the selected models. Only the original ordered factory list
+// receives new presets, so reopening settings never restores a model removed in the editor.
+function addNewPresetsToFactoryList(
+  models: readonly ModelDescriptor[],
+  template: ProviderTemplate,
+  isNewPreset: (modelId: string) => boolean,
+): readonly ModelDescriptor[] {
+  const previous = template.profile_defaults.models.filter(row => !isNewPreset(row.model_id));
+  if (models.length !== previous.length || !previous.every((row, index) => row.model_id === models[index]?.model_id)) return models;
+  const configured = new Map(models.map(row => [row.model_id, row]));
+  return template.profile_defaults.models.map(row => configured.get(row.model_id) ?? row);
 }
 
 function cloneAndFreeze<Value>(value: Value): Value {

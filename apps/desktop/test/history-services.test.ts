@@ -31,6 +31,9 @@ import {
 import { projectHistoryBundle,projectUnavailableHistorySummary,resolveHistoryFinalVideoArtifact } from "../src/utility/history/project-history.js";
 import {failedSeriesHistoryFixture} from "./history-series-recovery-fixture.js";
 
+import { temporaryVideoUploadFailures } from "@onepix/model-ports/temporary-video-upload-failures";
+import { mapProviderFailure } from "../src/utility/standard/content-service.js";
+
 const SIGNAL = new AbortController().signal;
 
 it("exposes manual checkpoint recovery for the original failed creation series without changing retryability",async()=>{
@@ -50,6 +53,21 @@ it("retains the bounded provider diagnostic and specific message in task history
   };
   const projected = projectHistoryBundle({ ...stored, run: { ...stored.run, error: failure } });
   expect(projected.terminal_diagnostic).toEqual(failure);
+});
+
+it.each(Object.values(temporaryVideoUploadFailures))("retains the safe beacon.host $code failure across provider mapping and persisted history", async failure => {
+  const stored = await failedSeriesHistoryFixture();
+  const provider = { ...failure, adapter:{id:"dashscope-media",version:"1.0.0"}, provider_id:"dashscope", retryable:false,
+    correlation_id:`correlation_${"b".repeat(26)}` };
+  for (const capability of ["Video","Vision"] as const) {
+    const error = mapProviderFailure(provider, capability);
+    const detail = projectHistoryBundle({...stored,run:{...stored.run,error}});
+    expect(detail.terminal_diagnostic).toMatchObject({message:failure.detail,retryable:false});
+    const unsafe = mapProviderFailure({...provider,detail:failure.detail + " https://beacon.host/private/video.mov"},capability);
+    expect(unsafe.message).not.toMatch(/beacon\.host|private/);
+    const wrongPhase = mapProviderFailure({...provider,phase:"submit"},capability);
+    expect(wrongPhase.message).not.toContain("beacon.host");
+  }
 });
 
 it.each([

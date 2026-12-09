@@ -1,3 +1,4 @@
+export { isHappyWanModelId } from "./happywan.js";
 export {
   dashScopeImageAsyncAcceptedResponseSchema,
   dashScopeImageAsyncPollResponseSchema,
@@ -18,3 +19,5 @@ export { DashScopeImageAdapter, readDashScopeImageLocalRejection, type DashScope
 export { DashScopeVideoAdapter, readDashScopeVideoSubmitRejection, type DashScopeVideoSubmitRejection, type DashScopeVideoAdapterDependencies, type DashScopeVideoHttpTransport } from "./video-adapter.js";
 export { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 export { createDashScopeBindings, createDashScopeRegistration, type DashScopeRegistration, type DashScopeRegistrationDependencies } from "./registration.js";
+
+export { supportsHappyWanLocalUpload } from "./happywan-upload.js";

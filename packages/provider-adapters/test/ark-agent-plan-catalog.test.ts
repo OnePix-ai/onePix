@@ -12,7 +12,7 @@ const profile = () => createProfileFromTemplate({ alias: "Agent Plan", profile_i
 describe("Ark Agent Plan catalog authority", () => {
   it("offers production Plan capabilities without an unused embedding integration", () => {
     const template = providerTemplateById("volcengine-agent-plan");
-    expect(template.capabilities).toEqual(["text", "image", "video", "speech", "transcription"]);
+    expect(template.capabilities).toEqual(["text", "vision", "image", "video", "speech", "transcription"]);
     expect(template.profile_defaults.models.find(model=>model.model_id==="doubao-seed-tts-2.0")).toMatchObject({capabilities:["speech"],input_modalities:["text"],output_modalities:["audio"]});
     expect(template.profile_defaults.models.find(model=>model.model_id==="doubao-seed-asr-2.0")).toMatchObject({capabilities:["transcription"],input_modalities:["audio"],output_modalities:["text"]});
     expect(template.profile_defaults.models.some(model => model.model_id === "doubao-embedding-vision")).toBe(false);
@@ -30,7 +30,7 @@ describe("Ark Agent Plan catalog authority", () => {
     ]);
   });
 
-  it.each(["doubao-seed-2.1-pro", "glm-latest", "kimi-latest"])("pins %s calls to the plan path and separate credential purpose", (modelId) => {
+  it.each(["doubao-seed-2.1-pro", "glm-latest", "glm-5.4", "kimi-latest"])("pins %s calls to the plan path and separate credential purpose", (modelId) => {
     const p = { ...profile(), enabled: true, credential_ref: "credential_01j00000000000000000000000" };
     const req = buildLlmChatRequest(llmProtocolBindingForProfile(p), p, {
       correlation_id: "correlation_00000000000000000000000000", max_output_tokens: 512, prompt: "Write a short script", response_format: "text",
@@ -59,6 +59,12 @@ describe("Ark Agent Plan catalog authority", () => {
     const lease = registry.retain();
     const selection = (model_id:string) => ({profile_id:p.profile_id,provider_id:p.provider_id,model_id});
     const current = lease.directVideo!(selection("doubao-seedance-2.5"))!;
+    for (const [id, maxVideos] of [["doubao-seedance-2.5", 10], ["doubao-seedance-2.5-flash", 5],
+      ["doubao-seedance-2.0", 3], ["doubao-seedance-2.0-fast", 3], ["doubao-seedance-2.0-mini", 3]] as const) {
+      expect(lease.directVideo!(selection(id))?.max_reference_videos).toBe(maxVideos);
+      expect(registration.production_capabilities?.[id]?.routes.find(route => route.id === "reference-video"))
+        .toMatchObject({ inputs: [{ role: "source_video", min: 1, max: maxVideos }] });
+    }
     expect(current).toMatchObject({max_reference_images:30,max_reference_audio:10,frames_and_references:"separate",native_audio:true,default_generate_audio:true,
       min_duration_seconds:4,max_duration_seconds:30,last_frame_requires_first:true,audio_reference_requires_image:false});
     expect(current.output_sizes).toContainEqual({width:1920,height:1080});

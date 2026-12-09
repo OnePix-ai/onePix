@@ -179,6 +179,7 @@ export interface AgentRuntimeFactoryOptions {
   readonly fixtureCatalogDrifted?: (() => boolean) | undefined;
   readonly fixtureRuntime?: AgentRuntimePort;
   readonly providerHost: {
+    listImageToVideoCapabilities?(lease: ProviderRegistryLease): Promise<readonly import("@onepix/contracts").ImageToVideoCapabilityEntry[]>;
     retainAgentCurrent(): ProviderRegistryLease;
     restore?(snapshot: ProviderConfigSnapshot, taskId: TaskId | undefined, scope: "agent-interactive"): Promise<ProviderRegistryLease>;
   };
@@ -282,7 +283,7 @@ export function createAgentRuntimeFactory(
     let lease: ProviderRegistryLease | undefined;
     try {
       lease = options.providerHost.retainAgentCurrent();
-      return resolveRuntimeSelectionFromLease(lease, overrides);
+      return resolveRuntimeSelectionFromLease(lease, overrides, await scopedCapabilityCatalog(lease));
     } catch {
       return undefined;
     } finally {
@@ -325,6 +326,11 @@ export function createAgentRuntimeFactory(
     }
   };
 
+  async function scopedCapabilityCatalog(lease: ProviderRegistryLease): Promise<AgentCapabilityCatalogV1> {
+    const motion = await options.providerHost.listImageToVideoCapabilities?.(lease);
+    return capabilityCatalogFromLease(lease, motion);
+  }
+
   const planWithLease = async (
     lease: ProviderRegistryLease,
     request: AgentPlanRequestV2,
@@ -335,6 +341,7 @@ export function createAgentRuntimeFactory(
     const selected = resolvePlanningSelectionFromLease(
       lease,
       planningResolutionForRequest(request),
+      await scopedCapabilityCatalog(lease),
     );
     if (selected === undefined) {
       return { reason: "agent_disabled", status: "disabled" };
@@ -436,7 +443,7 @@ export function createAgentRuntimeFactory(
       let lease: ProviderRegistryLease | undefined;
       try {
         lease = options.providerHost.retainAgentCurrent();
-        return planWithLease(lease, request, context, runOptions);
+        return await planWithLease(lease, request, context, runOptions);
       } finally {
         lease?.release();
       }
@@ -460,7 +467,7 @@ export function createAgentRuntimeFactory(
     let lease: ProviderRegistryLease | undefined;
     try {
       lease = options.providerHost.retainAgentCurrent();
-      const selected = resolveRuntimeSelectionFromLease(lease, overrides);
+      const selected = resolveRuntimeSelectionFromLease(lease, overrides, await scopedCapabilityCatalog(lease));
       if (selected === undefined) {
         lease.release();
         lease = undefined;
@@ -541,11 +548,11 @@ export function createAgentRuntimeFactory(
       reasoning_mode: selected.reasoning?.mode ?? "auto",
       provider_snapshot: snapshot, snapshot_id: selected.snapshot_id, model_digest: selected.planning_model_digest });
   };
-  const creationLease = (lease: ProviderRegistryLease, resolution: PlanningResolution): CreationModelLease | undefined => {
+  const creationLease = async (lease: ProviderRegistryLease, resolution: PlanningResolution): Promise<CreationModelLease | undefined> => {
     const identity = retainedIdentity(lease, resolution);
     if (!identity) return undefined;
     const selected = identity.selection;
-    const catalog=capabilityCatalogFromLease(lease);
+    const catalog=await scopedCapabilityCatalog(lease);
     const defaults=capabilityDefaultsFromLease(lease,catalog);
     const inputs=deepFreeze(creationExecutionInputsSchema.parse({schema_version:1,
       provider_snapshot:{id:identity.snapshot_id,digest:identity.snapshot_id.slice("provider_snapshot_".length)},
@@ -634,7 +641,7 @@ export function createAgentRuntimeFactory(
       let lease: ProviderRegistryLease | undefined;
       try {
         lease = options.providerHost.retainAgentCurrent();
-        const capabilityCatalog = capabilityCatalogFromLease(lease);
+        const capabilityCatalog = await scopedCapabilityCatalog(lease);
         if (!capabilityCatalog.some(entry => entry.workflow === undefined && entry.capabilities.includes("text"))) {
           return { available: false, reason: "provider_unavailable" };
         }
@@ -667,7 +674,7 @@ export function createAgentRuntimeFactory(
       let lease: ProviderRegistryLease | undefined;
       try {
         lease = options.providerHost.retainAgentCurrent();
-        const retained = creationLease(lease, planningResolution(overrides));
+        const retained = await creationLease(lease, planningResolution(overrides));
         if (retained) lease = undefined;
         return retained;
       } finally { lease?.release(); }
@@ -679,7 +686,7 @@ export function createAgentRuntimeFactory(
       try {
         lease = await options.providerHost.restore(identity.provider_snapshot, undefined, "agent-interactive");
         if (verifyProviderConfigSnapshot(lease.snapshot).snapshot_id !== identity.snapshot_id || lease.snapshot_id !== identity.snapshot_id) throw Error("creation_snapshot_mismatch");
-        const retained = creationLease(lease, { explicit: identity.selection, skip_global: true, reasoning_mode: identity.reasoning_mode });
+        const retained = await creationLease(lease, { explicit: identity.selection, skip_global: true, reasoning_mode: identity.reasoning_mode });
         if (!retained) throw Error("creation_model_unavailable");
         lease = undefined;
         return retained;
@@ -813,8 +820,8 @@ function resolvePlanningSelectionFromLease(
 function resolveRuntimeSelectionFromLease(
   lease: ProviderRegistryLease,
   overrides?: AgentModelOverrides,
+  capabilityCatalog: AgentCapabilityCatalogV1 = capabilityCatalogFromLease(lease),
 ): AgentRuntimeSelectionV1 | undefined {
-  const capabilityCatalog = capabilityCatalogFromLease(lease);
   const planning = resolvePlanningSelectionFromLease(
     lease,
     planningResolution(overrides),
@@ -1032,6 +1039,7 @@ function productionCatalogEvidence(lease:ProviderRegistryLease,selection:import(
 
 function capabilityCatalogFromLease(
   lease: ProviderRegistryLease,
+  motionCatalog?: readonly import("@onepix/contracts").ImageToVideoCapabilityEntry[],
 ): AgentCapabilityCatalogV1 {
   const profiles = new Map(lease.snapshot.profiles.map((profile) => [profile.profile_id, profile]));
   const entries: unknown[] = [];
@@ -1079,6 +1087,8 @@ function capabilityCatalogFromLease(
       }
       catch{ /* Missing retained protocol evidence stays unknown; never infer roles from a model name. */ }
     }
+    const motion = motionCatalog?.find(row => row.source === "direct" && row.selection.model_id === model.model_id &&
+      row.selection.profile_id === profileId && row.selection.provider_id === model.provider_id);
     entries.push({
       ...productionCatalogEvidence(lease,{profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id},capabilities),
       alias: profile.alias,
@@ -1098,6 +1108,7 @@ function capabilityCatalogFromLease(
       ...(capabilities.includes("image")&&lease.imageConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{image_configuration:lease.imageConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
       ...(capabilities.includes("speech")&&lease.speechConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{speech_configuration:lease.speechConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
       ...(videoInputRoles===undefined?{}:{video_input_roles:[...videoInputRoles]}),
+      ...(motion?.local_video_upload === undefined ? {} : {local_video_upload:motion.local_video_upload}),
       ...(directVideo ? {direct_video: directVideo} : {}),
       model_display_name: model.model_id,
       model_id: model.model_id,

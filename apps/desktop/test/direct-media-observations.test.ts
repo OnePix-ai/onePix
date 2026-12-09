@@ -181,6 +181,13 @@ function sha256(bytes: Uint8Array): string {
 }
 
 describe("UtilityDirectMediaTerminalObservationService output verification", () => {
+  it("recognizes a persisted and verified MOV output", async () => {
+    const { artifacts, events } = await stores();
+    const bytes = Buffer.from("0000001466747970717420200000000071742020", "hex");
+    await artifacts.put({ bytes, kind: "video", path: `media/${ARTIFACT_ID}.mov`, task_id: TASK_ID });
+    const artifact = artifactRefSchema.parse({ digest: sha256(bytes), id: ARTIFACT_ID, kind: "video", schema_version: 1, task_id: TASK_ID });
+    expect(await service(artifacts, events).isDurable({ kind: "output", artifact })).toBe(true);
+  });
   it("requires the unique task-owned artifact id, manifest fields, and persisted bytes", async () => {
     const { artifacts, events } = await stores();
     const bytes = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);

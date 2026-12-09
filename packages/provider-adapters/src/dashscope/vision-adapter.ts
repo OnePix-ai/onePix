@@ -1,3 +1,5 @@
+import { supportsQwenVisionVideo } from "@onepix/domain";
+import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
 import {
   modelDescriptorSchema,
   ProviderOperationError,
@@ -14,7 +16,7 @@ import {
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
-import { createProviderFailure } from "../core/failure.js";
+import { createProviderFailure, temporaryVideoUploadOperationError } from "../core/failure.js";
 import { executeProviderOperation } from "../core/operation.js";
 import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
 import {
@@ -23,6 +25,7 @@ import {
   prepareDirectMediaDataUrls,
   type DirectMediaModelBinding,
   type DirectMediaResourceResolver,
+  type TemporaryVideoUpload,
 } from "../direct-media/index.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { ProviderMediaHttpRequest, ProviderMediaHttpTransport } from "../node/media-http-transport.js";
@@ -39,6 +42,7 @@ export interface DashScopeVisionAdapterDependencies {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly http: ProviderMediaHttpTransport;
   readonly resources: DirectMediaResourceResolver;
+  readonly uploadTemporaryVideo?: TemporaryVideoUpload;
   readonly snapshot_id: ProviderSnapshotId;
 }
 
@@ -191,11 +195,13 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
           resource: input.resource,
         })),
         resources: this.#dependencies.resources,
+        ...(supportsQwenVisionVideo(request.selection) && this.#dependencies.uploadTemporaryVideo && { uploadTemporaryVideo: this.#dependencies.uploadTemporaryVideo }),
         signal,
         task_id: request.task_id,
       });
       return buildJson(dataUrls).input.messages[0]!.content;
     } catch (value) {
+      if (value instanceof TemporaryVideoUploadError) throw temporaryVideoUploadOperationError(value, this.#model, request.correlation_id);
       if (value instanceof DirectMediaDataUrlStopError) {
         throw this.#failure(
           value.reason === "cancel" ? "CANCELLED" : "TIMEOUT",

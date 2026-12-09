@@ -17,6 +17,7 @@ export interface ImageToVideoPipelineRequestDraft {
   readonly catalog: readonly RendererCapabilityCatalogEntry[];
   readonly images: readonly ResourceRef[];
   readonly parameters?: ImageToVideoInputV2["parameters"];
+  readonly media?: ImageToVideoInputV2["media"];
   readonly prompt: string;
   readonly selection: CapabilitySelection;
 }
@@ -32,6 +33,7 @@ export function createImageToVideoPipelineRequest(
   return pipelineRequestSchema.parse({
     input: createImageToVideoInput({
       images: draft.images,
+      ...(draft.media === undefined ? {} : { media: draft.media }),
       parameters: draft.parameters ?? {},
       prompt: draft.prompt,
       schema_version: 2,

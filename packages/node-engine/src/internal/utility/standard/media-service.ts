@@ -60,29 +60,49 @@ export interface StandardMediaServiceDependencies {
 
 export class StandardArtifactManifestRegistry {
   readonly #records = new Map<string, ArtifactRecord>();
-  readonly #restoredProviderResults = new WeakMap<object,{artifact:ArtifactRef;record:ArtifactRecord}>();
+  readonly #restoredProviderResults = new WeakMap<object, Map<"artifact" | "last_frame", {artifact:ArtifactRef;record:ArtifactRecord}>>();
 
   /** Issued only after the saved succeeded provider proof and durable bytes are authenticated. */
   restoreProviderResult(output:object,artifactValue:ArtifactRef,recordValue:ArtifactRecord):void {
     const artifact=artifactRefSchema.parse(artifactValue),record=artifactRecordSchema.parse(recordValue);
     if(artifact.task_id!==record.task_id||artifact.kind!==record.kind||artifact.digest!==record.sha256)throw new TypeError("Artifact replay proof is invalid");
-    this.#restoredProviderResults.set(output,{artifact,record});
+    const identity = refIdentity(artifact);
+    const refs = output as { artifact?: unknown; last_frame?: unknown };
+    const field = refIdentity(artifactRefSchema.parse(refs.artifact)) === identity ? "artifact" : "last_frame";
+    if (field === "last_frame" && refIdentity(artifactRefSchema.parse(refs.last_frame)) !== identity) {
+      throw new TypeError("Artifact replay proof is invalid");
+    }
+    const proofs = this.#restoredProviderResults.get(output) ?? new Map();
+    proofs.set(field, { artifact, record });
+    this.#restoredProviderResults.set(output, proofs);
   }
 
   /** The accounting wrapper alone transfers a proof across its successful schema parse. */
   transferRestoredProviderResult(from:unknown,to:unknown):void {
     if(!from||typeof from!=="object")return;
-    const proof=this.#restoredProviderResults.get(from);if(!proof)return;
+    const proofs=this.#restoredProviderResults.get(from);if(!proofs)return;
     this.#restoredProviderResults.delete(from);
-    if(!to||typeof to!=="object"||refIdentity(artifactRefSchema.parse((to as {artifact?:unknown}).artifact))!==refIdentity(proof.artifact))throw new TypeError("Artifact replay transfer is invalid");
-    this.#restoredProviderResults.set(to,proof);
+    if (!to || typeof to !== "object") throw new TypeError("Artifact replay transfer is invalid");
+    for (const [field, proof] of proofs) {
+      if (refIdentity(artifactRefSchema.parse((to as { artifact?: unknown; last_frame?: unknown })[field])) !== refIdentity(proof.artifact)) {
+        throw new TypeError("Artifact replay transfer is invalid");
+      }
+    }
+    this.#restoredProviderResults.set(to,proofs);
   }
 
   consumeRestoredProviderResult(output:unknown,artifact:ArtifactRef):ArtifactRecord|undefined {
     if(!output||typeof output!=="object")return undefined;
-    const proof=this.#restoredProviderResults.get(output);this.#restoredProviderResults.delete(output);
-    if(proof&&refIdentity(proof.artifact)!==refIdentity(artifact))throw new TypeError("Artifact replay result changed");
-    return proof?.record;
+    const proofs=this.#restoredProviderResults.get(output);
+    if (!proofs) return undefined;
+    for (const [field, proof] of proofs) {
+      if (refIdentity(proof.artifact) !== refIdentity(artifact)) continue;
+      proofs.delete(field);
+      if (!proofs.size) this.#restoredProviderResults.delete(output);
+      return proof.record;
+    }
+    this.#restoredProviderResults.delete(output);
+    throw new TypeError("Artifact replay result changed");
   }
 
   bind(artifactValue: ArtifactRef, recordValue: ArtifactRecord): void {

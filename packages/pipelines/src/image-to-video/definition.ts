@@ -14,6 +14,7 @@ import {
 } from "../standard/contracts.js";
 import {
   imageToVideoContextSchema,
+  motionResultFacts,
   imageToVideoOutputSchema,
   type ImageToVideoContextV1,
   type ImageToVideoInput,
@@ -83,12 +84,11 @@ function buildOutput(contextValue: unknown): ImageToVideoOutputV1 {
   });
   return imageToVideoOutputSchema.parse({
     final_video: context.final_video,
-    first_image: context.input.images[0],
-    ignored_image_count: context.input.images.length - 1,
+    ...motionResultFacts(context.input),
+    ...(context.last_frame ? { last_frame: context.last_frame } : {}),
     pipeline: { id: "image-to-video", version: "1.0.0" },
     prompt: context.input.prompt,
     schema_version: 1,
-    selected_image_count: context.input.images.length,
     selection: context.input.selection,
     task_id: context.task_id,
     warnings: context.warnings,
@@ -182,7 +182,7 @@ async function buildImageToVideoResult(
 
 export interface ImageToVideoDefinitionOptions {
   readonly provider_snapshot: StandardProviderSnapshotTrace;
-
+  readonly bindCreationInput?: (input: ImageToVideoInput, taskId: PipelineRuntime["taskId"]) => Promise<ImageToVideoInput>;
 }
 
 export type ImageToVideoDefinition = Omit<
@@ -204,7 +204,6 @@ export function createImageToVideoDefinition(
     ? null
     : standardProviderSnapshotTraceSchema.parse(options.provider_snapshot);
 
-
   const contextSchema = Object.freeze({
     parse(value: unknown): ImageToVideoJsonContext {
       const context = jsonContext(value);
@@ -224,11 +223,10 @@ export function createImageToVideoDefinition(
     buildResult: buildImageToVideoResult,
     contextSchema,
     createContext: async (input, runtime) =>
-      createInitialContext(input, runtime.taskId, providerSnapshot),
+      createInitialContext(options?.bindCreationInput ? await options.bindCreationInput(imageToVideoInputSchema.parse(input), runtime.taskId) : input, runtime.taskId, providerSnapshot),
     id: "image-to-video",
     inputSchema: imageToVideoInputSchema,
     outputSchema: Object.freeze({ parse: jsonOutput }),
-
     steps: Object.freeze([
       setupEnvironmentStep,
       resolveCapabilityStep,

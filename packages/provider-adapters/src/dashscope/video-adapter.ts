@@ -1,3 +1,6 @@
+import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
+import { happyWanLocalMedia, isValidVideoSourceCombination, videoGenerationMediaUrlSchema, videoSourceRolesForSelection } from "@onepix/domain";
+import { supportsHappyWanLocalUpload, uploadHappyWanResource } from "./happywan-upload.js";
 import { readReportedModelId } from "../core/reported-model.js";
 import { createHash } from "node:crypto";
 import { dashScopeVideoTerminalFailureClass, dashScopeVideoSubmitFailureClass, isDashScopeVideoSubmitRefusalBody } from "./video-terminal-failure.js";
@@ -20,7 +23,7 @@ import {
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
-import { createProviderFailure } from "../core/failure.js";
+import { createProviderFailure, temporaryVideoUploadOperationError } from "../core/failure.js";
 import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
 import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
 import {
@@ -36,6 +39,7 @@ import {
   type DirectMediaMaterializedResult,
   type DirectMediaModelBinding,
   type DirectMediaResourceResolver,
+  type TemporaryVideoUpload,
   type DirectMediaResultMaterializer,
   type DirectMediaTaskBindingStore,
   type DirectMediaTaskRecovery,
@@ -45,8 +49,11 @@ import {
   MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,
   MAX_PROVIDER_MEDIA_JSON_BODY_BYTES,
   type ProviderMediaHttpRequest,
+  type ProviderMediaHttpTransport,
 } from "../node/media-http-transport.js";
 import { dashScopeVideoProtocol } from "./catalog.js";
+import { assertHappyWanRequest, happyWanRequestParameters } from "./happywan.js";
+import { isHappyWanWorkspaceOrigin } from "@onepix/model-ports";
 import {
   dashScopeVideoAsyncAcceptedResponseSchema,
   dashScopeVideoAsyncPollResponseSchema,
@@ -98,6 +105,7 @@ const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
 
 type DashScopeVideoProtocol =
   | "token-plan-video-wan3"
+  | "dashscope-video-happywan"
   | "dashscope-video-edit"
   | "dashscope-video-legacy-first-frame"
   | "dashscope-video-reference"
@@ -120,6 +128,7 @@ type DashScopeVideoBuilder = (
 ) => StrictJsonRecord;
 
 type DashScopeVideoProviderResult = {
+  readonly last_frame_url?: string;
   readonly reported_model_id?: string | undefined;
   readonly url: string;
 };
@@ -136,13 +145,14 @@ export interface DashScopeVideoAdapterDependencies {
   readonly concurrency: ProviderConcurrencyRegistry;
   readonly control: DashScopeVideoHttpTransport;
   readonly materializer: DirectMediaResultMaterializer;
-  readonly media: DashScopeVideoHttpTransport;
+  readonly media: ProviderMediaHttpTransport;
   readonly observe_failure: (
     input: AsyncDirectMediaFailureObservationInput,
   ) => Promise<AsyncDirectMediaFailureObservation>;
   readonly poll_interval_ms: number;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly recovery_cancel_mode?: "local-only";
+  readonly uploadTemporaryVideo?: TemporaryVideoUpload;
   readonly resources: DirectMediaResourceResolver;
   readonly sleeper: AsyncDirectMediaRetry["sleeper"];
   readonly snapshot: ProviderConfigSnapshot;
@@ -216,6 +226,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     const submitBody = recovery === undefined
       ? await this.#requestBody(request, parameters, signal, deadlineAtMs)
       : undefined;
+    const happyWan = this.#protocol() === "dashscope-video-happywan";
+    const expectedMime = happyWan ? (parameters.output_format === "mov" ? "video/quicktime" : "video/mp4") : undefined;
+    const wantsFrame = happyWan && parameters.return_last_frame === true;
     let submitRejection:Readonly<DashScopeVideoSubmitRejection>|undefined,submitFailure:ProviderFailure|undefined;
     const materialized = await executeAsyncDirectMedia<DashScopeVideoProviderResult>({
       ...(recovery !== undefined && this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
@@ -250,12 +263,21 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         model_id: this.#model.model_id,
         provider_id: this.#profile.provider_id,
       },
-      materialize: async (result, persisted, operationSignal) => this.#materializeProviderResult(
-        result,
-        persisted.identity.task_id,
-        request.correlation_id,
-        operationSignal,
-      ),
+      materialize: async (result, persisted, operationSignal) => {
+        const taskId = persisted.identity.task_id;
+        if (wantsFrame && !result.last_frame_url) throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
+        const video = await this.#materializeAsset("video", result.url, taskId, request.correlation_id, operationSignal);
+        if (video.kind !== "video" || (expectedMime && video.mime_type !== expectedMime)) {
+          throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
+        }
+        const frame = wantsFrame && result.last_frame_url
+          ? await this.#materializeAsset("image", result.last_frame_url, taskId, request.correlation_id, operationSignal)
+          : undefined;
+        if (frame && (frame.kind !== "image" || frame.mime_type !== "image/jpeg" || frame.width !== video.width || frame.height !== video.height || frame.artifact.id === video.artifact.id)) {
+          throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
+        }
+        return { ...video, ...(frame && { last_frame: frame.artifact }), ...(result.reported_model_id && { reported_model_id: result.reported_model_id }) };
+      },
       observe_failure: this.#dependencies.observe_failure,
       poll_interval_ms: this.#dependencies.poll_interval_ms,
       protocol: {
@@ -266,8 +288,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
           const response = await this.#request(
             this.#dependencies.media,
             this.#httpRequest({
-              headers: { accept: "application/json", "x-dashscope-async": "enable" },
-              json: submitBody,
+              headers: { accept: "application/json", "x-dashscope-async": "enable",
+                ...(submitBody.resolveOss && { "x-dashscope-ossresourceresolve": "enable" }) },
+              json: submitBody.json,
               method: "POST",
               operation: "non-idempotent-submit",
               path: SUBMIT_PATH,
@@ -322,12 +345,13 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       throw error;
     });
 
-    if (materialized.kind !== "video") {
+    if (materialized.kind !== "video" || (happyWan && (materialized.mime_type !== expectedMime || Boolean(materialized.last_frame) !== wantsFrame))) {
       throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
     }
     return videoGenerationResultSchema.parse({
       adapter: this.#profile.adapter,
       artifact: materialized.artifact,
+      ...(materialized.last_frame && { last_frame: materialized.last_frame }),
       ...(materialized.reported_model_id ? {reported_model_id: materialized.reported_model_id} : {}),
       diagnostics: [],
       duration_seconds: materialized.duration_seconds,
@@ -365,7 +389,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       switch (parsed.output.task_status) {
         case "PENDING": return { kind: "pending", status: "queued" };
         case "RUNNING": return { kind: "pending", status: "running" };
-        case "SUCCEEDED": return { kind: "succeeded", result: { url: parsed.output.video_url, reported_model_id: readReportedModelId(parsed.output.model) ?? readReportedModelId(parsed.model) } };
+        case "SUCCEEDED": return { kind: "succeeded", result: { url: parsed.output.video_url, ...(typeof parsed.output.last_frame_url === "string" && { last_frame_url: parsed.output.last_frame_url }), reported_model_id: readReportedModelId(parsed.output.model) ?? readReportedModelId(parsed.model) } };
         case "CANCELED": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
         case "FAILED": {
           const category = "failure_class" in parsed.output ? parsed.output.failure_class : dashScopeVideoTerminalFailureClass(parsed.output.code);
@@ -411,21 +435,31 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     parameters: StrictJsonRecord,
     signal: AbortSignal,
     deadlineAtMs: number,
-  ): Promise<StrictJsonRecord> {
+  ): Promise<{ json: StrictJsonRecord; resolveOss: boolean }> {
     try {
       const buildJson = (dataUrls: readonly string[]) => this.#providerBody(request, parameters, dataUrls);
       const dataUrls = await prepareDashScopeVideoDataUrls({
         build_json: buildJson,
         clock: this.#dependencies.clock,
         deadline_at_ms: deadlineAtMs,
-        inputs: request.inputs,
+        inputs: request.source_media ?? request.inputs,
+        ...(this.#protocol() === "dashscope-video-happywan" && supportsHappyWanLocalUpload(this.#profile.endpoint.origin) && {
+          upload: (resource, active) => uploadHappyWanResource({
+            request: this.#httpRequest({ method: "GET", path: "/api/v1/uploads", operation: "read", headers: { accept: "application/json" } }, deadlineAtMs, request.correlation_id),
+            model: this.#model.model_id, resource, signal: active,
+            send: (input, operationSignal) => this.#dependencies.media.request(input, operationSignal),
+          }),
+        }),
         protocol: this.#protocol(),
+        supportsVideoUrl: videoSourceRolesForSelection(request.selection).length > 0,
+        ...(this.#dependencies.uploadTemporaryVideo && { uploadTemporaryVideo: this.#dependencies.uploadTemporaryVideo }),
         resources: this.#dependencies.resources,
         signal,
         task_id: request.task_id,
       });
-      return buildJson(dataUrls);
+      return { json: buildJson(dataUrls), resolveOss: dataUrls.some(url => url.startsWith("oss://")) };
     } catch (value) {
+      if (value instanceof TemporaryVideoUploadError) throw temporaryVideoUploadOperationError(value, this.#model, request.correlation_id);
       if (value instanceof DashScopeVideoDataUrlStopError) {
         throw this.#failure(
           value.reason === "cancel" ? "CANCELLED" : "TIMEOUT",
@@ -443,13 +477,15 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     parameters: StrictJsonRecord,
     dataUrls: readonly string[],
   ): StrictJsonRecord {
-    if (dataUrls.length !== request.inputs.length) throw new TypeError();
-    const inputs = request.inputs.map((entry, index) => ({ kind: entry.kind, url: dataUrls[index]! }));
+    const media = request.source_media ?? request.inputs;
+    if (dataUrls.length !== media.length) throw new TypeError();
+    const inputs = media.map((entry, index) => ({ kind: entry.kind, url: dataUrls[index]! }));
     return builders[this.#protocol()](this.#model.model_id, request.prompt, inputs, parameters);
   }
 
-  async #materializeProviderResult(
-    providerResult: DashScopeVideoProviderResult,
+  async #materializeAsset(
+    kind: "image" | "video",
+    url: string,
     taskId: VideoGenerationRequest["task_id"],
     correlationId: string,
     signal: AbortSignal,
@@ -457,8 +493,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     let materializationRequest: DirectMediaMaterializationRequest;
     try {
       materializationRequest = directMediaMaterializationRequestSchema.parse({
-        expected_kind: "video",
-        source: { kind: "url", url: providerResult.url },
+        expected_kind: kind,
+        source: { kind: "url", url },
         task_id: taskId,
       });
     } catch {
@@ -481,9 +517,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     }
 
     try {
-      return verifyDirectMediaMaterializedResult(materializationRequest, {
-        ...materialized, ...(providerResult.reported_model_id ? {reported_model_id: providerResult.reported_model_id} : {}),
-      });
+      return verifyDirectMediaMaterializedResult(materializationRequest, materialized);
     } catch {
       throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
     }
@@ -569,6 +603,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         this.#profile.provider_id === "dashscope";
     if (
       !exactIdentity ||
+      (!tokenPlan && expected?.protocol === "dashscope-video-happywan" &&
+        !isHappyWanWorkspaceOrigin(this.#profile.endpoint.origin, this.#model.model_id)) ||
       this.#profile.endpoint.kind !== "https" ||
       this.#profile.credential_kind !== "bearer" ||
       this.#profile.credential_ref === undefined ||
@@ -612,15 +648,28 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #assertRequest(request: VideoGenerationRequest, parameters: StrictJsonRecord): void {
-    if (request.prompt.length > (this.#protocol() === "token-plan-video-wan3" ? 20_000 : 5_000)) throw new TypeError();
-    if (request.inputs.some(({ kind }) =>
+    if (this.#protocol() === "dashscope-video-happywan") {
+      assertHappyWanRequest(request, parameters);
+      return;
+    }
+    const media = request.source_media ?? request.inputs;
+    if (request.prompt.length === 0 ||
+      request.prompt.length > (this.#protocol() === "token-plan-video-wan3" ? 20_000 : 5_000)) throw new TypeError();
+    if (media.some(({ kind }) =>
       !this.#binding.protocol.input_roles.includes(kind)
     )) throw new TypeError();
-    assertInputCombination(this.#protocol(), request.inputs.map((entry) => entry.kind));
+    const roles = media.map(entry => entry.kind);
+    if (videoSourceRolesForSelection(request.selection).length) {
+      if (!isValidVideoSourceCombination(request.selection, roles, parameters)) throw new TypeError();
+    } else if (this.#model.model_id === "happyhorse-1.1-r2v") {
+      if (roles.length < 1 || roles.length > 9 || roles.some(role => role !== "reference_image")) throw new TypeError();
+    } else {
+      assertOtherVideoInputs(this.#protocol(), roles);
+    }
     if (
       (this.#protocol() === "dashscope-video-reference" ||
         this.#protocol() === "token-plan-video-reference") &&
-      request.inputs.some((entry) => entry.kind === "reference_video") &&
+      media.some((entry) => entry.kind === "reference_video") &&
       typeof parameters.duration === "number" &&
       parameters.duration > 10
     ) throw new TypeError();
@@ -630,6 +679,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     const protocol = this.#protocol();
     let parameters = request.parameters;
     switch (protocol) {
+      case "dashscope-video-happywan":
+        return happyWanRequestParameters(request, this.#dependencies.recovery !== undefined);
       case "token-plan-video-text":
       case "token-plan-video-reference":
       case "token-plan-video-wan3":
@@ -799,37 +850,17 @@ function expectedProtocol(
   readonly version: string;
 } | undefined {
   if (tokenPlan) {
-    const authority=tokenPlanVideoParameterValidator(model);
-    if(authority.protocol==="token-plan-video-wan3")return{inputRoles:authority.input_roles,protocol:authority.protocol,version:model.version};
-    if (model.input_modalities.includes("video")) {
-      return {
-        inputRoles: [
-          ...(model.input_modalities.includes("image")
-            ? ["reference_image" as const]
-            : []),
-          "reference_video",
-        ],
-        protocol: "token-plan-video-reference",
-        version: model.version,
-      };
-    }
-    if (model.input_modalities.includes("image")) {
-      return {
-        inputRoles: ["first_frame"],
-        protocol: "token-plan-video-first-frame",
-        version: model.version,
-      };
-    }
-    return {
-      inputRoles: [],
-      protocol: "token-plan-video-text",
-      version: model.version,
-    };
+    const authority = tokenPlanVideoParameterValidator(model);
+    return { inputRoles: authority.input_roles, protocol: authority.protocol, version: model.version };
   }
   return dashScopeVideoProtocol(model.model_id);
 }
 
 const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> = Object.freeze({
+  "dashscope-video-happywan": (modelId, prompt, inputs, parameters) => providerBody(modelId, {
+    ...(prompt.trim() && { prompt }),
+    ...(inputs.length > 0 && { media: inputs.map(({ kind, url }) => ({ type: kind, url })) }),
+  }, parameters),
   "token-plan-video-wan3": (modelId,prompt,inputs,parameters)=>providerBody(modelId,{prompt,...(inputs.length?{media:inputs.map(({kind,url})=>({type:kind,url}))}:{})},parameters),
   "dashscope-video-edit": buildVideoEdit,
   "dashscope-video-legacy-first-frame": buildLegacyFirstFrame,
@@ -972,61 +1003,23 @@ function exactlyOne(inputs: readonly PreparedVideoInput[], kind: PreparedVideoIn
   return matches[0]!;
 }
 
-function assertInputCombination(
-  protocol: DashScopeVideoProtocol,
-  kinds: readonly PreparedVideoInput["kind"][],
-): void {
-  const count = (kind: PreparedVideoInput["kind"]) => kinds.filter((candidate) => candidate === kind).length;
+function assertOtherVideoInputs(protocol: DashScopeVideoProtocol, roles: readonly PreparedVideoInput["kind"][]): void {
   switch (protocol) {
-    case "token-plan-video-wan3": {
-      const framed=count("first_frame")+count("last_frame");
-      if(framed){if(count("first_frame")!==1||framed!==kinds.length)throw new TypeError();}
-      else if(kinds.some(kind=>!["reference_image","reference_audio"].includes(kind))||count("reference_image")>10||count("reference_audio")>5)throw new TypeError();
-      return;
-    }
     case "token-plan-video-text":
-      if (kinds.length !== 0) throw new TypeError();
+      if (roles.length !== 0) throw new TypeError();
       return;
     case "token-plan-video-first-frame":
-      if (kinds.length !== 1 || count("first_frame") !== 1) throw new TypeError();
-      return;
-    case "token-plan-video-reference": {
-      const references = count("reference_image") + count("reference_video");
-      if (references < 1 || references > 5 || references !== kinds.length) {
-        throw new TypeError();
-      }
-      return;
-    }
-    case "dashscope-video-text":
-      if (kinds.length > 1 || kinds.some((kind) => kind !== "reference_audio")) throw new TypeError();
-      return;
     case "dashscope-video-legacy-first-frame":
-      if (kinds.length !== 1 || count("first_frame") !== 1) throw new TypeError();
+      if (roles.length !== 1 || roles[0] !== "first_frame") throw new TypeError();
       return;
-    case "dashscope-video-wan-media": {
-      const allowed = new Set(["first_frame", "last_frame", "first_clip", "driving_audio"]);
-      if (kinds.some((kind) => !allowed.has(kind))) throw new TypeError();
-      const hasFrame = count("first_frame") === 1;
-      const hasClip = count("first_clip") === 1;
-      if (hasFrame === hasClip || count("last_frame") > 1 || count("driving_audio") > 1) throw new TypeError();
-      if (hasClip && count("driving_audio") !== 0) throw new TypeError();
+    case "token-plan-video-reference":
+      if (roles.length < 1 || roles.length > 5 || roles.some(role => role !== "reference_image" && role !== "reference_video")) throw new TypeError();
       return;
-    }
-    case "dashscope-video-reference": {
-      const allowed = new Set(["first_frame", "reference_image", "reference_video", "reference_audio"]);
-      if (kinds.some((kind) => !allowed.has(kind))) throw new TypeError();
-      const references = count("reference_image") + count("reference_video");
-      if (count("first_frame") > 1 || references < 1 || references > 5) throw new TypeError();
-      for (let index = 0; index < kinds.length; index += 1) {
-        if (kinds[index] !== "reference_audio") continue;
-        if (kinds[index - 1] !== "reference_image" && kinds[index - 1] !== "reference_video") throw new TypeError();
-      }
+    case "dashscope-video-text":
+      if (roles.length > 1 || roles.some(role => role !== "reference_audio")) throw new TypeError();
       return;
-    }
-    case "dashscope-video-edit": {
-      const allowed = new Set(["first_clip", "reference_image"]);
-      if (kinds.some((kind) => !allowed.has(kind)) || count("first_clip") !== 1 || count("reference_image") > 4) throw new TypeError();
-    }
+    default:
+      throw new TypeError("Unrecognized video input policy");
   }
 }
 
@@ -1034,7 +1027,10 @@ interface PrepareDashScopeVideoDataUrlsInput {
   readonly build_json: (dataUrls: readonly string[]) => StrictJsonRecord;
   readonly clock: ProviderSemaphoreClock;
   readonly deadline_at_ms: number;
-  readonly inputs: VideoGenerationRequest["inputs"];
+  readonly inputs: VideoGenerationRequest["inputs"] | NonNullable<VideoGenerationRequest["source_media"]>;
+  readonly supportsVideoUrl: boolean;
+  readonly uploadTemporaryVideo?: TemporaryVideoUpload;
+  readonly upload?: (resource: Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>, signal: AbortSignal) => Promise<string>;
   readonly protocol: DashScopeVideoProtocol;
   readonly resources: DirectMediaResourceResolver;
   readonly signal: AbortSignal;
@@ -1055,27 +1051,65 @@ async function prepareDashScopeVideoDataUrls(
     return Object.freeze([]);
   }
   const scope = createPreparationScope(input);
-  const dataUrls: string[] = [];let referenceSamples=0;
+  const dataUrls = input.inputs.map(item => "url" in item ? item.url : "");
+  type Resource = Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>;
+  const inline: Array<{ index: number; role: PreparedVideoInput["kind"]; resource: Resource }> = [];
+  const uploads: Array<{ index: number; resource: Resource; native: boolean }> = [];
+  const happyWan = input.protocol === "dashscope-video-happywan";
   try {
-    for (const item of input.inputs) {
-      const expectedKind = inputKind(item.kind);
-      const resolved = await racePreparation(scope, () => input.resources.resolve({
-        expected_kind: expectedKind,
-        resource: item.resource,
-        task_id: input.task_id,
-      }, scope.signal));
-      if (!validResolvedInput(input.protocol, item.kind, resolved)) throw new TypeError();
-      const bytes = await readResolvedInput(resolved, scope);
-      if(input.protocol==="token-plan-video-wan3"&&item.kind==="reference_audio"){
-        referenceSamples+=wan3CanonicalReferenceSamples(bytes);
-        if(referenceSamples>15*48000)throw new TypeError("Wan3 reference audio exceeds fifteen measured seconds");
+    let jsonBytes = Buffer.byteLength(canonicalProviderJson(input.build_json(dataUrls)));
+    for (const [index, item] of input.inputs.entries()) {
+      if ("url" in item) {
+        if (!input.supportsVideoUrl) throw new TypeError("Unsupported media locator");
+        continue;
       }
-      dataUrls.push(`data:${resolved.content_type};base64,${Buffer.from(bytes).toString("base64")}`);
-      const placeholders = Array.from(
-        { length: input.inputs.length - dataUrls.length },
-        () => "",
-      );
-      assertVideoJsonBudget(input.build_json([...dataUrls, ...placeholders]));
+      const expectedKind = inputKind(item.kind);
+      const hostedVideo = input.supportsVideoUrl && expectedKind === "video";
+      const resolve = hostedVideo
+        ? input.resources.resolveVideoUpload ?? input.resources.resolveHappyWan ?? input.resources.resolve
+        : happyWan ? input.resources.resolveHappyWan ?? input.resources.resolve : input.resources.resolve;
+      const resource = await racePreparation(scope, () => resolve.call(input.resources, {
+        expected_kind: expectedKind, resource: item.resource, task_id: input.task_id,
+      }, scope.signal));
+      if (!validResolvedInput(input.protocol, item.kind, resource, hostedVideo)) throw new TypeError();
+      const dataUrlBytes = `data:${resource.content_type};base64,`.length + 4 * Math.ceil(resource.size / 3);
+      const native = input.upload !== undefined && (hostedVideo || happyWan && (
+        resource.size > 8 * 1024 * 1024 || jsonBytes + dataUrlBytes > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES - 512 * 1024
+      ));
+      if (hostedVideo || native) {
+        if (!native && !input.uploadTemporaryVideo) throw new TemporaryVideoUploadError("disabled");
+        uploads.push({ index, resource, native });
+        // The media locator schema permits up to 8192 characters. Both uploaders issue ASCII URLs.
+        jsonBytes += 8192;
+      } else {
+        inline.push({ index, role: item.kind, resource });
+        jsonBytes += dataUrlBytes;
+      }
+      if (jsonBytes > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) throw new TypeError("Media exceeds request size");
+    }
+    // Read and validate every inline grant, including measured Wan3 audio, before publishing any input.
+    let referenceSamples = 0;
+    for (const { index, role, resource } of inline) {
+      const bytes = await readResolvedInput(resource, scope);
+      if (input.protocol === "token-plan-video-wan3" && role === "reference_audio") {
+        referenceSamples += wan3CanonicalReferenceSamples(bytes);
+        if (referenceSamples > 15 * 48000) throw new TypeError("Wan3 reference audio exceeds fifteen measured seconds");
+      }
+      dataUrls[index] = `data:${resource.content_type};base64,${Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64")}`;
+    }
+    const temporary = uploads.filter(entry => !entry.native);
+    if (temporary.length) {
+      const sources = temporary.map(entry => entry.resource);
+      const urls = await racePreparation(scope, () => input.uploadTemporaryVideo!(sources, scope.signal));
+      if (!Array.isArray(urls) || urls.length !== sources.length) throw new TypeError("Temporary video upload count mismatch");
+      for (const [position, entry] of temporary.entries()) {
+        const url = videoGenerationMediaUrlSchema.parse(urls[position]);
+        if (!url.startsWith("https://")) throw new TypeError("Invalid hosted video URL");
+        dataUrls[entry.index] = url;
+      }
+    }
+    for (const { index, resource, native } of uploads) {
+      if (native) dataUrls[index] = await racePreparation(scope, () => input.upload!(resource, scope.signal));
     }
     assertVideoJsonBudget(input.build_json(dataUrls));
     return Object.freeze(dataUrls);
@@ -1094,12 +1128,15 @@ function validResolvedInput(
   protocol: DashScopeVideoProtocol,
   role: PreparedVideoInput["kind"],
   resolved: Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>,
+  hostedVideo: boolean,
 ): boolean {
-  const constraints = mediaConstraints(protocol, role);
+  const constraints = hostedVideo && protocol !== "dashscope-video-happywan"
+    ? { maxBytes: 100 * 1024 * 1024, mimeTypes: WAN27_VIDEO_MIME_TYPES }
+    : mediaConstraints(protocol, role);
   if (constraints === undefined) return false;
   return Number.isSafeInteger(resolved.size) &&
     resolved.size > 0 &&
-    resolved.size <= Math.min(MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, constraints.maxBytes) &&
+    resolved.size <= (hostedVideo || protocol === "dashscope-video-happywan" ? constraints.maxBytes : Math.min(MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, constraints.maxBytes)) &&
     resolved.size === resolved.grant.byte_length &&
     resolved.content_type === resolved.grant.content_type &&
     resolved.filename === resolved.grant.filename &&
@@ -1116,9 +1153,13 @@ function mediaConstraints(
   protocol: DashScopeVideoProtocol,
   role: PreparedVideoInput["kind"],
 ): { readonly maxBytes: number; readonly mimeTypes: ReadonlySet<string> } | undefined {
+  if (protocol === "dashscope-video-happywan") {
+    const kind = inputKind(role);
+    if (role === "first_clip" || role === "driving_audio") return undefined;
+    return { maxBytes: happyWanLocalMedia[kind].maxBytes, mimeTypes:new Set(happyWanLocalMedia[kind].mediaTypes as readonly string[]) };
+  }
   if(protocol==="token-plan-video-wan3"){
-    // Until a measured compressed-audio / HTTPS-video resolver is characterized,
-    // admit only canonical PCM WAV audio and the documented image Data URL route.
+    // Inline reference audio is measured from the canonical WAV payload.
     if(role==="reference_audio")return{maxBytes:15*1024*1024,mimeTypes:new Set(["audio/wav","audio/x-wav"])};
     if(["first_frame","last_frame","reference_image"].includes(role))return{maxBytes:MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES,mimeTypes:WAN27_IMAGE_MIME_TYPES};
     return undefined;
@@ -1207,6 +1248,7 @@ function dashScopeGenerationCanvasParameters(request: VideoGenerationRequest, pr
 }
 
 function tokenPlanCanvasParameters(request: VideoGenerationRequest): StrictJsonRecord {
+  if (request.source_media) return request.parameters;
   const canvas = commonVideoCanvases.find(([width, height]) => request.width === width && request.height === height);
   if (canvas === undefined) {
     // Other aspect ratios have model-specific pixel budgets rather than fixed short edges.
@@ -1237,24 +1279,25 @@ async function readResolvedInput(
 ): Promise<Uint8Array> {
   const iterable = await racePreparation(scope, () => resolved.grant.open(scope.signal));
   const iterator = iterable[Symbol.asyncIterator]();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for (;;) {
-    const next = await racePreparation(scope, () => iterator.next());
-    if (next.done) break;
-    if (!(next.value instanceof Uint8Array)) throw new TypeError();
-    total += next.value.byteLength;
-    if (total > resolved.size) throw new TypeError();
-    chunks.push(new Uint8Array(next.value));
-  }
-  if (total !== resolved.size) throw new TypeError();
-  const bytes = new Uint8Array(total);
+  const bytes = new Uint8Array(resolved.size);
   let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
+  let finished = false;
+  try {
+    for (;;) {
+      const next = await racePreparation(scope, () => iterator.next());
+      if (next.done) {
+        finished = true;
+        break;
+      }
+      if (!(next.value instanceof Uint8Array) || next.value.byteLength > bytes.length - offset) throw new TypeError();
+      bytes.set(next.value, offset);
+      offset += next.value.byteLength;
+    }
+    if (offset !== bytes.length) throw new TypeError();
+    return bytes;
+  } finally {
+    if (!finished && iterator.return) void Promise.resolve().then(() => iterator.return!()).catch(() => {});
   }
-  return bytes;
 }
 
 function assertVideoJsonBudget(value: StrictJsonRecord): void {

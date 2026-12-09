@@ -1,4 +1,4 @@
-import {shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
+import {hasReferenceVideo, referenceVideoMotionGuidance, happyWanMotionGuidance, hasHappyWanVideo, shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
 import {projectCreationTool} from "./creation-tool-projection.js";
 import {creationAudioSources,type AudioSources} from "./creation-audio-bindings.js";
 import {canAdjustAudioRange,canReplaceDialogueRange} from "./creation-dialogue-range.js";
@@ -208,6 +208,8 @@ function creationInstructions(turn: CreationTurnV2): string {
     frameRateMention.test(turn.current_user_request?.text ?? "") || turn.messages.some(message => message.role === "user" && frameRateMention.test(message.text));
   const retainedProviderFeedback = turn.planning_feedback?.code === "provider_error" && turn.planning_feedback.diagnostic.planning_feedback;
   return [baseInstructions, ...(!approved || approved === "standard" ? [standardDirectVideoGuidance] : []),
+    ...((!approved || approved === "image-to-video") && execution?.capability_catalog.some(hasHappyWanVideo) ? [happyWanMotionGuidance] : []),
+    ...((!approved || approved === "image-to-video") && execution?.capability_catalog.some(hasReferenceVideo) ? [referenceVideoMotionGuidance] : []),
     ...(showDrama ? [shortDramaDialogueGuidance] : []),
     ...(turn.series_episode_baselines?.length ? ["series_episode_baselines lists the latest successfully rendered creative version of each episode. Use its exact work and output when describing the current cut; the separate approved delivery can still point to an earlier version. Preserve the edits in these versions unless the user requests a change."] : []),
     ...(turn.document.work_kind === "series" ? [seriesAudioGuidance,

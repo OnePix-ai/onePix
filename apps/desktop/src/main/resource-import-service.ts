@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { lstat, open, type FileHandle } from "node:fs/promises";
 import { basename, extname, isAbsolute, normalize } from "node:path";
 
-import { type ResourceRef, taskIdSchema } from "@onepix/domain";
+import { videoSourceImportPolicy, type VideoSourceImportPurpose, type ResourceRef, taskIdSchema } from "@onepix/domain";
 import {
   StorageFailure,
   type TaskResourceImportSource,
@@ -18,6 +18,7 @@ export interface ResourceImportStore {
     taskId: string,
     source: TaskResourceImportSource,
     signal?: AbortSignal,
+    purpose?: VideoSourceImportPurpose,
   ): Promise<ResourceRef>;
   remove(taskId: string): Promise<void>;
 }
@@ -92,6 +93,20 @@ const singleResourceDescriptors: Readonly<Record<
   }),
 });
 
+function motionDescriptor(kind: SingleResourceKind, purpose: VideoSourceImportPurpose): SingleResourceDescriptor | undefined {
+  const policy = videoSourceImportPolicy(purpose, kind);
+  if (!policy) return undefined;
+  const source = singleResourceDescriptors[kind];
+  const formats: Record<string, string> = { ...source.mediaTypes };
+  if (kind === "image") Object.assign(formats, {
+    ".gif": "image/gif", ".bmp": "image/bmp", ".heic": "image/heic", ".heif": "image/heif",
+    ".tif": "image/tiff", ".tiff": "image/tiff",
+  });
+  const allowed: readonly string[] = policy.mediaTypes;
+  const mediaTypes = Object.fromEntries(Object.entries(formats).filter(([, mime]) => allowed.includes(mime)));
+  return { mediaTypes, extensions: Object.keys(mediaTypes).map(ext => ext.slice(1)), name: source.name };
+}
+
 const assetMediaTypes = new Map<string, {
   readonly kind: SelectedAsset["kind"];
   readonly mediaType: string;
@@ -128,11 +143,12 @@ export class ResourceImportService {
     taskIdValue: string,
     kind: SingleResourceKind,
     signal: AbortSignal = new AbortController().signal,
+    purpose?: VideoSourceImportPurpose,
   ): Promise<SelectedResource | undefined> {
     throwIfAborted(signal);
     const taskId = taskIdSchema.parse(taskIdValue);
     const descriptor: SingleResourceDescriptor | undefined =
-      singleResourceDescriptors[kind];
+      purpose ? motionDescriptor(kind, purpose) : singleResourceDescriptors[kind];
     if (descriptor === undefined) throw new StorageFailure();
     const result = await this.#dependencies.dialog.showOpenDialog({
       filters: [{
@@ -163,6 +179,7 @@ export class ResourceImportService {
         taskId,
         opened.source,
         signal,
+        ...(purpose ? [purpose] as const : []),
       );
       throwIfAborted(signal);
       return Object.freeze({ displayName, resource });
@@ -179,11 +196,13 @@ export class ResourceImportService {
   async selectAssets(
     taskIdValue: string,
     signal: AbortSignal = new AbortController().signal,
+    purpose?: "qwen-vision",
   ): Promise<readonly SelectedAsset[] | undefined> {
     return this.#selectMultiple(
       taskIdValue,
       { extensions: assetExtensions, name: "Images and videos" },
       signal,
+      purpose,
     );
   }
 
@@ -210,6 +229,7 @@ export class ResourceImportService {
     taskIdValue: string,
     descriptor: { readonly extensions: readonly string[]; readonly name: string },
     signal: AbortSignal,
+    purpose?: "qwen-vision",
   ): Promise<readonly SelectedAsset[] | undefined> {
     throwIfAborted(signal);
     const taskId = taskIdSchema.parse(taskIdValue);
@@ -261,6 +281,7 @@ export class ResourceImportService {
           taskId,
           opened[index]!.source,
           signal,
+          ...(purpose && ["video/mp4", "video/quicktime"].includes(input.descriptor.mediaType) ? [purpose] as const : []),
         );
         throwIfAborted(signal);
         if (resourceIds.has(resource.id) || resource.task_id !== taskId) {

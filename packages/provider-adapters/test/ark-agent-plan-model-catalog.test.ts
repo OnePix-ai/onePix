@@ -5,6 +5,16 @@ import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
 
 const profile = () => ({ ...createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" }), model_catalog_credential_ref: "credential_01j00000000000000000000001" });
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+it("refreshes the exact multimodal GLM-5.4 model while keeping unreviewed variants pending", () => {
+  const current = profile();
+  const previous = { ...current, models: [arkAgentPlanManualModelDescriptor("glm-5.4", "text")] };
+  const rows = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: "glm-5.4" }, { ModelID: "glm-5.4-future" }] }), previous);
+  const known = rows.find(row => row.model_id === "glm-5.4");
+  expect(known).toMatchObject({ verified: true, capabilities: ["text", "vision"], input_modalities: ["text", "image"], output_modalities: ["text", "json"], context_window_tokens: 1_024_000 });
+  expect(known).toEqual(current.models.find(row => row.model_id === "glm-5.4"));
+  expect(rows.find(row => row.model_id === "glm-5.4-future")).toMatchObject({ catalog_status: "pending", capabilities: [] });
+});
+
 it("reads the complete official Edition catalog with its separate signing credential without a chat request", async () => {
   const requests: ProviderHttpRequestInput[] = [], current = profile(), clock = { now: () => 1000, setTimeout: () => 1, clearTimeout() {} };
   const client = new ArkAgentPlanModelCatalogClient(current, { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"a".repeat(64)}`, http: { request: async request => { requests.push(request); return { status: 200, headers: {}, body: bytes({ Result: { Datas: [{ ModelID: "future-unknown" }, { ModelID: current.models[0]!.model_id }] } }) }; } } });

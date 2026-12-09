@@ -1,3 +1,4 @@
+import { readTemporaryVideoHostingEnabled } from "./internal/main/temporary-media-hosting.js";
 import {ManagedAssetStorage} from "./internal/shared/managed-asset-storage.js";
 import {NativeCreationFileReferences} from "./internal/main/creation-file-references.js";
 import {NativeSourceClient} from "./internal/native-fs-guard/source-client.js";
@@ -150,7 +151,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  const production = () => createCliProductionPorts({
   host, credentials, canRender: () => renderer?.available() ?? Promise.resolve(false),
  });
- const cliWorkspace = createCliWorkspace({files:files!,fileReferences:fileReferences!,projectService,host});
+ const cliWorkspace = createCliWorkspace({temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host});
 
  return {
   async execute(command:CreationCliRequest,sourceSignal?:AbortSignal){

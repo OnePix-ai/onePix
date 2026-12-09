@@ -1,4 +1,7 @@
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { existsSync } from "node:fs";
 import {
   access,
@@ -789,7 +792,7 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
   });
 
   it.runIf(hasAuditedRuntime)(
-    "materializes a real PNG and MP4 with the audited runtime and default supervisor",
+    "materializes real PNG, MP4 and QuickTime MOV with the audited runtime and default supervisor",
     async () => {
       const utilityRoot = await mkdtemp(join(tmpdir(), "onepix-local-media-real-"));
       roots.push(utilityRoot);
@@ -847,11 +850,24 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
         },
       }, context);
       const runtime = await runtimePromise;
+      const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-quicktime-fixture-"));
+      roots.push(fixtureRoot);
+      const movPath = join(fixtureRoot, "reference.mov");
+      const inputPath = fileURLToPath(new URL("../../../tests/fixtures/media/input.mp4", import.meta.url));
+      await promisify(execFile)(runtime.ffmpegPath, ["-nostdin", "-v", "error", "-i", inputPath, "-c", "copy", movPath]);
+      const movBytes = new Uint8Array(await readFile(movPath));
+      const mov = await materializer.materialize({
+        bytes: movBytes, expectedMime: "video/quicktime",
+        output: {id:"art_01j00000000000000000000002",kind:"video",schema_version:1,task_id:taskId},
+      },context);
+      expect(mov.mimeType).toBe("video/quicktime");
+      expect(mov.durationSeconds).toBeCloseTo(video.durationSeconds!, 1);
+      expect(stored[2]).toEqual(movBytes);
 
       expect(image).toMatchObject({ height: 1, kind: "image", width: 1 });
       expect(video).toMatchObject({ kind: "video" });
       expect(video.durationSeconds).toBeGreaterThan(0);
-      expect(stored).toHaveLength(2);
+      expect(stored).toHaveLength(3);
       expect(runtime).toMatchObject({
         ffmpegPath: auditedFfmpegPath,
         ffprobePath: auditedFfprobePath,
@@ -865,4 +881,17 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
     },
     30_000,
   );
+});
+
+it("stores a verified QuickTime container as MOV", async () => {
+  const fixture = await setup({ run: async () => ({ exitCode: 0, ok: true, stderr: "", stdout: videoProbe(4) }) });
+  const source = await readFile(new URL("../../../tests/fixtures/media/input.mp4", import.meta.url));
+  source.write("qt  ", 8, "ascii");
+  const result = await fixture.materializer.materialize({
+    bytes: new Uint8Array(source),
+    expectedMime: "video/quicktime",
+    output: { id: "art_01j00000000000000000000000", kind: "video", schema_version: 1, task_id: taskId },
+  }, { correlationId: "correlation_01j00000000000000000000000", signal: new AbortController().signal });
+  expect(result).toMatchObject({ mimeType: "video/quicktime", durationSeconds: 4 });
+  expect(fixture.puts[0]?.path).toMatch(/\.mov$/);
 });

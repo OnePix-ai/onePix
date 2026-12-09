@@ -126,6 +126,7 @@ export interface UtilityDirectMediaOutputRetrieval {
     | "image/png"
     | "image/webp"
     | "video/mp4"
+    | "video/quicktime"
     | "video/webm";
 }
 

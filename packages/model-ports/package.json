@@ -14,6 +14,7 @@
     "./image-configuration": "./src/generation/image-configuration.ts",
     "./provider-snapshot-id": "./src/provider/snapshot-id.ts",
     "./provider-capability-evidence": "./src/provider/capability-evidence.ts",
+    "./temporary-video-upload-failures": "./src/provider/temporary-video-upload-failures.ts",
     "./provider-failure": "./src/provider/failure.ts",
     "./provider-request-timeouts": "./src/provider/request-timeouts.ts",
     "./text-output-diagnostic": "./src/generation/output-diagnostic.ts"

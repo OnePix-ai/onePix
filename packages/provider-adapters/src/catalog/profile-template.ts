@@ -1,3 +1,4 @@
+import { isBailianMediaOrigin } from "@onepix/model-ports";
 import {
   isExactSingleLabelHttpsOrigin,
   manualProviderModelTypeSchema,
@@ -269,8 +270,11 @@ function matchesTemplateEndpoint(
   endpoint: ProviderEndpoint,
   template: ProviderTemplate,
 ): boolean {
-  const canonical = template.profile_defaults.endpoint;
   if (endpoint.proxy !== null && !providerTemplateSupportsProxy(template)) return false;
+  if (template.editable_fields.some(field => field.kind === "origin" && field.endpoint_policy === "bailian-media")) {
+    return endpoint.kind === "https" && isBailianMediaOrigin(endpoint.origin);
+  }
+  const canonical = template.profile_defaults.endpoint;
   const suffixPolicy = singleLabelHttpsSuffixPolicy(template);
   if (suffixPolicy !== undefined) {
     return endpoint.kind === "https" &&
@@ -368,7 +372,11 @@ function matchesTemplateModels(
         }
       }
       const expected = known.get(model.model_id);
-      return expected !== undefined && sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
+      if (!expected) return false;
+      const arkVideo = ["volcengine-ark", "volcengine-agent-plan"].includes(template.provider_id) &&
+        expected.capabilities.includes("video") && expected.input_modalities.includes("video") && !model.input_modalities.includes("video");
+      const pinned = arkVideo ? { ...expected, input_modalities: expected.input_modalities.filter(kind => kind !== "video") } : expected;
+      return sameJson(withoutModelEvidence(model), withoutModelEvidence(pinned));
     });
   }
 

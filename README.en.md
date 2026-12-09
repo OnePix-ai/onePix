@@ -46,6 +46,30 @@ For model setup, creation parameters, and a step-by-step short drama tutorial, s
 
 The CLI uses credentials saved locally by onePix. Agent tasks can inherit global model settings or select their own models. The Skill points users to onePix Settings when setup is missing. [Command examples and supported workflows](docs/agent-planning.md#third-party-agent-skill)
 
+## Supported providers and models
+
+| Provider | Models (examples) |
+| --- | --- |
+| Alibaba Cloud Model Studio | `happywan`, `happywan-prime`, `happywan-prime-us`, `qwen3.8-max`, `wan2.7-image-pro`, `wan2.7-i2v`, `wan2.7-r2v`, `wan2.7-videoedit` |
+| Alibaba Cloud Token Plan (Personal) | `happywan`, `wan3.0-video`, `qwen3.8-max`, `qwen-image-3.0-pro`, `qwen-audio-3.0-tts-plus`, `qwen-audio-3.0-asr-flash` |
+| Volcengine Ark | `doubao-seedream-5-0-260128`, `doubao-seedance-2-0-260128`, text endpoints |
+| Volcengine Ark Agent Plan (Personal and Enterprise) | `glm-5.4`, `doubao-seed-2.1-pro`, `doubao-seedream-5.5`, `doubao-seedance-2.0`, `doubao-seedance-2.5`, `doubao-seed-tts-2.0`, `doubao-seed-asr-2.0` |
+| OpenAI | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, text models in the account catalog |
+| Kling | `kling-v3`, `kling-v2-6` |
+| WaveSpeed | `wavespeed-ai/longcat-avatar-1.5/multi`, `wavespeed-ai/infinitetalk/multi` |
+| Google Gemini | `gemini-3.1-flash-tts-preview`, text models in the account catalog |
+| MiniMax | `speech-2.8-hd`, text models in the account catalog |
+| Xiaomi MiMo | `mimo-v2.5-tts`, text models in the account catalog |
+| Microsoft Azure | `azure-neural-tts`, Azure OpenAI model deployments |
+| Microsoft Edge | `edge-read-aloud` |
+| ElevenLabs | `eleven_multilingual_v2` |
+| SiliconFlow | `fnlp/MOSS-TTSD-v0.5` |
+| Chatterbox | `chatterbox` |
+| AiHubMix, DeepSeek, Groq, Moonshot AI, Pollinations, xAI | Text models in each provider’s account catalog |
+| AIMLAPI, Alibaba Qwen, Cloudflare Workers AI, EvoLink, ModelScope | Text models by provider model ID |
+| OpenAI-compatible endpoints, Ollama, LiteLLM Proxy, OneAPI | Models configured on the endpoint |
+| ComfyUI, RunningHub | Models used by the workflow |
+
 ## Development
 
 ### Requirements for building from source

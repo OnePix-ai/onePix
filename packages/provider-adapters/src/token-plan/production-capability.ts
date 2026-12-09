@@ -1,3 +1,4 @@
+import { happyWanProductionCapability } from "../dashscope/happywan-production.js";
 import {imageGenerationConstraintsSchema,productionCapabilitySchema,type ImageGenerationConstraints,type ModelDescriptor,type ProductionCapabilityV1} from "@onepix/model-ports";
 import {canonicalProviderJson} from "../core/canonical-json.js";
 import {listTokenPlanReviewedModelDescriptors} from "./catalog.js";
@@ -12,6 +13,7 @@ const protocolIdentity=(model:ModelDescriptor)=>({adapter:model.adapter,provider
 export function tokenPlanProductionModel(model:ModelDescriptor):ProductionModel|undefined{
  const reviewed=listTokenPlanReviewedModelDescriptors().find(row=>row.model_id===model.model_id);
  if(!model.verified||!reviewed||canonicalProviderJson(protocolIdentity(model))!==canonicalProviderJson(protocolIdentity(reviewed)))return undefined;
+ if (model.model_id === "happywan") return {capability: happyWanProductionCapability(model.adapter, model.model_id, model.version)};
  const identity={schema_version:1 as const,mapping_version:"production-routes-1" as const,adapter:model.adapter,model_id:model.model_id,model_version:model.version};
  if(model.model_id==="wan3.0-video")return{capability:productionCapabilitySchema.parse({...identity,capability:"video",routes:[{id:"first-frame",output_sizes:[{width:1920,height:1080},{width:1080,height:1920},{width:1280,height:720},{width:720,height:1280}],subjects:[...subjects],inputs:[{role:"first_frame",min:1,max:1,media_types:mime,max_bytes:16*MiB,streaming:false}],max_total_bytes:16*MiB,reference_derivation:false,lip_sync:"none",duration_parameter:"duration",duration_seconds:Array.from({length:29},(_,index)=>index+2)}]})};
  const qwen=model.model_id==="qwen-image-3.0-pro",wan=model.model_id==="wan2.7-image"||model.model_id==="wan2.7-image-pro";

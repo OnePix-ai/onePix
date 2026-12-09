@@ -14,7 +14,7 @@ import {creationModelFixture} from "./creation-model-fixture.js";
 import {installCleanupNativeEvidence,runCleanupOwnerOperation} from "../../../../tests/support/configuration-cleanup-native-evidence.js";
 const clock={now:()=>new Date("2026-10-19T00:00:00.000Z")},forbidden=():never=>{throw Error("Unrelated effect");};
 
-it.each([["speech",false],["image",false],["video",false],["speech",true],["speech","overlap"]] as const)("restores only ledger-proven cached %s through a fresh host and result parser (canonical speech=%s)",async (capability,canonical)=>{
+it.each([["speech",false],["image",false],["video",false],["video","mov"],["speech",true],["speech","overlap"]] as const)("restores only ledger-proven cached %s through a fresh host and result parser (canonical speech=%s)",async (capability,canonical)=>{
  const evidence=await installCleanupNativeEvidence(`original-artifact-${capability}`);
  await runCleanupOwnerOperation(evidence,async signal=>{
   const root=evidence.path,tasksRoot=join(root,"tasks"),tasks=new FsTaskStore(tasksRoot),workspaces=new FsTaskWorkspaceStore(tasksRoot),metadata=new FileTaskSessionStore(root),resources=new TaskResourceStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock);
@@ -29,12 +29,18 @@ it.each([["speech",false],["image",false],["video",false],["speech",true],["spee
   const allEntered=new Promise<void>(resolve=>{begin=resolve;}),allWritten=new Promise<void>(resolve=>{finish=resolve;});
   const publish=async()=>{const sequence=++dispatches;if(overlap){if(dispatches===2)begin();await allEntered;}
    const kind=capability==="speech"?"audio":capability,id=canonical?`art_${String(sequence).padStart(26,"0")}`:`art_${(freshDuplicate?"b":"a").repeat(26)}`;
-   const extension={speech:"wav",image:"png",video:"mp4"}[capability];
+   const extension=canonical==="mov"?"mov":{speech:"wav",image:"png",video:"mp4"}[capability];
    const canonicalPath=`${capability==="speech"?"speech":"media"}/${id}.${extension}`;
    const path=capability==="speech"&&!canonical?`assets/${freshDuplicate?`fresh-${sequence}`:"original"}.wav`:canonicalPath;
    const record=await artifacts.put({task_id:taskId,kind,path,bytes:new Uint8Array([1,2,3,4])}),artifact=artifactRefSchema.parse({schema_version:1,task_id:taskId,id,kind,digest:record.sha256});
    if(overlap){if(++writes===2)finish();await allWritten;}
    const adapter=snapshot.profiles[0]!.models[0]!.adapter;
+   if(canonical==="mov"){
+    const frameId=`art_${"f".repeat(26)}`;
+    const frame=await artifacts.put({task_id:taskId,kind:"image",path:`media/${frameId}.jpg`,bytes:new Uint8Array([255,216,255,217])});
+    return {adapter,artifact,diagnostics:[],task_id:taskId,width:32,height:32,mime_type:"video/quicktime",duration_seconds:1,
+      last_frame:artifactRefSchema.parse({schema_version:1,task_id:taskId,id:frameId,kind:"image",digest:frame.sha256})};
+   }
    abortAfterPublish?.abort();
    return capability==="speech"?{adapter,artifact,diagnostics:[],duration_seconds:1,channels:1,sample_rate:24000,format:"wav" as const}:{adapter,artifact,diagnostics:[],task_id:taskId,width:32,height:32,mime_type:capability==="image"?"image/png":"video/mp4",...(capability==="video"?{duration_seconds:1}:{})};};
   const freshHost=(invalidStore?:"bytes"|"ambiguous")=>{
@@ -50,6 +56,13 @@ it.each([["speech",false],["image",false],["video",false],["speech",true],["spee
   const request={task_id:taskId,correlation_id:`correlation_${"a".repeat(26)}`,selection};
   const call=async(host:ReturnType<typeof freshHost>,correlation=request.correlation_id,active=signal)=>capability==="speech"?host.services.assets.synthesizeSpeech({...request,correlation_id:correlation,text:"Original",voice:"original",speed:1,format:"wav",budget:{max_duration_seconds:60,max_text_characters:1000}},active):capability==="image"?host.visual.generateImage({...request,correlation_id:correlation,prompt:"Original",width:32,height:32,inputs:[],parameters:{}},active):host.visual.generateVideo({...request,correlation_id:correlation,prompt:"Original",width:32,height:32,inputs:[],parameters:{}},active);
   const first=freshHost(),pair=overlap?await Promise.all([call(first),call(first,`correlation_${"b".repeat(26)}`)]):[await call(first)],original=pair[0]!,admission=(await entry.originalAdmission(taskId))!,before=(await entry.sessions.get(admission.task_session_id))!;
+  if(canonical==="mov"){
+   const restarted=freshHost();
+   expect(await call(restarted)).toEqual(original);
+   expect(original).toMatchObject({last_frame:{kind:"image",task_id:taskId}});
+   expect(dispatches).toBe(1);
+   return;
+  }
   if(canonical){
    const correlation=`correlation_${"b".repeat(26)}`,second=pair[1]??await call(first,correlation);
    expect(second.artifact.digest).toBe(original.artifact.digest);expect(second.artifact.id).not.toBe(original.artifact.id);

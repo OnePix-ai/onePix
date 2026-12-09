@@ -8,6 +8,7 @@ import {
   type DirectMediaParameterValidator,
 } from "../direct-media/parameters.js";
 import { parseAssistantJsonText } from "../core/provider-json.js";
+import { happyWanVideoParameters, isHappyWanModelId } from "./happywan.js";
 
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const MAX_PROVIDER_JSON_DEPTH = 64;
@@ -111,6 +112,7 @@ const wan27VideoEditParameters = createDirectMediaParameterValidator({
 export function dashScopeVideoParameterValidator(
   modelId: string,
 ): DirectMediaParameterValidator | undefined {
+  if (isHappyWanModelId(modelId)) return happyWanVideoParameters;
   switch (modelId) {
     case "wan2.6-i2v": return legacyVideoParameters;
     case "wan2.7-i2v":
@@ -279,6 +281,7 @@ export const dashScopeVideoAsyncPollResponseSchema = z.object({
       code: z.union([z.null(), z.literal("")]).optional(),
       model: z.unknown().optional(),
       video_url: z.string().min(1).max(8_192),
+      last_frame_url: z.unknown().optional(),
     }),
     z.object({ task_id: videoTaskId, task_status: z.literal("FAILED"), code: z.unknown().optional() }),
     z.object({ task_id: videoTaskId, task_status: z.enum(["CANCELED", "UNKNOWN"]) }),

@@ -1,9 +1,13 @@
 import {
   capabilitySelectionSchema,
+  isHappyWanSelection,
+  motionMediaKind,
   imageToVideoInputSchema,
   type ImageToVideoInputV2,
 } from "@onepix/application";
 import {
+  videoGenerationSourceMediaSchema,
+  videoSourceRolesForSelection,
   artifactRefSchema,
   relativeArtifactPathSchema,
   resourceRefSchema,
@@ -16,6 +20,7 @@ import { standardProviderSnapshotTraceSchema } from "../standard/contracts.js";
 
 const intendedVideoId = `art_${"0".repeat(24)}vi`;
 const intendedVideoPath = "video/final.mp4";
+const intendedMovPath = "video/final.mov";
 const checkpoints = new Set([0, 10, 20, 85, 95, 100]);
 
 export const imageToVideoResolvedCapabilitySchema = z.object({
@@ -118,6 +123,7 @@ function matchesIntended(
 
 export function createImageToVideoIntendedVideo(
   taskIdValue: string,
+  format: "mp4" | "mov" = "mp4",
 ): ImageToVideoIntendedVideo {
   const taskId = taskIdSchema.parse(taskIdValue);
   return deepFreeze(imageToVideoIntendedVideoSchema.parse({
@@ -127,12 +133,30 @@ export function createImageToVideoIntendedVideo(
       schema_version: 1,
       task_id: taskId,
     },
-    path: intendedVideoPath,
+    path: format === "mov" ? intendedMovPath : intendedVideoPath,
   }));
+}
+
+export function motionOutputFormat(input: ImageToVideoInputV2): "mp4" | "mov" {
+  return isHappyWanSelection(input.selection) && input.parameters.output_format === "mov" ? "mov" : "mp4";
+}
+
+const lastFrameSchema = artifactRefSchema.refine(value => value.kind === "image", "Expected a last-frame image");
+
+export function motionResultFacts(input: ImageToVideoInputV2) {
+  if (input.media !== undefined) {
+    const imageInputs = input.media.filter(item => motionMediaKind(item.kind) === "image");
+    const first = imageInputs[0];
+    return { first_image: first && "resource" in first ? first.resource : null,
+      selected_image_count: imageInputs.length, ignored_image_count: 0,
+      media_roles: input.media.map(item => item.kind) };
+  }
+  return { first_image: input.images[0]!, selected_image_count: input.images.length, ignored_image_count: input.images.length - 1 };
 }
 
 export const imageToVideoContextSchema = z.object({
   candidate: artifactRefSchema.nullable(),
+  last_frame: lastFrameSchema.optional(),
   final_video: imageToVideoMeasuredPublishedVideoSchema.nullable(),
   input: imageToVideoInputSchema,
   intended: imageToVideoIntendedVideoSchema.nullable(),
@@ -169,7 +193,16 @@ export const imageToVideoContextSchema = z.object({
     }
   }
 
-  const expectedIntended = createImageToVideoIntendedVideo(value.task_id);
+  for (const [index, item] of (value.input.media ?? []).entries()) {
+    if ("resource" in item && item.resource.task_id !== value.task_id) context.addIssue({
+      code: "custom", message: "Input must belong to the task", path: ["input", "media", index],
+    });
+  }
+  if ((value.last_frame !== undefined) !== (completed >= 85 && isHappyWanSelection(value.input.selection) && value.input.parameters.return_last_frame === true) ||
+      value.last_frame && value.last_frame.task_id !== value.task_id) {
+    context.addIssue({code:"custom", message:"Last frame does not match its generation request", path:["last_frame"]});
+  }
+  const expectedIntended = createImageToVideoIntendedVideo(value.task_id, motionOutputFormat(value.input));
   const validIntended = completed === 0
     ? value.intended === null
     : value.intended !== null &&
@@ -247,7 +280,9 @@ export const imageToVideoContextSchema = z.object({
 
 export const imageToVideoOutputSchema = z.object({
   final_video: imageToVideoMeasuredPublishedVideoSchema,
-  first_image: resourceRefSchema,
+  first_image: resourceRefSchema.nullable(),
+  media_roles: z.array(videoGenerationSourceMediaSchema.options[0].shape.kind).max(70).optional(),
+  last_frame: lastFrameSchema.optional(),
   ignored_image_count: z.number().int().min(0).max(15),
   pipeline: z.object({
     id: z.literal("image-to-video"),
@@ -255,19 +290,23 @@ export const imageToVideoOutputSchema = z.object({
   }).strict(),
   prompt: outputPromptSchema,
   schema_version: z.literal(1),
-  selected_image_count: z.number().int().min(1).max(16),
+  selected_image_count: z.number().int().min(0).max(50),
   selection: capabilitySelectionSchema,
   task_id: taskIdSchema,
   warnings: warningsSchema,
 }).strict().superRefine((value, context) => {
-  if (value.first_image.task_id !== value.task_id) {
+  if ((value.media_roles === undefined || value.media_roles.length === 0) && !value.prompt.trim()) {
+    context.addIssue({ code: "custom", message: "A prompt or source media is required", path: ["prompt"] });
+  }
+  if (value.first_image && value.first_image.task_id !== value.task_id || value.last_frame && value.last_frame.task_id !== value.task_id) {
     context.addIssue({
       code: "custom",
       message: "First image must belong to the task",
       path: ["first_image"],
     });
   }
-  if (value.ignored_image_count !== value.selected_image_count - 1) {
+  if (value.media_roles === undefined ? (!value.first_image || value.selected_image_count > 16 || value.ignored_image_count !== value.selected_image_count - 1) :
+      ((!videoSourceRolesForSelection(value.selection).length || value.media_roles.some(role => !videoSourceRolesForSelection(value.selection).includes(role))) || value.ignored_image_count !== 0 || value.selected_image_count !== value.media_roles.filter(role => motionMediaKind(role) === "image").length)) {
     context.addIssue({
       code: "custom",
       message: "Ignored image count must match selected image count",
@@ -277,7 +316,7 @@ export const imageToVideoOutputSchema = z.object({
   if (
     value.final_video.artifact.id !== intendedVideoId ||
     value.final_video.artifact.task_id !== value.task_id ||
-    value.final_video.path !== intendedVideoPath
+    (value.final_video.path !== intendedVideoPath && !(isHappyWanSelection(value.selection) && value.final_video.path === intendedMovPath))
   ) {
     context.addIssue({
       code: "custom",

@@ -10,6 +10,7 @@ import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   listProviderTemplates,
+  tokenPlanManualModelDescriptor,
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
@@ -20,6 +21,8 @@ import {
   PersistentProviderSettingsService,
   reconstructEditableProfile,
 } from "../src/main/provider-settings-service.js";
+
+import { globalModelChoices } from "../src/renderer/src/features/settings/global-model-settings.js";
 
 const PROFILE_ID = "provider_profile_01j00000000000000000000000" as ProviderProfileId;
 
@@ -44,6 +47,39 @@ describe("saved built-in provider editability", () => {
       nextProfileId: () => PROFILE_ID,
       templateById: providerTemplateById,
     });
+
+  it.each([
+    ["dashscope-media", "https://dashscope.aliyuncs.com", []],
+    ["dashscope-media", "https://ws-test.cn-beijing.maas.aliyuncs.com", ["happywan", "happywan-prime"]],
+    ["dashscope-media", "https://ws-test.us-east-1.maas.aliyuncs.com", ["happywan", "happywan-prime", "happywan-prime-us"]],
+    ["aliyun-token-plan-personal", "https://token-plan.cn-beijing.maas.aliyuncs.com", []],
+  ] as const)("offers and saves only available direct HappyWan defaults on %s at %s", async (templateId, origin, expected) => {
+    const template = providerTemplateById(templateId);
+    const base = createProfileFromTemplate({ alias: "Video", profile_id: PROFILE_ID, template_id: templateId });
+    const profile = { ...base, enabled: true, credential_ref: `credential_${"a".repeat(26)}` as const,
+      endpoint: { kind: "https" as const, origin, proxy: null },
+      models: templateId === "aliyun-token-plan-personal" ? [tokenPlanManualModelDescriptor("happywan")] : base.models };
+    const selection = { profile_id: PROFILE_ID, provider_id: profile.provider_id, model_id: "happywan" };
+    const file = createAtomicFileAdapter(root, "providers.json");
+    const body = { schema_version: 6 as const, revision: 1, defaults: {}, agent_defaults: {}, profiles: [profile] };
+    await file.writeAtomic(new TextEncoder().encode(JSON.stringify(body)));
+    const service = await open(true);
+    const renderer = sanitizeProviderProfileForRenderer(profile, template);
+    expect(globalModelChoices([renderer], [template], "video").map(row => row.selection.model_id).filter(id => id.startsWith("happywan")).sort()).toEqual(expected);
+    const catalog = projectRendererCapabilityCatalog(createProviderConfigSnapshot({ ...body, defaults: { video: selection } }), []);
+    expect(catalog.entries.map(row => row.model_id).filter(id => id.startsWith("happywan")).sort()).toEqual(expected);
+    expect(catalog.defaults.video).toEqual(expected.length ? selection : undefined);
+    if (expected.length) {
+      const prepared = await service.prepareSetDefault({ model_id: "happywan", profile_id: PROFILE_ID, capability: "video" });
+      await service.commitPrepared(prepared.prepared_settings_id);
+      const change = await service.prepareUpdate({profile_id: PROFILE_ID, endpoint: {origin: "https://dashscope.aliyuncs.com"}});
+      await service.commitPrepared(change.prepared_settings_id);
+      expect(service.current().defaults.video).toBeUndefined();
+    } else {
+      await expect(service.prepareSetDefault({ profile_id: PROFILE_ID, model_id: "happywan", capability: "video" })).rejects.toMatchObject({ code: "PROVIDER_DEFAULT_INVALID" });
+      await expect(service.prepareSetGlobalModelSettings({ defaults: { video: selection }, agent_defaults: {} })).rejects.toMatchObject({ code: "PROVIDER_GLOBAL_MODEL_SETTINGS_INVALID" });
+    }
+  });
 
   it.each(["volcengine-agent-plan", "openai-compatible", "wavespeed"])("keeps the single %s timeout effective through create, update and reopen", async templateId => {
     const template = providerTemplateById(templateId), service = await open();
@@ -185,6 +221,7 @@ describe("saved built-in provider editability", () => {
     ["comfyui-local", "http://127.0.0.1:8288", "http://127.0.0.1:8388"],
     ["ollama", "http://127.0.0.1:11435", "http://127.0.0.1:11436"],
     ["oneapi", "http://127.0.0.1:3001", "https://oneapi.example"],
+    ["dashscope-media", "https://ws-test.cn-beijing.maas.aliyuncs.com", "https://ws-test.us-east-1.maas.aliyuncs.com"],
     ["azure-openai", "https://northwind.openai.azure.com", "https://northwind.services.ai.azure.com"],
     ["alibaba-qwen", "https://dashscope.aliyuncs.com", "https://dashscope-intl.aliyuncs.com"],
   ])("keeps the saved %s URL editable after reopen", async (templateId, firstOrigin, secondOrigin) => {
@@ -216,6 +253,9 @@ describe("saved built-in provider editability", () => {
     ["azure-openai", "https://northwind.openai.azure.com.evil.example"],
     ["azure-openai", "https://nested.northwind.openai.azure.com"],
     ["azure-openai", "http://northwind.openai.azure.com"],
+    ["dashscope-media", "https://token-plan.cn-beijing.maas.aliyuncs.com"],
+    ["dashscope-media", "https://ws-test.fake-region.maas.aliyuncs.com"],
+    ["dashscope-media", "https://ws-test.cn-beijing.maas.aliyuncs.com.example.org"],
     ["alibaba-qwen", "https://gateway.example"],
     ["openai", "https://gateway.example"],
   ])("rejects a forbidden %s origin %s", (templateId, origin) => {

@@ -278,6 +278,32 @@ function expectUnavailableState(action: () => unknown): void {
 }
 
 describe("ImmutableProviderRegistrySnapshot", () => {
+  it("exposes Token Plan HappyWan only on the originating interactive registry lease", () => {
+    const parameters = createDirectMediaParameterValidator({});
+    const entry = model({ parameter_schema: parameters.parameter_schema, model_id: "happywan", provider_id: "aliyun-token-plan", adapter: {id: "aliyun-token-plan", version: "1.0.0"}, capabilities: ["video"] });
+    const selected = selection(entry);
+    const config = snapshot([entry], {video: selected});
+    const port = { generate: async () => { throw new Error("not called"); } };
+    const binding = createDirectMediaModelBinding({ model: entry, parameters, profile_id: selected.profile_id, protocol: createDirectMediaProtocolBinding({
+      adapter: entry.adapter, capability: "video", input_roles: ["first_frame"], model_id: entry.model_id, model_version: entry.version,
+      operation: "token-plan-video", output_policy: "dashscope-managed", protocol: "dashscope-video-happywan", provider_id: entry.provider_id,
+      submission: "async-task", supports_cancel: true, version: "1.0.0",
+    }) });
+    const registry = build(config, [registration(entry, { createVideo: () => port, directMediaBindings: [binding] })]);
+    const direct = registry.retainForScope("direct");
+    const agent = registry.retainForScope("agent-interactive");
+    expect(direct.catalog).toEqual([]);
+    expect(direct.defaults.video).toBeUndefined();
+    expectCapabilityUnavailable(() => direct.resolveVideo(selected));
+    expect(agent.catalog[0]?.model.model_id).toBe("happywan");
+    expect(agent.resolveVideo(selected)).toBe(port);
+    const retained = agent.retain();
+    agent.release();
+    expect(retained.resolveVideo(selected)).toBe(port);
+    retained.release();
+    direct.release();
+  });
+
   it("does not expose removed realtime speech resolution on registries or retained scopes", () => {
     const registry = build(snapshot([model()]));
     const direct = registry.retainForScope("direct");

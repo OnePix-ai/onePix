@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { ArtifactStore } from "@onepix/application";
-import { previewMediaExtensions, previewRefSchema, type ArtifactRef } from "@onepix/domain";
+import { previewMediaExtensions, previewRefSchema, videoTypeFromSignature, type ArtifactRef } from "@onepix/domain";
 type PreviewMediaType = keyof typeof previewMediaExtensions;
 export function creationPreviewMediaType(kind: ArtifactRef["kind"], bytes: Buffer): PreviewMediaType | undefined {
   const riff = bytes.toString("ascii", 0, 4) === "RIFF";
@@ -11,7 +11,7 @@ export function creationPreviewMediaType(kind: ArtifactRef["kind"], bytes: Buffe
     if (riff && bytes.toString("ascii", 8, 12) === "WEBP") return "image/webp";
     return undefined;
   }
-  if (kind === "video") return ftyp ? "video/mp4" : undefined;
+  if (kind === "video") return videoTypeFromSignature(bytes);
   if (riff && bytes.toString("ascii", 8, 12) === "WAVE") return "audio/wav";
   if (ftyp) return "audio/mp4";
   if (bytes.toString("ascii", 0, 3) === "ID3" || bytes[0] === 255 && ((bytes[1] ?? 0) & 224) === 224) return "audio/mpeg";

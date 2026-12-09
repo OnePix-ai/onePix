@@ -124,7 +124,7 @@ function dashScopeTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     capabilities: ["vision", "image", "video"],
     display_name: "DashScope Direct Media",
-    editable_fields: EDITABLE_EXECUTION_LIMITS,
+    editable_fields: [...EDITABLE_EXECUTION_LIMITS, { kind: "origin", name: "origin", endpoint_policy: "bailian-media" }],
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
     model_catalog: { max_models: 10_000, mode: "manual", descriptor_source: "pinned" },
     profile_defaults: {
@@ -704,7 +704,7 @@ function volcengineArkTemplate(): ProviderTemplate {
           "doubao-seedance-2-0-260128",
           "260128",
           "video",
-          ["text", "image"],
+          ["text", "image", "video"],
           ["video"],
           seedanceVideoParameterValidator.parameter_schema,
           true,

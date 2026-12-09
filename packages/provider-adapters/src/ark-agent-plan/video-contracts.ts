@@ -1,21 +1,21 @@
 import type { DirectVideoConfiguration } from "@onepix/model-ports";
 import { createDirectMediaParameterValidator } from "../direct-media/parameters.js";
 
-const seedance2 = { modern: false, maxImages: 9, maxAudio: 3, maxDuration: 15 };
-const seedance25 = { modern: true, maxImages: 30, maxAudio: 10, maxDuration: 30 };
+const seedance2 = { modern: false, maxImages: 9, maxVideos: 3, maxAudio: 3, maxDuration: 15 };
+const seedance25 = { modern: true, maxImages: 30, maxVideos: 10, maxAudio: 10, maxDuration: 30 };
 const standardResolutions = ["480p", "720p"] as const;
 const hdResolutions = [...standardResolutions, "1080p"] as const;
 const seedance2Compact = { ...seedance2, resolutions: standardResolutions };
 const definitions = {
   "doubao-seedance-2.5": { ...seedance25, resolutions: hdResolutions },
   "doubao-seedance-2.5-flash": {
-    ...seedance25, maxImages: 10, maxAudio: 5, resolutions: standardResolutions,
+    ...seedance25, maxImages: 10, maxVideos: 5, maxAudio: 5, resolutions: standardResolutions,
   },
   "doubao-seedance-2.0": { ...seedance2, resolutions: [...hdResolutions, "4k"] },
   "doubao-seedance-2.0-fast": seedance2Compact,
   "doubao-seedance-2.0-mini": seedance2Compact,
 } as const;
-const manualDefinition = { modern: true, maxImages: 0, maxAudio: 0, maxDuration: 12, resolutions: ["720p"] } as const;
+const manualDefinition = { modern: true, maxImages: 0, maxVideos: 0, maxAudio: 0, maxDuration: 12, resolutions: ["720p"] } as const;
 
 export const agentPlanVideoModelIds = Object.keys(definitions);
 
@@ -29,8 +29,11 @@ export function agentPlanVideoDurations(modelId: string, manual = false) {
   return Array.from({ length: agentPlanVideoModelDefinition(modelId, manual).maxDuration - 3 }, (_, index) => index + 4);
 }
 
-export function agentPlanVideoInputRoles(manual = false): readonly ("first_frame" | "last_frame" | "reference_image" | "reference_audio")[] {
-  return manual ? ["first_frame"] : ["first_frame", "last_frame", "reference_image", "reference_audio"];
+export function agentPlanVideoInputRoles(manual = false, videoReferences = true): readonly ("first_frame" | "last_frame" | "reference_image" | "reference_video" | "reference_audio")[] {
+  if (manual) return ["first_frame"];
+  return videoReferences
+    ? ["first_frame", "last_frame", "reference_image", "reference_video", "reference_audio"]
+    : ["first_frame", "last_frame", "reference_image", "reference_audio"];
 }
 
 /** Exact first-frame sizes within the native compositor's supported canvases. */
@@ -52,11 +55,12 @@ export function agentPlanDirectVideoCanvases(modelId?: string) {
   return modelId === "doubao-seedance-2.5-flash" ? flashDirectCanvases : agentPlanVideoProductionOutputs;
 }
 
-export function agentPlanDirectVideoConfiguration(modelId: string, manual: boolean): DirectVideoConfiguration {
+export function agentPlanDirectVideoConfiguration(modelId: string, manual: boolean, videoReferences = true): DirectVideoConfiguration {
   const model = agentPlanVideoModelDefinition(modelId, manual);
   const resolutions = new Set<string>(model.resolutions);
   const durations = agentPlanVideoDurations(modelId, manual);
   return {
+    ...(videoReferences && !manual && { max_reference_videos: model.maxVideos }),
     max_reference_images: model.maxImages,
     max_reference_audio: model.maxAudio,
     frames_and_references: "separate",

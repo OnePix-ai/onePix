@@ -103,6 +103,25 @@ function digest(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+it("transfers both authenticated HappyWan artifacts across result parsing and consumes each proof once", () => {
+  const registry = new StandardArtifactManifestRegistry();
+  const task = "task_authenticated_happywan";
+  const artifact = artifactRefSchema.parse({ schema_version: 1, task_id: task, id: `art_${"a".repeat(26)}`, digest: "a".repeat(64), kind: "video" });
+  const last_frame = artifactRefSchema.parse({ ...artifact, id: `art_${"b".repeat(26)}`, digest: "b".repeat(64), kind: "image" });
+  const result = { artifact, last_frame };
+  const parsed = structuredClone(result);
+  for (const ref of [artifact, last_frame]) {
+    const path = `media/${ref.id}.${ref.kind === "video" ? "mov" : "jpg"}`;
+    registry.restoreProviderResult(result, ref, artifactRecordSchema.parse({
+      schema_version: 1, created_at: "2026-12-09T00:00:00Z", path, task_id: task, kind: ref.kind, sha256: ref.digest, size: 40,
+    }));
+  }
+  registry.transferRestoredProviderResult(result, parsed);
+  expect(registry.consumeRestoredProviderResult(parsed, artifact)?.sha256).toBe(artifact.digest);
+  expect(registry.consumeRestoredProviderResult(parsed, last_frame)?.sha256).toBe(last_frame.digest);
+  expect(registry.consumeRestoredProviderResult(parsed, last_frame)).toBeUndefined();
+});
+
 function memoryArtifacts(clock: Clock): ArtifactStore {
   const records: ArtifactRecord[] = [];
   const bytes = new Map<string, Uint8Array>();

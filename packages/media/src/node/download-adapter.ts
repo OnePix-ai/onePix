@@ -348,6 +348,7 @@ export interface RetrievedProviderOutput {
     | "image/png"
     | "image/webp"
     | "video/mp4"
+    | "video/quicktime"
     | "video/webm";
 }
 
@@ -2404,6 +2405,7 @@ function directOutputKindForMime(
     case "image/webp":
       return "image";
     case "video/mp4":
+    case "video/quicktime":
     case "video/webm":
       return "video";
     default:
@@ -2425,6 +2427,8 @@ function extensionForMime(mime: string): string {
       return "webp";
     case "video/mp4":
       return "mp4";
+    case "video/quicktime":
+      return "mov";
     case "video/webm":
       return "webm";
     default:

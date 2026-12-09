@@ -38,6 +38,7 @@ const pollResponseSchema = z.object({
       task_status: z.literal("SUCCEEDED"),
       model: z.unknown().optional(),
       video_url: resultUrlSchema,
+      last_frame_url: z.unknown().optional(),
     }).strip(),
     z.object({
       task_id: taskIdSchema,

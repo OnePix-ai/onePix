@@ -3,12 +3,12 @@ import { extname, join } from "node:path";
 import type { CreationCliHost, CreationCliRequest } from "@onepix/agent-execution";
 import { canonicalCreationValue, type CreationStateV2, type ProductionMediaReaderV1 } from "@onepix/application";
 import type { TaskWorkspaceSelectionV1, WorkspaceFileScopeV1 } from "@onepix/contracts";
-import { previewMediaExtensions, type ArtifactRecord, type ArtifactRef, type TaskId, type TaskSessionId } from "@onepix/domain";
+import { supportsQwenVisionVideo, previewMediaExtensions, type ArtifactRecord, type ArtifactRef, type TaskId, type TaskSessionId } from "@onepix/domain";
 import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 
 import type { createNodeCreationHost } from "./host.js";
 import type { NativeCreationFileReferences } from "./internal/main/creation-file-references.js";
-import type { ProjectFileService } from "./internal/main/project-file-service.js";
+import { videoSourceFileLimit, type ProjectFileService } from "./internal/main/project-file-service.js";
 import type { ProjectService } from "./internal/main/project-service.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "./internal/utility/project-output-publisher.js";
 import { creationPreviewMediaType } from "./internal/utility/task-session/creation-preview.js";
@@ -20,6 +20,7 @@ type WorkspaceResult = Awaited<ReturnType<CreationCliHost["execute"]>>;
 type Host = Awaited<ReturnType<typeof createNodeCreationHost>>;
 
 export interface CliWorkspaceDependencies {
+  readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
   readonly files: Pick<ProjectFileService, "listRelativePage" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
   readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
   readonly projectService: () => Pick<ProjectService, "createTaskWorkspaces">;
@@ -81,7 +82,7 @@ async function readRange(source: ProductionMediaReaderV1, offset: number, size: 
   return buffer;
 }
 
-export function createCliWorkspace({ files, fileReferences, projectService, host }: CliWorkspaceDependencies) {
+export function createCliWorkspace({ files, fileReferences, projectService, host, temporaryVideoHostingEnabled }: CliWorkspaceDependencies) {
   const { artifactStore, creationEntry, taskWorkspaceStore } = host;
 
   async function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef) {
@@ -135,14 +136,19 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
       const existing = await taskWorkspaceStore.load(input.task_id);
       if (existing && !same(workspaceScope(existing), input.scope)) throw conflict();
       if (await host.taskStore.loadRun(input.task_id) || await creationEntry.originalAdmission(input.task_id)) throw conflict();
+      const qwenVideo = supportsQwenVisionVideo(input.analysis_selection) && /\.(mp4|mov)$/iu.test(input.relative_path) &&
+        await temporaryVideoHostingEnabled?.() === true;
+      const purpose = input.purpose ?? (qwenVideo ? "qwen-vision" : undefined);
+      const limit = purpose ? videoSourceFileLimit(input.relative_path, purpose) : MAX_TASK_RESOURCE_BYTES;
+      if (limit === undefined) throw conflict();
       const { node, sha256 } = await files.statRelative({
-        scope: input.scope, relative_path: input.relative_path, max_bytes: MAX_TASK_RESOURCE_BYTES, signal: active,
+        scope: input.scope, relative_path: input.relative_path, max_bytes: limit, signal: active,
       });
       if (node.kind !== "file" || sha256 === null || (input.expected_sha256 !== undefined && sha256 !== input.expected_sha256)) throw conflict();
       await prepareTaskWorkspace(input.task_id, input.workspace);
       return files.reference({ scope: input.scope, node_id: node.node_id, task_id: input.task_id }, {
         expectedSha256: sha256,
-        maxBytes: MAX_TASK_RESOURCE_BYTES,
+        maxBytes: limit,
         async admit() {
           active.throwIfAborted();
           const workspace = await taskWorkspaceStore.loadSnapshot(input.task_id);

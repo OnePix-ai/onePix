@@ -233,15 +233,18 @@ describe("ProjectFileService", () => {
     return { previewProtocol, service };
   }
 
-  it("imports a workspace-authorized video above the ordinary attachment limit with its original digest and byte grant", async () => {
+  it.each([
+    { name: "scene.mp4", mime: "video/mp4", header: Buffer.from([0, 0, 0, 0, ...Buffer.from("ftypisom")]) },
+    { name: "photo.tiff", mime: "image/tiff", header: Buffer.from([0x49, 0x49, 0x2a, 0]) },
+  ])("imports workspace-authorized $name above the ordinary attachment limit with its original digest and byte grant", async ({ name, mime, header }) => {
     const resources = new TaskResourceStore(join(temporaryRoot, "tasks"));
     const { service } = harness({resources});
     const bytes = Buffer.alloc(MAX_TASK_RESOURCE_BYTES + 1024);
-    bytes.write("ftypisom", 4, "ascii");
+    header.copy(bytes);
     const digest = createHash("sha256").update(bytes).digest("hex");
-    await writeFile(join(projectRoot, "scene.mp4"), bytes);
+    await writeFile(join(projectRoot, name), bytes);
     const scope = {kind:"project", project_id:PROJECT_ID} as const;
-    const node = (await service.list({scope, parent_node_id:null, cursor:null})).items.find(row => row.relative_path === "scene.mp4")!;
+    const node = (await service.list({scope, parent_node_id:null, cursor:null})).items.find(row => row.relative_path === name)!;
     const request = {scope, node_id:node.node_id, task_id:TASK_ID};
     const admit = vi.fn(async () => {});
     const boundary = {expectedSha256:digest, maxBytes:bytes.length, admit};
@@ -260,11 +263,18 @@ describe("ProjectFileService", () => {
     await expect(service.reference(request)).rejects.toThrow();
     await expect(service.reference(request, {...boundary, maxBytes:bytes.length-1})).rejects.toThrow();
     await expect(service.reference(request, {...boundary, expectedSha256:"a".repeat(64)})).rejects.toThrow();
+    const direct = await service.reference(request, {purpose:mime.startsWith("video/") ? "wan-video" : "happywan"});
+    expect(direct.resource.digest).toBe(digest);
+    if (mime === "video/mp4") {
+      await expect(service.reference(request, {purpose:"qwen-vision"})).resolves.toEqual(direct);
+    } else {
+      await expect(service.reference(request, {purpose:"qwen-vision"})).rejects.toThrow();
+    }
     const result = await service.reference(request, boundary);
-    expect(result).toMatchObject({display_name:"scene.mp4",resource:{task_id:TASK_ID,digest}});
+    expect(result).toMatchObject({display_name:name,resource:{task_id:TASK_ID,digest}});
     expect(admit).toHaveBeenCalled();
     await resources.withStream(result.resource, async file => {
-      expect(file.mediaType).toBe("video/mp4");
+      expect(file.mediaType).toBe(mime);
       expect(file.size).toBe(bytes.length);
       const hash = createHash("sha256");
       for await (const chunk of file.chunks) hash.update(chunk);
@@ -919,6 +929,14 @@ describe("ProjectFileService", () => {
     })).rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
     await expect(list(service, undefined, `project_node_${"z".repeat(26)}`))
       .rejects.toMatchObject({ code: "PROJECT_FILE_INVALID_NODE" });
+  });
+
+  it("opens a generated MOV as a scoped QuickTime project preview", async () => {
+    await writeFile(join(projectRoot,"generated.mov"), Buffer.from("0000001466747970717420200000000071742020","hex"));
+    const {service} = harness();
+    const file = (await list(service)).items.find(node => node.relative_path === "generated.mov")!;
+    expect(await service.preview({node_id:file.node_id,scope:{kind:"project",project_id:PROJECT_ID}}))
+      .toMatchObject({kind:"media",media_type:"video/quicktime",url:expect.stringMatching(/\.mov$/)});
   });
 
   it("returns bounded text, unsupported large text, and an expiring media URL without paths", async () => {

@@ -6,6 +6,8 @@ import {
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
   projectIdSchema,
+  previewMediaExtensions,
+  videoTypeFromPath,
   sha256Schema,
   taskIdSchema,
   taskResourceUsageSchema,
@@ -160,14 +162,8 @@ const historyMediaTypeSchema = z.enum([
   "image/png",
   "image/webp",
   "video/mp4",
+  "video/quicktime",
 ]);
-
-const mediaExtension = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-  "video/mp4": "mp4",
-} as const;
 
 export const historyMediaRefSchema = z.object({
   digest: sha256Schema,
@@ -181,7 +177,7 @@ export const historyMediaRefSchema = z.object({
   url: z.string(),
 }).strict().superRefine((reference, context) => {
   const expected =
-    `onepix-media://${reference.id}/${reference.digest}.${mediaExtension[reference.media_type]}`;
+    `onepix-media://${reference.id}/${reference.digest}.${previewMediaExtensions[reference.media_type]}`;
   if (reference.url !== expected) {
     context.addIssue({
       code: "custom",
@@ -191,11 +187,11 @@ export const historyMediaRefSchema = z.object({
   }
   if (
     reference.purpose === "final_playback" &&
-    reference.media_type !== "video/mp4"
+    !reference.media_type.startsWith("video/")
   ) {
     context.addIssue({
       code: "custom",
-      message: "Final history playback must be an MP4",
+      message: "Final history playback must be a video",
       path: ["media_type"],
     });
   }
@@ -217,7 +213,7 @@ export const historyFrameSummarySchema = z.object({
         path: ["media", "purpose"],
       });
     }
-    const expectedKind = frame.media.media_type === "video/mp4"
+    const expectedKind = frame.media.media_type.startsWith("video/")
       ? "video"
       : "image";
     if (frame.media_kind !== expectedKind) {
@@ -249,6 +245,10 @@ export const historyDetailSchema = z.object({
   export_eligible: z.boolean(),
   facts: z.array(historyFactSchema).max(64),
   final_media: historyMediaRefSchema.optional(),
+  last_frame: historyMediaRefSchema.refine(
+    frame => frame.media_type === "image/jpeg" && frame.purpose === "frame_preview",
+    "Expected a JPEG last frame",
+  ).optional(),
   frames: z.array(historyFrameSummarySchema).max(10_000),
   resource_usage: taskResourceUsageSchema.optional(),
   schema_version: z.literal(1),
@@ -287,6 +287,7 @@ export const historyDetailSchema = z.object({
   }
   for (const [index, reference] of [
     ...(detail.final_media === undefined ? [] : [detail.final_media]),
+    ...(detail.last_frame === undefined ? [] : [detail.last_frame]),
     ...detail.frames.flatMap((frame) => frame.media === undefined ? [] : [frame.media]),
   ].entries()) {
     if (reference.task_id !== detail.summary.task_id) {
@@ -383,8 +384,8 @@ export const historyVideoSaveResultSchema = z.discriminatedUnion("status", [
   z.object({
     display_name: normalizedRendererTextSchema.pipe(z.string().max(255))
       .refine(
-        (value) => value.toLowerCase().endsWith(".mp4"),
-        "History video save must be an MP4",
+        (value) => videoTypeFromPath(value) !== undefined,
+        "History video save must use a supported video extension",
       ),
     schema_version: z.literal(1),
     status: z.literal("saved"),

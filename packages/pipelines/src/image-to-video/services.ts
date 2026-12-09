@@ -23,7 +23,8 @@ export interface ImageToVideoImageCheckRequest {
 }
 
 export interface ImageToVideoGenerationRequest {
-  readonly first_frame: ResourceRef;
+  readonly first_frame?: ResourceRef;
+  readonly media?: ImageToVideoInput["media"];
   readonly height: ImageToVideoInput["height"];
   readonly parameters: ImageToVideoInput["parameters"];
   readonly prompt: string;
@@ -52,7 +53,7 @@ export interface ImageToVideoServices {
       request: ImageToVideoGenerationRequest,
       signal: AbortSignal,
       runtime: PipelineStepRuntime,
-    ): Promise<ArtifactRef>;
+    ): Promise<ArtifactRef | { artifact: ArtifactRef; last_frame: ArtifactRef }>;
   };
   readonly media: {
     assertImage(

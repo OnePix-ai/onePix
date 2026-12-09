@@ -78,7 +78,7 @@ export interface CreateTokenPlanRegistrationInput
   >;
   readonly vision: Pick<
     TokenPlanVisionAdapterDependencies,
-    "http" | "resources"
+    "http" | "resources" | "uploadTemporaryVideo"
   >;
 }
 
@@ -421,8 +421,7 @@ export function createTokenPlanRegistration(
         return new TokenPlanVisionAdapter(profile, model, binding, {
           clock: input.clock,
           concurrency: dependencies.concurrency,
-          http: input.vision.http,
-          resources: input.vision.resources,
+          ...input.vision,
           snapshot_id: dependencies.snapshot_id,
         });
       },

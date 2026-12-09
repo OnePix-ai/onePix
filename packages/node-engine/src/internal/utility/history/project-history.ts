@@ -4,6 +4,7 @@ import {
   assetBasedInputSchema,
   digitalHumanInputSchema,
   imageToVideoInputSchema,
+  isHappyWanSelection,
   seriesProductionInputSchema,
   standardInputSchema,
 } from "@onepix/application";
@@ -22,6 +23,7 @@ import {
 } from "@onepix/contracts";
 import {
   onePixErrorCodeSchema,
+  videoTypeFromPath,
   type ArtifactRecord,
   type Storyboard,
   type TaskEventRecordV1,
@@ -64,6 +66,8 @@ interface KnownOutputFacts {
   readonly duration_seconds: number | null;
   readonly final_path?: string | undefined;
   readonly final_artifact?: ArtifactRecord | undefined;
+  readonly match_published_video?: true;
+  readonly last_frame_artifact?: ArtifactRecord | undefined;
   readonly stage_preview?: true;
   readonly frame_count: number | null;
   readonly persistence_warning: boolean;
@@ -146,7 +150,8 @@ export function projectHistoryBundle(
   const core = projectCore(bundle);
   const output = projectKnownOutput(bundle);
   const finalArtifact = finalVideoArtifact(bundle, output);
-  const finalMedia = finalArtifact && descriptor(finalArtifact, "video/mp4", "final_playback");
+  const finalType = finalArtifact && videoTypeFromPath(finalArtifact.path);
+  const finalMedia = finalArtifact && finalType && descriptor(finalArtifact, finalType, "final_playback");
   const frames = projectFrames(bundle.storyboard, bundle.artifacts);
   const terminalDiagnostic = projectTerminalDiagnostic(bundle.run, bundle.events);
   const creationPreset = projectTaskCreationPreset(bundle, context);
@@ -192,6 +197,7 @@ export function projectHistoryBundle(
     export_eligible: summary.export_available,
     facts: core.facts,
     ...(finalMedia === undefined ? {} : { final_media: finalMedia }),
+    ...(output.last_frame_artifact && { last_frame: descriptor(output.last_frame_artifact, "image/jpeg", "frame_preview") }),
     frames,
     ...(context.resource_usage === undefined
       ? {}
@@ -206,7 +212,12 @@ export function projectHistoryBundle(
 export function resolveHistoryFinalVideoArtifact(
   bundle: HistoryStoredBundle,
 ): ArtifactRecord | undefined {
-  return finalVideoArtifact(bundle, projectKnownOutput(bundle));
+  return resolveHistoryOutputArtifacts(bundle).video;
+}
+
+export function resolveHistoryOutputArtifacts(bundle: HistoryStoredBundle) {
+  const output = projectKnownOutput(bundle);
+  return { video: finalVideoArtifact(bundle, output), last_frame: output.last_frame_artifact };
 }
 
 export function projectUnavailableHistorySummary(
@@ -302,7 +313,7 @@ function projectCore(bundle: HistoryStoredBundle): ProjectionCore {
       if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
       return {
         facts: sortFacts([
-          fact("resource_count", "Resources", parsed.data.images.length),
+          fact("resource_count", "Resources", parsed.data.media?.length ?? parsed.data.images.length),
           ...selectionFacts(parsed.data.selection),
         ]),
         title: pipelineTitle(bundle.run.pipeline_id),
@@ -326,7 +337,7 @@ function projectCore(bundle: HistoryStoredBundle): ProjectionCore {
 }
 
 function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
-  const output = completedOutput(bundle.events);
+  const output = completedOutput(bundle.events, bundle.run.task_id);
   if (output === undefined) return emptyOutputFacts();
   switch (bundle.run.pipeline_id) {
     case "creation.compose": {
@@ -410,14 +421,26 @@ function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
     }
     case "image-to-video": {
       const parsed = imageToVideoOutputSchema.safeParse(output);
-      return parsed.success
-        ? {
-          duration_seconds: parsed.data.final_video.probe.format.duration,
-          final_path: parsed.data.final_video.path,
-          frame_count: 0,
-          persistence_warning: parsed.data.warnings.length > 0,
-        }
-        : emptyOutputFacts();
+      if (!parsed.success) return emptyOutputFacts();
+      const result = parsed.data;
+      const video = result.final_video;
+      const facts = {
+        duration_seconds: video.probe.format.duration,
+        final_path: video.path,
+        frame_count: 0,
+        persistence_warning: result.warnings.length > 0,
+      };
+      if (!isHappyWanSelection(result.selection)) return facts;
+      const ownsOutput = bundle.run.status === "completed" && result.task_id === bundle.run.task_id &&
+        result.pipeline.version === bundle.run.pipeline_version;
+      const finalArtifact = ownsOutput ? bundle.artifacts.find(artifact =>
+        artifact.kind === "video" && artifact.task_id === result.task_id && artifact.path === video.path &&
+        artifact.sha256 === video.artifact.digest && artifact.size === video.size) : undefined;
+      const lastFrame = result.last_frame;
+      const lastFrameArtifact = finalArtifact && lastFrame && bundle.artifacts.find(artifact =>
+        artifact.kind === "image" && artifact.task_id === result.task_id && artifact.path === `media/${lastFrame.id}.jpg` &&
+        artifact.sha256 === lastFrame.digest && artifact.size > 0);
+      return { ...facts, match_published_video: true, final_artifact: finalArtifact, last_frame_artifact: lastFrameArtifact };
     }
     case "action-transfer": {
       const parsed = actionTransferOutputSchema.safeParse(output);
@@ -435,10 +458,10 @@ function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
   }
 }
 
-function completedOutput(events: readonly TaskEventRecordV1[]): unknown {
+function completedOutput(events: readonly TaskEventRecordV1[], taskId: string): unknown {
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index];
-    if (event?.kind === "pipeline" && event.event.type === "pipeline.completed") {
+    if (event?.kind === "pipeline" && event.task_id === taskId && event.event.type === "pipeline.completed") {
       return event.event.output;
     }
   }
@@ -457,15 +480,18 @@ function finalVideoArtifact(
   bundle: HistoryStoredBundle,
   output: KnownOutputFacts,
 ): ArtifactRecord | undefined {
-  if (bundle.run.pipeline_id === "creation.compose" || bundle.run.pipeline_id === "short-drama") {
+  if (output.match_published_video || bundle.run.pipeline_id === "creation.compose" || bundle.run.pipeline_id === "short-drama") {
     return output.final_artifact;
   }
   const candidates = [
     output.final_path,
     bundle.storyboard?.final_video_path ?? undefined,
     "video/final.mp4",
+    "video/final.mov",
     "final/video.mp4",
+    "final/video.mov",
     "final.mp4",
+    "final.mov",
   ].filter((value): value is string => value !== undefined);
   for (const path of candidates) {
     const artifact = bundle.artifacts.find((candidate) => candidate.path === path);
@@ -473,7 +499,7 @@ function finalVideoArtifact(
       artifact !== undefined &&
       artifact.kind === "video" &&
       artifact.task_id === bundle.run.task_id &&
-      mediaType(artifact.path) === "video/mp4"
+      videoTypeFromPath(artifact.path) !== undefined
     ) {
       return artifact;
     }
@@ -512,7 +538,7 @@ function projectFrames(
         ...(media === undefined ? {} : { media }),
         media_kind: media === undefined
           ? frame.media_type
-          : type === "video/mp4"
+          : type?.startsWith("video/")
           ? "video"
           : "image",
         narration: safeTitle(frame.narration, `Frame ${frame.index + 1}`),
@@ -541,7 +567,8 @@ function mediaType(
   path: string,
 ): HistoryMediaDescriptorV1["media_type"] | undefined {
   const lower = path.toLowerCase();
-  if (lower.endsWith(".mp4")) return "video/mp4";
+  const videoType = videoTypeFromPath(lower);
+  if (videoType) return videoType;
   if (lower.endsWith(".png")) return "image/png";
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".webp")) return "image/webp";

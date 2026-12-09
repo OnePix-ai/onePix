@@ -6,7 +6,7 @@ import {workspaceFileScopeSchema} from "@onepix/contracts";
 import {artifactRefSchema,taskAgentFileReferenceSchema,taskMessageImageTypeSchema,taskSessionIdSchema,type TaskAgentFileReference} from "@onepix/domain";
 import {creationFileContextSchema,type CreationFileContext,workspacePathAllows,workspaceGrantPathPolicy} from "@onepix/agent-contracts";
 import {canonicalCreationValue,creationFileMaterializationSchema,type ArtifactStore} from "@onepix/application";
-import {FileCreationFileReferenceStore,FileCreationSessionStore,FileWorkspaceOwnerStore,type CreationFileCapture,type TaskResourceStore} from "@onepix/persistence";
+import {MAX_TASK_RESOURCE_BYTES, FileCreationFileReferenceStore,FileCreationSessionStore,FileWorkspaceOwnerStore,type CreationFileCapture,type TaskResourceStore} from "@onepix/persistence";
 import type {ProjectFileService} from "./project-file-service.js";
 import type {WorkspaceAuthority} from "./workspace-authority.js";
 import {verifyCreationFileMaterialization} from "../utility/task-session/creation-file-references.js";
@@ -76,21 +76,29 @@ export class NativeCreationFileReferences {
   if(!receipt){
    const resource=capture.retained_resource??await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal);
    if(resource.task_id!==owner.task_id)throw Error("file_reference_owner_mismatch");
-   const resolved=await this.options.resources.resolve(resource,signal);
+   const resolved = capture.byte_count > MAX_TASK_RESOURCE_BYTES
+     ? await this.options.resources.snapshotStream(resource, signal)
+     : await this.options.resources.resolve(resource, signal);
    await check();
    let media:Pick<import("@onepix/application").CreationFileMaterialization,"artifact"|"record">={};
    if(reference.kind!=="text"&&reference.kind!=="directory"){
     const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${reference.id.slice(11,37)}`,task_id:owner.task_id,kind:reference.kind,digest:reference.digest});
     const extension=extname(reference.display_name).toLowerCase();if(!/^\.[a-z0-9]{1,8}$/u.test(extension))throw Error("file_reference_extension_invalid");
-    const record=await this.options.artifacts.put({task_id:owner.task_id,kind:reference.kind,path:`references/${reference.id}${extension}`,bytes:resolved.bytes,admit:check});media={artifact,record};
+    const target = {task_id:owner.task_id, kind:reference.kind, path:`references/${reference.id}${extension}`, admit:check};
+    const record = "bytes" in resolved
+      ? await this.options.artifacts.put({...target,bytes:resolved.bytes})
+      : await this.options.artifacts.putStream?.({...target,size:resolved.size,sha256:resolved.sha256,chunks:resolved.chunks});
+    if (!record) throw Error("file_reference_stream_unavailable");
+    media={artifact,record};
    }
    receipt=await this.store.complete(creationFileMaterializationSchema.parse({schema_version:1,id:reference.id,reference,task_session_id:sessionId,task_id:owner.task_id,work_id:state.document.id,original_owner_digest:owner.original_sha256,resource,media_type:resolved.mediaType,byte_count:resolved.size,...media}),check);
   }else if(reference.kind==="directory")await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal);
   await verifyCreationFileMaterialization({root:this.options.root,tasksRoot:this.options.tasksRoot,sessions:new FileCreationSessionStore(this.options.root),artifacts:this.options.artifacts},receipt,signal);
-  const resolved=await this.options.resources.resolve(receipt.resource,signal);await check();
+  await check();
   const materialization_digest=createHash("sha256").update(canonicalCreationValue(receipt)).digest("hex");
   if(reference.kind==="directory")return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,directory:{relative_path:capture.relative_path}});
   if(reference.kind!=="text")return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,media:{artifact:receipt.artifact,record:receipt.record,assessment:"unassessed"}});
+  const resolved=await this.options.resources.resolve(receipt.resource,signal);await check();
   const full=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(resolved.bytes);let content="",content_bytes=0;
   for(const character of full){const size=Buffer.byteLength(character);if(content_bytes+size>32768)break;content+=character;content_bytes+=size;}
   return creationFileContextSchema.parse({schema_version:1,reference,resource:receipt.resource,materialization_digest,media_type:receipt.media_type,byte_count:receipt.byte_count,text:{content,content_bytes,total_bytes:resolved.size,truncated:content_bytes<resolved.size}});

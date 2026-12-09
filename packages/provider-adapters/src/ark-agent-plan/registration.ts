@@ -1,9 +1,9 @@
-import { ProviderOperationError, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
+import { ProviderOperationError, visionAnalysisRequestSchema, visionAnalysisResultSchema, MAX_TEXT_GENERATION_IMAGES, type VisionAnalysisPort, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
-import { createDirectMediaModelBinding, createDirectMediaProtocolBinding, directMediaModelBindingKey, type DirectMediaModelBinding } from "../direct-media/index.js";
+import { createDirectMediaParameterValidator, createDirectMediaModelBinding, createDirectMediaProtocolBinding, directMediaModelBindingKey, type DirectMediaModelBinding } from "../direct-media/index.js";
 import { LlmTextAdapter, snapshotLlmAdapterDependencies, type LlmAdapterDependencies } from "../llm/adapter.js";
 import { llmProtocolBindingForProfile } from "../llm/catalog.js";
 import { buildLlmChatRequest } from "../llm/request.js";
@@ -33,19 +33,31 @@ function assertPlanProfile(profile: SafeProviderProfileV4): SafeProviderProfileV
   return pinned;
 }
 
+const visionParameters = createDirectMediaParameterValidator({});
+
 export function createArkAgentPlanBindings(value: SafeProviderProfileV4): readonly DirectMediaModelBinding[] {
   const profile = assertPlanProfile(value);
   return Object.freeze(profile.models.flatMap(model => {
+    if (model.model_id === "glm-5.4" && model.capabilities.includes("vision")) {
+      return [createDirectMediaModelBinding({
+        model, profile_id:profile.profile_id, parameters:visionParameters,
+        protocol:createDirectMediaProtocolBinding({
+          adapter:profile.adapter, capability:"vision", input_roles:["reference_image"], model_id:model.model_id,
+          model_version:model.version, provider_id:profile.provider_id, operation:"ark-agent-plan-vision",
+          output_policy:"none", protocol:"openai-chat", submission:"synchronous", supports_cancel:false, version:"1.0.0",
+        }),
+      })];
+    }
     const capability = model.capabilities.includes("image") ? "image" : model.capabilities.includes("video") ? "video" : undefined;
     if (capability === undefined) return [];
     const image = capability === "image";
     const manual = model.catalog_status === "available";
     return [createDirectMediaModelBinding({
       model, profile_id: profile.profile_id,
-      ...(!image ? {directVideo:agentPlanDirectVideoConfiguration(model.model_id, manual)} : {}),
+      ...(!image ? {directVideo:agentPlanDirectVideoConfiguration(model.model_id, manual, model.input_modalities.includes("video"))} : {}),
       parameters: image ? agentPlanImageParameterValidator : agentPlanVideoParameterValidator(model.model_id, manual),
       protocol: createDirectMediaProtocolBinding({
-        adapter: profile.adapter, capability, input_roles: image ? ["reference_image"] : agentPlanVideoInputRoles(manual),
+        adapter: profile.adapter, capability, input_roles: image ? ["reference_image"] : agentPlanVideoInputRoles(manual, model.input_modalities.includes("video")),
         model_id: model.model_id, model_version: model.version, provider_id: profile.provider_id,
         operation: image ? "ark-image" : "ark-video", output_policy: image ? "base64-only" : "ark-managed",
         protocol: image ? "ark-agent-plan-image-v3-sync" : "ark-agent-plan-video-v3-async",
@@ -76,10 +88,10 @@ export function createArkAgentPlanRegistration(
   })) throw invalidRegistration();
   const binding = llmProtocolBindingForProfile(profile);
   const textModel = profile.models.find(model => model.capabilities.includes("text"))!;
-  const capabilities = (["text", "image", "video", "speech", "transcription"] as const)
+  const capabilities = (["text", "vision", "image", "video", "speech", "transcription"] as const)
     .filter(capability => profile.models.some(model => model.capabilities.includes(capability)));
   const manualModelIds = new Set(profile.models.filter(model => model.catalog_status === "available").map(model => model.model_id));
-  const production = bindings.map(binding => arkAgentPlanProductionModel(binding, manualModelIds.has(binding.protocol.model_id)));
+  const production = bindings.filter(binding => binding.protocol.capability !== "vision").map(binding => arkAgentPlanProductionModel(binding, manualModelIds.has(binding.protocol.model_id)));
   const textDependencies = snapshotLlmAdapterDependencies({ clock: dependencies.clock, concurrency: dependencies.concurrency, http: dependencies.http, snapshot_id: dependencies.snapshot_id });
   const probe = async (signal: AbortSignal): Promise<void> => {
     const correlation_id = "correlation_00000000000000000000000000";
@@ -109,6 +121,10 @@ export function createArkAgentPlanRegistration(
     if (selected === undefined) throw invalidRegistration();
     return selected;
   };
+  const textAdapter = (model:ModelDescriptor, context:ProviderAdapterContext) => new LlmTextAdapter(profile, model, binding, {
+    ...operational(model, context, "text"), http:context.http,
+    ...(dependencies.resources === undefined ? {} : { resources:dependencies.resources }),
+  });
   return Object.freeze({
     connection: profile.enabled && textModel ? Object.freeze({ mode: "remote-safe" as const, probe }) : Object.freeze({ mode: "local-validation" as const }),
     descriptor: Object.freeze({ adapter: profile.adapter, capabilities: Object.freeze(capabilities), config_schema_version: 1 as const, display_name: profile.display_name, provider_id: profile.provider_id, transport_kinds: Object.freeze(["https", "websocket"] as const) }),
@@ -120,13 +136,29 @@ export function createArkAgentPlanRegistration(
       .filter(model => model.capabilities.includes("speech"))
       .map(model => [model.model_id, arkAgentPlanSpeechConfiguration()]))),
     ...(capabilities.includes("text") ? {
-      createText(model: ModelDescriptor, context: ProviderAdapterContext) {
-        const deps = operational(model, context, "text");
-        return new LlmTextAdapter(profile, model, binding, {
-          ...deps,
-          http: context.http,
-          ...(dependencies.resources === undefined ? {} : { resources: dependencies.resources }),
-        });
+      createText: textAdapter,
+    } : {}),
+    ...(capabilities.includes("vision") ? {
+      createVision(model: ModelDescriptor, context: ProviderAdapterContext): VisionAnalysisPort {
+        operational(model, context, "vision");
+        if (mediaBinding(model).protocol.operation !== "ark-agent-plan-vision") throw invalidRegistration();
+        const chat = textAdapter(model, context);
+        return {async analyze(value, signal) {
+          const parsed = visionAnalysisRequestSchema.parse(value);
+          const {inputs, ...request} = parsed;
+          if (!chat.generateWithImages || inputs.length > MAX_TEXT_GENERATION_IMAGES || inputs.some(input => input.kind !== "image")) {
+            throw new ProviderOperationError(createProviderFailure({
+              adapter:profile.adapter, provider_id:profile.provider_id, model_id:model.model_id,
+              correlation_id:request.correlation_id, code:"CAPABILITY_UNAVAILABLE", phase:"configure", retryable:false,
+              detail:"This vision request requires supported image inputs",
+            }));
+          }
+          const result = await chat.generateWithImages({...request,images:inputs.map(input => input.resource)},signal);
+          return visionAnalysisResultSchema.parse({
+            adapter:result.adapter, response:result.response, response_format:result.response_format,
+            diagnostics:result.diagnostics, usage:result.usage, reported_model_id:result.reported_model_id,
+          });
+        }};
       },
     } : {}),
     ...(capabilities.includes("image") ? {

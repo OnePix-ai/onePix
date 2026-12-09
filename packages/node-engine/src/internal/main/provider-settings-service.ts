@@ -1,5 +1,7 @@
 import {
   credentialRefSchema,
+  isBailianMediaOrigin,
+  isProviderModelAvailableForScope,
   isModelCapabilityCandidate,
   isExactSingleLabelHttpsOrigin,
   modelDescriptorSchema,
@@ -641,6 +643,7 @@ implements PersistentProviderSettingsServiceContract {
         models.length !== 1 ||
         model === undefined ||
         !profile.enabled ||
+        !isProviderModelAvailableForScope(profile, model.model_id, "direct") ||
         !isModelCapabilityCandidate(model, command.capability)
       ) {
         throw new ProviderSettingsServiceError(
@@ -1167,6 +1170,10 @@ function replaceEndpointOrigin(
   origin: string,
   template: ProviderTemplate,
 ): SafeProviderProfileV4["endpoint"] {
+  if (template.editable_fields.some(field => field.kind === "origin" && field.endpoint_policy === "bailian-media")) {
+    if (!isBailianMediaOrigin(origin)) throw new TypeError("Invalid Bailian workspace endpoint");
+    return { kind: "https", origin, proxy: endpoint.proxy };
+  }
   const suffixPolicy = singleLabelHttpsSuffixPolicy(template);
   if (suffixPolicy !== undefined) {
     if (isExactSingleLabelHttpsOrigin(origin, suffixPolicy.hostname_suffixes)) {
@@ -1357,6 +1364,7 @@ function reconcileDefaults(
     const remainsValid = profile.enabled && profile.models.some((candidate) =>
       candidate.model_id === selection.model_id &&
       candidate.provider_id === selection.provider_id &&
+      isProviderModelAvailableForScope(profile, candidate.model_id, "direct") &&
       isModelCapabilityCandidate(candidate, capability)
     );
     if (!remainsValid) delete defaults[capability];
@@ -1376,6 +1384,7 @@ function assertGlobalModelSettingScopes(
     );
     if (
       profile === undefined ||
+      !isProviderModelAvailableForScope(profile, selection.model_id, "direct") ||
       !templateById(profile.template_id).invocation_scopes.includes("direct")
     ) {
       throw new ProviderSettingsServiceError(

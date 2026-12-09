@@ -1,4 +1,7 @@
 export {
+  happyWanMediaRoles,
+  isHappyWanSelection,
+  motionMediaKind,
   imageToVideoDraftInputSchema,
   imageToVideoInputSchema,
   type ImageToVideoDraftInputV2,

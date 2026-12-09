@@ -78,13 +78,13 @@ export const projectFilePreviewSchema = z.discriminatedUnion("kind", [
     expires_at: z.iso.datetime({ offset: true }),
     kind: z.literal("media"),
     label: projectFileLabelSchema,
-    media_type: z.enum(["image/jpeg", "image/png", "image/webp", "video/mp4", "audio/wav", "audio/mpeg", "audio/mp4"]),
+    media_type: z.enum(["image/jpeg", "image/png", "image/webp", "video/mp4", "video/quicktime", "audio/wav", "audio/mpeg", "audio/mp4"]),
     node_id: projectNodeIdSchema,
     preview_id: z.string().regex(/^project_preview_[a-z0-9]{26}$/u),
     schema_version: z.literal(1),
     size: z.number().int().safe().nonnegative(),
     url: z.string().regex(
-      /^onepix-project:\/\/project_preview_[a-z0-9]{26}\/[a-f0-9]{64}\.(?:jpg|png|webp|mp4|wav|mp3|m4a)$/u,
+      /^onepix-project:\/\/project_preview_[a-z0-9]{26}\/[a-f0-9]{64}\.(?:jpg|png|webp|mp4|mov|wav|mp3|m4a)$/u,
     ),
   }).strict().superRefine((preview, context) => {
     const extensionByMediaType = {
@@ -92,6 +92,7 @@ export const projectFilePreviewSchema = z.discriminatedUnion("kind", [
       "image/png": "png",
       "image/webp": "webp",
       "video/mp4": "mp4",
+      "video/quicktime": "mov",
       "audio/wav":"wav", "audio/mpeg":"mp3", "audio/mp4":"m4a",
     } as const;
     const expected =

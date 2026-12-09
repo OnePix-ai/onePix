@@ -1,8 +1,8 @@
 import { open, writeFile, rm, stat, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it } from "vitest";
-import { createStandardInput } from "@onepix/application";
-import { templateBundleRefSchema, pipelineCheckpointSchema } from "@onepix/domain";
+import { createAssetBasedInput, createStandardInput } from "@onepix/application";
+import { pipelineRequestSchema, templateBundleRefSchema, pipelineCheckpointSchema } from "@onepix/domain";
 import { FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore } from "@onepix/persistence";
 import { harness, imageBytes, imagePlan, taskId } from "../../../../packages/media/test/composition-fixture.js";
 import { compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
@@ -102,4 +102,42 @@ it.each(["image", "audio", "effect"] as const)("rejects an unavailable original 
     await expect(port.prepare(taskId, new AbortController().signal)).rejects.not.toThrow("style_effect_reached");
     expect(effects).toBe(0); expect(await artifacts.list(taskId)).toEqual([]);
   } finally { await rm(h.root, { recursive: true, force: true }); }
+});
+
+
+it("preflights and publishes a Qwen-selected large video using the original task-scoped bytes", async () => {
+  const h = await harness();
+  try {
+    const clock = { now: () => new Date("2026-09-12T00:00:00Z") }, tasksRoot = join(h.root, "tasks");
+    const tasks = new FsTaskStore(tasksRoot), workspaces = new FsTaskWorkspaceStore(tasksRoot), checkpoints = new FsCheckpointStore(tasksRoot);
+    const resources = new TaskResourceStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot, clock);
+    const signal = new AbortController().signal;
+    const run = { schema_version: 1 as const, task_id: taskId, pipeline_id: "asset-based" as const, pipeline_version: "1.0.0", origin: { kind: "standalone" as const }, provider_invocation_scope: "direct" as const, status: "running" as const, created_at: clock.now().toISOString(), updated_at: clock.now().toISOString() };
+    await workspaces.create({ schema_version: 1, task_id: taskId, display_title: "Selected video", output_policy: "global", created_at: run.created_at, updated_at: run.updated_at });
+    await tasks.saveRun(run);
+    await tasks.saveMetadata(taskId, {task_id:taskId, status:"running", created_at:run.created_at, input:{text:"video"}});
+    const bytes = await readFile(new URL("../../../../tests/fixtures/media/input.mp4", import.meta.url));
+    const free = Buffer.alloc(16 * 1024 * 1024);
+    free.writeUInt32BE(free.length); free.write("free", 4);
+    const path = join(h.root, "original.mp4");
+    await writeFile(path, Buffer.concat([bytes, free]));
+    const file = await open(path, "r");
+    const resource = await resources.import(taskId, { handle: file, assertIdentity: async () => undefined, displayName: "original.mp4", mediaType: "video/mp4" }, signal, "seedance-video").finally(() => file.close());
+    const selection = { model_id: "qwen3.8-max", profile_id: "provider_profile_01j00000000000000000000000", provider_id: "dashscope" };
+    const input = createAssetBasedInput({schema_version:2, assets:[{display_name:"original.mp4",kind:"video",resource}], analysis_selection:selection,text_selection:selection,speech:{mode:"direct",selection}}, {defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)})});
+    const original = pipelineRequestSchema.parse({schema_version:1,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,input});
+    const context = {task_id:taskId,input,inventory:[],provider_snapshot:{provider_snapshot_id:`provider_snapshot_${"a".repeat(64)}`,provider_snapshot_sha256:"a".repeat(64)}};
+    await checkpoints.save(pipelineCheckpointSchema.parse({schema_version:1,task_id:taskId,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,original_request:original,request_sha256:compositionDigest(original),completed_stage:"prepare_production",next_stage:"produce_assets",context,updated_at:run.created_at,external_task_refs:{}}));
+    let enabled = false;
+    const owner = new DesktopPipelineSourceOwner({ root:join(h.root,"owners"), tasksRoot, tasks, workspaces, checkpoints, resources, artifacts, runtime:h.runtime, utilityRoot:h.root, temporaryVideoHostingEnabled:async () => enabled });
+    await expect(owner.preflight(taskId, original, signal)).rejects.toThrow();
+    enabled = true;
+    await expect(owner.preflight(taskId, original, signal)).resolves.toBeUndefined();
+    const request = {task_id:taskId,pipeline_id:run.pipeline_id,context,kind:"video" as const,source:{kind:"task-resource" as const,ref:resource}};
+    const result = await owner.materialize(request, signal);
+    expect(result.artifact.digest).toBe(resource.digest);
+    expect(result.size).toBe(bytes.length + free.length);
+    enabled = false;
+    expect((await owner.verifyReceipt(result.source_receipt, signal)).source).toMatchObject({kind:"task-resource", size:result.size});
+  } finally { await rm(h.root, {recursive:true, force:true}); }
 });

@@ -18,6 +18,7 @@ import {
   providerCredentialKindSchema,
   providerEndpointSchema,
   providerFailureSchema,
+  providerFailureToTaskError,
   providerInvocationScopeSchema,
   providerSnapshotIdSchema,
   ProviderOperationError,
@@ -1322,4 +1323,15 @@ describe("provider contracts", () => {
       snapshot_id: `provider_snapshot_${"a".repeat(64)}`,
     }).snapshot_id).toHaveLength("provider_snapshot_".length + 64);
   });
+});
+
+it("exposes only the exact temporary hosting diagnosis on a matching pre-submit failure", () => {
+  const detail = "beacon.host has insufficient storage for this video upload";
+  const failure = {code:"QUOTA_EXCEEDED",phase:"connect",detail,retryable:false,
+    adapter:{id:"dashscope-media",version:"1.0.0"},provider_id:"dashscope",correlation_id:"correlation_"+"0".repeat(26)} as const;
+  expect(providerFailureToTaskError(failure).message).toBe(detail);
+  for (const mismatched of [
+    {...failure,detail:detail+" https://private.example/token",}, {...failure,phase:"submit" as const},
+    {...failure,code:"OUTPUT_INVALID" as const}, {...failure,retryable:true},
+  ]) expect(providerFailureToTaskError(mismatched).message).not.toContain("beacon.host");
 });

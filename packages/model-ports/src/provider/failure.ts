@@ -1,3 +1,4 @@
+import { temporaryVideoUploadFailureMessage } from "./temporary-video-upload-failures.js";
 import { z } from "zod";
 import { providerLocalConfigurationIssueSchema, type OnePixErrorCode, type OnePixErrorRecord } from "@onepix/domain";
 import {textGenerationOutputDiagnosticV1Schema,type TextGenerationOutputDiagnosticV1} from "../generation/output-diagnostic.js";
@@ -114,9 +115,9 @@ export function providerFailureDiagnostic({ code, correlation_id, detail, phase,
 export function providerFailureToTaskError(failure: ProviderFailure): OnePixErrorRecord {
   return {
     code: providerFailureErrorCode(failure.code),
-    message: failure.code === "TIMEOUT" ? "Provider request timed out"
+    message: temporaryVideoUploadFailureMessage(failure) ?? (failure.code === "TIMEOUT" ? "Provider request timed out"
       : failure.code === "SUBMISSION_UNKNOWN" ? "Provider request outcome is unknown"
-        : failure.code === "CANCELLED" ? "Task cancelled" : `Provider operation failed (${failure.code})`,
+        : failure.code === "CANCELLED" ? "Task cancelled" : `Provider operation failed (${failure.code})`),
     retryable: false,
     diagnostic: { provider: providerFailureDiagnostic(failure) },
   };

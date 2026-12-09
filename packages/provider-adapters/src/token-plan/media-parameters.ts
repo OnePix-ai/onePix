@@ -5,6 +5,7 @@ import {
 } from "../direct-media/index.js";
 import type { ModelDescriptor } from "@onepix/model-ports";
 import {tokenPlanSpeechVoiceIds} from "./speech-voices.js";
+import { happyWanInputRoles, happyWanVideoParameters, isHappyWanModelId } from "../dashscope/happywan.js";
 
 type TokenPlanMediaModel = string | Pick<
   ModelDescriptor,
@@ -66,7 +67,7 @@ const ttsParameters = createDirectMediaParameterValidator({
 });
 
 export interface TokenPlanVideoParameterAuthority {
-  readonly protocol: "token-plan-video-wan3" | "token-plan-video-reference" | "token-plan-video-first-frame" | "token-plan-video-text";
+  readonly protocol: "dashscope-video-happywan" | "token-plan-video-wan3" | "token-plan-video-reference" | "token-plan-video-first-frame" | "token-plan-video-text";
   readonly input_roles: readonly DirectMediaInputRole[];
   readonly parameters: DirectMediaParameterValidator;
 }
@@ -102,6 +103,11 @@ export function tokenPlanVideoParameterValidator(
   modelValue: TokenPlanMediaModel,
 ): TokenPlanVideoParameterAuthority {
   const modelId = modelIdFor(modelValue, "video");
+  if (isHappyWanModelId(modelId)) {
+    if (modelId !== "happywan") throw unknownModel();
+    return Object.freeze({ protocol: "dashscope-video-happywan", input_roles: happyWanInputRoles, parameters: happyWanVideoParameters });
+  }
+  if (modelId === "happyhorse-1.1-r2v") return Object.freeze({ protocol: "token-plan-video-reference", input_roles: Object.freeze(["reference_image"] as const), parameters: videoParameters });
   const modalities = typeof modelValue === "string"
     ? modelId === "wan3.0-video"
       ? ["image", "audio"]
@@ -112,7 +118,7 @@ export function tokenPlanVideoParameterValidator(
       : []
     : modelValue.input_modalities;
   if (modelId === "wan3.0-video" && modalities.includes("audio")) {
-    return Object.freeze({protocol:"token-plan-video-wan3",input_roles:Object.freeze(["first_frame","last_frame","reference_image","reference_audio"] as const),parameters:wan3VideoParameters});
+    return Object.freeze({protocol:"token-plan-video-wan3",input_roles:Object.freeze(["first_frame","last_frame","reference_image","reference_video","reference_audio"] as const),parameters:wan3VideoParameters});
   }
   const inputRoles = modalities.includes("video")
     ? [
@@ -153,6 +159,7 @@ function modelIdFor(
       !value.startsWith("qwen-image") &&
       !value.startsWith("wan") ||
       capability === "video" &&
+      value !== "happywan" &&
       value !== "wan3.0-video" &&
       !value.includes("t2v") &&
       !value.includes("i2v") &&

@@ -204,7 +204,7 @@ describe("Image-to-Video capability catalog", () => {
     ]);
   });
 
-  it("keeps exact first-frame direct models and canonical ready workflows", () => {
+  it("keeps direct first-frame models, role-aware reference models and canonical ready workflows", () => {
     const catalog = createImageToVideoCapabilityCatalog(
       registry(),
       workflowCatalog(),
@@ -222,6 +222,10 @@ describe("Image-to-Video capability catalog", () => {
         source: "direct",
       },
       {
+        display_name: "wan2.7-r2v-2026-06-12 (Production)", selection: { model_id:r2vModel.model_id,profile_id:PROFILE_A,provider_id:"dashscope" },
+        source:"direct", local_video_upload:false, parameter_options:{}, media_roles:["first_frame","reference_image","reference_video","reference_audio"],
+      },
+      {
         display_name: "I2V LTX2 (runninghub)",
         selection: {
           model_id: "workflow-runtime",
@@ -236,7 +240,7 @@ describe("Image-to-Video capability catalog", () => {
     expect(Object.isFrozen(catalog[0])).toBe(true);
   });
 
-  it("fails closed for R2V roles and non-canonical workflow bundles", () => {
+  it("restricts first-frame routes and rejects non-canonical workflow bundles", () => {
     expect(isFirstFrameImageToVideoRoles([
       "first_frame",
       "last_frame",
@@ -259,7 +263,8 @@ describe("Image-to-Video capability catalog", () => {
       registry(),
       workflowCatalog([extraOutput]),
     )).toEqual([
-      expect.objectContaining({ source: "direct" }),
+      expect.objectContaining({ source: "direct",selection:expect.objectContaining({model_id:i2vModel.model_id}) }),
+      expect.objectContaining({ source: "direct",selection:expect.objectContaining({model_id:r2vModel.model_id}) }),
     ]);
   });
 
@@ -276,6 +281,7 @@ describe("Image-to-Video capability catalog", () => {
     };
     const modelsWithRoute = (routes: ProductionCapabilityV1["routes"]) => createImageToVideoCapabilityCatalog({
       ...value,
+      videoInputRoles: selection => selection.model_id === r2vModel.model_id ? ["first_frame","reference_image"] : value.videoInputRoles(selection),
       productionCapabilities(selection) {
         if (selection.model_id !== r2vModel.model_id) return undefined;
         return {
@@ -324,4 +330,14 @@ describe("Image-to-Video capability catalog", () => {
       );
     }
   });
+});
+
+it("offers local clips only on native or enabled temporary upload routes and exposes native parameter values", () => {
+  const value = registry();
+  const model = {...r2vModel, parameter_schema:{properties:{duration:{type:"integer",minimum:2,maximum:5},
+    ratio:{enum:["16:9","9:16"]},resolution:{enum:["720P","1080P"]}}}};
+  const configured = {...value,catalog:[{alias:"Production",model,profile_id:PROFILE_A}]};
+  const route = (enabled:boolean) => createImageToVideoCapabilityCatalog(configured,undefined,enabled)[0];
+  expect(route(false)).toMatchObject({local_video_upload:false,parameter_options:{duration:[2,3,4,5],ratio:["16:9","9:16"],resolution:["720P","1080P"]}});
+  expect(route(true)).toMatchObject({local_video_upload:true,local_video_max_bytes:100*1024*1024});
 });

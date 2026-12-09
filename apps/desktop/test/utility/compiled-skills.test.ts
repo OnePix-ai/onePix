@@ -18,6 +18,14 @@ afterEach(async context => {
 });
 
 describe("compiled built-in Agent Skills", () => {
+  it("ships motion planning guidance for scoped HappyWan multi-input generation", async () => {
+    const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
+    const motion = loaded.bundles.find(bundle => bundle.manifest.id === "image-to-video");
+    const instructions = motion?.files.find(file => file.path === "SKILL.md")?.content;
+    expect(instructions).toContain("reference_task_type");
+    expect(instructions).toContain("return_last_frame");
+    expect(instructions).toContain("execution policy");
+  });
   it("ships the selectable FFmpeg method without making it a pipeline or granting media effects", async () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
     const ffmpeg = loaded.bundles.find(bundle => bundle.manifest.id === "ffmpeg");

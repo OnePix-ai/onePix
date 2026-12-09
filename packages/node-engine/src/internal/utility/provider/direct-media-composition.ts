@@ -30,6 +30,7 @@ import {
   type DirectMediaMaterializedResult,
   type DirectMediaOutputPolicyId,
   type DirectMediaResourceResolver,
+  type TemporaryVideoUpload,
   type DirectMediaResultMaterializer,
   type DirectMediaTaskBindingStore,
   type DirectMediaTaskRecovery,
@@ -52,6 +53,7 @@ import type {
 import type { WaveSpeedUploadAuthority } from "./direct-media-resources.js";
 
 export interface UtilityDirectMediaCompositionDependencies {
+  readonly createTemporaryVideoUpload?: (profile: SafeProviderProfileV4) => TemporaryVideoUpload;
   readonly transcription?: Pick<ArkAgentPlanAsrAdapterDependencies,"audio_source"|"transport">;
   readonly bindings: DirectMediaTaskBindingStore;
   readonly clock: ProviderSemaphoreClock;
@@ -135,6 +137,8 @@ function createRegistration(
 ): ProviderAdapterRegistration {
   const snapshot = verifyProviderConfigSnapshot(input.snapshot);
   const profile = profileFromSnapshot(input.profile, snapshot);
+  const videoUpload = dependencies.createTemporaryVideoUpload
+    ? { uploadTemporaryVideo: dependencies.createTemporaryVideoUpload(profile) } : {};
   if (providerIdentity(profile) === "volcengine-agent-plan@1.0.0") {
     const bindings = createArkAgentPlanBindings(profile);
     const common = { clock: dependencies.clock, concurrency: input.concurrency, http: input.http, resources: dependencies.resources, snapshot_id: snapshot.snapshot_id };
@@ -149,6 +153,7 @@ function createRegistration(
       ...(dependencies.transcription===undefined?{}:{transcription:dependencies.transcription}),
       image: { materializer, media: dependencies.media, resources: dependencies.resources },
       video: {
+        ...videoUpload,
         materializer, media: dependencies.media, resources: dependencies.resources,
         ...(input.recoverable_fresh_submission ? { recoverable_fresh_submission: true as const } : {}),
         ...(input.recovery_cancel_mode === undefined ? {} : { recovery_cancel_mode: input.recovery_cancel_mode }),
@@ -201,6 +206,7 @@ function createRegistration(
         store: dependencies.bindings,
       },
       video: {
+        ...videoUpload,
         materializer,
         observe_failure: (value) =>
           dependencies.observations.observeFailure(value),
@@ -213,6 +219,7 @@ function createRegistration(
         store: dependencies.bindings,
       },
       vision: {
+        ...videoUpload,
         http: dependencies.media,
         resources: dependencies.resources,
       },
@@ -273,6 +280,7 @@ function createRegistration(
         throw invalidComposition();
       }
       return createDashScopeRegistration(profile, bindings, {
+        ...videoUpload,
         clock: dependencies.clock,
         http: dependencies.media,
         ...(hasImage
@@ -288,6 +296,7 @@ function createRegistration(
         ...(hasVideo
           ? {
               video: {
+                ...videoUpload,
                 ...asyncDependencies,
                 materializer: materializer!,
                 resources: dependencies.resources,
@@ -306,7 +315,7 @@ function createRegistration(
         materializer,
         media: dependencies.media,
         resources: dependencies.resources,
-        ...(hasVideo ? { video: asyncDependencies } : {}),
+        ...(hasVideo ? { video: { ...asyncDependencies, ...videoUpload } } : {}),
       });
     }
     case "kling@1.0.0":

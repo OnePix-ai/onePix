@@ -154,11 +154,11 @@ function page(
 
 function media(
   sequence: number,
-  mediaType: "image/png" | "video/mp4",
+  mediaType: "image/png" | "image/jpeg" | "video/mp4",
   purpose: "final_playback" | "frame_preview",
 ) {
   const id = `history_media_${sequence.toString(36).padStart(26, "0")}`;
-  const extension = mediaType === "video/mp4" ? "mp4" : "png";
+  const extension = mediaType === "video/mp4" ? "mp4" : mediaType === "image/jpeg" ? "jpg" : "png";
   return historyMediaRefSchema.parse({
     digest: MEDIA_DIGEST,
     expires_at: "2026-08-04T11:00:00.000Z",
@@ -593,6 +593,18 @@ describe("HistoryList", () => {
 });
 
 describe("HistoryDetail", () => {
+  it("previews the saved last frame independently of storyboard frames", () => {
+    const frame = media(102, "image/jpeg", "frame_preview");
+    const onMediaFailure = vi.fn();
+    const view = render(<HistoryPreviewPanel detail={{ ...detail(), last_frame: frame }} onMediaFailure={onMediaFailure} />);
+    const image = screen.getByRole("img", { name: "Last frame" });
+    expect(image.getAttribute("src")).toBe(frame.url);
+    fireEvent.error(image);
+    expect(onMediaFailure).toHaveBeenCalledOnce();
+    view.rerender(<HistoryPreviewPanel detail={detail()} onMediaFailure={onMediaFailure} />);
+    expect(screen.queryByRole("img", { name: "Last frame" })).toBeNull();
+  });
+
   it("renders one vertical safe detail flow with bounded frame batches", async () => {
     const onBack = vi.fn();
     const onDelete = vi.fn();

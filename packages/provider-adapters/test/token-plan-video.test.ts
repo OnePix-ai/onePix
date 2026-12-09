@@ -25,6 +25,7 @@ import {
   type DirectMediaMaterializationRequest,
   type AsyncDirectMediaFailureObservationInput,
   type DirectMediaResourceResolver,
+  type TemporaryVideoUpload,
   type DirectMediaTaskBindInput,
   type DirectMediaTaskBindingStore,
   type DirectMediaTaskCompletion,
@@ -47,6 +48,7 @@ const TASK_ID = "task_01jv0000000000000000000000" as const;
 const CREDENTIAL_REF = "credential_01jv0000000000000000000000" as const;
 const VERSION = "2026-08-23";
 type VideoModelId =
+  | "happywan"
   | "wan3.0-video"
   | "happyhorse-1.1-i2v"
   | "happyhorse-1.1-r2v"
@@ -117,7 +119,7 @@ class Store implements DirectMediaTaskBindingStore {
 }
 
 function model(modelId: VideoModelId): ModelDescriptor {
-  const inputModalities = modelId === "wan3.0-video" ? ["text" as const, "image" as const, "video" as const, "audio" as const] : modelId === "happyhorse-1.1-t2v"
+  const inputModalities = modelId === "wan3.0-video" || modelId === "happywan" ? ["text" as const, "image" as const, "video" as const, "audio" as const] : modelId === "happyhorse-1.1-t2v"
     ? ["text" as const]
     : modelId === "happyhorse-1.1-i2v"
       ? ["text" as const, "image" as const]
@@ -189,12 +191,7 @@ function snapshot(selected: SafeProviderProfileV4): ProviderConfigSnapshot {
 
 function binding(selected: ModelDescriptor) {
   const authority = tokenPlanVideoParameterValidator(selected);
-  const protocol = authority.input_roles.includes("last_frame") && authority.input_roles.includes("reference_audio") ? "token-plan-video-wan3" : authority.input_roles.includes("reference_video") ||
-      authority.input_roles.includes("reference_image")
-    ? "token-plan-video-reference"
-    : authority.input_roles.includes("first_frame")
-      ? "token-plan-video-first-frame"
-      : "token-plan-video-text";
+  const protocol = authority.protocol;
   return createDirectMediaModelBinding({
     model: selected,
     parameters: authority.parameters,
@@ -311,6 +308,8 @@ function adapterFor(
   http: Http,
   persisted?: DirectMediaTaskRecovery,
   resourceResolver:DirectMediaResourceResolver=resources,
+  outputMimeType: "video/mp4" | "video/quicktime" = "video/mp4",
+  uploadTemporaryVideo?: TemporaryVideoUpload,
 ) {
   const selectedProfile = profile(selected);
   const selectedBinding = binding(selected);
@@ -329,7 +328,7 @@ function adapterFor(
       duration_seconds: 5,
       height: 1080,
       kind: "video",
-      mime_type: "video/mp4",
+      mime_type: outputMimeType,
       task_id: input.task_id,
       width: 1920,
     })
@@ -349,6 +348,7 @@ function adapterFor(
         poll_interval_ms: 1,
         ...(persisted === undefined ? {} : { recovery: persisted }),
         resources:resourceResolver,
+        ...(uploadTemporaryVideo && { uploadTemporaryVideo }),
         sleeper: { async sleep(delayMs: number) { clock.nowMs += delayMs; } },
         snapshot: snapshot(selectedProfile),
         store,
@@ -363,6 +363,95 @@ function adapterFor(
 }
 
 describe("Token Plan Video adapter", () => {
+  it("submits the HappyWan text contract with all output controls at the 45-second boundary", async () => {
+    const selected = model("happywan");
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http, undefined, resources, "video/quicktime");
+    const parameters = {
+      audio: false, duration: 45, output_format: "mov", ratio: "21:9",
+      reference_task_type: "auto", resolution: "480P", return_last_frame: false, watermark: true,
+    };
+    const prompt = "光".repeat(25_000);
+    await adapter.generate(request(selected, { width: 992, height: 432, parameters, prompt }), new AbortController().signal);
+    expect(http.requests[0]?.json).toEqual({ model: "happywan", input: { prompt }, parameters });
+  });
+
+  it("rejects a HappyWan output whose verified container disagrees with the requested format", async () => {
+    const selected = model("happywan");
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+    await expect(adapter.generate(request(selected, { parameters: { output_format: "mov" } }), new AbortController().signal))
+      .rejects.toMatchObject({ failure: { code: "OUTPUT_INVALID", phase: "download" } });
+  });
+
+  it.each([
+    { mode: "auto", kinds: ["last_frame"] },
+    { mode: "auto", kinds: ["first_frame", "last_frame"] },
+    { mode: "reference", kinds: ["reference_audio", "reference_video", "reference_image"] },
+    { mode: "edit", kinds: ["reference_video", "reference_image"] },
+    { mode: "extend", kinds: ["reference_video"] },
+  ] as const)("preserves ordered HappyWan media and supports a media-only $mode request with $kinds", async ({ mode, kinds }) => {
+    const selected = model("happywan");
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+    const entries = kinds.map((kind, i) => ({ kind, url: `https://example.com/asset-${i}` }));
+    await adapter.generate(request(selected, {
+      prompt: "", source_media: entries, parameters: { reference_task_type: mode },
+    }), new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({
+      input: { media: entries.map(({ kind, url }) => ({ type: kind, url })) },
+      parameters: { reference_task_type: mode, ratio: "adaptive", duration: -1 },
+    });
+    expect((http.requests[0]?.json as { input: object }).input).not.toHaveProperty("prompt");
+  });
+
+  it("preserves all 70 references and independently enforces each HappyWan media quota", async () => {
+    const selected = model("happywan");
+    const http = new Http(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+    const refs = (kind: "reference_image" | "reference_video" | "reference_audio", count: number) =>
+      Array.from({ length: count }, (_, i) => ({ kind, url: `https://example.com/${kind}/${i}` }));
+    const allowed = [...refs("reference_image", 50), ...refs("reference_video", 10), ...refs("reference_audio", 10)];
+    await adapter.generate(request(selected, { source_media: allowed }), new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({ input: { media: allowed.map(({ kind, url }) => ({ type: kind, url })) } });
+    for (const overflow of [refs("reference_image", 51), refs("reference_video", 11), refs("reference_audio", 11)]) {
+      await expect(adapter.generate(request(selected, { source_media: overflow }), new AbortController().signal))
+        .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    }
+    expect(http.requests).toHaveLength(2);
+  });
+
+  it("projects an authored HappyWan canvas and source duration, keeping explicit adaptive controls", async () => {
+    const selected = model("happywan");
+    const http = new Http(accepted(), succeeded(), accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http);
+    await adapter.generate(request(selected, { width: 834, height: 1112, minimum_duration_seconds: 12.5 }), new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({ parameters: { resolution: "720P", ratio: "3:4", duration: 13 } });
+    await adapter.generate(request(selected, { parameters: { ratio: "adaptive", resolution: "480P", duration: -1 } }), new AbortController().signal);
+    expect(http.requests[2]?.json).toMatchObject({ parameters: { resolution: "480P", ratio: "adaptive", duration: -1 } });
+  });
+
+  it.each([
+    { mode: "reference", kinds: [] },
+    { mode: "reference", kinds: ["first_frame"] },
+    { mode: "auto", kinds: ["last_frame", "reference_image"] },
+    { mode: "auto", kinds: ["last_frame", "last_frame"] },
+    { mode: "edit", kinds: ["reference_image"] },
+    { mode: "edit", kinds: ["reference_video"], settings: { duration: 2 } },
+    { mode: "edit", kinds: ["reference_video"], settings: { ratio: "1:1" } },
+    { mode: "extend", kinds: ["reference_video", "reference_audio"] },
+    { mode: "extend", kinds: ["reference_video"], settings: { ratio: "16:9" } },
+  ])("declines unsupported HappyWan $mode combinations before any HTTP", async ({ mode, kinds, settings }) => {
+    const selected = model("happywan");
+    const http = new Http();
+    const { adapter, store } = adapterFor(selected, http);
+    const entries = kinds.map((kind, i) => ({ kind, url: `https://example.com/asset-${i}` }));
+    await expect(adapter.generate({
+      ...request(selected), source_media: entries, parameters: { reference_task_type: mode, ...settings },
+    } as ReturnType<typeof request>, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(http.requests).toHaveLength(0);
+    expect(store.events).toHaveLength(0);
+  });
   it.each([
     { modelId: "happyhorse-1.1-t2v", inputs: [] },
     { modelId: "happyhorse-1.1-i2v", inputs: [resource("first_frame")] },
@@ -553,8 +642,8 @@ describe("Token Plan Video adapter", () => {
     [1280,720,"16:9","720P"],[720,1280,"9:16","720P"],
   ] as const)("projects reference video canvas %ix%i as %s at %s without changing reference inputs",async(width,height,ratio,resolution)=>{
     const selected=model("happyhorse-1.1-r2v"),http=new Http(accepted(),succeeded()),fixture=adapterFor(selected,http);
-    await fixture.adapter.generate(request(selected,{width,height,inputs:[resource("reference_image"),resource("reference_video")]}),new AbortController().signal);
-    expect(http.requests[0]?.json).toMatchObject({model:selected.model_id,input:{media:[{type:"reference_image"},{type:"reference_video"}]},parameters:{ratio,resolution,duration:5,watermark:false}});
+    await fixture.adapter.generate(request(selected,{width,height,inputs:[resource("reference_image")]}),new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({model:selected.model_id,input:{media:[{type:"reference_image"}]},parameters:{ratio,resolution,duration:5,watermark:false}});
     expect(http.requests.filter(call=>call.method==="POST")).toHaveLength(1);
   });
   it.each([
@@ -603,7 +692,7 @@ describe("Token Plan Video adapter", () => {
 
   it.each([
     ["happyhorse-1.1-i2v", [resource("first_frame")]],
-    ["happyhorse-1.1-r2v", [resource("reference_image"), resource("reference_video")]],
+    ["happyhorse-1.1-r2v", [resource("reference_image")]],
   ] as const)("preserves explicit parameter serialization for %s", async (modelId, inputs) => {
     const selected = model(modelId);
     const http = new Http(accepted(), succeeded());
@@ -799,14 +888,8 @@ describe("Token Plan Video adapter", () => {
       media: [{ type: "first_frame", url: "data:image/png;base64,AQ==" }],
       prompt: "motion",
     }],
-    ["happyhorse-1.1-r2v", [
-      resource("reference_image"),
-      resource("reference_video"),
-    ], {
-      media: [
-        { type: "reference_image", url: "data:image/png;base64,AQ==" },
-        { type: "reference_video", url: "data:video/mp4;base64,Ag==" },
-      ],
+    ["happyhorse-1.1-r2v", [resource("reference_image")], {
+      media: [{ type: "reference_image", url: "data:image/png;base64,AQ==" }],
       prompt: "motion",
     }],
   ] as const)("maps task-owned media for %s", async (modelId, inputs, expectedInput) => {
@@ -943,14 +1026,63 @@ function pcmReference(samples:number){
  const bytes=new Uint8Array(44+samples*2),view=new DataView(bytes.buffer),tag=(at:number,value:string)=>bytes.set(new TextEncoder().encode(value),at);
  tag(0,"RIFF");view.setUint32(4,bytes.length-8,true);tag(8,"WAVE");tag(12,"fmt ");view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,48000,true);view.setUint32(28,96000,true);view.setUint16(32,2,true);view.setUint16(34,16,true);tag(36,"data");view.setUint32(40,samples*2,true);return bytes;
 }
-it("does not advertise or submit uncharacterized Wan3 reference-video uploads",async()=>{
- const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http);
- expect(tokenPlanVideoParameterValidator(selected).input_roles).not.toContain("reference_video");
- await expect(f.adapter.generate(request(selected,{inputs:[resource("reference_video")],parameters:{duration:30}}),new AbortController().signal)).rejects.toThrow();expect(http.requests).toHaveLength(0);
+it.each(["wan3.0-video","happywan"] as const)("uploads only the task video for %s and preserves source order", async modelId => {
+  const selected = model(modelId), http = new Http(accepted(), succeeded());
+  const url = "https://files.example.com/bin/source.mp4";
+  const upload = vi.fn(async () => [url]);
+  const fixture = adapterFor(selected,http,undefined,resources,"video/mp4",upload);
+  await fixture.adapter.generate(request(selected, { source_media: [resource("reference_image"),resource("reference_video")] }),new AbortController().signal);
+  expect(http.requests[0]?.json).toMatchObject({input:{media:[{type:"reference_image",url:"data:image/png;base64,AQ=="},{type:"reference_video",url}]}});
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(upload).toHaveBeenCalledWith([expect.objectContaining({content_type:"video/mp4",filename:"reference.mp4"})],expect.any(AbortSignal));
+  expect(http.requests[0]?.headers).not.toHaveProperty("x-dashscope-ossresourceresolve");
+});
+it("publishes six selected local videos together and preserves mixed source order", async () => {
+  const selected = model("happywan");
+  const http = new Http(accepted(), succeeded());
+  const urls = Array.from({length:6}, (_, i) => `https://selected-video.beacon.host/video-${i+1}.mp4`);
+  const upload = vi.fn<TemporaryVideoUpload>(async () => urls);
+  const fixture = adapterFor(selected, http, undefined, resources, "video/mp4", upload);
+  const authored = "https://media.example.test/reference.mp4";
+  const local = urls.map((_, i) => {
+    const item = resource("reference_video");
+    return {...item, resource:{...item.resource, id:item.resource.id.slice(0,-1)+i}};
+  });
+  await fixture.adapter.generate(request(selected,{source_media:[
+    local[0], {kind:"reference_video",url:authored}, ...local.slice(1),
+  ]}), new AbortController().signal);
+  expect(upload).toHaveBeenCalledTimes(1);
+  expect(upload.mock.calls[0]?.[0]).toHaveLength(6);
+  expect(http.requests[0]?.json).toMatchObject({input:{media:[urls[0],authored,...urls.slice(1)].map(url => ({type:"reference_video",url}))}});
+});
+it("submits a Wan3 HTTPS reference video without resolving it locally", async () => {
+  const selected = model("wan3.0-video"), http = new Http(accepted(), succeeded()), { adapter } = adapterFor(selected, http);
+  const url = "https://files.example.com/reference.mp4";
+  expect(binding(selected).protocol.input_roles).toContain("reference_video");
+  await adapter.generate(request(selected, { source_media: [{kind: "reference_video", url}] }), new AbortController().signal);
+  expect(http.requests[0]?.json).toMatchObject({input: {media: [{type: "reference_video", url}]}});
+});
+it("restricts HappyHorse R2V to its documented reference images", async () => {
+  const selected = model("happyhorse-1.1-r2v");
+  expect(binding(selected).protocol.input_roles).toEqual(["reference_image"]);
+  const http = new Http();
+  await expect(adapterFor(selected,http).adapter.generate(request(selected,{inputs:[resource("reference_video")]}),new AbortController().signal)).rejects.toThrow();
+  expect(http.requests).toHaveLength(0);
 });
 it("rejects more than fifteen measured seconds of Wan3 reference audio before submit",async()=>{
  const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http,undefined,referenceAudioResolver(8*48000)),a=resource("reference_audio"),b={...a,resource:{...a.resource,id:"res_01jv000000000000000000000b"}};
  await expect(f.adapter.generate(request(selected,{inputs:[a,b]}),new AbortController().signal)).rejects.toThrow();expect(http.requests).toHaveLength(0);
+});
+it("validates Wan3 audio duration before publishing an earlier video", async () => {
+  const selected = model("wan3.0-video");
+  const http = new Http();
+  const upload = vi.fn(async () => ["https://files.example.com/video.mp4"]);
+  const resolver = { ...referenceAudioResolver(16 * 48000), resolveVideoUpload: resources.resolve };
+  const { adapter } = adapterFor(selected, http, undefined, resolver, "video/mp4", upload);
+  await expect(adapter.generate(request(selected, { inputs: [resource("reference_video"), resource("reference_audio")] }),
+    new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+  expect(upload).not.toHaveBeenCalled();
+  expect(http.requests).toHaveLength(0);
 });
 it("refuses unmeasured Wan3 compressed reference audio before a paid submit",async()=>{
  const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http,undefined,referenceAudioResolver(48000,"audio/mpeg"));
@@ -960,4 +1092,36 @@ it("refuses unmeasured Wan3 compressed reference audio before a paid submit",asy
 it("accepts exactly fifteen measured seconds of canonical Wan3 reference audio",async()=>{
  const selected=model("wan3.0-video"),http=new Http(accepted(),succeeded()),f=adapterFor(selected,http,undefined,referenceAudioResolver(15*48000/2)),a=resource("reference_audio"),b={...a,resource:{...a.resource,id:"res_01jv000000000000000000000b"}};
  await f.adapter.generate(request(selected,{inputs:[a,b]}),new AbortController().signal);expect(http.requests).toHaveLength(2);
+});
+
+it("downloads the requested HappyWan last frame as an image alongside its video", async () => {
+  const selected = model("happywan");
+  const http = new Http(accepted(), reply({ output: {
+    task_id: "provider-video-task", task_status: "SUCCEEDED",
+    video_url: "https://results.example.com/film.mp4", last_frame_url: "https://results.example.com/end.jpg",
+  } }));
+  const { adapter, materialize } = adapterFor(selected, http);
+  const original = materialize.getMockImplementation()!;
+  materialize.mockImplementation(async input => input.expected_kind === "video" ? original(input) :
+    directMediaMaterializedResultSchema.parse({
+      kind: "image", task_id: TASK_ID, width: 1920, height: 1080, mime_type: "image/jpeg",
+      artifact: { schema_version: 1, id: "art_01jv0000000000000000000001", kind: "image", task_id: TASK_ID, digest: "c".repeat(64) },
+    }));
+  const result = await adapter.generate(request(selected, { parameters: { return_last_frame: true } }), new AbortController().signal);
+  expect(result.last_frame?.digest).toBe("c".repeat(64));
+  expect(materialize.mock.calls.map(([input]) => input.expected_kind).sort()).toEqual(["image", "video"]);
+});
+
+it("preserves mixed HappyWan resource and OSS order and opts into server-side OSS resolution", async () => {
+  const selected = model("happywan");
+  const http = new Http(accepted(), succeeded());
+  const { adapter } = adapterFor(selected, http);
+  const url = "oss://dashscope-instant/model/work/clip.mov";
+  await adapter.generate(request(selected, { source_media: [
+    resource("reference_image"), { kind: "reference_video", url },
+  ] }), new AbortController().signal);
+  expect(http.requests[0]?.headers).toMatchObject({ "x-dashscope-ossresourceresolve": "enable" });
+  expect(http.requests[0]?.json).toMatchObject({ input: { media: [
+    { type: "reference_image", url: "data:image/png;base64,AQ==" }, { type: "reference_video", url },
+  ] } });
 });

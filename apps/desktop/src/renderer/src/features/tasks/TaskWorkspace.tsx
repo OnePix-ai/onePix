@@ -9,7 +9,8 @@ import type {
 } from "@onepix/contracts";
 import type { AgentDocumentViewV1 } from "@onepix/contracts";
 import type { AgentPlanSummaryV1 } from "@onepix/contracts";
-import type { TaskId } from "@onepix/domain";
+import { motionMediaKind } from "@onepix/application";
+import { supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, videoSourceRolesForSelection, type TaskId } from "@onepix/domain";
 import type { ManualTaskCreationDraftV1 } from "@onepix/domain";
 import {
   Blend,
@@ -156,6 +157,7 @@ export function TaskWorkspace({
   >(initialTaskDraft === undefined || initialTaskDraft.kind === "agent"
     ? "script"
     : initialTaskDraft.kind);
+  const [localMotionVideo, setLocalMotionVideo] = useState(false);
   const [taskCreationDefaults, setTaskCreationDefaults] =
     useState<TaskCreationDefaultsV1>();
   const [prepareCycle, setPrepareCycle] = useState(0);
@@ -645,6 +647,9 @@ export function TaskWorkspace({
       },
     );
   }, [active, api, utilityReady, workflowCatalogRevision]);
+  const assetAnalysisSelection = taskCreationDefaults?.capability_defaults.analysis?.selection;
+  const videoSelection = taskCreationDefaults?.capability_defaults.video?.selection;
+  const orderedMotion = creationKind === "motion" && videoSelection !== undefined && videoSourceRolesForSelection(videoSelection).length > 0;
   useEffect(() => {
     const generation = ++fileTargetGeneration.current;
     if (onFileReferenceTargetChange === undefined) return;
@@ -661,7 +666,21 @@ export function TaskWorkspace({
       : preparedTaskId === undefined
       ? undefined
       : {
-        accepts: (mediaType) => acceptsFileReference(creationKind, mediaType),
+        ...(orderedMotion && videoSelection ? { importPurpose: (mime: string) => {
+          const kind = mime.split("/")[0];
+          return kind === "audio" || kind === "image" || kind === "video" ? videoSourceImportPurpose(videoSelection, kind) : undefined;
+        }} : {}),
+        ...(creationKind === "assets" && assetAnalysisSelection && supportsQwenVisionVideo(assetAnalysisSelection)
+          ? { assetAnalysisSelection } : {}),
+        accepts: mediaType => {
+          if (!orderedMotion || !videoSelection) return acceptsFileReference(creationKind, mediaType);
+          const kind = mediaType.split("/")[0];
+          if (kind !== "video" && kind !== "audio" && kind !== "image" || kind === "video" && !localMotionVideo) return false;
+          const roles = videoSourceRolesForSelection(videoSelection);
+          if (!roles.some(role => motionMediaKind(role) === kind)) return false;
+          const purpose = videoSourceImportPurpose(videoSelection, kind);
+          return !purpose || videoSourceImportPolicy(purpose, kind)?.mediaTypes.some(mime => mime === mediaType) === true;
+        },
         kind: "direct",
         receive: receiveDirect,
         taskId: preparedTaskId,
@@ -673,7 +692,7 @@ export function TaskWorkspace({
         onFileReferenceTargetChange(undefined);
       }
     };
-  }, [active, agentFileReferencesAvailable, durableAgentFileReferenceTarget, agentWorkspace, creationKind, creationSurface, onFileReferenceTargetChange, preparedTaskId]);
+  }, [active, assetAnalysisSelection, agentFileReferencesAvailable, durableAgentFileReferenceTarget, agentWorkspace, creationKind, creationSurface, orderedMotion, localMotionVideo, videoSelection, onFileReferenceTargetChange, preparedTaskId]);
   useEffect(() => {
     onActiveChange?.(active);
   }, [active, onActiveChange]);
@@ -939,6 +958,7 @@ export function TaskWorkspace({
           />
         ) : creationKind === "motion" ? (
           <ImageToVideoForm
+            onLocalVideoChange={setLocalMotionVideo}
             active={active}
             api={api}
             {...(initialTaskDraft?.kind === "motion"

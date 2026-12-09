@@ -56,6 +56,17 @@ describe("provider form endpoint policies", () => {
     expect(update).not.toHaveProperty("model_ids");
   });
 
+  it("validates Bailian workspace hosts on the editable provider form and retains the old regional endpoint", () => {
+    const template = providerTemplateById("dashscope-media");
+    const initial = initialProviderFieldValues(template);
+    for (const origin of ["https://dashscope.aliyuncs.com", "https://llm-test.eu-central-1.maas.aliyuncs.com"]) {
+      expect(providerFieldsValid(template, {...initial, origin})).toBe(true);
+    }
+    for (const origin of ["https://trial.cn-beijing.maas.aliyuncs.com", "https://token-plan.cn-beijing.maas.aliyuncs.com", "https://llm-test.eu-central-1.maas.aliyuncs.com.other.test"]) {
+      expect(providerFieldsValid(template, {...initial, origin})).toBe(false);
+    }
+  });
+
   it("accepts only official Azure resource origins", () => {
     const template = providerTemplateById("azure-openai");
     const initial = initialProviderFieldValues(template);

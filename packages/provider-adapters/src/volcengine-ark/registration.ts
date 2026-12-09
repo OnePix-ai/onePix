@@ -1,10 +1,12 @@
 import {
   imageGenerationConstraintsSchema,
+  productionCapabilitySchema,
   safeProviderProfileV4Schema,
   type ModelDescriptor,
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
+import { seedanceVideoReferenceRoute } from "../ark-agent-plan/production-capability.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
 import {
@@ -56,19 +58,19 @@ export function createVolcengineArkBindings(
     ) throw invalidCatalog();
 
     const expectedModels = volcengineArkModels();
-    const selected = new Set<string>();
+    const selected = new Map<string, ModelDescriptor>();
     for (const model of parsed.models) {
       const expected = expectedModels.find((entry) => entry.model_id === model.model_id);
       if (
         expected === undefined ||
         selected.has(model.model_id) ||
-        canonicalProviderJson(model) !== canonicalProviderJson(expected)
+        canonicalProviderJson(model) !== canonicalProviderJson(model.model_id === VIDEO_MODEL_ID && !model.input_modalities.includes("video") ? { ...expected, input_modalities: ["text", "image"] } : expected)
       ) throw invalidCatalog();
-      selected.add(model.model_id);
+      selected.set(model.model_id, model);
     }
 
     const bindings = expectedModels
-      .filter((model) => selected.has(model.model_id))
+      .flatMap(model => selected.get(model.model_id) ?? [])
       .map((model) => model.model_id === MODEL_ID
         ? createDirectMediaModelBinding({
           model,
@@ -92,11 +94,16 @@ export function createVolcengineArkBindings(
         : createDirectMediaModelBinding({
           model,
           parameters: seedanceVideoParameterValidator,
+          ...(model.input_modalities.includes("video") && { directVideo: {
+            max_reference_videos: 3, max_reference_images: 0, max_reference_audio: 0, frames_and_references: "separate",
+            last_frame_requires_first: true, audio_reference_requires_image: false, native_audio: true, default_generate_audio: false,
+            output_sizes: [{ width: 1280, height: 720 }, { width: 720, height: 1280 }], min_duration_seconds: 4, max_duration_seconds: 15,
+          } }),
           profile_id: parsed.profile_id,
           protocol: createDirectMediaProtocolBinding({
             adapter: ADAPTER,
             capability: "video",
-            input_roles: ["first_frame"],
+            input_roles: model.input_modalities.includes("video") ? ["first_frame", "reference_video"] : ["first_frame"],
             model_id: VIDEO_MODEL_ID,
             model_version: MODEL_VERSION,
             operation: "ark-video",
@@ -126,6 +133,7 @@ export function createVolcengineArkRegistration(
   if (capabilities.includes("video") && dependencies.video === undefined) throw invalidRegistration();
   const profileJson = canonicalProviderJson(pinnedProfile);
   const pinnedDependencies = Object.freeze({ ...dependencies });
+  const video = pinnedBindings.find(binding => binding.protocol.model_id === VIDEO_MODEL_ID && binding.protocol.input_roles.includes("reference_video"));
 
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
@@ -162,6 +170,11 @@ export function createVolcengineArkRegistration(
       transport_kinds: Object.freeze(["https"] as const),
     }),
     directMediaBindings: pinnedBindings,
+    ...(video && { production_capabilities: Object.freeze({ [VIDEO_MODEL_ID]: productionCapabilitySchema.parse({
+      schema_version: 1, mapping_version: "production-routes-1", adapter: ADAPTER,
+      model_id: VIDEO_MODEL_ID, model_version: MODEL_VERSION, capability: "video",
+      routes: [seedanceVideoReferenceRoute(3, Array.from({ length: 12 }, (_, index) => index + 4))],
+    }) }) }),
     ...(capabilities.includes("image") ? {
       image_configurations: Object.freeze({
         [MODEL_ID]: imageGenerationConstraintsSchema.parse({
@@ -252,7 +265,7 @@ function validModel(
       model.provider_id === profile.provider_id &&
       model.model_id === VIDEO_MODEL_ID &&
       model.version === MODEL_VERSION &&
-      canonicalProviderJson(model.input_modalities) === canonicalProviderJson(["text", "image"]) &&
+      canonicalProviderJson(model.input_modalities) === canonicalProviderJson(model.input_modalities.includes("video") ? ["text", "image", "video"] : ["text", "image"]) &&
       canonicalProviderJson(model.output_modalities) === canonicalProviderJson(["video"]) &&
       model.verified &&
       canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(seedanceVideoParameterValidator.parameter_schema) &&
@@ -263,7 +276,7 @@ function validModel(
       binding.protocol.version === "1.0.0" &&
       binding.protocol.submission === "async-task" &&
       binding.protocol.supports_cancel &&
-      canonicalProviderJson(binding.protocol.input_roles) === canonicalProviderJson(["first_frame"])
+      canonicalProviderJson(binding.protocol.input_roles) === canonicalProviderJson(model.input_modalities.includes("video") ? ["first_frame", "reference_video"] : ["first_frame"])
     );
   }
   return (
@@ -352,7 +365,7 @@ function volcengineArkModels(): readonly ModelDescriptor[] {
     Object.freeze({
       adapter: ADAPTER,
       capabilities: Object.freeze(["video"] as const),
-      input_modalities: Object.freeze(["text", "image"] as const),
+      input_modalities: Object.freeze(["text", "image", "video"] as const),
       model_id: VIDEO_MODEL_ID,
       output_modalities: Object.freeze(["video"] as const),
       parameter_schema: seedanceVideoParameterValidator.parameter_schema,

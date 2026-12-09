@@ -235,7 +235,8 @@ function isDirectMediaParameterValue(value: unknown): value is StrictJsonValue {
   return Object.entries(value).every(
     ([key, nested]) =>
       !isCredentialKey(key) &&
-      !isDirectMediaParameterKey(key) &&
+      (!isDirectMediaParameterKey(key) || (key === "reference_task_type" &&
+        typeof nested === "string" && ["auto", "reference", "edit", "extend"].includes(nested))) &&
       isDirectMediaParameterValue(nested),
   );
 }
@@ -300,12 +301,18 @@ function cloneRendererSafeMetadataRecord(
       descriptor === undefined ||
       !("value" in descriptor) ||
       !descriptor.enumerable ||
-      isRendererUnsafeMetadataKey(key)
+      (key !== "reference_task_type" && isRendererUnsafeMetadataKey(key))
     ) {
       return undefined;
     }
     const nested = cloneRendererSafeMetadataValue(descriptor.value);
     if (nested === undefined) return undefined;
+    if (key === "reference_task_type") {
+      // Only the public mode schema may cross to Settings. Values and arbitrary task metadata stay private.
+      if (nested === null || typeof nested !== "object" || Array.isArray(nested) ||
+        Object.keys(nested).length !== 2 || !("default" in nested) || nested.default !== "auto" ||
+        !("enum" in nested) || JSON.stringify(nested.enum) !== JSON.stringify(["auto", "reference", "edit", "extend"])) return undefined;
+    }
     Object.defineProperty(clone, key, {
       configurable: true,
       enumerable: true,

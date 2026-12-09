@@ -80,6 +80,24 @@ it("rejects staging a file outside the direct task's workspace before changing e
   expect(read).not.toHaveBeenCalled();
 });
 
+it("uses the asset-analysis video limit only with a supported selection, MP4/MOV, and current consent", async () => {
+  const read = vi.fn(async () => { throw Error("fixture_read"); });
+  let enabled = false;
+  const host = {taskWorkspaceStore:{load:async () => undefined},taskStore:{loadRun:async () => undefined},creationEntry:{originalAdmission:async () => undefined,dependencies:{}}};
+  const commands = createCliWorkspace({ files:{statRelative:read}, host, temporaryVideoHostingEnabled:async () => enabled } as unknown as CliWorkspaceDependencies);
+  const selection = {provider_id:"aliyun-token-plan",profile_id:"provider_profile_01j00000000000000000000000",model_id:"qwen3.7-plus"};
+  async function limit(name:string, model = selection) {
+    await expect(commands.execute({command:"file-reference",input:{schema_version:1,kind:"pipeline",task_id:taskId,workspace,scope:{kind:"project",project_id:projectId},relative_path:name,analysis_selection:model}}, new AbortController().signal)).rejects.toThrow("fixture_read");
+    return (read.mock.lastCall as unknown as [{max_bytes:number}])[0].max_bytes;
+  }
+  expect(await limit("clip.mov")).toBe(16 * 1024 * 1024);
+  enabled = true;
+  expect(await limit("clip.mov")).toBe(128 * 1024 * 1024);
+  expect(await limit("clip.mp4", {...selection,provider_id:"dashscope",model_id:"qwen3.8-max"})).toBe(128 * 1024 * 1024);
+  expect(await limit("still.png")).toBe(16 * 1024 * 1024);
+  expect(await limit("clip.mp4", {...selection,model_id:"qwen3.7-max"})).toBe(16 * 1024 * 1024);
+});
+
 it("rejects a conflicting existing task workspace before reading the proposed source", async () => {
   const read = vi.fn(async () => { throw Error("test_source_must_not_open"); });
   const commands = createCliWorkspace({

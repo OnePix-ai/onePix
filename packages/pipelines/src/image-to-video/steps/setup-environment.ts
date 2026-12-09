@@ -1,5 +1,6 @@
 import {
   createImageToVideoIntendedVideo,
+  motionOutputFormat,
   imageToVideoContextSchema,
   type ImageToVideoContextV1,
 } from "../contracts.js";
@@ -41,7 +42,7 @@ export async function setupImageToVideoEnvironment(
 
   const next = imageToVideoContextSchema.safeParse({
     ...context,
-    intended: createImageToVideoIntendedVideo(context.task_id),
+    intended: createImageToVideoIntendedVideo(context.task_id, motionOutputFormat(context.input)),
     progress: { completed_work: 10, total_work: 100 },
   });
   if (!next.success) throw imageToVideoPlanningStateFailure;

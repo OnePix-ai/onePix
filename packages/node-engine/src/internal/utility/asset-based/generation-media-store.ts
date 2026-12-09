@@ -99,14 +99,14 @@ export class UtilityGenerationMediaStore {
     return Object.freeze({
       bytes: new Uint8Array(bytes),
       displayName: `${artifact.id}${extension}`,
-      mediaType: mediaType(extension, artifact.kind),
+      mediaType: generationArtifactMediaType(extension, artifact.kind),
       reference: artifact,
       size: bytes.byteLength,
     });
   }
 }
 
-function mediaType(extension: string, kind: ArtifactRef["kind"]): string {
+export function generationArtifactMediaType(extension: string, kind: ArtifactRef["kind"]): string {
   const resolved = new Map<string, readonly [ArtifactRef["kind"], string]>([
     [".jpeg", ["image", "image/jpeg"]],
     [".jpg", ["image", "image/jpeg"]],

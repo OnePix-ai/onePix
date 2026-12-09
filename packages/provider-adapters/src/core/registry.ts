@@ -1,3 +1,4 @@
+import { isProviderModelAvailableForScope } from "@onepix/model-ports";
 import {productionCapabilitySchema,type ProductionCapabilityV1} from "@onepix/model-ports";
 import {imageGenerationConstraintsSchema,type ImageGenerationConstraints} from "@onepix/model-ports";
 import {workflowReferenceInputsSchema,type WorkflowReferenceInputs} from "@onepix/model-ports";
@@ -239,11 +240,13 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
     this.#defaultsByScope = Object.freeze({
       "agent-interactive": createScopedDefaults(
         this.snapshot.defaults,
+        models,
         profileScopes,
         "agent-interactive",
       ),
       direct: createScopedDefaults(
         this.snapshot.defaults,
+        models,
         profileScopes,
         "direct",
       ),
@@ -580,7 +583,8 @@ export class ImmutableProviderRegistrySnapshot implements ProviderRegistrySnapsh
   ): ResolvedModel | undefined {
     const resolved = this.#models[selectionKey(selection.profile_id, selection.model_id)];
     return resolved?.profile.provider_id === selection.provider_id &&
-        this.#allows(scope, resolved.profile.profile_id)
+        this.#allows(scope, resolved.profile.profile_id) &&
+        isProviderModelAvailableForScope(resolved.profile, selection.model_id, scope)
       ? resolved
       : undefined;
   }
@@ -700,7 +704,7 @@ function createScopedCatalog(
   scope: ProviderInvocationScope,
 ): readonly ConfiguredModelCatalogEntry[] {
   return Object.freeze(Object.values(models)
-    .filter(({ profile }) => scopesByProfile[profile.profile_id]?.includes(scope))
+    .filter(({ profile, model }) => scopesByProfile[profile.profile_id]?.includes(scope) && isProviderModelAvailableForScope(profile, model.model_id, scope))
     .map(({ model, profile }) => Object.freeze({
       alias: profile.alias,
       model,
@@ -726,14 +730,17 @@ function createScopedWorkflowCatalog(
 
 function createScopedDefaults(
   defaults: ExactProviderCapabilityDefaults,
+  models: Readonly<Record<string, ResolvedModel>>,
   scopesByProfile: Readonly<Record<string, readonly ProviderInvocationScope[]>>,
   scope: ProviderInvocationScope,
 ): ExactProviderCapabilityDefaults {
   const scoped: Partial<Record<ProviderCapability, CapabilitySelection>> = {};
   for (const capability of CAPABILITIES) {
     const selection = defaults[capability];
+    const resolved = selection && models[selectionKey(selection.profile_id, selection.model_id)];
     if (
-      selection !== undefined &&
+      selection !== undefined && resolved !== undefined &&
+      isProviderModelAvailableForScope(resolved.profile, selection.model_id, scope) &&
       scopesByProfile[selection.profile_id]?.includes(scope) === true
     ) {
       scoped[capability] = selection;

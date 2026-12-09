@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { createAssetBasedInput } from "@onepix/application";
+import { pipelineRequestSchema, templateBundleRefSchema } from "@onepix/domain";
 import { resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 
@@ -196,4 +199,57 @@ it("leaves a foreign reference unread and reports safe setup diagnostics", async
   ]) } });
   expect(JSON.stringify(result)).not.toContain("private");
   expect(stream).not.toHaveBeenCalled();
+});
+
+it("preflights HappyWan ordered source types and URLs without fetching a remote reference", async () => {
+  const happyWan = { ...selection, provider_id: "dashscope", model_id: "happywan" };
+  const { api, request, stream } = fixture(happyWan);
+  const input = { ...request.input.input, prompt: "", images: [],
+    media: [{ kind:"reference_video", url:"https://media.example.test/base.mp4" }, { kind:"reference_image", resource: reference }],
+    parameters: { reference_task_type:"edit", duration:-1, ratio:"adaptive", output_format:"mov" } };
+  expect(await api.preflight({...request,input:{...request.input,input}})).toMatchObject({status:"ready",value:{issues:[]}});
+  expect(stream).toHaveBeenCalledOnce();
+  const localVideo = {...input, media:[{kind:"reference_video",resource:reference}]};
+  expect(await api.preflight({...request,input:{...request.input,input:localVideo}})).toMatchObject({status:"failed",value:{issues:expect.arrayContaining([expect.objectContaining({code:"VIDEO_URL_REQUIRED"})])}});
+  stream.mockImplementationOnce(async (_ref,consume) => consume({mediaType:"image/png",size:31*1024*1024,chunks:(async function* () { yield still; })()}));
+  expect(await api.preflight({...request,input:{...request.input,input}})).toMatchObject({status:"failed",value:{issues:[expect.objectContaining({code:"ASSET_MEDIA_LIMIT"})]}});
+  const invalid = {...input,media:[{kind:"reference_audio",resource:reference}]};
+  expect(await api.preflight({...request,input:{...request.input,input:invalid}})).toMatchObject({status:"failed",value:{issues:[expect.objectContaining({code:"INVALID_PIPELINE_INPUT"})]}});
+  const wrongMediaKind = {...invalid, parameters:{ reference_task_type:"reference" }};
+  expect(await api.preflight({...request,input:{...request.input,input:wrongMediaKind}})).toMatchObject({status:"failed",value:{issues:[expect.objectContaining({code:"ASSET_MEDIA_TYPE"})]}});
+});
+
+it("preflights Wan first clips against hosting availability, MIME and the model file limit", async () => {
+  const model = {...selection,provider_id:"dashscope",model_id:"wan2.7-videoedit"};
+  const {api, options, stream, request} = fixture(model);
+  const input = {...request.input.input, images:[], media:[{kind:"first_clip",resource:reference}]};
+  const preflight = () => api.preflight({...request,input:{...request.input,input}});
+  stream.mockImplementation(async (_ref, consume) => consume({mediaType:"video/mp4",size:20*1024*1024,chunks:(async function*(){yield still;})()}));
+  expect(await preflight()).toMatchObject({status:"failed",value:{issues:[expect.objectContaining({code:"VIDEO_URL_REQUIRED"})]}});
+  vi.mocked(options.host.providerHost.listImageToVideoCapabilities).mockResolvedValue([{selection:model,source:"direct",display_name:"Wan",local_video_upload:true}]);
+  expect(await preflight()).toMatchObject({status:"ready"});
+  stream.mockImplementation(async (_ref, consume) => consume({mediaType:"video/mp4",size:100*1024*1024+1,chunks:(async function*(){yield still;})()}));
+  expect(await preflight()).toMatchObject({status:"failed",value:{issues:[expect.objectContaining({code:"ASSET_MEDIA_LIMIT"})]}});
+});
+
+it("applies the Qwen asset-video preflight ceiling and consent to externally staged CLI resources", async () => {
+  const configRoot = await mkdtemp(resolve(await realpath(tmpdir()), "onepix-cli-qwen-vision-"));
+  try {
+    const model = {...selection,provider_id:"dashscope",model_id:"qwen3.8-max"};
+    const { options, stream, request } = fixture(model);
+    const api = createCliProductionPorts({...options, host:{...options.host,layout:{...options.host.layout,configRoot},bundleLoader:{load:async () => {throw Error("test_template");}}} as unknown as CliProductionOptions["host"]});
+    const input = createAssetBasedInput({schema_version:2, assets:[{display_name:"clip.mov",kind:"video",resource:reference}],analysis_selection:model,text_selection:model,speech:{mode:"direct",selection:model}}, {defaultTemplate:templateBundleRefSchema.parse({id:"onepix.1080x1920.fixture",version:"1.0.0",digest:"a".repeat(64)})});
+    const check = async (size:number, mediaType:string) => {
+      stream.mockImplementation(async (_ref, consume) => consume({mediaType,size,chunks:(async function*(){yield still;})()}));
+      const result = await api.preflight({...request,input:pipelineRequestSchema.parse({schema_version:1,pipeline_id:"asset-based",pipeline_version:"1.0.0",input})});
+      return result.value.issues.filter(issue => issue.code.startsWith("ASSET_")).map(issue => issue.code);
+    };
+    expect(await check(17*1024*1024,"video/quicktime")).toEqual(["ASSET_MEDIA_LIMIT"]);
+    await writeFile(resolve(configRoot,"settings.json"), JSON.stringify({filebin_enabled:true}));
+    expect(await check(17*1024*1024,"video/quicktime")).toEqual(["ASSET_MEDIA_LIMIT"]);
+    await writeFile(resolve(configRoot,"settings.json"), JSON.stringify({beacon_enabled:true}));
+    expect(await check(128*1024*1024,"video/quicktime")).toEqual([]);
+    expect(await check(128*1024*1024+1,"video/mp4")).toEqual(["ASSET_MEDIA_LIMIT"]);
+    expect(await check(17*1024*1024,"video/webm")).toEqual(["ASSET_MEDIA_TYPE"]);
+  } finally { await rm(configRoot,{recursive:true,force:true}); }
 });

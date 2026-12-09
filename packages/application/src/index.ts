@@ -97,6 +97,9 @@ export {
 } from "./digital-human/index.js";
 export {
   createImageToVideoInput,
+  happyWanMediaRoles,
+  isHappyWanSelection,
+  motionMediaKind,
   imageToVideoDraftInputSchema,
   imageToVideoInputSchema,
 

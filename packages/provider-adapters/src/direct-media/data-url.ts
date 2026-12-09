@@ -1,4 +1,5 @@
 import { isProxy as nodeIsProxy } from "node:util/types";
+import { happyWanLocalMedia, videoGenerationMediaUrlSchema } from "@onepix/domain";
 
 import type {
   GenerationResourceRef,
@@ -16,6 +17,7 @@ import { snapshotExactOwnDataRecord } from "../node/untrusted-snapshot.js";
 import type {
   DirectMediaResolvedResource,
   DirectMediaResourceResolver,
+  TemporaryVideoUpload,
 } from "./materialization.js";
 
 export interface DirectMediaDataUrlInput {
@@ -31,6 +33,7 @@ export interface PrepareDirectMediaDataUrlsInput {
   readonly max_decoded_bytes?: number;
   readonly max_total_decoded_bytes?: number;
   readonly resources: DirectMediaResourceResolver;
+  readonly uploadTemporaryVideo?: TemporaryVideoUpload;
   readonly signal: AbortSignal;
   readonly task_id: GenerationTaskId;
 }
@@ -63,27 +66,56 @@ export async function prepareDirectMediaDataUrls(
   const maxTotalDecodedBytes = input.max_total_decoded_bytes === undefined
     ? Infinity
     : maxDecodedBytesFor(input.max_total_decoded_bytes);
-  const resolved: PreparedResolvedResource[] = [];
+  const resolved: Array<{ media: PreparedResolvedResource; video?: DirectMediaResolvedResource; hosted: boolean }> = [];
   let totalDecodedBytes = 0;
+  const baseBytes = Buffer.byteLength(canonicalProviderJson(input.build_json(input.inputs.map(() => ""))));
+  let requiredInlineBytes = baseBytes;
+  const inlineBytes = (media: PreparedResolvedResource) =>
+    "data:;base64,".length + media.content_type.length + 4 * Math.ceil(media.size / 3);
   for (const item of input.inputs) {
     throwIfStopped(input);
-    const resource = await withStop(input, (signal) => input.resources.resolve({
+    const hostable = item.expected_kind === "video" && input.uploadTemporaryVideo !== undefined;
+    const resolve = hostable && input.resources.resolveVideoUpload ? input.resources.resolveVideoUpload : input.resources.resolve;
+    const resource = await withStop(input, (signal) => resolve.call(input.resources, {
       expected_kind: item.expected_kind,
       resource: item.resource,
       task_id: input.task_id,
     }, signal));
     const prepared = snapshotResolvedResource(resource);
-    if (!matchesResolvedResource(item.expected_kind, prepared, maxDecodedBytes)) {
+    if (!matchesResolvedResource(item.expected_kind, prepared, hostable ? happyWanLocalMedia.video.maxBytes : maxDecodedBytes)) {
       throw new TypeError();
     }
     totalDecodedBytes += prepared.size;
     if (totalDecodedBytes > maxTotalDecodedBytes) throw new TypeError();
-    resolved.push(prepared);
-    assertJsonBudget(input.build_json, resolved);
+    if (!hostable) {
+      requiredInlineBytes += inlineBytes(prepared);
+      if (requiredInlineBytes > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) throw new TypeError("Media exceeds request size");
+    }
+    resolved.push({ media: prepared, ...(hostable && { video: resource }), hosted: prepared.size > maxDecodedBytes });
   }
 
+  // Keep small videos inline. If several otherwise valid inputs exceed the JSON
+  // budget, hosting the largest remaining videos minimizes public uploads.
+  let estimatedBytes = baseBytes;
+  const linkBudget = 256;
+  for (const entry of resolved) estimatedBytes += entry.hosted ? linkBudget : inlineBytes(entry.media);
+  for (const entry of resolved.filter(entry => entry.video && !entry.hosted).sort((a, b) => b.media.size - a.media.size)) {
+    if (estimatedBytes <= MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) break;
+    entry.hosted = true;
+    estimatedBytes += linkBudget - inlineBytes(entry.media);
+  }
+  if (estimatedBytes > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) throw new TypeError("Media exceeds request size");
+
   const dataUrls: string[] = [];
-  for (const resource of resolved) {
+  const hostedInputs: DirectMediaResolvedResource[] = [];
+  const hostedIndices: number[] = [];
+  for (const { media: resource, video, hosted } of resolved) {
+    if (hosted && video) {
+      hostedIndices.push(dataUrls.length);
+      hostedInputs.push(video);
+      dataUrls.push("");
+      continue;
+    }
     const bytes = await readGrant(resource, input);
     try {
       const encoded = Buffer.from(
@@ -94,6 +126,19 @@ export async function prepareDirectMediaDataUrls(
       dataUrls.push(`data:${resource.content_type};base64,${encoded}`);
     } finally {
       zeroOwnedBytes(bytes);
+    }
+  }
+  if (hostedInputs.length > 0) {
+    const upload = input.uploadTemporaryVideo;
+    if (!upload) throw new TypeError("Missing temporary video uploader");
+    const urls = await withStop(input, signal => upload(hostedInputs, signal));
+    if (urls.length !== hostedInputs.length) throw new TypeError("Incomplete temporary video upload");
+    for (const [i, index] of hostedIndices.entries()) {
+      const url = urls[i];
+      if (!url?.startsWith("https://") || !videoGenerationMediaUrlSchema.safeParse(url).success) {
+        throw new TypeError("Invalid temporary video URL");
+      }
+      dataUrls[index] = url;
     }
   }
   assertFinalJsonBudget(input.build_json, dataUrls);
@@ -168,20 +213,6 @@ function maxDecodedBytesFor(value: number | undefined): number {
     value > MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES
   ) throw new TypeError();
   return value;
-}
-
-function assertJsonBudget(
-  buildJson: PrepareDirectMediaDataUrlsInput["build_json"],
-  resources: readonly PreparedResolvedResource[],
-): void {
-  const placeholders = resources.map(() => "");
-  let byteLength = new TextEncoder().encode(canonicalProviderJson(buildJson(placeholders))).byteLength;
-  for (const resource of resources) {
-    const base64Length = Math.ceil(resource.size / 3) * 4;
-    const dataUrlLength = "data:".length + resource.content_type.length + ";base64,".length + base64Length;
-    byteLength += dataUrlLength;
-    if (!Number.isSafeInteger(byteLength) || byteLength > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) throw new TypeError();
-  }
 }
 
 function assertFinalJsonBudget(

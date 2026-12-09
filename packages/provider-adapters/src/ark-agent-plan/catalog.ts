@@ -59,11 +59,17 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
       ...nativeModel, model_id, context_window_tokens, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"],
       parameter_schema: { type: "object", properties: {}, additionalProperties: false },
     })),
+    // The official Plan Pi configuration declares text/image input and a decimal 1,024,000-token window.
+    modelDescriptorSchema.parse({
+      ...nativeModel, model_id: "glm-5.4", version: "2026-12-08", context_window_tokens: 1_024_000,
+      capabilities: ["text", "vision"], input_modalities: ["text", "image"], output_modalities: ["text", "json"],
+      parameter_schema: emptyParameterSchema,
+    }),
     ...agentPlanImageModelIds.map(model_id => modelDescriptorSchema.parse({
       ...nativeModel, model_id, capabilities: ["image"], input_modalities: ["text", "image"], output_modalities: ["image"], parameter_schema: agentPlanImageParameterValidator.parameter_schema,
     })),
     ...agentPlanVideoModelIds.map(model_id => modelDescriptorSchema.parse({
-      ...nativeModel, model_id, capabilities: ["video"], input_modalities: ["text", "image", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
+      ...nativeModel, model_id, capabilities: ["video"], input_modalities: ["text", "image", "video", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
     })),
     ...([
       { model_id: "doubao-seed-tts-2.0", capabilities: ["speech"], input_modalities: ["text"], output_modalities: ["audio"] },
@@ -80,7 +86,7 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
 export function arkAgentPlanTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     template_id: ARK_AGENT_PLAN_ID, template_version: 1, provider_id: ARK_AGENT_PLAN_ID,
-    display_name: "火山方舟 Agent Plan", capabilities: ["text", "image", "video", "speech", "transcription"], invocation_scopes: ["agent-interactive", "direct"],
+    display_name: "火山方舟 Agent Plan", capabilities: ["text", "vision", "image", "video", "speech", "transcription"], invocation_scopes: ["agent-interactive", "direct"],
     model_catalog: { mode: "refreshable", max_models: 10000, descriptor_source: "pinned" },
     editable_fields: [
       { kind: "enum", name: "base_path", default: ARK_AGENT_PLAN_BASE_PATH, options: [ARK_AGENT_PLAN_BASE_PATH] },

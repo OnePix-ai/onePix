@@ -176,8 +176,11 @@ function workflowCatalog(descriptor: WorkflowDescriptor): UtilityWorkflowCatalog
 function createHarness(options: {
   abortCollect?: AbortController;
   supportsCancel?: boolean;
+  happyWan?: boolean;
+  allR2vRoles?: boolean;
 } = {}) {
   const descriptor = workflowDescriptor(options.supportsCancel ?? true);
+  const happyModel = { ...directModel, model_id: "happywan" };
   const snapshot = createProviderConfigSnapshot({
     defaults: {},
     profiles: [{
@@ -203,7 +206,7 @@ function createHarness(options: {
         retry_max_delay_ms: 1,
         total_timeout_ms: 1_000,
       },
-      models: [directModel, r2vModel],
+      models: [directModel, r2vModel, ...(options.happyWan ? [happyModel] : [])],
       profile_id: DIRECT_PROFILE_ID,
       provider_id: "dashscope",
       result_origins: ["https://dashscope-result.example"],
@@ -338,6 +341,7 @@ function createHarness(options: {
   const unsupported = () => { throw new Error("unused"); };
   const lease = {
     catalog: [
+      ...(options.happyWan ? [{ alias: "Production", model: happyModel, profile_id: DIRECT_PROFILE_ID }] : []),
       { alias: "Production", model: r2vModel, profile_id: DIRECT_PROFILE_ID },
       { alias: "Production", model: directModel, profile_id: DIRECT_PROFILE_ID },
     ],
@@ -353,6 +357,8 @@ function createHarness(options: {
     snapshot,
     snapshot_id: snapshot.snapshot_id,
     videoInputRoles(selection: { model_id: string }) {
+      if (selection.model_id === "happywan") return ["first_frame","last_frame","reference_image","reference_video","reference_audio"];
+      if (options.allR2vRoles && selection.model_id === R2V_SELECTION.model_id) return ["first_frame","reference_image","reference_video","reference_audio"];
       return selection.model_id === DIRECT_SELECTION.model_id
         ? ["first_frame" as const]
         : ["first_frame" as const, "reference_video" as const];
@@ -716,4 +722,60 @@ describe("Utility Image-to-Video services", () => {
     expect(error).toMatchObject({ code: "AUTH_FAILED", retryable: false });
     expect(JSON.stringify(error)).not.toContain("token rejected");
   });
+});
+
+it("passes HappyWan mixed media to the direct provider in authored order and retains the returned frame", async () => {
+  const fixture = createHarness({happyWan:true});
+  const services = fixture.factory.create(fixture.lease).services;
+  const selection = {...DIRECT_SELECTION,model_id:"happywan"};
+  const last_frame = artifact(`art_${"0".repeat(24)}lf`, "image", FIRST_BYTES);
+  fixture.generateVideo.mockResolvedValueOnce({artifact:CANDIDATE,probe:VIDEO_PROBE,size:4,path:"providers/output.mov",last_frame});
+  const media = [{kind:"reference_video" as const,url:"https://public.example/clip.mp4"},
+    {kind:"reference_image" as const,resource:FIRST_IMAGE}];
+  const { first_frame: _ignored, ...base } = generationRequest();
+  const parameters = { reference_task_type:"edit", ratio:"adaptive", duration:-1, output_format:"mov", return_last_frame:true };
+  await expect(services.generation.generate({...base, prompt:"", selection, media, parameters}, SIGNAL, runtime()))
+    .resolves.toEqual({artifact:CANDIDATE,last_frame});
+  expect(fixture.generateVideo).toHaveBeenCalledWith(expect.objectContaining({
+    inputs:[],source_media:media,selection,parameters:{resolution:"1080P",...parameters},prompt:"",
+  }), SIGNAL, {dimensions:"provider"});
+  expect(fixture.submitWorkflow).not.toHaveBeenCalled();
+});
+
+it("only saves a MOV final when the recovered provider candidate has the matching container", async () => {
+  const fixture = createHarness();
+  const services = fixture.factory.create(fixture.lease).services;
+  const output = createImageToVideoIntendedVideo(TASK_ID,"mov");
+  const request = { candidate: CANDIDATE, output, task_id:TASK_ID };
+  await expect(services.media.publishFinal(request,SIGNAL)).rejects.toMatchObject({code:"WORKFLOW_FAILED"});
+  expect(fixture.artifactStore.put).not.toHaveBeenCalled();
+  fixture.generationMedia.resolve.mockResolvedValueOnce({bytes:VIDEO_BYTES,displayName:"candidate.mov",mediaType:"video/quicktime",reference:CANDIDATE,size:VIDEO_BYTES.length});
+  const final = await services.media.publishFinal(request,SIGNAL);
+  expect(final).toMatchObject({path:"video/final.mov",probe:VIDEO_PROBE,artifact:{digest:CANDIDATE.digest}});
+  expect(fixture.artifactStore.put).toHaveBeenCalledWith({bytes:VIDEO_BYTES,kind:"video",path:"video/final.mov",task_id:TASK_ID});
+});
+
+it("binds exact authorized Agent media into the stage task before validating the pipeline context", async () => {
+  const owner = "task_01k00000000000000000000001";
+  const source = resourceRefSchema.parse({...FIRST_IMAGE,task_id:owner});
+  const input = {schema_version:2 as const, selection:{...DIRECT_SELECTION,model_id:"happywan"},prompt:"",images:[], parameters:{},
+    height:720 as const,width:1280 as const,media:[{kind:"reference_image" as const,resource:source},{kind:"reference_audio" as const,url:"https://media.example.test/song.mp3"}]};
+  const f = createHarness();
+  const bind = vi.fn(async () => ({ ...input, media:[{kind:"reference_image" as const,resource:FIRST_IMAGE},input.media[1]!] }));
+  const factory = createUtilityImageToVideoTaskServiceFactory({...f.dependencies, bindCreationInput:bind});
+  const context = await factory.create(f.lease).definition.createContext(input,{taskId:TASK_ID, emitProgress:async()=>{}});
+  expect(bind).toHaveBeenCalledWith(input,TASK_ID);
+  expect(context.input.media).toEqual([{kind:"reference_image",resource:FIRST_IMAGE},input.media[1]]);
+});
+
+it("sends Wan2.7 ordered video with its own parameters and matching wire role", async () => {
+  const fixture = createHarness({allR2vRoles:true});
+  const services = fixture.factory.create(fixture.lease).services;
+  const media = [{ kind: "reference_video" as const, url: "https://media.example.test/original.mov" }];
+  const { first_frame: _first, ...base } = generationRequest();
+  const parameters = { duration: 6, resolution: "720P" };
+  await services.generation.generate({ ...base, selection:R2V_SELECTION, media, parameters }, SIGNAL, runtime());
+  expect(fixture.generateVideo).toHaveBeenCalledWith(expect.objectContaining({
+    inputs: [], source_media: media, parameters, selection: R2V_SELECTION,
+  }), SIGNAL, {dimensions:"provider"});
 });

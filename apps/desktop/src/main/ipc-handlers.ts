@@ -1,3 +1,4 @@
+import { supportsQwenVisionVideo } from "@onepix/domain";
 import { validateImage } from "@onepix/media/node";
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import { sanitizeProviderProfileForRenderer } from "./provider-profile-projection.js";
@@ -67,6 +68,8 @@ import {
 import {
   onePixErrorCodeSchema,
   playbackRefSchema,
+  previewMediaExtensions,
+  videoTypeFromPath,
   resourceRefSchema,
   type ArtifactRef,
   type PipelineRequestV1,
@@ -250,6 +253,7 @@ export interface IpcHandlerDependencies {
     select(
       taskId: TaskId,
       signal: AbortSignal,
+      extension: "mp4" | "mov",
     ): Promise<{
       readonly destinationPath: string;
       readonly replace: boolean;
@@ -365,6 +369,7 @@ export interface IpcHandlerDependencies {
       taskId: string,
       kind: "audio" | "image" | "video",
       signal: AbortSignal,
+      purpose?: import("@onepix/domain").VideoSourceImportPurpose,
     ): Promise<{
       readonly displayName: string;
       readonly resource: ResourceRef;
@@ -372,6 +377,7 @@ export interface IpcHandlerDependencies {
     selectAssets(
       taskId: string,
       signal: AbortSignal,
+      purpose?: "qwen-vision",
     ): Promise<readonly {
       readonly displayName: string;
       readonly kind: "image" | "video";
@@ -2056,6 +2062,7 @@ class HandlerRegistration implements Registration {
           const finalMedia = detail.final_media === undefined
             ? undefined
             : await authorize(detail.final_media);
+          const lastFrame = detail.last_frame && await authorize(detail.last_frame);
           const frames = [];
           for (const frameSummary of detail.frames) {
             frames.push({
@@ -2080,6 +2087,7 @@ class HandlerRegistration implements Registration {
               terminal_diagnostic: { code: "TASK_INTERRUPTED", message: "Task interrupted", retryable: true },
             } : {}),
             ...(finalMedia === undefined ? {} : { final_media: finalMedia }),
+            ...(lastFrame && { last_frame: lastFrame }),
             frames,
           });
           this.#requireLiveEntry(entry);
@@ -2183,9 +2191,17 @@ class HandlerRegistration implements Registration {
       frame,
       send,
       async (entry, signal) => {
+        const detail = historyUtilityDetailSchema.parse(await this.#dependencies.historyUtility.get(taskId, signal));
+        this.#requireLiveEntry(entry);
+        const final = detail.final_media;
+        const mediaType = final && videoTypeFromPath(final.path);
+        if (!final || !mediaType || mediaType !== final.media_type || final.task_id !== taskId) {
+          throw new IpcFailure("STORAGE_FAILED", "Final video is unavailable");
+        }
         const selection = await this.#dependencies.historyVideoSave.select(
           taskId,
           signal,
+          previewMediaExtensions[mediaType],
         );
         this.#requireLiveEntry(entry);
         if (selection === undefined) {
@@ -2193,6 +2209,9 @@ class HandlerRegistration implements Registration {
             schema_version: 1,
             status: "cancelled",
           });
+        }
+        if (videoTypeFromPath(selection.destinationPath) !== mediaType) {
+          throw new IpcFailure("STORAGE_FAILED", "Invalid final video destination");
         }
         const issuedAt = this.#dependencies.clock.now();
         const grant = historyVideoSaveGrantSchema.parse({
@@ -2483,6 +2502,7 @@ class HandlerRegistration implements Registration {
         prepared.taskId,
         request.kind,
         prepared.controller.signal,
+        ...(request.purpose ? [request.purpose] as const : []),
       );
       if (
         !this.#active ||
@@ -2550,10 +2570,12 @@ class HandlerRegistration implements Registration {
     }
     prepared.selectionInFlight = true;
     try {
+      const purpose = request.purpose ?? await this.#qwenVisionImport(request.analysis_selection);
       const selected = await this.#dependencies.project.referenceFile(
         request.scope,
         request.node_id,
         request.task_id,
+        ...(purpose ? [purpose] as const : []),
       );
       if (
         !this.#active ||
@@ -2627,6 +2649,12 @@ class HandlerRegistration implements Registration {
     });
   }
 
+  async #qwenVisionImport(selection: IpcRequest<typeof ipcChannels.resourceSelectAssets>["analysis_selection"]) {
+    if (!supportsQwenVisionVideo(selection)) return undefined;
+    const settings = await this.#dependencies.settingsService.get();
+    return settings !== null && typeof settings === "object" && Reflect.get(settings, "beacon_enabled") === true ? "qwen-vision" as const : undefined;
+  }
+
   async #selectAssets(
     request: IpcRequest<typeof ipcChannels.resourceSelectAssets>,
     sender: IpcSender,
@@ -2650,9 +2678,11 @@ class HandlerRegistration implements Registration {
     }
     prepared.selectionInFlight = true;
     try {
+      const purpose = await this.#qwenVisionImport(request.analysis_selection);
       const selected = await this.#dependencies.resourceImport.selectAssets(
         prepared.taskId,
         prepared.controller.signal,
+        ...(purpose ? [purpose] as const : []),
       );
       if (
         !this.#active ||
@@ -2831,7 +2861,8 @@ class HandlerRegistration implements Registration {
       request.pipeline_version === "1.0.0"
     ) {
       try {
-        references = imageToVideoInputSchema.parse(request.input).images;
+        const input = imageToVideoInputSchema.parse(request.input);
+        references = [...input.images, ...(input.media ?? []).flatMap(item => "resource" in item ? [item.resource] : [])];
       } catch {
         throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
       }

@@ -28,6 +28,7 @@ import {
   type DirectMediaMaterializationRequest,
   type DirectMediaMaterializedResult,
   type DirectMediaResourceResolver,
+  type TemporaryVideoUpload,
   type DirectMediaTaskBindInput,
   type DirectMediaTaskBindingStore,
   type DirectMediaTaskCompletion,
@@ -50,7 +51,7 @@ const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
 const PARAMETERS = agentPlanVideoParameterValidator(MODEL_ID);
 
 const MODEL: ModelDescriptor = {
-  adapter: ADAPTER, capabilities: ["video"], input_modalities: ["text", "image", "audio"],
+  adapter: ADAPTER, capabilities: ["video"], input_modalities: ["text", "image", "video", "audio"],
   model_id: MODEL_ID, output_modalities: ["video"], parameter_schema: PARAMETERS.parameter_schema,
   provider_id: "volcengine-agent-plan", verified: true, version: VERSION,
 };
@@ -72,7 +73,7 @@ function binding(model = MODEL, overrides: Record<string, unknown> = {}) {
   return createDirectMediaModelBinding({
     model, parameters: agentPlanVideoParameterValidator(model.model_id, manual), profile_id: PROFILE.profile_id,
     protocol: createDirectMediaProtocolBinding({
-      adapter: ADAPTER, capability: "video", input_roles: manual ? ["first_frame"] : ["first_frame", "last_frame", "reference_image", "reference_audio"],
+      adapter: ADAPTER, capability: "video", input_roles: manual ? ["first_frame"] : ["first_frame", "last_frame", "reference_image", "reference_video", "reference_audio"],
       model_id: model.model_id, model_version: model.version, operation: "ark-video",
       output_policy: "ark-managed", protocol: "ark-agent-plan-video-v3-async", provider_id: model.provider_id,
       submission: "async-task", supports_cancel: true, version: "1.0.0", ...overrides,
@@ -192,7 +193,7 @@ function succeeded(url = "https://result-01.tos-cn-beijing.volces.com/video.mp4?
     status: "succeeded", updated_at: 2, usage: { completion_tokens: 1000, total_tokens: 1000 } });
 }
 
-function adapterFor(http: Http, options: { recovery_cancel_mode?: "local-only"; recoverable_fresh_submission?: true; clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
+function adapterFor(http: Http, options: { uploadTemporaryVideo?: TemporaryVideoUpload; recovery_cancel_mode?: "local-only"; recoverable_fresh_submission?: true; clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
   model?: ModelDescriptor; profile?: SafeProviderProfileV4; resolver?: DirectMediaResourceResolver; selectedBinding?: ReturnType<typeof binding>; store?: Store } = {}) {
   const clock = options.clock ?? new Clock();
   const model = options.model ?? MODEL;
@@ -208,6 +209,7 @@ function adapterFor(http: Http, options: { recovery_cancel_mode?: "local-only"; 
     ...(options.recovery_cancel_mode === undefined ? {} : {recovery_cancel_mode:options.recovery_cancel_mode}),
     ...(options.recoverable_fresh_submission === undefined ? {} : {recoverable_fresh_submission:options.recoverable_fresh_submission}),
     ...(options.recovery === undefined ? {} : { recovery: options.recovery }),
+    ...(options.uploadTemporaryVideo && { uploadTemporaryVideo: options.uploadTemporaryVideo }),
     resources: options.resolver ?? resources, snapshot: snapshot(profile),
     sleeper: { sleep: async (ms: number) => { clock.nowMs += ms; } }, store,
   }), materializer, observeFailure, store };
@@ -222,6 +224,62 @@ async function fails(promise: Promise<unknown>, code: string, retryable?: boolea
 
 describe("Agent Plan video", () => {
   const refused = () => ({ ...response({ error: { code: "RateLimitExceeded", message: "private" } }, 429), headers: { "retry-after": "1" } });
+
+  it("submits exact public reference video URLs and uploads only selected local videos", async () => {
+    const authored = "https://assets.example.org/reference.mp4?signature=abcdef";
+    const hosted = "https://selected-video.beacon.host/video-1.mp4";
+    const grant = boundary.grantIssuer.issue({ byte_length: 1, content_type: "video/mp4", filename: "selected.mp4", kind: "video", async *open() { yield Uint8Array.of(1); } });
+    const resolveVideoUpload = vi.fn(async () => ({ grant, size: 1, filename: "selected.mp4", content_type: "video/mp4" }));
+    const second = "https://selected-video.beacon.host/video-2.mp4";
+    const upload = vi.fn<TemporaryVideoUpload>(async () => [hosted, second]);
+    const http = new Http([accepted(), succeeded()]);
+    const { adapter } = adapterFor(http, { resolver: { ...resources, resolveVideoUpload }, uploadTemporaryVideo: upload });
+    await adapter.generate(request({ source_media: [
+      { kind: "reference_video", url: authored },
+      { kind: "reference_video", resource: firstFrame().resource },
+      { kind: "reference_video", resource: { ...firstFrame().resource, id: firstFrame().resource.id.slice(0,-1) + "b" } },
+    ] }), new AbortController().signal);
+    expect(resolveVideoUpload).toHaveBeenCalledTimes(2);
+    expect(upload.mock.calls[0]?.[0]).toHaveLength(2);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(http.requests[0]?.json).toMatchObject({ content: [
+      { type: "text" },
+      { type: "video_url", role: "reference_video", video_url: { url: authored } },
+      { type: "video_url", role: "reference_video", video_url: { url: hosted } },
+      { type: "video_url", role: "reference_video", video_url: { url: second } },
+    ] });
+  });
+
+  it("rejects a local reference video before submitting when temporary hosting is unavailable", async () => {
+    const http = new Http([]);
+    const { adapter } = adapterFor(http);
+    const error = await fails(adapter.generate(request({inputs:[{kind:"reference_video",resource:firstFrame().resource}]}), new AbortController().signal), "CONFIG_INVALID", false);
+    expect(error.failure.detail).toBe("beacon.host temporary video hosting is disabled");
+    expect(http.requests).toHaveLength(0);
+  });
+  it("checks all image grants and their combined budget before uploading reference videos", async () => {
+    const http = new Http();
+    const upload = vi.fn(async () => ["https://files.example.com/video.mp4"]);
+    const size = 13 * 1024 * 1024;
+    const imageOpen = vi.fn(async function* () { yield Uint8Array.of(1); });
+    const image = { content_type: "image/png", filename: "photo.png", size, grant: boundary.grantIssuer.issue({
+      byte_length: size, content_type: "image/png", filename: "photo.png", kind: "image", open: imageOpen,
+    }) };
+    const video = { content_type: "video/mp4", filename: "clip.mp4", size: 1, grant: boundary.grantIssuer.issue({
+      byte_length: 1, content_type: "video/mp4", filename: "clip.mp4", kind: "video", async *open() { yield Uint8Array.of(1); },
+    }) };
+    const resolver = { resolve: async () => image, resolveVideoUpload: async () => video };
+    const { adapter } = adapterFor(http, { resolver, uploadTemporaryVideo: upload });
+    const ref = firstFrame().resource;
+    const images = Array.from({length: 4}, (_, i) => ({
+      kind: "reference_image" as const, resource: { ...ref, id: ref.id.slice(0,-1) + i },
+    }));
+    await fails(adapter.generate(request({ source_media: [{ kind: "reference_video", resource: ref }, ...images] }),
+      new AbortController().signal), "CONFIG_INVALID");
+    expect(upload).not.toHaveBeenCalled();
+    expect(imageOpen).not.toHaveBeenCalled();
+    expect(http.requests).toHaveLength(0);
+  });
   it("waits for a received submit refusal before retrying the exact video", async () => {
     const clock = new Clock(), http = new Http([refused(), accepted(), succeeded()]);
     const {adapter} = adapterFor(http, {clock, profile:{...PROFILE,limits:{...PROFILE.limits,total_timeout_ms:5000}}});
