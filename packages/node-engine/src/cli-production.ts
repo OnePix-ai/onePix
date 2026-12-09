@@ -4,10 +4,12 @@ import type { CreationCliRequest } from "@onepix/agent-execution";
 import { portableJsonSchemaFromZod } from "@onepix/agent-contracts";
 import {
   actionTransferInputSchema, assetBasedInputSchema, assetBasedInputStructureSchema, audioTranscriptionInputSchema,
-  canonicalCreationValue, digitalHumanInputSchema, imageToVideoInputSchema, standardInputSchema,
+  canonicalCreationValue, digitalHumanInputSchema, imageToVideoInputSchema, motionMediaKind, standardInputSchema,
   type CapabilitySelection,
 } from "@onepix/application";
-import { pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
+import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
+import { readTemporaryVideoHostingEnabled } from "./internal/main/temporary-media-hosting.js";
+import { supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, type VideoSourceImportPurpose, pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
 import { isModelCapabilityCandidate, type CredentialRef, type ProviderRegistryLease } from "@onepix/model-ports";
 import { validateTemplateParameters } from "@onepix/resources";
 import type { createNodeCreationHost } from "./host.js";
@@ -31,11 +33,14 @@ interface ModelInput {
   readonly capability: Capability;
   readonly selection: CapabilitySelection;
   readonly speech?: SpeechSettings;
+  readonly localVideo?: boolean;
 }
 interface ResourceInput {
   readonly path: Path;
   readonly reference: ResourceRef;
   readonly mediaKind: MediaKind;
+  readonly purpose?: VideoSourceImportPurpose | undefined;
+  readonly assetVideo?: boolean;
 }
 interface TemplateInput {
   readonly path: Path;
@@ -77,6 +82,8 @@ const details = {
   ASSET_SCOPE_MISMATCH: "Admit the asset to this exact task before using it.",
   ASSET_UNAVAILABLE: "Select the asset again in the task workspace.",
   ASSET_MEDIA_TYPE: "Select an asset of the required media type.",
+  ASSET_MEDIA_LIMIT: "Select an asset within this model’s size limit.",
+  VIDEO_URL_REQUIRED: "Supply an HTTP(S) or DashScope temporary OSS URL for video on this endpoint.",
   RETAINED_SOURCE_REVIEW_REQUIRED: "Check the selected previous production source in the onePix task workspace.",
   MODEL_UNAVAILABLE: "Select a compatible installed model or workflow in onePix Settings.",
   CREDENTIAL_UNAVAILABLE: "Check this provider's credentials in onePix Settings.",
@@ -156,7 +163,10 @@ const pipelines = {
     const shared = authoredSettings(input);
     return { ...shared, models: [model(["text_selection"], "text", input.text_selection), model(["analysis_selection"], "vision", input.analysis_selection), ...shared.models,
       ...(input.animation.mode === "none" ? [] : [model(["animation", "selection"], "video", input.animation.selection)])],
-    resources: [...shared.resources, ...input.assets.map(({ kind, resource: ref }, index) => resource(["assets", index, "resource"], kind, ref))] };
+    resources: [...shared.resources, ...input.assets.map(({ kind, resource: ref }, index) => ({
+      ...resource(["assets", index, "resource"], kind, ref),
+      ...(kind === "video" && { assetVideo: true, purpose: supportsQwenVisionVideo(input.analysis_selection) ? "qwen-vision" as const : undefined }),
+    }))] };
   }, assetBasedInputStructureSchema),
   "digital-human": definePipeline(digitalHumanInputSchema, input => {
     const speech = speechSettings(input.speech);
@@ -167,8 +177,13 @@ const pipelines = {
       ...(input.mode === "product" ? [resource(["product"], "image", input.product)] : [])] };
   }),
   "image-to-video": definePipeline(imageToVideoInputSchema, input => ({
-    models: [model(["selection"], "video", input.selection)],
-    resources: input.images.map((reference, index) => resource(["images", index], "image", reference)),
+    models: [{ ...model(["selection"], "video", input.selection),
+      localVideo: input.media?.some(item => motionMediaKind(item.kind) === "video" && "resource" in item) === true }],
+    resources: [
+      ...input.images.map((reference, index) => resource(["images", index], "image", reference)),
+      ...(input.media ?? []).flatMap((item,index) => "resource" in item
+        ? [{ ...resource(["media", index, "resource"], motionMediaKind(item.kind), item.resource), purpose:videoSourceImportPurpose(input.selection, motionMediaKind(item.kind)) }] : []),
+    ],
   })),
   "action-transfer": definePipeline(actionTransferInputSchema, input => ({
     models: [model(["selection"], "video", input.selection)],
@@ -277,10 +292,12 @@ export function createCliProductionPorts(options: CliProductionOptions) {
         return { status: "ready" as const, value: { ...page, items, defaults } };
       }
       const page = catalogPage(models, request);
+      const motion = page.items.some(row => row.capabilities.includes("video")) ? await host.providerHost.listImageToVideoCapabilities(lease) : [];
       const checks = new Map<string, ReturnType<typeof credentialStatus>>();
       const items = await Promise.all(page.items.map(async row => {
         signal.throwIfAborted();
         const { selection, capabilities } = row;
+        const motionRoute = motion.find(entry => sameSelection(entry.selection, selection));
         const current = checks.get(selection.profile_id) ?? credentialStatus(lease, selection, signal);
         checks.set(selection.profile_id, current);
         const video_input_roles = capabilities.includes("video") ? installedConstraint(() => lease.videoInputRoles(selection)) : undefined;
@@ -290,6 +307,8 @@ export function createCliProductionPorts(options: CliProductionOptions) {
           ...row,
           ...await current,
           ...(video_input_roles ? { video_input_roles } : {}),
+          ...(motionRoute?.local_video_upload === undefined ? {} : {local_video_upload:motionRoute.local_video_upload}),
+          ...(motionRoute?.local_video_max_bytes === undefined ? {} : {local_video_max_bytes:motionRoute.local_video_max_bytes}),
           ...(speech_configuration ? { speech_configuration } : {}),
           ...(image_configuration ? { image_configuration } : {}),
         };
@@ -303,9 +322,12 @@ export function createCliProductionPorts(options: CliProductionOptions) {
   async function checkModel(input: ModelInput, lease: ProviderRegistryLease, pipelineId: string, signal: AbortSignal) {
     const { path, capability, selection, speech } = input;
     try {
-      const route = pipelineId === "image-to-video" ? await host.providerHost.listImageToVideoCapabilities()
+      const route = pipelineId === "image-to-video" ? await host.providerHost.listImageToVideoCapabilities(lease)
         : pipelineId === "action-transfer" ? await host.providerHost.listActionTransferCapabilities() : undefined;
       if (route && !route.some(row => sameSelection(row.selection, selection))) return issue("MODEL_UNAVAILABLE", path);
+      if (input.localVideo && !route?.some(row => sameSelection(row.selection, selection) && "local_video_upload" in row && row.local_video_upload === true)) {
+        return issue("VIDEO_URL_REQUIRED", path);
+      }
       if (selection.workflow_id) {
         if (!lease.workflow_catalog.some(row => row.profile_id === selection.profile_id && row.workflow.provider_id === selection.provider_id &&
           row.workflow.model_id === selection.model_id && row.workflow.workflow_id === selection.workflow_id &&
@@ -339,11 +361,17 @@ export function createCliProductionPorts(options: CliProductionOptions) {
   async function checkResource(input: ResourceInput, taskId: PreflightRequest["task_id"], signal: AbortSignal) {
     if (input.reference.task_id !== taskId) return issue("ASSET_SCOPE_MISMATCH", input.path);
     try {
-      const mediaType = await host.taskResourceStore.withStream(input.reference, async source => {
+      const { mediaType, size } = await host.taskResourceStore.withStream(input.reference, async source => {
         for await (const _chunk of source.chunks) signal.throwIfAborted();
-        return source.mediaType;
+        return { mediaType: source.mediaType, size: source.size };
       }, signal);
-      return mediaType.startsWith(`${input.mediaKind}/`) ? undefined : issue("ASSET_MEDIA_TYPE", input.path);
+      const policy = input.purpose ? videoSourceImportPolicy(input.purpose, input.mediaKind) : undefined;
+      if (!mediaType.startsWith(`${input.mediaKind}/`) || policy && (!input.assetVideo || size > MAX_TASK_RESOURCE_BYTES) && !policy.mediaTypes.some(mime => mime === mediaType)) {
+        return issue("ASSET_MEDIA_TYPE", input.path);
+      }
+      if (input.assetVideo && size > MAX_TASK_RESOURCE_BYTES &&
+        (!policy || !await readTemporaryVideoHostingEnabled(host.layout.configRoot))) return issue("ASSET_MEDIA_LIMIT", input.path);
+      return policy && size > policy.maxBytes ? issue("ASSET_MEDIA_LIMIT", input.path) : undefined;
     } catch {
       signal.throwIfAborted();
       return issue("ASSET_UNAVAILABLE", input.path);

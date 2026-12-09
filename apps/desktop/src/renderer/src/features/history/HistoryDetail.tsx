@@ -1,3 +1,4 @@
+import { formatTaskErrorMessage } from "../tasks/task-failure-format.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
 import {
   Archive,
@@ -208,7 +209,7 @@ export function HistoryDetail({
         <section className="history-detail-section history-diagnostic" aria-labelledby="history-diagnostic-heading">
           <h4 id="history-diagnostic-heading">{t("history.diagnostic")}</h4>
           <code>{detail.terminal_diagnostic.code}</code>
-          <p>{detail.terminal_diagnostic.message}</p>
+          <p>{formatTaskErrorMessage(detail.terminal_diagnostic.message, t)}</p>
         </section>
       )}
 

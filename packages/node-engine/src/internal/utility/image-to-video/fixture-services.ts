@@ -160,7 +160,7 @@ export function createUtilityFixtureImageToVideoServices(
 
 function parseGenerationRequest(
   request: ImageToVideoGenerationRequest,
-): ImageToVideoGenerationRequest {
+): ImageToVideoGenerationRequest & { first_frame: NonNullable<ImageToVideoGenerationRequest["first_frame"]> } {
   const input = imageToVideoInputSchema.parse({
     height: request.height,
     images: [request.first_frame],
@@ -171,7 +171,7 @@ function parseGenerationRequest(
     width: request.width,
   });
   if (
-    input.images[0]?.task_id !== request.task_id ||
+    request.media !== undefined || input.images[0]?.task_id !== request.task_id ||
     request.source !== fixtureImageToVideoCapability.source ||
     !sameSelection(input.selection, fixtureImageToVideoCapability.selection)
   ) {

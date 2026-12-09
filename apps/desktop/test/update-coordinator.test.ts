@@ -82,7 +82,7 @@ class FakeUpdateAdapter implements UpdateAdapter {
   }
 }
 
-function harness(automaticDownload = false) {
+function harness(automaticDownload = false, channel: "stable" | "rc" = "stable") {
   const adapter = new FakeUpdateAdapter();
   const activity: {
     active: boolean;
@@ -101,8 +101,8 @@ function harness(automaticDownload = false) {
     activity,
     adapter,
     automaticDownload,
-    channel: "stable",
-    currentVersion: "0.1.0",
+    channel,
+    currentVersion: channel === "rc" ? "0.1.0-rc.1" : "0.1.0",
     logger: {
       error(event, details) {
         privateLogs.push({ details, event });
@@ -130,6 +130,18 @@ async function readyHarness() {
 }
 
 describe("UpdateCoordinator", () => {
+  it("binds an RC installation to a newer stable release and checks its actual channel through install", async () => {
+    const {adapter, coordinator} = harness(false,"rc");
+    const version = "0.1.0";
+    adapter.checkPlans.push(Promise.resolve({generation:1,channel:"stable",state:"available",version,release:{manual_install:true}}));
+    await expect(coordinator.check()).resolves.toMatchObject({state:"available",version});
+    await coordinator.download();
+    adapter.emit({type:"installer-downloaded",generation:1,channel:"stable",integrity:"verified",version});
+    expect(coordinator.get()).toMatchObject({state:"ready",version});
+    await coordinator.restartAndInstall();
+    expect(adapter.openedInstallers).toEqual([version]);
+  });
+
   it("dismisses the reminder while preserving the actionable update", async () => {
     const { adapter, coordinator } = harness();
     const available = await coordinator.check();

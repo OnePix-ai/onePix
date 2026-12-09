@@ -1206,7 +1206,7 @@ async function bootstrap(): Promise<void> {
   const isUpdateBusy = (): boolean => updateActivity.isActive() ||
     taskSessionUtility.hasPendingRequests() || agentUtility.hasPendingRequests() || supervisor.hasPendingWork();
   const updateAdapter = selectDesktopUpdateAdapter({
-    createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel }),
+    createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel, currentVersion }),
     createPublicRelease: () => new PublicReleaseUpdateAdapter({
       currentVersion,
       channel: updateChannel,
@@ -1377,7 +1377,7 @@ async function bootstrap(): Promise<void> {
       },
     },
     historyVideoSave: {
-      async select(taskId, signal) {
+      async select(taskId, signal, extension) {
         signal.throwIfAborted();
         let filePath: string | undefined;
         if (historyVideoSaveFixtureCapabilities) {
@@ -1387,15 +1387,15 @@ async function bootstrap(): Promise<void> {
             : join(historyVideoSaveRoot!, taskId);
         } else {
           const result = await dialog.showSaveDialog({
-            defaultPath: `${taskId}.mp4`,
-            filters: [{ extensions: ["mp4"], name: "MP4 video" }],
+            defaultPath: `${taskId}.${extension}`,
+            filters: [{ extensions: [extension], name: extension === "mov" ? "QuickTime video" : "MP4 video" }],
           });
           filePath = result.canceled ? undefined : result.filePath;
         }
         signal.throwIfAborted();
         return filePath === undefined
           ? undefined
-          : resolveHistoryVideoSaveSelection(filePath, { lstat });
+          : resolveHistoryVideoSaveSelection(filePath, { lstat }, extension);
       },
     },
     historyUtility,

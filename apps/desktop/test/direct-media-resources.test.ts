@@ -1,3 +1,4 @@
+import { createVerifiedMediaUploadResolver } from "../../../packages/node-engine/src/internal/utility/provider/happywan-resource.js";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -157,6 +158,23 @@ async function readGrant(grant: { open(signal: AbortSignal): AsyncIterable<Uint8
 }
 
 describe("direct media task resources", () => {
+  it("uses a digest-checked immutable stream for a 200 MiB HappyWan task reference", async () => {
+    const block = new Uint8Array(1024*1024);
+    const hash = createHash("sha256");
+    for (let i=0; i<200; i++) hash.update(block);
+    const ref = resource(block,{digest:hash.digest("hex")});
+    const size = 200*block.length;
+    const capture=vi.fn(async()=>({size,sha256:ref.digest,mediaType:"video/quicktime",displayName:"参考.mov",chunks:(async function*(){for(let i=0;i<200;i++) yield block;})()}));
+    const resolve = createVerifiedMediaUploadResolver(capture, createProviderMediaHttpBoundary().grantIssuer);
+    const grant = await resolve({expected_kind:"video",task_id:ref.task_id,resource:ref},new AbortController().signal);
+    expect(grant).toMatchObject({size,content_type:"video/quicktime",filename:`video-${ref.digest}.mov`});
+    let transferred = 0;
+    for await (const chunk of grant.grant.open(new AbortController().signal)) transferred += chunk.byteLength;
+    expect(transferred).toBe(size);
+    expect(capture).toHaveBeenCalledTimes(2);
+    await expect(resolve({expected_kind:"audio",task_id:ref.task_id,resource:ref},new AbortController().signal)).rejects.toThrow();
+  });
+
   it("adapts a class-backed task resource store to an immutable plain boundary", async () => {
     const bytes = Uint8Array.of(1, 2, 3);
     class ClassBackedStore {

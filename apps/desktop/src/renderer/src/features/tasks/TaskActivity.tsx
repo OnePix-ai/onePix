@@ -1,3 +1,4 @@
+import { formatTaskErrorMessage } from "./task-failure-format.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
 import type { PlaybackRef } from "@onepix/domain";
 import { RotateCcw, Square, TriangleAlert } from "lucide-react";
@@ -71,7 +72,7 @@ export function TaskActivity({
           {activity.error === undefined ? null : (
             <p className="error-text activity-diagnostic" role="alert">
               <TriangleAlert aria-hidden="true" size={15} />
-              <span>{activityMessage(activity.error.message, t)}</span>
+              <span>{formatTaskErrorMessage(activityMessage(activity.error.message, t), t)}</span>
             </p>
           )}
           {activity.warnings.length === 0 ? null : (
@@ -101,6 +102,6 @@ const ACTIVITY_MESSAGES: Readonly<Record<string, MessageKey>> = Object.freeze({
 });
 
 function activityMessage(value: string, t: Translate): string {
-  const key = ACTIVITY_MESSAGES[value];
+  const key = Object.hasOwn(ACTIVITY_MESSAGES, value) ? ACTIVITY_MESSAGES[value] : undefined;
   return key === undefined ? value : t(key);
 }

@@ -112,7 +112,7 @@ interface ProviderEditableFieldBase {
 
 export type ProviderEditableField =
   | (ProviderEditableFieldBase & Readonly<{
-      endpoint_policy?: "https-or-loopback" | "single-label-https-suffix" | undefined;
+      endpoint_policy?: "bailian-media" | "https-or-loopback" | "single-label-https-suffix" | undefined;
       hostname_suffixes?: readonly string[] | undefined;
       kind: "origin";
       options?: readonly string[] | undefined;
@@ -282,6 +282,7 @@ function hasStrictlySortedUniqueStrings(values: readonly string[]): boolean {
 
 const originEditableFieldSchema = editableFieldBaseSchema.extend({
   endpoint_policy: z.enum([
+    "bailian-media",
     "https-or-loopback",
     "single-label-https-suffix",
   ]).optional(),

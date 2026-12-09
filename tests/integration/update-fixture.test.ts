@@ -16,7 +16,7 @@ import {
   it,
 } from "vitest";
 
-import { UpdateAdapterFailure } from
+import { UpdateAdapterFailure, UpdateCoordinator } from
   "../../apps/desktop/src/main/update-coordinator.js";
 import {
   LoopbackUpdateFixtureAdapter,
@@ -234,6 +234,26 @@ describe.sequential("loopback HTTPS update fixture", () => {
     void adapter.install();
     expect(adapter.snapshot().install_requests).toBe(1);
     await adapter.dispose();
+  });
+
+  it("upgrades an installed RC to its final release through the verified download", async () => {
+    const adapter = await adapterFor("complete");
+    const coordinator = new UpdateCoordinator({
+      activity: { isActive: () => false },
+      adapter,
+      channel: "rc",
+      currentVersion: "0.2.0-rc.9",
+      logger: { error: () => undefined },
+    });
+    try {
+      await expect(coordinator.check()).resolves.toMatchObject({ state: "available", version: "0.2.0" });
+      await expect(coordinator.download()).resolves.toMatchObject({ state: "ready", version: "0.2.0" });
+      expect(adapter.snapshot().install_requests).toBe(0);
+      await coordinator.restartAndInstall();
+      expect(adapter.snapshot().install_requests).toBe(1);
+    } finally {
+      await coordinator.dispose();
+    }
   });
 
   it("closes an active download before deleting partial bytes", async () => {

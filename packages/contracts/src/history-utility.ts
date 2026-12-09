@@ -4,6 +4,7 @@ import {
   onePixErrorCodeSchema,
   onePixErrorRecordSchema,
   relativeArtifactPathSchema,
+  videoTypeFromPath,
   sha256Schema,
   taskIdSchema,
 } from "@onepix/domain";
@@ -78,8 +79,8 @@ export const historyExportGrantSchema = z.object({
 
 export const historyVideoSaveGrantSchema = z.object({
   destination_path: historyAbsolutePathSchema.refine(
-    (value) => value.toLowerCase().endsWith(".mp4"),
-    "History video save destination must be an MP4",
+    (value) => videoTypeFromPath(value) !== undefined,
+    "History video save destination must use a supported video extension",
   ),
   expires_at: z.iso.datetime({ offset: true }),
   grant_id: historyGrantIdSchema,
@@ -93,6 +94,7 @@ const historyMediaTypeSchema = z.enum([
   "image/png",
   "image/webp",
   "video/mp4",
+  "video/quicktime",
 ]);
 
 export const historyMediaDescriptorSchema = z.object({
@@ -106,11 +108,11 @@ export const historyMediaDescriptorSchema = z.object({
 }).strict().superRefine((descriptor, context) => {
   if (
     descriptor.purpose === "final_playback" &&
-    descriptor.media_type !== "video/mp4"
+    !descriptor.media_type.startsWith("video/")
   ) {
     context.addIssue({
       code: "custom",
-      message: "Final history playback must be an MP4",
+      message: "Final history playback must be a video",
       path: ["media_type"],
     });
   }
@@ -139,7 +141,7 @@ export const historyUtilityFrameSummarySchema = z.object({
     });
   }
   if (frame.media !== undefined) {
-    const expectedKind = frame.media.media_type === "video/mp4"
+    const expectedKind = frame.media.media_type.startsWith("video/")
       ? "video"
       : "image";
     if (frame.media_kind !== expectedKind) {
@@ -159,6 +161,10 @@ export const historyUtilityDetailSchema = z.object({
   export_eligible: z.boolean(),
   facts: z.array(historyFactSchema).max(64),
   final_media: historyMediaDescriptorSchema.optional(),
+  last_frame: historyMediaDescriptorSchema.refine(
+    frame => frame.media_type === "image/jpeg" && frame.purpose === "frame_preview",
+    "Expected a JPEG last frame",
+  ).optional(),
   frames: z.array(historyUtilityFrameSummarySchema).max(10_000),
   resource_usage: taskResourceUsageSchema.optional(),
   schema_version: z.literal(1),
@@ -190,6 +196,7 @@ export const historyUtilityDetailSchema = z.object({
   }
   const descriptors = [
     ...(detail.final_media === undefined ? [] : [detail.final_media]),
+    ...(detail.last_frame === undefined ? [] : [detail.last_frame]),
     ...detail.frames.flatMap((frame) =>
       frame.media === undefined ? [] : [frame.media]
     ),

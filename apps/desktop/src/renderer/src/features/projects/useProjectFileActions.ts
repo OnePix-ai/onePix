@@ -39,7 +39,7 @@ function supportsPreview(node: ProjectFileNodeV1 | undefined): boolean {
     return node.size <= (manifest ? 1_000_000 : 65_536);
   }
   if (node.size <= 0) return false;
-  if (extension === ".mp4") return node.size <= 128 * 1_024 * 1_024;
+  if (extension === ".mp4" || extension === ".mov") return node.size <= 128 * 1_024 * 1_024;
   return [".jpg", ".jpeg", ".png", ".webp"].includes(extension) && node.size <= 20 * 1_024 * 1_024;
 }
 
@@ -117,11 +117,14 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
         originalAgentImports.current.set(identity, originalOperation);
       }
     }
+    const purpose = target.kind === "direct" && node.media_type
+      ? target.importPurpose?.(node.media_type) ?? (["video/mp4", "video/quicktime"].includes(node.media_type) ? target.assetAnalysisSelection : undefined)
+      : undefined;
     const operation = target.kind === "creation"
       ? api.captureFileForCreation!(scope,node.relative_path===""?null:node.node_id,target.taskSessionId)
       : target.kind === "agent"
       ? api.referenceFileForAgent(scope, node.node_id, { ...target.planning, operation_id: originalOperation! })
-      : api.referenceFile(scope, node.node_id, target.taskId);
+      : api.referenceFile(scope, node.node_id, target.taskId, ...(purpose ? [purpose] as const : []));
     void operation.then(async value => {
       if (referenceGeneration.current !== generation) return;
       if(target.kind==="creation"){
@@ -154,5 +157,5 @@ function supportsCreationReference(node:ProjectFileNodeV1):boolean{
   if(node.size===undefined||node.size<=0)return false;
   const extension=fileExtension(node.label);
   if([".md",".txt",".srt",".vtt",".json",".yaml",".yml"].includes(extension))return node.size<=262_144;
-  return [".png",".jpg",".jpeg",".webp",".mp4",".webm",".wav",".mp3",".m4a",".ogg",".flac"].includes(extension)&&node.size<=16*1024*1024;
+  return [".png",".jpg",".jpeg",".webp",".mp4",".mov",".webm",".wav",".mp3",".m4a",".ogg",".flac"].includes(extension)&&node.size<=16*1024*1024;
 }

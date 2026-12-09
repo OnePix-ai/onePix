@@ -6,8 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   themePreferenceSchema,
+  ipcContract,
+  ipcChannels,
   workspacePanelPreferencesSchema,
 } from "@onepix/contracts";
+import { readTemporaryVideoHostingEnabled } from "@onepix/node-engine/host";
 
 import { createAtomicFileAdapter } from "../src/main/atomic-file-adapter.js";
 import type { AtomicFileAdapter } from "../src/main/credential-service.js";
@@ -73,6 +76,31 @@ describe("PersistentSettingsService", () => {
   ): PersistentSettingsService {
     return new PersistentSettingsService(file);
   }
+
+  it("requires an explicit boolean opt-in for beacon.host through settings IPC and shared runtime reads", async () => {
+    const service = createService();
+    expect(await readTemporaryVideoHostingEnabled(root)).toBe(false);
+    const request = ipcContract[ipcChannels.settingsUpdate].request;
+    for (const value of ["true", 1, { enabled: true }]) {
+      expect(request.safeParse({ settings: { beacon_enabled: value } }).success).toBe(false);
+      await expect(service.update({ beacon_enabled: value })).rejects.toMatchObject({ code: "SETTINGS_INVALID" });
+    }
+    const { settings } = request.parse({ settings: { theme: "dark", beacon_enabled: true } });
+    await service.update(settings);
+    expect((await createService().get()).beacon_enabled).toBe(true);
+    expect(await readTemporaryVideoHostingEnabled(root)).toBe(true);
+    await service.update({ ...settings, beacon_enabled: false });
+    expect(await readTemporaryVideoHostingEnabled(root)).toBe(false);
+    const file = createAtomicFileAdapter(root, "settings.json");
+    await file.writeAtomic(new TextEncoder().encode('{"filebin_enabled":true,"theme":"light"}'));
+    expect(await readTemporaryVideoHostingEnabled(root)).toBe(false);
+    expect((await createService().get()).beacon_enabled).toBeUndefined();
+    await file.writeAtomic(new TextEncoder().encode('{"beacon_enabled":"true","theme":"light"}'));
+    expect(await readTemporaryVideoHostingEnabled(root)).toBe(false);
+    expect(await createService().get()).toEqual({theme: "light"});
+    await file.writeAtomic(new TextEncoder().encode("{"));
+    expect(await readTemporaryVideoHostingEnabled(root)).toBe(false);
+  });
 
   it("persists only ordinary settings across reconstruction", async () => {
     const service = createService();

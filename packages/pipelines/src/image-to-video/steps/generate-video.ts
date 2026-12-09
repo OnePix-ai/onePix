@@ -27,9 +27,8 @@ export async function generateImageToVideo(
   const context = parseImageToVideoResolvedContext(contextValue, runtime);
   try {
     throwIfCancelled(signal);
-    const candidate = artifactRefSchema.parse(
-      await services.generation.generate({
-        first_frame: context.input.images[0]!,
+    const result = await services.generation.generate({
+        ...(context.input.media === undefined ? { first_frame: context.input.images[0]! } : { media: context.input.media }),
         height: context.input.height,
         parameters: context.input.parameters,
         prompt: context.input.prompt,
@@ -37,12 +36,13 @@ export async function generateImageToVideo(
         source: context.resolved_capability.source,
         task_id: context.task_id,
         width: context.input.width,
-      }, signal, runtime),
-    );
+      }, signal, runtime);
+    const candidate = artifactRefSchema.parse("artifact" in result ? result.artifact : result);
     throwIfCancelled(signal);
     const next = imageToVideoContextSchema.safeParse({
       ...context,
       candidate,
+      ...("last_frame" in result ? { last_frame: result.last_frame } : {}),
       progress: { completed_work: 85, total_work: 100 },
     });
     if (!next.success) throw imageToVideoGenerationStateFailure;

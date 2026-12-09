@@ -1,3 +1,4 @@
+import { TemporaryVideoUploadError } from "../src/direct-media/temporary-video-upload-error.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -248,7 +249,7 @@ function completion(text = "scene", usage = { input_tokens: 4, output_tokens: 2,
 
 function adapterFor(
   http: ProviderMediaHttpTransport,
-  options: { clock?: ManualClock; model?: ModelDescriptor; profile?: SafeProviderProfileV4; protocol?: ReturnType<typeof binding>; resources?: DirectMediaResourceResolver } = {},
+  options: { uploadTemporaryVideo?: import("../src/direct-media/index.js").TemporaryVideoUpload; clock?: ManualClock; model?: ModelDescriptor; profile?: SafeProviderProfileV4; protocol?: ReturnType<typeof binding>; resources?: DirectMediaResourceResolver } = {},
 ): { adapter: DashScopeVisionAdapter; clock: ManualClock } {
   const clock = options.clock ?? new ManualClock();
   const model = options.model ?? MODEL;
@@ -258,6 +259,7 @@ function adapterFor(
       concurrency: new ProviderConcurrencyRegistry(clock),
       http,
       resources: options.resources ?? resourceResolver(),
+      ...(options.uploadTemporaryVideo && {uploadTemporaryVideo:options.uploadTemporaryVideo}),
       snapshot_id: SNAPSHOT_ID,
     }),
     clock,
@@ -272,6 +274,17 @@ async function expectFailure(promise: Promise<unknown>, code: string, retryable:
 }
 
 describe("DashScope Vision", () => {
+  it("preserves a beacon.host connectivity diagnosis before submitting vision media", async () => {
+    const grant = mediaBoundary.grantIssuer.issue({kind:"video",content_type:"video/mp4",filename:"private.mp4",byte_length:21*1024*1024,
+      async *open(): AsyncGenerator<Uint8Array> { throw new Error("Unreachable upload stream"); } });
+    const http = new ScriptedMediaHttp();
+    const {adapter} = adapterFor(http, {resources:{...resourceResolver(),resolveVideoUpload:async () => resolvedResource(grant)},
+      uploadTemporaryVideo:async () => { throw new TemporaryVideoUploadError("unavailable"); }});
+    await expect(adapter.analyze(REQUEST,new AbortController().signal)).rejects.toMatchObject({failure:{
+      code:"UPSTREAM_UNAVAILABLE",phase:"connect",detail:"beacon.host could not complete the temporary video upload",retryable:false,
+    }});
+    expect(http.requests).toHaveLength(0);
+  });
   it("dispatches qwen3.8-max through the native multimodal endpoint", async () => {
     const model = { ...MODEL, model_id: "qwen3.8-max", version: "provider-managed" };
     const profile = { ...PROFILE, models: [model, MODEL] };

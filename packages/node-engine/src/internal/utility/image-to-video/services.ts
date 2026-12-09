@@ -5,10 +5,7 @@ import type {
   CapabilitySelection,
   PipelineStepRuntime,
 } from "@onepix/application";
-import {
-  imageToVideoInputSchema,
-
-} from "@onepix/application";
+import { imageToVideoInputSchema, isHappyWanSelection } from "@onepix/application";
 import {
   artifactRecordSchema,
   artifactRefSchema,
@@ -38,6 +35,7 @@ import {
   parseStandardCapabilityResolution,
   parseStandardCapabilityResolveRequest,
   type ImageToVideoDefinition,
+  type ImageToVideoDefinitionOptions,
   type ImageToVideoGenerationRequest,
   type ImageToVideoMeasuredPublishedVideo,
   type ImageToVideoServices,
@@ -73,6 +71,7 @@ export interface UtilityImageToVideoTaskServiceFactory {
 }
 
 export interface UtilityImageToVideoTaskServiceDependencies {
+  readonly bindCreationInput?: ImageToVideoDefinitionOptions["bindCreationInput"];
   readonly artifactManifest: StandardArtifactManifestRegistry;
   readonly artifactStore: ArtifactStore;
   readonly generationMedia: Pick<UtilityGenerationMediaStore, "resolve">;
@@ -91,7 +90,7 @@ const productionFailure = Object.freeze(onePixErrorRecordSchema.parse({
   message: "Image-to-Video provider output is invalid",
   retryable: false,
 }));
-const finalPath = "video/final.mp4";
+const finalPaths = new Set(["video/final.mp4", "video/final.mov"]);
 const imageMediaTypes = new Set(["image/jpeg", "image/png", "image/webp"]);
 
 export function createUtilityImageToVideoTaskServiceFactory(
@@ -122,7 +121,7 @@ export function createUtilityImageToVideoTaskServiceFactory(
       return Object.freeze({
         definition: createImageToVideoDefinition({
           provider_snapshot: providerSnapshotTrace(lease.snapshot_id),
-
+          ...(dependencies.bindCreationInput ? { bindCreationInput: dependencies.bindCreationInput } : {}),
         }),
         lease,
         services,
@@ -166,6 +165,7 @@ function createGeneration(
       );
       if (matches.length !== 1) throw capabilityMissing;
       const capability = matches[0]!;
+      if (request.media && (!capability.media_roles || request.media.some(item => !capability.media_roles?.includes(item.kind)))) throw capabilityMissing;
       const boundRequest: BoundImageToVideoGenerationRequest = Object.freeze({
         ...request,
         selection: capability.selection,
@@ -175,6 +175,9 @@ function createGeneration(
           ? await generateDirect(boundRequest, standard, signal)
           : await generateWorkflow(boundRequest, standard, signal, runtime);
         throwIfAborted(signal);
+        if ("last_frame" in artifact) {
+          return { artifact: assertCandidate(artifact.artifact, request.task_id), last_frame: artifact.last_frame };
+        }
         return assertCandidate(artifact, request.task_id);
       } catch (error) {
         if (signal.aborted) throw abortReason(signal);
@@ -198,13 +201,19 @@ async function generateDirect(
   request: BoundImageToVideoGenerationRequest,
   standard: StandardServices,
   signal: AbortSignal,
-): Promise<ArtifactRef> {
+): Promise<ArtifactRef | { artifact: ArtifactRef; last_frame: ArtifactRef }> {
+  const ordered = request.media;
+  const local = ordered?.flatMap(item => "resource" in item ? [item] : []);
+  const inputs = ordered === undefined
+    ? [{ kind: "first_frame", resource: request.first_frame }]
+    : local?.length === ordered.length ? local : [];
   const publication = await standard.assets.generateVideo(
     videoGenerationRequestSchema.parse({
       correlation_id: correlationId(request),
       height: request.height,
-      inputs: [{ kind: "first_frame", resource: request.first_frame }],
-      parameters: request.parameters,
+      inputs,
+      ...(ordered && local?.length !== ordered.length ? { source_media: ordered } : {}),
+      parameters: ordered === undefined || !isHappyWanSelection(request.selection) ? request.parameters : { resolution: "1080P", ratio: "adaptive", ...request.parameters },
       prompt: request.prompt,
       selection: request.selection,
       task_id: request.task_id,
@@ -213,7 +222,8 @@ async function generateDirect(
     signal,
     { dimensions: "provider" },
   );
-  return artifactRefSchema.parse(publication.artifact);
+  const artifact = artifactRefSchema.parse(publication.artifact);
+  return publication.last_frame ? { artifact, last_frame: publication.last_frame } : artifact;
 }
 
 async function generateWorkflow(
@@ -223,7 +233,7 @@ async function generateWorkflow(
   runtime: PipelineStepRuntime,
 ): Promise<ArtifactRef> {
   const selection = request.selection;
-  if (selection.workflow_id === undefined) throw productionFailure;
+  if (selection.workflow_id === undefined || !request.first_frame || request.media !== undefined) throw productionFailure;
   const workflow = workflowSubmitRequestSchema.parse({
     artifacts: [],
     correlation_id: correlationId(request),
@@ -360,7 +370,8 @@ function createMedia(
         const taskId = taskIdSchema.parse(request.task_id);
         const candidate = assertCandidate(request.candidate, taskId);
         const output = imageToVideoIntendedVideoSchema.parse(request.output);
-        const expected = createImageToVideoIntendedVideo(taskId);
+        const format = output.path === "video/final.mov" ? "mov" : "mp4";
+        const expected = createImageToVideoIntendedVideo(taskId, format);
         if (JSON.stringify(output) !== JSON.stringify(expected)) {
           throw productionFailure;
         }
@@ -380,7 +391,7 @@ function createMedia(
         );
         if (
           !sameArtifact(resolution.reference, candidate) ||
-          resolution.mediaType !== "video/mp4" ||
+          resolution.mediaType !== (format === "mov" ? "video/quicktime" : "video/mp4") ||
           resolution.size <= 0 ||
           resolution.size !== resolution.bytes.byteLength ||
           digest(resolution.bytes) !== candidate.digest
@@ -483,7 +494,7 @@ async function rebindPersistedCandidate(
   if (dependencies.artifactManifest.resolve(candidate) !== undefined) return;
   const records = await taskRecords(candidate.task_id, dependencies, signal);
   const matches = records.filter((record) =>
-    record.path !== finalPath &&
+    !finalPaths.has(record.path) &&
     record.task_id === candidate.task_id &&
     record.kind === candidate.kind &&
     record.sha256 === candidate.digest &&
@@ -529,7 +540,8 @@ function parseGenerationRequest(
 ): ImageToVideoGenerationRequest {
   const input = imageToVideoInputSchema.parse({
     height: request.height,
-    images: [request.first_frame],
+    images: request.first_frame ? [request.first_frame] : [],
+    ...(request.media === undefined ? {} : { media: request.media }),
     parameters: request.parameters,
     prompt: request.prompt,
     schema_version: 2,
@@ -539,11 +551,12 @@ function parseGenerationRequest(
   const sourceMatches = request.source === "workflow"
     ? input.selection.workflow_id !== undefined
     : input.selection.workflow_id === undefined;
-  if (input.images[0]!.task_id !== request.task_id || !sourceMatches) {
+  const resources = [...input.images, ...(input.media ?? []).flatMap(item => "resource" in item ? [item.resource] : [])];
+  if (resources.some(resource => resource.task_id !== request.task_id) || !sourceMatches) {
     throw productionFailure;
   }
   return Object.freeze({
-    first_frame: input.images[0]!,
+    ...(input.media === undefined ? { first_frame: input.images[0]! } : { media: input.media }),
     height: input.height,
     parameters: input.parameters,
     prompt: input.prompt,

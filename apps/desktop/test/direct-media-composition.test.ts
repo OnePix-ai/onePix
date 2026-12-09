@@ -174,9 +174,11 @@ describe("Utility direct-media composition", () => {
     const concurrency = new ProviderConcurrencyRegistry(clock);
     const http = { request: vi.fn() } as unknown as ProviderHttpTransport;
     const registration = compositionFixture().createRegistration({ profile: snapshot.profiles[0]!, snapshot, concurrency, http });
-    expect(registration.descriptor.capabilities).toEqual(["text", "image", "video", "speech", "transcription"]);
+    expect(registration.descriptor.capabilities).toEqual(["text", "vision", "image", "video", "speech", "transcription"]);
     expect(registration.directMediaBindings?.map(({ protocol }) => [protocol.capability, protocol.model_id]))
       .toEqual([
+        ["vision", "glm-5.4"],
+        ["vision", "minimax-m4"],
         ["image", "doubao-seedream-5-0-pro"],
         ["image", "doubao-seedream-5.0-flash"],
         ["image", "doubao-seedream-5.0-pro"],
@@ -191,6 +193,7 @@ describe("Utility direct-media composition", () => {
     if (enabled) {
       const context = { profile: snapshot.profiles[0]!, snapshot_id: snapshot.snapshot_id, concurrency, http };
       expect(registration.createText!(p.models.find(m => m.capabilities.includes("text"))!, context)).toBeDefined();
+      expect(registration.createVision!(p.models.find(m => m.model_id === "glm-5.4")!, context)).toBeDefined();
       expect(registration.createImage!(p.models.find(m => m.capabilities.includes("image"))!, context)).toBeDefined();
       expect(registration.createVideo!(p.models.find(m => m.capabilities.includes("video"))!, context)).toBeDefined();
       expect(() => registration.createText!(p.models.find(m => m.capabilities.includes("image"))!, context)).toThrow();
@@ -298,7 +301,7 @@ describe("Utility direct-media composition", () => {
       [
         "vision", "vision", "vision",
         "image", "image", "image",
-        "video", "video", "video", "video",
+        "video", "video", "video", "video", "video",
       ],
     ]);
     expect(registrations.at(-1)?.createTranscription).toBeTypeOf("function");
@@ -602,7 +605,9 @@ describe("Utility direct-media composition", () => {
       snapshot: selectedSnapshot,
     });
 
-    expect(registration.directMediaBindings).toHaveLength(10);
+    expect(registration.directMediaBindings).toHaveLength(11);
+    expect(registration.directMediaBindings?.find(({protocol}) => protocol.model_id === "happywan")?.protocol)
+      .toMatchObject({capability:"video",protocol:"dashscope-video-happywan"});
     expect(registration.directMediaBindings?.filter(({ protocol }) =>
       protocol.model_id === "wan3.0-video"
     )).toHaveLength(1);

@@ -359,6 +359,8 @@ function sameEnumValue(left: DirectMediaEnumValue, right: DirectMediaEnumValue):
 }
 
 function isProviderControlledParameter(name: string): boolean {
+  // HappyWan's generation mode is an enum, distinct from task-identity fields.
+  if (name === "reference_task_type") return false;
   return providerControlledParameterNames.has(name) || name.split("_").some((segment) =>
     ["model", "path", "provider", "resource", "route", "task", "url"].includes(segment)
   );

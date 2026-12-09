@@ -33,7 +33,8 @@ published, or reused after a prior signed release exists for that channel.
   root and detach every mounted image.
 - Windows uses a silent per-user NSIS install into an isolated root.
 - Launch only the manifest-bound package for the current target.
-- Upgrade only within the same `rc` or `stable` channel.
+- Exercise same-channel upgrades in the lifecycle drill. An installed RC may
+  also upgrade to a newer stable release.
 - Before and after upgrade, verify settings, provider metadata, credential
   references, tasks, history, templates, and imported resource digests.
 - A failed or interrupted install must leave no partial install root or running
@@ -41,8 +42,8 @@ published, or reused after a prior signed release exists for that channel.
 
 ## Rollback
 
-Rollback is an explicit installer operation. The in-app updater must not
-silently downgrade or cross channels. Use the previously verified same-channel
+Rollback is an explicit installer operation. The in-app updater offers only
+newer eligible versions. Use the previously verified same-channel
 artifact, verify its manifest and signature again, then install it through the
 normal platform path. Confirm the retained profile remains readable and no
 task, history, template, resource, or credential reference is duplicated.

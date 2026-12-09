@@ -1,3 +1,4 @@
+export { isProviderModelAvailableForScope } from "@onepix/model-ports";
 export {
   listProviderTemplates,
   providerTemplateById,

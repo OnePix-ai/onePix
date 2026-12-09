@@ -1,3 +1,4 @@
+import { isHappyWanSelection, videoSourceRolesForSelection, videoSourceImportPolicy, videoSourceImportPurpose } from "@onepix/domain";
 import {
   imageToVideoCapabilityEntrySchema,
   type ImageToVideoCapabilityEntry,
@@ -8,9 +9,10 @@ import {
   type VideoGenerationInput,
   type WorkflowDescriptor,
 } from "@onepix/model-ports";
-import type {
-  ComfyUiWorkflowBundle,
-  RunningHubWorkflowBundle,
+import {
+  supportsHappyWanLocalUpload,
+  type ComfyUiWorkflowBundle,
+  type RunningHubWorkflowBundle,
 } from "@onepix/provider-adapters";
 
 import type { UtilityWorkflowCatalog } from "./workflow-catalog.js";
@@ -31,6 +33,7 @@ export function isFirstFrameImageToVideoRoles(
 export function createImageToVideoCapabilityCatalog(
   registry: ProviderRegistrySnapshot,
   workflows?: UtilityWorkflowCatalog,
+  temporaryVideoHostingEnabled = false,
 ): readonly ImageToVideoCapabilityEntry[] {
   const entries: ImageToVideoCapabilityEntry[] = [];
   for (const { alias, model, profile_id } of registry.catalog) {
@@ -52,7 +55,9 @@ export function createImageToVideoCapabilityCatalog(
       }
       throw error;
     }
-    if (!isFirstFrameImageToVideoRoles(roles)) {
+    const expectedRoles = videoSourceRolesForSelection(selection);
+    const orderedMedia = expectedRoles.length > 0 && expectedRoles.every(role => roles.includes(role));
+    if (!orderedMedia && !isFirstFrameImageToVideoRoles(roles)) {
       if (!roles.includes("first_frame")) continue;
       // Mixed input roles are usable only when the provider declares a route
       // for the single frame and landscape canvas this pipeline sends.
@@ -63,7 +68,16 @@ export function createImageToVideoCapabilityCatalog(
         route.inputs.every(({ role, min }) => role === "first_frame" || min === 0)
       )) continue;
     }
+    const profile = registry.snapshot.profiles.find(item => item.profile_id === profile_id);
+    const nativeUpload = isHappyWanSelection(selection) && model.provider_id === "dashscope" && profile?.endpoint.kind === "https" &&
+      supportsHappyWanLocalUpload(profile.endpoint.origin);
     entries.push(parseEntry({
+      ...(orderedMedia ? {
+        media_roles: expectedRoles,
+        local_video_upload: nativeUpload || temporaryVideoHostingEnabled,
+        ...(nativeUpload || temporaryVideoHostingEnabled ? {local_video_max_bytes: videoSourceImportPolicy(videoSourceImportPurpose(selection, "video")!, "video")!.maxBytes} : {}),
+        ...(!isHappyWanSelection(selection) ? {parameter_options: videoParameterOptions(model.parameter_schema)} : {}),
+      } : {}),
       display_name: `${model.model_id} (${alias})`,
       selection,
       source: "direct",
@@ -92,6 +106,25 @@ export function createImageToVideoCapabilityCatalog(
 
   entries.sort(compareEntries);
   return deepFreeze(entries);
+}
+
+function videoParameterOptions(schema: Record<string, unknown>): NonNullable<ImageToVideoCapabilityEntry["parameter_options"]> {
+  const properties = schema.properties;
+  if (!properties || typeof properties !== "object" || Array.isArray(properties)) return {};
+  const options: NonNullable<ImageToVideoCapabilityEntry["parameter_options"]> = {};
+  for (const [key, value] of Object.entries(properties)) {
+    if (!value || typeof value !== "object") continue;
+    if (key === "duration") {
+      if (Array.isArray(value.enum) && value.enum.every(Number.isSafeInteger)) options.duration = value.enum;
+      else if (value.type === "integer" && Number.isSafeInteger(value.minimum) && Number.isSafeInteger(value.maximum) &&
+          value.maximum >= value.minimum && value.maximum - value.minimum < 90) {
+        options.duration = Array.from({length:value.maximum-value.minimum+1}, (_,index) => value.minimum+index);
+      }
+    } else if ((key === "generate_audio" || key === "audio" || key === "watermark") && value.type === "boolean") options[key] = [true,false];
+    else if ((key === "ratio" || key === "resolution" || key === "audio_setting") && Array.isArray(value.enum) &&
+        value.enum.every((option: unknown) => typeof option === "string" && option.length <= 24)) options[key] = value.enum;
+  }
+  return options;
 }
 
 function isImageToVideoWorkflowDescriptor(

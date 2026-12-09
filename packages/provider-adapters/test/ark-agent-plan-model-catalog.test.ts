@@ -1,10 +1,40 @@
 import { expect, it } from "vitest";
-import { arkAgentPlanManualModelDescriptor, arkAgentPlanPendingModelDescriptor, createProfileFromTemplate, ProviderConcurrencyRegistry } from "../src/index.js";
+import { arkAgentPlanManualModelDescriptor, arkAgentPlanPendingModelDescriptor, createProfileFromTemplate, modelCapabilityFingerprint, ProviderConcurrencyRegistry } from "../src/index.js";
 import { ArkAgentPlanModelCatalogClient, parseArkAgentPlanModelCatalog } from "../src/ark-agent-plan/model-catalog.js";
 import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
 
 const profile = () => ({ ...createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" }), model_catalog_credential_ref: "credential_01j00000000000000000000001" });
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
+it.each([["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000]] as const)(
+  "refreshes the exact multimodal %s while keeping unreviewed variants pending", (modelId, contextWindow) => {
+    const current = profile();
+    const previous = { ...current, models: [arkAgentPlanManualModelDescriptor(modelId, "text")] };
+    const variant = `${modelId}-future`;
+    const rows = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: modelId }, { ModelID: variant }] }), previous);
+    const known = rows.find(row => row.model_id === modelId);
+    expect(known).toMatchObject({ verified: true, capabilities: ["text", "vision"], input_modalities: ["text", "image"], output_modalities: ["text", "json"], context_window_tokens: contextWindow });
+    expect(known).toEqual(current.models.find(row => row.model_id === modelId));
+    expect(rows.find(row => row.model_id === variant)).toMatchObject({ catalog_status: "pending", capabilities: [] });
+  },
+);
+
+it("retains explicit MiniMax text settings through catalog promotion and repeat refresh", () => {
+  const current = profile();
+  const modelId = "minimax-m4";
+  const preset = current.models.find(row => row.model_id === modelId)!;
+  const preferences = { context_window_tokens: 65_536, reasoning_capability: { schema_version: 1, dialect: "provider-default" } } as const;
+  const before = { ...arkAgentPlanManualModelDescriptor(modelId, "text"), ...preferences };
+  const configured = { ...before, capability_observations: [{
+    schema_version: 1, feature: "json_object", state: "supported", source: "probe", reason: "verified-json-object",
+    observed_at: "2026-10-22T00:00:00.000Z", execution_fingerprint: modelCapabilityFingerprint(current, before),
+  }] } as const;
+  const listed = bytes({ Datas: [{ ModelID: modelId }] });
+  const refreshed = parseArkAgentPlanModelCatalog(listed, { ...current, models: [configured] });
+  expect(refreshed.find(row => row.model_id === modelId)).toEqual({ ...preset, ...preferences });
+  expect(parseArkAgentPlanModelCatalog(listed, { ...current, models: refreshed })).toEqual(refreshed);
+  expect(configured.capability_observations).toHaveLength(1);
+});
+
 it("reads the complete official Edition catalog with its separate signing credential without a chat request", async () => {
   const requests: ProviderHttpRequestInput[] = [], current = profile(), clock = { now: () => 1000, setTimeout: () => 1, clearTimeout() {} };
   const client = new ArkAgentPlanModelCatalogClient(current, { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"a".repeat(64)}`, http: { request: async request => { requests.push(request); return { status: 200, headers: {}, body: bytes({ Result: { Datas: [{ ModelID: "future-unknown" }, { ModelID: current.models[0]!.model_id }] } }) }; } } });

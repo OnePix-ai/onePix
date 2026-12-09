@@ -1,3 +1,7 @@
+import { bindHappyWanCreationMedia } from "./image-to-video/creation-media.js";
+import { FileWorkspaceOwnerStore } from "@onepix/persistence";
+import { captureTaskUploadMedia, createVerifiedMediaUploadResolver } from "./provider/happywan-resource.js";
+import { readTemporaryVideoHostingEnabled } from "../main/temporary-media-hosting.js";
 import {resolveCreationFileArtifact,createCreationFileReadCommand,resolveCreationPlanningFileContexts,verifyCreationFileSelection} from "./task-session/creation-file-references.js";
 import {createUtilityDirectMediaSnapshotRetention} from "./provider/direct-media-recovery.js";
 import {creationFileContextSchema} from "@onepix/agent-contracts";
@@ -642,11 +646,21 @@ const directMediaTransportOptions = {
   credentialResolver: credentialBridge,
   endpointPolicy: providerEndpointPolicy,
 };
-const directMediaTransport = directMediaBoundary.createTransport(productEntryTransport?.transportOptions(directMediaTransportOptions) ?? directMediaTransportOptions);
-const directMediaResources = createUtilityDirectMediaResourceResolver({
+const configuredMediaTransportOptions = productEntryTransport?.transportOptions(directMediaTransportOptions) ?? directMediaTransportOptions;
+const directMediaTransport = directMediaBoundary.createTransport(configuredMediaTransportOptions);
+const legacyDirectMediaResources = createUtilityDirectMediaResourceResolver({
   grantIssuer: directMediaBoundary.grantIssuer,
   store: createUtilityDirectMediaTaskResourceStoreAdapter(generationMediaStore),
 });
+const captureUploadMedia: Parameters<typeof createVerifiedMediaUploadResolver>[0] = (reference, signal) =>
+  captureTaskUploadMedia(reference, signal, taskResourceStore, artifactStore, artifactManifest);
+const directMediaResources = Object.freeze({
+  ...legacyDirectMediaResources,
+  resolveHappyWan: createVerifiedMediaUploadResolver(captureUploadMedia, directMediaBoundary.grantIssuer),
+  resolveVideoUpload: createVerifiedMediaUploadResolver(captureUploadMedia, directMediaBoundary.grantIssuer, "video-upload"),
+});
+const temporaryVideoHostingEnabled = () => readTemporaryVideoHostingEnabled(layout.configRoot);
+const uploadBeaconVideos = directMediaBoundary.createBeaconVideoUpload(configuredMediaTransportOptions, temporaryVideoHostingEnabled);
 const directMediaObservations = new UtilityDirectMediaTerminalObservationService({
   artifactStore,
   clock,
@@ -660,6 +674,8 @@ const directMediaRecovery = new UtilityDirectMediaRecoveryService({
   bindings: directMediaBindings,
 });
 const directMedia = createUtilityDirectMediaComposition({
+  createTemporaryVideoUpload: profile => (resources, signal) =>
+    uploadBeaconVideos(resources.map(resource => resource.grant), profile.limits, profile.endpoint.proxy, signal),
   transcription:{
     transport:createUtilityArkAgentPlanAsrTransport({credentialResolver:credentialBridge}),
     audio_source:createUtilityArkAgentPlanAsrAudioSource({resources:directMediaResources,clock:providerClock,resolveRuntime:resolveFfmpegRuntime,utilityRoot:mediaRoot}),
@@ -698,6 +714,7 @@ const directMedia = createUtilityDirectMediaComposition({
   },
 });
 const providerHost = new UtilityProviderHost({
+  temporaryVideoHostingEnabled,
   ...(credentialBridge.assertSnapshot?{verifyCredentialSnapshot:(snapshot:import("@onepix/model-ports").ProviderConfigSnapshot)=>credentialBridge.assertSnapshot!(snapshot)}:{}),
   clock: providerClock,
   createHttpTransport: createProviderHttpTransport,
@@ -942,6 +959,9 @@ const digitalHumanTaskServices = createUtilityDigitalHumanTaskServiceFactory({
   standardTaskServices: standard.taskServices,
 });
 const imageToVideoTaskServices = createUtilityImageToVideoTaskServiceFactory({
+  bindCreationInput: bindHappyWanCreationMedia({
+    admission: taskId => creationEntry.originalAdmission(taskId), owners: new FileWorkspaceOwnerStore(agentRoot), resources: taskResourceStore,
+  }),
   artifactManifest,
   artifactStore,
   generationMedia: generationMediaStore,
@@ -1344,7 +1364,7 @@ const systemStylePreparation = new DesktopSystemStylePreparation({
   runtime: bootstrapCompositionRuntime, utilityRoot: mediaRoot, clock, bridge: renderBridge, ids: { ...standardIds, nextTaskId: () => `task_${randomBytes(13).toString("hex")}` }, creationAuthority: producerCheckpointStore.options.authority,
 });
 const systemKnowledgePreparation = new DesktopSystemKnowledgePreparation({root:agentRoot,sources:compositionSources,clock});
-const creationCompositionHost = createDesktopCompositionHost({revision:{prepare:(...args)=>voiceRevisions.prepare(...args)},
+const creationCompositionHost = createDesktopCompositionHost({temporaryVideoHostingEnabled,revision:{prepare:(...args)=>voiceRevisions.prepare(...args)},
   retainedRateLimit:{events:eventJournal,savedSnapshots:providerSnapshotStore},
   retainedImageConfiguration: createRetainedImageConfigurationReader({snapshots:providerSnapshotStore,tasks:taskStore,providers:providerHost}),
   dramaPreparation:dramaEvidence.preparation,dramaFinal:dramaEvidence.final,

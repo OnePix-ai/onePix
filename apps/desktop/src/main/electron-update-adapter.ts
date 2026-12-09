@@ -6,7 +6,7 @@ import type {
   UpdateAdapter,
   UpdateChannel,
 } from "./update-coordinator.js";
-import { UpdateAdapterFailure } from "./update-coordinator.js";
+import { compareUpdateVersions, releaseChannelForVersion, UpdateAdapterFailure } from "./update-coordinator.js";
 
 type NativeUpdaterEvent = "download-progress" | "error" | "update-downloaded";
 type NativeUpdaterListener = (...args: unknown[]) => void;
@@ -21,6 +21,7 @@ interface NativeDownload {
 
 export interface ElectronUpdaterPort {
   allowDowngrade: boolean;
+  allowPrerelease: boolean;
   autoDownload: boolean;
   autoInstallOnAppQuit: boolean;
   channel: string | null;
@@ -35,6 +36,7 @@ export interface ElectronUpdaterPort {
 
 export interface ElectronUpdateAdapterOptions {
   readonly channel: UpdateChannel;
+  readonly currentVersion: string;
   readonly loadUpdater?: () => Promise<ElectronUpdaterPort>;
 }
 
@@ -43,14 +45,10 @@ const githubFeedIdentity = Object.freeze({
   provider: "github",
   repo: "onePix",
 } as const);
-const releaseVersionPattern =
-  /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-rc\.[1-9]\d*)?$/u;
-
 export function updateChannelForVersion(version: string): UpdateChannel {
-  if (!releaseVersionPattern.test(version)) {
-    throw new TypeError("Desktop update version is invalid");
-  }
-  return version.includes("-rc.") ? "rc" : "stable";
+  const channel = releaseChannelForVersion(version);
+  if (channel === undefined) throw new TypeError("Desktop update version is invalid");
+  return channel;
 }
 
 async function loadElectronUpdater(): Promise<ElectronUpdaterPort> {
@@ -70,10 +68,47 @@ function reflectString(value: unknown, key: string): string | undefined {
   }
 }
 
+// GitHubProvider 6.8.9 wraps /releases/latest errors in the first line, followed by raw feed data.
+function stableReleaseCause(error: unknown): string | undefined {
+  if (reflectString(error, "code") !== "ERR_UPDATER_INVALID_RELEASE_FEED") return undefined;
+  const line = reflectString(error, "message")?.split("\n", 1)[0];
+  const prefix = "Cannot parse releases feed: Error: Unable to find latest version on GitHub (https://github.com/OnePix-ai/onePix/releases/latest), please ensure a production release exists: ";
+  return line?.startsWith(prefix) ? line.slice(prefix.length) : undefined;
+}
+
+function stableReleaseHttpStatus(error: unknown): number | undefined {
+  const status = /^HttpError: (\d{3})(?:\s|$)/u.exec(stableReleaseCause(error) ?? "");
+  return status ? Number(status[1]) : undefined;
+}
+
+const networkCodes = new Set([
+  "EAI_AGAIN", "ECONNABORTED", "ECONNREFUSED", "ECONNRESET", "EHOSTUNREACH", "ENETDOWN", "ENETUNREACH",
+  "ENOTFOUND", "EPIPE", "ETIMEDOUT", "ERR_CONNECTION_CLOSED", "ERR_CONNECTION_REFUSED", "ERR_CONNECTION_RESET",
+  "ERR_CONNECTION_TIMED_OUT", "ERR_INTERNET_DISCONNECTED", "ERR_NAME_NOT_RESOLVED", "ERR_NETWORK_CHANGED",
+  "ERR_PROXY_CONNECTION_FAILED", "ERR_TIMED_OUT",
+]);
+
+function missingFeed(error: unknown, channel: UpdateChannel): boolean {
+  const code = reflectString(error, "code");
+  return code === "ERR_UPDATER_NO_PUBLISHED_VERSIONS" || code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" ||
+    (code === "ERR_XML_MISSED_ELEMENT" && reflectString(error, "message") === "No published versions on GitHub") ||
+    (channel === "stable" && stableReleaseHttpStatus(error) === 404);
+}
+
 function nativeFailure(error: unknown): UpdateAdapterFailure {
   if (error instanceof UpdateAdapterFailure) return error;
   const code = reflectString(error, "code")?.toUpperCase() ?? "";
-  const message = error instanceof Error ? error.message.toLowerCase() : "";
+  const message = error instanceof Error ? error.message.split("\n", 1)[0]!.toLowerCase() : "";
+  const status = stableReleaseHttpStatus(error) ?? Number(/^HTTP_ERROR_(\d{3})$/u.exec(code)?.[1]);
+  if (status === 408 || status === 429 || (status >= 500 && status < 600)) {
+    return new UpdateAdapterFailure("NETWORK", true, error);
+  }
+  if (code === "ERR_UPDATER_INVALID_RELEASE_FEED") {
+    const cause = stableReleaseCause(error);
+    const networkCode = /\b(E[A-Z_]+)\b/u.exec(cause ?? "")?.[1];
+    if (networkCode && networkCodes.has(networkCode)) return new UpdateAdapterFailure("NETWORK", true, error);
+    return new UpdateAdapterFailure(cause ? "UNAVAILABLE" : "INTEGRITY", false, error);
+  }
   if (
     code.includes("INVALID_SIGNATURE") ||
     code.includes("SIGNATURE") ||
@@ -91,9 +126,8 @@ function nativeFailure(error: unknown): UpdateAdapterFailure {
     return new UpdateAdapterFailure("INTEGRITY", false, error);
   }
   if (
-    /^(?:E[A-Z]+|ERR_(?:HTTP|NETWORK|UPDATER_CHANNEL_FILE_NOT_FOUND))/u.test(code) ||
-    message.includes("network") ||
-    message.includes("socket")
+    networkCodes.has(code) ||
+    (code === "" && (message.includes("network") || message.includes("socket")))
   ) {
     return new UpdateAdapterFailure("NETWORK", true, error);
   }
@@ -168,6 +202,10 @@ function progressPercent(value: unknown): number | undefined {
 
 export class ElectronUpdateAdapter implements UpdateAdapter {
   readonly #channel: UpdateChannel;
+  readonly #currentVersion: string;
+  readonly #otherVersions = new Set<string>();
+  #readingFeed = false;
+  #checkOperation: Promise<AdapterUpdateObservation> | undefined;
   readonly #listeners = new Set<(event: AdapterUpdateEvent) => void>();
   readonly #loadUpdater: () => Promise<ElectronUpdaterPort>;
   readonly #nativeListeners: Array<{
@@ -186,11 +224,22 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
   #updaterOperation: Promise<ElectronUpdaterPort> | undefined;
 
   constructor(options: ElectronUpdateAdapterOptions) {
+    if (updateChannelForVersion(options.currentVersion) !== options.channel) throw new TypeError("Desktop update channel is invalid");
     this.#channel = options.channel;
+    this.#currentVersion = options.currentVersion;
     this.#loadUpdater = options.loadUpdater ?? loadElectronUpdater;
   }
 
-  async check(): Promise<AdapterUpdateObservation> {
+  check(): Promise<AdapterUpdateObservation> {
+    if (this.#checkOperation) return this.#checkOperation;
+    const operation = this.#check().finally(() => {
+      if (this.#checkOperation === operation) this.#checkOperation = undefined;
+    });
+    this.#checkOperation = operation;
+    return operation;
+  }
+
+  async #check(): Promise<AdapterUpdateObservation> {
     this.#requireAvailable();
     await this.#downloadTail;
     this.#requireAvailable();
@@ -199,30 +248,56 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
     this.#downloadToken = undefined;
     this.#refreshDownloadToken = false;
     const generation = this.#generation;
-    let result: unknown;
-    try {
-      const updater = await this.#ensureUpdater();
-      result = await updater.checkForUpdates();
-    } catch (error) {
-      throw nativeFailure(error);
+    this.#otherVersions.clear();
+    const updater = await this.#ensureUpdater();
+    const channels: readonly UpdateChannel[] = this.#channel === "rc" ? ["rc", "stable"] : ["stable"];
+    let newest: { channel: UpdateChannel; version: string; result: unknown } | undefined;
+    let transientFailure: UpdateAdapterFailure | undefined;
+    for (const channel of channels) {
+      let result: unknown;
+      try {
+        this.#requireAvailable();
+        result = await this.#readFeed(updater, channel);
+      } catch (error) {
+        if (this.#channel === "rc" && missingFeed(error, channel)) continue;
+        const failure = nativeFailure(error);
+        if (!failure.retryable) throw failure;
+        transientFailure ??= failure;
+        continue;
+      }
+      this.#requireAvailable();
+      const available = updateAvailability(result);
+      if (available === false) continue;
+      const version = updateVersion(result);
+      if (available !== true || version === undefined) throw new UpdateAdapterFailure("STATE", false);
+      if (releaseChannelForVersion(version) !== channel) throw new UpdateAdapterFailure("CHANNEL", false);
+      this.#otherVersions.add(version);
+      if ((compareUpdateVersions(version, newest?.version ?? this.#currentVersion) ?? 0) > 0) newest = { channel, result, version };
     }
     this.#requireAvailable();
-    const available = updateAvailability(result);
-    if (available === false) return { generation, state: "not_available" };
-    const version = updateVersion(result);
-    if (available !== true || version === undefined) {
-      throw new UpdateAdapterFailure("STATE", false, result);
+    if (!newest) {
+      if (transientFailure) throw transientFailure;
+      return { generation, state: "not_available" };
     }
-    this.#candidateVersion = version;
-    this.#downloadToken = cancellationToken(result);
-    const release = releaseMetadata(result);
-    return {
-      ...(release === undefined ? {} : { release }),
-      channel: this.#channel,
-      generation,
-      state: "available",
-      version,
-    };
+    this.#otherVersions.delete(newest.version);
+    this.#candidateVersion = newest.version;
+    this.#downloadToken = cancellationToken(newest.result);
+    const release = releaseMetadata(newest.result);
+    return { ...(release === undefined ? {} : { release }), channel: newest.channel, generation, state: "available", version: newest.version };
+  }
+
+  async #readFeed(updater: ElectronUpdaterPort, channel: UpdateChannel): Promise<unknown> {
+    this.#readingFeed = true;
+    try {
+      const nativeChannel = channel === "stable" ? "latest" : "rc";
+      updater.channel = nativeChannel;
+      updater.allowPrerelease = channel === "rc";
+      updater.allowDowngrade = false;
+      updater.setFeedURL({ ...githubFeedIdentity, channel: nativeChannel });
+      return await updater.checkForUpdates();
+    } finally {
+      this.#readingFeed = false;
+    }
   }
 
   async download(version: string): Promise<void> {
@@ -258,8 +333,8 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
     this.#requireAvailable();
     this.#nativeDownload = request;
     try {
-      if (this.#refreshDownloadToken) {
-        const result = await updater.checkForUpdates();
+      if (this.#channel === "rc" || this.#refreshDownloadToken) {
+        const result = await this.#readFeed(updater, updateChannelForVersion(request.version));
         if (request.cancelled) return;
         if (updateAvailability(result) !== true || request.version !== updateVersion(result)) {
           throw new UpdateAdapterFailure("STATE", true);
@@ -339,14 +414,10 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
   }
 
   #configure(updater: ElectronUpdaterPort): void {
-    const nativeChannel = this.#channel === "stable" ? "latest" : "rc";
     try {
       updater.autoDownload = false;
       updater.autoInstallOnAppQuit = false;
       updater.logger = null;
-      updater.channel = nativeChannel;
-      updater.allowDowngrade = false;
-      updater.setFeedURL({ ...githubFeedIdentity, channel: nativeChannel });
       this.#attach(updater, "download-progress", (value) => {
         if (this.#nativeDownload?.cancelled) return;
         const percent = progressPercent(value);
@@ -369,8 +440,9 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
           this.#emitFailure(new UpdateAdapterFailure("STATE", false, value));
           return;
         }
+        if (this.#otherVersions.has(version)) return;
         this.#emit({
-          channel: this.#channel,
+          channel: releaseChannelForVersion(version) ?? this.#channel,
           generation: this.#generation,
           integrity: "verified",
           signature: "verified",
@@ -379,7 +451,7 @@ export class ElectronUpdateAdapter implements UpdateAdapter {
         });
       });
       this.#attach(updater, "error", (error) => {
-        if (this.#nativeDownload?.cancelled) return;
+        if (this.#readingFeed || this.#nativeDownload?.cancelled) return;
         this.#emitFailure(nativeFailure(error));
       });
     } catch (error) {

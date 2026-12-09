@@ -144,6 +144,14 @@ async function temporaryEntries(root: string): Promise<string[]> {
 }
 
 describe("HistoryVideoSaveService", () => {
+  it("saves a verified MOV with its original extension and rejects a mismatching destination", async () => {
+    const harness = await createHarness("completed", "video/final.mov");
+    await expect(harness.service.save(harness.grant, SIGNAL)).rejects.toThrow();
+    const path = join(harness.destinationRoot, "saved-video.mov");
+    await expect(harness.service.save({ ...harness.grant, destination_path: path }, SIGNAL))
+      .resolves.toMatchObject({ display_name: "saved-video.mov", status: "saved" });
+    expect(await readFile(path)).toEqual(harness.sourceBytes);
+  });
   it("publishes exact verified bytes through a private atomic file", async () => {
     const harness = await createHarness();
 

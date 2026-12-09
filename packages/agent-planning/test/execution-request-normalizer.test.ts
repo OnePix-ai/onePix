@@ -747,3 +747,15 @@ test("checks distinct authored native audio sources before approval and admits s
   const failure=await captureFailure(normalizer().normalize(candidateWith({kind:"standard",input:input(false)}),validationFor("standard")));
   expect(failure).toMatchObject({code:"invalid_model_output"});
 });
+
+test("preserves Token Plan HappyWan editing, ordered sources and outputs through interactive plan normalization", async () => {
+  const happyWan = { ...selection, provider_id:"aliyun-token-plan",model_id:"happywan" };
+  const media = [{kind:"reference_video",url:"https://media.example.com/source.mp4"},{kind:"reference_image",resource:resource(3)}];
+  const parameters = {reference_task_type:"edit",ratio:"adaptive",duration:-1,return_last_frame:true,output_format:"mov"};
+  const normalized = await normalizer().normalize(candidateWith({kind:"image-to-video",input:{
+    schema_version:2,selection:happyWan,prompt:"Restyle the source",images:[],media,parameters,
+  }}), validationFor("image-to-video"));
+  const request = parseAgentExecutionRequest(normalized.execution_request);
+  expect(request).toMatchObject({kind:"image-to-video",input:{selection:happyWan,media,parameters}});
+  expect(projectAgentExecutionCapabilities(request)).toEqual([expect.objectContaining({selection:happyWan,purpose:"video"})]);
+});

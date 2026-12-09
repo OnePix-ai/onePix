@@ -9,7 +9,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { historyStatusLabel } from "../history/history-format.js";
-import { formatTaskRunProviderFailure } from "./task-failure-format.js";
+import { formatTaskErrorMessage, formatTaskRunProviderFailure } from "./task-failure-format.js";
 
 const PENDING_LATEST_RETRY_LIMIT = 4;
 const PENDING_LATEST_RETRY_MS = 150;
@@ -305,7 +305,7 @@ export function TaskRunPanel({
           {terminal == null ? null : (
             <div className="history-diagnostic" role="alert">
               <code>{providerFailure?.code ?? terminal.code}</code>
-              <p>{providerFailure?.reason ?? terminal.message}</p>
+              <p>{providerFailure?.reason ?? formatTaskErrorMessage(terminal.message, t)}</p>
               {providerFailure === undefined ? null : <p>{providerFailure.action}</p>}
             </div>
           )}
@@ -322,6 +322,12 @@ export function TaskRunPanel({
               onCapture={onVideoFeedback ? frame=>onVideoFeedback(makeVideoFeedbackImage(t("agent.images.captureName",{time:(frame.timestampMs/1000).toFixed(3)}),frame,source)) : undefined}
               onDownload={()=>mutate("save")}
             />
+          )}
+          {detail.last_frame && (
+            <figure className="history-last-frame">
+              <img alt={t("tasks.happywan.last_frame")} loading="lazy" src={detail.last_frame.url} />
+              <figcaption>{t("tasks.happywan.last_frame")}</figcaption>
+            </figure>
           )}
           {detail.summary.series_recovery_available ? <p className="history-media-unavailable">{t("taskSession.runs.seriesRecoveryScope")}</p> : null}
           {detail.summary.series_supplement_available ? <p className="history-media-unavailable">{t("taskSession.runs.seriesSupplementScope")}</p> : null}

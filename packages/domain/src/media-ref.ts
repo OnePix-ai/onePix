@@ -36,9 +36,19 @@ export const artifactRefSchema = z
 
 export const previewMediaExtensions = {
   "image/png":"png", "image/jpeg":"jpg", "image/webp":"webp",
-  "video/mp4":"mp4", "audio/wav":"wav", "audio/mpeg":"mp3", "audio/mp4":"m4a",
+  "video/mp4":"mp4", "video/quicktime":"mov", "audio/wav":"wav", "audio/mpeg":"mp3", "audio/mp4":"m4a",
 } as const;
-export const previewMediaTypeSchema = z.enum(["image/png","image/jpeg","image/webp","video/mp4","audio/wav","audio/mpeg","audio/mp4"]);
+export const previewMediaTypeSchema = z.enum(["image/png","image/jpeg","image/webp","video/mp4","video/quicktime","audio/wav","audio/mpeg","audio/mp4"]);
+export function videoTypeFromPath(path: string): "video/mp4" | "video/quicktime" | undefined {
+  if (/\.mp4$/iu.test(path)) return "video/mp4";
+  if (/\.mov$/iu.test(path)) return "video/quicktime";
+  return undefined;
+}
+
+export function videoTypeFromSignature(bytes: Uint8Array): "video/mp4" | "video/quicktime" | undefined {
+  if (bytes.length < 12 || String.fromCharCode(...bytes.subarray(4, 8)) !== "ftyp") return undefined;
+  return String.fromCharCode(...bytes.subarray(8, 12)) === "qt  " ? "video/quicktime" : "video/mp4";
+}
 export const previewRefSchema = z
   .object({
     media_type: previewMediaTypeSchema.optional(),
@@ -56,14 +66,14 @@ export const playbackRefSchema = z
     digest: sha256Schema,
     expires_at: isoDateTimeSchema,
     id: z.string().regex(/^playback_[a-z0-9]{26}$/u),
-    media_type: z.literal("video/mp4"),
+    media_type: z.enum(["video/mp4", "video/quicktime"]),
     schema_version: z.literal(1),
     task_id: taskIdSchema,
     url: z.string(),
   })
   .strict()
   .superRefine((reference, context) => {
-    const expected = `onepix-media://${reference.id}/${reference.digest}.mp4`;
+    const expected = `onepix-media://${reference.id}/${reference.digest}.${previewMediaExtensions[reference.media_type]}`;
     if (reference.url !== expected) {
       context.addIssue({
         code: "custom",

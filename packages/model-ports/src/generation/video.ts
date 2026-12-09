@@ -1,4 +1,4 @@
-import { reportedModelIdSchema } from "@onepix/domain";
+import { isHappyWanSelection, videoSourceRolesForSelection, reportedModelIdSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import {
@@ -57,13 +57,25 @@ export const videoGenerationRequestSchema = z.object({
   minimum_duration_seconds: z.number().finite().positive().optional(),
   correlation_id: correlationIdSchema,
   height: dimensionSchema,
-  inputs: z.array(videoGenerationInputSchema).max(50),
+  inputs: z.array(videoGenerationInputSchema).max(70),
+  source_media: z.array(videoGenerationSourceMediaSchema).min(1).max(70).optional(),
   parameters: directMediaParametersSchema,
-  prompt: z.string().min(1).max(maxPromptCharacters),
+  prompt: z.string().max(50_000),
   selection: generationCapabilitySelectionSchema,
   task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((request, context) => {
+  const happyWan = isHappyWanSelection(request.selection);
+  const inputs = request.source_media ?? request.inputs;
+  const allowedRoles: readonly string[] = videoSourceRolesForSelection(request.selection);
+  if (request.source_media && (!allowedRoles.length || request.inputs.length || request.source_media.some(item => !allowedRoles.includes(item.kind)))) {
+    context.addIssue({ code: "custom", path: ["source_media"], message: "Unsupported or ambiguous video source list" });
+  }
+  if ((!happyWan && inputs.length > 50) ||
+      (happyWan ? Array.from(request.prompt).length > 25_000 : request.prompt.length > maxPromptCharacters) ||
+      (!request.prompt.length && (!happyWan || !inputs.length))) {
+    context.addIssue({ code: "custom", message: "Invalid video prompt or media count" });
+  }
   if (request.inputs.some(input => input.kind === "driving_audio") &&
       request.inputs.some(input => input.kind === "driving_audio_left" || input.kind === "driving_audio_right")) {
     context.addIssue({
@@ -74,22 +86,22 @@ export const videoGenerationRequestSchema = z.object({
   }
   const resourceIds = new Set<string>();
   const singularKinds = new Set<string>();
-  for (const [index, input] of request.inputs.entries()) {
-    if (input.resource.task_id !== request.task_id) {
+  for (const [index, input] of inputs.entries()) {
+    if ("resource" in input && input.resource.task_id !== request.task_id) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Video input resource must belong to the generation task",
         path: ["inputs", index, "resource", "task_id"],
       });
     }
-    if (resourceIds.has(input.resource.id)) {
+    if (!happyWan && "resource" in input && resourceIds.has(input.resource.id)) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
         message: "Video input resources must be distinct",
         path: ["inputs", index, "resource", "id"],
       });
     }
-    resourceIds.add(input.resource.id);
+    if ("resource" in input) resourceIds.add(input.resource.id);
     if (singularInputKinds.has(input.kind)) {
       if (singularKinds.has(input.kind)) {
         context.addIssue({
@@ -108,6 +120,7 @@ export const videoGenerationResultSchema = z.object({
   reported_model_id: reportedModelIdSchema,
   adapter: adapterIdentitySchema,
   artifact: videoArtifactSchema,
+  last_frame: generationArtifactRefSchema.optional(),
   diagnostics: z.array(generationDiagnosticSchema),
   duration_seconds: z.number().finite().positive(),
   height: dimensionSchema,
@@ -115,6 +128,9 @@ export const videoGenerationResultSchema = z.object({
   task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((value, context) => {
+  if (value.last_frame && (value.last_frame.task_id !== value.task_id || value.last_frame.kind !== "image" || value.last_frame.id === value.artifact.id)) {
+    context.addIssue({ code: "custom", path: ["last_frame"], message: "Expected a distinct task-owned last-frame image" });
+  }
   if (value.artifact.task_id !== value.task_id) {
     context.addIssue({
       code: z.ZodIssueCode.custom,

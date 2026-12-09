@@ -816,6 +816,17 @@ button:disabled {
   font-size: var(--font-size-ui);
 }
 
+.history-last-frame {
+  margin: 0;
+}
+
+.history-last-frame img {
+  display: block;
+  max-width: 100%;
+  max-height: 16rem;
+  border-radius: 6px;
+}
+
 .history-preview-panel > video,
 .history-preview-frames video,
 .history-preview-frames img {
@@ -3555,6 +3566,12 @@ h4 {
 .secondary-button--danger {
   color: var(--color-danger);
 }
+
+.happywan-controls { min-width: 0; margin: 0; padding: 12px; border: 1px solid var(--color-border); }
+.happywan-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 14px; margin-block: 8px; }
+.happywan-controls ol { padding-inline-start: 2em; }
+.happywan-controls li { overflow-wrap: anywhere; margin-block: 4px; }
+.happywan-controls li button { margin-inline-start: 6px; }
 
 .quick-create-grid,
 .batch-create-grid,

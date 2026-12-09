@@ -183,6 +183,7 @@ describe("Utility Image-to-Video fixture services", () => {
       task_id: TASK_ID,
       width: 1_280,
     }, SIGNAL, runtime());
+    if ("artifact" in candidate) throw new Error("Offline fixture returned an unexpected last frame");
     const finalVideo = await harness.services.media.publishFinal({
       candidate,
       output: createImageToVideoIntendedVideo(TASK_ID),

@@ -73,7 +73,8 @@ export async function verifyPipelineSourceInventory(
 
 export interface DesktopPipelineRunCompositionPortOptions extends Omit<CompositionExecutionServiceOptions, "authority" | "store"> {
   readonly retainedImageConfiguration?: (taskId: string, selection: import("@onepix/application").CapabilitySelection, snapshot: NonNullable<import("@onepix/agent-contracts").CreationAdmissionV2["provider_snapshot"]>, signal: AbortSignal) => Promise<import("@onepix/model-ports").ImageGenerationConstraints | undefined>;
-  readonly resources:CompositionExecutionServiceOptions["resources"] & Partial<Pick<import("@onepix/persistence").TaskResourceStore,"putDerivedMedia">>;
+  readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
+  readonly resources:CompositionExecutionServiceOptions["resources"] & Partial<Pick<import("@onepix/persistence").TaskResourceStore,"putDerivedMedia" | "snapshotStream">>;
   readonly dramaFinal?:Pick<import("../short-drama/final-sources.js").NativeDramaFinalSources,"read">;
   readonly dramaPreparation?:Pick<import("../short-drama/phase-sources.js").NativeDramaPhaseSources,"read">;
   readonly recipes?: import("./pipeline-recipe-owner.js").PipelineRecipeOwner;

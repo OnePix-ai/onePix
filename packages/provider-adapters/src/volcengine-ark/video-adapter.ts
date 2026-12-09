@@ -1,3 +1,4 @@
+import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
 import { readReportedModelId } from "../core/reported-model.js";
 import { prepareDirectMediaDataUrls, DirectMediaDataUrlStopError } from "../direct-media/data-url.js";
 import { createHash } from "node:crypto";
@@ -22,7 +23,7 @@ import {
 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
-import { createProviderFailure } from "../core/failure.js";
+import { createProviderFailure, temporaryVideoUploadOperationError } from "../core/failure.js";
 import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
 import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
 import {
@@ -41,6 +42,7 @@ import {
   type DirectMediaResultMaterializer,
   type DirectMediaTaskBindingStore,
   type DirectMediaTaskRecovery,
+  type TemporaryVideoUpload,
 } from "../direct-media/index.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import {
@@ -55,6 +57,7 @@ import {
   parseSeedanceProviderJson,
   seedanceVideoParameterValidator,
   seedanceVideoRequestSchema,
+  seedanceMediaUrlSchema,
 } from "./schemas.js";
 
 const ADAPTER = { id: "volcengine-ark-media", version: "1.0.0" } as const;
@@ -162,6 +165,7 @@ export interface SeedanceVideoAdapterDependencies {
   readonly recovery?: DirectMediaTaskRecovery;
   readonly recovery_cancel_mode?: "local-only";
   readonly recoverable_fresh_submission?: true;
+  readonly uploadTemporaryVideo?: TemporaryVideoUpload | undefined;
   readonly resources: DirectMediaResourceResolver;
   readonly sleeper: AsyncDirectMediaRetry["sleeper"];
   readonly snapshot: ProviderConfigSnapshot;
@@ -459,6 +463,14 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     deadlineAtMs: number,
   ): Promise<StrictJsonRecord> {
     try {
+      if (request.source_media || request.inputs.some(item => item.kind === "reference_video")) {
+        return await prepareSeedanceSources({
+          build_json: urls => this.#providerBody(request, parameters, urls),
+          inputs: request.source_media ?? request.inputs, clock: this.#dependencies.clock, deadline_at_ms: deadlineAtMs,
+          resources: this.#dependencies.resources, upload: this.#dependencies.uploadTemporaryVideo,
+          signal, task_id: request.task_id,
+        });
+      }
       const buildJson = (dataUrls: readonly string[]) => this.#providerBody(request, parameters, this.#plan
         ? [...dataUrls, ...Array.from({ length: request.inputs.length - dataUrls.length }, () => "")]
         : dataUrls);
@@ -474,6 +486,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       });
       return buildJson(dataUrls);
     } catch (value) {
+      if (value instanceof TemporaryVideoUploadError) throw temporaryVideoUploadOperationError(value, this.#model, request.correlation_id);
       if (value instanceof SeedanceVideoDataUrlStopError || value instanceof DirectMediaDataUrlStopError) {
         throw this.#failure(
           value.reason === "cancel" ? "CANCELLED" : "TIMEOUT",
@@ -491,21 +504,17 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     parameters: StrictJsonRecord,
     dataUrls: readonly string[],
   ): StrictJsonRecord {
-    if (dataUrls.length !== request.inputs.length) throw new TypeError();
-    const inputs = request.inputs.map((entry, index) => ({ kind: entry.kind, url: dataUrls[index]! }));
+    const media = request.source_media ?? request.inputs;
+    if (dataUrls.length !== media.length) throw new TypeError();
+    const inputs = media.map((entry, index) => ({ kind: entry.kind, url: dataUrls[index]! }));
     const content: StrictJsonRecord[] = [{ text: request.prompt, type: "text" }];
+    for (const entry of inputs) {
+      const type = entry.kind === "reference_video" ? "video_url" : entry.kind === "reference_audio" ? "audio_url" : "image_url";
+      content.push({ [type]: { url: entry.url }, role: entry.kind, type });
+    }
     if (this.#plan) {
-      for (const entry of inputs) {
-        const type = entry.kind === "reference_audio" ? "audio_url" : "image_url";
-        content.push({ [type]: { url: entry.url }, role: entry.kind, type });
-      }
       const { web_search: webSearch, ...wireParameters } = parameters;
       return { ...wireParameters, content, model: this.#model.model_id, ...(webSearch === true ? { tools: [{type:"web_search"}] } : {}) };
-    }
-    if (inputs.length === 1) {
-      content.push({ image_url: { url: inputs[0]!.url }, role: "first_frame", type: "image_url" });
-    } else if (inputs.length !== 0) {
-      throw new TypeError();
     }
     const body = {
       content,
@@ -640,7 +649,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       this.#model.capabilities.length !== 1 ||
       this.#model.capabilities[0] !== "video" ||
       !this.#model.verified ||
-      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(["text", "image"]) ||
+      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(this.#model.input_modalities.includes("video") ? ["text", "image", "video"] : ["text", "image"]) ||
       canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["video"]) ||
       canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(seedanceVideoParameterValidator.parameter_schema) ||
       !directMediaModelBindingMatchesModel(
@@ -654,7 +663,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       this.#binding.protocol.protocol !== PROTOCOL ||
       this.#binding.protocol.submission !== "async-task" ||
       !this.#binding.protocol.supports_cancel ||
-      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(["first_frame"]) ||
+      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(this.#model.input_modalities.includes("video") ? ["first_frame", "reference_video"] : ["first_frame"]) ||
       !snapshotContainsProfile(this.#snapshot, this.#profile) ||
       !this.#profile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(this.#model)) ||
       !Number.isSafeInteger(this.#dependencies.poll_interval_ms) ||
@@ -685,7 +694,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       this.#profile.credential_kind !== "bearer" || this.#profile.credential_ref === undefined ||
       this.#model.provider_id !== this.#profile.provider_id || this.#model.version !== "2026-10-27" || !this.#model.verified ||
       canonicalProviderJson(this.#model.capabilities) !== canonicalProviderJson(["video"]) ||
-      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(manual ? ["text", "image"] : ["text", "image", "audio"]) ||
+      canonicalProviderJson(this.#model.input_modalities) !== canonicalProviderJson(manual ? ["text", "image"] : this.#model.input_modalities.includes("video") ? ["text", "image", "video", "audio"] : ["text", "image", "audio"]) ||
       canonicalProviderJson(this.#model.output_modalities) !== canonicalProviderJson(["video"]) ||
       canonicalProviderJson(this.#model.parameter_schema) !== canonicalProviderJson(validator.parameter_schema) ||
       this.#binding.parameters !== validator ||
@@ -694,7 +703,7 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
       this.#binding.protocol.operation !== "ark-video" ||
       this.#binding.protocol.capability !== "video" || this.#binding.protocol.output_policy !== "ark-managed" ||
       this.#binding.protocol.submission !== "async-task" || !this.#binding.protocol.supports_cancel ||
-      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(agentPlanVideoInputRoles(manual)) ||
+      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(agentPlanVideoInputRoles(manual, this.#model.input_modalities.includes("video"))) ||
       !snapshotContainsProfile(this.#snapshot, this.#profile) ||
       !this.#profile.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(this.#model)) ||
       !Number.isSafeInteger(this.#dependencies.poll_interval_ms) || this.#dependencies.poll_interval_ms <= 0) throw new TypeError();
@@ -703,14 +712,15 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
   #assertPlanRequest(request: VideoGenerationRequest): void {
     const manual = this.#model.catalog_status === "available";
     const model = agentPlanVideoModelDefinition(this.#model.model_id, manual);
-    const roles = new Set<string>(agentPlanVideoInputRoles(manual));
-    const counts = (kind: string) => request.inputs.filter((entry) => entry.kind === kind).length;
-    if (request.prompt.length > 20_000 || request.inputs.some((entry) => !roles.has(entry.kind))) throw new TypeError();
+    const roles = new Set<string>(agentPlanVideoInputRoles(manual, this.#model.input_modalities.includes("video")));
+    const media = request.source_media ?? request.inputs;
+    const counts = (kind: string) => media.filter((entry) => entry.kind === kind).length;
+    if (request.prompt.length > 20_000 || media.some((entry) => !roles.has(entry.kind))) throw new TypeError();
     const frames = counts("first_frame") + counts("last_frame");
     if (counts("first_frame") > 1 || counts("last_frame") > 1 || (counts("last_frame") > 0 && counts("first_frame") !== 1) ||
-      (frames > 0 && counts("reference_image") + counts("reference_audio") > 0) ||
-      counts("reference_image") > model.maxImages || counts("reference_audio") > model.maxAudio ||
-      (!model.modern && counts("reference_audio") > 0 && counts("reference_image") === 0) ||
+      (frames > 0 && counts("reference_image") + counts("reference_video") + counts("reference_audio") > 0) ||
+      counts("reference_video") > model.maxVideos || counts("reference_image") > model.maxImages || counts("reference_audio") > model.maxAudio ||
+      (!model.modern && counts("reference_audio") > 0 && counts("reference_image") + counts("reference_video") === 0) ||
       (model.modern && frames > 0 && this.#parameters(request).ratio !== "adaptive")) throw new TypeError();
   }
 
@@ -724,7 +734,11 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
 
   #assertRequest(request: VideoGenerationRequest): void {
     if (this.#plan) { this.#assertPlanRequest(request); return; }
-    if (request.prompt.length > 20_000 || request.inputs.length > 1 || request.inputs.some((entry) => entry.kind !== "first_frame")) throw new TypeError();
+    const media = request.source_media ?? request.inputs;
+    const frames = media.filter(item => item.kind === "first_frame").length;
+    const videos = media.filter(item => item.kind === "reference_video").length;
+    if (request.prompt.length > 20_000 || frames > 1 || videos > 3 || frames + videos !== media.length ||
+        (frames > 0 && videos > 0) || (videos > 0 && !this.#model.input_modalities.includes("video"))) throw new TypeError();
     const hasDuration = Object.prototype.hasOwnProperty.call(request.parameters, "duration");
     const hasFrames = Object.prototype.hasOwnProperty.call(request.parameters, "frames");
     if (hasDuration && hasFrames) throw new TypeError();
@@ -739,10 +753,12 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     const planModelId = this.#plan && this.#model.catalog_status !== "available" ? this.#model.model_id : undefined;
     const canvas = agentPlanDirectVideoCanvases(planModelId).find(size => size.width === request.width && size.height === request.height);
     const adaptive = (this.#plan && this.#model.catalog_status === "available") ||
-      request.inputs.some(input => input.kind === "first_frame" || input.kind === "last_frame");
+      (request.source_media ?? request.inputs).some(input => input.kind === "first_frame" || input.kind === "last_frame");
     const minimum = request.minimum_duration_seconds;
     const parsed = this.#binding.parameters.parse({
       ...given,
+      ...(!this.#plan && minimum === undefined &&
+          given.duration === undefined && given.frames === undefined && { duration: 5 }),
       ...(canvas && given.resolution === undefined ? {resolution: canvas.resolution} : {}),
       ...(canvas && !adaptive && given.ratio === undefined ? {ratio: request.width > request.height ? "16:9" : "9:16"} : {}),
       ...(minimum !== undefined && given.duration === undefined && given.frames === undefined
@@ -888,6 +904,63 @@ interface PrepareSeedanceVideoDataUrlsInput {
   readonly task_id: VideoGenerationRequest["task_id"];
 }
 
+async function prepareSeedanceSources(input: Omit<PrepareSeedanceVideoDataUrlsInput, "inputs"> & {
+  readonly inputs: NonNullable<VideoGenerationRequest["source_media"]> | VideoGenerationRequest["inputs"];
+  readonly upload: TemporaryVideoUpload | undefined;
+}): Promise<StrictJsonRecord> {
+  // Reserve the largest issued public locator until the upload has completed.
+  const pendingVideo = "https://media.invalid/".padEnd(8192, "x");
+  const urls = input.inputs.map(item => "url" in item ? seedanceMediaUrlSchema.parse(item.url) :
+    item.kind === "reference_video" ? pendingVideo : "data:image/png;base64,AQ==");
+  const scope = createPreparationScope(input);
+  type Resource = Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>;
+  const videos: Array<{ index: number; resource: Resource }> = [];
+  const inline: Array<{ index: number; resource: VideoGenerationRequest["inputs"][number]["resource"]; expected_kind: "image" | "audio" }> = [];
+  try {
+    for (const [index, item] of input.inputs.entries()) {
+      if ("url" in item) continue;
+      const expected_kind = inputKind(item.kind);
+      if (expected_kind !== "video") {
+        inline.push({ index, resource: item.resource, expected_kind });
+        continue;
+      }
+      if (!input.upload) throw new TemporaryVideoUploadError("disabled");
+      if (!input.resources.resolveVideoUpload) throw new TypeError("No resolver for the task video");
+      const resource = await racePreparation(scope, () => input.resources.resolveVideoUpload!({
+        expected_kind, resource: item.resource, task_id: input.task_id,
+      }, scope.signal));
+      if (!Number.isSafeInteger(resource.size) || resource.size <= 0 || resource.size > 200 * 1024 * 1024 ||
+          resource.size !== resource.grant.byte_length || resource.content_type !== resource.grant.content_type ||
+          resource.filename !== resource.grant.filename || !["video/mp4", "video/quicktime"].includes(resource.content_type)) {
+        throw new TypeError("Invalid reference video");
+      }
+      videos.push({ index, resource });
+    }
+    // The shared routine checks the combined size before reading any inline grant.
+    const withInline = (values: readonly string[]): string[] => {
+      const result = [...urls];
+      for (const [i, entry] of inline.entries()) if (values[i]) result[entry.index] = values[i]!;
+      return result;
+    };
+    const prepared = withInline(await prepareDirectMediaDataUrls({
+      clock: input.clock, deadline_at_ms: input.deadline_at_ms, signal: scope.signal, task_id: input.task_id,
+      resources: input.resources, inputs: inline,
+      build_json: values => input.build_json(withInline(values)),
+    }));
+    if (videos.length) {
+      const sources = videos.map(entry => entry.resource);
+      const hosted = await racePreparation(scope, () => input.upload!(sources, scope.signal));
+      if (!Array.isArray(hosted) || hosted.length !== sources.length) throw new TypeError("Temporary video upload count mismatch");
+      for (const [position, entry] of videos.entries()) prepared[entry.index] = seedanceMediaUrlSchema.parse(hosted[position]);
+    }
+    const json = input.build_json(prepared);
+    assertVideoJsonBudget(json);
+    return json;
+  } finally {
+    scope.cleanup();
+  }
+}
+
 class SeedanceVideoDataUrlStopError extends Error {
   constructor(readonly reason: "cancel" | "timeout") {
     super("Seedance video data URL operation stopped");
@@ -981,7 +1054,7 @@ function assertVideoJsonBudget(value: StrictJsonRecord): void {
   if (new TextEncoder().encode(canonicalProviderJson(value)).byteLength > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES) throw new TypeError();
 }
 
-function createPreparationScope(input: PrepareSeedanceVideoDataUrlsInput): {
+function createPreparationScope(input: Pick<PrepareSeedanceVideoDataUrlsInput, "signal" | "clock" | "deadline_at_ms">): {
   cleanup(): void;
   readonly signal: AbortSignal;
   readonly stop: Promise<never>;

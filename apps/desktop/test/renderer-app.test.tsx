@@ -1335,6 +1335,23 @@ it("starts silent quick creation from the existing form without a speech provide
   workbench.unmount();
 });
 
+it("passes the chosen Qwen video-analysis model when selecting local assets", async () => {
+  const harness = createApiHarness();
+  const selection = { ...VISION_SELECTION, model_id: "qwen3.8-max" };
+  harness.capabilityCatalog.mockResolvedValue({
+    defaults: { ...CAPABILITY_CATALOG.defaults, vision: selection },
+    entries: CAPABILITY_CATALOG.entries.map(entry => entry.capability === "vision" ? { ...entry, ...selection } : entry),
+  });
+  const workbench = renderWorkbench(harness);
+  await selectManualCreation();
+  await userEvent.click(creationSourceControl("Assets"));
+  const selectAssets = await screen.findByRole("button", { name: "Select assets" });
+  await waitFor(() => expect(selectAssets).not.toHaveProperty("disabled", true));
+  await userEvent.click(selectAssets);
+  await waitFor(() => expect(harness.resourceSelectAssets).toHaveBeenCalledWith(expect.any(String), selection));
+  workbench.unmount();
+});
+
 it("starts silent asset creation with selected local media and no speech provider", async () => {
   const harness = createApiHarness();
   harness.capabilityCatalog.mockResolvedValue({ ...CAPABILITY_CATALOG, entries: CAPABILITY_CATALOG.entries.filter(entry => entry.capability !== "speech") });

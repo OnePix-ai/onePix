@@ -1,6 +1,7 @@
 import {
   rendererCapabilityCatalogValueSchema,
 } from "@onepix/contracts";
+import { isProviderModelAvailableForScope } from "@onepix/model-ports";
 import type {
   ProviderCapability,
   ProviderConfigSnapshot,
@@ -32,12 +33,11 @@ export function projectRendererCapabilityCatalog(
   const directProfiles = snapshot.profiles.filter((profile) =>
     templateById(profile.template_id).invocation_scopes.includes("direct")
   );
-  const directProfileIds = new Set(
-    directProfiles.map(({ profile_id }) => profile_id),
-  );
+  const profilesById = new Map(directProfiles.map(profile => [profile.profile_id, profile]));
   for (const profile of directProfiles) {
     const directTts = directTtsBinding(profile);
     for (const model of profile.models) {
+      if (!isProviderModelAvailableForScope(profile, model.model_id, "direct")) continue;
       if (model.capabilities.includes("workflow") || model.catalog_status === "pending") continue;
       const planningCapability = model.capabilities.includes("text")
         ? resolveModelCapability(profile, model, "json_object")
@@ -108,8 +108,10 @@ export function projectRendererCapabilityCatalog(
   ));
   return freeze(rendererCapabilityCatalogValueSchema.parse({
     defaults: Object.fromEntries(Object.entries(snapshot.defaults).filter(
-      ([, selection]) =>
-        selection !== undefined && directProfileIds.has(selection.profile_id),
+      ([, selection]) => {
+        const profile = selection && profilesById.get(selection.profile_id);
+        return profile !== undefined && selection !== undefined && isProviderModelAvailableForScope(profile, selection.model_id, "direct");
+      },
     )),
     entries,
   }));

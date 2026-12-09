@@ -344,7 +344,7 @@ function snapshotRequest(value: unknown): OwnedRequest {
 
 function snapshotExpectedMime(value: unknown, kind: IntendedArtifact["kind"]): string {
   const imageMimes = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
-  const videoMimes = new Set(["video/mp4", "video/webm"]);
+  const videoMimes = new Set(["video/mp4", "video/quicktime", "video/webm"]);
   if (
     typeof value !== "string" ||
     !(kind === "image" ? imageMimes : videoMimes).has(value)
@@ -403,6 +403,9 @@ function identifyMedia(bytes: Uint8Array): IdentifiedMedia {
   if (isJpeg(bytes)) return Object.freeze({ extension: "jpg", kind: "image", mimeType: "image/jpeg" });
   if (isWebp(bytes)) return Object.freeze({ extension: "webp", kind: "image", mimeType: "image/webp" });
   if (isGif(bytes)) return Object.freeze({ extension: "gif", kind: "image", mimeType: "image/gif" });
+  if (isMp4(bytes) && text(bytes, 8, 4) === "qt  ") {
+    return Object.freeze({ extension: "mov", kind: "video", mimeType: "video/quicktime" });
+  }
   if (isMp4(bytes)) return Object.freeze({ extension: "mp4", kind: "video", mimeType: "video/mp4" });
   if (isWebm(bytes)) return Object.freeze({ extension: "webm", kind: "video", mimeType: "video/webm" });
   throw new TypeError("media header");
@@ -463,7 +466,7 @@ async function verifyVideo(
     context,
   );
   const formats = inspection.probe.format.format_name.split(",");
-  const requiredFormat = media.mimeType === "video/mp4" ? "mp4" : "webm";
+  const requiredFormat = media.mimeType === "video/quicktime" ? "mov" : media.mimeType === "video/mp4" ? "mp4" : "webm";
   if (
     !formats.includes(requiredFormat) ||
     inspection.probe.format.duration <= 0 ||

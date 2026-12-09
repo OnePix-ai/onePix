@@ -1,7 +1,8 @@
+import { creationFileByteLimit, videoSourceImportPolicy, type VideoSourceImportPurpose } from "@onepix/domain";
 import {assetMediaKindForMime, assetMediaLimits, canonicalCreationValue, type ProductionMediaImportInputV1} from "@onepix/application";
 import {summarizeAssetManifest} from "@onepix/contracts";
 import type { NativeSourceClient, NativeSourceReader } from "../native-fs-guard/source-client.js";
-import { nativeFileIdentitySchema, type NativeFileIdentity } from "@onepix/domain";
+import { videoTypeFromSignature, nativeFileIdentitySchema, type NativeFileIdentity } from "@onepix/domain";
 import { workspaceRelativePathSchema } from "@onepix/agent-contracts";
 import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -684,11 +685,13 @@ export class ProjectFileService {
     }
   }
 
-  async reference(request: ProjectFileReferenceRequest, boundary?: { readonly expectedSha256: string; readonly maxBytes: number; readonly admit: () => Promise<void> }, signal?: AbortSignal): Promise<{
+  async reference(request: ProjectFileReferenceRequest, options?: { readonly expectedSha256: string; readonly maxBytes: number; readonly admit: () => Promise<void> } | { readonly purpose: VideoSourceImportPurpose }, signal?: AbortSignal): Promise<{
     readonly display_name: string;
     readonly resource: ResourceRef;
   }> {
     try {
+      const boundary = options && "admit" in options ? options : undefined;
+      const purpose = options && "purpose" in options ? options.purpose : undefined;
       const parsed = parseReferenceRequest(request);
       const root = await this.#resolveRoot(parsed.scope);
       this.#synchronizeScope(root);
@@ -697,7 +700,9 @@ export class ProjectFileService {
       const mediaType = resourceMediaType(extname(node.label).toLowerCase());
       if (mediaType === undefined) throw unavailable();
       const kind = assetMediaKindForMime(mediaType);
-      const maxBytes = boundary ? Math.min(boundary.maxBytes, assetMediaLimits[kind]) : MAX_TASK_RESOURCE_BYTES;
+      const sourceLimit = purpose ? videoSourceFileLimit(node.label, purpose) : undefined;
+      if (purpose && sourceLimit === undefined) throw unavailable();
+      const maxBytes = boundary ? Math.min(boundary.maxBytes, assetMediaLimits[kind]) : sourceLimit ?? MAX_TASK_RESOURCE_BYTES;
       const opened = await this.#openNode(node, root, maxBytes, signal);
       try {
         if (boundary && opened.handle.sha256 !== boundary.expectedSha256) throw unavailable();
@@ -716,13 +721,13 @@ export class ProjectFileService {
         };
         let resource: ResourceRef;
         if (opened.identity.size > MAX_TASK_RESOURCE_BYTES) {
-          if (!boundary || (kind !== "video" && kind !== "audio") || !this.#resources.importProductionMedia) throw unavailable();
+          if ((!boundary && !purpose) || (kind !== "video" && kind !== "audio" && kind !== "image") || !this.#resources.importProductionMedia) throw unavailable();
           resource = await this.#resources.importProductionMedia({
             task_id: parsed.task_id, kind, media_type: mediaType, byte_count: opened.identity.size,
-            expected_digest: boundary.expectedSha256, display_name: node.label, purpose: "storage",
+            expected_digest: boundary?.expectedSha256 ?? opened.handle.sha256, display_name: node.label, purpose: "storage",
             // Native reads recheck the held path chain. Hash the whole source at admission boundaries.
             source: { read: (...args) => opened.handle.read(...args), stat: () => opened.handle.stat(), verify: () => this.#assertOpenFileBinding(opened, node) },
-            admit: async () => { await this.#assertOpenIdentity(opened, node); await boundary.admit(); },
+            admit: async () => { await this.#assertOpenIdentity(opened, node); await boundary?.admit(); },
           }, signal);
         } else {
           resource = await this.#resources.import(parsed.task_id, source, signal);
@@ -756,12 +761,13 @@ export class ProjectFileService {
     const media_type=kind?"text/plain":resourceMediaType(extension);
     if(node.kind!=="file"||!media_type)throw unavailable();
     await authorize?.({scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision});
-    const opened=await this.#openNode(node,root,kind?262144:16*1024*1024,signal);
+    const byteLimit = kind ? 262144 : creationFileByteLimit(media_type);
+    const opened=await this.#openNode(node,root,byteLimit,signal);
     try{
       signal.throwIfAborted();
       if(kind){const content=new TextDecoder("utf-8",{fatal:true}).decode(await readExact(opened.handle,opened.identity.size));if(content.includes("\0"))throw unavailable();}
       else await assertSupportedMedia(opened.handle,opened.identity.size,media_type);
-      const digest=await hashFile(opened.handle,opened.identity.size,kind?262144:16*1024*1024,signal);
+      const digest=await hashFile(opened.handle,opened.identity.size,byteLimit,signal);
       await this.#assertOpenIdentity(opened,node);signal.throwIfAborted();
       return {digest,display_name:node.label,kind:kind??media_type.split("/")[0] as "image"|"audio"|"video",scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision,source_identity:node.nativeIdentity,media_type,byte_count:opened.identity.size};
     }finally{await opened.close();}
@@ -782,6 +788,13 @@ export class ProjectFileService {
       return resource;
     }
     if(node.kind!=="file")throw unavailable();
+    if (capture.byte_count > MAX_TASK_RESOURCE_BYTES) {
+      if (capture.reference.kind === "text" || capture.byte_count > creationFileByteLimit(capture.media_type)) throw unavailable();
+      const imported = await this.reference({scope:root.scope, node_id:node.nodeId, task_id:taskId}, {
+        expectedSha256:capture.reference.digest, maxBytes:capture.byte_count, admit,
+      }, signal);
+      return imported.resource;
+    }
     const opened=await this.#openNode(node,root,capture.reference.kind==="text"?262144:16*1024*1024,signal);
     try{
       if(opened.identity.size!==capture.byte_count)throw unavailable();
@@ -1507,8 +1520,18 @@ function previewMediaType(extension: string): ProjectPreviewMediaType | undefine
     case ".png": return "image/png";
     case ".webp": return "image/webp";
     case ".mp4": return "video/mp4";
+    case ".mov": return "video/quicktime";
     default: return undefined;
   }
+}
+
+/** Native file admission uses the exact selected format and its provider byte limit. */
+export function videoSourceFileLimit(filename: string, purpose: VideoSourceImportPurpose): number | undefined {
+  const mediaType = resourceMediaType(extname(filename).toLowerCase());
+  const kind = mediaType?.split("/")[0];
+  if (kind !== "audio" && kind !== "image" && kind !== "video") return undefined;
+  const policy = videoSourceImportPolicy(purpose,kind);
+  return policy?.mediaTypes.some(mime => mime === mediaType) ? policy.maxBytes : undefined;
 }
 
 function resourceMediaType(extension: string): string | undefined {
@@ -1518,9 +1541,13 @@ function resourceMediaType(extension: string): string | undefined {
     case ".aac": return "audio/aac";
     case ".flac": return "audio/flac";
     case ".gif": return "image/gif";
+    case ".bmp": return "image/bmp";
+    case ".heic": return "image/heic";
+    case ".heif": return "image/heif";
+    case ".tif":
+    case ".tiff": return "image/tiff";
     case ".m4a": return "audio/mp4";
     case ".mkv": return "video/x-matroska";
-    case ".mov": return "video/quicktime";
     case ".mp3": return "audio/mpeg";
     case ".ogg": return "audio/ogg";
     case ".wav": return "audio/wav";
@@ -1530,7 +1557,7 @@ function resourceMediaType(extension: string): string | undefined {
 }
 
 function maxPreviewBytes(mediaType: ProjectPreviewMediaType): number {
-  return mediaType === "video/mp4" ? 128 * 1_024 * 1_024 : 20 * 1_024 * 1_024;
+  return mediaType.startsWith("video/") ? 128 * 1_024 * 1_024 : 20 * 1_024 * 1_024;
 }
 
 async function readExact(handle: Pick<NativeSourceReader,"read">, size: number): Promise<Uint8Array<ArrayBuffer>> {
@@ -1577,6 +1604,14 @@ async function assertSupportedMedia(
 
 function validMediaSignature(bytes: Uint8Array, mediaType: string): boolean {
   switch (mediaType) {
+    case "image/bmp": return bytes.length >= 14 && ascii(bytes, 0, 2) === "BM";
+    case "image/tiff": return bytes.length >= 4 && (
+      (ascii(bytes, 0, 2) === "II" && (bytes[2] === 42 || bytes[2] === 43) && bytes[3] === 0) ||
+      (ascii(bytes, 0, 2) === "MM" && bytes[2] === 0 && (bytes[3] === 42 || bytes[3] === 43))
+    );
+    case "image/heic":
+    case "image/heif": return bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp" &&
+      ["mif1", "msf1", "heic", "heix", "hevc", "hevx", "heim", "heis", "hevm", "hevs"].includes(ascii(bytes, 8, 12));
     case "image/gif":
       return bytes.length >= 6 && ["GIF87a", "GIF89a"].includes(ascii(bytes, 0, 6));
     case "image/jpeg":
@@ -1587,8 +1622,7 @@ function validMediaSignature(bytes: Uint8Array, mediaType: string): boolean {
     case "image/webp":
       return bytes.length >= 12 && ascii(bytes, 0, 4) === "RIFF" && ascii(bytes, 8, 12) === "WEBP";
     case "video/mp4":
-    case "video/quicktime":
-      return bytes.length >= 12 && ascii(bytes, 4, 8) === "ftyp";
+    case "video/quicktime": return videoTypeFromSignature(bytes) === mediaType;
     case "video/webm":
     case "video/x-matroska":
       return bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 &&

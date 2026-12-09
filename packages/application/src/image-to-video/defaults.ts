@@ -17,6 +17,7 @@ export function createImageToVideoInput(value: unknown): ImageToVideoInputV2 {
   return deepFreeze(imageToVideoInputSchema.parse({
     height: 720,
     images: draft.images,
+    ...(draft.media === undefined ? {} : { media: draft.media }),
     parameters: draft.parameters ?? {},
     prompt: draft.prompt.trim(),
     schema_version: 2,

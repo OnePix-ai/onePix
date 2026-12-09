@@ -255,9 +255,10 @@ implements DirectMediaTaskBindingStore {
       if (!profile || !profile.enabled || profile.credential_ref !== input.credential_ref || !profile.models.some(candidate => canonicalProviderJson(candidate) === canonicalProviderJson(input.model)) || !input.model.verified) throw invalidBinding();
       // The external-ref contract is safe ASCII with a 256-character maximum.
       // Output MIME is ASCII <=128; artifact IDs are fixed length. Task IDs have
-      // no length cap, so both output occurrences use the exact original ID.
+      // no length cap, so every output occurrence uses the exact original ID.
       // Extra byte/node headroom covers the local reservation linkage. The
       // capacity projection is never stored or used as a remote job identity.
+      const projectedArtifact = {digest:"f".repeat(64), id:`art_${"x".repeat(26)}`, kind:"video", schema_version:1, task_id:input.task_id};
       const projection = {
         ...input, snapshot: undefined, schema_version: SCHEMA_VERSION,
         binding_digest: "f".repeat(64),
@@ -266,7 +267,13 @@ implements DirectMediaTaskBindingStore {
         model: { digest: digestModel(input.model), value: input.model },
         registry_snapshot: { snapshot_id: snapshot.snapshot_id, digest: snapshotDigest(snapshot.snapshot_id) },
         ...(owner ? { output_owner: owner } : {}), state: "completed",
-        output: {reported_model_id:"x".repeat(128),artifact:{digest:"f".repeat(64),id:`art_${"x".repeat(26)}`,kind:"video",schema_version:1,task_id:input.task_id},task_id:input.task_id,width:16384,height:16384,kind:"video",mime_type:`video/${"x".repeat(122)}`,duration_seconds:Number.MAX_VALUE},
+        output: {
+          reported_model_id: "x".repeat(128),
+          artifact: projectedArtifact,
+          ...(input.protocol.capability === "video" && { last_frame: { ...projectedArtifact, kind: "image" } }),
+          task_id: input.task_id, width: 16384, height: 16384, kind: "video",
+          mime_type: `video/${"x".repeat(122)}`, duration_seconds: Number.MAX_VALUE,
+        },
       };
       const inputDigest = digestCanonical("onepix-direct-media-submission-input-v1", {input,owner:owner??null});
       const reservation = submissionReservationObjectSchema.parse({ schema_version: 1, token: inputDigest, input_digest: inputDigest, task_id: input.task_id, request_digest: input.request_digest,
@@ -353,11 +360,17 @@ implements DirectMediaTaskBindingStore {
       const recovery = requireDirectMediaTaskRecovery(
         currentDocument(parseStoredDocument(await this.#persistence.load())), input,
       );
-      if (recovery.output && !await this.#terminalObservations.isDurable({
-        kind: "output", artifact: recovery.output.artifact,
-      })) throw invalidBinding();
+      if (recovery.output && !await this.#isDurable({kind: "output", artifact: recovery.output.artifact}, recovery.output)) {
+        throw invalidBinding();
+      }
       return recovery;
     });
+  }
+
+  async #isDurable(observation: DirectMediaTaskTerminalObservation, output?: DirectMediaMaterializedResult): Promise<boolean> {
+    if (!await this.#terminalObservations.isDurable(observation)) return false;
+    const frame = output?.kind === "video" ? output.last_frame : undefined;
+    return frame === undefined || this.#terminalObservations.isDurable({kind: "output", artifact: frame});
   }
 
   async assertCanBind(): Promise<void> {
@@ -416,9 +429,7 @@ implements DirectMediaTaskBindingStore {
       const completion = verifyDirectMediaTaskCompletion(input);
       let durable = false;
       try {
-        durable = await this.#terminalObservations.isDurable(
-          completion.observation,
-        );
+        durable = await this.#isDurable(completion.observation, completion.output);
       } catch {
         throw invalidBinding();
       }

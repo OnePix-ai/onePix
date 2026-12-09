@@ -72,6 +72,12 @@ export function HistoryPreviewPanel({
           src={detail.final_media.url}
         />
       )}
+      {detail.last_frame && (
+        <figure className="history-last-frame">
+          <img alt={t("tasks.happywan.last_frame")} loading="lazy" onError={refreshMedia} src={detail.last_frame.url} />
+          <figcaption>{t("tasks.happywan.last_frame")}</figcaption>
+        </figure>
+      )}
       <div className="history-preview-frames">
         {detail.frames.slice(0, visibleFrames).map((frame) => (
           <HistoryPreviewFrame

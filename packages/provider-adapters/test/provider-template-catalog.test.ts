@@ -187,7 +187,7 @@ describe("provider template catalog", () => {
         template_id: templateId,
       }));
 
-    expect(createDashScopeBindings(profile("dashscope-media", 1))).toHaveLength(13);
+    expect(createDashScopeBindings(profile("dashscope-media", 1))).toHaveLength(16);
     expect(createOpenAiImageBindings(profile("openai-image", 2)).map(({ protocol }) => protocol.model_id))
       .toEqual(["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]);
     expect(createVolcengineArkBindings(profile("volcengine-ark-media", 3)))

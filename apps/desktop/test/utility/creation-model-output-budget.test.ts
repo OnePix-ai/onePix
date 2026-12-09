@@ -42,6 +42,11 @@ function fixture(contextWindow?: number) {
   });
   const factory = createAgentRuntimeFactory({ executionMode: "packaged", providerHost: {
     retainAgentCurrent: () => lease(state.current), restore: async original => lease(original),
+    async listImageToVideoCapabilities(scoped) {
+      return state.videoRoles.get(scoped.snapshot_id)?.includes("reference_video")
+        ? [{selection:{...selection,model_id:"saved-video"},display_name:"Video",source:"direct",local_video_upload:true}]
+        : [];
+    },
   } });
   return { factory, state };
 }
@@ -85,7 +90,7 @@ it("exposes only exact retained video input roles across creator restoration wit
   }] })) });
   f.state.videoRoles.set(f.state.current.snapshot_id, ["reference_image", "reference_video"]);
   const original = (await f.factory.beginCreation())!;
-  expect(original.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"], direct_video: directVideo });
+  expect(original.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"], local_video_upload:true, direct_video: directVideo });
   expect(original.executionInputs().capability_catalog.find(row => row.model_id === selection.model_id)).not.toHaveProperty("video_input_roles");
   original.release();
   const { snapshot_id: _currentId, ...currentBody } = f.state.current;
@@ -94,9 +99,10 @@ it("exposes only exact retained video input roles across creator restoration wit
   const current = (await f.factory.beginCreation())!;
   expect(current.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["first_frame"] });
   expect(current.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).not.toHaveProperty("direct_video");
+  expect(current.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).not.toHaveProperty("local_video_upload");
   current.release();
   const restored = await f.factory.restoreCreation(original.identity);
-  expect(restored.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"], direct_video: directVideo });
+  expect(restored.executionInputs().capability_catalog.find(row => row.model_id === "saved-video")).toMatchObject({ video_input_roles: ["reference_image", "reference_video"], local_video_upload:true, direct_video: directVideo });
   expect(f.state.calls).toHaveLength(0);
   restored.release();
 });

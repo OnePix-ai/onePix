@@ -30,6 +30,8 @@ export type TaskFileReferenceTarget =
   }
   | {
     accepts(mediaType: string): boolean;
+    readonly assetAnalysisSelection?: import("@onepix/application").CapabilitySelection;
+    importPurpose?(mediaType: string): Exclude<import("@onepix/domain").VideoSourceImportPurpose, "qwen-vision"> | undefined;
     readonly kind: "direct";
     receive(reference: DirectFileReferenceValue): void;
     readonly taskId: TaskId;

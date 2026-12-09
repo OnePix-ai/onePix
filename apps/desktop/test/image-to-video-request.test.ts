@@ -82,3 +82,44 @@ describe("createImageToVideoPipelineRequest", () => {
     })).toThrow();
   });
 });
+
+it("authors ordered mixed HappyWan media or text-only video using the motion task", () => {
+  const selection = { ...SELECTION, model_id: "happywan" };
+  const catalog = [{ ...CATALOG[0]!, ...selection }];
+  const media = [
+    { kind: "reference_video" as const, url: "https://media.example.test/base.mp4" },
+    { kind: "reference_image" as const, resource: FIRST_IMAGE },
+  ];
+  const parameters = { reference_task_type: "edit", return_last_frame: true, output_format: "mov", duration: -1 };
+  const request = createImageToVideoPipelineRequest({ images: [], catalog, selection, prompt: "", media, parameters });
+  expect(request.input).toMatchObject({ images: [], media, parameters, prompt: "" });
+  expect(createImageToVideoPipelineRequest({ images: [], catalog, selection, prompt: "A bird takes flight", media: [] }).input).toMatchObject({ media: [], images: [] });
+});
+
+it.each([{ duration: 1 }, { resolution: "4K" }, { ratio: "16:10" }, { audio: "false" }, { seed: 12 }])(
+  "rejects unsupported HappyWan controls in a prepared request: %j", parameters => {
+    const selection = { ...SELECTION, model_id: "happywan" };
+    const catalog = [{ ...CATALOG[0]!, ...selection }];
+    expect(() => createImageToVideoPipelineRequest({ images: [], catalog, selection, prompt: "Waves", media: [], parameters })).toThrow();
+  },
+);
+
+it.each([
+  ["wan2.7-i2v", "first_clip"],
+  ["wan2.7-videoedit", "first_clip"],
+  ["wan2.7-r2v", "reference_video"],
+] as const)("authors %s with a native video role and a URL", (model_id, kind) => {
+  const selection = { ...SELECTION, model_id };
+  const media = [{ kind, url: "https://media.example.test/original.mov" }];
+  const parameters = { duration: 5, resolution: "720P" };
+  const catalog = [{ ...CATALOG[0]!, ...selection }];
+  expect(createImageToVideoPipelineRequest({ images: [], catalog, selection, prompt: "Continue", media, parameters }).input)
+    .toMatchObject({ media, parameters });
+  expect(() => createImageToVideoPipelineRequest({ images: [], catalog, selection, prompt:"Continue", media:[{kind:"reference_audio", resource:FIRST_IMAGE}] })).toThrow();
+});
+
+it("rejects a HappyWan-only control on an ordinary Wan clip before submission", () => {
+  const selection = {...SELECTION,model_id:"wan2.7-videoedit"};
+  expect(() => createImageToVideoPipelineRequest({images:[],catalog:[{...CATALOG[0]!,...selection}],selection,prompt:"Edit",
+    media:[{kind:"first_clip",url:"https://media.example.test/input.mov"}],parameters:{reference_task_type:"edit"}})).toThrow();
+});

@@ -116,6 +116,7 @@ export interface StandardCapabilityPort {
 }
 
 export interface StandardPublishedArtifact {
+  readonly last_frame?: ArtifactRef | undefined;
   readonly style_receipt?: ResourceRef | undefined;
   readonly artifact: ArtifactRef;
   readonly path: RelativeArtifactPath;
@@ -243,6 +244,7 @@ export interface StandardPlanningRuntime {
 }
 
 export const standardPublishedArtifactSchema = z.object({
+  last_frame: artifactRefSchema.refine(value => value.kind === "image").optional(),
   style_receipt: resourceRefSchema.optional(),
   artifact: artifactRefSchema,
   path: relativeArtifactPathSchema,

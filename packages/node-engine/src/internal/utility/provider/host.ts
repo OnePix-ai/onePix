@@ -96,6 +96,7 @@ import {
 } from "./tts-composition.js";
 
 export interface UtilityProviderHostDependencies {
+  readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
   readonly verifyCredentialSnapshot?: (snapshot:ProviderConfigSnapshot)=>void;
   readonly clock: ProviderSemaphoreClock;
   readonly credentialResolver: CredentialResolverPort;
@@ -241,15 +242,16 @@ export class UtilityProviderHost implements ProviderUtilityControl {
     );
   }
 
-  async listImageToVideoCapabilities(): Promise<
+  async listImageToVideoCapabilities(scopedRegistry?: import("@onepix/model-ports").ProviderRegistrySnapshot): Promise<
     readonly ImageToVideoCapabilityEntry[]
   > {
     this.#assertAvailable();
-    const active = this.#active?.registry;
+    const active = scopedRegistry ?? this.#active?.registry;
     if (active === undefined) return Object.freeze([]);
     return createImageToVideoCapabilityCatalog(
       active,
       this.#dependencies.workflows?.catalog,
+      await this.#dependencies.temporaryVideoHostingEnabled?.() ?? false,
     );
   }
 
@@ -741,7 +743,7 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       artifact: output.artifact, task_id: output.task_id, width: output.width, height: output.height,
       mime_type: output.mime_type, kind,
       ...(output.reported_model_id === undefined ? {} : { reported_model_id: output.reported_model_id }),
-      ...(kind === "video" ? { duration_seconds: output.duration_seconds } : {}),
+      ...(kind === "video" ? { duration_seconds: output.duration_seconds, ...(output.last_frame === undefined ? {} : { last_frame: output.last_frame }) } : {}),
     });
     if (request.task_id !== materialized.task_id) throw new UtilityProviderHostError("CONFIG_INVALID");
     await direct.acknowledge({ snapshot, request_digest: createHash("sha256").update(canonicalProviderJson(input.request)).digest("hex"), output: materialized });

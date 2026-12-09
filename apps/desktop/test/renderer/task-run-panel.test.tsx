@@ -2,7 +2,7 @@
 
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import {historyDetailSchema,type HistoryDetailV1,type TaskSessionRunSummaryV1,type TaskSessionDetailViewV1} from "@onepix/contracts";
+import {historyDetailSchema,projectTaskActivity,type HistoryDetailV1,type TaskSessionRunSummaryV1,type TaskSessionDetailViewV1} from "@onepix/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi, TaskEvent } from "../../src/preload/api.js";
@@ -13,6 +13,11 @@ import {
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
 import {projectHistoryBundle} from "../../src/utility/history/project-history.js";
 import {failedSeriesHistoryFixture} from "../history-series-recovery-fixture.js";
+
+import { TaskActivity } from "../../src/renderer/src/features/tasks/TaskActivity.js";
+import { HistoryDetail } from "../../src/renderer/src/features/history/HistoryDetail.js";
+import { temporaryVideoUploadFailures } from "@onepix/model-ports/temporary-video-upload-failures";
+import { providerFailureToTaskError } from "@onepix/model-ports/provider-failure";
 
 const older: TaskSessionRunSummaryV1 = {
   artifact_available: true,
@@ -42,6 +47,47 @@ function deferred<Value>() {
 }
 
 describe("TaskRunPanel", () => {
+  it.each([
+    ["disabled","要上传这段本地视频，请在「设置 → 任务配置」中启用 beacon.host。"],
+    ["rate-limited","beacon.host 当前限制上传频率，请稍后再试。"],
+    ["capacity","beacon.host 当前存储空间不足，请稍后再试或使用已有的视频链接。"],
+    ["unavailable","视频上传到 beacon.host 失败，请检查网络连接后重试。"],
+  ] as const)("shows the localized beacon.host %s diagnosis in both task and history details", async (reason, message) => {
+    const stored = await failedSeriesHistoryFixture();
+    const error = providerFailureToTaskError({...temporaryVideoUploadFailures[reason],adapter:{id:"dashscope-media",version:"1.0.0"},
+      correlation_id:`correlation_${"b".repeat(26)}`,provider_id:"dashscope",retryable:false});
+    const detail = historyDetailSchema.parse(projectHistoryBundle({...stored,run:{...stored.run,error}}));
+    const terminal = stored.events.find(row => row.kind === "pipeline" && row.event.type === "pipeline.failed");
+    if (terminal?.kind !== "pipeline") throw Error("Expected failed pipeline");
+    const activity = projectTaskActivity({...terminal.event, error});
+    if (activity?.event_type !== "failed") throw Error("Expected failed activity");
+    const run = {...newer,task_id:stored.run.task_id};
+    const api = { history:{get:async () => detail} } as unknown as OnePixApi;
+    const noop = () => {};
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}>
+      <TaskActivity activity={{phase:"failed",action:activity.action,error:activity.error,progress:activity.progress,warnings:[]}} onCancel={noop} onResume={noop}/>
+      <TaskRunPanel api={api} runs={[run]}/>
+      <HistoryDetail detail={detail} compact={false} loading={false} error={undefined} mutation={undefined} onBack={noop}
+        onDelete={noop} onExport={noop} onMediaFailure={noop} onRetry={noop} onSaveVideo={noop}/>
+    </LocaleProvider>);
+    await waitFor(() => expect(screen.getAllByText(message)).toHaveLength(3));
+  });
+
+  it("previews the last frame of the selected run from its local media grant", async () => {
+    const url = `onepix-media://history_media_${"a".repeat(26)}/${"a".repeat(64)}.jpg`;
+    const api = { history: { get: vi.fn(async (id: string) => ({
+      export_eligible: true, summary: { task_id: id, status: "completed" },
+      ...(id === older.task_id && { last_frame: { url } }),
+    })) } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{ get: async () => ({ ui_language: "en-US" }), update: async value => value }} systemLanguages={["en-US"]}>
+      <TaskRunPanel api={api} runs={[older, newer]} />
+    </LocaleProvider>);
+    const frame = await screen.findByRole("img", { name: "Last frame" });
+    expect(frame.getAttribute("src")).toBe(url);
+    await userEvent.selectOptions(screen.getByRole("combobox"), newer.task_id);
+    await waitFor(() => expect(screen.queryByRole("img", { name: "Last frame" })).toBeNull());
+  });
+
   it.each([
     ["provider_endpoint_rejected", "服务地址或代理未通过本地连接策略校验。"],
     [undefined, "连接服务商时配置校验失败。"],

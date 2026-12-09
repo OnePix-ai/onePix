@@ -113,11 +113,7 @@ export interface ProjectServiceFilePort {
     readonly node_id: string;
     readonly scope: WorkspaceFileScopeV1;
   }): Promise<ProjectFilePreviewV1>;
-  reference(request: {
-    readonly node_id: string;
-    readonly scope: WorkspaceFileScopeV1;
-    readonly task_id: string;
-  }): Promise<{ readonly display_name: string; readonly resource: ResourceRef }>;
+  reference: import("./project-file-service.js").ProjectFileService["reference"];
   referenceForAgent(request: {
     readonly node_id: string;
     readonly scope: WorkspaceFileScopeV1;
@@ -400,8 +396,9 @@ export class ProjectService {
     scope: WorkspaceFileScopeV1,
     nodeId: string,
     taskId: TaskId,
+    purpose?: import("@onepix/domain").VideoSourceImportPurpose,
   ): Promise<{ readonly display_name: string; readonly resource: ResourceRef }> {
-    return this.#files.reference({ node_id: nodeId, scope, task_id: taskId });
+    return this.#files.reference({ node_id: nodeId, scope, task_id: taskId }, ...(purpose ? [{purpose}] as const : []));
   }
 
   async planningFileSource(scope: WorkspaceFileScopeV1, nodeId: string) {

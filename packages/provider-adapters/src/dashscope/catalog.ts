@@ -1,3 +1,4 @@
+import { happyWanInputRoles } from "./happywan.js";
 import type { ModelDescriptor, VideoGenerationRequest } from "@onepix/model-ports";
 import {
   dashScopeImageParameterValidator,
@@ -10,6 +11,7 @@ const ADAPTER = Object.freeze({ id: "dashscope-media", version: "1.0.0" });
 const MANAGED_MODEL_VERSION = "provider-managed";
 
 type DashScopeVideoProtocol =
+  | "dashscope-video-happywan"
   | "dashscope-video-edit"
   | "dashscope-video-legacy-first-frame"
   | "dashscope-video-reference"
@@ -22,6 +24,11 @@ export function dashScopeVideoProtocol(modelId: string): {
   readonly version: string;
 } | undefined {
   switch (modelId) {
+    case "happywan":
+    case "happywan-prime":
+    case "happywan-prime-us": return {
+      inputRoles: happyWanInputRoles, protocol: "dashscope-video-happywan", version: MANAGED_MODEL_VERSION,
+    };
     case "wan2.6-i2v": return {
       inputRoles: ["first_frame"],
       protocol: "dashscope-video-legacy-first-frame",
@@ -107,6 +114,9 @@ const models = Object.freeze([
   video("wan2.7-t2v", ["text", "audio"]),
   video("wan2.7-t2v-2026-06-12", ["text", "audio"]),
   video("wan2.7-videoedit"),
+  video("happywan"),
+  video("happywan-prime"),
+  video("happywan-prime-us"),
 ]);
 
 export function listDashScopeModelDescriptors(): readonly ModelDescriptor[] {

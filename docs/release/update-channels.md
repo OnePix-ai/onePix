@@ -6,9 +6,11 @@ onePix has exactly two update channels: `rc` and `stable`.
 
 - `rc` accepts only SemVer prereleases shaped like `x.y.z-rc.n`.
 - `stable` accepts only versions without a prerelease suffix.
-- An rc installation consumes only rc metadata.
-- A stable installation consumes only stable metadata.
-- Crossing channels requires an explicit installer operation.
+- An RC installation offers the highest compatible version available across both
+  channels. For example, `0.2.0` follows `0.2.0-rc.9`, and `0.3.0-rc.1` ranks
+  above both. The release publication date does not determine this ordering.
+- A stable installation follows newer stable versions, including after an RC
+  installation has upgraded to stable.
 - The update feed owner and repository are fixed in Electron Main. Renderer and
   Preload cannot supply a URL, repository, token, or installer command.
 
@@ -37,13 +39,15 @@ The native application menu and dialogs follow persisted `ui_language` (Chinese,
 English, or system), including About onePix and Check for Updates. Manual checks
 report no update, progress, deferral, and failures. Background check failures
 remain quiet. Development builds keep the updater disabled. Protected macOS
-packages include both DMG and ZIP with signing and notarization. The managed
-update can install only verified bytes from its channel.
+packages include both DMG and ZIP with signing and notarization. A managed update
+requires the selected release's platform-specific update metadata and signed
+package. A release with only unsigned installers is available to clients using
+public installer updates.
 
 ## Public Installer Updates
 
 Packaged builds without Developer ID or Authenticode use the fixed public onePix
-GitHub Releases feed. The app selects a higher version on its channel with an
+GitHub Releases feed. The app selects the highest eligible version with an
 installer for the current operating system and architecture. It downloads the
 installer to the local cache, checks the byte length and GitHub asset SHA-256,
 and preserves the system's Internet-download marking. A verified cached
@@ -55,9 +59,9 @@ Use **Settings → About onePix → Updates → Check for updates** to look for 
 newer version. The release page provides installer checksums and the accompanying
 FFmpeg source materials. [GitHub Releases](https://github.com/OnePix-ai/onePix/releases)
 
-When preparing an upgrade test, publish two versions on the same channel. Install
-the earlier version and verify that it discovers, downloads, verifies and opens
-the later installer.
+Test RC-to-RC, RC-to-stable and stable-to-stable upgrades. Install the earlier
+version and verify that it discovers, downloads, verifies and opens the later
+installer. A stable installation should ignore a newer RC.
 
 ## Publish A Candidate
 

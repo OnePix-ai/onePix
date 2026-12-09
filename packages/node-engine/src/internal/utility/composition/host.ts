@@ -34,6 +34,7 @@ import { DesktopCreationCompositionPipelinePort } from "./pipeline-port.js";
 import { DesktopCompositionPreparation } from "./preparation.js";
 
 export interface DesktopCompositionHostOptions {
+  readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
   readonly retainedRateLimit?: Pick<NonNullable<DesktopCreationCompositionAuthorityOptions["retainedRateLimit"]>,"events"|"savedSnapshots">;
   readonly retainedImageConfiguration?: import("./full-pipeline-port.js").DesktopPipelineRunCompositionPortOptions["retainedImageConfiguration"];
   readonly revision?:import("./pipeline-port.js").DesktopCreationCompositionPipelinePortOptions["revision"];
@@ -51,7 +52,7 @@ export interface DesktopCompositionHostOptions {
   readonly admissions: DesktopCreationCompositionAuthorityOptions["admissions"];
   readonly sessions: DesktopCreationCompositionAuthorityOptions["sessions"];
   readonly artifacts: CompositionExecutionServiceOptions["artifacts"];
-  readonly resources: CompositionExecutionServiceOptions["resources"] & Partial<Pick<import("@onepix/persistence").TaskResourceStore,"putDerivedMedia">>;
+  readonly resources: CompositionExecutionServiceOptions["resources"] & Partial<Pick<import("@onepix/persistence").TaskResourceStore,"putDerivedMedia" | "snapshotStream">>;
   readonly runtime: CompositionExecutionServiceOptions["runtime"];
   readonly runtimeResolver: DesktopCreationCompositionSourcesOptions["runtimeResolver"];
   /** Same typed source/catalog/files used by the resource host; no second style writer. */
@@ -145,6 +146,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const phaseOwners=new FilePipelineRunCompositionStore(options.root),phaseJournal=new FileCreationJournalStore(options.root);
   const feedbackAuthority=new DesktopPhaseFeedbackAuthority({...options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{},owners:phaseOwners,sessions:options.sessions,journal:phaseJournal,checkpoints:options.checkpoints,creationAuthority:sourceAuthority});
   const fullPipeline = new DesktopPipelineRunCompositionPort({
+    ...(options.temporaryVideoHostingEnabled && {temporaryVideoHostingEnabled: options.temporaryVideoHostingEnabled}),
     ...(options.retainedImageConfiguration ? { retainedImageConfiguration: options.retainedImageConfiguration } : {}),
     ...(options.dramaFinal?{dramaFinal:options.dramaFinal}:{}),
     ...(options.dramaPreparation?{dramaPreparation:options.dramaPreparation}:{}),

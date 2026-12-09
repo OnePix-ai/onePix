@@ -113,3 +113,5 @@ export {styleExecutionCapabilitiesSchema,type StyleExecutionCapabilitiesV1} from
 export {productionCapabilitySchema,type ProductionCapabilityV1} from "./production-capability.js";
 
 export * from "./reasoning.js";
+
+export { videoGenerationMediaUrlSchema, videoGenerationSourceMediaSchema, type VideoGenerationSourceMedia } from "@onepix/domain";

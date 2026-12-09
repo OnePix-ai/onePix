@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { dashScopeVideoParameterValidator } from "../src/dashscope/schemas.js";
 
 import {
   TOKEN_PLAN_IMAGE_PATH,
@@ -11,6 +12,25 @@ import {
 } from "../src/index.js";
 
 describe("Token Plan media parameter authority", () => {
+  it("uses HappyWan's native defaults and the same parameter contract for standard and Prime models", () => {
+    const authority = tokenPlanVideoParameterValidator("happywan");
+    expect(authority.protocol).toBe("dashscope-video-happywan");
+    expect(authority.input_roles).toEqual(["first_frame", "last_frame", "reference_image", "reference_video", "reference_audio"]);
+    const defaults = {
+      audio: true, duration: -1, output_format: "mp4", ratio: "adaptive",
+      reference_task_type: "auto", resolution: "1080P", return_last_frame: false, watermark: false,
+    };
+    for (const id of ["happywan", "happywan-prime", "happywan-prime-us"]) {
+      const validator = dashScopeVideoParameterValidator(id);
+      expect(validator?.parse({})).toEqual(defaults);
+      expect(validator?.parameter_schema).toEqual(authority.parameters.parameter_schema);
+    }
+    expect(authority.parameters.parse({ duration: 45, resolution: "480P", ratio: "21:9", output_format: "mov" }))
+      .toMatchObject({ duration: 45, resolution: "480P", ratio: "21:9", output_format: "mov" });
+    for (const invalid of [{ duration: 0 }, { duration: 1 }, { duration: 46 }, { duration: 2.5 }, { prompt_extend: true }, { negative_prompt: "old" }]) {
+      expect(() => authority.parameters.parse(invalid)).toThrow();
+    }
+  });
   it("publishes only the reviewed fixed operation paths", () => {
     expect(TOKEN_PLAN_IMAGE_PATH).toBe(
       "/api/v1/services/aigc/multimodal-generation/generation",
@@ -46,7 +66,7 @@ describe("Token Plan media parameter authority", () => {
 
     expect(t2v.input_roles).toEqual([]);
     expect(i2v.input_roles).toEqual(["first_frame"]);
-    expect(r2v.input_roles).toEqual(["reference_image", "reference_video"]);
+    expect(r2v.input_roles).toEqual(["reference_image"]);
     expect(t2v.parameters.parse({})).toEqual({
       duration: 5,
       prompt_extend: true,
@@ -100,7 +120,7 @@ describe("Token Plan media parameter authority", () => {
 it("aligns the current Wan3 string authority without expanding historical descriptors",()=>{
  const current=tokenPlanVideoParameterValidator("wan3.0-video");
  expect(current.protocol).toBe("token-plan-video-wan3");
- expect(current.input_roles).toEqual(["first_frame","last_frame","reference_image","reference_audio"]);
+ expect(current.input_roles).toEqual(["first_frame","last_frame","reference_image","reference_video","reference_audio"]);
  expect(current.parameters.parse({duration:30,audio:true})).toMatchObject({duration:30,audio:true});
  const retained=tokenPlanVideoParameterValidator({capabilities:["video"],input_modalities:["text"],model_id:"wan3.0-video"});
  expect(retained.protocol).toBe("token-plan-video-text");expect(retained.input_roles).toEqual([]);

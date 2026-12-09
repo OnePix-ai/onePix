@@ -2,7 +2,7 @@ import {createHash} from "node:crypto";
 import {canonicalCreationValue,creationFileMaterializationSchema,type ArtifactStore,type CreationSessionStore,type CreationFileMaterialization} from "@onepix/application";
 import {artifactRefSchema,type ArtifactRef} from "@onepix/domain";
 import {workspacePathAllows,workspaceGrantPathPolicy} from "@onepix/agent-contracts";
-import {FileCreationFileReferenceStore,FileWorkspaceOwnerStore,TaskResourceStore} from "@onepix/persistence";
+import {MAX_TASK_RESOURCE_BYTES,FileCreationFileReferenceStore,FileWorkspaceOwnerStore,TaskResourceStore} from "@onepix/persistence";
 import {verifyCreationSourceTask} from "./creation-source-adoption.js";
 import {z} from "zod";
 import {currentTaskComposition,type TaskAgentFileReference} from "@onepix/domain";
@@ -11,7 +11,7 @@ import type {AgentCommandDefinition} from "@onepix/agent-execution";
 import type {DesktopCreationEntry} from "./creation-entry.js";
 import type {CreationResourceExecutionBinding} from "./creation-runner-factory.js";
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
-type Options={root:string;tasksRoot?:string|undefined;sessions:CreationSessionStore;artifacts:Pick<ArtifactStore,"get"|"list">};
+type Options={root:string;tasksRoot?:string|undefined;sessions:CreationSessionStore;artifacts:Pick<ArtifactStore,"get"|"list"|"withVerifiedSource">};
 export async function resolveCreationFileContexts(entry:DesktopCreationEntry,sessionId:string,references:readonly TaskAgentFileReference[],signal:AbortSignal){
  const contexts:import("@onepix/agent-contracts").CreationFileContext[]=[];let remaining=128*1024;
  for(const reference of references){if(!entry.dependencies.fileReferences)throw Error("file_reference_native_owner_unavailable");const context=creationFileContextSchema.parse(await entry.dependencies.fileReferences.materialize(sessionId,reference,signal));if(!same(context.reference,reference))throw Error("file_reference_context_mismatch");if(context.text){let content="",content_bytes=0;for(const character of context.text.content){const size=Buffer.byteLength(character);if(content_bytes+size>remaining)break;content+=character;content_bytes+=size;}remaining-=content_bytes;context.text={...context.text,content,content_bytes,truncated:content_bytes<context.text.total_bytes};}contexts.push(context);}
@@ -29,9 +29,19 @@ export async function resolveCreationPlanningFileContexts(entry:DesktopCreationE
 export async function verifyCreationFileMaterialization(options:Options,raw:CreationFileMaterialization,signal:AbortSignal=new AbortController().signal){
  const receipt=creationFileMaterializationSchema.parse(raw),store=new FileCreationFileReferenceStore(options.root),capture=await store.get(receipt.id),claim=await store.getClaim(receipt.id),owner=await new FileWorkspaceOwnerStore(options.root).get(receipt.task_session_id),state=await options.sessions.get(receipt.task_session_id);
  if(!capture||!claim?.receipt||!same(claim.receipt,receipt)||!same(capture.reference,receipt.reference)||!owner||!state||owner.revoked||owner.task_id!==receipt.task_id||owner.original_sha256!==receipt.original_owner_digest||!same(owner.scope,receipt.reference.scope)||state.document.id!==receipt.work_id||owner.root_identity!==capture.root_identity||owner.root_revision!==capture.root_revision||(!capture.retained_resource&&(owner.source_read_revoked||!workspacePathAllows(workspaceGrantPathPolicy({...owner,output_prefix:`onepix-output/${owner.task_id}`}),capture.relative_path,"read")))||capture.retained_resource&&(!same(capture.retained_resource,receipt.resource)||capture.task_session_id!==receipt.task_session_id))throw Error("file_reference_access_denied");
- await verifyCreationSourceTask(options.root,options.tasksRoot,{task_session_id:receipt.task_session_id,task_id:receipt.task_id,original_owner_digest:receipt.original_owner_digest,scope:receipt.reference.scope,work_id:receipt.work_id,resource:receipt.resource,byte_count:receipt.byte_count},signal);
- const resource=await new TaskResourceStore(options.tasksRoot!).resolve(receipt.resource,signal);if(resource.mediaType!==receipt.media_type||resource.size!==receipt.byte_count)throw Error("file_reference_resource_mismatch");
- if(receipt.artifact&&receipt.record){const record=(await options.artifacts.list(receipt.task_id)).find(row=>row.path===receipt.record!.path),bytes=await options.artifacts.get(receipt.task_id,receipt.record.path);if(!same(record,receipt.record)||!bytes||bytes.length!==receipt.byte_count||createHash("sha256").update(bytes).digest("hex")!==receipt.artifact.digest)throw Error("file_reference_artifact_mismatch");}
+ const resource = await verifyCreationSourceTask(options.root,options.tasksRoot,{task_session_id:receipt.task_session_id,task_id:receipt.task_id,original_owner_digest:receipt.original_owner_digest,scope:receipt.reference.scope,work_id:receipt.work_id,resource:receipt.resource,byte_count:receipt.byte_count},signal);
+ if (resource.mediaType !== receipt.media_type || resource.size !== receipt.byte_count) throw Error("file_reference_resource_mismatch");
+ if (receipt.artifact && receipt.record) {
+  const record = (await options.artifacts.list(receipt.task_id)).find(row => row.path === receipt.record!.path);
+  if (!record || !same(record, receipt.record)) throw Error("file_reference_artifact_mismatch");
+  if (record.size > MAX_TASK_RESOURCE_BYTES) {
+   if (!options.artifacts.withVerifiedSource) throw Error("file_reference_stream_unavailable");
+   await options.artifacts.withVerifiedSource(record, async () => {}, signal);
+  } else {
+   const bytes = await options.artifacts.get(receipt.task_id, record.path);
+   if (!bytes || bytes.length !== receipt.byte_count || createHash("sha256").update(bytes).digest("hex") !== receipt.artifact.digest) throw Error("file_reference_artifact_mismatch");
+  }
+ }
  signal.throwIfAborted();return receipt;
 }
 export async function resolveCreationFileArtifact(options:Options,sessionId:string,raw:ArtifactRef,signal:AbortSignal=new AbortController().signal){

@@ -297,6 +297,11 @@ const directMediaOutputPolicyRuleManifestValue: DirectMediaOutputPolicyRuleManif
         host_pattern: "^dashscope-result-bj\\.oss-cn-beijing\\.aliyuncs\\.com$",
         port: 443,
       },
+      // Exact result buckets in Model Studio video and Qwen Cloud task-response examples.
+      { host_pattern: "^dashscope-result-sg\\.oss-ap-southeast-1\\.aliyuncs\\.com$", port: 443 },
+      { host_pattern: "^dashscope-result-sh\\.oss-cn-shanghai\\.aliyuncs\\.com$", port: 443 },
+      { host_pattern: "^dashscope-result-(?:bj|sh)\\.oss-accelerate\\.aliyuncs\\.com$", port: 443 },
+      { host_pattern: "^dashscope-result-wlcb\\.oss-cn-wulanchabu\\.aliyuncs\\.com$", port: 443 },
       {
         host_pattern: "^dashscope-result-sz\\.oss-cn-shenzhen\\.aliyuncs\\.com$",
         port: 443,

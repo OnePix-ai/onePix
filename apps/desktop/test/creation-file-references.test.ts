@@ -14,6 +14,7 @@ import { ProjectFileService } from "../src/main/project-file-service.js";
 import { ProjectPreviewProtocol } from "../src/main/project-preview-protocol.js";
 import { WorkspaceAuthority } from "../src/main/workspace-authority.js";
 import { DesktopCreationEntry } from "../src/utility/task-session/creation-entry.js";
+import { bindHappyWanCreationMedia } from "../../../packages/node-engine/src/internal/utility/image-to-video/creation-media.js";
 import { NativeCreationFileReferences } from "../../../packages/node-engine/src/internal/main/creation-file-references.js";
 import { productEntryNativeFixture } from "../../../tests/support/product-entry-native-fixture.js";
 import { resolveCreationFileArtifact,resolveCreationPlanningFileContexts } from "../../../packages/node-engine/src/internal/utility/task-session/creation-file-references.js";
@@ -319,3 +320,26 @@ it("imports pasted image bytes into the owning task and reopens only an exact im
  await expect(service.importImage({...request,media_type:"image/jpeg"})).rejects.toThrow();
  await expect(service.importImage({...request,base64:PNG.subarray(0,16).toString("base64")})).rejects.toThrow();
 });
+
+it("streams a selected HappyWan video beyond 16 MiB into a verified interactive Agent file reference", async () => {
+ const video = Buffer.alloc(16 * 1024 * 1024 + 1);
+ video.write("ftypisom", 4, "ascii");
+ const f = await fixture("input.mp4", video);
+ const context = await f.service.materialize(id, f.reference);
+ expect(context).toMatchObject({ byte_count:video.length, media_type:"video/mp4", resource:{ digest:createHash("sha256").update(video).digest("hex") },
+   media:{ assessment:"unassessed", record:{size:video.length,kind:"video"} } });
+ const targetId = `task_${"g".repeat(26)}`;
+ const owners = new FileWorkspaceOwnerStore(f.root);
+ const owner = (await owners.get(id))!;
+ const input = {schema_version:2 as const, images:[], media:[{kind:"reference_video" as const, resource:context.resource}], parameters:{reference_task_type:"extend"}, prompt:"",
+   width:1280 as const,height:720 as const,selection:{provider_id:"dashscope",model_id:"happywan",profile_id:`provider_profile_${"1".repeat(26)}`}};
+ const bind = bindHappyWanCreationMedia({owners,resources:f.resources,admission:async () => ({
+   task_id:targetId,task_session_id:id,scope:"global",workspace_output_owner:{task_id:owner.task_id,task_session_id:id,original_sha256:owner.original_sha256},
+   request:{pipeline_id:"image-to-video",pipeline_version:"1.0.0",input},
+ } as never)});
+ await expect(bind({...input,prompt:"different approval"},targetId)).rejects.toThrow("motion_source_admission_mismatch");
+ const bound = await bind(input,targetId);
+ expect(bound.media).toMatchObject([{kind:"reference_video",resource:{task_id:targetId,digest:f.reference.digest}}]);
+ await expect(bind(input,targetId)).resolves.toEqual(bound);
+ await expect(f.service.materialize(id, f.reference)).resolves.toEqual(context);
+}, 60_000);

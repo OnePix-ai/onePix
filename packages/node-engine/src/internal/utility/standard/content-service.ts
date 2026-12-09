@@ -1,3 +1,4 @@
+import { temporaryVideoUploadFailureMessage } from "@onepix/model-ports/temporary-video-upload-failures";
 import { safeDashScopeVideoTerminalFailureClass, safeDashScopeVideoSubmitRejection, videoProviderFailureReasons } from "../provider/dashscope-video-failure.js";
 import { arkVideoRateLimitReasonSchema } from "@onepix/provider-adapters";
 import {
@@ -256,7 +257,9 @@ export function mapProviderFailure(
   const visualPhase = capability === "Video" || capability === "Vision"
     ? failure.phase
     : undefined;
-  const baseMessage = arkVideoLimit?.success
+  const uploadMessage = visualPhase === undefined ? undefined : temporaryVideoUploadFailureMessage(failure);
+  const baseMessage = uploadMessage !== undefined ? uploadMessage
+    : arkVideoLimit?.success
     ? arkVideoLimitMessages[arkVideoLimit.data]
     : videoSubmitRejection!==undefined
     ? `Video provider rejected the request (HTTP ${videoSubmitRejection.status}; reason: ${videoTerminalReasons[videoSubmitRejection.failure_class]})`
@@ -374,7 +377,7 @@ export function mapProviderFailure(
       ? providerMessages[code]
       : `${baseMessage}${safeHttpStatus}`,
     retryable: failure.code !== "SUBMISSION_UNKNOWN" && failure.retryable,
-    ...(capability === "Vision" && failure.code !== "CANCELLED"
+    ...((uploadMessage !== undefined || capability === "Vision") && failure.code !== "CANCELLED"
       ? { diagnostic: { provider: providerFailureDiagnostic(failure) } }
       : {}),
   }));

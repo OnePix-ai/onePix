@@ -277,7 +277,7 @@ function directMediaArtifactPaths(
 ): ReadonlySet<string> {
   const extensions = kind === "image"
     ? ["gif", "jpg", "png", "webp"]
-    : ["mp4", "webm"];
+    : ["mp4", "mov", "webm"];
   return new Set(extensions.map((extension) => `media/${artifactId}.${extension}`));
 }
 

@@ -12,11 +12,12 @@ import type {
 import { generationArtifactRefSchema } from "@onepix/model-ports";
 import {
   createDirectMediaParameterValidator,
+  createDashScopeBindings,
+  createProfileFromTemplate,
   createDirectMediaProtocolBinding,
   createDirectMediaTaskBindingDocument,
   createDirectMediaTaskRecovery,
   createProviderConfigSnapshot,
-  createProfileFromTemplate,
   DefaultDirectMediaTaskBindingStore,
   directMediaTaskBindingDigest,
   directMediaTaskIdentityKey,
@@ -361,6 +362,39 @@ describe("direct media task binding documents and ownership", () => {
 });
 
 describe("direct media task state and store port", () => {
+  it("reserves space and checks durability for a video and its optional last frame on completion and recovery", async () => {
+    const taskId = `task_${"x".repeat(4096)}`;
+    const base = createProfileFromTemplate({alias: "Video", profile_id: PROFILE_ID, template_id: "dashscope-media"});
+    const videoModel = base.models.find(entry => entry.model_id === "happywan")!;
+    const selectedProfile = profile(videoModel, {endpoint: {kind: "https", proxy: null, origin: "https://llm-test.cn-beijing.maas.aliyuncs.com"}});
+    const original = createProviderConfigSnapshot({schema_version: 6, revision: 1, agent_defaults: {}, defaults: {}, profiles: [selectedProfile]});
+    const input = { task_id: taskId, credential_ref: CREDENTIAL_REF, request_digest: "c".repeat(64), model: videoModel,
+      profile: selectedProfile, snapshot: original, protocol: createDashScopeBindings(selectedProfile)[0]!.protocol };
+    const artifact = generationArtifactRefSchema.parse({schema_version:1, id:"art_01j00000000000000000000000", digest:"a".repeat(64), kind:"video", task_id:taskId});
+    const frame = generationArtifactRefSchema.parse({...artifact, id:"art_01j00000000000000000000001", digest:"b".repeat(64), kind:"image"});
+    const output = { artifact, last_frame: frame, width:1280, height:720, duration_seconds:5, kind:"video" as const, mime_type:"video/mp4" as const, task_id:taskId };
+    let document: unknown;
+    const durable = new Set([artifact.id]);
+    const store = new DefaultDirectMediaTaskBindingStore(
+      {load:async()=>document, update:async transform=>{document=structuredClone(transform(document));}},
+      {isDurable:async observation => observation.kind === "output" && durable.has(observation.artifact.id)},
+    );
+    await store.withOutputHandoff({task_id:taskId,call_id:`provider_${"a".repeat(48)}`,request_digest:input.request_digest,provider_snapshot_digest:createHash("sha256").update(canonicalProviderJson(original)).digest("hex")}, async () => {
+      const reservation = await store.reserveSubmission(input);
+      expect.soft(reservation.completion_bytes).toBeGreaterThan(Buffer.byteLength(JSON.stringify(output)));
+      const bound = await store.acceptSubmission(reservation, {...input, external_task_ref: "dashscope/happywan-task"});
+      await store.transition({identity:bound.identity,expected_state:"submitted",next_state:"polling"});
+      const completion = {identity:bound.identity,expected_state:"polling" as const,output,observation:{kind:"output" as const,artifact}};
+      await expect(store.complete(completion)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
+      expect((await store.require(bound.identity)).state).toBe("polling");
+      durable.add(frame.id);
+      await store.complete(completion);
+      expect((await store.require(bound.identity)).output).toEqual(output);
+      durable.delete(frame.id);
+      await expect(store.require(bound.identity)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
+    });
+  });
+
   it("acknowledges only the exact completed request, task, snapshot, external job, and output", async () => {
     let document:unknown;
     const store=new DefaultDirectMediaTaskBindingStore({load:async()=>document,update:async transform=>{document=structuredClone(transform(document));}},{isDurable:async()=>true});

@@ -99,7 +99,7 @@ const versionPattern =
 
 function parseVersion(value: string): ParsedVersion | undefined {
   const match = versionPattern.exec(value);
-  if (match === null) return undefined;
+  if (match === null || match[0] !== value) return undefined;
   const core = [Number(match[1]), Number(match[2]), Number(match[3])] as const;
   if (core.some((part) => !Number.isSafeInteger(part))) return undefined;
   const rc = match[4] === undefined ? undefined : Number(match[4]);
@@ -122,12 +122,16 @@ function belongsToChannel(version: ParsedVersion, channel: UpdateChannel): boole
   return channel === "stable" ? version.rc === undefined : version.rc !== undefined;
 }
 
-export function compareUpdateVersions(left: string, right: string, channel: UpdateChannel): number | undefined {
+export function releaseChannelForVersion(value: string): UpdateChannel | undefined {
+  const parsed = parseVersion(value);
+  if (parsed === undefined) return undefined;
+  return parsed.rc === undefined ? "stable" : "rc";
+}
+
+export function compareUpdateVersions(left: string, right: string): number | undefined {
   const candidate = parseVersion(left);
   const installed = parseVersion(right);
-  if (candidate === undefined || installed === undefined ||
-    !belongsToChannel(candidate, channel) || !belongsToChannel(installed, channel)) return undefined;
-  return compareVersions(candidate, installed);
+  return candidate && installed ? compareVersions(candidate, installed) : undefined;
 }
 
 function exactKeys(value: object, keys: readonly string[]): boolean {
@@ -361,7 +365,7 @@ export class UpdateCoordinator {
     }
     if (
       this.#readyObservation.generation !== this.#activeGeneration ||
-      this.#readyObservation.channel !== this.#dependencies.channel ||
+      this.#readyObservation.channel !== releaseChannelForVersion(this.#status.version) ||
       this.#readyObservation.version !== this.#status.version
     ) {
       return this.#fail("STATE", false, "install", undefined);
@@ -458,9 +462,9 @@ export class UpdateCoordinator {
     }
     const candidate = parseVersion(observation.version);
     if (
-      observation.channel !== this.#dependencies.channel ||
       candidate === undefined ||
-      !belongsToChannel(candidate, this.#dependencies.channel) ||
+      !belongsToChannel(candidate, observation.channel) ||
+      (this.#dependencies.channel === "stable" && observation.channel !== "stable") ||
       compareVersions(candidate, this.#currentVersion) <= 0
     ) {
       return this.#fail("CHANNEL", false, "check-identity", observation);
@@ -610,9 +614,9 @@ export class UpdateCoordinator {
     }
     const version = this.#candidateVersion;
     if (
-      candidate.channel !== this.#dependencies.channel ||
-      typeof candidate.version !== "string" ||
       version === undefined ||
+      candidate.channel !== releaseChannelForVersion(version) ||
+      typeof candidate.version !== "string" ||
       candidate.version !== version
     ) {
       this.#fail("CHANNEL", false, "downloaded-identity", raw);
@@ -631,7 +635,7 @@ export class UpdateCoordinator {
 
   #setReady(kind: ReadyObservation["kind"], version: string): UpdateStatusV1 {
     this.#readyObservation = {
-      channel: this.#dependencies.channel,
+      channel: releaseChannelForVersion(version)!,
       generation: this.#activeGeneration,
       kind,
       version,

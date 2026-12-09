@@ -150,6 +150,7 @@ export interface OnePixApi {
       scope: WorkspaceFileScopeV1,
       nodeId: string,
       taskId: TaskId,
+      purpose?: IpcRequest<typeof ipcChannels.projectFileReference>["purpose"] | IpcRequest<typeof ipcChannels.projectFileReference>["analysis_selection"],
     ): Promise<{ readonly display_name: string; readonly resource: ResourceRef }>;
     referenceFileForAgent(
       scope: WorkspaceFileScopeV1,
@@ -294,9 +295,11 @@ export interface OnePixApi {
     select(
       taskId: IpcRequest<typeof ipcChannels.resourceSelect>["task_id"],
       kind: IpcRequest<typeof ipcChannels.resourceSelect>["kind"],
+      purpose?: IpcRequest<typeof ipcChannels.resourceSelect>["purpose"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.resourceSelect>>;
     selectAssets(
       taskId: IpcRequest<typeof ipcChannels.resourceSelectAssets>["task_id"],
+      analysisSelection?: IpcRequest<typeof ipcChannels.resourceSelectAssets>["analysis_selection"],
     ): Promise<IpcSuccessValue<typeof ipcChannels.resourceSelectAssets>>;
     selectImages(
       taskId: IpcRequest<typeof ipcChannels.resourceSelectImages>["task_id"],
@@ -840,7 +843,9 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         scope: WorkspaceFileScopeV1,
         nodeId: string,
         taskId: TaskId,
+        purpose?: IpcRequest<typeof ipcChannels.projectFileReference>["purpose"] | IpcRequest<typeof ipcChannels.projectFileReference>["analysis_selection"],
       ) => invoke(ipcChannels.projectFileReference, {
+        ...(typeof purpose === "string" ? { purpose } : purpose ? { analysis_selection: purpose } : {}),
         node_id: nodeId,
         scope,
         task_id: taskId,
@@ -1001,10 +1006,12 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       select: (
         taskId: IpcRequest<typeof ipcChannels.resourceSelect>["task_id"],
         kind: IpcRequest<typeof ipcChannels.resourceSelect>["kind"],
-      ) => invoke(ipcChannels.resourceSelect, { kind, task_id: taskId }),
+        purpose?: IpcRequest<typeof ipcChannels.resourceSelect>["purpose"],
+      ) => invoke(ipcChannels.resourceSelect, { kind, task_id: taskId, ...(purpose ? { purpose } : {}) }),
       selectAssets: (
         taskId: IpcRequest<typeof ipcChannels.resourceSelectAssets>["task_id"],
-      ) => invoke(ipcChannels.resourceSelectAssets, { task_id: taskId }),
+      analysisSelection?: IpcRequest<typeof ipcChannels.resourceSelectAssets>["analysis_selection"],
+      ) => invoke(ipcChannels.resourceSelectAssets, { task_id: taskId, ...(analysisSelection && { analysis_selection: analysisSelection }) }),
       selectImages: (
         taskId: IpcRequest<typeof ipcChannels.resourceSelectImages>["task_id"],
       ) => invoke(ipcChannels.resourceSelectImages, { task_id: taskId }),

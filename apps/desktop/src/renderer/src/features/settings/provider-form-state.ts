@@ -1,3 +1,4 @@
+import { isBailianMediaOrigin } from "@onepix/model-ports";
 import {
   isExactSingleLabelHttpsOrigin,
   providerTemplateSupportsProxy,
@@ -153,6 +154,7 @@ function exactOrigin(
   options: readonly string[] | undefined,
 ): boolean {
   if (options !== undefined) return options.includes(value);
+  if (endpointPolicy === "bailian-media") return isBailianMediaOrigin(value);
   if (endpointPolicy === "single-label-https-suffix") {
     return isExactSingleLabelHttpsOrigin(value, hostnameSuffixes);
   }

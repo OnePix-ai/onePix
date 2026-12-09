@@ -40,6 +40,7 @@ const TEXT_AND_VISION_MODEL_IDS = [
   "qwen3.8-max",
 ] as const;
 const MEDIA_MODEL_IDS = [
+  "happywan",
   "wan3.0-video",
   "happyhorse-1.1-i2v",
   "happyhorse-1.1-r2v",
@@ -92,7 +93,8 @@ describe("Token Plan Personal catalog", () => {
         expect(binding.chat_path).toBeNull();
       }
       expect(Object.isFrozen(binding)).toBe(true);
-      if(binding.model_id!=="wan3.0-video")expect(evidence.models).toContainEqual({
+      if (binding.model_id === "happyhorse-1.1-r2v") expect(binding.input_modalities).toEqual(["text", "image"]);
+      else if(!["happywan", "wan3.0-video"].includes(binding.model_id))expect(evidence.models).toContainEqual({
         capabilities: binding.capabilities,
         harness_tools: binding.harness_tools,
         input_modalities: binding.input_modalities,
@@ -101,6 +103,12 @@ describe("Token Plan Personal catalog", () => {
         protocols: binding.protocols,
       });
     }
+  });
+
+  it("discovers native HappyWan with full input modalities only under its Token Plan ID", () => {
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["qwen3.8-max", "happywan-prime", "happywan-prime-us"]));
+    expect(models.filter(model => model.model_id.startsWith("happywan")).map(model => [model.model_id, model.input_modalities]))
+      .toEqual([["happywan", ["text", "image", "video", "audio"]]]);
   });
 
   it("does not infer a runnable type from an unfamiliar catalog ID", () => {
@@ -248,7 +256,7 @@ describe("Token Plan Personal catalog", () => {
     expect(models.map(({ model_id }) => model_id)).toEqual(
       [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS.filter(id=>id!=="wan3.0-video")].sort(),
     );
-    expect(models).toHaveLength(16);
+    expect(models).toHaveLength(17);
     const discoveredManaged = models.find(({ model_id }) =>
       model_id === "qwen3.8-max"
     );

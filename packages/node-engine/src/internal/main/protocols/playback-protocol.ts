@@ -8,6 +8,9 @@ import {
   artifactRecordSchema,
   artifactRefSchema,
   playbackRefSchema,
+  previewMediaExtensions,
+  videoTypeFromPath,
+  videoTypeFromSignature,
   relativeArtifactPathSchema,
   taskIdSchema,
   type ArtifactRecord,
@@ -96,6 +99,7 @@ interface VerifiedPlayback {
 
 interface ParsedPlaybackUrl {
   readonly digest?: string;
+  readonly extension?: string;
   readonly id?: string;
   readonly status: "malformed" | "not-found" | "ok";
 }
@@ -179,9 +183,10 @@ export class PlaybackAccessRegistry {
     try {
       const artifact = snapshotArtifactRef(artifactValue);
       const artifactPath = relativeArtifactPathSchema.parse(pathValue);
+      const mediaType = videoTypeFromPath(artifactPath);
       if (
         artifact.kind !== "video" ||
-        !artifactPath.endsWith(".mp4") ||
+        mediaType === undefined ||
         !Number.isSafeInteger(expectedSizeValue) ||
         expectedSizeValue <= 0 ||
         expectedSizeValue > MAX_ARTIFACT_BYTES ||
@@ -207,10 +212,10 @@ export class PlaybackAccessRegistry {
           digest: artifact.digest,
           expires_at: new Date(expiresAt).toISOString(),
           id,
-          media_type: "video/mp4",
+          media_type: mediaType,
           schema_version: 1,
           task_id: artifact.task_id,
-          url: `onepix-media://${id}/${artifact.digest}.mp4`,
+          url: `onepix-media://${id}/${artifact.digest}.${previewMediaExtensions[mediaType]}`,
         });
         const record: PlaybackAccessRecord = {
           active: true,
@@ -271,13 +276,14 @@ export class PlaybackAccessRegistry {
       const record = this.#activeRecord(parsed.id!);
       if (
         record === undefined ||
-        record.artifact.digest !== parsed.digest
+        record.artifact.digest !== parsed.digest ||
+        previewMediaExtensions[record.playback.media_type] !== parsed.extension
       ) {
         return protocolResponse(404);
       }
       const prepared = prepareByteRange(
         record.expectedSize,
-        "video/mp4",
+        record.playback.media_type,
         request,
         true,
       );
@@ -396,6 +402,7 @@ export class PlaybackAccessRegistry {
         handle,
         expectedSize,
         artifact.digest,
+        artifactPath,
         bodyRange,
       );
       const afterOpened = await this.#openedFile(handle, opened, MAX_ARTIFACT_BYTES);
@@ -670,11 +677,11 @@ function parsePlaybackUrl(value: string): ParsedPlaybackUrl {
   if (!playbackIdPattern.test(parsed.hostname)) {
     return { status: "not-found" };
   }
-  const match = /^([a-f0-9]{64})\.mp4$/u.exec(segment);
+  const match = /^([a-f0-9]{64})\.(mp4|mov)$/u.exec(segment);
   if (match?.[1] === undefined) {
     return { status: "not-found" };
   }
-  return { digest: match[1], id: parsed.hostname, status: "ok" };
+  return { digest: match[1], extension: match[2]!, id: parsed.hostname, status: "ok" };
 }
 
 function snapshotArtifactRef(value: unknown): ArtifactRef {
@@ -735,6 +742,7 @@ async function verifyArtifactBytes(
   handle: PlaybackFileHandle,
   size: number,
   expectedDigest: string,
+  artifactPath: RelativeArtifactPath,
   bodyRange?: { readonly end: number; readonly start: number },
 ): Promise<Uint8Array<ArrayBuffer> | null> {
   if (
@@ -788,18 +796,10 @@ async function verifyArtifactBytes(
     }
     position += bytesRead;
   }
-  if (digest.digest("hex") !== expectedDigest || !hasMp4Signature(signature)) {
+  if (digest.digest("hex") !== expectedDigest || videoTypeFromSignature(signature) !== videoTypeFromPath(artifactPath)) {
     throw denied();
   }
   return body;
-}
-
-function hasMp4Signature(bytes: Uint8Array): boolean {
-  return bytes.byteLength >= 12 &&
-    bytes[4] === 102 &&
-    bytes[5] === 116 &&
-    bytes[6] === 121 &&
-    bytes[7] === 112;
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {

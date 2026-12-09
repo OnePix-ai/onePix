@@ -114,7 +114,7 @@ const tokenPlanModelBindings = Object.freeze([
   binding(
     "happyhorse-1.1-r2v",
     ["video"],
-    ["text", "image", "video"],
+    ["text", "image"],
     ["dashscope-video-generation"],
     [],
     ["video"],
@@ -127,6 +127,7 @@ const tokenPlanModelBindings = Object.freeze([
     [],
     ["video"],
   ),
+  binding("happywan", ["video"], ["text", "image", "video", "audio"], ["dashscope-video-generation"], [], ["video"]),
   binding(
     "qwen-audio-3.0-asr-flash",
     ["transcription"],
@@ -240,6 +241,7 @@ export function tokenPlanManualModelDescriptor(
   type?: ManualProviderModelType | null,
   listed = false,
 ): ModelDescriptor {
+  if (modelId === "happywan-prime" || modelId === "happywan-prime-us") type = null;
   const reviewed = bindingsByModelId.get(modelId);
   if (reviewed !== undefined) return descriptor(reviewed);
 
@@ -438,6 +440,7 @@ const nativeOnlyReviewedModelIds = Object.freeze([
   "happyhorse-1.1-i2v",
   "happyhorse-1.1-r2v",
   "happyhorse-1.1-t2v",
+  "happywan",
   "qwen-audio-3.0-asr-flash",
   "qwen-image-3.0-pro",
 ] as const);
@@ -454,7 +457,7 @@ export function parseTokenPlanOpenAiModelCatalog(
   for (const source of parsed.data) {
     // The provider may list model families that onePix does not integrate.
     // Omit them before generic inference can make them selectable as text.
-    if (byId.has(source.id) || isUnsupportedModelCatalogId(source.id)) continue;
+    if (byId.has(source.id) || isUnsupportedModelCatalogId(source.id) || source.id === "happywan-prime" || source.id === "happywan-prime-us") continue;
     byId.set(source.id, descriptorForDiscoveredModel(source.id, configuredById.get(source.id)));
   }
   for (const modelId of nativeOnlyReviewedModelIds) {

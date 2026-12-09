@@ -1,3 +1,4 @@
+import { videoGenerationMediaUrlSchema } from "@onepix/domain";
 import { isCanonicalBase64 } from "../core/base64.js";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
@@ -72,8 +73,10 @@ const seedanceTextContentSchema = z.object({
   type: z.literal("text"),
 }).strict();
 
+export const seedanceMediaUrlSchema = videoGenerationMediaUrlSchema.refine(value => value.startsWith("https://"));
+
 const seedanceFirstFrameContentSchema = z.object({
-  image_url: z.object({ url: imageDataUrlSchema }).strict(),
+  image_url: z.object({ url: z.union([imageDataUrlSchema, seedanceMediaUrlSchema]) }).strict(),
   role: z.literal("first_frame"),
   type: z.literal("image_url"),
 }).strict();
@@ -82,6 +85,10 @@ export const seedanceVideoRequestSchema = z.object({
   content: z.union([
     z.tuple([seedanceTextContentSchema]),
     z.tuple([seedanceTextContentSchema, seedanceFirstFrameContentSchema]),
+    z.tuple([seedanceTextContentSchema]).rest(z.object({
+      type: z.literal("video_url"), role: z.literal("reference_video"),
+      video_url: z.object({ url: seedanceMediaUrlSchema }).strict(),
+    }).strict()).refine(parts => parts.length >= 2 && parts.length <= 4),
   ]),
   duration: z.number().int().min(4).max(15).optional(),
   frames: z.number().int().min(29).max(289).optional(),

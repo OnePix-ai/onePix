@@ -1,3 +1,4 @@
+import { uploadHappyWanResource } from "../src/dashscope/happywan-upload.js";
 import { createHmac } from "node:crypto";
 
 import { describe, expect, it, vi } from "vitest";
@@ -40,6 +41,219 @@ const credentialRef = "credential_01j00000000000000000000000" as CredentialRef;
 const mediaBoundary = createProviderMediaHttpBoundary();
 
 describe("provider media HTTP transport", () => {
+  const versionId = "01a256c0-f1fb-7ecb-b8e0-0ab1e7997390";
+  const claim = "ctk_" + "a".repeat(40);
+  const storage = "https://e3f3fc8acaca2926a1d9bc0e5c2c73d9.r2.cloudflarestorage.com";
+  const digest = "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81";
+  const signedUpload = storage + `/beacon/staging/${versionId}/${digest}?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=key%2F20261209%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261209T080000Z&X-Amz-Expires=3600&X-Amz-SignedHeaders=content-type%3Bhost&X-Amz-Signature=${"a".repeat(64)}`;
+  function beaconFixture(options: {
+    uploadUrl?: string; uploadMethod?: string; finalizeUrl?: string; probe?: number; dedup?: boolean; create?: number;
+    type?: string; count?: number; wrongOwner?: boolean; onFinalize?: () => void; signal?: AbortSignal;
+  } = {}) {
+    const steps: string[] = [];
+    let slug = "";
+    const site = () => `https://${slug}.beacon.host`;
+    const finalize = () => `/v1/sites/${slug}/versions/${versionId}/finalize`;
+
+    const files = Array.from({length:options.count ?? 2}, () =>
+      grantFor({ bytes: [Uint8Array.of(1,2,3)], kind: "video", contentType: "video/mp4", filename: "private-client.mp4" }));
+    const transport = runtimeOptionsFor(async (target, opts) => {
+      const url = new URL(String(target));
+      const hdr = opts?.headers as Record<string,string>;
+      expect(hdr).not.toHaveProperty("cookie");
+      expect(hdr).not.toHaveProperty("authorization");
+      if (url.origin === "https://beacon.host" && url.pathname === "/v1/sites") {
+        steps.push("create");
+        expect(opts?.method).toBe("POST");
+        expect(hdr).not.toHaveProperty("x-claim-token");
+        const manifest = JSON.parse(Buffer.from(opts!.body as Uint8Array).toString());
+        expect(manifest.slug).toMatch(/^onepix-[a-f0-9]{32}$/u);
+        slug = manifest.slug;
+        expect(manifest.files).toEqual(files.map((_, index) => ({
+          path: `video-${index+1}.mp4`, size:3, contentType:"video/mp4",hash:"sha256:" + digest,
+        })));
+        return { statusCode: options.create ?? 200, headers:{}, body: (async function* () {
+          yield Buffer.from(JSON.stringify({ site:{slug:options.wrongOwner ? "some-other-site" : slug,url:site()},claimToken:claim,
+            version:{id:versionId,finalizeUrl:options.finalizeUrl ?? finalize()},
+            uploads:{pending: options.dedup ? [] : [{path:"video-1.mp4",uploadMethod:options.uploadMethod ?? "put",uploadUrl:options.uploadUrl ?? signedUpload}]} }));
+        })() } as never;
+      }
+      if (url.origin === storage) {
+        steps.push("put");
+        expect(url.href).toBe(signedUpload);
+        expect(opts?.method).toBe("PUT");
+        expect(hdr).not.toHaveProperty("x-claim-token");
+        expect(hdr).toMatchObject({"content-type":"video/mp4","content-length":"3"});
+        expect(await consumeBody(opts!.body as AsyncIterable<Uint8Array>)).toEqual(Uint8Array.of(1,2,3));
+        return emptyResponse(200);
+      }
+      if (url.origin === "https://beacon.host") {
+        expect(hdr["x-claim-token"]).toBe(claim);
+        if (opts?.method === "DELETE" && url.pathname === `/v1/sites/${slug}`) {
+          steps.push("delete");
+          expect(opts.signal).toMatchObject({ aborted: false });
+          return emptyResponse(200);
+        }
+        expect(url.pathname).toBe(finalize());
+        expect(opts?.method).toBe("POST");
+        steps.push("finalize");
+        options.onFinalize?.();
+        return emptyResponse(200);
+      }
+      expect(url.origin).toBe(site());
+      expect(hdr).not.toHaveProperty("x-claim-token");
+      expect(hdr.range).toBe("bytes=0-0");
+      expect(opts?.method).toBe("GET");
+      steps.push("read " + url.pathname);
+      return {statusCode:options.probe ?? 206,headers:{"content-type":options.type ?? "video/mp4",
+        "content-range":"bytes 0-0/3","content-length":options.probe === 200 ? "3":"1"},body:(async function*(){yield Uint8Array.of(1);})()} as never;
+    });
+    const run = (enabled = true) => mediaBoundary.createBeaconVideoUpload(transport,async () => enabled)(
+      files.map(file => file.grant), requestFor().limits, null, options.signal ?? new AbortController().signal);
+    return {run, steps, files, site};
+  }
+
+  it.each([false,true])("publishes an authorized batch once, using Beacon deduplication=%s", async dedup => {
+    const {run,steps,files,site} = beaconFixture({dedup});
+    await expect(run(false)).rejects.toMatchObject({reason:"disabled"});
+    expect(steps).toEqual([]);
+    expect(files.every(file => file.state().opens === 0)).toBe(true);
+    const urls = await run();
+    expect(urls).toEqual([site() + "/video-1.mp4", site() + "/video-2.mp4"]);
+    expect(steps).toEqual(["create",...(dedup ? [] : ["put"]),"finalize","read /video-1.mp4","read /video-2.mp4"]);
+    expect(files.map(file=>file.state().opens)).toEqual([dedup ? 1 : 2,1]);
+  });
+  it.each([
+    {uploadMethod:"multipart"},
+    {uploadUrl:signedUpload.replace(storage,"https://other.r2.cloudflarestorage.com")},
+    {uploadUrl:signedUpload.replace(versionId,"01a256c0-ffff-7ecb-b8e0-0ab1e7997390")},
+    {uploadUrl:signedUpload.replace(digest,"f".repeat(64))},
+    {uploadUrl:signedUpload.replace("X-Amz-Signature","unknown")},
+    {finalizeUrl:"https://example.org/v1/sites/someone"},
+  ])("rejects invalid delegated destinations and deletes only the newly allocated site", async options=>{
+    const {run,steps}=beaconFixture(options);
+    await expect(run()).rejects.toMatchObject({reason:"unavailable"});
+    expect(steps).toEqual(["create","delete"]);
+  });
+  it.each([{probe:302},{probe:200,type:"text/html"}])("cleans up after an unreadable anonymous video",async options=>{
+    const {run,steps}=beaconFixture(options);
+    await expect(run()).rejects.toMatchObject({reason:"unavailable"});
+    expect(steps.at(-1)).toBe("delete");
+  });
+  it("accepts an anonymous 200 media response", async()=>{
+    await expect(beaconFixture({probe:200}).run()).resolves.toHaveLength(2);
+  });
+  it("publishes up to sixteen vision inputs in one site and refuses a seventeenth before allocation", async () => {
+    const sixteen = beaconFixture({ count: 16, dedup: true });
+    await expect(sixteen.run()).resolves.toHaveLength(16);
+    expect(sixteen.steps.filter(step => step === "create")).toHaveLength(1);
+    const overflow = beaconFixture({ count: 17 });
+    await expect(overflow.run()).rejects.toThrow();
+    expect(overflow.steps).toEqual([]);
+  });
+  it("never deletes a site whose receipt names another owner", async () => {
+    const {run,steps} = beaconFixture({ wrongOwner: true });
+    await expect(run()).rejects.toMatchObject({reason:"unavailable"});
+    expect(steps).toEqual(["create"]);
+  });
+  it("cleans up a provisioned site after cancellation using an independent deadline",async()=>{
+    const abort = new AbortController();
+    const {run,steps}=beaconFixture({signal:abort.signal,onFinalize:()=>abort.abort()});
+    await expect(run()).rejects.toThrow();
+    expect(steps.at(-1)).toBe("delete");
+  });
+  it.each([[429,"rate-limited"],[507,"capacity"],[500,"unavailable"]] as const)("reports Beacon HTTP %s before a model submit",async(create,reason)=>{
+    const {run,steps}=beaconFixture({create});
+    await expect(run()).rejects.toMatchObject({reason});
+    expect(steps).toEqual(["create"]);
+  });
+
+  it("rejects unverified, foreign or non-video grants before starting any public upload", async () => {
+    const execute = vi.fn(async () => emptyResponse());
+    let enabled = true;
+    const upload = mediaBoundary.createBeaconVideoUpload(runtimeOptionsFor(execute), async () => enabled);
+    const run = (grant: DirectMediaUploadGrant) => upload([grant], requestFor().limits, null, new AbortController().signal);
+    const file = grantFor({bytes:[Uint8Array.of(1)]});
+    await expect(run({...file.grant})).rejects.toThrow();
+    await expect(run(file.grant)).rejects.toThrow();
+    for (const stop of ["error","disable"] as const) {
+      const grant = mediaBoundary.grantIssuer.issue({kind:"video",filename:"a.mp4",content_type:"video/mp4",byte_length:1,
+        async *open() { yield Uint8Array.of(1); if(stop === "error") throw Error("Invalid digest"); enabled = false; }});
+      await expect(run(grant)).rejects.toThrow();
+    }
+    expect(execute).not.toHaveBeenCalled();
+  });
+
+  it("sends signed and temporary HappyWan media URLs only on the authenticated synthesis route", async () => {
+    const media = [
+      {type:"reference_image",url:"https://cdn.example/photo.jpg?signature=temporary"},
+      {type:"reference_video",url:"oss://dashscope-instant/session/clip.mov"},
+    ];
+    let body: unknown;
+    const transport = transportFor(async (_url, options) => {
+      body = JSON.parse(new TextDecoder().decode(options!.body as Uint8Array));
+      return emptyResponse();
+    }, {credentialResolver:resolverWithRelease("dummy", () => {})});
+    const request = { ...requestFor(), credential:{...bearerCredential(),purpose:{...bearerCredential().purpose,provider_id:"dashscope"}},
+      origin:"https://ws-demo.cn-beijing.maas.aliyuncs.com",path:"/api/v1/services/aigc/video-generation/video-synthesis",
+      json:{model:"happywan",input:{media},parameters:{reference_task_type:"reference"}} };
+    await expect(transport.request(request, new AbortController().signal)).resolves.toMatchObject({status:200});
+    expect(body).toEqual(request.json);
+    await expect(transport.request({...request,path:"/other"},new AbortController().signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
+  });
+
+  it.each([
+    ["dashscope", "wan2.7-videoedit", "https://dashscope.aliyuncs.com", "/api/v1/services/aigc/video-generation/video-synthesis", "video"],
+    ["aliyun-token-plan", "wan3.0-video", "https://token-plan.cn-beijing.maas.aliyuncs.com", "/api/v1/services/aigc/video-generation/video-synthesis", "reference_video"],
+    ["volcengine-ark", "doubao-seedance-2-0-260128", "https://ark.cn-beijing.volces.com", "/api/v3/contents/generations/tasks", "reference_video"],
+    ["volcengine-agent-plan", "doubao-seedance-2.5", "https://ark.cn-beijing.volces.com", "/api/plan/v3/contents/generations/tasks", "reference_video"],
+  ])("keeps the signed source URL in the %s wire body and restricts its route", async (provider, model, origin, path, role) => {
+    const url = "https://files.example/source.mp4?token=temporary";
+    const json = provider.startsWith("volcengine")
+      ? { model, content: [{ type: "video_url", role, video_url: { url } }] }
+      : { model, input: { media: [{ type: role, url }] } };
+    let wire: unknown;
+    const transport = transportFor(async (_url, options) => {
+      wire = JSON.parse(new TextDecoder().decode(options!.body as Uint8Array));
+      return emptyResponse();
+    }, { credentialResolver: resolverWithRelease("dummy", () => {}) });
+    const request = { ...requestFor(), origin, path, json,
+      credential: {...bearerCredential(),purpose:{...bearerCredential().purpose,provider_id:provider}} };
+    await expect(transport.request(request,new AbortController().signal)).resolves.toMatchObject({status:200});
+    expect(wire).toEqual(json);
+    await expect(transport.request({...request,path:"/different"},new AbortController().signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
+  });
+  it.each([["wan2.7-videoedit","first_clip"],["wan2.7-r2v","reference_audio"]])("rejects a signed locator outside the official %s wire role", async (model, type) => {
+    const transport = transportFor(async () => { throw new Error("Invalid source reached the network"); },
+      {credentialResolver:resolverWithRelease("dummy", () => {})});
+    const request = { ...requestFor(), origin:"https://dashscope.aliyuncs.com", path:"/api/v1/services/aigc/video-generation/video-synthesis",
+      credential:{...bearerCredential(),purpose:{...bearerCredential().purpose,provider_id:"dashscope"}},
+      json:{model,input:{media:[{type,url:"https://files.example/media?token=temporary"}]}} };
+    await expect(transport.request(request,new AbortController().signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
+  });
+  it("dispatches a 200 MiB video only with a verified HappyWan OSS upload policy", async () => {
+    const file = grantFor({bytes:Array<Uint8Array>(200).fill(new Uint8Array(MIB)),kind:"video",contentType:"video/quicktime",filename:"clip.mov"}).grant;
+    const transport = transportFor(async (_url, options) => {
+      const declared = Number((options!.headers as Record<string,string>)["content-length"]);
+      let actual = 0;
+      for await (const chunk of (options as { body: AsyncIterable<Uint8Array> }).body) actual += chunk.byteLength;
+      expect(actual).toBe(declared);
+      expect(actual).toBeGreaterThan(200*MIB);
+      return emptyResponse();
+    });
+    const request = { ...requestFor(), origin:"https://ws-demo.cn-beijing.maas.aliyuncs.com",
+      credential:{...bearerCredential(),purpose:{...bearerCredential().purpose,provider_id:"dashscope"}} };
+    const host = "https://dashscope-file-demo.oss-cn-beijing.aliyuncs.com";
+    const send:ProviderMediaHttpTransport["request"] = (value,signal) => value.method === "GET" ? Promise.resolve({
+      status:200,headers:{},body:new TextEncoder().encode(JSON.stringify({data:{upload_dir:"dashscope-instant/test",upload_host:host,
+        policy:"policy",signature:"signature",oss_access_key_id:"access",max_file_size_mb:200,x_oss_object_acl:"private",x_oss_forbid_overwrite:"true"}}))
+    }) : transport.request(value,signal);
+    await expect(uploadHappyWanResource({request,resource:{grant:file,size:file.byte_length,filename:file.filename,content_type:file.content_type},
+      model:"happywan",send,signal:new AbortController().signal})).resolves.toMatch(/^oss:/);
+    await expect(transport.request({...requestFor(),origin:host,path:"/",multipart:{files:[{field:"file",grant:file}],fields:{}}},
+      new AbortController().signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
+  });
+
   it("does not relax generic StrictJson for the Kling image route", async () => {
     let executorCalls = 0;
     const transport = new ProviderHttpTransport(runtimeOptionsFor(async () => {

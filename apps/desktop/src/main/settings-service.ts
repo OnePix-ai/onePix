@@ -83,7 +83,7 @@ export class PersistentSettingsService {
   }
 
   async #performUpdate(value: unknown): Promise<Record<string, unknown>> {
-    if (!isPlainRecord(value)) {
+    if (!isPlainRecord(value) || (Object.hasOwn(value, "beacon_enabled") && typeof value.beacon_enabled !== "boolean")) {
       throw invalidSettings();
     }
 
@@ -139,6 +139,7 @@ export class PersistentSettingsService {
     }
     delete sanitized[API_KEY_CONFIGURED];
     delete sanitized[API_KEY];
+    if (typeof sanitized.beacon_enabled !== "boolean") delete sanitized.beacon_enabled;
     removeLegacyTaskCost(sanitized);
     return sanitized;
   }

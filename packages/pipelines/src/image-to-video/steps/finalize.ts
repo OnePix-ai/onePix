@@ -2,6 +2,7 @@ import { taskMetadataSchema } from "@onepix/domain";
 
 import {
   imageToVideoContextSchema,
+  motionResultFacts,
   type ImageToVideoContextV1,
   type ImageToVideoWarningV1,
 } from "../contracts.js";
@@ -49,10 +50,11 @@ export async function finalizeImageToVideo(
     input: context.input,
     result: {
       final_video: context.final_video,
-      first_image: context.input.images[0],
-      ignored_image_count: context.input.images.length - 1,
+      ...motionResultFacts(context.input),
+    ...(context.last_frame ? { last_frame: context.last_frame } : {}),
+
       prompt: context.input.prompt,
-      selected_image_count: context.input.images.length,
+
       selection: context.input.selection,
     },
     status: "completed",

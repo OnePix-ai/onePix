@@ -51,6 +51,27 @@ const textModels = [
   ["ark-code-latest", 262_144], ["glm-latest", 262_144], ["kimi-latest", 262_144],
 ] as const;
 
+// The Agent Plan Pi configuration specifies decimal context windows and text/image inputs.
+// https://console.volcengine.com/ark/region%3Acn-beijing/docs/agent-plan-personal-pi
+const visionChatModels = [
+  ["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000],
+] as const;
+
+export function isArkAgentPlanVisionModel(modelId: string): boolean {
+  return visionChatModels.some(([id]) => id === modelId);
+}
+
+/** The old manual text route had no default window or reasoning declaration. Keep its saved overrides only. */
+export function promoteArkAgentPlanModel(previous: ModelDescriptor, preset: ModelDescriptor): ModelDescriptor {
+  if (previous.catalog_status !== "available" || !previous.capabilities.includes("text") ||
+      !isArkAgentPlanVisionModel(preset.model_id)) return preset;
+  return {
+    ...preset,
+    ...(previous.context_window_tokens === undefined ? {} : { context_window_tokens: previous.context_window_tokens }),
+    ...(previous.reasoning_capability === undefined ? {} : { reasoning_capability: previous.reasoning_capability }),
+  };
+}
+
 export function arkAgentPlanModels(): readonly ModelDescriptor[] {
   // Existing text/image/video contract identities stay stable; these protocols
   // have not changed when adding independently versioned speech models.
@@ -59,11 +80,16 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
       ...nativeModel, model_id, context_window_tokens, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"],
       parameter_schema: { type: "object", properties: {}, additionalProperties: false },
     })),
+    ...visionChatModels.map(([model_id, context_window_tokens]) => modelDescriptorSchema.parse({
+      ...nativeModel, model_id, version: "2026-12-08", context_window_tokens,
+      capabilities: ["text", "vision"], input_modalities: ["text", "image"], output_modalities: ["text", "json"],
+      parameter_schema: emptyParameterSchema,
+    })),
     ...agentPlanImageModelIds.map(model_id => modelDescriptorSchema.parse({
       ...nativeModel, model_id, capabilities: ["image"], input_modalities: ["text", "image"], output_modalities: ["image"], parameter_schema: agentPlanImageParameterValidator.parameter_schema,
     })),
     ...agentPlanVideoModelIds.map(model_id => modelDescriptorSchema.parse({
-      ...nativeModel, model_id, capabilities: ["video"], input_modalities: ["text", "image", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
+      ...nativeModel, model_id, capabilities: ["video"], input_modalities: ["text", "image", "video", "audio"], output_modalities: ["video"], parameter_schema: agentPlanVideoParameterValidator(model_id).parameter_schema,
     })),
     ...([
       { model_id: "doubao-seed-tts-2.0", capabilities: ["speech"], input_modalities: ["text"], output_modalities: ["audio"] },
@@ -80,7 +106,7 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
 export function arkAgentPlanTemplate(): ProviderTemplate {
   return providerTemplateSchema.parse({
     template_id: ARK_AGENT_PLAN_ID, template_version: 1, provider_id: ARK_AGENT_PLAN_ID,
-    display_name: "火山方舟 Agent Plan", capabilities: ["text", "image", "video", "speech", "transcription"], invocation_scopes: ["agent-interactive", "direct"],
+    display_name: "火山方舟 Agent Plan", capabilities: ["text", "vision", "image", "video", "speech", "transcription"], invocation_scopes: ["agent-interactive", "direct"],
     model_catalog: { mode: "refreshable", max_models: 10000, descriptor_source: "pinned" },
     editable_fields: [
       { kind: "enum", name: "base_path", default: ARK_AGENT_PLAN_BASE_PATH, options: [ARK_AGENT_PLAN_BASE_PATH] },

@@ -1,4 +1,4 @@
-import { nativeFileIdentitySchema } from "@onepix/domain";
+import { videoSourceImportPolicy, nativeFileIdentitySchema } from "@onepix/domain";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import {
@@ -64,6 +64,10 @@ const MEDIA_TYPES = new Set([
   "audio/ogg",
   "audio/wav",
   "audio/webm",
+  "image/bmp",
+  "image/heic",
+  "image/heif",
+  "image/tiff",
   "image/gif",
   "image/jpeg",
   "image/png",
@@ -263,11 +267,11 @@ export class TaskResourceStore {
   }
 
   /** Copy an authenticated immutable source through a real held file handle; never re-label a foreign ResourceRef. */
-  async copyInto(taskIdValue:TaskId,sourceValue:ResourceRef,admit:()=>Promise<void>,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{
+  async copyInto(taskIdValue:TaskId,sourceValue:ResourceRef,admit:()=>Promise<void>,signal:AbortSignal=new AbortController().signal,purpose?: import("@onepix/domain").VideoSourceImportPurpose):Promise<ResourceRef>{
     const taskId=validateTaskId(taskIdValue),source=resourceRefSchema.parse(sourceValue);
     if(typeof admit!=="function"||source.task_id===taskId)throw new StorageFailure();
     await admit();
-    const resolved=await this.resolve(source,signal);
+    const resolved=purpose ? await this.snapshotStream(source,signal) : await this.resolve(source,signal);
     if(!MEDIA_TYPES.has(resolved.mediaType)&&!DOCUMENT_TYPES.has(resolved.mediaType))throw new StorageFailure();
     const directory=await getExistingTaskDirectory(this.#tasksRoot,source.task_id),resources=directory&&await getResourceDirectory(directory);
     if(!resources)throw new StorageFailure();
@@ -278,7 +282,9 @@ export class TaskResourceStore {
       handle=await open(path,constants.O_RDONLY|noFollowFlag());const held=handle;
       const assertIdentity=async()=>{signal.throwIfAborted();await guard.assertStable();const current=await lstat(path),opened=await held.stat();if(current.isSymbolicLink()||!current.isFile()||current.nlink!==1||!opened.isFile()||opened.nlink!==1||current.dev!==before.dev||current.ino!==before.ino||opened.dev!==before.dev||opened.ino!==before.ino||current.size!==resolved.size||opened.size!==resolved.size)throw new StorageFailure();};
       await assertIdentity();
-      return await this.#import(taskId,{handle:held,assertIdentity,admit,expectedDigest:source.digest,displayName:resolved.displayName,mediaType:resolved.mediaType},signal,DOCUMENT_TYPES.has(resolved.mediaType));
+      const imported = {handle:held,assertIdentity,admit,expectedDigest:source.digest,displayName:resolved.displayName,mediaType:resolved.mediaType};
+      return purpose ? await this.import(taskId, imported, signal, purpose)
+        : await this.#import(taskId, imported, signal, DOCUMENT_TYPES.has(resolved.mediaType));
     }finally{await handle?.close();await guard.close();}
   }
 
@@ -290,9 +296,16 @@ export class TaskResourceStore {
     const stat=await input.source.stat();if(stat.size!==input.byte_count)throw new StorageFailure();
     return this.#import(input.task_id,{mediaType:input.media_type,displayName:input.display_name,expectedDigest:input.expected_digest,admit:input.admit,assertIdentity:()=>input.source.verify(),handle:input.source},signal,DOCUMENT_TYPES.has(input.media_type),true);
   }
-  async import(taskId:TaskId,source:TaskResourceImportSource,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{return this.#import(taskId,source,signal,false);}
+  async import(taskId: TaskId, source: TaskResourceImportSource, signal = new AbortController().signal, purpose?: import("@onepix/domain").VideoSourceImportPurpose): Promise<ResourceRef> {
+    if (!purpose) return this.#import(taskId, source, signal, false);
+    const kind = source.mediaType.split("/")[0];
+    if (kind !== "audio" && kind !== "image" && kind !== "video") throw new StorageFailure();
+    const policy = videoSourceImportPolicy(purpose, kind);
+    if (!policy || !policy.mediaTypes.some(mime => mime === source.mediaType)) throw new StorageFailure();
+    return this.#import(taskId, source, signal, false, true, policy.maxBytes);
+  }
   async importDocument(taskId:TaskId,source:TaskResourceImportSource,signal:AbortSignal=new AbortController().signal):Promise<ResourceRef>{return this.#import(taskId,source,signal,true);}
-  async #import(taskIdValue:TaskId,sourceValue:TaskResourceImportSource,signal:AbortSignal,document:boolean,production=false):Promise<ResourceRef>{
+  async #import(taskIdValue:TaskId,sourceValue:TaskResourceImportSource,signal:AbortSignal,document:boolean,production=false,maxBytes?:number):Promise<ResourceRef>{
     try {
       const taskId = validateTaskId(taskIdValue);
       const source = parseSource(sourceValue,document,production);
@@ -311,6 +324,8 @@ export class TaskResourceStore {
           signal,
           this.#nextResourceId,
           production,
+          undefined,
+          maxBytes,
         );
       });
     } catch (error) {
@@ -444,10 +459,12 @@ async function importResource(
   nextResourceId: () => string,
   production=false,
   fontSource?: string,
+  maxBytes?: number,
 ): Promise<ResourceRef> {
   await source.assertIdentity();
   await source.admit?.();
-  const initial = sourceSnapshot(await source.handle.stat(),production?assetMediaLimits[assetMediaKindForMime(source.mediaType)]:DOCUMENT_TYPES.has(source.mediaType)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES);
+  const initial = sourceSnapshot(await source.handle.stat(),maxBytes ?? (production?assetMediaLimits[assetMediaKindForMime(source.mediaType)]:DOCUMENT_TYPES.has(source.mediaType)?MAX_TASK_DOCUMENT_BYTES:MAX_TASK_RESOURCE_BYTES));
+  if (maxBytes !== undefined && initial.size === 0) throw new StorageFailure();
   const temporaryPath = join(
     resourceDirectory.path,
     `.resource-${randomUUID()}.tmp`,

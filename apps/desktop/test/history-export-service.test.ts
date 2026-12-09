@@ -18,6 +18,7 @@ import { join } from "node:path";
 
 import {
   storyboardSchema,
+  taskEventRecordSchema,
   taskMetadataSchema,
   taskRunSchema,
   type TaskId,
@@ -34,6 +35,9 @@ import {
   HistoryExportService,
   MAX_HISTORY_EXPORT_BYTES,
 } from "../src/utility/history/export-service.js";
+
+import { projectHistoryBundle } from "../src/utility/history/project-history.js";
+import { imageToVideoOutputSchema } from "@onepix/pipelines";
 
 const TASK_ID = "task_history_export" as TaskId;
 const CREATED_AT = "2026-08-04T08:00:00.000Z";
@@ -247,6 +251,46 @@ describe("HistoryExportService", () => {
     expect(entries.map(({ name }) => name).join("\n")).not.toMatch(
       /events|checkpoint|provider|credential|external|\.tmp/iu,
     );
+  });
+
+  it("previews and archives only the JPEG returned with this completed HappyWan MOV", async () => {
+    await createCurrentTask(tasksRoot);
+    const frames = new FsArtifactStore(tasksRoot, { now: () => new Date(CREATED_AT) });
+    const video = Buffer.from("published-mov");
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0xff, 0xd9]);
+    const frameId = `art_${"f".repeat(26)}`;
+    const path = `media/${frameId}.jpg`;
+    await frames.put({ task_id: TASK_ID, kind: "image", path, bytes: jpeg });
+    await frames.put({ task_id: TASK_ID, kind: "video", path: "video/final.mov", bytes: video });
+    const output = imageToVideoOutputSchema.parse({
+      schema_version: 1, task_id: TASK_ID, pipeline: { id: "image-to-video", version: "1.0.0" },
+      selection: { provider_id: "dashscope", model_id: "happywan", profile_id: "provider_profile_01j00000000000000000000001" },
+      first_image: null, media_roles: [], ignored_image_count: 0, selected_image_count: 0, prompt: "A bird in flight", warnings: [],
+      final_video: { artifact: { schema_version: 1, task_id: TASK_ID, id: `art_${"0".repeat(24)}vi`, kind: "video", digest: sha256(video) },
+        path: "video/final.mov", size: video.length,
+        probe: { format: { duration: 4, format_name: "mov" }, streams: [{ codec_name: "h264", codec_type: "video", height: 720, width: 1280, pixel_format: "yuv420p", r_frame_rate: "30/1" }] } },
+      last_frame: { schema_version: 1, task_id: TASK_ID, id: frameId, kind: "image", digest: sha256(jpeg) },
+    });
+    const base = await new FsHistoryRepository(tasksRoot).load(TASK_ID);
+    if (!base) throw new Error("missing fixture");
+    for (const [index, result] of [output,
+      { ...output, last_frame: { ...output.last_frame!, digest: "0".repeat(64) } },
+      { ...output, final_video: { ...output.final_video, artifact: { ...output.final_video.artifact, digest: "0".repeat(64) } } },
+      output,
+    ].entries()) {
+      const bundle = { ...base, run: { ...base.run, pipeline_id: "image-to-video" },
+        events: [taskEventRecordSchema.parse({ schema_version: 1, task_id: index === 3 ? "task_other" : TASK_ID, journal_sequence: 0, kind: "pipeline",
+          event: { schema_version: 1, sequence: 0, timestamp: CREATED_AT, type: "pipeline.completed", output: result } })] };
+      const detail = projectHistoryBundle(bundle);
+      const destination = join(exportsRoot, `happywan-${index}.zip`);
+      await new HistoryExportService(tasksRoot, { load: async () => bundle }).export(grant(destination), SIGNAL);
+      const entries = parseStoredZip(await readFile(destination));
+      expect(detail.last_frame).toEqual(index === 0
+        ? { digest: sha256(jpeg), media_type: "image/jpeg", path, purpose: "frame_preview", schema_version: 1, size: jpeg.length, task_id: TASK_ID }
+        : undefined);
+      expect(entries.find(entry => entry.name === "last-frame.jpg")?.bytes).toEqual(index === 0 ? jpeg : undefined);
+      if (index === 0) expect(entries.find(entry => entry.name === "final.mov")?.bytes).toEqual(video);
+    }
   });
 
   it("archives the exact creation output and never an unrelated final video", async () => {

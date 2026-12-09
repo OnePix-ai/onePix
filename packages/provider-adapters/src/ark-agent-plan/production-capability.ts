@@ -14,6 +14,18 @@ const maxMediaBytes = MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES;
 // Reserve JSON and data-URL framing inside the adapter's encoded body cap.
 const imageTotalBytes = MAX_PROVIDER_MEDIA_JSON_BODY_BYTES * 3 / 4 - 1024 * 1024;
 
+export function seedanceVideoReferenceRoute(maxVideos: number, durations: readonly number[]): ProductionCapabilityV1["routes"][number] {
+  const maxBytes = 200 * 1024 * 1024;
+  return {
+    id: "reference-video", subjects: ["human", ...subjects], inputs: [{
+      role: "source_video", min: 1, max: maxVideos, media_types: ["video/mp4", "video/quicktime"],
+      max_bytes: maxBytes, streaming: true,
+    }],
+    max_total_bytes: maxVideos * maxBytes, reference_derivation: false, lip_sync: "none",
+    duration_parameter: "duration", duration_seconds: [...durations], request_parameters: { resolution: "720p" },
+  };
+}
+
 /** Project native production routes from the same validated bindings used for provider calls. */
 export function arkAgentPlanProductionModel(binding: DirectMediaModelBinding, manual = false): ProductionModel {
   const { protocol } = binding;
@@ -49,5 +61,7 @@ export function arkAgentPlanProductionModel(binding: DirectMediaModelBinding, ma
       duration_parameter: "duration", duration_seconds: durationSeconds, request_parameters: parameters,
     };
   });
-  return { capability: productionCapabilitySchema.parse({ ...identity, capability: "video", routes }) };
+  const model = agentPlanVideoModelDefinition(protocol.model_id, manual);
+  const referenceRoutes = protocol.input_roles.includes("reference_video") ? [seedanceVideoReferenceRoute(model.maxVideos, durationSeconds)] : [];
+  return { capability: productionCapabilitySchema.parse({ ...identity, capability: "video", routes: [...routes, ...referenceRoutes] }) };
 }

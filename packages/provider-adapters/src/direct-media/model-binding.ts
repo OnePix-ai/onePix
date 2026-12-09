@@ -69,6 +69,7 @@ export function verifyDirectMediaModelBinding(value: unknown): DirectMediaModelB
   const directVideo = Object.hasOwn(candidate, "directVideo") ? directVideoConfigurationSchema.parse(candidate.directVideo) : undefined;
   if (directVideo) {
     if (protocol.capability !== "video" ||
+        (directVideo.max_reference_videos ?? 0) > 0 && !protocol.input_roles.includes("reference_video") ||
         directVideo.max_reference_images > 0 && !protocol.input_roles.includes("reference_image") ||
         directVideo.max_reference_audio > 0 && !protocol.input_roles.includes("reference_audio")) throw new TypeError("Invalid direct video configuration for protocol");
     for (const size of directVideo.output_sizes) Object.freeze(size);

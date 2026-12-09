@@ -85,6 +85,8 @@ export function ProviderEditableFields({
         );
         const labelId = `${fieldId}-${field.name}-label`;
         const errorId = `${fieldId}-${field.name}-error`;
+        const workspaceHint = field.kind === "origin" && field.endpoint_policy === "bailian-media";
+        const hintId = `${fieldId}-workspace-hint`;
         const integerError = !invalidInteger || field.kind !== "integer" ? undefined
           : field.minimum !== undefined && field.maximum !== undefined
           ? t("providers.error.integerRange", { minimum: field.minimum, maximum: field.maximum })
@@ -97,7 +99,7 @@ export function ProviderEditableFields({
           <label className="field-label" key={field.name}>
             <span id={labelId}>{fieldLabel(field.name)}</span>
             <input
-              aria-describedby={invalidInteger ? errorId : undefined}
+              aria-describedby={invalidInteger ? errorId : workspaceHint ? hintId : undefined}
               aria-invalid={invalidInteger || undefined}
               aria-labelledby={labelId}
               autoComplete={field.kind === "origin" ? "url" : "off"}
@@ -110,6 +112,7 @@ export function ProviderEditableFields({
               type={field.kind === "integer" ? "number" : field.kind === "origin" ? "url" : "text"}
               value={typeof value === "string" ? value : ""}
             />
+            {workspaceHint && <small id={hintId}>{t("providers.bailianWorkspaceHint")}</small>}
             {integerError === undefined ? null : (
               <small className="error-text" id={errorId} role="alert">{integerError}</small>
             )}

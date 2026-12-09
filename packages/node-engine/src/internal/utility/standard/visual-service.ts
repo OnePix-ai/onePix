@@ -1,3 +1,4 @@
+import { videoSourceRolesForSelection } from "@onepix/domain";
 import {
   capabilitySelectionSchema,
   type ArtifactStore,
@@ -211,7 +212,7 @@ export class StandardVisualService {
     options?: Parameters<StandardAssetPort["generateVideo"]>[2],
   ): Promise<StandardPublishedArtifact> {
     const retainProviderDimensions = options?.dimensions === "provider";
-    if (retainProviderDimensions && (request.inputs.length !== 1 || request.inputs[0]?.kind !== "first_frame")) throw capabilityMissing;
+    if (retainProviderDimensions && !(request.selection && videoSourceRolesForSelection(request.selection).length) && (request.inputs.length !== 1 || request.inputs[0]?.kind !== "first_frame")) throw capabilityMissing;
     const registration = this.#registry.registration({
       media_kind: "video",
       registry_identity: null,
@@ -249,7 +250,10 @@ export class StandardVisualService {
     ) {
       throw generationFailure;
     }
-    return this.#published(result.artifact, before, signal, providerResult);
+    const published = await this.#published(result.artifact, before, signal, providerResult);
+    if (!result.last_frame) return published;
+    const frame = await this.#published(result.last_frame, before, signal, providerResult);
+    return Object.freeze({ ...published, last_frame: frame.artifact });
   }
 
   async submitWorkflow(

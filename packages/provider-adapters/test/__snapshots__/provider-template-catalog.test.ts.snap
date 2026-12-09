@@ -509,6 +509,33 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "verified": true,
         "version": "2026-01-01",
       },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "happywan",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "happywan-prime",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "happywan-prime-us",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
     ],
     "provider_id": "dashscope",
     "result_origins": [
@@ -1558,6 +1585,26 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "provider_id": "volcengine-agent-plan",
         "verified": true,
         "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "glm-5.4",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-12-08",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "minimax-m4",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-12-08",
       },
       {
         "capabilities": [

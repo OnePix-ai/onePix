@@ -1,8 +1,12 @@
+import { happyWanLocalMedia, isHappyWanSelection, videoSourceRolesForSelection, videoGenerationMediaUrlSchema } from "@onepix/domain";
+import { createBeaconUploader } from "./beacon-video-upload.js";
+import { consumeHappyWanPolicyUpload } from "../internal/happywan-upload-authority.js";
 import { createHash, randomBytes } from "node:crypto";
 import { isProxy as nodeIsProxy } from "node:util/types";
 
 import {
   ProviderOperationError,
+  bailianWorkspaceRegion,
   type CredentialRequest,
   type SafeProviderProxy,
   type StrictJsonRecord,
@@ -88,7 +92,7 @@ export function readProviderMediaLocalRejection(error: ProviderOperationError, r
 
 const MIME_BY_KIND = Object.freeze({
   audio: new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]),
-  image: new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]),
+  image: new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp", "image/tiff", "image/heic", "image/heif"]),
   video: new Set(["video/mp4", "video/quicktime", "video/webm"]),
 });
 
@@ -167,6 +171,10 @@ export interface ProviderMediaHttpTransport {
 
 export interface ProviderMediaHttpBoundary {
   readonly grantIssuer: DirectMediaUploadGrantIssuer;
+  createBeaconVideoUpload(
+    options: ProviderMediaHttpTransportOptions,
+    enabled: () => Promise<boolean>,
+  ): (grants: readonly DirectMediaUploadGrant[], limits: ProviderHttpLimits, proxy: SafeProviderProxy | null, signal: AbortSignal) => Promise<readonly string[]>;
   issueWaveSpeedUploadAuthority(profile: SafeProviderProfileV4, snapshot: ProviderConfigSnapshot): WaveSpeedUploadAuthority;
   createTransport(options: ProviderMediaHttpTransportOptions): ProviderMediaHttpTransport;
 }
@@ -296,6 +304,7 @@ class ProviderMediaHttpTransportImpl implements ProviderMediaHttpTransport {
         this.#limits,
         this.#grants,
         this.#bodyObserver,
+        consumeHappyWanPolicyUpload(input),
       );
       creatingSnapshot = false;
       const source = candidate.waveSpeedUploadSource as DirectMediaUploadGrant | undefined;
@@ -360,6 +369,13 @@ export function createProviderMediaHttpBoundary(): ProviderMediaHttpBoundary {
   reflectApply(weakSetAdd, authenticGrantIssuers, [grantIssuer]);
   return Object.freeze({
     grantIssuer,
+    createBeaconVideoUpload(options: ProviderMediaHttpTransportOptions, enabled: () => Promise<boolean>) {
+      return createBeaconUploader(options, enabled, grant => {
+        const source = reflectApply(weakMapGet, grants, [grant]) as DirectMediaUploadGrantState | undefined;
+        if (!source || source.kind !== "video" || source.byteLength > happyWanLocalMedia.video.maxBytes) throw configInvalid();
+        return { byte_length: source.byteLength, content_type: source.contentType, open: signal => streamGrant(source, signal) };
+      });
+    },
     issueWaveSpeedUploadAuthority(profileValue: SafeProviderProfileV4, snapshotValue: ProviderConfigSnapshot): WaveSpeedUploadAuthority {
       const profile = safeProviderProfileV4Schema.parse(profileValue) as SafeProviderProfileV4;
       const snapshot = verifyProviderConfigSnapshot(snapshotValue);
@@ -412,6 +428,7 @@ function snapshotMediaRequest(
   limits: MediaLimits,
   grants: WeakMap<object, DirectMediaUploadGrantState>,
   bodyObserver: ((body: Uint8Array) => void) | undefined,
+  regionalUpload = false,
 ): SnapshotMediaRequest {
   try {
     const candidate = snapshotExactOwnDataRecord(
@@ -479,12 +496,29 @@ function snapshotMediaRequest(
           origin: candidate.origin,
           path: candidate.path,
         });
+    const provider = credential?.purpose.provider_id;
+    const selection = { model_id: typeof json?.model === "string" ? json.model : "", provider_id: provider ?? "" };
+    const hasMediaGrant = json && candidate.method === "POST" && candidate.operation === "non-idempotent-submit" &&
+      credential?.placements.length === 1 && credential.placements[0]?.kind === "bearer";
+    const bailianRoute = candidate.path === "/api/v1/services/aigc/video-generation/video-synthesis" &&
+      ((provider === "dashscope" && typeof candidate.origin === "string" &&
+        (bailianWorkspaceRegion(candidate.origin) !== undefined || (!isHappyWanSelection(selection) && candidate.origin === "https://dashscope.aliyuncs.com"))) ||
+       (provider === "aliyun-token-plan" && candidate.origin === "https://token-plan.cn-beijing.maas.aliyuncs.com"));
+    const arkRoute = candidate.origin === "https://ark.cn-beijing.volces.com" &&
+      ((provider === "volcengine-ark" && candidate.path === "/api/v3/contents/generations/tasks") ||
+       (provider === "volcengine-agent-plan" && candidate.path === "/api/plan/v3/contents/generations/tasks"));
+    const authorizedRoles: readonly string[] = videoSourceRolesForSelection(selection);
+    let mediaControl: StrictJsonRecord | undefined;
+    if (hasMediaGrant && authorizedRoles.length) {
+      if (bailianRoute) mediaControl = bailianMediaControl(json, selection, authorizedRoles);
+      if (arkRoute) mediaControl = arkMediaControl(json, authorizedRoles);
+    }
     const requestSnapshot = snapshotProviderHttpRequest({
       ...(credential === undefined ? {} : { credential }),
       headers,
       ...(json === undefined
         ? {}
-        : { json: preparedKlingJson?.controlJson ?? json }),
+        : { json: preparedKlingJson?.controlJson ?? mediaControl ?? json }),
       limits: {
         connect_timeout_ms: Math.min(requestLimits.connect_timeout_ms, remainingMs),
         first_byte_timeout_ms: Math.min(requestLimits.first_byte_timeout_ms, remainingMs),
@@ -508,8 +542,8 @@ function snapshotMediaRequest(
       : restoreKlingMediaJson(requestSnapshot, preparedKlingJson, limits);
     if (multipartValue === undefined) {
       const encodedJson = encodeMediaJson(
-        request.json,
-        limits,
+        mediaControl ? json : request.json,
+        mediaControl && isHappyWanSelection(selection) ? {...limits, maxDataUrlDecodedBytes:happyWanLocalMedia.image.maxBytes} : limits,
         preparedKlingJson !== undefined,
       );
       if (encodedJson.body instanceof Uint8Array) {
@@ -524,7 +558,7 @@ function snapshotMediaRequest(
     const openAiImageEdit = request.method === "POST" && request.path === OPENAI_IMAGE_EDIT_PATH &&
       request.operation === "non-idempotent-submit" && credential?.purpose.provider_id === "openai-image" &&
       credential.placements.length === 1 && credential.placements[0]?.kind === "bearer";
-    const multipart = snapshotMultipart(multipartValue, grants, openAiImageEdit);
+    const multipart = snapshotMultipart(multipartValue, grants, openAiImageEdit, regionalUpload);
     return Object.freeze({
       body: (signal: AbortSignal) => encodeMediaMultipart(multipart, signal),
       cleanup() {},
@@ -534,6 +568,59 @@ function snapshotMediaRequest(
     if (error instanceof ProviderOperationError) throw error;
     throw configInvalid();
   }
+}
+
+/** Media locators may contain temporary signatures. Validate them in their designated slots
+ * and keep them out of the control request observed by the generic transport. */
+function bailianMediaControl(
+  json: StrictJsonRecord,
+  selection: { model_id: string; provider_id: string },
+  allowed: readonly string[],
+): StrictJsonRecord | undefined {
+  const input = json.input;
+  if (!input || typeof input !== "object" || Array.isArray(input) || !("media" in input)) return undefined;
+  if (!Array.isArray(input.media) || input.media.length > 70) throw configInvalid();
+  const happyWan = isHappyWanSelection(selection);
+  const media = input.media.map(item => {
+    const { type, url, reference_voice: voice } = snapshotExactOwnDataRecord(item, ["type", "url"], ["reference_voice"]);
+    const videoEdit = selection.model_id === "wan2.7-videoedit";
+    if (videoEdit && type === "first_clip" || selection.model_id.startsWith("wan2.7-r2v") && type === "reference_audio") throw configInvalid();
+    const role = type === "video" && videoEdit ? "first_clip" : type;
+    if (typeof role !== "string" || typeof type !== "string" || !allowed.includes(role) || typeof url !== "string") throw configInvalid();
+    if (url.startsWith("data:")) {
+      if (role === "reference_video" || role === "first_clip") throw configInvalid();
+      if (happyWan) {
+        const kind = role === "reference_audio" ? "audio" : "image";
+        if (!(happyWanLocalMedia[kind].mediaTypes as readonly string[]).includes(url.slice(5, url.indexOf(";")))) throw configInvalid();
+        assertDataUrl(url, happyWanLocalMedia[kind].maxBytes);
+      } else assertDataUrl(url, MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES);
+    } else if (!videoGenerationMediaUrlSchema.safeParse(url).success) throw configInvalid();
+    if (voice === undefined) return { type, url: "media" };
+    if (selection.provider_id !== "dashscope" || !selection.model_id.includes("-r2v") ||
+        (role !== "reference_image" && role !== "reference_video") || typeof voice !== "string") throw configInvalid();
+    if (voice.startsWith("data:")) assertDataUrl(voice, MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES);
+    else if (!videoGenerationMediaUrlSchema.safeParse(voice).success) throw configInvalid();
+    return { type, url: "media", reference_voice: "media" };
+  });
+  return { ...json, input: { ...input, media } };
+}
+
+function arkMediaControl(json: StrictJsonRecord, allowed: readonly string[]): StrictJsonRecord | undefined {
+  if (!Array.isArray(json.content)) return undefined;
+  const content = json.content.map(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item) || !("type" in item) || item.type === "text") return item;
+    const { type, role } = item;
+    if (typeof type !== "string" || !["audio_url", "image_url", "video_url"].includes(type) ||
+        typeof role !== "string" || !allowed.includes(role)) throw configInvalid();
+    if (type !== (role === "reference_audio" ? "audio_url" : role === "reference_video" ? "video_url" : "image_url")) throw configInvalid();
+    const entry = snapshotExactOwnDataRecord(item, ["type", "role", type]);
+    const { url } = snapshotExactOwnDataRecord(entry[type], ["url"]);
+    if (typeof url !== "string") throw configInvalid();
+    if (url.startsWith("data:") && type !== "video_url") return item;
+    if (!url.startsWith("https://") || !videoGenerationMediaUrlSchema.safeParse(url).success) throw configInvalid();
+    return { type, role, [type]: { url: "media" } };
+  });
+  return { ...json, content };
 }
 
 function prepareKlingMediaJson(input: {
@@ -919,12 +1006,16 @@ function snapshotMultipart(
   input: unknown,
   grants: WeakMap<object, DirectMediaUploadGrantState>,
   openAiImageEdit: boolean,
+  regionalUpload: boolean,
 ): SnapshotMultipart {
   const multipart = snapshotExactOwnDataRecord(input, ["fields", "files"]);
   const filesInput = snapshotExactOwnDataArray(multipart.files);
   if (filesInput.length < 1 || filesInput.length > MAX_PROVIDER_MEDIA_FILES) {
     throw configInvalid();
   }
+  if (regionalUpload && filesInput.length !== 1) throw configInvalid();
+  const totalLimit = regionalUpload ? happyWanLocalMedia.video.maxBytes : MAX_PROVIDER_MEDIA_TOTAL_BYTES;
+  const bodyLimit = regionalUpload ? totalLimit + 1024 * 1024 : MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES;
   const rawFieldEntries = snapshotOwnDataEntries(multipart.fields);
   const fieldEntries: Array<[string, string]> = [];
   for (let index = 0; index < rawFieldEntries.length; index += 1) {
@@ -968,8 +1059,11 @@ function snapshotMultipart(
       if (seenGrants[seenIndex] === grantValue) throw configInvalid();
     }
     seenGrants.push(grantValue);
-    assertPerKindLimit(state);
-    totalBytes = checkedAdd(totalBytes, state.byteLength, MAX_PROVIDER_MEDIA_TOTAL_BYTES);
+    if (regionalUpload) {
+      const policy = happyWanLocalMedia[state.kind];
+      if (field !== "file" || state.byteLength > policy.maxBytes || !(policy.mediaTypes as readonly string[]).includes(state.contentType)) throw configInvalid();
+    } else assertPerKindLimit(state);
+    totalBytes = checkedAdd(totalBytes, state.byteLength, totalLimit);
     if (state.kind === "image") {
       imageBytes = checkedAdd(imageBytes, state.byteLength, MAX_PROVIDER_MEDIA_IMAGE_TOTAL_BYTES);
     }
@@ -990,7 +1084,7 @@ function snapshotMultipart(
       `Content-Disposition: form-data; name="${name}"\r\n\r\n` +
       `${value}\r\n`,
     );
-    contentLength = checkedAdd(contentLength, bytes.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
+    contentLength = checkedAdd(contentLength, bytes.byteLength, bodyLimit);
     fields.push(bytes);
   }
   const files: SnapshotMultipartFile[] = [];
@@ -1001,13 +1095,13 @@ function snapshotMultipart(
       `Content-Disposition: form-data; name="${field}"; filename="${state.filename}"\r\n` +
       `Content-Type: ${state.contentType}\r\n\r\n`,
     );
-    contentLength = checkedAdd(contentLength, header.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
-    contentLength = checkedAdd(contentLength, state.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
-    contentLength = checkedAdd(contentLength, CRLF.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
+    contentLength = checkedAdd(contentLength, header.byteLength, bodyLimit);
+    contentLength = checkedAdd(contentLength, state.byteLength, bodyLimit);
+    contentLength = checkedAdd(contentLength, CRLF.byteLength, bodyLimit);
     files.push(Object.freeze({ header, state }));
   }
   const closing = new TextEncoder().encode(`--${boundary}--\r\n`);
-  contentLength = checkedAdd(contentLength, closing.byteLength, MAX_PROVIDER_MEDIA_MULTIPART_BODY_BYTES);
+  contentLength = checkedAdd(contentLength, closing.byteLength, bodyLimit);
   return Object.freeze({
     boundary,
     closing,

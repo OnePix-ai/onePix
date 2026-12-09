@@ -362,3 +362,19 @@ describe("Image-to-Video finalization", () => {
     )).rejects.toEqual(imageToVideoFinalizationFailure);
   });
 });
+
+it("retains the ordered HappyWan references, MOV publication and secondary last frame through completion", async () => {
+  const selection = { ...input().selection, provider_id: "dashscope", model_id: "happywan" };
+  const media = [{ kind: "reference_video", url: "https://media.example.test/original.mp4" }];
+  const authored = createImageToVideoInput({ schema_version: 2, images: [], media, selection, prompt: "Continue walking",
+    parameters: { reference_task_type: "extend", duration: 4, return_last_frame: true, output_format: "mov" } });
+  const last_frame = artifact(`art_${"0".repeat(24)}lf`, "image", "7");
+  const generate = vi.fn(async () => ({ artifact: CANDIDATE, last_frame }));
+  const state = await generateImageToVideo({ ...resolved(authored), intended: { ...intended, path: "video/final.mov" } },
+    { generation: { generate } }, new AbortController().signal, runtime());
+  expect(generate.mock.calls[0]).toMatchObject([{ media, parameters: authored.parameters }, expect.anything(), expect.anything()]);
+  const definition = createImageToVideoDefinition();
+  const output = await definition.buildResult({ ...state, progress: {completed_work:100,total_work:100},
+    final_video: { ...FINAL_VIDEO, path: "video/final.mov" } });
+  expect(output).toMatchObject({ first_image: null, ignored_image_count: 0, selected_image_count: 0, last_frame, final_video: { path: "video/final.mov" } });
+});

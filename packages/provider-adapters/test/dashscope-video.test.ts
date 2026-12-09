@@ -13,6 +13,7 @@ import {
   createDashScopeBindings as dashScopeCatalog,
   createDashScopeRegistration,
   createDirectMediaModelBinding,
+  verifyDirectMediaModelBinding,
   createDirectMediaParameterValidator,
   createDirectMediaProtocolBinding,
   createDirectMediaTaskRecovery,
@@ -30,6 +31,8 @@ import {
   type DirectMediaMaterializedResult,
   type DirectMediaParameterDefinitions,
   type DirectMediaResourceResolver,
+  type TemporaryVideoUpload,
+  TemporaryVideoUploadError,
   type DirectMediaTaskBindInput,
   type DirectMediaTaskBindingStore,
   type DirectMediaTaskCompletion,
@@ -45,6 +48,7 @@ import type {
 } from "@onepix/provider-adapters/node";
 import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { DirectMediaOutputDownloadPolicy } from "@onepix/resources";
+import { listDashScopeModelDescriptors } from "../src/dashscope/catalog.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
@@ -489,11 +493,14 @@ function adapterFor(
     materializer?: RecordingMaterializer;
     recovery?: DirectMediaTaskRecovery;
     resourceResolver?: DirectMediaResourceResolver;
+    disableTemporaryVideo?: boolean;
+    uploadTemporaryVideo?: TemporaryVideoUpload;
     selectedBinding?: ReturnType<typeof binding>;
+    selectedProfile?: SafeProviderProfileV4;
     store?: MemoryStore;
   } = {},
 ) {
-  const selectedProfile = profile(selectedModel);
+  const selectedProfile = options.selectedProfile ?? profile(selectedModel);
   const selectedBinding = options.selectedBinding ?? binding(selectedModel);
   const selectedSnapshot = snapshot(selectedProfile);
   const clock = new TestClock();
@@ -513,6 +520,12 @@ function adapterFor(
       poll_interval_ms: 1,
       ...(options.recovery === undefined ? {} : { recovery: options.recovery }),
       resources: options.resourceResolver ?? resources(),
+      ...(!options.disableTemporaryVideo && { uploadTemporaryVideo: options.uploadTemporaryVideo ?? (async (sources, signal) => Promise.all(sources.map(async resource => {
+        let size = 0;
+        for await (const chunk of resource.grant.open(signal)) size += chunk.length;
+        if (size !== resource.size) throw new Error("Incomplete fixture upload");
+        return "https://files.example.com/fixture-video";
+      }))) }),
       snapshot: selectedSnapshot,
       sleeper: {
         sleep: async (delayMs: number) => { clock.nowMs += delayMs; },
@@ -617,6 +630,112 @@ describe("DashScope Video binding catalog", () => {
 });
 
 describe("DashScope Video adapter", () => {
+  it("rejects a reference video limit on a binding without a reference video role", () => {
+    const value = binding(model(I2V_MODEL_ID));
+    expect(() => verifyDirectMediaModelBinding({ ...value, directVideo: {
+      max_reference_images: 0, max_reference_audio: 0, max_reference_videos: 1,
+      frames_and_references: "separate", last_frame_requires_first: true, audio_reference_requires_image: false,
+      native_audio: false, default_generate_audio: false, output_sizes: [{width:1280,height:720}], min_duration_seconds: 2, max_duration_seconds: 5,
+    } })).toThrow();
+  });
+  it.each([
+    [I2V_MODEL_ID, "first_clip", "first_clip"], [R2V_MODEL_ID, "reference_video", "reference_video"],
+    ["wan2.7-videoedit", "first_clip", "video"],
+  ] as const)("sends hosted and authored video URLs with the %s protocol", async (id, role, wire) => {
+    const selected = model(id);
+    const url = "https://files.example.com/source.mov?ticket=authorized";
+    for (const local of [true, false]) {
+      const http = new ScriptedHttp(reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }), succeeded());
+      const upload = vi.fn(async () => [url]);
+      const { adapter } = adapterFor(selected, http, { uploadTemporaryVideo: upload });
+      await adapter.generate(request(selected, { source_media: [local ? input(role, "v") : { kind: role, url }] }), new AbortController().signal);
+      expect(http.requests[0]!.json).toMatchObject({ input: { media: [{ type: wire, url }] } });
+      expect(upload).toHaveBeenCalledTimes(Number(local));
+      expect(http.requests[0]!.headers).not.toHaveProperty("x-dashscope-ossresourceresolve");
+    }
+  });
+  it.each([
+    ["disabled","CONFIG_INVALID","configure"],["rate-limited","RATE_LIMITED","connect"],
+    ["capacity","QUOTA_EXCEEDED","connect"],["unavailable","UPSTREAM_UNAVAILABLE","connect"],
+  ] as const)("keeps beacon.host %s failures distinct before any provider submission", async (reason, code, phase) => {
+    const selected = model(R2V_MODEL_ID), http = new ScriptedHttp();
+    const { adapter, store } = adapterFor(selected, http, { uploadTemporaryVideo: async () => { throw new TemporaryVideoUploadError(reason); } });
+    await expect(adapter.generate(request(selected, {inputs:[input("reference_video","v")]}),new AbortController().signal))
+      .rejects.toMatchObject({ failure:{code,phase,detail:expect.stringContaining("beacon.host"),retryable:false} });
+    expect(http.requests).toHaveLength(0);
+    expect(store.events).toHaveLength(0);
+  });
+  it("fails before submission when a local reference requires an unconfigured temporary host", async () => {
+    const selected = model(R2V_MODEL_ID), http = new ScriptedHttp();
+    const { adapter } = adapterFor(selected, http, { disableTemporaryVideo: true });
+    await failure(adapter.generate(request(selected, { inputs: [input("reference_video", "v")] }), new AbortController().signal), "CONFIG_INVALID");
+    expect(http.requests).toHaveLength(0);
+  });
+  it("checks the whole inline budget before uploading the first clip", async () => {
+    const selected = model("wan2.7-videoedit");
+    const http = new ScriptedHttp();
+    const upload = vi.fn(async () => ["https://files.example.com/video.mp4"]);
+    const { resolver, opens } = resourcesWithMediaTypes({}, { image: 13 * 1024 * 1024 });
+    const { adapter } = adapterFor(selected, http, { resourceResolver: resolver, uploadTemporaryVideo: upload });
+    const images = Array.from({length: 4}, (_, index) => input("reference_image", "i", index));
+    await failure(adapter.generate(request(selected, { inputs: [input("first_clip", "v"), ...images] }),
+      new AbortController().signal), "CONFIG_INVALID");
+    expect(upload).not.toHaveBeenCalled();
+    expect(opens()).toBe(0);
+    expect(http.requests).toHaveLength(0);
+  });
+  it.each([
+    { returned: [] },
+    { returned: ["https://media.example.test/one.mp4", "https://media.example.test/two.mp4"] },
+  ])("refuses a temporary publication whose URL count differs from its grant count", async ({returned}) => {
+    const selected = model(R2V_MODEL_ID), http = new ScriptedHttp();
+    const {adapter} = adapterFor(selected, http, {uploadTemporaryVideo: async () => returned});
+    await failure(adapter.generate(request(selected, {inputs:[input("reference_video", "v")]}), new AbortController().signal), "CONFIG_INVALID");
+    expect(http.requests).toHaveLength(0);
+  });
+  it.each(["data:video/mp4;base64,AQ==","http://files.example.com/media.mp4","https://name:secret@files.example.com/media.mp4"])("refuses invalid temporary upload result %s", async unsafe => {
+    const selected = model(R2V_MODEL_ID), http = new ScriptedHttp();
+    const { adapter } = adapterFor(selected, http, { uploadTemporaryVideo: async () => [unsafe] });
+    await failure(adapter.generate(request(selected, { inputs: [input("reference_video", "v")] }), new AbortController().signal), "CONFIG_INVALID");
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it.each([
+    ["happywan", "cn-beijing"], ["happywan-prime", "cn-beijing"], ["happywan-prime-us", "us-east-1"],
+  ])("submits %s and polls its regional workspace", async (id, region) => {
+    const selected = listDashScopeModelDescriptors().find(item => item.model_id === id)!;
+    const origin = `https://ws-demo.${region}.maas.aliyuncs.com`;
+    const selectedProfile = { ...profile(selected), endpoint: { kind: "https" as const, origin, proxy: null } };
+    const [selectedBinding] = dashScopeCatalog(selectedProfile);
+    const http = new ScriptedHttp(reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }), succeeded());
+    const { adapter } = adapterFor(selected, http, { selectedBinding: selectedBinding!, selectedProfile });
+    await adapter.generate(request(selected, { parameters: { duration: 45 } }), new AbortController().signal);
+    expect(http.requests.map(item => [item.method, item.origin, item.path])).toEqual([
+      ["POST", origin, "/api/v1/services/aigc/video-generation/video-synthesis"],
+      ["GET", origin, "/api/v1/tasks/task-video-1"],
+    ]);
+    expect(http.requests[0]?.json).toMatchObject({ model: id, parameters: { duration: 45 } });
+    expect(() => adapterFor(selected, http, { selectedBinding: selectedBinding! })).toThrow();
+  });
+  it("sends a large HappyWan reference image through regional OSS", async () => {
+    const selected = listDashScopeModelDescriptors().find(item => item.model_id === "happywan")!;
+    const origin = "https://ws-demo.cn-beijing.maas.aliyuncs.com";
+    const selectedProfile = { ...profile(selected), endpoint: { kind: "https" as const, origin, proxy: null } };
+    const selectedBinding = dashScopeCatalog(selectedProfile)[0]!;
+    const oss = "https://dashscope-file-test.oss-cn-beijing.aliyuncs.com";
+    const http = new ScriptedHttp(
+      reply({ data: { upload_dir: "dashscope-instant/test", upload_host: oss, policy: "policy", signature: "signature",
+        oss_access_key_id: "access", max_file_size_mb: 32, x_oss_object_acl: "private", x_oss_forbid_overwrite: "true" } }),
+      reply({}), reply({ output: { task_id: "task-video-1", task_status: "PENDING" } }), succeeded(),
+    );
+    const { resolver } = resourcesWithMediaTypes({}, { image: 9 * 1024 * 1024 });
+    const upload = vi.fn(async () => ["https://files.example.com/video.mp4"]);
+    const { adapter } = adapterFor(selected, http, { selectedBinding, selectedProfile, resourceResolver: resolver, uploadTemporaryVideo: upload });
+    await adapter.generate(request(selected, { inputs: [input("reference_image", "i")] }), new AbortController().signal);
+    expect(http.requests.map(item => [item.method, item.origin])).toEqual([["GET", origin], ["POST", oss], ["POST", origin], ["GET", origin]]);
+    expect(http.requests[2]?.json).toMatchObject({ input: { media: [{ type: "reference_image", url: expect.stringMatching(/^oss:/u) }] } });
+    expect(upload).not.toHaveBeenCalled();
+  });
   it.each([
     ["wan2.7-i2v", I2V_MODEL_ID, ["first_frame"]],
     ["wan2.7-r2v", R2V_MODEL_ID, ["reference_image"]],
@@ -1073,7 +1192,7 @@ describe("DashScope Video adapter", () => {
       [input("first_clip", "v", 0)],
       { video: "video/quicktime" },
       {
-        media: [{ type: "video", url: "data:video/quicktime;base64,AQ==" }],
+        media: [{ type: "video", url: "https://files.example.com/fixture-video" }],
         prompt: "motion",
       },
     ],
@@ -1247,7 +1366,7 @@ describe("DashScope Video adapter", () => {
           {
             reference_voice: "data:audio/wav;base64,Aw==",
             type: "reference_video",
-            url: "data:video/mp4;base64,Ag==",
+            url: "https://files.example.com/fixture-video",
           },
         ],
         prompt: "motion",
@@ -1339,7 +1458,7 @@ describe("DashScope Video adapter", () => {
     expect(http.requests[0]!.json).toEqual({
       input: {
         media: [
-          { type: "video", url: "data:video/mp4;base64,Ag==" },
+          { type: "video", url: "https://files.example.com/fixture-video" },
           { type: "reference_image", url: "data:image/png;base64,AQ==" },
           { type: "reference_image", url: "data:image/png;base64,AQ==" },
           { type: "reference_image", url: "data:image/png;base64,AQ==" },
@@ -1373,7 +1492,7 @@ describe("DashScope Video adapter", () => {
     expect(http.requests[0]!.json).toMatchObject({
       input: {
         media: [
-          { type: "first_clip", url: "data:video/mp4;base64,Ag==" },
+          { type: "first_clip", url: "https://files.example.com/fixture-video" },
           { type: "last_frame", url: "data:image/png;base64,AQ==" },
         ],
       },
@@ -1566,10 +1685,10 @@ describe("DashScope Video adapter", () => {
     expect(http.requests).toHaveLength(0);
   });
 
-  it("rejects a data-URL input over the shared decoded-byte budget before opening it", async () => {
+  it("rejects a video over its document upload limit before opening it", async () => {
     const selectedModel = model("wan2.7-videoedit");
     let opened = false;
-    const tooLarge = 20 * 1024 * 1024 + 1;
+    const tooLarge = 100 * 1024 * 1024 + 1;
     const resolver: DirectMediaResourceResolver = {
       async resolve() {
         return {

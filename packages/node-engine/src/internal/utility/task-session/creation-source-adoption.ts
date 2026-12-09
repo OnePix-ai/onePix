@@ -197,4 +197,5 @@ export async function verifyCreationSourceTask(root:string,tasksRoot:string|unde
  // The stream verifies the held file, byte count and digest when exhausted.
  if ("chunks" in resource) for await (const _ of resource.chunks) { signal.throwIfAborted(); }
  signal.throwIfAborted();
+ return { mediaType:resource.mediaType, size:resource.size };
 }

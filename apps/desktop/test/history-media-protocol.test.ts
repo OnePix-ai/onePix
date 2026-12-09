@@ -51,7 +51,7 @@ function descriptor(
     digest: createHash("sha256").update(bytes).digest("hex"),
     media_type: mediaType,
     path,
-    purpose: mediaType === "video/mp4" ? "final_playback" : "frame_preview",
+    purpose: mediaType.startsWith("video/") ? "final_playback" : "frame_preview",
     schema_version: 1,
     size: bytes.byteLength,
     task_id: TASK_ID,
@@ -87,7 +87,7 @@ describe("History media protocol", () => {
       JSON.stringify({
         artifacts: [{
           created_at: "2026-08-04T10:00:00.000Z",
-          kind: value.media_type === "video/mp4" ? "video" : "image",
+          kind: value.media_type.startsWith("video/") ? "video" : "image",
           path: value.path,
           schema_version: 1,
           sha256: value.digest,
@@ -116,6 +116,7 @@ describe("History media protocol", () => {
 
   it.each([
     ["video/mp4", "final/video.mp4", MP4, "mp4"],
+    ["video/quicktime", "video/final.mov", Buffer.from("0000001866747970717420200000000071742020", "hex"), "mov"],
     ["image/png", "frames/000/frame.png", PNG, "png"],
     ["image/jpeg", "frames/000/frame.jpg", JPEG, "jpg"],
     ["image/webp", "frames/000/frame.webp", WEBP, "webp"],

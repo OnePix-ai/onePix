@@ -1,4 +1,4 @@
-import { assertCreationContinuityGraph,requireVideoCreationDocument } from "@onepix/domain";
+import { supportsQwenVisionVideo, videoSourceImportPolicy, type ResourceRef, assertCreationContinuityGraph,requireVideoCreationDocument } from "@onepix/domain";
 import {materializeProducedSource} from "./pipeline-produced-source.js";
 import {copyContinuityResource,verifyContinuityResource} from "./continuity-resource.js";
 import {createHash} from "node:crypto";
@@ -8,7 +8,7 @@ import { assertContinuityAuthoring, creationWorkSourceSelectorSchema, assertOrig
 import { artifactRefSchema, historyJsonValueSchema, pipelineRequestSchema, relativeArtifactPathSchema } from "@onepix/domain";
 import { normalizedProbeSchema } from "@onepix/media";
 import { FfmpegMediaExecutor } from "@onepix/media/node";
-import { FilePipelineSourceStore } from "@onepix/persistence";
+import { FilePipelineSourceStore, MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 import type { FullPipelineMaterializeRequest, FullPipelineMaterializedSource } from "@onepix/pipelines";
 import { compositionDigest, verifiedCompositionBytes } from "../media/creation-composition-authority.js";
 import type { DesktopPipelineRunCompositionPortOptions } from "./full-pipeline-port.js";
@@ -19,6 +19,19 @@ const same = (a: unknown, b: unknown) => canonicalCreationValue(a) === canonical
 export class DesktopPipelineSourceOwner {
   readonly #store: FilePipelineSourceStore;
   constructor(readonly options: DesktopPipelineRunCompositionPortOptions) { this.#store = new FilePipelineSourceStore(options.root); }
+  async #largeVisionVideo(input: ReturnType<typeof standardInputSchema.parse> | ReturnType<typeof assetBasedInputSchema.parse>, ref: ResourceRef, kind: string, signal: AbortSignal) {
+    if (kind !== "video" || !("assets" in input) || !supportsQwenVisionVideo(input.analysis_selection) ||
+        !input.assets.some(asset => asset.kind === "video" && same(asset.resource, ref)) ||
+        !this.options.resources.snapshotStream) return undefined;
+    const stream = await this.options.resources.snapshotStream(ref, signal);
+    if (stream.size <= MAX_TASK_RESOURCE_BYTES) return undefined;
+    const policy = videoSourceImportPolicy("qwen-vision", "video")!;
+    if (stream.sha256 !== ref.digest || stream.size > policy.maxBytes || !policy.mediaTypes.some(mime => mime === stream.mediaType)) {
+      throw Error("pipeline_source_media_type_unsupported");
+    }
+    return stream;
+  }
+
   /** Read only: reject unavailable original inputs before rendering or generation begins. */
   async preflight(taskId: string, request: import("@onepix/domain").PipelineRequestV1, signal: AbortSignal) {
     signal.throwIfAborted();
@@ -67,6 +80,12 @@ export class DesktopPipelineSourceOwner {
     for (const source of local) {
       signal.throwIfAborted();
       if (source.ref.task_id !== taskId) throw Error("pipeline_source_resource_task_mismatch");
+      const stream = await this.#largeVisionVideo(input, source.ref, source.kind, signal);
+      if (stream) {
+        if (await this.options.temporaryVideoHostingEnabled?.() !== true) throw Error("pipeline_source_hosting_disabled");
+        for await (const _chunk of stream.chunks) signal.throwIfAborted();
+        continue;
+      }
       const value = await this.options.resources.resolve(source.ref, signal);
       if (!value.mediaType.startsWith(`${source.kind}/`) || !supported.has(value.mediaType)) throw Error("pipeline_source_media_type_unsupported");
     }
@@ -108,9 +127,16 @@ export class DesktopPipelineSourceOwner {
         (workspace!.project_id?"project":"global")!==original.parent.scope||workspace!.project_id!==original.parent.project_id)throw Error("pipeline_source_original_creation_mismatch");
     };
     await revalidate();
-    const source=await this.options.resources.resolve(selection.ref,signal),extension=owner.source.media_type==="video/mp4"?"mp4":owner.source.media_type==="video/quicktime"?"mov":undefined;
-    if(!extension||!same(source.reference,selection.ref)||source.mediaType!==owner.source.media_type||source.displayName!==owner.source.display_name||source.size!==owner.source.size||source.bytes.length!==source.size||
-      createHash("sha256").update(source.bytes).digest("hex")!==selection.ref.digest||owner.intended.path!==`assets/${owner.intended.artifact.id}.${extension}`)throw Error("pipeline_source_completed_bytes_mismatch");
+    const input = owner.run.pipeline_id === "asset-based" ? assetBasedInputSchema.parse(owner.request.input) : standardInputSchema.parse(owner.request.input);
+    const stream = await this.#largeVisionVideo(input, selection.ref, "video", signal);
+    const source = stream ?? await this.options.resources.resolve(selection.ref, signal);
+    const extension = owner.source.media_type === "video/mp4" ? "mp4" : owner.source.media_type === "video/quicktime" ? "mov" : undefined;
+    if (!extension || source.mediaType !== owner.source.media_type || source.displayName !== owner.source.display_name || source.size !== owner.source.size ||
+        owner.intended.path !== `assets/${owner.intended.artifact.id}.${extension}`) throw Error("pipeline_source_completed_bytes_mismatch");
+    if ("chunks" in source) {
+      for await (const _chunk of source.chunks) signal.throwIfAborted();
+    } else if (!same(source.reference,selection.ref) || source.bytes.length !== source.size ||
+        createHash("sha256").update(source.bytes).digest("hex") !== selection.ref.digest) throw Error("pipeline_source_completed_bytes_mismatch");
     await verifiedCompositionBytes(this.options.artifacts,publication.artifact,publication.record,signal);
     await revalidate();
     const current=await this.#store.get(owner.id),published=await this.#store.publication(owner.id);
@@ -205,13 +231,17 @@ export class DesktopPipelineSourceOwner {
       }
       return {artifact:published.artifact,path:published.record.path,size:published.record.size,source_receipt:published.source_receipt,...(published.generation_resource?{generation_resource:published.generation_resource}:{}),probe:published.probe===null?null:normalizedProbeSchema.parse(published.probe)};
     }
-    let bytes: Uint8Array, extension: string, source;
+    let bytes: Uint8Array | undefined, extension: string, source;
+    let videoStream: Awaited<ReturnType<NonNullable<typeof this.options.resources.snapshotStream>>> | undefined;
     if (selection.kind === "task-resource") {
       if (selection.ref.task_id !== run.task_id) throw Error("pipeline_source_resource_task_mismatch");
-      const value = await this.options.resources.resolve(selection.ref, signal);
+      videoStream = await this.#largeVisionVideo(input, selection.ref, raw.kind, signal);
+      if (videoStream && !previous && await this.options.temporaryVideoHostingEnabled?.() !== true) throw Error("pipeline_source_hosting_disabled");
+      const value = videoStream ?? await this.options.resources.resolve(selection.ref, signal);
       const extensions: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "video/mp4": "mp4", "video/quicktime": "mov", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav", "audio/mp4": "m4a" };
       if (!value.mediaType.startsWith(`${raw.kind}/`) || !extensions[value.mediaType]) throw Error("pipeline_source_media_type_unsupported");
-      bytes = value.bytes; extension = extensions[value.mediaType]!;
+      if ("bytes" in value) bytes = value.bytes;
+      extension = extensions[value.mediaType]!;
       source = { kind: "task-resource" as const, ref: selection.ref, display_name: value.displayName, media_type: value.mediaType, size: value.size };
     } else if (selection.kind === "creation-artifact") {
       if (!this.options.creationAuthority?.readOriginalSource) throw Error("pipeline_source_creation_reader_required");
@@ -245,12 +275,22 @@ export class DesktopPipelineSourceOwner {
     if (!admitted.created) {
       copied = (await this.options.artifacts.list(run.task_id)).find(record => record.path === intended.path);
       if (!copied) throw Error("pipeline_source_materialization_unknown");
-      if (copied.size !== bytes.byteLength || createHash("sha256").update(bytes).digest("hex") !== artifact.digest) throw Error("pipeline_source_original_proof_changed");
+      if (videoStream) {
+        if (copied.size !== videoStream.size) throw Error("pipeline_source_original_proof_changed");
+        for await (const _chunk of videoStream.chunks) signal.throwIfAborted();
+      } else if (!bytes || copied.size !== bytes.byteLength || createHash("sha256").update(bytes).digest("hex") !== artifact.digest) {
+        throw Error("pipeline_source_original_proof_changed");
+      }
       await verifiedCompositionBytes(this.options.artifacts, artifact, copied, signal);
     }
     await revalidate();
     // An existing immutable artifact is verified in place and only its matching pending marker is settled.
-    const record = await this.options.artifacts.put({ task_id: run.task_id, kind: raw.kind, path: intended.path, bytes });
+    const publish = { task_id: run.task_id, kind: raw.kind, path: intended.path };
+    const record = videoStream && this.options.artifacts.putStream
+      ? await this.options.artifacts.putStream({ ...publish, size: videoStream.size, sha256: videoStream.sha256, chunks: videoStream.chunks, admit: async () => signal.throwIfAborted() })
+      : bytes && await this.options.artifacts.put({ ...publish, bytes });
+    if (!record) throw Error("pipeline_source_stream_unavailable");
+    if (videoStream) await revalidate();
     if (copied && !same(record, copied)) throw Error("pipeline_source_publication_owner_mismatch");
     await verifiedCompositionBytes(this.options.artifacts, artifact, record, signal);
     const executor = new FfmpegMediaExecutor({ artifactStore: this.options.artifacts, runtime: this.options.runtime, utilityRoot: this.options.utilityRoot, inputBytes: { resolve: async ref => same(ref, artifact) ? verifiedCompositionBytes(this.options.artifacts, artifact, record, signal) : undefined } });
@@ -262,7 +302,7 @@ export class DesktopPipelineSourceOwner {
       const original=await this.options.creationAuthority!.readOriginalSource!(selection,signal);
       if(source.kind!=="creation-artifact"||!same(original.record,source.record)||!same(original.provenance,source.provenance))throw Error("pipeline_source_original_proof_changed");
     }
-    const generation_resource=selection.kind==="creation-artifact"&&selection.target.role==="continuity"?await copyContinuityResource(this.options.resources,artifact,bytes,extension,revalidate,signal):undefined;
+    const generation_resource=selection.kind==="creation-artifact"&&selection.target.role==="continuity"?await copyContinuityResource(this.options.resources,artifact,bytes!,extension,revalidate,signal):undefined;
     await revalidate();
     const source_receipt = await this.options.resources.putJson(run.task_id, { schema_version: 1, kind: "pipeline-source", id, owner_digest: compositionDigest(owner) }, signal);
     await this.#store.publish({ schema_version: 1, id, owner_digest: compositionDigest(owner), artifact, record, source_receipt, ...(generation_resource?{generation_resource}:{}), probe: probe === null ? null : historyJsonValueSchema.parse(probe) });

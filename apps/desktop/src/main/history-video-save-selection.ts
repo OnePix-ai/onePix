@@ -17,14 +17,13 @@ export interface HistoryVideoSaveSelection {
 export async function resolveHistoryVideoSaveSelection(
   filePath: string,
   inspector: HistoryVideoSaveDestinationInspector,
+  extension: "mp4" | "mov" = "mp4",
 ): Promise<HistoryVideoSaveSelection> {
   if (filePath.length === 0 || filePath.includes("\0")) {
     throw new TypeError("Invalid history video destination");
   }
-  const suffix = filePath.match(/(?:\.mp4)+$/iu)?.[0];
-  const destinationPath = normalize(suffix === undefined
-    ? `${filePath}.mp4`
-    : `${filePath.slice(0, -suffix.length)}.mp4`);
+  const stem = filePath.replace(/(?:\.(?:mp4|mov))+$/iu, "");
+  const destinationPath = normalize(`${stem}.${extension}`);
   let replace = false;
   try {
     const metadata = await inspector.lstat(destinationPath);

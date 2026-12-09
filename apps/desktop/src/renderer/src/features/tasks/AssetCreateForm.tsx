@@ -10,6 +10,7 @@ import type {
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
+  supportsQwenVisionVideo,
   templateBundleRefSchema,
   type TaskId,
   type TaskCreationDraftV1,
@@ -267,7 +268,7 @@ export function AssetCreateForm({
     const generation = ++importGeneration.current;
     setError(undefined);
     try {
-      const selected = await api.resource.selectAssets(taskId);
+      const selected = await api.resource.selectAssets(taskId, ...(analysisSelection && supportsQwenVisionVideo(analysisSelection) ? [analysisSelection] as const : []));
       if (
         !mounted.current ||
         generation !== importGeneration.current ||
@@ -281,7 +282,7 @@ export function AssetCreateForm({
         setError("tasks.assets.error.import");
       }
     }
-  }, [active, api, preparedTaskId]);
+  }, [active, analysisSelection, api, preparedTaskId]);
 
   const submit = async (): Promise<void> => {
     if (

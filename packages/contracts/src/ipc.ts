@@ -337,6 +337,8 @@ const projectFileRequestSchema = z.object({
   scope: workspaceFileScopeSchema,
 }).strict();
 const projectFileReferenceRequestSchema = projectFileRequestSchema.extend({
+  analysis_selection: capabilitySelectionSchema.optional(),
+  purpose: z.enum(["happywan","wan-video","seedance-video"]).optional(),
   task_id: taskIdSchema,
 }).strict();
 const projectFileCreationReferenceRequestSchema=projectFileRequestSchema.extend({node_id:projectFileNodeSchema.shape.node_id.nullable(),task_session_id:taskSessionIdSchema.optional()}).strict();
@@ -372,7 +374,10 @@ const batchEventSchema = z.object({
     });
   }
 });
-const settingsSchema = z.record(z.string(), z.json());
+const settingsSchema = z.record(z.string(), z.json()).refine(
+  settings => !Object.hasOwn(settings, "beacon_enabled") || typeof settings.beacon_enabled === "boolean",
+  { path: ["beacon_enabled"], message: "Temporary video hosting requires a boolean preference" },
+);
 const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
   if (hasSensitiveSettingKey(settings)) {
     context.addIssue({
@@ -782,7 +787,7 @@ const taskStartRequestSchema = z
   })
   .strict();
 const resourceSelectRequestSchema = z
-  .object({ kind: z.enum(["audio", "image", "video"]), task_id: taskIdSchema })
+  .object({ kind: z.enum(["audio", "image", "video"]), task_id: taskIdSchema, purpose: z.enum(["happywan","wan-video","seedance-video"]).optional() })
   .strict();
 const resourceSelectValueSchema = z.union([
   emptyValueSchema,
@@ -1350,7 +1355,7 @@ const coreIpcContract = {
     response: responseSchema(resourceSelectValueSchema),
   },
   [ipcChannels.resourceSelectAssets]: {
-    request: taskRequestSchema,
+    request: taskRequestSchema.extend({ analysis_selection: capabilitySelectionSchema.optional() }),
     response: responseSchema(resourceSelectAssetsValueSchema),
   },
   [ipcChannels.resourceSelectImages]: {

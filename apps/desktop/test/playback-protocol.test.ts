@@ -100,6 +100,22 @@ describe("Renderer playback protocol", () => {
 
   const url = `onepix-media://${playbackId}/${digest}.mp4`;
 
+  it("streams a MOV as QuickTime and binds its URL suffix to the verified container", async () => {
+    const bytes = Buffer.from("0000001466747970717420200000000071742020", "hex");
+    const path = "final/video.mov";
+    const movDigest = createHash("sha256").update(bytes).digest("hex");
+    await writeArtifact(bytes, { path, sha256: movDigest, size: bytes.length });
+    await writeFile(join(tasksRoot, taskId, path), bytes);
+    const registry = await createPlaybackAccessRegistry(tasksRoot);
+    const { playback } = await registry.authorize({ ...artifact, digest: movDigest }, path, bytes.length, taskId);
+    const handler = createPlaybackProtocolHandler({ registry });
+    expect(playback.media_type).toBe("video/quicktime");
+    const result = await handler({ method: "GET", url: playback.url });
+    expect(result.headers.get("content-type")).toBe("video/quicktime");
+    expect(Buffer.from(await result.arrayBuffer())).toEqual(bytes);
+    expect((await handler({ method: "GET", url: playback.url.replace(/\.mov$/u, ".mp4") })).status).toBe(404);
+  });
+
   it("returns an opaque access and exact short-lived MP4 PlaybackRef", async () => {
     const current = await setup();
 

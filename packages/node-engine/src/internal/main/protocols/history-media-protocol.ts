@@ -12,6 +12,8 @@ import {
 } from "@onepix/contracts";
 import {
   artifactRecordSchema,
+  previewMediaExtensions,
+  videoTypeFromSignature,
   type ArtifactRecord,
 } from "@onepix/domain";
 import { MAX_ARTIFACT_BYTES } from "@onepix/persistence";
@@ -595,7 +597,7 @@ function matchingManifestRecord(
   const matches = records.filter((record) => record.path === descriptor.path);
   if (matches.length !== 1) throw denied();
   const record = matches[0]!;
-  const expectedKind = descriptor.media_type === "video/mp4" ? "video" : "image";
+  const expectedKind = descriptor.media_type.startsWith("video/") ? "video" : "image";
   if (
     record.task_id !== descriptor.task_id ||
     record.kind !== expectedKind ||
@@ -649,7 +651,7 @@ function parseHistoryMediaUrl(value: string): ParsedHistoryMediaUrl {
     return { status: "malformed" };
   }
   if (!historyMediaIdPattern.test(parsed.hostname)) return { status: "not-found" };
-  const match = /^([a-f0-9]{64})\.(jpg|mp4|png|webp)$/u.exec(segments[0]!);
+  const match = /^([a-f0-9]{64})\.(jpg|mov|mp4|png|webp)$/u.exec(segments[0]!);
   if (match?.[1] === undefined || match[2] === undefined) {
     return { status: "not-found" };
   }
@@ -731,9 +733,8 @@ function hasMediaSignature(
 ): boolean {
   switch (mediaType) {
     case "video/mp4":
-      return bytes.byteLength >= 12 &&
-        bytes[4] === 102 && bytes[5] === 116 &&
-        bytes[6] === 121 && bytes[7] === 112;
+    case "video/quicktime":
+      return videoTypeFromSignature(bytes) === mediaType;
     case "image/png":
       return bytes.byteLength >= 8 &&
         [137, 80, 78, 71, 13, 10, 26, 10]
@@ -774,12 +775,7 @@ async function readExact(
 }
 
 function extensionFor(mediaType: HistoryMediaDescriptorV1["media_type"]): string {
-  switch (mediaType) {
-    case "image/jpeg": return "jpg";
-    case "image/png": return "png";
-    case "image/webp": return "webp";
-    case "video/mp4": return "mp4";
-  }
+  return previewMediaExtensions[mediaType];
 }
 
 function extensionOf(path: string): string {

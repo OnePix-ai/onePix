@@ -685,6 +685,22 @@ it("places the localized provider heading in the add-provider row", async () => 
   expect(screen.getAllByRole("heading", { name: /^服务商$/u })).toEqual([heading]);
 });
 
+it("saves an official HappyWan workspace URL in the ordinary Bailian provider form", async () => {
+  const template = providerTemplateById("dashscope-media") as RendererProviderTemplate;
+  const fixture = harness([], [template]);
+  render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
+  const form = screen.getByRole("form", {name: "Add provider"});
+  const origin = within(form).getByLabelText("Base URL");
+  expect(within(form).getByText(/HappyWan requires the dedicated workspace URL/)).toBeTruthy();
+  await userEvent.clear(origin);
+  await userEvent.type(origin, "https://llm-myspace.cn-beijing.maas.aliyuncs.com");
+  await userEvent.click(within(form).getByRole("button", {name: "Create provider"}));
+  expect(fixture.create).toHaveBeenCalledWith(expect.objectContaining({
+    template_id: "dashscope-media", endpoint: {origin: "https://llm-myspace.cn-beijing.maas.aliyuncs.com"},
+  }));
+});
+
 describe("ProviderSettings Ark Agent Plan", () => {
   function planFixture(overrides: Partial<RendererProviderProfile> = {}) {
     const template = providerTemplateById("volcengine-agent-plan") as RendererProviderTemplate;

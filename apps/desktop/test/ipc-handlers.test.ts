@@ -1117,11 +1117,11 @@ const HISTORY_VIDEO_SAVE_RESULT = historyVideoSaveResultSchema.parse({
 function historyReference(
   descriptor: HistoryMediaDescriptorV1,
 ) {
-  const video = descriptor.media_type === "video/mp4";
+  const video = descriptor.media_type.startsWith("video/");
   const id = video
     ? "history_media_01j00000000000000000000000"
     : "history_media_01j00000000000000000000001";
-  const extension = video ? "mp4" : "png";
+  const extension = descriptor.path.split(".").at(-1);
   return historyMediaRefSchema.parse({
     digest: descriptor.digest,
     expires_at: "2026-07-12T00:05:00.000Z",
@@ -1426,8 +1426,8 @@ function createHarness(options: {
           schema_version: 1 as const,
         };
       },
-      async referenceFile(scope, nodeId, taskId) {
-        effects.projectCalls.push({ method: "referenceFile", values: [scope, nodeId, taskId] });
+      async referenceFile(scope, nodeId, taskId, purpose) {
+        effects.projectCalls.push({ method: "referenceFile", values: [scope, nodeId, taskId, ...(purpose ? [purpose] : [])] });
         return { display_name: "clip.mp4", resource: PREPARED_VIDEO_RESOURCE };
       },
       async referenceFileForAgentOwned(scope, nodeId) {
@@ -1860,6 +1860,13 @@ function handlerFor(harness: ReturnType<typeof createHarness>, channel: string):
 }
 
 describe("resolveHistoryVideoSaveSelection", () => {
+  it("normalizes the selected name to the authoritative MOV container", async () => {
+    const path = join(tmpdir(), "onepix-video.mov.mp4");
+    const inspector = { async lstat() { throw Object.assign(new Error("missing"), { code: "ENOENT" }); } };
+    expect(await resolveHistoryVideoSaveSelection(path, inspector, "mov")).toEqual({
+      destinationPath: join(tmpdir(), "onepix-video.mov"), replace: false,
+    });
+  });
   it("normalizes exactly one MP4 suffix and preserves no-replace selection", async () => {
     const inspected: string[] = [];
     const inspector = {
@@ -2154,6 +2161,17 @@ describe("registerIpcHandlers", () => {
     },
   );
 
+  it("authorizes the optional HappyWan last frame as a JPEG reference", async () => {
+    const harness = createHarness({ ready: true });
+    const frame = { ...HISTORY_FRAME_DESCRIPTOR, media_type: "image/jpeg" as const, path: `media/art_${"f".repeat(26)}.jpg` };
+    harness.dependencies.historyUtility.get = async () => ({ ...HISTORY_UTILITY_DETAIL, last_frame: frame });
+    registerIpcHandlers(harness.dependencies);
+    const result = await handlerFor(harness, ipcChannels.historyGet)(harness.event, { task_id: HISTORY_TASK_ID });
+    expect(result).toMatchObject({ ok: true, value: { last_frame: historyReference(frame) } });
+    expect(harness.effects.historyAuthorizations).toContainEqual(frame);
+    expect(JSON.stringify(result)).not.toContain(frame.path);
+  });
+
   it("lists history and atomically authorizes every detail media descriptor", async () => {
     const harness = createHarness({ ready: true });
     registerIpcHandlers(harness.dependencies);
@@ -2440,6 +2458,20 @@ describe("registerIpcHandlers", () => {
     );
     expect(rejected).toMatchObject({ ok: false });
     expect(JSON.stringify(rejected)).not.toContain("/Users/example");
+  });
+
+  it("selects a MOV destination from the stored final artifact before authorizing the save", async () => {
+    const harness = createHarness({ ready: true });
+    harness.dependencies.historyUtility.get = async () => ({
+      ...HISTORY_UTILITY_DETAIL, final_media: { ...HISTORY_FINAL_DESCRIPTOR, media_type: "video/quicktime", path: "video/final.mov" },
+    });
+    const select = vi.fn(async () => ({ destinationPath: "/Users/example/film.mov", replace: false }));
+    harness.dependencies.historyVideoSave.select = select;
+    harness.dependencies.historyUtility.saveVideo = async () => ({ schema_version: 1, display_name: "film.mov", status: "saved" });
+    registerIpcHandlers(harness.dependencies);
+    const result = await handlerFor(harness, ipcChannels.historySaveVideo)(harness.event, { task_id: HISTORY_TASK_ID });
+    expect(result).toMatchObject({ ok: true, value: { display_name: "film.mov" } });
+    expect(select).toHaveBeenCalledWith(HISTORY_TASK_ID, expect.any(AbortSignal), "mov");
   });
 
   it("aborts an in-flight final video save when its sender is lost", async () => {
@@ -3872,6 +3904,25 @@ describe("registerIpcHandlers", () => {
     harness.utility.emit({ type: "late.invalid" });
     await settleIpc();
     expect(trace).not.toContain("workspace:rollback");
+  });
+
+  it.each([
+    ["dashscope", "qwen3.8-max", true, "qwen-vision"],
+    ["aliyun-token-plan", "qwen3.7-plus", true, "qwen-vision"],
+    ["aliyun-token-plan", "qwen3.7-plus", false, undefined],
+    ["aliyun-token-plan", "qwen3.7-max", true, undefined],
+  ] as const)("scopes the asset picker grant to the selected %s %s and beacon.host consent %s", async (provider_id, model_id, enabled, expected) => {
+    const harness = createHarness({ready:true});
+    const select = vi.spyOn(harness.dependencies.resourceImport, "selectAssets");
+    vi.spyOn(harness.dependencies.settingsService, "get").mockResolvedValue({beacon_enabled:enabled});
+    registerIpcHandlers(harness.dependencies);
+    await handlerFor(harness, ipcChannels.taskPrepare)(harness.event, {});
+    const response = await handlerFor(harness, ipcChannels.resourceSelectAssets)(harness.event, {
+      task_id:"task_1", analysis_selection:{provider_id, model_id, profile_id:"provider_profile_01j00000000000000000000000"},
+    });
+    expect(response).toMatchObject({ok:true});
+    expect(select.mock.calls).toHaveLength(1);
+    expect(select.mock.calls[0]?.at(2)).toBe(expected);
   });
 
   it("imports opaque visual assets under the same prepared-task lease", async () => {
@@ -5396,6 +5447,9 @@ describe("registerIpcHandlers", () => {
       method: "referenceFile",
       values: [request.scope, PROJECT_NODE_ID, "task_1"],
     }]);
+    await expect(handlerFor(harness, ipcChannels.projectFileReference)(harness.event, {...request,purpose:"wan-video"}))
+      .resolves.toMatchObject({ok:true,value:{resource:PREPARED_VIDEO_RESOURCE}});
+    expect(harness.effects.projectCalls.at(-1)).toEqual({method:"referenceFile",values:[request.scope,PROJECT_NODE_ID,"task_1","wan-video"]});
   });
 
   it("preserves only sanitized project conflict codes across IPC", async () => {

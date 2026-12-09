@@ -1,7 +1,20 @@
+import { temporaryVideoUploadFailures } from "@onepix/model-ports/temporary-video-upload-failures";
 import type { OnePixErrorRecord } from "@onepix/domain";
 import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
 import type { TaskConversationFailure } from "./task-conversation-turns.js";
+
+const uploadMessages = new Map<string, MessageKey>([
+  [temporaryVideoUploadFailures.disabled.detail, "tasks.activity.beacon.disabled"],
+  [temporaryVideoUploadFailures["rate-limited"].detail, "tasks.activity.beacon.limited"],
+  [temporaryVideoUploadFailures.capacity.detail, "tasks.activity.beacon.capacity"],
+  [temporaryVideoUploadFailures.unavailable.detail, "tasks.activity.beacon.unavailable"],
+]);
+
+export function formatTaskErrorMessage(message: string, t: Translate): string {
+  const key = uploadMessages.get(message);
+  return key === undefined ? message : t(key);
+}
 
 const reasons: Readonly<Record<string, MessageKey>> = {
   creation_model_authorization_denied: "taskSession.failure.reason.creationModelAuthorizationDenied",

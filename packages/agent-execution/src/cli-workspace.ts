@@ -1,6 +1,7 @@
 import { workspaceRelativePathSchema } from "@onepix/agent-contracts";
 import { taskWorkspaceSelectionSchema, workspaceFileScopeSchema } from "@onepix/contracts";
 import { artifactRefSchema, sha256Schema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
+import { capabilitySelectionSchema } from "@onepix/application";
 import { z } from "zod";
 
 const version = z.literal(1);
@@ -31,6 +32,8 @@ export const creationCliWorkspaceSchemas = {
       task_id: taskIdSchema,
       workspace: taskWorkspaceSelectionSchema,
       expected_sha256: sha256Schema.optional(),
+      analysis_selection: capabilitySelectionSchema.optional().describe("Selected asset-analysis model for a local video. With beacon.host enabled, supported Qwen models accept MP4/MOV up to 128 MiB."),
+      purpose: z.enum(["happywan","wan-video","seedance-video"]).optional().describe("Import HappyWan media, a Wan 2.7/3.0 source clip, or a Seedance source video within its file limit."),
     }).strict(),
     z.object({
       ...scopedFile,

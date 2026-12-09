@@ -115,7 +115,19 @@ export interface DirectMediaResolvedResource {
   readonly size: number;
 }
 
+/** Publishes the selected videos for one model request and returns their URLs in input order. */
+export type TemporaryVideoUpload = (resources: readonly DirectMediaResolvedResource[], signal: AbortSignal) => Promise<readonly string[]>;
+
 export interface DirectMediaResourceResolver {
+  resolveVideoUpload?(
+    request: DirectMediaResourceResolutionRequest,
+    signal: AbortSignal,
+  ): Promise<DirectMediaResolvedResource>;
+  /** Optional large-file path backed by verified, repeatable task-owned streams. */
+  resolveHappyWan?(
+    request: DirectMediaResourceResolutionRequest,
+    signal: AbortSignal,
+  ): Promise<DirectMediaResolvedResource>;
   resolve(
     request: DirectMediaResourceResolutionRequest,
     signal: AbortSignal,
@@ -141,6 +153,7 @@ const imageMaterializedResultSchema = z.object({
 });
 
 const videoMaterializedResultSchema = z.object({
+  last_frame: generationArtifactRefSchema.optional(),
   reported_model_id: reportedModelIdSchema,
   artifact: generationArtifactRefSchema,
   duration_seconds: z.number().finite().positive(),
@@ -150,6 +163,9 @@ const videoMaterializedResultSchema = z.object({
   task_id: generationTaskIdSchema,
   width: dimensionSchema,
 }).strict().superRefine((value, context) => {
+  if (value.last_frame && (value.last_frame.kind !== "image" || value.last_frame.task_id !== value.task_id || value.last_frame.id === value.artifact.id)) {
+    context.addIssue({ code: "custom", path: ["last_frame"], message: "Invalid last-frame artifact" });
+  }
   if (value.artifact.kind !== "video") {
     context.addIssue({ code: "custom", message: "Expected a video artifact", path: ["artifact", "kind"] });
   }

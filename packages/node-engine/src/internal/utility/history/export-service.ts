@@ -14,6 +14,7 @@ import type { FileHandle } from "node:fs/promises";
 import {
   basename,
   dirname,
+  extname,
   isAbsolute,
   join,
   relative,
@@ -38,7 +39,7 @@ import {
 } from "@onepix/persistence";
 import { ZipFile } from "yazl";
 
-import { resolveHistoryFinalVideoArtifact } from "./project-history.js";
+import { resolveHistoryOutputArtifacts } from "./project-history.js";
 
 export const MAX_HISTORY_EXPORT_BYTES = 2 * 1_024 * 1_024 * 1_024;
 
@@ -189,11 +190,17 @@ async function createArchiveEntries(
   addBuffer("run.json", bundle.run);
   if (bundle.storyboard !== undefined) addBuffer("storyboard.json", bundle.storyboard);
 
-  const finalArtifact = resolveHistoryFinalVideoArtifact(bundle);
+  const { video: finalArtifact, last_frame: lastFrame } = resolveHistoryOutputArtifacts(bundle);
   if (finalArtifact !== undefined) {
-    await addVerifiedSource(entries, taskRoot, finalArtifact.path, "final.mp4", {
+    await addVerifiedSource(entries, taskRoot, finalArtifact.path, `final${extname(finalArtifact.path).toLowerCase()}`, {
       digest: finalArtifact.sha256,
       size: finalArtifact.size,
+    }, signal);
+  }
+  if (lastFrame) {
+    await addVerifiedSource(entries, taskRoot, lastFrame.path, "last-frame.jpg", {
+      digest: lastFrame.sha256,
+      size: lastFrame.size,
     }, signal);
   }
   for (const artifact of [...bundle.artifacts]

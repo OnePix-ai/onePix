@@ -32,6 +32,7 @@ import {
   type DirectMediaMaterializationRequest,
   type DirectMediaMaterializedResult,
   type DirectMediaResourceResolver,
+  type TemporaryVideoUpload,
   type DirectMediaTaskBindInput,
   type DirectMediaTaskBindingStore,
   type DirectMediaTaskCompletion,
@@ -64,7 +65,7 @@ const PARAMETERS = createDirectMediaParameterValidator({
 }, { exactly_one_of: ["duration", "frames"] });
 
 const MODEL: ModelDescriptor = {
-  adapter: ADAPTER, capabilities: ["video"], input_modalities: ["text", "image"],
+  adapter: ADAPTER, capabilities: ["video"], input_modalities: ["text", "image", "video"],
   model_id: MODEL_ID, output_modalities: ["video"], parameter_schema: PARAMETERS.parameter_schema,
   provider_id: "volcengine-ark", verified: true, version: VERSION,
 };
@@ -99,7 +100,7 @@ function binding(model = MODEL, overrides: Record<string, unknown> = {}) {
   return createDirectMediaModelBinding({
     model, parameters: PARAMETERS, profile_id: PROFILE.profile_id,
     protocol: createDirectMediaProtocolBinding({
-      adapter: ADAPTER, capability: "video", input_roles: ["first_frame"],
+      adapter: ADAPTER, capability: "video", input_roles: ["first_frame", "reference_video"],
       model_id: model.model_id, model_version: model.version, operation: "ark-video",
       output_policy: "ark-managed", protocol: "ark-video-v3-async", provider_id: model.provider_id,
       submission: "async-task", supports_cancel: true, version: "1.0.0", ...overrides,
@@ -227,7 +228,7 @@ function materializerError(code: ProviderFailureCode, retryable: boolean): Provi
   });
 }
 
-function adapterFor(http: Http, options: { clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
+function adapterFor(http: Http, options: { uploadTemporaryVideo?: TemporaryVideoUpload; clock?: Clock; materializer?: Materializer; recovery?: DirectMediaTaskRecovery;
   profile?: SafeProviderProfileV4; resolver?: DirectMediaResourceResolver; selectedBinding?: ReturnType<typeof binding>; store?: Store } = {}) {
   const clock = options.clock ?? new Clock();
   const profile = options.profile ?? PROFILE;
@@ -240,6 +241,7 @@ function adapterFor(http: Http, options: { clock?: Clock; materializer?: Materia
     clock, concurrency: new ProviderConcurrencyRegistry(clock), materializer, media: http,
     observe_failure: observeFailure, poll_interval_ms: 1,
     ...(options.recovery === undefined ? {} : { recovery: options.recovery }),
+    ...(options.uploadTemporaryVideo && { uploadTemporaryVideo: options.uploadTemporaryVideo }),
     resources: options.resolver ?? resources, snapshot: snapshot(profile),
     sleeper: { sleep: async (ms: number) => { clock.nowMs += ms; } }, store,
   }), materializer, observeFailure, store };
@@ -276,7 +278,7 @@ describe("Volcengine Ark binding catalog", () => {
       supports_cancel: entry.protocol.supports_cancel,
     }))).toEqual([
       { input_roles: ["reference_image"], operation: "ark-image", output_policy: "base64-only", protocol: "ark-image-v3-sync", submission: "synchronous", supports_cancel: false },
-      { input_roles: ["first_frame"], operation: "ark-video", output_policy: "ark-managed", protocol: "ark-video-v3-async", submission: "async-task", supports_cancel: true },
+      { input_roles: ["first_frame", "reference_video"], operation: "ark-video", output_policy: "ark-managed", protocol: "ark-video-v3-async", submission: "async-task", supports_cancel: true },
     ]);
     expect(catalog.every((entry) => Object.isFrozen(entry))).toBe(true);
   });
@@ -298,6 +300,41 @@ describe("Volcengine Ark binding catalog", () => {
 });
 
 describe("Seedance Video", () => {
+
+  it("uses a five-second default for new tasks with no duration override", async () => {
+    const http = new Http([accepted(), succeeded()]);
+    const {adapter} = adapterFor(http);
+    await adapter.generate(request({parameters: {}}), new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({duration: 5});
+  });
+
+  it("submits exact public reference video URLs and uploads only selected local videos", async () => {
+    const authored = "https://assets.example.org/reference.mp4?signature=abcdef";
+    const hosted = "https://selected-video.beacon.host/video-1.mp4";
+    const grant = boundary.grantIssuer.issue({ byte_length: 1, content_type: "video/mp4", filename: "selected.mp4", kind: "video", async *open() { yield Uint8Array.of(1); } });
+    const resolveVideoUpload = vi.fn(async () => ({ grant, size: 1, filename: "selected.mp4", content_type: "video/mp4" }));
+    const upload = vi.fn(async () => [hosted]);
+    const http = new Http([accepted(), succeeded()]);
+    const { adapter } = adapterFor(http, { resolver: { ...resources, resolveVideoUpload }, uploadTemporaryVideo: upload });
+    await adapter.generate(request({ source_media: [
+      { kind: "reference_video", url: authored },
+      { kind: "reference_video", resource: firstFrame().resource },
+    ] }), new AbortController().signal);
+    expect(resolveVideoUpload).toHaveBeenCalledTimes(1);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(http.requests[0]?.json).toMatchObject({ content: [
+      { type: "text" },
+      { type: "video_url", role: "reference_video", video_url: { url: authored } },
+      { type: "video_url", role: "reference_video", video_url: { url: hosted } },
+    ] });
+  });
+
+  it("rejects a local reference video before submitting when temporary hosting is unavailable", async () => {
+    const http = new Http([]);
+    const { adapter } = adapterFor(http);
+    await fails(adapter.generate(request({inputs:[{kind:"reference_video",resource:firstFrame().resource}]}), new AbortController().signal), "CONFIG_INVALID");
+    expect(http.requests).toHaveLength(0);
+  });
   it("exports strict Ark schemas and registers the exact Seedance binding", () => {
     expect(SeedanceVideoAdapter).toBeTypeOf("function");
     expect(seedanceVideoAcceptedResponseSchema).toBeDefined();
@@ -318,6 +355,8 @@ describe("Seedance Video", () => {
         poll_interval_ms: 1, snapshot: snapshot(), sleeper: { sleep: async () => undefined }, store: new Store() },
     });
     expect(registration.descriptor.capabilities).toEqual(["video"]);
+    expect(registration.production_capabilities?.[MODEL_ID]?.routes.find(route => route.id === "reference-video"))
+      .toMatchObject({ inputs: [{ role: "source_video", min: 1, max: 3 }], lip_sync: "none" });
     expect(registration.createVideo).toBeTypeOf("function");
     expect(registration.directMediaBindings?.[0]?.protocol).toMatchObject({
       capability: "video", model_id: MODEL_ID, operation: "ark-video", output_policy: "ark-managed",
@@ -361,7 +400,7 @@ describe("Seedance Video", () => {
     expect(http.requests).toHaveLength(0);
   });
 
-  it.each([["neither duration nor frames", {}], ["duration plus frames", { duration: 5, frames: 33 }], ["invalid frame cadence", { frames: 30 }]])
+  it.each([["duration plus frames", { duration: 5, frames: 33 }], ["invalid frame cadence", { frames: 30 }]])
   ("rejects %s before resources or network", async (_label, parameters) => {
     const resolver = { resolve: vi.fn(async () => { throw new Error("must not resolve"); }) };
     const http = new Http();
@@ -372,6 +411,7 @@ describe("Seedance Video", () => {
   it.each([
     ["duration", {}],
     ["historical frames", { parameters: { frames: 193 }, minimum_duration_seconds: 8 }],
+    ["default duration", { parameters: {} }],
   ])("recovers an exact accepted %s request without resolving or submitting", async (_label, overrides) => {
     const value = request({ inputs: [firstFrame()], ...overrides });
     const selectedBinding = binding();

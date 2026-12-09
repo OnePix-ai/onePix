@@ -8,9 +8,8 @@ import { PublicInstallerCache } from "../src/main/public-installer-cache.js";
 import { PublicReleaseUpdateAdapter } from "../src/main/public-release-update-adapter.js";
 import { UpdateCoordinator } from "../src/main/update-coordinator.js";
 
-async function harness() {
+async function harness(version: string) {
   const cacheRoot = await realpath(await mkdtemp(join(tmpdir(), "onepix-release-update-")));
-  const version = "0.1.0-rc.7";
   const contents = "onePix update installer fixture";
   const name = `onePix-${version}-mac-x64-unsigned.dmg`;
   const list = "https://api.github.com/repos/OnePix-ai/onePix/releases?per_page=100";
@@ -23,7 +22,7 @@ async function harness() {
     expect(new Headers(options?.headers).has("authorization")).toBe(false);
     if (input === list) {
       return Response.json([{
-        draft: false, prerelease: true, tag_name: `v${version}`,
+        draft: false, prerelease: version.includes("-rc."), tag_name: `v${version}`,
         assets: [{ name, size: contents.length, state: "uploaded", browser_download_url: download,
           digest: `sha256:${createHash("sha256").update(contents).digest("hex")}` }],
       }]);
@@ -45,11 +44,11 @@ async function harness() {
     currentVersion: "0.1.0-rc.6",
     logger: { error: vi.fn() },
   });
-  return { cacheRoot, contents, createCoordinator, fetcher, list, openInstaller, version };
+  return { cacheRoot, contents, createCoordinator, fetcher, list, openInstaller };
 }
 
-it("downloads public release bytes automatically and only opens an installer whose digest still matches", async () => {
-  const { cacheRoot, contents, createCoordinator, openInstaller, version } = await harness();
+it.each(["0.1.0-rc.7", "0.1.0"])("downloads %s automatically and only opens an installer whose digest still matches", async version => {
+  const { cacheRoot, contents, createCoordinator, openInstaller } = await harness(version);
   const coordinator = createCoordinator(true);
   try {
     expect(await coordinator.check()).toMatchObject({ state: "downloading" });
@@ -70,8 +69,11 @@ it("downloads public release bytes automatically and only opens an installer who
   }
 });
 
-it.each([false, true])("restores a verified manually downloaded installer on launch without a new transfer (automatic=%s)", async automatic => {
-  const { cacheRoot, createCoordinator, fetcher, list, openInstaller, version } = await harness();
+it.each([
+  ["0.1.0-rc.7", false], ["0.1.0-rc.7", true],
+  ["0.1.0", false], ["0.1.0", true],
+] as const)("restores verified %s on launch without a new transfer (automatic=%s)", async (version, automatic) => {
+  const { cacheRoot, createCoordinator, fetcher, list, openInstaller } = await harness(version);
   const first = createCoordinator(false);
   const reopened = createCoordinator(automatic);
   const tampered = createCoordinator(false);

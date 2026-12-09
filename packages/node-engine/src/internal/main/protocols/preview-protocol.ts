@@ -12,6 +12,7 @@ import { isProxy } from "node:util/types";
 import {
   previewRefSchema,
   previewMediaExtensions,
+  videoTypeFromSignature,
   taskIdSchema,
   type PreviewRef,
 } from "@onepix/domain";
@@ -550,7 +551,7 @@ function parsePreviewUrl(value: string): ParsedPreviewUrl {
   if (!previewIdPattern.test(parsed.hostname)) {
     return { status: "not-found" };
   }
-  const match = /^([a-f0-9]{64})\.(png|jpg|webp|mp4|wav|mp3|m4a)$/u.exec(segment);
+  const match = /^([a-f0-9]{64})\.(png|jpg|webp|mp4|mov|wav|mp3|m4a)$/u.exec(segment);
   if (match === null || match[1] === undefined) {
     return { status: "not-found" };
   }
@@ -631,7 +632,8 @@ function hasMediaSignature(bytes:Uint8Array,type:PreviewMediaType):boolean {
     case "image/webp":return ascii(0,"RIFF")&&ascii(8,"WEBP");
     case "audio/wav":return ascii(0,"RIFF")&&ascii(8,"WAVE");
     case "audio/mpeg":return ascii(0,"ID3")||bytes[0]===255&&((bytes[1]??0)&224)===224;
-    case "video/mp4":case "audio/mp4":return ascii(4,"ftyp");
+    case "video/mp4":case "video/quicktime":return videoTypeFromSignature(bytes) === type;
+    case "audio/mp4":return ascii(4,"ftyp");
   }
 }
 

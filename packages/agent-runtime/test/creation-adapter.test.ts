@@ -1419,3 +1419,29 @@ it("tells the Agent that a completed series run left playable video with audio p
   expect(payload(port.calls[0]!.prompt).native_outcome).toEqual(native_outcome);
   expect(port.calls[0]!.prompt).toContain("Playable episodes with pending audio are partial deliveries");
 });
+
+it("instructs a live interactive creation turn how to author Token Plan HappyWan editing and extension", async () => {
+  const selection = {provider_id:"aliyun-token-plan",model_id:"happywan",profile_id:"provider_profile_01j00000000000000000000000"};
+  const current = turn();
+  current.execution_inputs = {schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},
+    capability_defaults:{video:selection},capability_catalog:[{...selection,alias:"Token Plan",capabilities:["video"],
+      model_display_name:"HappyWan",provider_display_name:"Token Plan",video_input_roles:["first_frame","last_frame","reference_image","reference_video","reference_audio"]}]};
+  const port = new CountingPort();
+  await adapter(port).decide(current,options());
+  const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+  expect(instructions).toContain("reference_task_type");
+  expect(instructions).toContain("image-to-video");
+  expect(instructions).toContain("return_last_frame");
+});
+
+it("instructs interactive planning to bind a supplied source clip for a scoped ordinary Wan edit", async () => {
+  const selection = {provider_id:"dashscope",model_id:"wan2.7-videoedit",profile_id:"provider_profile_01j00000000000000000000000"};
+  const current = turn();
+  current.execution_inputs = {schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},
+    capability_defaults:{video:selection},capability_catalog:[{...selection,alias:"Production",capabilities:["video"],
+      model_display_name:selection.model_id,provider_display_name:"DashScope",video_input_roles:["first_clip","reference_image"]}]};
+  const port = new CountingPort();
+  await adapter(port).decide(current,options());
+  expect(port.calls[0]!.prompt.split("[USER]\n")[0]).toContain("wan2.7-videoedit");
+  expect(port.calls[0]!.prompt.split("[USER]\n")[0]).toContain("first_clip");
+});
