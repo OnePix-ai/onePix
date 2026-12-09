@@ -1,5 +1,6 @@
 import {
   compareUpdateVersions,
+  releaseChannelForVersion,
   UpdateAdapterFailure,
   type AdapterUpdateEvent,
   type AdapterUpdateObservation,
@@ -84,9 +85,10 @@ function newestInstaller(
     ) {
       throw new UpdateAdapterFailure("INTEGRITY", false);
     }
-    if (release.draft || release.prerelease !== (channel === "rc") || !release.tag_name.startsWith("v")) continue;
+    if (release.draft || !release.tag_name.startsWith("v") || (channel === "stable" && release.prerelease)) continue;
     const version = release.tag_name.slice(1);
-    const comparison = compareUpdateVersions(version, latest?.version ?? currentVersion, channel);
+    if (releaseChannelForVersion(version) !== (release.prerelease ? "rc" : "stable")) continue;
+    const comparison = compareUpdateVersions(version, latest?.version ?? currentVersion);
     if (comparison === undefined || comparison <= 0) continue;
 
     const installer = githubInstaller(release.assets, version, target);
@@ -177,7 +179,7 @@ export class PublicReleaseUpdateAdapter implements UpdateAdapter {
     if (this.#disposed) throw new UpdateAdapterFailure("UNAVAILABLE", false);
     const { currentVersion, channel } = this.#options;
     const target = this.#target;
-    if (target === undefined || compareUpdateVersions(currentVersion, currentVersion, channel) !== 0) {
+    if (target === undefined || releaseChannelForVersion(currentVersion) !== channel) {
       throw new UpdateAdapterFailure("UNAVAILABLE", false);
     }
     this.#installer = undefined;
@@ -218,7 +220,7 @@ export class PublicReleaseUpdateAdapter implements UpdateAdapter {
         ? { generation, state: "not_available" }
         : {
           ...(cached ? { cachedInstaller: "verified" } : {}),
-          channel,
+          channel: releaseChannelForVersion(installer.version)!,
           generation,
           state: "available",
           release: { manual_install: true },
@@ -352,7 +354,7 @@ export class PublicReleaseUpdateAdapter implements UpdateAdapter {
     }
     this.#requireCurrentDownload(installer, generation, controller);
     this.#verifiedInstaller = installer;
-    this.#emit({ channel: this.#options.channel, generation, integrity: "verified", type: "installer-downloaded", version });
+    this.#emit({ channel: releaseChannelForVersion(version)!, generation, integrity: "verified", type: "installer-downloaded", version });
   }
 
   async #openVerifiedInstaller(installer: PublicReleaseInstaller, generation: number): Promise<void> {

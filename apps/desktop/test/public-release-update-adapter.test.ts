@@ -61,9 +61,24 @@ function setup(response: (
 }
 
 describe("public onePix update discovery", () => {
+  it.each([
+    ["0.1.0", "0.1.0-rc.14", "0.1.0", "stable"],
+    ["0.1.0", "0.2.0-rc.10", "0.2.0-rc.10", "rc"],
+  ] as const)("ranks compatible RC and stable installers by SemVer (%s, %s)", async (stable, rc, version, channel) => {
+    const { adapter } = setup(async () => Response.json([
+      release("v" + stable, ["mac-arm64"], { prerelease: false }), release("v" + rc),
+      release("v3.0.0", ["mac-arm64"], { prerelease: true }),
+      release("v2.0.0-rc.1", ["mac-arm64"], { prerelease: false }),
+    ]));
+    const observed = vi.fn();
+    adapter.subscribe(observed);
+    await expect(adapter.check()).resolves.toMatchObject({ state: "available", version, channel });
+    await adapter.download(version);
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({ type: "installer-downloaded", version, channel }));
+  });
   it("selects the highest newer published RC with an uploaded installer for the current device", async () => {
     const { adapter, fetch } = setup(async () => Response.json([
-      release("v0.3.0", ["mac-arm64"], { prerelease: false }),
+      release("v0.3.0", ["win-x64"], { prerelease: false }),
       release("v0.2.0-rc.1", ["mac-arm64"], { draft: true }),
       release("v0.1.0-rc.13", ["mac-x64", "win-x64"]),
       release("v0.1.0-rc.12", [], { assets: [

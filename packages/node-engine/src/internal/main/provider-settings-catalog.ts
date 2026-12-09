@@ -16,6 +16,8 @@ import {
   normalizeTokenPlanModelParameterSchemas,
   tokenPlanManualModelDescriptor,
   isHappyWanModelId,
+  isArkAgentPlanVisionModel,
+  promoteArkAgentPlanModel,
   providerTemplateById,
   providerTemplateConfigFields,
 } from "@onepix/provider-adapters";
@@ -90,7 +92,7 @@ function templateConsistentBody(
   const obsoleteDefault = (selection: GenerationCapabilitySelection | undefined, capability: string, scope: ProviderInvocationScope): boolean => {
     if (!selection || selection.workflow_id) return false;
     const updated = (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
-      (selection.provider_id === "volcengine-agent-plan" && selection.model_id === "glm-5.4");
+      (selection.provider_id === "volcengine-agent-plan" && isArkAgentPlanVisionModel(selection.model_id));
     if (!updated) return false;
     const profile = profiles.find(row => row.profile_id === selection.profile_id && row.provider_id === selection.provider_id);
     const model = profile?.models.find(row => row.model_id === selection.model_id);
@@ -127,11 +129,15 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
     const preset = reviewed.get(model.model_id);
     if (!model.catalog_status && preset?.capabilities.includes("video") && preset.input_modalities.includes("video") &&
         !model.input_modalities.includes("video")) return { ...model, input_modalities: preset.input_modalities };
-    return model.catalog_status === "pending" || (model.model_id === "glm-5.4" && model.catalog_status === "available")
-      ? preset ?? model : model;
+    if (!preset) return model;
+    if (model.catalog_status === "pending") return preset;
+    return model.catalog_status === "available" && template.template_id === "volcengine-agent-plan" &&
+      isArkAgentPlanVisionModel(model.model_id) ? promoteArkAgentPlanModel(model, preset) : model;
   });
   if (template.template_id === "volcengine-ark-media") return { ...validated, models };
-  return { ...validated, models: addNewPresetsToFactoryList(models, template, id => id === "glm-5.4") };
+  // Previous factory lists either contained GLM-5.4 alone or predated both vision presets.
+  const upgraded = addNewPresetsToFactoryList(models, template, id => id === "minimax-m4");
+  return { ...validated, models: addNewPresetsToFactoryList(upgraded, template, isArkAgentPlanVisionModel) };
 }
 
 // Membership edits and refreshes sort the selected models. Only the original ordered factory list

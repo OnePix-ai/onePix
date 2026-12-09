@@ -7,6 +7,7 @@ import {
   createVolcengineArkBindings,
   arkAgentPlanManualModelDescriptor,
   arkAgentPlanPendingModelDescriptor,
+  modelCapabilityFingerprint,
   createTokenPlanVideoBindings,
   listTokenPlanReviewedModelDescriptors,
   tokenPlanVideoParameterValidator,
@@ -96,33 +97,57 @@ describe("loadProviderSettingsCatalog", () => {
     expect(makeBindings(original)[0]?.protocol.digest).toBe(retained.digest);
   });
 
-  it("adds GLM-5.4 to an existing full Ark catalog and preserves a curated subset", () => {
+  it.each([
+    { missing: ["minimax-m4"] },
+    { missing: ["glm-5.4", "minimax-m4"] },
+  ])("updates the factory Ark catalog missing $missing and preserves a curated subset", ({missing}) => {
     const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "volcengine-agent-plan"});
-    const original = base.models.filter(row => row.model_id !== "glm-5.4");
+    const original = base.models.filter(row => !missing.includes(row.model_id));
     const body = {schema_version: 6, revision: 5, defaults: {}, agent_defaults: {}, profiles: [{...base, models: original}]};
-    expect(loadProviderSettingsCatalog(body).profiles[0]!.models.map(row => row.model_id)).toContain("glm-5.4");
+    expect(loadProviderSettingsCatalog(body).profiles[0]!.models).toEqual(base.models);
+    for (const modelId of missing) expect(base.models.some(row => row.model_id === modelId)).toBe(true);
     const curated = {...base, models: original.slice(0, 2)};
     expect(loadProviderSettingsCatalog({...body, profiles: [curated]}).profiles[0]!.models).toEqual(curated.models);
     const edited = { ...base, models: [...original].sort((left, right) => left.model_id.localeCompare(right.model_id, "en")) };
     expect(loadProviderSettingsCatalog({...body, profiles: [edited]}).profiles[0]!.models).toEqual(edited.models);
-    expect(original.some(row => row.model_id === "glm-5.4")).toBe(false);
+    expect(original.some(row => missing.includes(row.model_id))).toBe(false);
   });
 
-  it.each(["pending", "text", "image"] as const)("upgrades earlier GLM-5.4 %s rows and preserves eligible defaults", type => {
+  describe.each([["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000]] as const)("saved %s", (modelId, contextWindow) => {
+    it.each(["pending", "text", "image"] as const)("upgrades earlier %s rows and preserves eligible defaults", type => {
+      const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "volcengine-agent-plan"});
+      const old = type === "pending" ? arkAgentPlanPendingModelDescriptor(modelId) : arkAgentPlanManualModelDescriptor(modelId, type);
+      const profile = { ...base, enabled: true, credential_ref: "credential_01j00000000000000000000000", models: [old] };
+      const selection = {profile_id: PROFILE_A, provider_id: base.provider_id, model_id: old.model_id};
+      const defaults = type === "pending" ? {} : { [type]: selection };
+      const agent_defaults = type === "text" ? {planning: selection} : {};
+      const body = {schema_version: 6, revision: 5, profiles: [profile], defaults, agent_defaults};
+      const loaded = loadProviderSettingsCatalog(body);
+      const known = loaded.profiles[0]!.models[0];
+      expect(known).toMatchObject({model_id: modelId, capabilities: ["text", "vision"], input_modalities: ["text", "image"], context_window_tokens: contextWindow});
+      expect(loaded.defaults).toEqual(type === "text" ? defaults : {});
+      expect(loaded.agent_defaults).toEqual(agent_defaults);
+      expect(loadProviderSettingsCatalog(loaded)).toEqual(loaded);
+      expect(profile.models[0]).toBe(old);
+    });
+  });
+
+  it("retains explicit MiniMax text settings when promoting a manual row and discards its previous probes", () => {
     const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "volcengine-agent-plan"});
-    const old = type === "pending" ? arkAgentPlanPendingModelDescriptor("glm-5.4") : arkAgentPlanManualModelDescriptor("glm-5.4", type);
-    const profile = { ...base, enabled: true, credential_ref: "credential_01j00000000000000000000000", models: [old] };
-    const selection = {profile_id: PROFILE_A, provider_id: base.provider_id, model_id: old.model_id};
-    const defaults = type === "pending" ? {} : { [type]: selection };
-    const agent_defaults = type === "text" ? {planning: selection} : {};
-    const body = {schema_version: 6, revision: 5, profiles: [profile], defaults, agent_defaults};
+    const modelId = "minimax-m4";
+    const preset = base.models.find(row => row.model_id === modelId)!;
+    const preferences = {context_window_tokens: 65_536, reasoning_capability: {schema_version: 1, dialect: "provider-default"}} as const;
+    const before = {...arkAgentPlanManualModelDescriptor(modelId, "text"), ...preferences};
+    const manual = {...before, capability_observations: [{
+      schema_version: 1, feature: "json_object", state: "supported", source: "probe", reason: "verified-json-object",
+      observed_at: "2026-10-22T00:00:00.000Z", execution_fingerprint: modelCapabilityFingerprint(base, before),
+    }]};
+    const body = {schema_version: 6, revision: 5, defaults: {}, agent_defaults: {}, profiles: [{...base, models: [manual]}]};
     const loaded = loadProviderSettingsCatalog(body);
-    const known = loaded.profiles[0]!.models[0];
-    expect(known).toMatchObject({model_id: "glm-5.4", capabilities: ["text", "vision"], input_modalities: ["text", "image"], context_window_tokens: 1_024_000});
-    expect(loaded.defaults).toEqual(type === "text" ? defaults : {});
-    expect(loaded.agent_defaults).toEqual(agent_defaults);
+    expect(loaded.profiles[0]!.models).toEqual([{...preset, ...preferences}]);
     expect(loadProviderSettingsCatalog(loaded)).toEqual(loaded);
-    expect(profile.models[0]).toBe(old);
+    expect(manual.capabilities).toEqual(["text"]);
+    expect(manual.capability_observations).toHaveLength(1);
   });
 
   it("removes a pre-support Token Plan video default scoped to direct execution", () => {

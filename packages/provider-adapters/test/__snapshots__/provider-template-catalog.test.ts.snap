@@ -1598,6 +1598,16 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "minimax-m4",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-12-08",
+      },
+      {
+        "capabilities": [
           "image",
         ],
         "model_id": "doubao-seedream-5-0-pro",

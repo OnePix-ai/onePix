@@ -30,8 +30,7 @@ function integrityFailure(): UpdateAdapterFailure {
 }
 
 function validateAsset(asset: PublicReleaseInstaller): void {
-  const channel = asset.version.includes("-rc.") ? "rc" : "stable";
-  if (/\s/u.test(asset.version) || compareUpdateVersions(asset.version, asset.version, channel) !== 0 ||
+  if (/\s/u.test(asset.version) || compareUpdateVersions(asset.version, asset.version) !== 0 ||
     !installerSuffixes.some(suffix => asset.name === `onePix-${asset.version}-${suffix}`) ||
     !Number.isSafeInteger(asset.size) || asset.size <= 0 || asset.size > maximumInstallerBytes ||
     asset.sha256.length !== 64 || !/^[a-f0-9]{64}$/u.test(asset.sha256) ||

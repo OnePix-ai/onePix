@@ -19,6 +19,7 @@ type UpdaterEvent = "download-progress" | "error" | "update-downloaded";
 class FakeUpdater implements ElectronUpdaterPort {
   #channel: string | null = null;
   allowDowngrade = true;
+  allowPrerelease = false;
   autoDownload = true;
   autoInstallOnAppQuit = true;
   readonly checkForUpdates = vi.fn(async (): Promise<{
@@ -80,6 +81,94 @@ async function sourceFiles(root: string): Promise<string[]> {
 }
 
 describe("desktop update adapter boundary", () => {
+  it.each([
+    ["0.1.0-rc.14", "0.1.0", "0.1.0", "latest"],
+    ["0.2.0-rc.10", "0.1.0", "0.2.0-rc.10", "rc"],
+  ] as const)("compares both native feeds and downloads only the selected candidate (%s, %s)", async (rc, stable, winner, nativeChannel) => {
+    const updater = new FakeUpdater();
+    const feeds: Array<[string | null, boolean]> = [];
+    updater.checkForUpdates.mockImplementation(async () => {
+      feeds.push([updater.channel, updater.allowPrerelease]);
+      return { isUpdateAvailable: true, updateInfo: { version: updater.channel === "latest" ? stable : rc } };
+    });
+    const adapter = new ElectronUpdateAdapter({ channel: "rc", currentVersion: "0.1.0-rc.3", loadUpdater: async () => updater });
+    const observed = vi.fn();
+    adapter.subscribe(observed);
+    await expect(adapter.check()).resolves.toMatchObject({state:"available", version:winner, channel:nativeChannel === "latest" ? "stable" : "rc"});
+    expect(feeds).toEqual([["rc",true],["latest",false]]);
+    await adapter.download(winner);
+    expect(feeds.at(-1)).toEqual([nativeChannel, nativeChannel === "rc"]);
+    expect(updater.downloadUpdate).toHaveBeenCalledOnce();
+    expect(updater.allowDowngrade).toBe(false);
+    updater.emit("update-downloaded", {version: winner === rc ? stable : rc});
+    expect(observed).not.toHaveBeenCalled();
+    updater.emit("update-downloaded", {version:winner});
+    expect(observed).toHaveBeenCalledWith(expect.objectContaining({type:"downloaded",version:winner,channel:nativeChannel === "rc" ? "rc" : "stable"}));
+  });
+  it("aborts native download if the selected feed now names a different release", async () => {
+    const updater = new FakeUpdater();
+    const rc = { isUpdateAvailable: true, updateInfo: {version:"0.3.0-rc.2"} };
+    updater.checkForUpdates.mockResolvedValueOnce(rc)
+      .mockResolvedValueOnce({isUpdateAvailable:true,updateInfo:{version:"0.2.0"}})
+      .mockResolvedValueOnce({...rc, updateInfo:{version:"0.3.0-rc.3"}});
+    const adapter = new ElectronUpdateAdapter({channel:"rc", currentVersion:"0.1.0-rc.1", loadUpdater:async()=>updater});
+    await adapter.check();
+    await expect(adapter.download("0.3.0-rc.2")).rejects.toMatchObject({updateCode:"STATE"});
+    expect(updater.downloadUpdate).not.toHaveBeenCalled();
+  });
+  it("offers the stable release if the RC feed has no published release", async () => {
+    const updater = new FakeUpdater();
+    updater.checkForUpdates.mockRejectedValueOnce(Object.assign(Error("absent"),{code:"ERR_UPDATER_NO_PUBLISHED_VERSIONS"}));
+    const adapter = new ElectronUpdateAdapter({channel:"rc",currentVersion:"0.1.0-rc.1",loadUpdater:async()=>updater});
+    await expect(adapter.check()).resolves.toMatchObject({channel:"stable",version:"0.2.0"});
+  });
+  it.each([404, 500])("interprets electron-updater's wrapped stable endpoint HTTP %s from its first line", async (status) => {
+    const updater = new FakeUpdater();
+    const url = "https://github.com/OnePix-ai/onePix/releases/latest";
+    const error = Object.assign(Error(`Cannot parse releases feed: Error: Unable to find latest version on GitHub (${url}), please ensure a production release exists: HttpError: ${status} reason
+XML: 404 Not Found`), { code: "ERR_UPDATER_INVALID_RELEASE_FEED" });
+    updater.checkForUpdates.mockResolvedValueOnce({isUpdateAvailable:false,updateInfo:{version:"0.1.0-rc.1"}}).mockImplementationOnce(async () => {
+      updater.emit("error", error);
+      throw error;
+    });
+    const extraFetch = vi.spyOn(globalThis,"fetch").mockRejectedValue(new Error("Unexpected fetch"));
+    try {
+      const adapter = new ElectronUpdateAdapter({channel:"rc",currentVersion:"0.1.0-rc.1",loadUpdater:async()=>updater});
+      const events = vi.fn();
+      adapter.subscribe(events);
+      if (status === 404) await expect(adapter.check()).resolves.toMatchObject({state:"not_available"});
+      else await expect(adapter.check()).rejects.toMatchObject({updateCode:"NETWORK",retryable:true});
+      expect(events).not.toHaveBeenCalled();
+      expect(extraFetch).not.toHaveBeenCalled();
+    } finally { extraFetch.mockRestore(); }
+  });
+  it.each(["rc","latest"])("keeps a confirmed sibling update if the %s feed is transiently unavailable", async unavailable => {
+    const updater = new FakeUpdater();
+    updater.checkForUpdates.mockImplementation(async () => {
+      if (updater.channel === unavailable) throw Object.assign(Error("network"),{code:"ECONNRESET"});
+      return {isUpdateAvailable:true,updateInfo:{version:updater.channel === "rc" ? "0.2.0-rc.2" : "0.2.0"}};
+    });
+    const adapter = new ElectronUpdateAdapter({channel:"rc",currentVersion:"0.1.0-rc.1",loadUpdater:async()=>updater});
+    await expect(adapter.check()).resolves.toMatchObject({ state:"available", version:unavailable === "rc" ? "0.2.0" : "0.2.0-rc.2" });
+    expect(updater.checkForUpdates).toHaveBeenCalledTimes(2);
+  });
+  it("reports a transient sibling feed failure when no candidate can be confirmed", async () => {
+    const updater = new FakeUpdater();
+    updater.checkForUpdates.mockResolvedValueOnce({isUpdateAvailable:false,updateInfo:{version:"0.1.0-rc.1"}})
+      .mockRejectedValueOnce(Object.assign(Error("network"),{code:"ECONNRESET"}));
+    const adapter = new ElectronUpdateAdapter({channel:"rc",currentVersion:"0.1.0-rc.1",loadUpdater:async()=>updater});
+    await expect(adapter.check()).rejects.toMatchObject({updateCode:"NETWORK",retryable:true});
+  });
+  it("preserves malformed feed errors even after finding a valid update in the other channel", async () => {
+    const updater = new FakeUpdater();
+    const malformed = Object.assign(new Error("Cannot parse releases feed: malformed XML\nXML: network 404"),
+      { code: "ERR_UPDATER_INVALID_RELEASE_FEED" });
+    updater.checkForUpdates.mockResolvedValueOnce({isUpdateAvailable:true,updateInfo:{version:"0.3.0-rc.2"}})
+      .mockRejectedValueOnce(malformed);
+    const adapter = new ElectronUpdateAdapter({channel:"rc",currentVersion:"0.1.0-rc.1",loadUpdater:async()=>updater});
+    await expect(adapter.check()).rejects.toMatchObject({ updateCode:"INTEGRITY", retryable:false });
+    await expect(adapter.download("0.3.0-rc.2")).rejects.toMatchObject({updateCode:"STATE"});
+  });
   it("cancels a native download and waits for it to drain before retrying the same version", async () => {
     const updater = new FakeUpdater();
     const token = { cancel: vi.fn() };
@@ -90,7 +179,7 @@ describe("desktop update adapter boundary", () => {
     let release!: () => void;
     const nativeDownload = new Promise<string[]>(resolve => { release = () => resolve([]); });
     updater.downloadUpdate.mockReturnValueOnce(nativeDownload);
-    const adapter = new ElectronUpdateAdapter({ channel: "stable", loadUpdater: async () => updater });
+    const adapter = new ElectronUpdateAdapter({ channel: "stable", currentVersion: "0.1.0", loadUpdater: async () => updater });
     const observer = vi.fn();
     adapter.subscribe(observer);
 
@@ -119,7 +208,7 @@ describe("desktop update adapter boundary", () => {
     const updater = new FakeUpdater();
     updater.checkForUpdates.mockResolvedValueOnce({ isUpdateAvailable: true, updateInfo: { version: "0.2.0",
       releaseNotes: "<h2>更新说明</h2><ul><li>修复 A &amp; B</li><li>支持 &#x4E2D;&#25991;</li></ul><script>alert(1)</script><style>body{display:none}</style>" } });
-    const adapter = new ElectronUpdateAdapter({ channel: "stable", loadUpdater: async () => updater });
+    const adapter = new ElectronUpdateAdapter({ channel: "stable", currentVersion: "0.1.0", loadUpdater: async () => updater });
     const result = await adapter.check();
     expect(result).toMatchObject({ release: { notes: "更新说明\n修复 A & B\n支持 中文" } });
   });
@@ -129,7 +218,7 @@ describe("desktop update adapter boundary", () => {
       isUpdateAvailable: true,
       updateInfo: { version: "0.2.0", releaseDate: "2026-10-29T00:00:00Z", releaseNotes: "Export improvements" },
     });
-    const adapter = new ElectronUpdateAdapter({ channel: "stable", loadUpdater: async () => updater });
+    const adapter = new ElectronUpdateAdapter({ channel: "stable", currentVersion: "0.1.0", loadUpdater: async () => updater });
     expect(await adapter.check()).toMatchObject({
       release: { published_at: "2026-10-29T00:00:00.000Z", notes: "Export improvements" },
     });
@@ -228,6 +317,7 @@ describe("desktop update adapter boundary", () => {
     const updater = new FakeUpdater();
     const adapter = new ElectronUpdateAdapter({
       channel: "stable",
+      currentVersion: "0.1.0",
       loadUpdater: async () => updater,
     });
 
@@ -258,6 +348,7 @@ describe("desktop update adapter boundary", () => {
     });
     const adapter = new ElectronUpdateAdapter({
       channel: "stable",
+      currentVersion: "0.1.0",
       loadUpdater: async () => updater,
     });
 
@@ -271,6 +362,7 @@ describe("desktop update adapter boundary", () => {
     const updater = new FakeUpdater();
     const adapter = new ElectronUpdateAdapter({
       channel: "stable",
+      currentVersion: "0.1.0",
       loadUpdater: async () => updater,
     });
     const events: unknown[] = [];
@@ -304,6 +396,7 @@ describe("desktop update adapter boundary", () => {
     const updater = new FakeUpdater();
     const adapter = new ElectronUpdateAdapter({
       channel: "stable",
+      currentVersion: "0.1.0",
       loadUpdater: async () => updater,
     });
     const events: unknown[] = [];
@@ -332,6 +425,7 @@ describe("desktop update adapter boundary", () => {
     const updater = new FakeUpdater();
     const adapter = new ElectronUpdateAdapter({
       channel: "rc",
+      currentVersion: "0.1.0-rc.1",
       loadUpdater: async () => updater,
     });
     updater.checkForUpdates.mockResolvedValueOnce({

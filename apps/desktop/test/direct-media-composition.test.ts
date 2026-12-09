@@ -178,6 +178,7 @@ describe("Utility direct-media composition", () => {
     expect(registration.directMediaBindings?.map(({ protocol }) => [protocol.capability, protocol.model_id]))
       .toEqual([
         ["vision", "glm-5.4"],
+        ["vision", "minimax-m4"],
         ["image", "doubao-seedream-5-0-pro"],
         ["image", "doubao-seedream-5.0-flash"],
         ["image", "doubao-seedream-5.0-pro"],

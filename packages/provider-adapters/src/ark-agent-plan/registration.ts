@@ -10,7 +10,7 @@ import { buildLlmChatRequest } from "../llm/request.js";
 import { pinLlmProfile } from "../llm/runtime-snapshot.js";
 import { SeedreamImageAdapter, type SeedreamImageAdapterDependencies } from "../volcengine-ark/image-adapter.js";
 import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../volcengine-ark/video-adapter.js";
-import { ARK_AGENT_PLAN_ID } from "./catalog.js";
+import { ARK_AGENT_PLAN_ID, isArkAgentPlanVisionModel } from "./catalog.js";
 import { agentPlanImageParameterValidator } from "./image-contracts.js";
 import { agentPlanDirectVideoConfiguration, agentPlanVideoInputRoles, agentPlanVideoParameterValidator } from "./video-contracts.js";
 import { arkAgentPlanProductionModel } from "./production-capability.js";
@@ -38,7 +38,7 @@ const visionParameters = createDirectMediaParameterValidator({});
 export function createArkAgentPlanBindings(value: SafeProviderProfileV4): readonly DirectMediaModelBinding[] {
   const profile = assertPlanProfile(value);
   return Object.freeze(profile.models.flatMap(model => {
-    if (model.model_id === "glm-5.4" && model.capabilities.includes("vision")) {
+    if (isArkAgentPlanVisionModel(model.model_id) && model.capabilities.includes("vision")) {
       return [createDirectMediaModelBinding({
         model, profile_id:profile.profile_id, parameters:visionParameters,
         protocol:createDirectMediaProtocolBinding({

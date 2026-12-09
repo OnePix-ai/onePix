@@ -1206,7 +1206,7 @@ async function bootstrap(): Promise<void> {
   const isUpdateBusy = (): boolean => updateActivity.isActive() ||
     taskSessionUtility.hasPendingRequests() || agentUtility.hasPendingRequests() || supervisor.hasPendingWork();
   const updateAdapter = selectDesktopUpdateAdapter({
-    createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel }),
+    createEnabled: () => new ElectronUpdateAdapter({ channel: updateChannel, currentVersion }),
     createPublicRelease: () => new PublicReleaseUpdateAdapter({
       currentVersion,
       channel: updateChannel,
