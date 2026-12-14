@@ -1,4 +1,5 @@
 import type { SafeProviderProfileV4, StrictJsonRecord } from "@onepix/model-ports";
+import { usesTokenPlanDefaultTemperature } from "../token-plan/text-settings.js";
 
 export type ChatContract = "chat-completions" | "openai" | "token-plan";
 
@@ -36,6 +37,8 @@ export function chatCompletionBody(input: {
 }) {
   const { contract, modelId, reasoning, maxTokens } = input;
   const official = contract === "openai";
+  const useTemperature = official ? isClassicOpenAiChat(modelId)
+    : contract !== "token-plan" || !usesTokenPlanDefaultTemperature(modelId);
   const limit = official ? openAiCompletionLimit(modelId, maxTokens) : maxTokens;
   const content = input.imageUrls === undefined ? input.prompt : [
     { type: "text", text: input.prompt },
@@ -49,6 +52,6 @@ export function chatCompletionBody(input: {
     ...(official ? {} : { n: 1 }),
     ...(input.json ? { response_format: { type: "json_object" } } : {}),
     stream: input.stream,
-    ...(!official || isClassicOpenAiChat(modelId) ? { temperature: input.temperature } : {}),
+    ...(useTemperature ? { temperature: input.temperature } : {}),
   };
 }

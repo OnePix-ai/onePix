@@ -98,11 +98,24 @@ const TEXT_HARNESS_TOOLS = [
   "web_search",
 ] as const;
 
+// Model discovery returns IDs only. Use exact Personal/Team capabilities and
+// keep the text JSON protocol subject to independent verification.
+// https://help.aliyun.com/zh/model-studio/token-plan-team-overview
+// https://help.aliyun.com/zh/model-studio/kimi-api
+function visionChat(modelId: string, media: "image" | "video"): TokenPlanModelBinding {
+  return binding(modelId, ["text", "vision"],
+    media === "video" ? ["text", "image", "video"] : ["text", "image"],
+    ["chat-completions"], [], ["text"]);
+}
+
 const tokenPlanModelBindings = Object.freeze([
   binding("deepseek-v4-flash-0731", ["text"], ["text"], ["chat-completions"]),
   binding("deepseek-v4-pro", ["text"], ["text"], ["chat-completions"]),
   binding("deepseek-v4-pro-0813", ["text"], ["text"], ["chat-completions"]),
+  visionChat("deepseek-v4.1-flash", "image"),
+  visionChat("deepseek-v4.1-flash-1017", "image"),
   binding("glm-5.2", ["text"], ["text"], ["chat-completions"]),
+  visionChat("glm-5.4", "image"),
   binding(
     "happyhorse-1.1-i2v",
     ["video"],
@@ -128,6 +141,10 @@ const tokenPlanModelBindings = Object.freeze([
     ["video"],
   ),
   binding("happywan", ["video"], ["text", "image", "video", "audio"], ["dashscope-video-generation"], [], ["video"]),
+  visionChat("kimi-k2.5", "video"),
+  visionChat("kimi-k2.6", "video"),
+  visionChat("kimi-k2.7-code", "video"),
+  visionChat("kimi-k3.1-pro", "image"),
   binding(
     "qwen-audio-3.0-asr-flash",
     ["transcription"],
@@ -162,6 +179,15 @@ const tokenPlanModelBindings = Object.freeze([
     false,
   ),
   binding(
+    "qwen3.6-plus",
+    ["text", "vision"],
+    ["text", "image", "video"],
+    ["chat-completions"],
+    [],
+    ["text"],
+    false,
+  ),
+  binding(
     "qwen3.7-max",
     ["text"],
     ["text"],
@@ -175,6 +201,7 @@ const tokenPlanModelBindings = Object.freeze([
     ["chat-completions", "responses"],
     FULL_HARNESS_TOOLS,
   ),
+  binding("qwen3.8-flash", ["text", "vision"], ["text", "image", "video"], ["chat-completions", "responses"], FULL_HARNESS_TOOLS),
   binding(
     "qwen3.8-max",
     ["text", "vision"],
@@ -182,6 +209,7 @@ const tokenPlanModelBindings = Object.freeze([
     ["chat-completions", "responses"],
     FULL_HARNESS_TOOLS,
   ),
+  binding("qwen4-max", ["text", "vision"], ["text", "image", "video"], ["chat-completions", "responses"], FULL_HARNESS_TOOLS),
   binding(
     "wan2.7-image",
     ["image"],
@@ -208,6 +236,10 @@ const bindingsByModelId = new Map(
     modelBinding,
   ]),
 );
+
+export function isReviewedTokenPlanVisionModel(modelId: string): boolean {
+  return bindingsByModelId.get(modelId)?.capabilities.includes("vision") === true;
+}
 
 function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
   const parameterSchema = parameterSchemaFor(modelBinding);

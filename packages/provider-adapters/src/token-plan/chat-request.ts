@@ -1,9 +1,11 @@
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
-import { encodeProviderTextBody } from "../http/text-request-body.js";
+import { encodeProviderTextBody, MAX_MULTIMODAL_GENERATION_BODY_BYTES } from "../http/text-request-body.js";
+import { chatCompletionBody } from "../llm/chat-completion-body.js";
 import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
 import { resolveTextExecutionReasoning, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
   safeProviderProfileV4Schema,
+  TextGenerationImagesUnavailableError,
   textGenerationRequestSchema,
   type ModelDescriptor,
   type SafeProviderProfileV4,
@@ -111,12 +113,18 @@ export function buildTokenPlanChatRequest(
   requestValue: unknown,
   deadlineValue: TokenPlanRequestDeadline,
 ): ProviderHttpRequestInput {
+  return buildTokenPlanChatRequestFromAuthority(
+    validateTokenPlanTextAuthority(profileValue, modelValue, requestValue), deadlineValue,
+  );
+}
+
+/** Internal call after authority validation and optional local image preparation. */
+export function buildTokenPlanChatRequestFromAuthority(
+  authority: TokenPlanTextAuthority,
+  deadlineValue: TokenPlanRequestDeadline,
+  imageUrls?: readonly string[],
+): ProviderHttpRequestInput {
   try {
-    const authority = validateTokenPlanTextAuthority(
-      profileValue,
-      modelValue,
-      requestValue,
-    );
     const deadline = snapshotDeadline(deadlineValue);
     const remainingMs = deadline.deadline_at_ms - deadline.now_ms;
     if (!Number.isSafeInteger(remainingMs) || remainingMs <= 0) {
@@ -137,20 +145,20 @@ export function buildTokenPlanChatRequest(
       ),
       total_timeout_ms: remainingMs,
     });
-    const body = encodeProviderTextBody({
-      ...resolveTextExecutionReasoning(authority.profile, authority.model, authority.request).parameters,
-      max_completion_tokens: authority.request.max_output_tokens,
-      messages: [{ content: authority.request.prompt, role: "user" }],
-      model: authority.model.model_id,
-      n: 1,
-      ...(authority.request.response_format === "json"
-        ? {
-            response_format: { type: "json_object" },
-          }
-        : {}),
+    const body = encodeProviderTextBody(chatCompletionBody({
+      contract: "token-plan",
+      modelId: authority.model.model_id,
+      prompt: authority.request.prompt,
+      ...(imageUrls === undefined ? {} : { imageUrls }),
+      json: authority.request.response_format === "json",
+      reasoning: resolveTextExecutionReasoning(authority.profile, authority.model, authority.request).parameters,
+      maxTokens: authority.request.max_output_tokens,
       stream: false,
       temperature: authority.request.temperature,
-    });
+    }), imageUrls !== undefined);
+    if (imageUrls !== undefined && body.byteLength > MAX_MULTIMODAL_GENERATION_BODY_BYTES) {
+      throw new TextGenerationImagesUnavailableError();
+    }
     const request: CanonicalProviderHttpRequest = {
       body,
       credential: Object.freeze({
@@ -179,7 +187,8 @@ export function buildTokenPlanChatRequest(
       ),
     };
     return Object.freeze(request);
-  } catch {
+  } catch (error) {
+    if (error instanceof TextGenerationImagesUnavailableError) throw error;
     throw invalidRequest();
   }
 }

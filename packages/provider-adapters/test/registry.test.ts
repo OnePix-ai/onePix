@@ -278,7 +278,7 @@ function expectUnavailableState(action: () => unknown): void {
 }
 
 describe("ImmutableProviderRegistrySnapshot", () => {
-  it("exposes Token Plan HappyWan only on the originating interactive registry lease", () => {
+  it("resolves the Token Plan HappyWan default for desktop video tasks and Agent sessions", () => {
     const parameters = createDirectMediaParameterValidator({});
     const entry = model({ parameter_schema: parameters.parameter_schema, model_id: "happywan", provider_id: "aliyun-token-plan", adapter: {id: "aliyun-token-plan", version: "1.0.0"}, capabilities: ["video"] });
     const selected = selection(entry);
@@ -292,9 +292,9 @@ describe("ImmutableProviderRegistrySnapshot", () => {
     const registry = build(config, [registration(entry, { createVideo: () => port, directMediaBindings: [binding] })]);
     const direct = registry.retainForScope("direct");
     const agent = registry.retainForScope("agent-interactive");
-    expect(direct.catalog).toEqual([]);
-    expect(direct.defaults.video).toBeUndefined();
-    expectCapabilityUnavailable(() => direct.resolveVideo(selected));
+    expect(direct.catalog[0]?.model.model_id).toBe("happywan");
+    expect(direct.defaults.video).toEqual(selected);
+    expect(direct.resolveVideo(selected)).toBe(port);
     expect(agent.catalog[0]?.model.model_id).toBe("happywan");
     expect(agent.resolveVideo(selected)).toBe(port);
     const retained = agent.retain();

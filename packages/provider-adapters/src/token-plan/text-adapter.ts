@@ -1,11 +1,15 @@
 import { isContextWindowRejection } from "../llm/context-window-rejection.js";
+import { resolveModelCapability } from "../capabilities/evidence.js";
 import {readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 import {
   ProviderOperationError,
+  TextGenerationImagesUnavailableError,
+  type GenerationResourceRef,
   type ModelDescriptor,
   type ProviderFailureCode,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
+  type TextGenerationImageRequest,
   type TextGenerationPort,
   type TextGenerationRequest,
   type TextGenerationResult,
@@ -14,6 +18,7 @@ import {
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import { executeProviderOperation } from "../core/operation.js";
+import type { DirectMediaResourceResolver } from "../direct-media/index.js";
 import {
   ProviderConcurrencyRegistry,
   type ProviderSemaphoreClock,
@@ -24,20 +29,22 @@ import type {
 } from "../http/contracts.js";
 import type { ProviderHttpTransport } from "../node/http-transport.js";
 import {
+  LlmProviderOperations,
   snapshotLlmAdapterDependencies,
   type LlmAdapterDependencies,
-} from "../llm/adapter.js";
+} from "../llm/operations.js";
 import {
   snapshotLlmHttpResponse,
   snapshotLlmHttpResponseMetadata,
 } from "../llm/response.js";
 import {
   pinLlmModel,
+  pinLlmTextImageRequest,
   pinLlmTextRequest,
 } from "../llm/runtime-snapshot.js";
 import {
   assertTokenPlanProfile,
-  buildTokenPlanChatRequest,
+  buildTokenPlanChatRequestFromAuthority,
   validateTokenPlanTextAuthority,
   type TokenPlanTextAuthority,
 } from "./chat-request.js";
@@ -291,14 +298,16 @@ export class TokenPlanModelCatalogClient {
 }
 
 export class TokenPlanTextAdapter implements TextGenerationPort {
+  declare readonly generateWithImages?: NonNullable<TextGenerationPort["generateWithImages"]>;
   readonly #dependencies: LlmAdapterDependencies;
   readonly #model: ModelDescriptor;
+  readonly #operations: LlmProviderOperations;
   readonly #profile: SafeProviderProfileV4;
 
   constructor(
     profileValue: unknown,
     modelValue: unknown,
-    dependenciesValue: TokenPlanTextAdapterDependencies,
+    dependenciesValue: TokenPlanTextAdapterDependencies & Pick<LlmAdapterDependencies, "resources">,
   ) {
     try {
       const profile = assertTokenPlanProfile(profileValue);
@@ -316,6 +325,22 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
       this.#profile = profile;
       this.#model = model;
       this.#dependencies = snapshotLlmAdapterDependencies(dependenciesValue);
+      this.#operations = new LlmProviderOperations(profile, this.#dependencies);
+      const { resources } = this.#dependencies;
+      if (resources && model.verified && model.catalog_status !== "pending" &&
+          model.capabilities.includes("vision") && model.input_modalities.includes("image") &&
+          resolveModelCapability(profile, model, "vision") !== "unsupported") {
+        this.generateWithImages = async (value, signal) => {
+          let pinned: TextGenerationImageRequest;
+          try {
+            pinned = pinLlmTextImageRequest(value);
+          } catch {
+            throw new TextGenerationImagesUnavailableError();
+          }
+          const { images, ...request } = pinned;
+          return this.#generate(request, signal, { images, resources });
+        };
+      }
     } catch {
       throw invalidAdapter();
     }
@@ -337,6 +362,14 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
         false,
       );
     }
+    return this.#generate(request, signal);
+  }
+
+  async #generate(
+    request: TextGenerationRequest,
+    signal: AbortSignal,
+    inline?: { images: readonly GenerationResourceRef[]; resources: DirectMediaResourceResolver },
+  ): Promise<TextGenerationResult> {
     let authority: TokenPlanTextAuthority;
     try {
       authority = validateTokenPlanTextAuthority(
@@ -358,21 +391,17 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
         request.correlation_id,
         request.selection.model_id,
       );
-      return await this.#dependencies.concurrency.run(
-        `${this.#dependencies.snapshot_id}:${this.#profile.profile_id}:text`,
-        this.#profile.limits.concurrency,
-        { deadline_at_ms: deadlineAtMs, signal },
-        () => executeProviderOperation({
+      const submit = (imageUrls?: readonly string[]) =>
+        executeProviderOperation({
           clock: this.#dependencies.clock,
           operation: async () => {
-            const input = buildTokenPlanChatRequest(
-              authority.profile,
-              authority.model,
-              authority.request,
+            const input = buildTokenPlanChatRequestFromAuthority(
+              authority,
               {
                 deadline_at_ms: deadlineAtMs,
                 now_ms: this.#dependencies.clock.now(),
               },
+              imageUrls,
             );
             const transportResponse = await this.#request(
               input,
@@ -429,7 +458,17 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
           semantics: "non-idempotent-submit",
           signal,
           sleeper: createAbortableSleeper(this.#dependencies.clock),
-        }),
+        });
+      return await this.#dependencies.concurrency.run(
+        this.#operations.concurrencyKey(),
+        this.#profile.limits.concurrency,
+        { deadline_at_ms: deadlineAtMs, signal },
+        async () => {
+          const imageUrls = inline === undefined ? undefined : await this.#operations.prepareChatImages(
+            request, inline.images, inline.resources, signal, deadlineAtMs,
+          );
+          return submit(imageUrls);
+        },
       );
     } catch (value) {
       throw this.#remapStopFailure(

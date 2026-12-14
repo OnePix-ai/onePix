@@ -268,7 +268,7 @@ export function createTokenPlanRegistration(
           profileJson,
           dependencies,
         );
-        return new TokenPlanTextAdapter(profile, model, dependencies);
+        return new TokenPlanTextAdapter(profile, model, { ...dependencies, resources: input.vision.resources });
       },
       createManagedText(
         modelValue: ModelDescriptor,

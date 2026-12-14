@@ -70,6 +70,55 @@ describe("loadProviderSettingsCatalog", () => {
     expect(loaded.agent_defaults.planning).toBeUndefined();
   });
 
+  it.each(["qwen4-max", "qwen3.8-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "glm-5.4"])(
+    "upgrades a saved text-only Token Plan discovery for %s without changing membership or valid defaults",
+    modelId => {
+      const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "aliyun-token-plan-personal"});
+      const { catalog_status: _status, ...text } = tokenPlanManualModelDescriptor("unknown-model", "text", true);
+      const preferences = {context_window_tokens: 65_536, reasoning_capability: {schema_version: 1, dialect: "provider-default"}} as const;
+      const before = {...text, ...preferences, model_id: modelId};
+      const profile = {...base, enabled: true, credential_ref: "credential_01j00000000000000000000000", models: [before]};
+      const selected = {model_id: modelId, profile_id: PROFILE_A, provider_id: base.provider_id};
+      const body = {schema_version: 6, revision: 7, profiles: [profile], defaults: {text: selected}, agent_defaults: {planning: selected}};
+      const loaded = loadProviderSettingsCatalog(body);
+      const expected = tokenPlanManualModelDescriptor(modelId);
+      expect(loaded.profiles[0]!.models).toEqual([{...expected, ...preferences}]);
+      expect(loaded.profiles[0]!.models[0]).toMatchObject({capabilities: ["text", "vision"], input_modalities: expect.arrayContaining(["image"])});
+      expect(loaded.defaults).toEqual(body.defaults);
+      expect(loaded.agent_defaults).toEqual(body.agent_defaults);
+      expect(loadProviderSettingsCatalog(loaded)).toEqual(loaded);
+      expect(before.capabilities).toEqual(["text"]);
+    },
+  );
+
+  it.each(["pending", "text", "image"] as const)("upgrades an earlier Token Plan %s assignment and clears obsolete defaults", type => {
+    const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "aliyun-token-plan-personal"});
+    const unreviewed = tokenPlanManualModelDescriptor("previously-unclassified", type === "pending" ? null : type, true);
+    const old = {...unreviewed, model_id: "qwen4-max"};
+    const profile = {...base, enabled: true, credential_ref: "credential_01j00000000000000000000000", models: [old]};
+    const selection = {profile_id: PROFILE_A, provider_id: base.provider_id, model_id: old.model_id};
+    const defaults = type === "pending" ? {} : {[type]: selection};
+    const loaded = loadProviderSettingsCatalog({schema_version: 6, revision: 3, profiles: [profile], defaults, agent_defaults: {}});
+    expect(loaded.profiles[0]!.models).toEqual([tokenPlanManualModelDescriptor("qwen4-max")]);
+    expect(loaded.profiles[0]!.models[0]?.capabilities).toEqual(["text", "vision"]);
+    expect(loaded.defaults).toEqual(type === "text" ? defaults : {});
+  });
+
+  it("retains only matching execution evidence when adding Token Plan vision", () => {
+    const profile = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "aliyun-token-plan-personal"});
+    const {catalog_status: _status, ...text} = tokenPlanManualModelDescriptor("unknown-model", "text", true);
+    const previous = {...text, model_id: "deepseek-v4.1-flash", context_window_tokens: 65_536};
+    const valid = {
+      schema_version: 1, feature: "json_object", state: "supported", source: "probe", reason: "verified-json-object",
+      observed_at: "2026-10-22T00:00:00.000Z", execution_fingerprint: modelCapabilityFingerprint(profile, previous),
+    };
+    const stale = {...valid, execution_fingerprint: modelCapabilityFingerprint(profile, {...previous, context_window_tokens: 8192})};
+    const models = [{...previous, capability_observations: [valid, stale]}];
+    const loaded = loadProviderSettingsCatalog({schema_version: 6, revision: 3, profiles: [{...profile, models}], defaults: {}, agent_defaults: {}});
+    expect(loaded.profiles[0]!.models[0]?.capabilities).toContain("vision");
+    expect(loaded.profiles[0]!.models[0]?.capability_observations).toEqual([valid]);
+  });
+
   it("adds the three HappyWan presets to an existing full Bailian catalog and preserves curated profiles", () => {
     const base = createProfileFromTemplate({alias: "Media", profile_id: PROFILE_A, template_id: "dashscope-media"});
     const original = base.models.filter(row => !row.model_id.startsWith("happywan"));
@@ -150,11 +199,11 @@ describe("loadProviderSettingsCatalog", () => {
     expect(manual.capability_observations).toHaveLength(1);
   });
 
-  it("removes a pre-support Token Plan video default scoped to direct execution", () => {
+  it("retains a valid Token Plan HappyWan video default on load", () => {
     const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "aliyun-token-plan-personal"});
     const profile = { ...base, enabled: true, credential_ref: "credential_01j00000000000000000000000", models: [tokenPlanManualModelDescriptor("happywan")] };
     const video = {profile_id: PROFILE_A, provider_id: base.provider_id, model_id: "happywan"};
-    expect(loadProviderSettingsCatalog({schema_version: 6, revision: 3, profiles: [profile], defaults: {video}, agent_defaults: {}}).defaults).toEqual({});
+    expect(loadProviderSettingsCatalog({schema_version: 6, revision: 3, profiles: [profile], defaults: {video}, agent_defaults: {}}).defaults).toEqual({video});
   });
 
   it("refreshes saved Token Plan media schemas before registering the current snapshot", () => {

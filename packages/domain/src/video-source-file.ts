@@ -10,7 +10,9 @@ export function supportsQwenVisionVideo(selection?: Selection): boolean {
   if (!selection || selection.workflow_id) return false;
   return selection.provider_id === "dashscope"
     ? ["qwen3.8-max", "qwen3.5-plus-2026-02-15"].includes(selection.model_id)
-    : selection.provider_id === "aliyun-token-plan" && ["qwen3.6-flash", "qwen3.7-plus", "qwen3.8-max"].includes(selection.model_id);
+    : selection.provider_id === "aliyun-token-plan" && [
+      "qwen3.6-flash", "qwen3.6-plus", "qwen3.7-plus", "qwen3.8-max", "qwen3.8-flash", "qwen4-max",
+    ].includes(selection.model_id);
 }
 
 export function videoSourceImportPurpose(selection: Selection, kind: MediaKind): Exclude<VideoSourceImportPurpose, "qwen-vision"> | undefined {

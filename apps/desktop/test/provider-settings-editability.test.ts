@@ -52,7 +52,7 @@ describe("saved built-in provider editability", () => {
     ["dashscope-media", "https://dashscope.aliyuncs.com", []],
     ["dashscope-media", "https://ws-test.cn-beijing.maas.aliyuncs.com", ["happywan", "happywan-prime"]],
     ["dashscope-media", "https://ws-test.us-east-1.maas.aliyuncs.com", ["happywan", "happywan-prime", "happywan-prime-us"]],
-    ["aliyun-token-plan-personal", "https://token-plan.cn-beijing.maas.aliyuncs.com", []],
+    ["aliyun-token-plan-personal", "https://token-plan.cn-beijing.maas.aliyuncs.com", ["happywan"]],
   ] as const)("offers and saves only available direct HappyWan defaults on %s at %s", async (templateId, origin, expected) => {
     const template = providerTemplateById(templateId);
     const base = createProfileFromTemplate({ alias: "Video", profile_id: PROFILE_ID, template_id: templateId });
@@ -72,6 +72,8 @@ describe("saved built-in provider editability", () => {
     if (expected.length) {
       const prepared = await service.prepareSetDefault({ model_id: "happywan", profile_id: PROFILE_ID, capability: "video" });
       await service.commitPrepared(prepared.prepared_settings_id);
+      expect((await open(true)).current().defaults.video).toEqual(selection);
+      if (templateId === "aliyun-token-plan-personal") return;
       const change = await service.prepareUpdate({profile_id: PROFILE_ID, endpoint: {origin: "https://dashscope.aliyuncs.com"}});
       await service.commitPrepared(change.prepared_settings_id);
       expect(service.current().defaults.video).toBeUndefined();

@@ -1,15 +1,23 @@
 import {
+  MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES,
   providerSnapshotIdSchema,
   providerLocalConfigurationIssueSchema,
   ProviderOperationError,
+  TextGenerationImagesUnavailableError,
+  type GenerationResourceRef,
   type ProviderFailureCode,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
+  type TextGenerationRequest,
 } from "@onepix/model-ports";
 
 import { createProviderFailure } from "../core/failure.js";
 import { readTextOutputDiagnostic } from "../core/text-output-diagnostic.js";
-import type { DirectMediaResourceResolver } from "../direct-media/index.js";
+import {
+  DirectMediaDataUrlStopError,
+  prepareDirectMediaDataUrls,
+  type DirectMediaResourceResolver,
+} from "../direct-media/index.js";
 import {
   ProviderConcurrencyRegistry,
   type ProviderSemaphoreClock,
@@ -85,6 +93,35 @@ export class LlmProviderOperations {
   constructor(profile: SafeProviderProfileV4, dependencies: LlmAdapterDependencies) {
     this.#profile = profile;
     this.#dependencies = dependencies;
+  }
+
+  async prepareChatImages(
+    request: TextGenerationRequest,
+    images: readonly GenerationResourceRef[],
+    resources: DirectMediaResourceResolver,
+    signal: AbortSignal,
+    deadlineAtMs: number,
+  ): Promise<readonly string[]> {
+    try {
+      return await prepareDirectMediaDataUrls({
+        build_json: data => ({ prompt: request.prompt, images: [...data] }),
+        clock: this.#dependencies.clock,
+        deadline_at_ms: deadlineAtMs,
+        inputs: images.map(resource => ({ expected_kind: "image", resource })),
+        max_total_decoded_bytes: MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES,
+        resources,
+        signal,
+        task_id: request.task_id,
+      });
+    } catch (error) {
+      if (signal.aborted || error instanceof DirectMediaDataUrlStopError && error.reason === "cancel") {
+        throw this.failure("CANCELLED", request.correlation_id, request.selection.model_id, "cancel", false);
+      }
+      if (error instanceof DirectMediaDataUrlStopError) {
+        throw this.failure("TIMEOUT", request.correlation_id, request.selection.model_id, "connect", true);
+      }
+      throw new TextGenerationImagesUnavailableError();
+    }
   }
 
   async request(

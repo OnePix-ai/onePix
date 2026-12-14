@@ -10,6 +10,39 @@ import { sanitizeProviderProfileForRenderer } from "../../src/main/provider-prof
 
 afterEach(cleanup);
 
+it("offers Token Plan image understanding and standard HappyWan in the global defaults", async () => {
+  const template = providerTemplateById("aliyun-token-plan-personal");
+  const profile = createProfileFromTemplate({
+    alias: "Token Plan", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id,
+  });
+  const imageModels = ["qwen4-max", "qwen3.8-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "glm-5.4"];
+  const listed = [...imageModels, "deepseek-v4-pro", "wan3.0-video", "happywan-prime"];
+  const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
+    object: "list", data: listed.map(id => ({ object: "model", id })),
+  })));
+  const renderer = sanitizeProviderProfileForRenderer({
+    ...profile, models, enabled: true, credential_ref: `credential_${"b".repeat(26)}`,
+  }, template);
+  const saved = vi.fn(async value => value);
+  const api = { providers: { setGlobalModelSettings: saved } } as unknown as Window["onePix"];
+  render(<GlobalModelSettings api={api} onSaved={vi.fn()} profiles={[renderer]} templates={[template]}
+    settings={{ defaults: {}, agent_defaults: {} }} />);
+
+  const vision = screen.getByRole("combobox", { name: "Vision model" });
+  const video = screen.getByRole("combobox", { name: "Video model" });
+  for (const name of imageModels) {
+    expect(within(vision).getByRole("option", { name })).toHaveProperty("disabled", false);
+  }
+  expect(within(vision).queryByRole("option", { name: "deepseek-v4-pro" })).toBeNull();
+  expect(within(video).queryByRole("option", { name: "happywan-prime" })).toBeNull();
+  const selection = (model_id: string) => ({ model_id, profile_id: profile.profile_id, provider_id: profile.provider_id });
+  const defaults = { vision: selection("deepseek-v4.1-flash"), video: selection("happywan") };
+  await userEvent.selectOptions(vision, globalModelSelectionKey(defaults.vision));
+  await userEvent.selectOptions(video, globalModelSelectionKey(defaults.video));
+  await userEvent.click(screen.getByRole("button", { name: "Save global settings" }));
+  expect(saved).toHaveBeenCalledWith({ defaults, agent_defaults: {} });
+});
+
 it("does not expose an unused vector-model setting or invoke a model when saving defaults",async()=>{
   const template=providerTemplateById("volcengine-agent-plan");
   const base=createProfileFromTemplate({alias:"Plan",profile_id:`provider_profile_${"a".repeat(26)}`,template_id:template.template_id});

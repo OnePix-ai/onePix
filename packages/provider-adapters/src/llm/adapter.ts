@@ -1,7 +1,6 @@
 import { isContextWindowRejection } from "./context-window-rejection.js";
 import { resolveModelCapability, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
-  MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES,
   ProviderOperationError,
   TextGenerationImagesUnavailableError,
   textGenerationStreamEventSchema,
@@ -18,11 +17,7 @@ import {
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import { executeProviderOperation } from "../core/operation.js";
-import {
-  DirectMediaDataUrlStopError,
-  prepareDirectMediaDataUrls,
-  type DirectMediaResourceResolver,
-} from "../direct-media/index.js";
+import type { DirectMediaResourceResolver } from "../direct-media/index.js";
 import type {
   ProviderHttpRequestInput,
   ProviderHttpResponse,
@@ -200,27 +195,7 @@ export class LlmTextAdapter implements TextGenerationPort {
     signal: AbortSignal,
     deadlineAtMs: number,
   ): Promise<ProviderHttpRequestInput> {
-    let urls: readonly string[];
-    try {
-      urls = await prepareDirectMediaDataUrls({
-        build_json: data => ({ prompt: request.prompt, images: [...data] }),
-        clock: this.#dependencies.clock,
-        deadline_at_ms: deadlineAtMs,
-        inputs: images.map(resource => ({ expected_kind: "image", resource })),
-        max_total_decoded_bytes: MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES,
-        resources,
-        signal,
-        task_id: request.task_id,
-      });
-    } catch (error) {
-      if (signal.aborted || error instanceof DirectMediaDataUrlStopError && error.reason === "cancel") {
-        throw this.#operations.failure("CANCELLED", request.correlation_id, request.selection.model_id, "cancel", false);
-      }
-      if (error instanceof DirectMediaDataUrlStopError) {
-        throw this.#operations.failure("TIMEOUT", request.correlation_id, request.selection.model_id, "connect", true);
-      }
-      throw new TextGenerationImagesUnavailableError();
-    }
+    const urls = await this.#operations.prepareChatImages(request, images, resources, signal, deadlineAtMs);
     try {
       return buildLlmImageChatRequest(this.#binding, this.#profile, request,
         { deadline_at_ms: deadlineAtMs, now_ms: this.#dependencies.clock.now() }, urls);

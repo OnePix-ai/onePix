@@ -23,7 +23,9 @@ export function isProviderModelAvailableForScope(
   scope: ProviderInvocationScope,
 ): boolean {
   if (!isHappyWanSelection({ provider_id: "dashscope", model_id: modelId })) return true;
-  if (profile.provider_id === "aliyun-token-plan") return modelId === "happywan" && scope === "agent-interactive";
+  if (profile.provider_id === "aliyun-token-plan") {
+    return modelId === "happywan" && (scope === "direct" || scope === "agent-interactive");
+  }
   if (profile.provider_id === "dashscope") return isHappyWanWorkspaceOrigin(profile.endpoint.origin, modelId);
   return true;
 }

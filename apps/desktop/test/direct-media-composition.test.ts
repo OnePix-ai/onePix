@@ -24,6 +24,7 @@ import {
   listTokenPlanReviewedModelDescriptors,
   modelCapabilityFingerprint,
   openAiImageParameterValidator,
+  parseTokenPlanOpenAiModelCatalog,
   ProviderConcurrencyRegistry,
   seedanceVideoParameterValidator,
   seedreamImageParameterValidator,
@@ -299,7 +300,7 @@ describe("Utility direct-media composition", () => {
       ["image", "video"],
       ["video"],
       [
-        "vision", "vision", "vision",
+        ...profiles[4].models.filter(model => model.capabilities.includes("vision")).map(() => "vision"),
         "image", "image", "image",
         "video", "video", "video", "video", "video",
       ],
@@ -445,6 +446,35 @@ describe("Utility direct-media composition", () => {
       } finally { host.dispose(); }
     },
   );
+
+  it("resolves discovered Token Plan vision and video defaults on the desktop task path", async () => {
+    const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
+      object: "list",
+      data: ["qwen4-max", "deepseek-v4.1-flash", "deepseek-v4-pro"].map(id => ({ object: "model", id })),
+    })));
+    const profile = { ...tokenPlanProfile(), models };
+    const selection = (model_id: string) => ({ model_id, profile_id: PROFILE_ID, provider_id: profile.provider_id });
+    const defaults = { vision: selection("deepseek-v4.1-flash"), video: selection("happywan") };
+    const snapshot = createProviderConfigSnapshot({ schema_version: 6, revision: 1, profiles: [profile], defaults, agent_defaults: {} });
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { async resolve() { throw new Error("Unexpected credential access"); } },
+      directMedia: compositionFixture(),
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"e".repeat(26)}` },
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      const lease = host.retainCurrent();
+      try {
+        expect(lease.defaults).toMatchObject(defaults);
+        expect(lease.resolveVision(defaults.vision).analyze).toBeTypeOf("function");
+        expect(lease.resolveVision(selection("qwen4-max")).analyze).toBeTypeOf("function");
+        expect(lease.resolveText(defaults.vision).generateWithImages).toBeTypeOf("function");
+        expect(lease.resolveText(selection("qwen4-max")).generateWithImages).toBeTypeOf("function");
+        expect(lease.resolveText(selection("deepseek-v4-pro")).generateWithImages).toBeUndefined();
+        expect(lease.resolveVideo(defaults.video).generate).toBeTypeOf("function");
+      } finally { lease.release(); }
+    } finally { host.dispose(); }
+  });
 
   it("activates a DashScope profile that keeps only its vision model", async () => {
     const base = dashScopeProfile();
@@ -605,7 +635,10 @@ describe("Utility direct-media composition", () => {
       snapshot: selectedSnapshot,
     });
 
-    expect(registration.directMediaBindings).toHaveLength(11);
+    const expectedIds = selectedSnapshot.profiles[0]!.models.filter(model =>
+      model.capabilities.some(capability => ["vision", "image", "video"].includes(capability)),
+    ).map(model => model.model_id);
+    expect(registration.directMediaBindings?.map(({ protocol }) => protocol.model_id).sort()).toEqual(expectedIds.sort());
     expect(registration.directMediaBindings?.find(({protocol}) => protocol.model_id === "happywan")?.protocol)
       .toMatchObject({capability:"video",protocol:"dashscope-video-happywan"});
     expect(registration.directMediaBindings?.filter(({ protocol }) =>

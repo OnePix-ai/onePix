@@ -12,6 +12,7 @@ import {
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesProviderTemplate,
+  listTokenPlanReviewedModelDescriptors,
   normalizeModelCapabilityEvidence,
   normalizeTokenPlanModelParameterSchemas,
   tokenPlanManualModelDescriptor,
@@ -23,6 +24,10 @@ import {
 } from "@onepix/provider-adapters";
 
 type TemplateLookup = (templateId: string) => ProviderTemplate;
+
+const tokenPlanVisionModels = new Map(listTokenPlanReviewedModelDescriptors()
+  .filter(model => model.capabilities.includes("vision"))
+  .map(model => [model.model_id, model]));
 
 export function loadProviderSettingsCatalog(
   value: unknown,
@@ -92,6 +97,7 @@ function templateConsistentBody(
   const obsoleteDefault = (selection: GenerationCapabilitySelection | undefined, capability: string, scope: ProviderInvocationScope): boolean => {
     if (!selection || selection.workflow_id) return false;
     const updated = (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
+      (selection.provider_id === "aliyun-token-plan" && tokenPlanVisionModels.has(selection.model_id)) ||
       (selection.provider_id === "volcengine-agent-plan" && isArkAgentPlanVisionModel(selection.model_id));
     if (!updated) return false;
     const profile = profiles.find(row => row.profile_id === selection.profile_id && row.provider_id === selection.provider_id);
@@ -108,16 +114,30 @@ function templateConsistentBody(
   }) as ProviderConfigSnapshotBody;
 }
 
+// An earlier /models refresh could infer text-only from an image-capable model ID.
+// Only upgrade saved rows so user removals survive a restart.
+function upgradeTokenPlanModel(model: ModelDescriptor, profile: SafeProviderProfileV4): ModelDescriptor {
+  if (model.adapter.id !== "aliyun-token-plan" || model.adapter.version !== profile.adapter.version ||
+      model.provider_id !== profile.provider_id) return model;
+  if (isHappyWanModelId(model.model_id)) {
+    const reviewed = tokenPlanManualModelDescriptor(model.model_id);
+    return reviewed.version === model.version ? reviewed : model;
+  }
+  const reviewed = tokenPlanVisionModels.get(model.model_id);
+  if (!reviewed || reviewed.version !== model.version ||
+      (model.catalog_status === undefined && model.capabilities.includes("vision") && model.input_modalities.includes("image"))) return model;
+  if (!model.capabilities.includes("text")) return reviewed;
+  return {
+    ...reviewed,
+    ...(model.context_window_tokens === undefined ? {} : { context_window_tokens: model.context_window_tokens }),
+    ...(model.reasoning_capability === undefined ? {} : { reasoning_capability: model.reasoning_capability }),
+    ...(model.capability_observations === undefined ? {} : { capability_observations: model.capability_observations }),
+  };
+}
+
 function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate): SafeProviderProfileV4 {
-  // A pre-support discovery or manual type may have saved this ID as pending or text-only.
-  // Rebuild the application-owned descriptor only for editable settings with the original identity.
   const current = template.provider_id === "aliyun-token-plan" && profile.provider_id === template.provider_id
-    ? { ...profile, models: profile.models.map(model => {
-        if (!isHappyWanModelId(model.model_id) || model.adapter.id !== "aliyun-token-plan" ||
-          model.adapter.version !== profile.adapter.version || model.provider_id !== profile.provider_id) return model;
-        const reviewed = tokenPlanManualModelDescriptor(model.model_id);
-        return reviewed.version === model.version ? reviewed : model;
-      }) }
+    ? { ...profile, models: profile.models.map(model => upgradeTokenPlanModel(model, profile)) }
     : profile;
   const validated = assertProfileMatchesProviderTemplate(current, template);
   if (template.template_id === "dashscope-media") {

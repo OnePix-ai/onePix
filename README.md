@@ -51,7 +51,7 @@ CLI 使用 onePix 本地保存的凭据，任务可沿用全局模型或指定�
 | 供应商 | 模型（示例） |
 | --- | --- |
 | 阿里云百炼 | `happywan`、`happywan-prime`、`happywan-prime-us`、`qwen3.8-max`、`wan2.7-image-pro`、`wan2.7-i2v`、`wan2.7-r2v`、`wan2.7-videoedit` |
-| 阿里云百炼 Token Plan（个人版） | `happywan`、`wan3.0-video`、`qwen3.8-max`、`qwen-image-3.0-pro`、`qwen-audio-3.0-tts-plus`、`qwen-audio-3.0-asr-flash` |
+| 阿里云百炼 Token Plan（个人版） | `qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`glm-5.4`、`happywan`、`wan3.0-video`、`qwen-image-3.0-pro`、`qwen-audio-3.0-tts-plus`、`qwen-audio-3.0-asr-flash` |
 | 火山方舟 | `doubao-seedream-5-0-260128`、`doubao-seedance-2-0-260128`、文本接入点 |
 | 火山方舟 Agent Plan（个人版、企业版） | `glm-5.4`、`minimax-m4`、`doubao-seed-2.1-pro`、`doubao-seedream-5.5`、`doubao-seedance-2.0`、`doubao-seedance-2.5`、`doubao-seed-tts-2.0`、`doubao-seed-asr-2.0` |
 | OpenAI | `gpt-image-2.6-sunburst`、`gpt-image-2.6-flare`、账号可用的文本模型 |

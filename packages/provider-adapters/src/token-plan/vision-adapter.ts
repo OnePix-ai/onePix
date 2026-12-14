@@ -38,10 +38,12 @@ import type {
   ProviderMediaHttpTransport,
 } from "../node/media-http-transport.js";
 import {
+  isReviewedTokenPlanVisionModel,
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
   tokenPlanModelBindingForDescriptor,
 } from "./catalog.js";
+import { usesTokenPlanDefaultTemperature } from "./text-settings.js";
 import { assertTokenPlanProfile } from "./chat-request.js";
 import { tokenPlanChatCompletionSchema } from "./chat-response.js";
 
@@ -238,7 +240,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
         ? { response_format: { type: "json_object" } }
         : {}),
       stream: false,
-      temperature: request.temperature,
+      ...(usesTokenPlanDefaultTemperature(request.selection.model_id) ? {} : { temperature: request.temperature }),
     });
     try {
       const dataUrls = await prepareDirectMediaDataUrls({
@@ -313,8 +315,10 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id ||
       !binding.capabilities.includes("vision") ||
+      request.inputs.some(input => !binding.input_modalities.includes(input.kind)) ||
       (request.response_format === "json" &&
         !binding.output_modalities.includes("json") &&
+        !isReviewedTokenPlanVisionModel(binding.model_id) &&
         resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported")
     ) throw invalidAdapter();
   }

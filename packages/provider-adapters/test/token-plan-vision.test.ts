@@ -1,9 +1,11 @@
 import { TemporaryVideoUploadError } from "../src/direct-media/temporary-video-upload-error.js";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { withJsonObjectEvidence } from "./fixtures/capability-evidence.js";
 
 import {
+  MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES,
   safeProviderProfileV4Schema,
+  TextGenerationImagesUnavailableError,
   visionAnalysisRequestSchema,
   type ProviderSnapshotId,
   type SafeProviderProfileV4,
@@ -190,7 +192,120 @@ function jsonResponse(status: number, value: unknown): ProviderHttpResponse {
   };
 }
 
+function chatAdapterFor(modelId: string, resolver = resources) {
+  const clock = new Clock();
+  const concurrency = new ProviderConcurrencyRegistry(clock);
+  const request = vi.fn(async (_wire: ProviderHttpRequestInput) => jsonResponse(200, {
+    id: "chatcmpl-vision", object: "chat.completion", created: 1, model: modelId,
+    choices: [{ finish_reason: "stop", index: 0, message: { content: "A square.", role: "assistant" } }],
+  }));
+  const context = { concurrency, http: { request } as never, profile: PROFILE, snapshot_id: SNAPSHOT_ID };
+  const registration = createTokenPlanRegistration({ ...context, clock, vision: { http: new MediaHttp(), resources: resolver } });
+  const text = registration.createText!(PROFILE.models.find(m => m.model_id === modelId)!, context);
+  const { inputs, ...base } = visionRequest();
+  const chat = {
+    ...base, selection: { ...base.selection, model_id: modelId }, images: [inputs[0]!.resource],
+    reasoning: { schema_version: 1, mode: "deep" } as const,
+  };
+  return { text, chat, request };
+}
+
 describe("Token Plan Vision adapter", () => {
+  it.each([
+    "qwen4-max", "qwen3.8-flash", "qwen3.6-plus", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
+    "glm-5.4", "kimi-k2.5", "kimi-k2.6", "kimi-k2.7-code", "kimi-k3.1-pro",
+  ])(
+    "analyzes a local image as structured data on %s without assuming native JSON mode",
+    async modelId => {
+      const { adapter, media } = adapterFor({ profile: UNPROBED_PROFILE, modelId });
+      media.response = jsonResponse(200, {
+        choices: [{ finish_reason: "stop", index: 0, message: { content: '{"scene":"blue"}', role: "assistant" } }],
+      });
+      const base = visionRequest();
+      const request = visionRequest({
+        selection: { ...base.selection, model_id: modelId },
+        inputs: [base.inputs[0]],
+        response_format: "json",
+      });
+      await expect(adapter.analyze(request, new AbortController().signal))
+        .resolves.toMatchObject({ response: { scene: "blue" }, response_format: "json" });
+      expect(media.requests[0]).toMatchObject({
+        path: "/compatible-mode/v1/chat/completions",
+        json: { model: modelId, messages: [{ content: [
+          { type: "text", text: expect.stringMatching(/json/iu) },
+          { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/u) } },
+        ] }] },
+      });
+      expect(media.requests[0]?.json).not.toHaveProperty("response_format");
+      if (modelId === "qwen3.6-plus") expect(media.requests[0]?.json).toHaveProperty("enable_thinking", false);
+      if (modelId.startsWith("kimi-")) expect(media.requests[0]?.json).not.toHaveProperty("temperature");
+    },
+  );
+
+  it.each(["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "glm-5.4", "kimi-k3.1-pro"])(
+    "rejects mixed image and video input on %s before reading local resources",
+    async modelId => {
+      const resolve = vi.fn(resources.resolve);
+      const { adapter, media } = adapterFor({ modelId, resources: { resolve } });
+      const request = visionRequest({ selection: { ...visionRequest().selection, model_id: modelId } });
+      await expect(adapter.analyze(request, new AbortController().signal))
+        .rejects.toMatchObject({ failure: { code: "CAPABILITY_UNAVAILABLE", phase: "configure" } });
+      expect(resolve).not.toHaveBeenCalled();
+      expect(media.requests).toHaveLength(0);
+    },
+  );
+
+  it.each(["qwen4-max", "deepseek-v4.1-flash", "glm-5.4", "kimi-k3.1-pro"])(
+    "sends verified local images and the selected reasoning effort in %s Agent chat",
+    async modelId => {
+      const { text, chat, request } = chatAdapterFor(modelId);
+      await expect(text.generateWithImages!(chat, new AbortController().signal)).resolves.toMatchObject({ response: "A square." });
+      const wire = request.mock.calls[0]![0];
+      expect(wire).toMatchObject({
+        credential: { purpose: { provider_id: "aliyun-token-plan" } },
+        redirectPolicy: "reject",
+        target: { href: "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1/chat/completions" },
+      });
+      const body = JSON.parse(new TextDecoder().decode(wire.body));
+      expect(body).toMatchObject({ model: modelId, reasoning_effort: "high", max_completion_tokens: 128,
+        messages: [{ content: [{ type: "text", text: chat.prompt }, { type: "image_url", image_url: { url: expect.stringMatching(/^data:image\/png;base64,/u) } }] }] });
+      if (modelId === "kimi-k3.1-pro") expect(body).not.toHaveProperty("temperature");
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it("omits the Agent image method on text-only models", () => {
+    expect(chatAdapterFor("glm-5.2").text.generateWithImages).toBeUndefined();
+  });
+
+  it("rejects empty and oversized Agent image requests before reading their bytes or sending HTTP", async () => {
+    const size = MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES + 1;
+    const open = vi.fn(async function* () { yield new Uint8Array(1); });
+    const grant = boundary.grantIssuer.issue({ kind: "image", content_type: "image/png", filename: "blue.png", byte_length: size, open });
+    const { text, chat, request } = chatAdapterFor("qwen4-max", {
+      resolve: async () => ({ content_type: grant.content_type, filename: grant.filename, grant, size }),
+    });
+    for (const images of [[], chat.images]) {
+      await expect(text.generateWithImages!({ ...chat, images }, new AbortController().signal))
+        .rejects.toBeInstanceOf(TextGenerationImagesUnavailableError);
+    }
+    expect(open).not.toHaveBeenCalled();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it("keeps cancellation during local image resolution distinct from an unavailable image", async () => {
+    const controller = new AbortController();
+    const { text, chat, request } = chatAdapterFor("deepseek-v4.1-flash", {
+      async resolve() {
+        controller.abort();
+        throw new Error("Aborted");
+      },
+    });
+    await expect(text.generateWithImages!(chat, controller.signal))
+      .rejects.toMatchObject({ failure: { code: "CANCELLED", phase: "cancel", provider_id: "aliyun-token-plan" } });
+    expect(request).not.toHaveBeenCalled();
+  });
+
   it.each(["unknown", "unsupported"] as const)("keeps structured vision output with %s native JSON support", async (status) => {
     const profile: SafeProviderProfileV4 = status === "unknown" ? UNPROBED_PROFILE : {
       ...PROFILE,
@@ -347,7 +462,7 @@ describe("Token Plan Vision adapter", () => {
     });
   });
 
-  it("publishes oversized vision clips together and preserves the original input order", async () => {
+  it.each(["qwen3.8-max", "qwen4-max", "qwen3.8-flash", "qwen3.6-plus"])("publishes oversized vision clips together in input order on %s", async modelId => {
     const size = 21 * 1024 * 1024;
     const grant = boundary.grantIssuer.issue({
       kind: "video", content_type: "video/mp4", filename: "clip.mp4", byte_length: size,
@@ -357,6 +472,7 @@ describe("Token Plan Vision adapter", () => {
     const request = visionRequest();
     let publishes = 0;
     const { adapter, media } = adapterFor({
+      modelId,
       resources: { ...resources, resolveVideoUpload: async () => ({ content_type: grant.content_type, filename: grant.filename, grant, size }) },
       uploadTemporaryVideo: async inputs => {
         publishes++;
@@ -364,7 +480,10 @@ describe("Token Plan Vision adapter", () => {
         return urls;
       },
     });
-    await adapter.analyze(visionRequest({inputs: [...request.inputs, request.inputs[1]]}), new AbortController().signal);
+    await adapter.analyze(visionRequest({
+      selection: { ...request.selection, model_id: modelId },
+      inputs: [...request.inputs, request.inputs[1]],
+    }), new AbortController().signal);
     expect(publishes).toBe(1);
     expect(media.requests[0]?.json).toMatchObject({ messages: [{ content: [
       { type: "text" }, { type: "image_url" }, ...urls.map(url => ({type: "video_url", video_url: {url}})),

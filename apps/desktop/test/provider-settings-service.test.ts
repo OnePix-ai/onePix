@@ -1729,24 +1729,30 @@ describe("PersistentProviderSettingsService", () => {
     expect(service.current()).toEqual(removed.snapshot);
   });
 
-  it("keeps a stored DeepSeek model pending without inventing JSON authority and retains its default on refresh", async () => {
+  it("upgrades a saved DeepSeek image input and offers HappyWan on refresh without inventing JSON authority", async () => {
     const profile = createProfileFromTemplate({ alias: "Current Token Plan", profile_id: PROFILE_ID, template_id: "aliyun-token-plan-personal" });
     const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
       object: "list", data: [{ object: "model", id: "deepseek-v4.1-flash-1017" }],
     })));
     const planning = { model_id: "deepseek-v4.1-flash-1017", profile_id: PROFILE_ID, provider_id: "aliyun-token-plan" };
+    const previousText = {
+      ...models.find(model => model.model_id === planning.model_id)!,
+      capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text"],
+      context_window_tokens: 65_536,
+    };
     const file = new GateFile();
     file.value = new TextEncoder().encode(JSON.stringify({ schema_version: 6, revision: 12, defaults: {}, agent_defaults: { planning },
-      profiles: [{ ...profile, enabled: true, credential_ref: CREDENTIAL_REF,
-        models: models.map(model => model.model_id === planning.model_id ? { ...model, output_modalities: ["text"] } : model),
-      }],
+      profiles: [{ ...profile, enabled: true, credential_ref: CREDENTIAL_REF, models: [previousText] }],
     }));
     const original = new Uint8Array(file.value);
     const service = await createService(new CredentialIndex(), file);
     const current = service.current();
     const { models: _models, ...profileFields } = profile;
 
-    expect(current.profiles[0]?.models.find(model => model.model_id === planning.model_id)?.output_modalities).toEqual(["text"]);
+    expect(current.profiles[0]?.models).toMatchObject([{
+      model_id: planning.model_id, capabilities: ["text", "vision"], input_modalities: ["text", "image"],
+      output_modalities: ["text"], context_window_tokens: 65_536,
+    }]);
     expect(current.profiles[0]?.models.find(model => model.model_id === planning.model_id)?.capability_observations).toBeUndefined();
     expect(current).toMatchObject({ revision: 12, agent_defaults: { planning }, profiles: [{ ...profileFields, enabled: true, credential_ref: CREDENTIAL_REF }] });
     expect(file.value).toEqual(original);
@@ -1756,6 +1762,18 @@ describe("PersistentProviderSettingsService", () => {
     const reopened = await createService(new CredentialIndex(), file);
     expect(reopened.current().snapshot_id).toBe(refreshed.snapshot.snapshot_id);
     expect(reopened.current().agent_defaults.planning).toEqual(planning);
+    const video = {...planning, model_id: "happywan"};
+    const defaults = {vision: planning, video};
+    const selection = await reopened.prepareSetGlobalModelSettings({agent_defaults: {planning}, defaults});
+    await reopened.commitPrepared(selection.prepared_settings_id);
+    const selected = await createService(new CredentialIndex(), file);
+    expect(selected.current().defaults).toEqual(defaults);
+    expect(selected.current().profiles[0]?.models.find(model => model.model_id === planning.model_id)?.context_window_tokens).toBe(65_536);
+    const curated = await selected.prepareUpdate({profile_id: PROFILE_ID, model_ids: [planning.model_id]});
+    await selected.commitPrepared(curated.prepared_settings_id);
+    const reloaded = await createService(new CredentialIndex(), file);
+    expect(reloaded.current().profiles[0]?.models.map(model => model.model_id)).toEqual([planning.model_id]);
+    expect(reloaded.current().defaults).toEqual({vision: planning});
   });
 
   it("preserves unverified structured-output planning selections separately from execution readiness", async () => {
