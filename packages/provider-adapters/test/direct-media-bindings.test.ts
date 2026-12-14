@@ -31,6 +31,15 @@ function protocol(overrides: Partial<Parameters<typeof createDirectMediaProtocol
 }
 
 describe("direct media protocol bindings", () => {
+  it("keeps chat model punctuation away from generation protocols and rejects binding-key separators", () => {
+    for (const model_id of ["qwen3-vl:8b", "@cf/vendor/vision", "ft:gpt-4o:organization::alias"]) {
+      const vision = { capability: "vision", operation: "llm-vision", output_policy: "none", model_id } as const;
+      expect(verifyDirectMediaProtocolBinding(protocol(vision)).model_id).toBe(model_id);
+      expect(() => protocol({ model_id })).toThrow();
+      expect(() => protocol({ ...vision, model_id: model_id + "\u0000unexpected" })).toThrow();
+    }
+  });
+
   it("binds the characterized WaveSpeed dual-audio protocol with its exact slash model identity", () => {
     const binding = protocol({
       adapter: { id: "wavespeed-avatar", version: "1.0.0" },

@@ -29,7 +29,7 @@ const evidenceText = await readFile(
 );
 const evidence = tokenPlanPersonalCatalogSchema.parse(JSON.parse(evidenceText));
 
-const TEXT_AND_VISION_MODEL_IDS = [
+const ORIGINAL_TEXT_AND_VISION_MODEL_IDS = [
   "deepseek-v4-flash-0731",
   "deepseek-v4-pro",
   "deepseek-v4-pro-0813",
@@ -38,6 +38,19 @@ const TEXT_AND_VISION_MODEL_IDS = [
   "qwen3.7-max",
   "qwen3.7-plus",
   "qwen3.8-max",
+] as const;
+const CURRENT_VISION_MODELS = [
+  ["qwen4-max", 1_000_000, true],
+  ["qwen4-max-preview", 1_000_000, true],
+  ["qwen3.8-flash", 1_000_000, true],
+  ["deepseek-v4.1-flash", 1_000_000, false],
+  ["deepseek-v4.1-flash-1017", 1_000_000, false],
+  ["glm-5.4", 1_048_576, false],
+  ["qwen3.6-plus", 1_000_000, true],
+  ["kimi-k2.5", 262_144, true],
+  ["kimi-k2.6", 262_144, true],
+  ["kimi-k2.7-code", 262_144, true],
+  ["kimi-k3.1-pro", 1_048_576, false],
 ] as const;
 const MEDIA_MODEL_IDS = [
   "happywan",
@@ -81,7 +94,7 @@ describe("Token Plan Personal catalog", () => {
     const bindings = listTokenPlanModelBindings();
 
     expect(bindings.map(({ model_id }) => model_id)).toEqual(
-      [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS].sort(),
+      [...ORIGINAL_TEXT_AND_VISION_MODEL_IDS, ...CURRENT_VISION_MODELS.map(([id]) => id), ...MEDIA_MODEL_IDS].sort(),
     );
     expect(Object.isFrozen(bindings)).toBe(true);
     for (const binding of bindings) {
@@ -94,7 +107,8 @@ describe("Token Plan Personal catalog", () => {
       }
       expect(Object.isFrozen(binding)).toBe(true);
       if (binding.model_id === "happyhorse-1.1-r2v") expect(binding.input_modalities).toEqual(["text", "image"]);
-      else if(!["happywan", "wan3.0-video"].includes(binding.model_id))expect(evidence.models).toContainEqual({
+      else if (!["happywan", "wan3.0-video"].includes(binding.model_id) &&
+        !CURRENT_VISION_MODELS.some(([id]) => id === binding.model_id)) expect(evidence.models).toContainEqual({
         capabilities: binding.capabilities,
         harness_tools: binding.harness_tools,
         input_modalities: binding.input_modalities,
@@ -103,6 +117,25 @@ describe("Token Plan Personal catalog", () => {
         protocols: binding.protocols,
       });
     }
+  });
+
+  it.each(CURRENT_VISION_MODELS)("recognizes the exact vision inputs of %s on authenticated discovery", (id, context, videos) => {
+    const listed = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([id]));
+    const model = listed.find(row => row.model_id === id);
+    expect(model).toMatchObject({
+      capabilities: ["text", "vision"],
+      input_modalities: videos ? ["text", "image", "video"] : ["text", "image"],
+      context_window_tokens: context,
+      verified: true,
+    });
+    expect(model).toEqual(tokenPlanManualModelDescriptor(id));
+    expect(listed.filter(row => row.capabilities.includes("vision")).map(row => row.model_id)).toEqual([id]);
+  });
+
+  it("keeps unreviewed lookalikes out of vision and never invents a team entitlement", () => {
+    const models = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes(["qwen4-max-test", "deepseek-v4.1-flash-preview", "glm-5.3"]));
+    expect(models.filter(model => model.capabilities.includes("vision"))).toEqual([]);
+    expect(models.some(model => model.model_id === "kimi-k3.1-pro")).toBe(false);
   });
 
   it("discovers native HappyWan with full input modalities only under its Token Plan ID", () => {
@@ -123,6 +156,33 @@ describe("Token Plan Personal catalog", () => {
 
     expect(model).toMatchObject({ model_id: "qwen-image-3.0-pro", capabilities: ["image"], verified: true });
     expect(tokenPlanModelBindingForDescriptor(model).protocols).toEqual(["dashscope-multimodal-generation"]);
+  });
+
+  it("retains the text route of an explicitly configured visual chat model after refresh", () => {
+    const id = "unknown-route-x";
+    const previous = { ...tokenPlanManualModelDescriptor(id, "text", true),
+      capabilities: ["text", "vision"] as const, input_modalities: ["text", "image"] as const, vision_override: true };
+    const refreshed = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([id]), [previous]);
+    expect(refreshed.find(row => row.model_id === id)).toMatchObject({
+      catalog_status: "available", verified: true, capabilities: expect.arrayContaining(["text"]),
+    });
+  });
+
+  it("accepts listed Token Plan chat input modalities without promoting image generators or granting video", () => {
+    const modalities = {input_modalities: ["text", "image"], output_modalities: ["text"]};
+    const data = [
+      {id: "aliased-chat", architecture: modalities},
+      {id: "qwen4-max", input_modalities: ["text"], output_modalities: ["text"]},
+      {id: "future-image", ...modalities, output_modalities: ["image"]},
+    ].map(row => ({...row, object: "model"}));
+    const rows = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({object: "list", data})));
+    expect(rows.find(m => m.model_id === "aliased-chat")).toMatchObject({
+      capabilities: ["text", "vision"], listed_image_input: true, input_modalities: ["text", "image"],
+    });
+    expect(rows.find(m => m.model_id === "qwen4-max")).toMatchObject({
+      capabilities: ["text"], listed_image_input: false, input_modalities: ["text"],
+    });
+    expect(rows.find(m => m.model_id === "future-image")?.capabilities).toEqual(["image"]);
   });
 
   it("leaves an unknown manual ID unclassified until that exact ID is discovered", () => {
@@ -254,7 +314,7 @@ describe("Token Plan Personal catalog", () => {
     ]));
 
     expect(models.map(({ model_id }) => model_id)).toEqual(
-      [...TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS.filter(id=>id!=="wan3.0-video")].sort(),
+      [...ORIGINAL_TEXT_AND_VISION_MODEL_IDS, ...MEDIA_MODEL_IDS.filter(id=>id!=="wan3.0-video")].sort(),
     );
     expect(models).toHaveLength(17);
     const discoveredManaged = models.find(({ model_id }) =>
@@ -297,7 +357,7 @@ describe("Token Plan Personal catalog", () => {
     ]));
     const current = models.find(({ model_id }) => model_id === "deepseek-v4.1-flash-1017")!;
 
-    expect(current).toMatchObject({ capabilities: ["text"], output_modalities: ["text"], verified: true });
+    expect(current).toMatchObject({ capabilities: ["text", "vision"], output_modalities: ["text"], verified: true });
     expect(tokenPlanModelBindingForDescriptor(current)).toMatchObject({
       model_id: "deepseek-v4.1-flash-1017",
       output_modalities: ["text"],

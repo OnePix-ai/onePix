@@ -1,3 +1,4 @@
+import { dashScopeQwenVideoModelIds } from "@onepix/domain";
 import { readReportedModelId } from "../core/reported-model.js";
 import { strictJsonValueSchema, textTokenUsageSchema } from "@onepix/model-ports";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
@@ -35,6 +36,23 @@ const tokenCountSchema = z.number().int().safe().nonnegative();
 const dashScopeVisionParameters = createDirectMediaParameterValidator({
   enable_thinking: { default: false, kind: "boolean" },
 });
+const defaultVisionParameters = createDirectMediaParameterValidator({});
+
+// The multimodal endpoint accepts video only for Kimi K2 and supported Qwen models.
+// https://help.aliyun.com/zh/model-studio/kimi-api
+// https://help.aliyun.com/zh/model-studio/deepseek-api
+export const dashScopeVisionModels = Object.freeze([
+  ...dashScopeQwenVideoModelIds.map(id => ({ id, video: true })),
+  { id: "deepseek-v4.1-flash", video: false }, { id: "deepseek-v4.1-flash-1017", video: false },
+  { id: "kimi-k3.1-pro", video: false }, { id: "kimi-k3", video: false },
+  { id: "kimi-k2.7-code", video: true }, { id: "kimi-k2.6", video: true }, { id: "kimi-k2.5", video: true },
+]);
+const visionById = new Map(dashScopeVisionModels.map(model => [model.id, model]));
+export function dashScopeVisionInputRoles(modelId: string) {
+  const entry = visionById.get(modelId);
+  if (!entry) throw new TypeError("Unknown DashScope vision model");
+  return entry.video ? ["reference_image", "reference_video"] as const : ["reference_image"] as const;
+}
 const dashScopeLegacyImageParameters = createDirectMediaParameterValidator({
   watermark: { default: false, kind: "boolean" },
 });
@@ -57,17 +75,13 @@ export function dashScopeImageParameterValidator(
 export function dashScopeVisionParameterValidator(
   modelId: string,
 ): DirectMediaParameterValidator | undefined {
-  return dashScopeVisionModelVersion(modelId) !== undefined
-    ? dashScopeVisionParameters
-    : undefined;
+  if (!visionById.has(modelId)) return undefined;
+  return modelId.startsWith("qwen") ? dashScopeVisionParameters : defaultVisionParameters;
 }
 
 export function dashScopeVisionModelVersion(modelId: string): string | undefined {
-  switch (modelId) {
-    case "qwen3.5-plus-2026-02-15": return "2026-02-15";
-    case "qwen3.8-max": return "provider-managed";
-    default: return undefined;
-  }
+  if (!visionById.has(modelId)) return undefined;
+  return modelId.match(/(\d{4}-\d{2}-\d{2})$/u)?.[1] ?? "provider-managed";
 }
 
 const VIDEO_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:4"] as const;

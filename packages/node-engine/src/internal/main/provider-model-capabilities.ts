@@ -5,10 +5,25 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 import {
+  canonicalProviderJson,
   modelCapabilityFingerprint,
   normalizeModelCapabilityEvidence,
   resolveModelCapability,
+  resolveChatVisionModel,
 } from "@onepix/provider-adapters";
+
+/** Recompute on editable profiles only, after removing evidence for stale execution bindings. */
+export function normalizeEditableModelCapabilities(
+  value: SafeProviderProfileV4, previous?: SafeProviderProfileV4,
+): SafeProviderProfileV4 {
+  const changedCatalog = previous && (previous.credential_ref !== value.credential_ref ||
+    canonicalProviderJson(previous.endpoint) !== canonicalProviderJson(value.endpoint) ||
+    canonicalProviderJson(previous.config) !== canonicalProviderJson(value.config));
+  const profile = normalizeModelCapabilityEvidence(changedCatalog ? {
+    ...value, models: value.models.map(({listed_image_input: _stale, ...model}) => model),
+  } : value);
+  return { ...profile, models: profile.models.map(model => resolveChatVisionModel(profile, model)) };
+}
 
 /** Catalog discovery may replace descriptions, but cannot supply native probe proof. */
 export function mergeModelCapabilityEvidence(
@@ -18,12 +33,18 @@ export function mergeModelCapabilityEvidence(
   const previousModels = new Map(current.models.map((model) => [model.model_id, model]));
   const merged = normalizeModelCapabilityEvidence({
     ...current,
-    models: models.map(({ capability_observations: _untrusted, ...model }) => {
+    models: models.map(({ capability_observations: _untrusted, vision_override: _override, ...model }) => {
       const previous = previousModels.get(model.model_id);
-      return { ...model, ...(previous?.reasoning_capability === undefined ? {} : { reasoning_capability: previous.reasoning_capability }), ...(previous?.context_window_tokens === undefined ? {} : { context_window_tokens: previous.context_window_tokens }), ...(previous?.capability_observations === undefined ? {} : { capability_observations: previous.capability_observations }) };
+      return {
+        ...model,
+        ...(previous?.vision_override === undefined || !model.capabilities.includes("text") ? {} : {vision_override: previous.vision_override}),
+        ...(previous?.reasoning_capability === undefined ? {} : { reasoning_capability: previous.reasoning_capability }),
+        ...(previous?.context_window_tokens === undefined ? {} : { context_window_tokens: previous.context_window_tokens }),
+        ...(previous?.capability_observations === undefined ? {} : { capability_observations: previous.capability_observations }),
+      };
     }),
   });
-  return { ...merged, models: merged.models.map((model) => promoteVerifiedText(merged, model)) };
+  return { ...merged, models: merged.models.map((model) => resolveChatVisionModel(merged, promoteVerifiedText(merged, model))) };
 }
 
 export function applyModelCapabilityObservation(
@@ -52,7 +73,7 @@ export function applyModelCapabilityObservation(
       ],
     }),
   });
-  return { ...next, models: next.models.map((entry) => promoteVerifiedText(next, entry)) };
+  return { ...next, models: next.models.map((entry) => resolveChatVisionModel(next, promoteVerifiedText(next, entry))) };
 }
 
 function promoteVerifiedText(profile: SafeProviderProfileV4, model: ModelDescriptor): ModelDescriptor {

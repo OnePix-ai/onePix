@@ -4,12 +4,14 @@ import {
   type SafeProviderProfileV4,
 } from "@onepix/model-ports";
 
+import { resolveChatVisionModel } from "../capabilities/chat-vision.js";
 import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
 import { providerTemplateById } from "../catalog/provider-templates.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 import { executeProviderOperation } from "../core/operation.js";
 import type { ProviderHttpRequestInput } from "../http/contracts.js";
 import { openAiBaseModelId } from "./chat-completion-body.js";
+import { catalogImageInput } from "./catalog-modalities.js";
 import type { LlmProtocolBinding } from "./binding.js";
 import { llmProtocolBindingForProfile } from "./catalog.js";
 import {
@@ -54,7 +56,7 @@ export function createLlmModelCatalogRefresher(
 export class LlmModelCatalogClient {
   readonly #operations: LlmProviderOperations;
   readonly #profile: SafeProviderProfileV4;
-  readonly #readModelIds: (signal: AbortSignal) => Promise<readonly string[]>;
+  readonly #readModels: (signal: AbortSignal) => Promise<ReadonlyMap<string, boolean | undefined>>;
 
   constructor(
     profile: SafeProviderProfileV4,
@@ -63,13 +65,13 @@ export class LlmModelCatalogClient {
   ) {
     this.#operations = new LlmProviderOperations(profile, dependencies);
     this.#profile = profile;
-    this.#readModelIds = binding.models_path === null
+    this.#readModels = binding.models_path === null
       ? async () => {
         throw this.#operations.failure(
           "CONFIG_INVALID", PROBE_CORRELATION_ID, profile.models[0]?.model_id, "configure", false,
         );
       }
-      : createModelCatalogIdsReader(profile, dependencies, (deadline) =>
+      : createModelCatalogReader(profile, dependencies, (deadline) =>
         buildLlmModelsRequest(binding, profile, deadline)
       );
   }
@@ -79,7 +81,7 @@ export class LlmModelCatalogClient {
     if (!this.#profile.enabled) {
       throw this.#operations.failure("CONFIG_INVALID", PROBE_CORRELATION_ID, modelId, "configure", false);
     }
-    const listedIds = await this.#readModelIds(signal);
+    const listedIds = [...(await this.#readModels(signal)).keys()];
     const ids = new Set(this.#profile.template_id === "openai"
       ? listedIds
       : listedIds.filter(id => !isUnsupportedModelCatalogId(id)));
@@ -95,7 +97,8 @@ export class LlmModelCatalogClient {
   }
 
   async refreshModels(signal: AbortSignal): Promise<readonly ModelDescriptor[]> {
-    const listedIds = await this.#readModelIds(signal);
+    const listed = await this.#readModels(signal);
+    const listedIds = [...listed.keys()].sort();
     const ids = this.#profile.template_id === "openai"
       ? listedIds.filter(isOpenAiChatModelId)
       : listedIds.filter(id => !isUnsupportedModelCatalogId(id));
@@ -110,12 +113,14 @@ export class LlmModelCatalogClient {
     const configuredModels = new Map(this.#profile.models.map(model => [model.model_id, model]));
     return Object.freeze(ids.map((id) => {
       const configured = configuredModels.get(id);
-      return Object.freeze({
+      const imageInput = listed.get(id);
+      return Object.freeze(resolveChatVisionModel(this.#profile, {
         ...catalogHints,
+        ...(imageInput === undefined ? {} : {listed_image_input: imageInput}),
         model_id: id,
         ...(configured?.context_window_tokens === undefined ? {} : { context_window_tokens: configured.context_window_tokens }),
         ...(configured?.reasoning_capability === undefined ? {} : { reasoning_capability: configured.reasoning_capability }),
-      });
+      }));
     }));
   }
 }
@@ -127,6 +132,16 @@ export function createModelCatalogIdsReader(
   buildRequest: (deadline: LlmRequestDeadline) => ProviderHttpRequestInput,
   capability: "text" | "image" = "text",
 ): (signal: AbortSignal) => Promise<readonly string[]> {
+  const read = createModelCatalogReader(profile, dependencies, buildRequest, capability);
+  return async signal => [...(await read(signal)).keys()].sort();
+}
+
+function createModelCatalogReader(
+  profile: SafeProviderProfileV4,
+  dependencies: LlmAdapterDependencies,
+  buildRequest: (deadline: LlmRequestDeadline) => ProviderHttpRequestInput,
+  capability: "text" | "image" = "text",
+): (signal: AbortSignal) => Promise<ReadonlyMap<string, boolean | undefined>> {
   const operations = new LlmProviderOperations(profile, dependencies);
   const modelId = profile.models[0]?.model_id;
   return async (signal) => {
@@ -160,7 +175,7 @@ export function createModelCatalogIdsReader(
   async function readAttempt(
     signal: AbortSignal,
     deadlineAtMs: number,
-  ): Promise<readonly string[]> {
+  ): Promise<ReadonlyMap<string, boolean | undefined>> {
     let input: ProviderHttpRequestInput;
     try {
       input = buildRequest({
@@ -181,14 +196,14 @@ export function createModelCatalogIdsReader(
     try {
       const response = snapshotLlmHttpResponse(transportResponse);
       const parsed = openAiModelsListSchema.parse(parseBoundedProviderJson(response.body));
-      const validIds = parsed.data.flatMap(({ id }) => {
-        const parsedId = modelIdSchema.safeParse(id);
-        return parsedId.success ? [parsedId.data] : [];
-      });
-      if (parsed.data.length > 0 && validIds.length === 0) {
-        throw new TypeError("Invalid model identifiers");
+      const models = new Map<string, boolean | undefined>();
+      for (const entry of parsed.data) {
+        const id = modelIdSchema.safeParse(entry.id);
+        if (!id.success || models.has(id.data)) continue;
+        models.set(id.data, catalogImageInput(entry));
       }
-      return [...new Set(validIds)].sort();
+      if (parsed.data.length > 0 && models.size === 0) throw new TypeError("Invalid model identifiers");
+      return models;
     } catch {
       throw operations.outputInvalid(PROBE_CORRELATION_ID, modelId);
     }

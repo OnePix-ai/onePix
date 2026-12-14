@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { contractVersionSchema } from "@onepix/domain";
 import {
   adapterIdentitySchema,
+  modelIdSchema,
   type AdapterIdentity,
 } from "@onepix/model-ports";
 import type { ProviderFailure } from "@onepix/model-ports";
@@ -126,6 +127,7 @@ export const directMediaInputRoleSchema = z.enum([
 export type DirectMediaInputRole = z.infer<typeof directMediaInputRoleSchema>;
 
 export const directMediaOperationSchema = z.enum([
+  "llm-vision",
   "dashscope-vision",
   "ark-agent-plan-vision",
   "token-plan-vision",
@@ -185,8 +187,11 @@ export interface DirectMediaProtocolBinding extends DirectMediaProtocolBindingBo
 const identifierSchema = z.string().min(1).max(128)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u);
 // Hosted model IDs may have explicit namespace segments; no URL/query or traversal.
-const modelIdentifierSchema = z.string().min(1).max(128)
+export const directMediaModelIdSchema = z.string().min(1).max(128)
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*(?:\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/u);
+// Chat model IDs are only sent in JSON. Ollama tags, Cloudflare namespaces and
+// OpenAI fine-tunes use punctuation that is invalid for media URL components.
+const chatModelIdSchema = modelIdSchema.refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value));
 const providerIdSchema = z.string().regex(/^[a-z][a-z0-9.-]{0,63}$/u);
 const modelVersionSchema = z.string().min(1).max(128);
 
@@ -194,7 +199,7 @@ export const directMediaProtocolBindingBodySchema = z.object({
   adapter: adapterIdentitySchema,
   capability: directMediaCapabilitySchema,
   input_roles: z.array(directMediaInputRoleSchema).max(16),
-  model_id: modelIdentifierSchema,
+  model_id: chatModelIdSchema,
   model_version: modelVersionSchema,
   operation: directMediaOperationSchema,
   output_policy: directMediaOutputPolicyIdSchema,
@@ -204,6 +209,10 @@ export const directMediaProtocolBindingBodySchema = z.object({
   supports_cancel: z.boolean(),
   version: contractVersionSchema,
 }).strict().superRefine((value, context) => {
+  if (value.operation !== "llm-vision" && value.operation !== "ark-agent-plan-vision" &&
+      value.operation !== "token-plan-vision" && !directMediaModelIdSchema.safeParse(value.model_id).success) {
+    context.addIssue({ code: "custom", message: "Invalid direct media model ID", path: ["model_id"] });
+  }
   if (new Set(value.input_roles).size !== value.input_roles.length) {
     context.addIssue({
       code: "custom",
@@ -232,7 +241,7 @@ const rawDirectMediaProtocolBindingSchema = z.object({
   capability: directMediaCapabilitySchema,
   digest: z.string().regex(/^[a-f0-9]{64}$/u),
   input_roles: z.array(directMediaInputRoleSchema).max(16),
-  model_id: modelIdentifierSchema,
+  model_id: chatModelIdSchema,
   model_version: modelVersionSchema,
   operation: directMediaOperationSchema,
   output_policy: directMediaOutputPolicyIdSchema,
@@ -295,6 +304,7 @@ function operationSupportsCapability(
   capability: DirectMediaCapability,
 ): boolean {
   switch (operation) {
+    case "llm-vision":
     case "ark-agent-plan-vision":
     case "dashscope-vision":
     case "token-plan-vision":

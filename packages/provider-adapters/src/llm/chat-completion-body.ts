@@ -1,5 +1,11 @@
 import type { SafeProviderProfileV4, StrictJsonRecord } from "@onepix/model-ports";
 
+// Kimi fixes temperature per thinking mode. This applies to both image and text requests.
+// https://help.aliyun.com/zh/model-studio/kimi-api
+export function usesKimiDefaultTemperature(id: string): boolean {
+  return /^(?:(?:kimi|moonshotai)\/)?kimi-k(?:2[.-](?:5|6|7-code|8-preview)|3(?:[.-]1-pro)?)(?:-\d{6})?$/iu.test(id);
+}
+
 export type ChatContract = "chat-completions" | "openai" | "token-plan";
 
 export function usesOfficialOpenAiChat(profile: Pick<SafeProviderProfileV4, "endpoint">): boolean {
@@ -36,6 +42,8 @@ export function chatCompletionBody(input: {
 }) {
   const { contract, modelId, reasoning, maxTokens } = input;
   const official = contract === "openai";
+  const useTemperature = official ? isClassicOpenAiChat(modelId)
+    : !usesKimiDefaultTemperature(modelId);
   const limit = official ? openAiCompletionLimit(modelId, maxTokens) : maxTokens;
   const content = input.imageUrls === undefined ? input.prompt : [
     { type: "text", text: input.prompt },
@@ -49,6 +57,6 @@ export function chatCompletionBody(input: {
     ...(official ? {} : { n: 1 }),
     ...(input.json ? { response_format: { type: "json_object" } } : {}),
     stream: input.stream,
-    ...(!official || isClassicOpenAiChat(modelId) ? { temperature: input.temperature } : {}),
+    ...(useTemperature ? { temperature: input.temperature } : {}),
   };
 }

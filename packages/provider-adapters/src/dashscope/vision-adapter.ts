@@ -29,7 +29,7 @@ import {
 } from "../direct-media/index.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { ProviderMediaHttpRequest, ProviderMediaHttpTransport } from "../node/media-http-transport.js";
-import { dashScopeVisionModelVersion, dashScopeVisionResponseSchema, parseDashScopeJsonText, parseDashScopeProviderJson } from "./schemas.js";
+import { dashScopeVisionInputRoles, dashScopeVisionModelVersion, dashScopeVisionResponseSchema, parseDashScopeJsonText, parseDashScopeProviderJson } from "./schemas.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const CORE_ADAPTER = { id: "provider-core", version: "1.0.0" } as const;
@@ -47,10 +47,10 @@ export interface DashScopeVisionAdapterDependencies {
 }
 
 type DashScopeVisionParameters = {
-  enable_thinking: boolean;
+  enable_thinking?: boolean;
   max_tokens: number;
   result_format: "message";
-  temperature: number;
+  temperature?: number;
 };
 
 export class DashScopeVisionAdapter implements VisionAnalysisPort {
@@ -171,11 +171,14 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
     deadlineAtMs: number,
   ): Promise<Array<{ text: string } | { image: string } | { video: string }>> {
     try {
+      const prompt = request.response_format === "json"
+        ? `${request.prompt}\nReturn only valid JSON in the requested structure, without surrounding prose.`
+        : request.prompt;
       const buildJson = (dataUrls: readonly string[]) => ({
         input: {
           messages: [{
             content: [
-              { text: request.prompt },
+              { text: prompt },
               ...dataUrls.map((value, index) => request.inputs[index]!.kind === "image"
                 ? { image: value }
                 : { video: value }),
@@ -264,10 +267,13 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
       this.#binding.protocol.submission !== "synchronous" ||
       this.#binding.protocol.supports_cancel ||
       this.#binding.protocol.protocol !== "dashscope-vl-sync" ||
+      canonicalProviderJson(this.#binding.protocol.input_roles) !== canonicalProviderJson(dashScopeVisionInputRoles(this.#model.model_id)) ||
       !this.#profile.models.some((model) => canonicalProviderJson(model) === canonicalProviderJson(this.#model))
     ) throw new TypeError();
     const defaults = this.#binding.parameters.parse({});
-    if (Object.keys(defaults).length !== 1 || typeof defaults.enable_thinking !== "boolean") throw new TypeError();
+    if (this.#model.model_id.startsWith("qwen")
+      ? Object.keys(defaults).length !== 1 || typeof defaults.enable_thinking !== "boolean"
+      : Object.keys(defaults).length !== 0) throw new TypeError();
   }
 
   #assertSelection(request: VisionAnalysisRequest): void {
@@ -275,6 +281,8 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
       request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id ||
+      request.inputs.some(input => !this.#model.input_modalities.includes(input.kind) ||
+        !this.#binding.protocol.input_roles.includes(input.kind === "video" ? "reference_video" : "reference_image")) ||
       request.response_format === "json" && (!this.#model.verified || !this.#model.output_modalities.includes("json"))
     ) throw new TypeError();
   }
@@ -282,10 +290,11 @@ export class DashScopeVisionAdapter implements VisionAnalysisPort {
   #parameters(request: VisionAnalysisRequest): DashScopeVisionParameters {
     const defaults = this.#binding.parameters.parse({});
     return {
-      enable_thinking: defaults.enable_thinking as boolean,
+      ...(typeof defaults.enable_thinking === "boolean" ? { enable_thinking: defaults.enable_thinking } : {}),
       max_tokens: request.max_output_tokens,
       result_format: "message",
-      temperature: request.temperature,
+      // Kimi only accepts the temperature selected by the model's thinking mode.
+      ...(this.#model.model_id.startsWith("kimi-") ? {} : { temperature: request.temperature }),
     };
   }
 

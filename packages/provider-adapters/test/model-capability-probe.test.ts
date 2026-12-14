@@ -4,12 +4,13 @@ import { ProviderOperationError, type SafeProviderProfileV4, type TextExecutionC
 import { createProfileFromTemplate, parseTokenPlanOpenAiModelCatalog, modelCapabilityFingerprint, providerTemplateById, resolveModelCapability, ProviderConcurrencyRegistry, verifyModelJsonObjectCapability, verifyModelVisionCapability, type ProviderSemaphoreClock } from "@onepix/provider-adapters";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "@onepix/provider-adapters/node";
 
-function profileFor(templateId: string): SafeProviderProfileV4 {
+function profileFor(templateId: string, modelId = "arbitrary-image-id"): SafeProviderProfileV4 {
   const created = createProfileFromTemplate({ alias: "Probe", template_id: templateId, profile_id: "provider_profile_01j10000000000000000000000" });
   return { ...created, enabled: true, credential_ref: "credential_01j10000000000000000000000",
     models: templateId === "aliyun-token-plan-personal"
-      ? parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({ object: "list", data: [{ object: "model", id: "arbitrary-image-id" }] }))).filter(({ model_id }) => model_id === "arbitrary-image-id")
-      : [{ ...created.models[0]!, verified: true, model_id: "arbitrary-image-id" }],
+      ? parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({ object: "list", data: [{ object: "model", id: modelId }] }))).filter(({ model_id }) => model_id === modelId)
+      : [{ ...created.models[0]!, verified: true, model_id: modelId }],
+    ...(templateId === "cloudflare-workers-ai" && { config: { ...created.config, account_id: "photos" } }),
     ...(templateId === "openai-compatible" ? { endpoint: { kind: "https" as const, origin: "https://models.example", proxy: null } } : {}) };
 }
 const clock: ProviderSemaphoreClock = { now: () => Date.now(), setTimeout: (fn, delay) => setTimeout(fn, delay), clearTimeout: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>) };
@@ -58,14 +59,15 @@ function readProbeColors(url: string): string[] {
 }
 
 describe("explicit Chat Completions image verification", () => {
-  it.each(["openai", "openai-compatible", "google-gemini", "azure-openai"])("proves a model with an opaque ID on %s using only synthetic pixels", async templateId => {
-    const initial = profileFor(templateId);
+  it.each(["openai", "openai-compatible", "google-gemini", "azure-openai", "cloudflare-workers-ai", "aliyun-token-plan-personal"])("proves image understanding on %s using only synthetic pixels", async templateId => {
+    const initial = profileFor(templateId, templateId === "aliyun-token-plan-personal" ? "qwen4-max" : "arbitrary-image-id");
     const profile: SafeProviderProfileV4 = templateId === "azure-openai"
       ? { ...initial, endpoint: { kind: "https", origin: "https://deployment.openai.azure.com", proxy: null } }
       : initial;
     const h = harness(profile, async input => {
       const wire = JSON.parse(new TextDecoder().decode(input.body));
-      expect(wire).toMatchObject({ model: "arbitrary-image-id", stream: false, response_format: { type: "json_object" } });
+      expect(wire).toMatchObject({ model: profile.models[0]!.model_id, stream: false });
+      expect(wire).not.toHaveProperty("response_format");
       expect(wire).not.toHaveProperty("tools");
       expect(wire.messages).toHaveLength(1);
       const [prompt, image] = wire.messages[0].content;
@@ -90,12 +92,6 @@ describe("explicit Chat Completions image verification", () => {
     });
     expect(await h.runVision()).toMatchObject({ feature: "vision", state: "unknown", reason: "invalid-output" });
     expect(h.calls).toHaveLength(1);
-  });
-
-  it.each(["aliyun-token-plan-personal", "cloudflare-workers-ai"])("skips image verification when the current text adapter for %s has no reviewed image transport", async templateId => {
-    const h = harness(profileFor(templateId), async () => { throw Error("Unexpected provider request"); });
-    expect(await h.runVision()).toMatchObject({ feature: "vision", state: "unknown", reason: "protocol-unavailable" });
-    expect(h.calls).toHaveLength(0);
   });
 
   it("skips image verification for a non-JSON execution config", async () => {

@@ -412,6 +412,294 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen4-max",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen4-35b-a3b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.8-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.8-max-0902",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.8-27b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.7-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.7-plus-2026-05-26",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-05-26",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.7-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.7-flash-2026-07-15",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-07-15",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.6-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.6-plus-2026-04-02",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-04-02",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.6-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.6-flash-2026-04-16",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-04-16",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.6-27b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.6-35b-a3b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-plus-2026-04-20",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-04-20",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-flash-2026-02-23",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-02-23",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-397b-a17b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-122b-a10b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-35b-a3b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3.5-27b",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3-vl-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "qwen3-vl-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "deepseek-v4.1-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "deepseek-v4.1-flash-1017",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "kimi-k3.1-pro",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "kimi-k3",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "kimi-k2.7-code",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "kimi-k2.6",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "kimi-k2.5",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
           "image",
         ],
         "model_id": "wan2.6-t2i",
@@ -1445,6 +1733,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "doubao-seed-2.1-pro",
         "provider_id": "volcengine-agent-plan",
@@ -1454,6 +1743,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "doubao-seed-2.0-mini",
         "provider_id": "volcengine-agent-plan",
@@ -1463,6 +1753,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "doubao-seed-2.1-lite",
         "provider_id": "volcengine-agent-plan",
@@ -1472,6 +1763,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "doubao-seed-evolving",
         "provider_id": "volcengine-agent-plan",
@@ -1499,6 +1791,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "deepseek-v4.1-flash",
         "provider_id": "volcengine-agent-plan",
@@ -1508,6 +1801,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "deepseek-v4.1-flash-economy",
         "provider_id": "volcengine-agent-plan",
@@ -1517,6 +1811,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "glm-5.3-flash",
         "provider_id": "volcengine-agent-plan",
@@ -1535,6 +1830,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "kimi-k2.8-preview",
         "provider_id": "volcengine-agent-plan",
@@ -1553,6 +1849,7 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       {
         "capabilities": [
           "text",
+          "vision",
         ],
         "model_id": "kimi-k3.1-pro",
         "provider_id": "volcengine-agent-plan",

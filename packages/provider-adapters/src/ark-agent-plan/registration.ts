@@ -1,16 +1,17 @@
-import { ProviderOperationError, visionAnalysisRequestSchema, visionAnalysisResultSchema, MAX_TEXT_GENERATION_IMAGES, type VisionAnalysisPort, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
+import { ProviderOperationError, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import { createProviderFailure } from "../core/failure.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
-import { createDirectMediaParameterValidator, createDirectMediaModelBinding, createDirectMediaProtocolBinding, directMediaModelBindingKey, type DirectMediaModelBinding } from "../direct-media/index.js";
+import { createDirectMediaModelBinding, createDirectMediaProtocolBinding, directMediaModelBindingKey, type DirectMediaModelBinding } from "../direct-media/index.js";
 import { LlmTextAdapter, snapshotLlmAdapterDependencies, type LlmAdapterDependencies } from "../llm/adapter.js";
 import { llmProtocolBindingForProfile } from "../llm/catalog.js";
+import { createChatVisionBinding, createChatVisionPort } from "../llm/vision.js";
 import { buildLlmChatRequest } from "../llm/request.js";
 import { pinLlmProfile } from "../llm/runtime-snapshot.js";
 import { SeedreamImageAdapter, type SeedreamImageAdapterDependencies } from "../volcengine-ark/image-adapter.js";
 import { SeedanceVideoAdapter, type SeedanceVideoAdapterDependencies } from "../volcengine-ark/video-adapter.js";
-import { ARK_AGENT_PLAN_ID, isArkAgentPlanVisionModel } from "./catalog.js";
+import { ARK_AGENT_PLAN_ID } from "./catalog.js";
 import { agentPlanImageParameterValidator } from "./image-contracts.js";
 import { agentPlanDirectVideoConfiguration, agentPlanVideoInputRoles, agentPlanVideoParameterValidator } from "./video-contracts.js";
 import { arkAgentPlanProductionModel } from "./production-capability.js";
@@ -33,21 +34,11 @@ function assertPlanProfile(profile: SafeProviderProfileV4): SafeProviderProfileV
   return pinned;
 }
 
-const visionParameters = createDirectMediaParameterValidator({});
-
 export function createArkAgentPlanBindings(value: SafeProviderProfileV4): readonly DirectMediaModelBinding[] {
   const profile = assertPlanProfile(value);
+  const chatBinding = llmProtocolBindingForProfile(profile);
   return Object.freeze(profile.models.flatMap(model => {
-    if (isArkAgentPlanVisionModel(model.model_id) && model.capabilities.includes("vision")) {
-      return [createDirectMediaModelBinding({
-        model, profile_id:profile.profile_id, parameters:visionParameters,
-        protocol:createDirectMediaProtocolBinding({
-          adapter:profile.adapter, capability:"vision", input_roles:["reference_image"], model_id:model.model_id,
-          model_version:model.version, provider_id:profile.provider_id, operation:"ark-agent-plan-vision",
-          output_policy:"none", protocol:"openai-chat", submission:"synchronous", supports_cancel:false, version:"1.0.0",
-        }),
-      })];
-    }
+    if (model.capabilities.includes("vision")) return [createChatVisionBinding(profile, model, chatBinding)];
     const capability = model.capabilities.includes("image") ? "image" : model.capabilities.includes("video") ? "video" : undefined;
     if (capability === undefined) return [];
     const image = capability === "image";
@@ -139,26 +130,10 @@ export function createArkAgentPlanRegistration(
       createText: textAdapter,
     } : {}),
     ...(capabilities.includes("vision") ? {
-      createVision(model: ModelDescriptor, context: ProviderAdapterContext): VisionAnalysisPort {
+      createVision(model: ModelDescriptor, context: ProviderAdapterContext) {
         operational(model, context, "vision");
         if (mediaBinding(model).protocol.operation !== "ark-agent-plan-vision") throw invalidRegistration();
-        const chat = textAdapter(model, context);
-        return {async analyze(value, signal) {
-          const parsed = visionAnalysisRequestSchema.parse(value);
-          const {inputs, ...request} = parsed;
-          if (!chat.generateWithImages || inputs.length > MAX_TEXT_GENERATION_IMAGES || inputs.some(input => input.kind !== "image")) {
-            throw new ProviderOperationError(createProviderFailure({
-              adapter:profile.adapter, provider_id:profile.provider_id, model_id:model.model_id,
-              correlation_id:request.correlation_id, code:"CAPABILITY_UNAVAILABLE", phase:"configure", retryable:false,
-              detail:"This vision request requires supported image inputs",
-            }));
-          }
-          const result = await chat.generateWithImages({...request,images:inputs.map(input => input.resource)},signal);
-          return visionAnalysisResultSchema.parse({
-            adapter:result.adapter, response:result.response, response_format:result.response_format,
-            diagnostics:result.diagnostics, usage:result.usage, reported_model_id:result.reported_model_id,
-          });
-        }};
+        return createChatVisionPort(profile, model, textAdapter(model, context));
       },
     } : {}),
     ...(capabilities.includes("image") ? {

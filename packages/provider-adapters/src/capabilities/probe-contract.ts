@@ -43,7 +43,8 @@ function probeChatBody(input: {
   const maxTokens = config?.max_output_tokens ?? (thinkingEnabled ? 32768 : defaultLimit);
   return new TextEncoder().encode(JSON.stringify(chatCompletionBody({
     contract, modelId, maxTokens, reasoning: reasoningParameters,
-    json: true, stream: false, temperature: 0,
+    // The pixel challenge checks image input independently of native JSON mode.
+    json: imageUrls === undefined, stream: false, temperature: 0,
     prompt, ...(imageUrls ? { imageUrls } : {}),
   })));
 }

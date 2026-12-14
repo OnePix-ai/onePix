@@ -1,5 +1,6 @@
 import { effectiveInputTokenBudget, resolveAgentContextBudget, type ContextBudgetV1 } from "@onepix/agent-contracts";
-import { modelTextSettingsSchema, type ModelTextSettings, type ModelReasoningCapabilityV1 } from "@onepix/model-ports";
+import { modelTextSettingsSchema, type ModelTextSettings, type ModelReasoningCapabilityV1, type ModelCapabilityState } from "@onepix/model-ports";
+import { useState } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 const reasoningInterfaceDefaults = {
@@ -29,9 +30,62 @@ function ContextBudgetPreview({ windowTokens }: { readonly windowTokens: number 
 
 export type ModelCapabilityChanges = Omit<ModelTextSettings, "model_id">;
 
-export function ModelCapabilityFields({ value, disabled, onChange }: {
+export interface ModelImageInput {
+  readonly supported: boolean;
+  readonly probeState: ModelCapabilityState | undefined;
+  readonly check?: () => Promise<void>;
+}
+
+function ImageInputFields({ input, override, onChange }: {
+  readonly input: ModelImageInput;
+  readonly override: ModelTextSettings["vision_override"];
+  readonly onChange: (changes: ModelCapabilityChanges) => void;
+}): React.JSX.Element {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<"checking" | "failed">();
+  const check = async () => {
+    if (!input.check || status === "checking") return;
+    setStatus("checking");
+    try {
+      await input.check();
+      setStatus(undefined);
+    } catch {
+      setStatus("failed");
+    }
+  };
+  return <div className="provider-model-dialog__vision">
+    <label className="field-label">
+      <span>{t("providers.imageInput")}</span>
+      <select value={override == null ? "auto" : override ? "supported" : "unsupported"}
+        onChange={event => {
+          const mode = event.currentTarget.value;
+          onChange({ vision_override: mode === "auto" ? null : mode === "supported" });
+        }}>
+        <option value="auto">{t("providers.globalModels.automatic")}</option>
+        <option value="supported">{t("providers.imageInput.enabled")}</option>
+        <option value="unsupported">{t("providers.imageInput.disabled")}</option>
+      </select>
+    </label>
+    <small className="quiet-text" role="status">
+      {t(status === "checking" ? "providers.imageInput.checking"
+        : status === "failed" ? "providers.imageInput.failed"
+        : input.probeState === "supported" ? "providers.imageInput.verified"
+        : input.probeState === "unsupported" ? "providers.imageInput.rejected"
+        : input.supported ? "providers.imageInput.listed" : "providers.imageInput.unchecked")}
+    </small>
+    {input.check ? <>
+      <button className="secondary-button" disabled={status === "checking"} onClick={() => void check()} type="button">
+        {t("providers.imageInput.check")}
+      </button>
+      <small className="quiet-text">{t("providers.imageInput.cost")}</small>
+    </> : null}
+  </div>;
+}
+
+export function ModelCapabilityFields({ value, disabled, imageInput, onChange }: {
   readonly value: ModelTextSettings;
   readonly disabled: boolean;
+  readonly imageInput?: ModelImageInput | undefined;
   readonly onChange: (changes: ModelCapabilityChanges) => void;
 }): React.JSX.Element {
   const { t } = useI18n();
@@ -94,6 +148,7 @@ export function ModelCapabilityFields({ value, disabled, onChange }: {
           <input type="number" min={1} max={32767} value={manualCapability[name]} onChange={event => setCapability({ [name]: Number(event.currentTarget.value) })} />
         </label>) : null}
       </div>
+      {imageInput && <ImageInputFields key={value.model_id} input={imageInput} override={value.vision_override} onChange={onChange} />}
       <p className="quiet-text">{t("reasoning.declarationNotice")}</p>
       <ContextBudgetPreview windowTokens={value.context_window_tokens ?? undefined} />
     </fieldset>

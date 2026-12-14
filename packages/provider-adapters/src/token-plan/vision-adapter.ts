@@ -38,10 +38,12 @@ import type {
   ProviderMediaHttpTransport,
 } from "../node/media-http-transport.js";
 import {
+  isReviewedTokenPlanVisionModel,
   TOKEN_PLAN_CHAT_BASE_PATH,
   TOKEN_PLAN_ORIGIN,
   tokenPlanModelBindingForDescriptor,
 } from "./catalog.js";
+import { usesKimiDefaultTemperature } from "../llm/chat-completion-body.js";
 import { assertTokenPlanProfile } from "./chat-request.js";
 import { tokenPlanChatCompletionSchema } from "./chat-response.js";
 
@@ -238,7 +240,7 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
         ? { response_format: { type: "json_object" } }
         : {}),
       stream: false,
-      temperature: request.temperature,
+      ...(usesKimiDefaultTemperature(request.selection.model_id) ? {} : { temperature: request.temperature }),
     });
     try {
       const dataUrls = await prepareDirectMediaDataUrls({
@@ -312,9 +314,15 @@ export class TokenPlanVisionAdapter implements VisionAnalysisPort {
       request.selection.profile_id !== this.#profile.profile_id ||
       request.selection.provider_id !== this.#profile.provider_id ||
       request.selection.model_id !== this.#model.model_id ||
-      !binding.capabilities.includes("vision") ||
-      (request.response_format === "json" &&
+      !binding.capabilities.includes("vision") || this.#model.vision_override === false ||
+      request.inputs.some(input => !binding.input_modalities.includes(input.kind)) ||
+      // All image chat models can use prompt-based JSON with response validation.
+      // Video remains subject to the existing structured output requirements.
+      (request.response_format === "json" && request.inputs.some(input => input.kind === "video") &&
         !binding.output_modalities.includes("json") &&
+        !isReviewedTokenPlanVisionModel(binding.model_id) &&
+        this.#model.vision_override !== true && !this.#model.listed_image_input &&
+        resolveModelCapability(this.#profile, this.#model, "vision") !== "supported" &&
         resolveModelCapability(this.#profile, this.#model, "json_object") !== "supported")
     ) throw invalidAdapter();
   }

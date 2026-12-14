@@ -296,7 +296,7 @@ describe("Token Plan Text adapter", () => {
     expect(http.requests).toHaveLength(1);
   });
 
-  it("registers all eight Text models without construction-time I/O", () => {
+  it("registers all reviewed Text models without construction-time I/O", () => {
     const { http, registration } = adapterFor(fixture.standard);
 
     expect(registration.models

@@ -375,4 +375,4 @@ export { shotOverlaySchema, shotOverlaysSchema, shotOverlayCopyLimits, fitInheri
 export { videoSourceRolesForSelection, isValidVideoSourceCombination, videoGenerationMediaUrlSchema, videoGenerationSourceMediaSchema, type VideoGenerationSourceMedia } from "./video-source-media.js";
 export { creationFileByteLimit, happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, happyWanDefaults, happyWanLocalMedia, isHappyWanSelection, isValidHappyWanMedia } from "./happywan.js";
 
-export { supportsQwenVisionVideo, videoSourceImportPurpose, videoSourceImportPolicy, type VideoSourceImportPurpose } from "./video-source-file.js";
+export { dashScopeQwenVideoModelIds, supportsQwenVisionVideo, videoSourceImportPurpose, videoSourceImportPolicy, type VideoSourceImportPurpose } from "./video-source-file.js";

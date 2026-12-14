@@ -15,6 +15,7 @@ import { z } from "zod";
 import { parseAssistantJsonText, parseBoundedProviderJson } from "../core/provider-json.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { LlmProtocolBinding } from "./binding.js";
+import { catalogModalities } from "./catalog-modalities.js";
 import { validateLlmRequestAuthority } from "./request.js";
 import {observeChatOutput,outputFailureDiagnostic,completedOutputDiagnostic,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
 
@@ -93,6 +94,7 @@ export const openAiModelsListSchema = z.object({
   data: z.array(z.object({
     id: z.string().min(1).max(256),
     object: z.literal("model"),
+    ...catalogModalities.shape,
     error: z.null().optional(),
   })).max(10_000),
   object: z.literal("list"),

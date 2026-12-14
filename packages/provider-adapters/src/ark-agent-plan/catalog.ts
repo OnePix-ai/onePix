@@ -1,5 +1,5 @@
 import { modelDescriptorSchema, modelIdSchema, providerTemplateSchema, providerRequestTimeoutPolicy, type ModelDescriptor, type ProviderTemplate } from "@onepix/model-ports";
-import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
+import { directMediaModelIdSchema } from "../direct-media/contracts.js";
 import { agentPlanImageModelIds, agentPlanImageParameterValidator } from "./image-contracts.js";
 import { agentPlanVideoModelIds, agentPlanVideoParameterValidator } from "./video-contracts.js";
 
@@ -14,7 +14,7 @@ const emptyParameterSchema = { type: "object", properties: {}, additionalPropert
 export type ArkAgentPlanManualModelType = "text" | "image" | "video";
 
 export function arkAgentPlanManualModelDescriptor(modelId: string, type: ArkAgentPlanManualModelType): ModelDescriptor {
-  const model_id = (type === "text" ? modelIdSchema : directMediaProtocolBindingBodySchema.shape.model_id).parse(modelId);
+  const model_id = (type === "text" ? modelIdSchema : directMediaModelIdSchema).parse(modelId);
   if (model_id.trim() !== model_id || /[\p{Cc}\p{Cf}]/u.test(model_id)) throw new TypeError("Invalid Agent Plan model ID");
   const protocol = {
     text: { input_modalities: ["text"], output_modalities: ["text", "json"], parameter_schema: emptyParameterSchema },
@@ -39,36 +39,53 @@ export function arkAgentPlanPendingModelDescriptor(modelId: string): ModelDescri
   });
 }
 
-// Official Agent Plan supported models and routing aliases:
-// https://ark.volcengine.com/region:cn-beijing/docs/agent-plan-personal-plan-overview
+// Only the entries explicitly marked ["text", "image"] in the official Pi configuration support image chat.
+// https://console.volcengine.com/ark/region%3Acn-beijing/docs/agent-plan-personal-pi
 const textModels = [
-  ["doubao-seed-2.1-pro", 1_048_576], ["doubao-seed-2.0-mini", 262_144],
-  ["doubao-seed-2.1-lite", 1_048_576], ["doubao-seed-evolving", 1_048_576],
+  ["doubao-seed-2.1-pro", 1_048_576, "image"], ["doubao-seed-2.0-mini", 262_144, "image"],
+  ["doubao-seed-2.1-lite", 1_048_576, "image"], ["doubao-seed-evolving", 1_048_576, "image"],
   ["deepseek-v4-flash", 1_048_576], ["deepseek-v4-pro", 1_048_576],
-  ["deepseek-v4.1-flash", 1_048_576], ["deepseek-v4.1-flash-economy", 1_048_576],
-  ["glm-5.3-flash", 1_048_576], ["glm-5.3", 1_048_576],
-  ["kimi-k2.8-preview", 1_048_576], ["kimi-k3", 1_048_576], ["kimi-k3.1-pro", 1_048_576],
+  ["deepseek-v4.1-flash", 1_048_576, "image"], ["deepseek-v4.1-flash-economy", 1_048_576, "image"],
+  ["glm-5.3-flash", 1_048_576, "image"], ["glm-5.3", 1_048_576],
+  ["kimi-k2.8-preview", 1_048_576, "image"], ["kimi-k3", 1_048_576], ["kimi-k3.1-pro", 1_048_576, "image"],
   ["ark-code-latest", 262_144], ["glm-latest", 262_144], ["kimi-latest", 262_144],
+  ["glm-5.4", 1_024_000, "image", "2026-12-08"], ["minimax-m4", 1_049_000, "image", "2026-12-08"],
 ] as const;
 
-// The Agent Plan Pi configuration specifies decimal context windows and text/image inputs.
-// https://console.volcengine.com/ark/region%3Acn-beijing/docs/agent-plan-personal-pi
-const visionChatModels = [
-  ["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000],
-] as const;
+// ListArkAgentPlanModel may return dated Ark IDs instead of the Plan aliases.
+// Only accept known multimodal snapshots. The 251128 character model is text-only.
+// https://docs.volcengine.com/docs/ark/model-list?lang=zh
+const arkVisionSnapshots = new Set([
+  "doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915", "doubao-seed-2-1-turbo-260628",
+  "doubao-seed-2-1-pro-260628", "doubao-seed-2-0-lite-260428", "doubao-seed-2-0-mini-260428",
+  "doubao-seed-2-0-pro-260215", "doubao-seed-character-260628",
+  "deepseek-v4-1-flash-261017", "deepseek-v4-1-flash-260910", "deepseek-v4-1-flash-economy-261017",
+  "glm-5-4-261123", "glm-5-3-flash-260828", "kimi-k3-1-pro-261024",
+]);
 
 export function isArkAgentPlanVisionModel(modelId: string): boolean {
-  return visionChatModels.some(([id]) => id === modelId);
+  return arkVisionSnapshots.has(modelId) || textModels.some(([id, , input]) => id === modelId && input === "image");
 }
 
-/** The old manual text route had no default window or reasoning declaration. Keep its saved overrides only. */
+export function resolveArkVisionSnapshot(model: ModelDescriptor): ModelDescriptor {
+  if (model.catalog_status !== "pending" || !arkVisionSnapshots.has(model.model_id)) return model;
+  return {
+    ...arkAgentPlanManualModelDescriptor(model.model_id, "text"),
+    capabilities: ["text", "vision"], input_modalities: ["text", "image"],
+  };
+}
+
+/** Restore the reviewed contract without erasing text settings or execution evidence on refresh. */
 export function promoteArkAgentPlanModel(previous: ModelDescriptor, preset: ModelDescriptor): ModelDescriptor {
-  if (previous.catalog_status !== "available" || !previous.capabilities.includes("text") ||
+  if (previous.catalog_status === "pending" || !previous.capabilities.includes("text") ||
       !isArkAgentPlanVisionModel(preset.model_id)) return preset;
   return {
     ...preset,
     ...(previous.context_window_tokens === undefined ? {} : { context_window_tokens: previous.context_window_tokens }),
     ...(previous.reasoning_capability === undefined ? {} : { reasoning_capability: previous.reasoning_capability }),
+    ...(previous.version !== preset.version || previous.capability_observations === undefined
+      ? {} : { capability_observations: previous.capability_observations }),
+    ...(previous.vision_override === undefined ? {} : { vision_override: previous.vision_override }),
   };
 }
 
@@ -76,13 +93,10 @@ export function arkAgentPlanModels(): readonly ModelDescriptor[] {
   // Existing text/image/video contract identities stay stable; these protocols
   // have not changed when adding independently versioned speech models.
   return [
-    ...textModels.map(([model_id, context_window_tokens]) => modelDescriptorSchema.parse({
-      ...nativeModel, model_id, context_window_tokens, capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text", "json"],
-      parameter_schema: { type: "object", properties: {}, additionalProperties: false },
-    })),
-    ...visionChatModels.map(([model_id, context_window_tokens]) => modelDescriptorSchema.parse({
-      ...nativeModel, model_id, version: "2026-12-08", context_window_tokens,
-      capabilities: ["text", "vision"], input_modalities: ["text", "image"], output_modalities: ["text", "json"],
+    ...textModels.map(([model_id, context_window_tokens, input, version = nativeModel.version]) => modelDescriptorSchema.parse({
+      ...nativeModel, model_id, version, context_window_tokens,
+      capabilities: input === "image" ? ["text", "vision"] : ["text"],
+      input_modalities: input === "image" ? ["text", "image"] : ["text"], output_modalities: ["text", "json"],
       parameter_schema: emptyParameterSchema,
     })),
     ...agentPlanImageModelIds.map(model_id => modelDescriptorSchema.parse({

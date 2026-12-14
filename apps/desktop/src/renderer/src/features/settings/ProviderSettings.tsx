@@ -210,12 +210,12 @@ export function ProviderSettings({
               finishOperation={(token) => finishOperation(profile.profile_id, token)}
               isOperationCurrent={(token) => isOperationCurrent(profile.profile_id, token)}
               key={profile.profile_id}
-              onChanged={(committed, token) => {
+              onChanged={(committed, token, source) => {
                 if (!isOperationCurrent(profile.profile_id, token)) return;
                 setProfiles((current) => current.map((candidate) =>
                   candidate.profile_id === committed.profile_id ? committed : candidate
                 ));
-                void refreshGlobalModelSettings();
+                if (source !== "probe") void refreshGlobalModelSettings();
                 onWorkflowCatalogChanged();
               }}
               onModelsRefreshed={async (models, token) => {

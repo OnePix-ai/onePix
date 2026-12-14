@@ -34,6 +34,7 @@ export type TextExecutionConfigV1 = z.infer<typeof textExecutionConfigV1Schema>;
 
 export const modelTextSettingsSchema = z.object({
   model_id: z.string().min(1).max(128),
+  vision_override: z.boolean().nullable().optional(),
   context_window_tokens: modelContextWindowTokensSchema.nullable().optional(),
   reasoning_capability: modelReasoningCapabilityV1Schema.nullable().optional(),
 }).strict();

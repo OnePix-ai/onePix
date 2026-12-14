@@ -21,6 +21,7 @@ import {
   createProfileFromTemplate,
   createProviderConfigSnapshot,
   listTokenPlanReviewedModelDescriptors,
+  modelCapabilityFingerprint,
   parseTokenPlanOpenAiModelCatalog,
   parseArkAgentPlanModelCatalog,
   providerTemplateById,
@@ -174,6 +175,95 @@ describe("PersistentProviderSettingsService", () => {
       templateById,
     });
   }
+
+  it.each([
+    ["alibaba-qwen", "qwen4-max"], ["alibaba-qwen", "deepseek-v4.1-flash-1017"],
+    ["alibaba-qwen", "ZHIPU/GLM-5.4"], ["volcengine-ark", "deepseek-v4-1-flash-261017"],
+    ["volcengine-ark", "doubao-seed-2-1-pro-260915"], ["volcengine-agent-plan", "deepseek-v4.1-flash-economy"],
+    ["volcengine-agent-plan", "doubao-seed-2-1-pro-260915"], ["xiaomi-mimo", "mimo-v2.5"],
+    ["alibaba-qwen", "qwen-vl-max"], ["alibaba-qwen", "qwen-vl-plus"], ["openai", "o1-2024-12-17"],
+    ["volcengine-ark", "glm-5-4-261123"], ["volcengine-ark", "glm-5-3-flash-260828"],
+    ["volcengine-ark", "kimi-k3-1-pro-261024"], ["volcengine-ark", "doubao-seed-2-1-turbo-260628"],
+    ["volcengine-ark", "doubao-seed-character-260628"], ["cloudflare-workers-ai", "@cf/minimax/m4"],
+    ["openai", "gpt-4.1-mini"], ["openai-compatible", "qwen3.8-flash"],
+    ["google-gemini", "gemini-2.5-pro"], ["moonshot", "kimi-k2.5"],
+    ["ollama", "llava:latest"], ["groq", "meta-llama/llama-4-scout-17b-16e-instruct"],
+    ["minimax", "MiniMax-M4"], ["cloudflare-workers-ai", "@cf/meta/llama-3.2-11b-vision-instruct"],
+  ])("offers reviewed image chat models on %s for %s after reopening", async (template_id, model_id) => {
+    const service = await createService();
+    const prepared = await service.prepareCreate({ template_id, model_ids: [model_id] });
+    await service.commitPrepared(prepared.prepared_settings_id);
+    const model = (await createService()).current().profiles[0]!.models[0]!;
+    expect(model).toMatchObject({model_id, capabilities: ["text", "vision"], input_modalities: ["text", "image"]});
+    expect(isModelCapabilityCandidate(model, "vision")).toBe(true);
+  });
+
+  it("keeps older text-only Ark character releases out of vision", async () => {
+    const service = await createService();
+    const prepared = await service.prepareCreate({template_id: "volcengine-ark", model_ids: ["doubao-seed-character-251128"]});
+    await service.commitPrepared(prepared.prepared_settings_id);
+    expect(service.current().profiles[0]?.models[0]?.capabilities).toEqual(["text"]);
+  });
+
+  it("preserves manual image chat choices across discovery, updates and reopening, with an automatic reset", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({template_id: "openai-compatible",
+      model_ids: ["ep-custom", "gpt-4.1-mini", "gpt-4.1-made-up", "deepseek-v4-pro", "gpt-image-2"]});
+    await service.commitPrepared(created.prepared_settings_id);
+    const profile_id = created.profile.profile_id;
+    const saved = await service.prepareUpdate({profile_id, model_settings: [
+      {model_id: "ep-custom", vision_override: true, context_window_tokens: 65536},
+      {model_id: "gpt-4.1-mini", vision_override: false},
+    ]});
+    await service.commitPrepared(saved.prepared_settings_id);
+    const refreshed = await service.prepareModelRefresh(profile_id, created.profile.models);
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    const reopened = await createService();
+    const models = reopened.current().profiles[0]!.models;
+    expect(models.filter(m => isModelCapabilityCandidate(m, "vision")).map(m => m.model_id)).toEqual(["ep-custom"]);
+    expect(models.find(m => m.model_id === "ep-custom")).toMatchObject({vision_override: true, context_window_tokens: 65536});
+    const reset = await reopened.prepareUpdate({profile_id, model_settings: [
+      {model_id: "ep-custom", vision_override: null}, {model_id: "gpt-4.1-mini", vision_override: null},
+    ]});
+    expect(reset.profile.models.filter(m => isModelCapabilityCandidate(m, "vision")).map(m => m.model_id)).toEqual(["gpt-4.1-mini"]);
+    expect(reset.profile.models.find(m => m.model_id === "ep-custom")).toMatchObject({context_window_tokens: 65536});
+  });
+
+  it("forgets a catalog's image declaration when switching to another compatible endpoint", async () => {
+    const service = await createService();
+    const created = await service.prepareCreate({template_id:"openai-compatible",model_ids:["deployment"]});
+    await service.commitPrepared(created.prepared_settings_id);
+    const profile_id = created.profile.profile_id;
+    const refreshed = await service.prepareModelRefresh(profile_id, [{...created.profile.models[0]!, listed_image_input:true}]);
+    await service.commitPrepared(refreshed.prepared_settings_id);
+    expect(refreshed.profile.models[0]!.capabilities).toContain("vision");
+    const moved = await service.prepareUpdate({profile_id, endpoint: {origin:"https://other.example"}});
+    expect(moved.profile.models[0]!.capabilities).toEqual(["text"]);
+    expect(moved.profile.models[0]).not.toHaveProperty("listed_image_input");
+  });
+
+  it("turns verified opaque endpoints into selectable vision models and revokes obsolete defaults on an endpoint change", async () => {
+    const service = await createService();
+    const model_id = "ep-unknown";
+    const profile = {...createProfileFromTemplate({template_id: "openai-compatible", alias: "Custom", profile_id: PROFILE_ID}),
+      credential_ref: CREDENTIAL_REF, enabled: true};
+    const created = await service.prepareUpsert({...profile, models: [{...profile.models[0]!, model_id}]});
+    await service.commitPrepared(created.prepared_settings_id);
+    const proof = await service.prepareModelCapability(PROFILE_ID, model_id, {
+      feature: "vision", schema_version: 1, state: "supported", reason: "verified-image-input", source: "probe",
+      observed_at: "2026-12-15T01:00:00.000Z", execution_fingerprint: modelCapabilityFingerprint(created.profile, created.profile.models[0]!),
+    });
+    expect(proof.profile.models[0]?.capabilities).toEqual(["text", "vision"]);
+    await service.commitPrepared(proof.prepared_settings_id);
+    const defaults = await service.prepareSetDefault({capability: "vision", profile_id: PROFILE_ID, model_id});
+    await service.commitPrepared(defaults.prepared_settings_id);
+    const reopened = await createService();
+    expect(reopened.current().defaults.vision?.model_id).toBe(model_id);
+    const moved = await reopened.prepareUpdate({profile_id: PROFILE_ID, endpoint: {origin: "https://example.org"}});
+    expect(moved.snapshot.defaults.vision).toBeUndefined();
+    expect(moved.profile.models[0]?.capabilities).toEqual(["text"]);
+    expect(moved.profile.models[0]?.capability_observations).toBeUndefined();
+  });
 
   it("creates and reopens a strict empty version-6 snapshot", async () => {
     const credentials = new CredentialIndex();
@@ -1729,24 +1819,30 @@ describe("PersistentProviderSettingsService", () => {
     expect(service.current()).toEqual(removed.snapshot);
   });
 
-  it("keeps a stored DeepSeek model pending without inventing JSON authority and retains its default on refresh", async () => {
+  it("upgrades a saved DeepSeek image input and offers HappyWan on refresh without inventing JSON authority", async () => {
     const profile = createProfileFromTemplate({ alias: "Current Token Plan", profile_id: PROFILE_ID, template_id: "aliyun-token-plan-personal" });
     const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({
       object: "list", data: [{ object: "model", id: "deepseek-v4.1-flash-1017" }],
     })));
     const planning = { model_id: "deepseek-v4.1-flash-1017", profile_id: PROFILE_ID, provider_id: "aliyun-token-plan" };
+    const previousText = {
+      ...models.find(model => model.model_id === planning.model_id)!,
+      capabilities: ["text"], input_modalities: ["text"], output_modalities: ["text"],
+      context_window_tokens: 65_536,
+    };
     const file = new GateFile();
     file.value = new TextEncoder().encode(JSON.stringify({ schema_version: 6, revision: 12, defaults: {}, agent_defaults: { planning },
-      profiles: [{ ...profile, enabled: true, credential_ref: CREDENTIAL_REF,
-        models: models.map(model => model.model_id === planning.model_id ? { ...model, output_modalities: ["text"] } : model),
-      }],
+      profiles: [{ ...profile, enabled: true, credential_ref: CREDENTIAL_REF, models: [previousText] }],
     }));
     const original = new Uint8Array(file.value);
     const service = await createService(new CredentialIndex(), file);
     const current = service.current();
     const { models: _models, ...profileFields } = profile;
 
-    expect(current.profiles[0]?.models.find(model => model.model_id === planning.model_id)?.output_modalities).toEqual(["text"]);
+    expect(current.profiles[0]?.models).toMatchObject([{
+      model_id: planning.model_id, capabilities: ["text", "vision"], input_modalities: ["text", "image"],
+      output_modalities: ["text"], context_window_tokens: 65_536,
+    }]);
     expect(current.profiles[0]?.models.find(model => model.model_id === planning.model_id)?.capability_observations).toBeUndefined();
     expect(current).toMatchObject({ revision: 12, agent_defaults: { planning }, profiles: [{ ...profileFields, enabled: true, credential_ref: CREDENTIAL_REF }] });
     expect(file.value).toEqual(original);
@@ -1756,6 +1852,18 @@ describe("PersistentProviderSettingsService", () => {
     const reopened = await createService(new CredentialIndex(), file);
     expect(reopened.current().snapshot_id).toBe(refreshed.snapshot.snapshot_id);
     expect(reopened.current().agent_defaults.planning).toEqual(planning);
+    const video = {...planning, model_id: "happywan"};
+    const defaults = {vision: planning, video};
+    const selection = await reopened.prepareSetGlobalModelSettings({agent_defaults: {planning}, defaults});
+    await reopened.commitPrepared(selection.prepared_settings_id);
+    const selected = await createService(new CredentialIndex(), file);
+    expect(selected.current().defaults).toEqual(defaults);
+    expect(selected.current().profiles[0]?.models.find(model => model.model_id === planning.model_id)?.context_window_tokens).toBe(65_536);
+    const curated = await selected.prepareUpdate({profile_id: PROFILE_ID, model_ids: [planning.model_id]});
+    await selected.commitPrepared(curated.prepared_settings_id);
+    const reloaded = await createService(new CredentialIndex(), file);
+    expect(reloaded.current().profiles[0]?.models.map(model => model.model_id)).toEqual([planning.model_id]);
+    expect(reloaded.current().defaults).toEqual({vision: planning});
   });
 
   it("preserves unverified structured-output planning selections separately from execution readiness", async () => {

@@ -16,6 +16,7 @@ import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from ".
 import {
   dashScopeImageParameterValidator,
   dashScopeVideoParameterValidator,
+  dashScopeVisionInputRoles,
   dashScopeVisionModelVersion,
   dashScopeVisionParameterValidator,
   dashScopeWan26ImageDimensions,
@@ -166,7 +167,10 @@ function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bind
     !directMediaModelBindingMatchesModel(binding, profile.profile_id, model)
   ) return false;
   if (capability === "vision") {
-    return model.version === dashScopeVisionModelVersion(model.model_id) && binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" && binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
+    return model.version === dashScopeVisionModelVersion(model.model_id) &&
+      canonicalProviderJson(binding.protocol.input_roles) === canonicalProviderJson(dashScopeVisionInputRoles(model.model_id)) &&
+      binding.protocol.operation === "dashscope-vision" && binding.protocol.protocol === "dashscope-vl-sync" &&
+      binding.protocol.output_policy === "none" && binding.protocol.submission === "synchronous" && !binding.protocol.supports_cancel;
   }
   if (capability === "video") {
     const expected = dashScopeVideoProtocol(model.model_id);
@@ -235,7 +239,7 @@ function createDashScopeBinding(
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,
         capability: "vision",
-        input_roles: ["reference_image", "reference_video"],
+        input_roles: dashScopeVisionInputRoles(model.model_id),
         model_id: model.model_id,
         model_version: model.version,
         operation: "dashscope-vision",

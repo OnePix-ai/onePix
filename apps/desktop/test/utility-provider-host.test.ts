@@ -753,6 +753,36 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
   }, 20_000);
 
+  it("resolves verified image inputs through both the desktop and Agent leases for every chat template", async () => {
+    const { host, http } = hostHarness({
+      textImageResources: { async resolve() { throw new Error("No image requested"); } },
+    });
+    const profiles = NAMED_LLM_BINDINGS.map((_, index) => {
+      const base = namedLlmProfile(index, true);
+      return assertProfileMatchesTemplate({
+        ...base,
+        models: base.models.map(model => ({
+          ...model, capabilities: ["text", "vision"], input_modalities: ["text", "image"], vision_override: true,
+        })),
+      });
+    });
+    const selection = (profile: SafeProviderProfileV4) => ({
+      model_id: profile.models[0]!.model_id, profile_id: profile.profile_id, provider_id: profile.provider_id,
+    });
+    const defaults = { vision: selection(profiles[0]!) };
+    await host.applyStartupSnapshot(createProviderConfigSnapshot({ profiles, defaults, agent_defaults: {}, revision: 71, schema_version: 6 }));
+    for (const lease of [host.retainCurrent(), host.retainAgentCurrent()]) {
+      try {
+        expect(lease.defaults.vision).toEqual(defaults.vision);
+        for (const profile of profiles) {
+          expect(lease.resolveVision(selection(profile)).analyze).toBeTypeOf("function");
+          expect(lease.resolveText(selection(profile)).generateWithImages).toBeTypeOf("function");
+        }
+      } finally { lease.release(); }
+    }
+    expect(http.requests).toEqual([]);
+  });
+
   it("retains the owned image resolver on a Creator text route that supports inline images", async () => {
     const { host, http } = hostHarness({
       textImageResources: {
@@ -1623,6 +1653,8 @@ describe("UtilityProviderHost", () => {
     expect(refreshed.models).toEqual(refreshed.models.map((modelValue) => ({
       ...profile.models[0],
       model_id: modelValue.model_id,
+      capabilities: ["text", "vision"],
+      input_modalities: ["text", "image"],
     })));
     expect(http.requests).toHaveLength(1);
     expect(http.requests[0]).toMatchObject({
@@ -1793,7 +1825,7 @@ describe("UtilityProviderHost", () => {
 
     await expect(host.refreshModels(profile.profile_id, new AbortController().signal))
       .resolves.toEqual({
-        models: [{ ...profile.models[0], model_id: modelId }],
+        models: [{ ...profile.models[0], model_id: modelId, capabilities: ["text", "vision"], input_modalities: ["text", "image"] }],
         profile_id: profile.profile_id,
         stale: false,
       });
@@ -1974,7 +2006,7 @@ describe("UtilityProviderHost", () => {
       expect(http.requests).toEqual([]);
 
       await expect(host.refreshModels(PROFILE_ID, new AbortController().signal)).resolves.toMatchObject({
-        models: [{ capabilities: ["text"], model_id: modelId, provider_id: template }],
+        models: [{ capabilities: template === "openai" ? ["text", "vision"] : ["text"], model_id: modelId, provider_id: template }],
         profile_id: PROFILE_ID,
         stale: false,
       });

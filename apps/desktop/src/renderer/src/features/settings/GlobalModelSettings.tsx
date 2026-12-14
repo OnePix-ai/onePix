@@ -130,6 +130,16 @@ export function GlobalModelSettings({
     ]),
   ) as Readonly<Record<GlobalModelCapability, readonly GlobalModelChoice[]>>,
   [profiles, templates, locale]);
+  // A probe can remove a previously advertised vision capability while the user
+  // is editing other defaults. Clear just that now-unavailable selection.
+  useEffect(() => {
+    setDraft(current => {
+      const selection = current.defaults.vision;
+      return selection && !globalModelChoiceByKey(capabilityChoices.vision, globalModelSelectionKey(selection))
+        ? withoutCapability(current, "vision")
+        : current;
+    });
+  }, [capabilityChoices.vision, settings]);
   const planningKey = globalModelSelectionKey(draft.agent_defaults.planning);
   const planningChoice = globalModelChoiceByKey(planningChoices, planningKey);
   const mode = draft.agent_defaults.reasoning_mode ?? "auto";

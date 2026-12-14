@@ -12,7 +12,7 @@ import {
 } from "@onepix/model-ports";
 import {
   assertProfileMatchesProviderTemplate,
-  normalizeModelCapabilityEvidence,
+  listTokenPlanReviewedModelDescriptors,
   normalizeTokenPlanModelParameterSchemas,
   tokenPlanManualModelDescriptor,
   isHappyWanModelId,
@@ -22,7 +22,13 @@ import {
   providerTemplateConfigFields,
 } from "@onepix/provider-adapters";
 
+import { normalizeEditableModelCapabilities } from "./provider-model-capabilities.js";
+
 type TemplateLookup = (templateId: string) => ProviderTemplate;
+
+const tokenPlanVisionModels = new Map(listTokenPlanReviewedModelDescriptors()
+  .filter(model => model.capabilities.includes("vision"))
+  .map(model => [model.model_id, model]));
 
 export function loadProviderSettingsCatalog(
   value: unknown,
@@ -85,13 +91,14 @@ function templateConsistentBody(
   body: ProviderConfigSnapshotBody,
   templateById: TemplateLookup,
 ): ProviderConfigSnapshotBody {
-  const profiles = body.profiles.map(value => normalizeModelCapabilityEvidence(
+  const profiles = body.profiles.map(value => normalizeEditableModelCapabilities(
     normalizeTokenPlanModelParameterSchemas(loadProfile(value, templateById(value.template_id))),
   ));
   // Editable defaults may refer to capabilities assigned manually before these models were reviewed.
   const obsoleteDefault = (selection: GenerationCapabilitySelection | undefined, capability: string, scope: ProviderInvocationScope): boolean => {
     if (!selection || selection.workflow_id) return false;
-    const updated = (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
+    const updated = capability === "vision" || (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
+      (selection.provider_id === "aliyun-token-plan" && tokenPlanVisionModels.has(selection.model_id)) ||
       (selection.provider_id === "volcengine-agent-plan" && isArkAgentPlanVisionModel(selection.model_id));
     if (!updated) return false;
     const profile = profiles.find(row => row.profile_id === selection.profile_id && row.provider_id === selection.provider_id);
@@ -108,20 +115,41 @@ function templateConsistentBody(
   }) as ProviderConfigSnapshotBody;
 }
 
+// An earlier /models refresh could infer text-only from an image-capable model ID.
+// Only upgrade saved rows so user removals survive a restart.
+function upgradeTokenPlanModel(model: ModelDescriptor, profile: SafeProviderProfileV4): ModelDescriptor {
+  if (model.adapter.id !== "aliyun-token-plan" || model.adapter.version !== profile.adapter.version ||
+      model.provider_id !== profile.provider_id) return model;
+  if (isHappyWanModelId(model.model_id)) {
+    const reviewed = tokenPlanManualModelDescriptor(model.model_id);
+    return reviewed.version === model.version ? reviewed : model;
+  }
+  const reviewed = tokenPlanVisionModels.get(model.model_id);
+  if (!reviewed || reviewed.version !== model.version ||
+      (model.catalog_status === undefined && model.capabilities.includes("vision") && model.input_modalities.includes("image"))) return model;
+  if (!model.capabilities.includes("text")) return reviewed;
+  return {
+    ...reviewed,
+    ...(model.vision_override === undefined ? {} : {vision_override: model.vision_override}),
+    ...(model.listed_image_input === undefined ? {} : {listed_image_input: model.listed_image_input}),
+    ...(model.context_window_tokens === undefined ? {} : { context_window_tokens: model.context_window_tokens }),
+    ...(model.reasoning_capability === undefined ? {} : { reasoning_capability: model.reasoning_capability }),
+    ...(model.capability_observations === undefined ? {} : { capability_observations: model.capability_observations }),
+  };
+}
+
 function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate): SafeProviderProfileV4 {
-  // A pre-support discovery or manual type may have saved this ID as pending or text-only.
-  // Rebuild the application-owned descriptor only for editable settings with the original identity.
   const current = template.provider_id === "aliyun-token-plan" && profile.provider_id === template.provider_id
-    ? { ...profile, models: profile.models.map(model => {
-        if (!isHappyWanModelId(model.model_id) || model.adapter.id !== "aliyun-token-plan" ||
-          model.adapter.version !== profile.adapter.version || model.provider_id !== profile.provider_id) return model;
-        const reviewed = tokenPlanManualModelDescriptor(model.model_id);
-        return reviewed.version === model.version ? reviewed : model;
-      }) }
+    ? { ...profile, models: profile.models.map(model => upgradeTokenPlanModel(model, profile)) }
     : profile;
   const validated = assertProfileMatchesProviderTemplate(current, template);
   if (template.template_id === "dashscope-media") {
-    return { ...validated, models: addNewPresetsToFactoryList(validated.models, template, isHappyWanModelId) };
+    const addedVision = new Set(template.profile_defaults.models.filter(row =>
+      row.capabilities.includes("vision") && !["qwen3.8-max", "qwen3.5-plus-2026-02-15"].includes(row.model_id),
+    ).map(row => row.model_id));
+    const upgraded = addNewPresetsToFactoryList(validated.models, template, id => addedVision.has(id) || isHappyWanModelId(id));
+    const withVision = addNewPresetsToFactoryList(upgraded, template, id => addedVision.has(id));
+    return { ...validated, models: addNewPresetsToFactoryList(withVision, template, isHappyWanModelId) };
   }
   if (!["volcengine-ark-media", "volcengine-agent-plan"].includes(template.template_id)) return validated;
   const reviewed = new Map(template.profile_defaults.models.map((model) => [model.model_id, model]));
@@ -131,13 +159,13 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
         !model.input_modalities.includes("video")) return { ...model, input_modalities: preset.input_modalities };
     if (!preset) return model;
     if (model.catalog_status === "pending") return preset;
-    return model.catalog_status === "available" && template.template_id === "volcengine-agent-plan" &&
+    return template.template_id === "volcengine-agent-plan" &&
       isArkAgentPlanVisionModel(model.model_id) ? promoteArkAgentPlanModel(model, preset) : model;
   });
   if (template.template_id === "volcengine-ark-media") return { ...validated, models };
   // Previous factory lists either contained GLM-5.4 alone or predated both vision presets.
   const upgraded = addNewPresetsToFactoryList(models, template, id => id === "minimax-m4");
-  return { ...validated, models: addNewPresetsToFactoryList(upgraded, template, isArkAgentPlanVisionModel) };
+  return { ...validated, models: addNewPresetsToFactoryList(upgraded, template, id => id === "glm-5.4" || id === "minimax-m4") };
 }
 
 // Membership edits and refreshes sort the selected models. Only the original ordered factory list

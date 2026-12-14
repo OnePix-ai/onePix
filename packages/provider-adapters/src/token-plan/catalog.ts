@@ -25,8 +25,9 @@ import {
   tokenPlanVideoParameterValidator,
 } from "./media-parameters.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
+import { catalogImageInput, catalogModalities } from "../llm/catalog-modalities.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
-import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
+import { directMediaModelIdSchema } from "../direct-media/contracts.js";
 import { reviewedTokenPlanTextSettings, TOKEN_PLAN_PROVIDER_ID } from "./text-settings.js";
 
 export const TOKEN_PLAN_ORIGIN =
@@ -98,11 +99,24 @@ const TEXT_HARNESS_TOOLS = [
   "web_search",
 ] as const;
 
+// Model discovery returns IDs only. Use exact Personal/Team capabilities and
+// keep the text JSON protocol subject to independent verification.
+// https://help.aliyun.com/zh/model-studio/token-plan-team-overview
+// https://help.aliyun.com/zh/model-studio/kimi-api
+function visionChat(modelId: string, media: "image" | "video"): TokenPlanModelBinding {
+  return binding(modelId, ["text", "vision"],
+    media === "video" ? ["text", "image", "video"] : ["text", "image"],
+    ["chat-completions"], [], ["text"]);
+}
+
 const tokenPlanModelBindings = Object.freeze([
   binding("deepseek-v4-flash-0731", ["text"], ["text"], ["chat-completions"]),
   binding("deepseek-v4-pro", ["text"], ["text"], ["chat-completions"]),
   binding("deepseek-v4-pro-0813", ["text"], ["text"], ["chat-completions"]),
+  visionChat("deepseek-v4.1-flash", "image"),
+  visionChat("deepseek-v4.1-flash-1017", "image"),
   binding("glm-5.2", ["text"], ["text"], ["chat-completions"]),
+  visionChat("glm-5.4", "image"),
   binding(
     "happyhorse-1.1-i2v",
     ["video"],
@@ -128,6 +142,10 @@ const tokenPlanModelBindings = Object.freeze([
     ["video"],
   ),
   binding("happywan", ["video"], ["text", "image", "video", "audio"], ["dashscope-video-generation"], [], ["video"]),
+  visionChat("kimi-k2.5", "video"),
+  visionChat("kimi-k2.6", "video"),
+  visionChat("kimi-k2.7-code", "video"),
+  visionChat("kimi-k3.1-pro", "image"),
   binding(
     "qwen-audio-3.0-asr-flash",
     ["transcription"],
@@ -162,6 +180,15 @@ const tokenPlanModelBindings = Object.freeze([
     false,
   ),
   binding(
+    "qwen3.6-plus",
+    ["text", "vision"],
+    ["text", "image", "video"],
+    ["chat-completions"],
+    [],
+    ["text"],
+    false,
+  ),
+  binding(
     "qwen3.7-max",
     ["text"],
     ["text"],
@@ -175,6 +202,7 @@ const tokenPlanModelBindings = Object.freeze([
     ["chat-completions", "responses"],
     FULL_HARNESS_TOOLS,
   ),
+  binding("qwen3.8-flash", ["text", "vision"], ["text", "image", "video"], ["chat-completions", "responses"], FULL_HARNESS_TOOLS),
   binding(
     "qwen3.8-max",
     ["text", "vision"],
@@ -182,6 +210,9 @@ const tokenPlanModelBindings = Object.freeze([
     ["chat-completions", "responses"],
     FULL_HARNESS_TOOLS,
   ),
+  binding("qwen4-max", ["text", "vision"], ["text", "image", "video"], ["chat-completions", "responses"], FULL_HARNESS_TOOLS),
+  // Saved preview IDs are routed to qwen4-max. Do not add the alias on discovery unless listed.
+  binding("qwen4-max-preview", ["text", "vision"], ["text", "image", "video"], ["chat-completions", "responses"], FULL_HARNESS_TOOLS),
   binding(
     "wan2.7-image",
     ["image"],
@@ -208,6 +239,10 @@ const bindingsByModelId = new Map(
     modelBinding,
   ]),
 );
+
+export function isReviewedTokenPlanVisionModel(modelId: string): boolean {
+  return bindingsByModelId.get(modelId)?.capabilities.includes("vision") === true;
+}
 
 function descriptor(modelBinding: TokenPlanModelBinding): ModelDescriptor {
   const parameterSchema = parameterSchemaFor(modelBinding);
@@ -241,12 +276,20 @@ export function tokenPlanManualModelDescriptor(
   type?: ManualProviderModelType | null,
   listed = false,
 ): ModelDescriptor {
-  if (modelId === "happywan-prime" || modelId === "happywan-prime-us") type = null;
   const reviewed = bindingsByModelId.get(modelId);
   if (reviewed !== undefined) return descriptor(reviewed);
+  return tokenPlanUnreviewedModelDescriptor(modelId, type, listed);
+}
 
+/** Also used to validate immutable snapshots from before a chat model was reviewed. */
+export function tokenPlanUnreviewedModelDescriptor(
+  modelId: string,
+  type?: ManualProviderModelType | null,
+  listed = false,
+): ModelDescriptor {
+  if (modelId === "happywan-prime" || modelId === "happywan-prime-us") type = null;
   if (type !== undefined && type !== null) {
-    if (type !== "text") directMediaProtocolBindingBodySchema.shape.model_id.parse(modelId);
+    if (type !== "text") directMediaModelIdSchema.parse(modelId);
     if (modelId.trim() !== modelId || /[\p{Cc}\p{Cf}]/u.test(modelId)) throw new TypeError("Invalid Token Plan model ID");
     return modelDescriptorSchema.parse({
       ...descriptorForCapabilities(modelId, [type]),
@@ -424,6 +467,7 @@ const tokenPlanHarnessTools = new Set<TokenPlanHarnessTool>([
 ]);
 
 const tokenPlanOpenAiModelSchema = z.object({
+  ...catalogModalities.shape,
   id: modelIdSchema,
   object: z.literal("model"),
   error: z.null().optional(),
@@ -458,9 +502,25 @@ export function parseTokenPlanOpenAiModelCatalog(
     // The provider may list model families that onePix does not integrate.
     // Omit them before generic inference can make them selectable as text.
     if (byId.has(source.id) || isUnsupportedModelCatalogId(source.id) || source.id === "happywan-prime" || source.id === "happywan-prime-us") continue;
-    byId.set(source.id, descriptorForDiscoveredModel(source.id, configuredById.get(source.id)));
+    const imageInput = catalogImageInput(source);
+    let model = descriptorForDiscoveredModel(source.id, configuredById.get(source.id));
+    if (model.capabilities.length === 0 && imageInput &&
+        (source.output_modalities ?? source.architecture?.output_modalities)?.includes("text")) {
+      model = descriptorForCapabilities(source.id, ["text"]);
+    }
+    if (imageInput !== undefined && model.capabilities.includes("text")) {
+      model = {
+        ...model, listed_image_input: imageInput,
+        capabilities: imageInput ? ["text", "vision"] : ["text"],
+        input_modalities: imageInput
+          ? model.input_modalities.includes("video") ? ["text", "image", "video"] : ["text", "image"]
+          : ["text"],
+      };
+    }
+    byId.set(source.id, model);
   }
   for (const modelId of nativeOnlyReviewedModelIds) {
+    if (byId.has(modelId)) continue;
     const modelBinding = bindingsByModelId.get(modelId);
     if (modelBinding === undefined) throw new TypeError("Unknown Token Plan model");
     byId.set(modelId, descriptor(modelBinding));
@@ -471,8 +531,10 @@ export function parseTokenPlanOpenAiModelCatalog(
 function descriptorForDiscoveredModel(modelId: string, configured?: ModelDescriptor): ModelDescriptor {
   const reviewed = bindingsByModelId.get(modelId);
   if (reviewed !== undefined) return descriptor(reviewed);
-  if (configured?.catalog_status !== undefined && configured.capabilities.length === 1) {
-    const type = manualProviderModelTypeSchema.safeParse(configured.capabilities[0]);
+  if (configured?.catalog_status !== undefined) {
+    const chat = configured.capabilities.includes("text") && configured.capabilities.includes("vision");
+    const type = manualProviderModelTypeSchema.safeParse(chat ? "text"
+      : configured.capabilities.length === 1 ? configured.capabilities[0] : undefined);
     if (type.success) return tokenPlanManualModelDescriptor(modelId, type.data, true);
   }
   const capabilities = inferCapabilitiesFromModelId(modelId);

@@ -32,7 +32,6 @@ import {
   canonicalProviderTemplateLimits,
 
   canonicalProviderJson,
-  normalizeModelCapabilityEvidence,
   createProfileFromProviderTemplate,
   listTokenPlanReviewedModelDescriptors,
   providerTemplateById,
@@ -58,7 +57,7 @@ import {
   type ProviderProfileUpdateCommand,
 } from "./provider-profile-mutations.js";
 
-import { applyModelCapabilityObservation, mergeModelCapabilityEvidence } from "./provider-model-capabilities.js";
+import { applyModelCapabilityObservation, mergeModelCapabilityEvidence, normalizeEditableModelCapabilities } from "./provider-model-capabilities.js";
 export { applyModelCapabilityObservation, mergeModelCapabilityEvidence } from "./provider-model-capabilities.js";
 
 const MAX_ISSUED_PREPARED_SETTINGS_IDS = 4_096;
@@ -281,6 +280,7 @@ implements PersistentProviderSettingsServiceContract {
       const profile = additionalObservation === undefined ? observed : applyModelCapabilityObservation(observed, modelId, additionalObservation);
       return this.#prepareCandidate(profile, {
         ...snapshotBody(this.#current),
+        defaults: reconcileDefaults(this.#current.defaults, profile),
         profiles: this.#current.profiles.map((entry) => entry.profile_id === profileId ? profile : entry),
         revision: this.#current.revision + 1,
       }, "model-capability");
@@ -505,10 +505,10 @@ implements PersistentProviderSettingsServiceContract {
           "Provider credential is not configured",
         );
       }
-      const profile = this.#assertProfile({
+      const profile = this.#assertProfile(normalizeEditableModelCapabilities({
         ...current,
         ...(purpose === "model-catalog" ? { model_catalog_credential_ref: credentialRef } : { credential_ref: credentialRef }),
-      });
+      }, current));
       const profiles = [...this.#current.profiles];
       profiles[existingIndex] = profile;
       return this.#prepareCandidate(profile, {
@@ -812,10 +812,10 @@ implements PersistentProviderSettingsServiceContract {
     body: ProviderConfigSnapshotBody,
     kind: PreparedMutationKind,
   ): PreparedProviderSettingsUpdate {
-    const profile = this.#assertProfile(normalizeModelCapabilityEvidence(profileValue));
+    const profile = this.#assertProfile(normalizeEditableModelCapabilities(profileValue));
     const snapshot = deepFreeze(this.#createSnapshot({
       ...body,
-      profiles: body.profiles.map((entry) => this.#assertProfile(normalizeModelCapabilityEvidence(entry))),
+      profiles: body.profiles.map((entry) => this.#assertProfile(normalizeEditableModelCapabilities(entry))),
     }));
     const canonicalProfile = kind === "remove"
       ? profile
@@ -984,16 +984,20 @@ export function reconstructEditableProfile(
     models = models.map(model => {
       const settings = command.model_settings?.find(value => value.model_id === model.model_id);
       if (!settings) return model;
-      const { context_window_tokens, reasoning_capability, ...baseModel } = model;
+      const { context_window_tokens, reasoning_capability, vision_override, ...baseModel } = model;
+      const imageInput = settings.vision_override === undefined ? vision_override : settings.vision_override;
+      const window = settings.context_window_tokens === undefined ? context_window_tokens : settings.context_window_tokens;
+      const reasoning = settings.reasoning_capability === undefined ? reasoning_capability : settings.reasoning_capability;
       return { ...baseModel,
-        ...(settings.context_window_tokens === null ? {} : { context_window_tokens: settings.context_window_tokens ?? context_window_tokens }),
-        ...(settings.reasoning_capability === null ? {} : { reasoning_capability: settings.reasoning_capability ?? reasoning_capability }) };
+        ...(imageInput == null ? {} : { vision_override: imageInput }),
+        ...(window == null ? {} : { context_window_tokens: window }),
+        ...(reasoning == null ? {} : { reasoning_capability: reasoning }) };
     });
   }
   const config = mergeEditableConfig(base.config, current.config, template, command.config);
   const limits = mergeEditableLimits(base.limits, current.limits, template, command.limits);
 
-  return assertProfileMatchesProviderTemplate({
+  return assertProfileMatchesProviderTemplate(normalizeEditableModelCapabilities({
     ...base,
     ...(current.credential_ref === undefined
       ? {}
@@ -1006,7 +1010,7 @@ export function reconstructEditableProfile(
     limits,
     models,
     result_origins: editableResultOrigins(endpoint, template),
-  }, template);
+  }, current), template);
 }
 
 function replaceModelMembership(

@@ -20,8 +20,13 @@ import {
 
   providerTemplateById,
 } from "./provider-templates.js";
-import { arkAgentPlanManualModelDescriptor, arkAgentPlanPendingModelDescriptor } from "../ark-agent-plan/catalog.js";
-import { tokenPlanManualModelDescriptor } from "../token-plan/catalog.js";
+import { resolveChatVisionModel } from "../capabilities/chat-vision.js";
+import { arkAgentPlanManualModelDescriptor, arkAgentPlanPendingModelDescriptor, isArkAgentPlanVisionModel } from "../ark-agent-plan/catalog.js";
+import {
+  isReviewedTokenPlanVisionModel,
+  tokenPlanManualModelDescriptor,
+  tokenPlanUnreviewedModelDescriptor,
+} from "../token-plan/catalog.js";
 
 export interface CreateProfileFromTemplateInput {
   readonly alias: string;
@@ -108,7 +113,7 @@ function matchesTemplateAuthority(
     matchesTemplateConfig(profile.config, template) &&
     matchesTemplateEndpoint(profile.endpoint, template) &&
     matchesTemplateLimits(profile.limits, template) &&
-    matchesTemplateModels(profile.models, template) &&
+    matchesTemplateModels(profile, template) &&
     matchesTemplateResultOrigins(profile, template);
 }
 
@@ -346,10 +351,32 @@ function singleLabelHttpsSuffixPolicy(template: ProviderTemplate):
 }
 
 function matchesTemplateModels(
-  models: SafeProviderProfileV4["models"],
+  profile: SafeProviderProfileV4,
   template: ProviderTemplate,
 ): boolean {
+  const { models } = profile;
   const canonical = template.profile_defaults.models;
+  type Model = SafeProviderProfileV4["models"][number];
+  function matchesModel(model: Model, preset: Model): boolean {
+    const actual = withoutModelEvidence(model);
+    if (sameJson(actual, withoutModelEvidence(preset))) return true;
+    if (!template.capabilities.includes("vision") || !preset.capabilities.includes("text")) return false;
+    // Only the text/vision delta is editable. Compare every protocol field against its preset.
+    const expected = resolveChatVisionModel(profile, {
+      ...preset,
+      ...(model.vision_override === undefined ? {} : {vision_override: model.vision_override}),
+      ...(model.listed_image_input === undefined ? {} : {listed_image_input: model.listed_image_input}),
+      ...(model.capability_observations === undefined ? {} : {capability_observations: model.capability_observations}),
+      ...(model.context_window_tokens === undefined ? {} : {context_window_tokens: model.context_window_tokens}),
+      ...(model.reasoning_capability === undefined ? {} : {reasoning_capability: model.reasoning_capability}),
+    });
+    if (sameJson(actual, withoutModelEvidence(expected))) return true;
+    // Previously retained Ark snapshots may predate the review of the same text model.
+    return template.template_id === "volcengine-agent-plan" && isArkAgentPlanVisionModel(preset.model_id) &&
+      preset.version === "2026-10-27" && sameJson(actual, withoutModelEvidence({
+        ...preset, capabilities: ["text"], input_modalities: ["text"],
+      }));
+  }
   if (!providerTemplateHasEditableModelList(template)) {
     return models.length === canonical.length && models.every((model, index) =>
       sameJson(withoutModelEvidence(model), withoutModelEvidence(canonical[index]!))
@@ -367,8 +394,7 @@ function matchesTemplateModels(
         }
         if (model.catalog_status === "available") {
           const type = manualProviderModelTypeSchema.safeParse(model.capabilities[0]);
-          return type.success && sameJson(withoutModelEvidence(model),
-            withoutModelEvidence(arkAgentPlanManualModelDescriptor(model.model_id, type.data)));
+          return type.success && matchesModel(model, arkAgentPlanManualModelDescriptor(model.model_id, type.data));
         }
       }
       const expected = known.get(model.model_id);
@@ -376,7 +402,7 @@ function matchesTemplateModels(
       const arkVideo = ["volcengine-ark", "volcengine-agent-plan"].includes(template.provider_id) &&
         expected.capabilities.includes("video") && expected.input_modalities.includes("video") && !model.input_modalities.includes("video");
       const pinned = arkVideo ? { ...expected, input_modalities: expected.input_modalities.filter(kind => kind !== "video") } : expected;
-      return sameJson(withoutModelEvidence(model), withoutModelEvidence(pinned));
+      return matchesModel(model, pinned);
     });
   }
 
@@ -391,8 +417,12 @@ function matchesTemplateModels(
         if (sameJson(model, prototype)) return true;
         const type = manualProviderModelTypeSchema.safeParse(model.capabilities[0]);
         if (model.catalog_status === "available" && !type.success) return false;
-        const expected = tokenPlanManualModelDescriptor(model.model_id, type.data, model.catalog_status === "available");
-        return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
+        // Retained snapshots may contain a pending or text-only assignment made before review.
+        const descriptor = isReviewedTokenPlanVisionModel(model.model_id) &&
+          (type.data === "text" || model.capabilities.length === 0)
+          ? tokenPlanUnreviewedModelDescriptor : tokenPlanManualModelDescriptor;
+        const expected = descriptor(model.model_id, type.data, model.catalog_status === "available");
+        return matchesModel(model, expected);
       }
       if (model.catalog_status === "pending") {
         return sameJson(model, prototype);
@@ -403,7 +433,7 @@ function matchesTemplateModels(
   const known = new Map(canonical.map((model) => [model.model_id, model]));
   return models.every((model) => {
     const expected = known.get(model.model_id) ?? { ...prototype, model_id: model.model_id };
-    return sameJson(withoutModelEvidence(model), withoutModelEvidence(expected));
+    return matchesModel(model, expected);
   });
 }
 
@@ -498,6 +528,6 @@ function profileMismatch(): TypeError {
 }
 
 function withoutModelEvidence(model: SafeProviderProfileV4["models"][number]): Omit<SafeProviderProfileV4["models"][number], "capability_observations"> {
-  const { capability_observations: _observations, reasoning_capability: _reasoning, context_window_tokens: _context, ...descriptor } = model;
+  const { capability_observations: _observations, vision_override: _vision, listed_image_input: _listed, reasoning_capability: _reasoning, context_window_tokens: _context, ...descriptor } = model;
   return descriptor;
 }

@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
+import { directMediaModelIdSchema } from "../direct-media/contracts.js";
 import { createDirectMediaParameterValidator } from "../direct-media/parameters.js";
 
 // Agent Plan image contract v1, verified against the official image API on 2026-10-27.
@@ -31,5 +31,5 @@ const imageRequest = z.object({
 export const agentPlanImageRequestSchema = imageRequest.extend({ model: z.enum(agentPlanImageModelIds) });
 export const agentPlanManualImageRequestSchema = imageRequest.extend({
   image: imageRequest.shape.image.unwrap().max(agentPlanManualImageInputLimit).optional(),
-  model: directMediaProtocolBindingBodySchema.shape.model_id,
+  model: directMediaModelIdSchema,
 });

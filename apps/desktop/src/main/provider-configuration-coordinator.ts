@@ -348,7 +348,7 @@ export class ProviderConfigurationCoordinator {
         (candidate) => {
           const expectedBody = {
             agent_defaults: current.agent_defaults,
-            defaults: current.defaults,
+            defaults: reconciledDefaults(current, profileId, expected.models),
             profiles: current.profiles.map((entry) => entry.profile_id === profileId ? expected : entry),
             revision: current.revision + 1,
             schema_version: current.schema_version,

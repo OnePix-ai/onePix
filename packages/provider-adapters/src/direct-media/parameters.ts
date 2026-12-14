@@ -287,6 +287,14 @@ export function isDirectMediaParameterValidator(
   return value !== null && typeof value === "object" && validators.has(value);
 }
 
+// Generic chat descriptors carry {}. Keep that identity while validating
+// vision calls with the same closed, parameterless validator as native vision.
+export const chatVisionParameters = Object.freeze({
+  parameter_schema: Object.freeze({}),
+  parse: createDirectMediaParameterValidator({}).parse,
+});
+validators.add(chatVisionParameters);
+
 function matchesDefinition(
   value: StrictJsonValue,
   definition: DirectMediaParameterDefinition,
