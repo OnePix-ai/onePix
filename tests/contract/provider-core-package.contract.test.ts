@@ -48,6 +48,7 @@ interface PackageManifest {
 const root = new URL("../../", import.meta.url);
 const directPython3 = ["py", "thon3"].join("");
 const modelCapabilitySourcePaths = [
+  "packages/provider-adapters/src/capabilities/chat-vision.ts",
   "packages/provider-adapters/src/capabilities/evidence.ts",
   "packages/provider-adapters/src/capabilities/index.ts",
   "packages/provider-adapters/src/capabilities/probe.ts",
@@ -424,6 +425,7 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/internal/test-only-provider-http-grant.ts",
       "packages/provider-adapters/src/llm/adapter.ts",
       "packages/provider-adapters/src/llm/binding.ts",
+      "packages/provider-adapters/src/llm/catalog-modalities.ts",
       "packages/provider-adapters/src/llm/catalog.ts",
       "packages/provider-adapters/src/llm/chat-completion-body.ts",
       "packages/provider-adapters/src/llm/context-window-rejection.ts",
@@ -442,6 +444,7 @@ describe("PROVIDER_CORE production package contract", () => {
       "packages/provider-adapters/src/llm/response.ts",
       "packages/provider-adapters/src/llm/runtime-snapshot.ts",
       "packages/provider-adapters/src/llm/sse.ts",
+      "packages/provider-adapters/src/llm/vision.ts",
       "packages/provider-adapters/src/node/ark-agent-plan-asr-codec.ts",
       "packages/provider-adapters/src/node/http-transport.ts",
       "packages/provider-adapters/src/node/index.ts",
@@ -461,7 +464,11 @@ describe("PROVIDER_CORE production package contract", () => {
     ]);
   });
 
-  it.each(modelCapabilitySourcePaths)(
+  it.each([
+    ...modelCapabilitySourcePaths,
+    "packages/provider-adapters/src/llm/catalog-modalities.ts",
+    "packages/provider-adapters/src/llm/vision.ts",
+  ])(
     "scans the governed model capability source %s for sensitive provider assignments",
     async (path) => {
       expect(PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST).toContain(path);
