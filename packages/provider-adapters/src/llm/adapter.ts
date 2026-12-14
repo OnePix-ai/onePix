@@ -98,7 +98,8 @@ export class LlmTextAdapter implements TextGenerationPort {
       if (resources !== undefined && supportsLlmImageInput(binding) &&
           model.catalog_status !== "pending" && model.capabilities.includes("text")) {
         const vision = resolveModelCapability(profile, model, "vision");
-        if (vision === "supported" || vision === "unknown" && model.verified && model.input_modalities.includes("image")) {
+        if (model.vision_override ?? (vision === "supported" ||
+            vision === "unknown" && model.verified && model.input_modalities.includes("image"))) {
           this.generateWithImages = (request, signal) => this.#generateWithImages(request, resources, signal);
         }
       }

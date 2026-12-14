@@ -375,7 +375,7 @@ describe("named LLM provider templates", () => {
     for (const [index, template] of bindingTemplates.entries()) {
       const binding = listLlmProtocolBindings()[index]!;
       const evidence = evidenceManifest.providers[index]!;
-      expect(template.capabilities).toEqual(["text"]);
+      expect(template.capabilities).toEqual(["text", "vision"]);
       expect(template.profile_defaults.adapter).toEqual({ id: "llm-text", version: "1.0.0" });
       expect(template.profile_defaults.credential_kind).toBe(evidence.template.credential_kind);
       expect(template.profile_defaults.endpoint).toMatchObject({
@@ -510,7 +510,7 @@ describe("named LLM provider templates", () => {
   it("exposes catalog refresh on the separate custom OpenAI-compatible template", () => {
     const custom = providerTemplateById("openai-compatible");
     expect(custom).toMatchObject({
-      capabilities: ["text"],
+      capabilities: ["text", "vision"],
       display_name: "OpenAI-compatible Text",
       editable_fields: [
         { kind: "integer", maximum: 64, minimum: 1, name: "concurrency" },

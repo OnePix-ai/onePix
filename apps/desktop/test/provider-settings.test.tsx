@@ -11,7 +11,7 @@ import {
   providerTemplateById,
 } from "@onepix/provider-adapters";
 
-import { providerTemplateHasEditableModelList } from "@onepix/model-ports";
+import { modelTextSettingsSchema, providerTemplateHasEditableModelList } from "@onepix/model-ports";
 
 import type { OnePixApi } from "../src/preload/api.js";
 import { ProviderSettings } from
@@ -970,6 +970,27 @@ describe("ProviderSettings Ark Agent Plan", () => {
     }));
   });
 
+  it("lets a new Ark text model declare image input before its first save in Chinese", async () => {
+    const fixture = planFixture({ credential_configured: true });
+    render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async settings => settings }}>
+      <ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />
+    </LocaleProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "火山方舟 Agent Plan" }));
+    await userEvent.click(screen.getByRole("button", { name: "添加模型" }));
+    fireEvent.change(screen.getByLabelText("模型 ID"), { target: { value: "future-ark" } });
+    await userEvent.selectOptions(screen.getByLabelText("future-ark 的模型类型"), "text");
+    await userEvent.click(screen.getByRole("button", { name: "模型设置 future-ark" }));
+    const dialog = within(screen.getByRole("dialog", { name: "模型设置" }));
+    expect(dialog.queryByRole("button", { name: "检测图片输入" })).toBeNull();
+    await userEvent.selectOptions(dialog.getByLabelText("图片输入"), dialog.getByRole("option", { name: "文本和图片" }));
+    await userEvent.click(dialog.getByRole("button", { name: "应用" }));
+    await userEvent.click(screen.getByRole("button", { name: "保存服务商" }));
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      model_types: [{ model_id: "future-ark", type: "text" }],
+      model_settings: [expect.objectContaining({ model_id: "future-ark", vision_override: true })],
+    }));
+  });
+
   it("localizes catalog credential fields without unused vector settings", async () => {
     const fixture = planFixture();
     render(<LocaleProvider settings={{ get: async () => ({ ui_language: "zh-CN" }), update: async settings => settings }}><ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} /></LocaleProvider>);
@@ -1321,7 +1342,7 @@ describe("ProviderSettings Token Plan Personal", () => {
       ".global-model-settings__grid",
     )!;
     const notice = screen.getByText(
-      "The first planning selection is verified automatically with one small request; your provider may charge for it. Results are reused.",
+      /first planning selection is verified automatically with up to two small requests/iu,
     );
     const retry = await screen.findByRole("button", { name: "Retry verification" });
     expect(description.contains(notice)).toBe(true);
@@ -2970,6 +2991,113 @@ describe("ProviderSettings aliased profiles", () => {
 });
 
 describe("Provider model settings dialog", () => {
+  function visionFixture() {
+    const template: RendererProviderTemplate = { ...PROVIDER_TEMPLATES[0]!, capabilities: ["text", "vision"] };
+    const selected: RendererProviderProfile = {
+      ...PROFILES[0]!, enabled: true, credential_configured: true,
+      models: [{ ...PROFILES[0]!.models[0]!, model_id: "ep-custom", image_probe_state: "unknown" }],
+    };
+    const withVision: RendererProviderProfile = {
+      ...selected, models: [{ ...selected.models[0]!, capabilities: ["text", "vision"], input_modalities: ["text", "image"] }],
+    };
+    return { ...harness([selected], [template]), selected, withVision };
+  }
+
+  it("accepts only boolean or cleared image input overrides in text model settings", () => {
+    for (const value of [true, false, null]) {
+      const setting = { model_id: "ep-custom", vision_override: value };
+      expect(modelTextSettingsSchema.parse(setting)).toEqual(setting);
+    }
+    expect(modelTextSettingsSchema.safeParse({ model_id: "ep-custom", vision_override: "image" }).success).toBe(false);
+  });
+
+  it("saves, reopens and clears an image input override without losing the text selection", async () => {
+    const fixture = visionFixture();
+    fixture.update.mockResolvedValueOnce({
+      ...fixture.withVision,
+      models: [{ ...fixture.withVision.models[0]!, vision_override: true }],
+    });
+    const probe = vi.spyOn(fixture.api.providers, "probeModelCapabilities");
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^OpenAI-compatible Text/u }));
+    const vision = within(screen.getByRole("combobox", { name: "Vision model" }));
+    expect(vision.queryByRole("option", { name: "ep-custom" })).toBeNull();
+    const dialog = await openModelSettings("ep-custom");
+    const selector = within(dialog).getByRole("combobox", { name: "Image input" });
+    expect(selector).toHaveProperty("value", "auto");
+    await userEvent.selectOptions(selector, "supported");
+    await applyModelSettings(dialog);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      model_settings: [expect.objectContaining({ model_id: "ep-custom", vision_override: true })],
+    }));
+    expect(await vision.findByRole("option", { name: "ep-custom" })).toBeDefined();
+    expect(within(screen.getByRole("combobox", { name: "Text model" })).getByRole("option", { name: "ep-custom" })).toBeDefined();
+    const reopened = await openModelSettings("ep-custom");
+    const updated = within(reopened).getByLabelText("Image input");
+    expect(updated).toHaveProperty("value", "supported");
+    await userEvent.selectOptions(updated, "auto");
+    await applyModelSettings(reopened);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(fixture.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      model_settings: [expect.objectContaining({ model_id: "ep-custom", vision_override: null })],
+    }));
+    expect(probe).not.toHaveBeenCalled();
+  });
+
+  it("checks a saved model's image input only on request and reloads the verified vision choice", async () => {
+    const fixture = visionFixture();
+    const proof = {
+      schema_version: 1, source: "probe", state: "supported", observed_at: "2026-11-01T00:00:00.000Z",
+      execution_fingerprint: "a".repeat(64),
+    } as const;
+    const probe = vi.spyOn(fixture.api.providers, "probeModelCapabilities").mockImplementation(async command => {
+      fixture.api.providers.settings = async () => ({
+        global_model_settings: { agent_defaults: {}, defaults: {} },
+        profiles: [{ ...fixture.withVision, models: [{ ...fixture.withVision.models[0]!, image_probe_state: "supported" }] }],
+      });
+      return {
+        schema_version: 1, profile_id: command.profile_id, model_id: command.model_id,
+        snapshot_id: "provider_snapshot_" + "b".repeat(64),
+        observation: { ...proof, feature: "json_object", reason: "verified-json-object" },
+        vision_observation: { ...proof, feature: "vision", reason: "verified-image-input" },
+      };
+    });
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^OpenAI-compatible Text/u }));
+    const text = screen.getByRole("combobox", { name: "Text model" });
+    await userEvent.selectOptions(text, within(text).getByRole("option", { name: "ep-custom" }));
+    const dialog = await openModelSettings("ep-custom");
+    expect(probe).not.toHaveBeenCalled();
+    expect(within(dialog).getByText(/up to two.*charge/iu)).toBeDefined();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Check image input" }));
+    expect(probe).toHaveBeenCalledExactlyOnceWith({
+      schema_version: 1, profile_id: PROFILE_ID, model_id: "ep-custom",
+      probe_authorization: { allow_unknown_cost: true, max_calls: 2 },
+    });
+    expect(await within(dialog).findByText("Image input verified.")).toBeDefined();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(within(screen.getByRole("combobox", { name: "Vision model" })).getByRole("option", { name: "ep-custom" })).toBeDefined();
+    expect(within(text).getByRole("option", { name: "ep-custom" })).toHaveProperty("selected", true);
+    expect(fixture.update).not.toHaveBeenCalled();
+  });
+
+  it("lets users limit a Token Plan vision model to text and hides the control on generated media", async () => {
+    const fixture = harness([TOKEN_PLAN_PROFILE], [TOKEN_PLAN_TEMPLATE]);
+    render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+    await userEvent.click(await screen.findByRole("button", { name: /^My Token Plan/u }));
+    const media = await openModelSettings("happywan");
+    expect(within(media).queryByLabelText("Image input")).toBeNull();
+    await userEvent.click(within(media).getByRole("button", { name: "Cancel" }));
+    const dialog = await openModelSettings("qwen4-max");
+    await userEvent.selectOptions(within(dialog).getByLabelText("Image input"), "unsupported");
+    await applyModelSettings(dialog);
+    await userEvent.click(screen.getByRole("button", { name: "Save Provider" }));
+    expect(fixture.update).toHaveBeenCalledWith(expect.objectContaining({
+      model_settings: [expect.objectContaining({ model_id: "qwen4-max", vision_override: false })],
+    }));
+  });
+
   it("saves the model ID, context window and thinking settings together", async () => {
     const fixture = harness([{ ...PROFILES[0]!, credential_configured: true }]);
     render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);

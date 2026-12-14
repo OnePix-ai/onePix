@@ -41,6 +41,7 @@ const ORIGINAL_TEXT_AND_VISION_MODEL_IDS = [
 ] as const;
 const CURRENT_VISION_MODELS = [
   ["qwen4-max", 1_000_000, true],
+  ["qwen4-max-preview", 1_000_000, true],
   ["qwen3.8-flash", 1_000_000, true],
   ["deepseek-v4.1-flash", 1_000_000, false],
   ["deepseek-v4.1-flash-1017", 1_000_000, false],
@@ -155,6 +156,33 @@ describe("Token Plan Personal catalog", () => {
 
     expect(model).toMatchObject({ model_id: "qwen-image-3.0-pro", capabilities: ["image"], verified: true });
     expect(tokenPlanModelBindingForDescriptor(model).protocols).toEqual(["dashscope-multimodal-generation"]);
+  });
+
+  it("retains the text route of an explicitly configured visual chat model after refresh", () => {
+    const id = "unknown-route-x";
+    const previous = { ...tokenPlanManualModelDescriptor(id, "text", true),
+      capabilities: ["text", "vision"] as const, input_modalities: ["text", "image"] as const, vision_override: true };
+    const refreshed = parseTokenPlanOpenAiModelCatalog(openAiCatalogBytes([id]), [previous]);
+    expect(refreshed.find(row => row.model_id === id)).toMatchObject({
+      catalog_status: "available", verified: true, capabilities: expect.arrayContaining(["text"]),
+    });
+  });
+
+  it("accepts listed Token Plan chat input modalities without promoting image generators or granting video", () => {
+    const modalities = {input_modalities: ["text", "image"], output_modalities: ["text"]};
+    const data = [
+      {id: "aliased-chat", architecture: modalities},
+      {id: "qwen4-max", input_modalities: ["text"], output_modalities: ["text"]},
+      {id: "future-image", ...modalities, output_modalities: ["image"]},
+    ].map(row => ({...row, object: "model"}));
+    const rows = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({object: "list", data})));
+    expect(rows.find(m => m.model_id === "aliased-chat")).toMatchObject({
+      capabilities: ["text", "vision"], listed_image_input: true, input_modalities: ["text", "image"],
+    });
+    expect(rows.find(m => m.model_id === "qwen4-max")).toMatchObject({
+      capabilities: ["text"], listed_image_input: false, input_modalities: ["text"],
+    });
+    expect(rows.find(m => m.model_id === "future-image")?.capabilities).toEqual(["image"]);
   });
 
   it("leaves an unknown manual ID unclassified until that exact ID is discovered", () => {

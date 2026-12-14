@@ -299,6 +299,11 @@ describe("inline image-aware Chat Completions", () => {
     expect(adapterFor(new ScriptedHttp(), { profile: textProfile, resources }).adapter.generateWithImages).toBeUndefined();
   });
 
+  it("honors an explicit image opt-out even after a successful Agent image probe", () => {
+    const profile = { ...provenProfile, models: provenProfile.models.map(model => ({ ...model, vision_override: false })) };
+    expect(adapterFor(new ScriptedHttp(), { profile, resources }).adapter.generateWithImages).toBeUndefined();
+  });
+
   it("classifies a missing image as a local fallback before contacting the provider", async () => {
     const http = new ScriptedHttp();
     const { adapter } = adapterFor(http, {
@@ -942,6 +947,23 @@ describe("shared adapter lifecycle and registration", () => {
     expect(discovered).not.toHaveProperty("reasoning_capability");
   });
 
+  it("recognizes declared image inputs and reviewed chat IDs without promoting image generation models", async () => {
+    const binding = bindingFor("ollama");
+    const http = new ScriptedHttp(response({object: "list", data: [
+      {id: "ep-opaque", object: "model", input_modalities: ["text", "image"], output_modalities: ["text"]},
+      {id: "proxied", object: "model", architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] }},
+      {id: "image-edit", object: "model", input_modalities: ["text", "image"], output_modalities: ["image"]},
+      {id: "qwen4-max", object: "model"},
+      {id: "gpt-4.1-mini", object: "model", input_modalities: ["text"]},
+      {id: "gpt-image-2", object: "model"},
+    ]}));
+    const { adapter } = adapterFor(http, {binding,profile:profileFor(binding)});
+    const models = await adapter.refreshModels(new AbortController().signal);
+    expect(models.filter(model => isModelCapabilityCandidate(model, "vision")).map(model => model.model_id))
+      .toEqual(["ep-opaque", "proxied", "qwen4-max"]);
+    expect(http.requests).toHaveLength(1);
+  });
+
   it("omits unsupported realtime and embedding model families from compatible catalogs", async () => {
     const binding = bindingFor("ollama");
     const ids = ["gpt-realtime", "vendor/gpt-Realtime-preview", "text-embedding-3-small", "vendor/local-model"];
@@ -1031,7 +1053,7 @@ describe("shared adapter lifecycle and registration", () => {
     const { adapter } = adapterFor(http, { binding, profile });
     const models = await adapter.refreshModels(new AbortController().signal);
     expect(models.map(model => model.model_id)).toEqual([modelId]);
-    expect(models[0]!.capabilities).toEqual(profile.models[0]!.capabilities);
+    expect(models[0]!.capabilities).toEqual(providerId === "openai" ? ["text", "vision"] : ["text"]);
     expect(models[0]!.capability_observations).toBeUndefined();
     for (const field of ["created", "owned_by", "shutdown_date"]) expect(models[0]).not.toHaveProperty(field);
     expect(http.requests).toHaveLength(1);
@@ -1059,7 +1081,7 @@ describe("shared adapter lifecycle and registration", () => {
     const { adapter } = adapterFor(http);
     const models = await adapter.refreshModels(new AbortController().signal);
     expect(models.map(model => model.model_id)).toEqual([OPENAI_MODEL.model_id]);
-    expect(models[0]!.capabilities).toEqual(OPENAI_MODEL.capabilities);
+    expect(models[0]!.capabilities).toEqual(["text", "vision"]);
     expect(models[0]!.capability_observations).toBeUndefined();
     expect(http.requests).toHaveLength(1);
   });

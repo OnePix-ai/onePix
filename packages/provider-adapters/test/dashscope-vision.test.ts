@@ -1,5 +1,6 @@
 import { TemporaryVideoUploadError } from "../src/direct-media/temporary-video-upload-error.js";
 import { describe, expect, it, vi } from "vitest";
+import { listDashScopeModelDescriptors } from "../src/dashscope/catalog.js";
 
 import {
   ProviderOperationError,
@@ -274,6 +275,46 @@ async function expectFailure(promise: Promise<unknown>, code: string, retryable:
 }
 
 describe("DashScope Vision", () => {
+  it.each([
+    ["qwen4-max", true], ["qwen3.8-flash", true], ["qwen3.8-max-0902", true],
+    ["qwen3.7-plus", true], ["qwen3.6-plus", true], ["qwen3.5-flash", true], ["qwen3-vl-plus", true],
+    ["deepseek-v4.1-flash", false], ["deepseek-v4.1-flash-1017", false],
+    ["kimi-k3.1-pro", false], ["kimi-k3", false], ["kimi-k2.7-code", true], ["kimi-k2.6", true], ["kimi-k2.5", true],
+  ] as const)("routes %s through the native multimodal API with only its declared input kinds", async (modelId, video) => {
+    const model = listDashScopeModelDescriptors().find(row => row.model_id === modelId)!;
+    expect(model).toMatchObject({
+      capabilities: ["vision"], input_modalities: video ? ["text", "image", "video"] : ["text", "image"],
+    });
+    const profile = { ...PROFILE, models: [model] };
+    const bindings = createDashScopeBindings(profile);
+    expect(bindings[0]?.protocol.input_roles).toEqual(video ? ["reference_image", "reference_video"] : ["reference_image"]);
+    const http = new ScriptedMediaHttp(completion('{"scene":"sky"}'));
+    const clock = new ManualClock();
+    const resolve = vi.fn(resourceResolver().resolve);
+    const registration = createDashScopeRegistration(profile, bindings, { clock, http, resources: { resolve } });
+    const adapter = registration.createVision!(model, {
+      concurrency: new ProviderConcurrencyRegistry(clock), http: {} as never, profile, snapshot_id: SNAPSHOT_ID,
+    });
+    const selection = { ...REQUEST.selection, model_id: modelId };
+    const signal = new AbortController().signal;
+    if (!video) {
+      await expectFailure(adapter.analyze({ ...REQUEST, selection }, signal), "CAPABILITY_UNAVAILABLE", false);
+      expect(resolve).not.toHaveBeenCalled();
+      expect(http.requests).toHaveLength(0);
+    }
+    await expect(adapter.analyze({ ...(video ? REQUEST : SINGLE_INPUT_REQUEST), selection, response_format: "json" }, signal))
+      .resolves.toMatchObject({ response: { scene: "sky" } });
+    expect(http.requests[0]).toMatchObject({
+      path: "/api/v1/services/aigc/multimodal-generation/generation",
+      json: { model: modelId, input: { messages: [{ content: expect.arrayContaining([
+        { text: expect.stringMatching(/json/iu) },
+        { image: expect.stringMatching(/^data:image\//u) },
+      ]) }] } },
+    });
+    if (modelId.startsWith("kimi-")) expect(http.requests[0]?.json?.parameters).not.toHaveProperty("temperature");
+    if (modelId === "kimi-k2.7-code") expect(http.requests[0]?.json?.parameters).not.toHaveProperty("enable_thinking", false);
+  });
+
   it("preserves a beacon.host connectivity diagnosis before submitting vision media", async () => {
     const grant = mediaBoundary.grantIssuer.issue({kind:"video",content_type:"video/mp4",filename:"private.mp4",byte_length:21*1024*1024,
       async *open(): AsyncGenerator<Uint8Array> { throw new Error("Unreachable upload stream"); } });
@@ -811,6 +852,19 @@ describe("DashScope Vision hostile output and registration", () => {
     const profile = { ...PROFILE, models: [alternate] };
     expect(() => createDashScopeRegistration(profile, [binding(false, alternate)], {
       clock: new ManualClock(), http: new ScriptedMediaHttp(completion()), resources: resourceResolver(),
+    })).toThrowError(TypeError);
+  });
+  it("rejects a video role incorrectly attached to an image-only DeepSeek model", () => {
+    const model = listDashScopeModelDescriptors().find(row => row.model_id === "deepseek-v4.1-flash")!;
+    const profile = { ...PROFILE, models: [model] };
+    const exact = createDashScopeBindings(profile)[0]!;
+    const { digest: _digest, ...body } = exact.protocol;
+    const invalid = createDirectMediaModelBinding({
+      model, parameters: exact.parameters, profile_id: profile.profile_id,
+      protocol: createDirectMediaProtocolBinding({ ...body, input_roles: ["reference_image", "reference_video"] }),
+    });
+    expect(() => createDashScopeRegistration(profile, [invalid], {
+      clock: new ManualClock(), http: new ScriptedMediaHttp(), resources: resourceResolver(),
     })).toThrowError(TypeError);
   });
 });

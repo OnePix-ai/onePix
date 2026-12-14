@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import type { ProviderProfileId } from "@onepix/model-ports";
 import {
+  assertProfileMatchesTemplate,
   createProfileFromTemplate,
   createArkAgentPlanBindings,
   createVolcengineArkBindings,
@@ -10,6 +11,7 @@ import {
   modelCapabilityFingerprint,
   createTokenPlanVideoBindings,
   listTokenPlanReviewedModelDescriptors,
+  parseTokenPlanOpenAiModelCatalog,
   tokenPlanVideoParameterValidator,
   tokenPlanManualModelDescriptor,
 } from "@onepix/provider-adapters";
@@ -21,6 +23,29 @@ import {
 const PROFILE_A =
   "provider_profile_01j00000000000000000000000" as ProviderProfileId;
 describe("loadProviderSettingsCatalog", () => {
+  it.each([["volcengine-agent-plan","deepseek-v4.1-flash"], ["alibaba-qwen","qwen4-max"], ["openai-compatible","gpt-4.1-mini"]])(
+    "upgrades a saved %s text descriptor without replacing its settings", (template_id, model_id) => {
+      const base = createProfileFromTemplate({alias: "Chat", profile_id: PROFILE_A, template_id});
+      const preset = base.models.find(row => row.model_id === model_id) ?? base.models[0]!;
+      const old = {...preset, model_id, capabilities: ["text"], input_modalities: ["text"], context_window_tokens: 65536};
+      const body = {schema_version: 6, revision: 2, defaults: {}, agent_defaults: {}, profiles: [{...base, models: [old]}]};
+      const upgraded = loadProviderSettingsCatalog(body);
+      expect(upgraded.profiles[0]?.models).toMatchObject([{model_id, verified: true, context_window_tokens: 65536,
+        capabilities:["text","vision"], input_modalities:["text","image"]}]);
+      expect(loadProviderSettingsCatalog(upgraded)).toEqual(upgraded);
+      expect(old.capabilities).toEqual(["text"]);
+    },
+  );
+
+  it("adds vision presets only to the previously shipped Bailian factory catalog", () => {
+    const base = createProfileFromTemplate({alias: "Media", profile_id: PROFILE_A, template_id: "dashscope-media"});
+    const old = base.models.filter(m => !m.capabilities.includes("vision") ||
+      ["qwen3.8-max", "qwen3.5-plus-2026-02-15"].includes(m.model_id));
+    const load = (models: typeof old) => loadProviderSettingsCatalog({schema_version: 6, revision: 2, defaults: {},
+      agent_defaults: {}, profiles: [{...base, models}]}).profiles[0]!.models;
+    expect(load(old).map(model => model.model_id)).toContain("qwen4-max");
+    expect(load(old.slice(1))).toEqual(old.slice(1));
+  });
   it.each([1, 2, 3])("rejects legacy version %s without migration", (version) => {
     expect(() => loadProviderSettingsCatalog({
       defaults: {},
@@ -30,7 +55,7 @@ describe("loadProviderSettingsCatalog", () => {
     })).toThrow();
   });
 
-  it("returns strict version-5 settings unchanged", () => {
+  it("retains strict version-6 settings while recognizing the built-in compatible chat model", () => {
     const body = {
       agent_defaults: {},
       defaults: {},
@@ -45,7 +70,9 @@ describe("loadProviderSettingsCatalog", () => {
 
     const loaded = loadProviderSettingsCatalog(body);
 
-    expect(loaded).toEqual(body);
+    expect(loaded).toEqual({...body, profiles: [{...body.profiles[0], models: [{
+      ...body.profiles[0].models[0], capabilities: ["text", "vision"], input_modalities: ["text", "image"], verified: true,
+    }]}]});
     expect(Object.isFrozen(loaded)).toBe(true);
   });
 
@@ -102,6 +129,35 @@ describe("loadProviderSettingsCatalog", () => {
     expect(loaded.profiles[0]!.models).toEqual([tokenPlanManualModelDescriptor("qwen4-max")]);
     expect(loaded.profiles[0]!.models[0]?.capabilities).toEqual(["text", "vision"]);
     expect(loaded.defaults).toEqual(type === "text" ? defaults : {});
+  });
+
+  it.each(["pending", "text"] as const)("keeps a retained %s Qwen preview snapshot unchanged and upgrades only editable settings", type => {
+    const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "aliyun-token-plan-personal"});
+    const manual = tokenPlanManualModelDescriptor("previously-unclassified", type === "pending" ? null : type, true);
+    const old = {...manual, model_id: "qwen4-max-preview"};
+    const profile = {...base, models: [old]};
+    expect(assertProfileMatchesTemplate(profile).models).toEqual([old]);
+    const loaded = loadProviderSettingsCatalog({schema_version: 6, revision: 3, profiles: [profile], defaults: {}, agent_defaults: {}});
+    expect(loaded.profiles[0]!.models).toEqual([tokenPlanManualModelDescriptor(old.model_id)]);
+    expect(profile.models[0]!.capabilities).toEqual(type === "pending" ? [] : ["text"]);
+  });
+
+  it("preserves existing Token Plan video routes and recognizes known image chat aliases on discovery", () => {
+    const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "aliyun-token-plan-personal"});
+    const data = ["fixture-vision", "kimi/kimi-k2.5"].map(id => ({id, object: "model"}));
+    const models = parseTokenPlanOpenAiModelCatalog(new TextEncoder().encode(JSON.stringify({object: "list", data})));
+    const body = {schema_version: 6, revision: 3, profiles: [{...base, models}], defaults: {}, agent_defaults: {}};
+    const loaded = loadProviderSettingsCatalog(body).profiles[0]!.models;
+    expect(loaded.find(m => m.model_id === "fixture-vision")?.input_modalities).toEqual(["text", "image", "video"]);
+    expect(loaded.find(m => m.model_id === "kimi/kimi-k2.5")?.input_modalities).toEqual(["text", "image"]);
+  });
+
+  it("retains a Token Plan listing that limits a reviewed chat model to text", () => {
+    const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "aliyun-token-plan-personal"});
+    const text = {...tokenPlanManualModelDescriptor("qwen4-max"), listed_image_input: false,
+      capabilities: ["text"], input_modalities: ["text"]};
+    const body = {schema_version: 6, revision: 3, profiles: [{...base, models: [text]}], defaults: {}, agent_defaults: {}};
+    expect(loadProviderSettingsCatalog(body).profiles[0]?.models).toEqual([text]);
   });
 
   it("retains only matching execution evidence when adding Token Plan vision", () => {

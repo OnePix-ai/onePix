@@ -48,7 +48,7 @@ export function modelImageProbeState(profile: SafeProviderProfileV4, model: Mode
   if (!model.capabilities.includes("text") || model.catalog_status === "pending") return undefined;
   let binding: ReturnType<typeof probeBinding>;
   try { binding = probeBinding(profile); } catch { return undefined; }
-  return binding && supportsLlmImageInput(binding) ? resolveModelCapability(profile, model, "vision") : undefined;
+  return (!binding || supportsLlmImageInput(binding)) ? resolveModelCapability(profile, model, "vision") : undefined;
 }
 
 /** Explicit native-only operation: one fixed chat submission, no retries or managed tools. */
@@ -85,11 +85,13 @@ async function verifyModelCapability(feature: "json_object" | "vision", profileV
     const requestDeadline = { now_ms: now, deadline_at_ms: deadline };
     const binding = probeBinding(profile);
     if (feature === "vision") {
-      if (!binding || !supportsLlmImageInput(binding) || !model.capabilities.includes("text") || model.catalog_status === "pending") {
+      if ((binding && !supportsLlmImageInput(binding)) || !model.capabilities.includes("text") || model.catalog_status === "pending") {
         return observation("unknown", "protocol-unavailable");
       }
       const image = createVisionProbeImage();
-      input = buildLlmJsonObjectProbeRequest(binding, profile, model.model_id, image, requestDeadline, wireConfig);
+      input = binding === undefined
+        ? buildTokenPlanJsonObjectProbeRequest(profile, model.model_id, image, requestDeadline, wireConfig)
+        : buildLlmJsonObjectProbeRequest(binding, profile, model.model_id, image, requestDeadline, wireConfig);
       validateAnswer = value => {
         const { colors } = z.object({ colors: z.array(z.string()).length(image.colors.length) }).strict().parse(value);
         if (!colors.every((color, index) => color === image.colors[index])) throw new Error("Image probe response does not match the challenge");

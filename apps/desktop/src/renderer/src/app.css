@@ -5059,6 +5059,18 @@ h4 {
   padding: 0;
 }
 
+.provider-model-dialog__vision {
+  align-items: center;
+  display: grid;
+  gap: 8px 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(12rem, 100%), 1fr));
+  margin-top: 12px;
+}
+
+.provider-model-dialog__vision button {
+  justify-self: start;
+}
+
 .provider-checkbox {
   align-items: center;
   color: var(--color-text);

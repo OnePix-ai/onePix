@@ -13,7 +13,8 @@ import {
   snapshotLlmAdapterDependencies,
   type LlmAdapterDependencies,
 } from "./adapter.js";
-import type { LlmProtocolBinding } from "./binding.js";
+import { supportsLlmImageInput, type LlmProtocolBinding } from "./binding.js";
+import { createChatVisionBinding, createChatVisionPort } from "./vision.js";
 import { LlmModelCatalogClient } from "./model-catalog.js";
 import {
   assertBindingMatchesAdapterProfile,
@@ -84,6 +85,20 @@ function createRegistration(
     const pinnedProfileJson = canonicalProviderJson(profile);
     const models = profile.models;
     const hasTextModels = models.length > 0;
+    const visionModels = models.filter(model => model.capabilities.includes("vision"));
+    if (visionModels.length && !supportsLlmImageInput(binding)) throw invalidRegistration();
+    const createText = (modelValue: ModelDescriptor, context: ProviderAdapterContext) => {
+      const { model, profile: operationalProfile } = assertOperationalProfile(
+        context.profile, modelValue, profile, binding, pinnedProfileJson, mode,
+      );
+      return new LlmTextAdapter(operationalProfile, model, binding, {
+        clock: pinnedDependencies.clock,
+        concurrency: context.concurrency,
+        http: context.http,
+        ...(pinnedDependencies.resources ? { resources: pinnedDependencies.resources } : {}),
+        snapshot_id: context.snapshot_id,
+      });
+    };
     const connection = mode === "remote-safe"
       ? Object.freeze({
         mode,
@@ -97,28 +112,18 @@ function createRegistration(
 
     return Object.freeze({
       connection,
-      ...(hasTextModels ? {
-        createText(modelValue: ModelDescriptor, context: ProviderAdapterContext) {
-          const { model, profile: operationalProfile } = assertOperationalProfile(
-            context.profile,
-            modelValue,
-            profile,
-            binding,
-            pinnedProfileJson,
-            mode,
-          );
-          return new LlmTextAdapter(operationalProfile, model, binding, {
-            clock: pinnedDependencies.clock,
-            concurrency: context.concurrency,
-            http: context.http,
-            ...(pinnedDependencies.resources ? { resources: pinnedDependencies.resources } : {}),
-            snapshot_id: context.snapshot_id,
-          });
+      ...(hasTextModels ? { createText } : {}),
+      ...(visionModels.length ? {
+        directMediaBindings: Object.freeze(visionModels.map(model => createChatVisionBinding(profile, model, binding))),
+        createVision(model: ModelDescriptor, context: ProviderAdapterContext) {
+          const pinned = pinLlmModel(model);
+          if (!pinned.capabilities.includes("vision")) throw invalidRegistration();
+          return createChatVisionPort(profile, pinned, createText(pinned, context));
         },
       } : {}),
       descriptor: Object.freeze({
         adapter: profile.adapter,
-        capabilities: Object.freeze(hasTextModels ? ["text"] as const : []),
+        capabilities: Object.freeze(visionModels.length ? ["text", "vision"] as const : hasTextModels ? ["text"] as const : []),
         config_schema_version: 1 as const,
         display_name: profile.display_name,
         provider_id: profile.provider_id,

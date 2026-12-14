@@ -329,7 +329,7 @@ export class TokenPlanTextAdapter implements TextGenerationPort {
       const { resources } = this.#dependencies;
       if (resources && model.verified && model.catalog_status !== "pending" &&
           model.capabilities.includes("vision") && model.input_modalities.includes("image") &&
-          resolveModelCapability(profile, model, "vision") !== "unsupported") {
+          (model.vision_override ?? resolveModelCapability(profile, model, "vision") !== "unsupported")) {
         this.generateWithImages = async (value, signal) => {
           let pinned: TextGenerationImageRequest;
           try {

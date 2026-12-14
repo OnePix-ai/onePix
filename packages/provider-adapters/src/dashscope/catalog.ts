@@ -4,6 +4,7 @@ import {
   dashScopeImageParameterValidator,
   dashScopeVideoParameterValidator,
   dashScopeVisionModelVersion,
+  dashScopeVisionModels,
   dashScopeVisionParameterValidator,
 } from "./schemas.js";
 
@@ -82,9 +83,10 @@ function model(
   });
 }
 
-function vision(modelId: string): ModelDescriptor {
+function vision({ id: modelId, video }: typeof dashScopeVisionModels[number]): ModelDescriptor {
   return model(modelId, dashScopeVisionModelVersion(modelId)!, "vision",
-    ["text", "image", "video"], ["text", "json"], dashScopeVisionParameterValidator(modelId)!.parameter_schema);
+    video ? ["text", "image", "video"] : ["text", "image"],
+    ["text", "json"], dashScopeVisionParameterValidator(modelId)!.parameter_schema);
 }
 
 function image(modelId: string, inputModalities: ModelDescriptor["input_modalities"]): ModelDescriptor {
@@ -101,8 +103,7 @@ function video(
 }
 
 const models = Object.freeze([
-  vision("qwen3.8-max"),
-  vision("qwen3.5-plus-2026-02-15"),
+  ...dashScopeVisionModels.map(vision),
   image("wan2.6-t2i", ["text"]),
   image("wan2.7-image", ["text", "image"]),
   image("wan2.7-image-pro", ["text", "image"]),

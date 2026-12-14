@@ -178,6 +178,15 @@ describe("Utility direct-media composition", () => {
     expect(registration.descriptor.capabilities).toEqual(["text", "vision", "image", "video", "speech", "transcription"]);
     expect(registration.directMediaBindings?.map(({ protocol }) => [protocol.capability, protocol.model_id]))
       .toEqual([
+        ["vision", "doubao-seed-2.1-pro"],
+        ["vision", "doubao-seed-2.0-mini"],
+        ["vision", "doubao-seed-2.1-lite"],
+        ["vision", "doubao-seed-evolving"],
+        ["vision", "deepseek-v4.1-flash"],
+        ["vision", "deepseek-v4.1-flash-economy"],
+        ["vision", "glm-5.3-flash"],
+        ["vision", "kimi-k2.8-preview"],
+        ["vision", "kimi-k3.1-pro"],
         ["vision", "glm-5.4"],
         ["vision", "minimax-m4"],
         ["image", "doubao-seedream-5-0-pro"],

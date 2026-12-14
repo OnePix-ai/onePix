@@ -8,7 +8,11 @@ import {
 import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
 import { createProviderMediaHttpBoundary } from "../src/node/utility-media-http-boundary.js";
 
-describe.each(["glm-5.4", "minimax-m4"])("Ark Agent Plan %s", modelId => {
+describe.each([
+  "glm-5.4", "minimax-m4", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy", "glm-5.3-flash",
+  "kimi-k2.8-preview", "kimi-k3.1-pro", "doubao-seed-evolving", "doubao-seed-2.1-pro",
+  "doubao-seed-2.1-lite", "doubao-seed-2.0-mini",
+])("Ark Agent Plan %s", modelId => {
   it("uses the plan credential and the same image on chat and vision requests and rejects video input", async () => {
     const profile = {...createProfileFromTemplate({alias:"Ark",template_id:"volcengine-agent-plan",
       profile_id:"provider_profile_01j00000000000000000000000"}),enabled:true,credential_ref:"credential_01j00000000000000000000000"};
@@ -42,7 +46,10 @@ describe.each(["glm-5.4", "minimax-m4"])("Ark Agent Plan %s", modelId => {
       if (!("target" in wire)) throw Error("Expected canonical chat request");
       expect(String(wire.target)).toBe("https://ark.cn-beijing.volces.com/api/plan/v3/chat/completions");
       expect(wire.credential?.purpose.provider_id).toBe("volcengine-agent-plan");
-      expect(JSON.parse(new TextDecoder().decode(wire.body))).toMatchObject({model:modelId,max_tokens:128,temperature:0.7,messages:[{
+      const body = JSON.parse(new TextDecoder().decode(wire.body));
+      if (modelId.startsWith("kimi-")) expect(body).not.toHaveProperty("temperature");
+      else expect(body.temperature).toBe(0.7);
+      expect(body).toMatchObject({model:modelId,max_tokens:128,messages:[{
         role:"user",content:index === 0 ? input.prompt : [{type:"text",text:input.prompt},{type:"image_url",image_url:{url:"data:image/png;base64,AQID"}}],
       }]});
     }

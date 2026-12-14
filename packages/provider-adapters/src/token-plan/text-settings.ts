@@ -8,6 +8,7 @@ export const TOKEN_PLAN_PROVIDER_ID = "aliyun-token-plan";
 // https://help.aliyun.com/zh/model-studio/deepseek-v4-pro
 const reviewedContextWindows = new Map([
   ["qwen4-max", 1_000_000],
+  ["qwen4-max-preview", 1_000_000],
   ["qwen3.8-max", 1_000_000],
   ["qwen3.8-flash", 1_000_000],
   ["qwen3.7-max", 1_000_000],
@@ -25,12 +26,6 @@ const reviewedContextWindows = new Map([
   ["kimi-k2.7-code", 262_144],
   ["kimi-k3.1-pro", 1_048_576],
 ]);
-
-// Kimi accepts only its mode-specific temperature defaults.
-// https://help.aliyun.com/zh/model-studio/kimi-api
-export function usesTokenPlanDefaultTemperature(modelId: string): boolean {
-  return ["kimi-k2.5", "kimi-k2.6", "kimi-k2.7-code", "kimi-k3.1-pro"].includes(modelId);
-}
 
 export function reviewedTokenPlanTextSettings(modelId: string): Pick<ModelDescriptor, "context_window_tokens"> {
   const contextWindow = reviewedContextWindows.get(modelId);

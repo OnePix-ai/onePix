@@ -2,7 +2,7 @@ import { isCanonicalBase64 } from "../core/base64.js";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 
-import { directMediaProtocolBindingBodySchema } from "../direct-media/contracts.js";
+import { directMediaModelIdSchema } from "../direct-media/contracts.js";
 import { createDirectMediaParameterValidator } from "../direct-media/parameters.js";
 
 const MAX_PROVIDER_JSON_BYTES = 64 * 1024 * 1024;
@@ -36,7 +36,7 @@ export const openAiImageResponseSchema = z.object({
 });
 
 export const openAiImageModelResponseSchema = z.object({
-  id: directMediaProtocolBindingBodySchema.shape.model_id,
+  id: directMediaModelIdSchema,
   object: z.literal("model").optional(),
   error: z.null().optional(),
 });

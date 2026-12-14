@@ -35,6 +35,18 @@ it("retains explicit MiniMax text settings through catalog promotion and repeat 
   expect(configured.capability_observations).toHaveLength(1);
 });
 
+it("recognizes the dated IDs returned by ListArkAgentPlanModel without guessing future snapshots", () => {
+  const ids = ["doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915", "doubao-seed-2-1-pro-991231"];
+  const listed = bytes({ Result: { Datas: ids.map(ModelID => ({ModelID})) } });
+  const rows = parseArkAgentPlanModelCatalog(listed, profile());
+  for (const id of ids.slice(0, 2)) {
+    expect(rows.find(m => m.model_id === id)).toMatchObject({
+      capabilities: ["text", "vision"], input_modalities: ["text", "image"], verified: true,
+    });
+  }
+  expect(rows.find(m => m.model_id === ids[2])?.catalog_status).toBe("pending");
+});
+
 it("reads the complete official Edition catalog with its separate signing credential without a chat request", async () => {
   const requests: ProviderHttpRequestInput[] = [], current = profile(), clock = { now: () => 1000, setTimeout: () => 1, clearTimeout() {} };
   const client = new ArkAgentPlanModelCatalogClient(current, { clock, concurrency: new ProviderConcurrencyRegistry(clock), snapshot_id: `provider_snapshot_${"a".repeat(64)}`, http: { request: async request => { requests.push(request); return { status: 200, headers: {}, body: bytes({ Result: { Datas: [{ ModelID: "future-unknown" }, { ModelID: current.models[0]!.model_id }] } }) }; } } });
@@ -42,6 +54,21 @@ it("reads the complete official Edition catalog with its separate signing creden
   expect(requests).toHaveLength(1);expect(requests[0]).toMatchObject({ origin: "https://ark.cn-beijing.volcengineapi.com", path: "/", method: "POST", operation: "read", query: { Action: "ListArkAgentPlanModel", Version: "2024-01-01" }, json: { Edition: "personal" }, redirectPolicy: "reject", credential: { credential_ref: current.model_catalog_credential_ref, placements: [{ kind: "volcengine-v4-hmac-sha256" }], purpose: { authorization: "volcengine-access-secret", kind: "provider-model-catalog", profile_id: current.profile_id, provider_id: "volcengine-agent-plan" } } });
   expect(result.find(model => model.model_id === "future-unknown")).toMatchObject({ capabilities: [], input_modalities: [], output_modalities: [], catalog_status: "pending", verified: false });
   expect(result.map(model => model.model_id)).toEqual([...new Set([...current.models.map(model => model.model_id), "future-unknown"])].sort());
+});
+it("upgrades a previously text-only DeepSeek on refresh and retains custom settings without inferring vision from aliases", () => {
+  const current = profile();
+  const model_id = "deepseek-v4.1-flash";
+  const previous = {
+    ...current.models.find(model => model.model_id === model_id)!,
+    capabilities: ["text"] as const, input_modalities: ["text"] as const, context_window_tokens: 65_536,
+  };
+  const models = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: model_id }] }), {...current, models: [previous]});
+  expect(models.find(model => model.model_id === model_id)).toMatchObject({
+    capabilities: ["text", "vision"], input_modalities: ["text", "image"], context_window_tokens: 65_536,
+  });
+  for (const id of ["glm-latest", "glm-5.3", "kimi-latest", "deepseek-v4-pro", "deepseek-v4-flash"]) {
+    expect(models.find(model => model.model_id === id)?.capabilities).toEqual(["text"]);
+  }
 });
 it("preserves configured models and parses the direct official response without inventing capabilities", () => {
   const current = profile(), result = parseArkAgentPlanModelCatalog(bytes({ Datas: [{ ModelID: "new-model" }, { ModelID: "new-model" }] }), current);

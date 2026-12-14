@@ -359,7 +359,7 @@ function klingTemplate(): ProviderTemplate {
 function openAiCompatibleTemplate(): ProviderTemplate {
   const adapter = { id: "openai-compatible", version: BUILT_IN_VERSION } as const;
   return providerTemplateSchema.parse({
-    capabilities: ["text"],
+    capabilities: ["text", "vision"],
     display_name: "OpenAI-compatible Text",
     editable_fields: [
       ...EDITABLE_EXECUTION_LIMITS,
@@ -540,7 +540,7 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
   const metadata = llmTemplateMetadata[binding.provider_id];
   if (metadata === undefined) throw new TypeError("Named LLM template metadata is unavailable");
   return providerTemplateSchema.parse({
-    capabilities: ["text"],
+    capabilities: ["text", "vision"],
     display_name: metadata.displayName,
     editable_fields: [
       ...EDITABLE_EXECUTION_LIMITS,

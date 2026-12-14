@@ -1,7 +1,7 @@
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { encodeProviderTextBody, MAX_MULTIMODAL_GENERATION_BODY_BYTES } from "../http/text-request-body.js";
 import { chatCompletionBody } from "../llm/chat-completion-body.js";
-import { jsonObjectProbeBody } from "../capabilities/probe-contract.js";
+import { jsonObjectProbeBody, visionProbeBody } from "../capabilities/probe-contract.js";
 import { resolveTextExecutionReasoning, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import {
   safeProviderProfileV4Schema,
@@ -215,7 +215,7 @@ function invalidRequest(): TypeError {
 }
 
 /** Token Plan exposes the same bounded chat probe independently of catalog modality hints. */
-export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderProfileV4, modelId: string, nonce: string, deadlineValue: TokenPlanRequestDeadline, executionConfig?: TextExecutionConfigV1): ProviderHttpRequestInput {
+export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderProfileV4, modelId: string, challenge: string | { readonly imageUrl: string }, deadlineValue: TokenPlanRequestDeadline, executionConfig?: TextExecutionConfigV1): ProviderHttpRequestInput {
   const profile = assertTokenPlanProfile(profileValue);
   const models = profile.models.filter((model) => model.model_id === modelId);
   const model = models[0];
@@ -230,8 +230,11 @@ export function buildTokenPlanJsonObjectProbeRequest(profileValue: SafeProviderP
   const deadline = snapshotDeadline(deadlineValue);
   const remaining = deadline.deadline_at_ms - deadline.now_ms;
   if (remaining <= 0) throw invalidRequest();
+  const reasoning = resolveTextReasoning(model, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768, profile).parameters;
   return Object.freeze({
-    body: jsonObjectProbeBody(modelId, nonce, "token-plan", executionConfig, resolveTextReasoning(model, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768, profile).parameters),
+    body: typeof challenge === "string"
+      ? jsonObjectProbeBody(modelId, challenge, "token-plan", executionConfig, reasoning)
+      : visionProbeBody(modelId, challenge.imageUrl, "token-plan", executionConfig, reasoning),
     credential: { credential_ref: profile.credential_ref, placements: [{ kind: "bearer" as const }], purpose: { authorization: "bearer" as const, kind: "provider-http" as const, profile_id: profile.profile_id, provider_id: profile.provider_id } },
     headers: { accept: "application/json", "content-type": "application/json" },
     limits: { connect_timeout_ms: Math.min(profile.limits.connect_timeout_ms, remaining), first_byte_timeout_ms: Math.min(profile.limits.first_byte_timeout_ms, remaining), idle_timeout_ms: Math.min(profile.limits.idle_timeout_ms, remaining), total_timeout_ms: remaining },

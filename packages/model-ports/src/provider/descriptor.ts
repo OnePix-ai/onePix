@@ -77,6 +77,8 @@ export const providerDescriptorSchema = z.object({
 }).strict();
 
 export interface ModelDescriptor {
+  readonly vision_override?: boolean | undefined;
+  readonly listed_image_input?: boolean | undefined;
   readonly context_window_tokens?: number | undefined;
   readonly reasoning_capability?: ModelReasoningCapabilityV1 | undefined;
   readonly catalog_status?: "pending" | "available" | undefined;
@@ -104,6 +106,8 @@ export function isModelCapabilityCandidate(
 }
 
 export const modelDescriptorSchema = z.object({
+  vision_override: z.boolean().optional(),
+  listed_image_input: z.boolean().optional(),
   context_window_tokens: modelContextWindowTokensSchema.optional(),
   reasoning_capability: modelReasoningCapabilityV1Schema.optional(),
   catalog_status: z.enum(["pending", "available"]).optional(),
@@ -119,6 +123,11 @@ export const modelDescriptorSchema = z.object({
   verified: z.boolean(),
   version: versionSchema,
 }).strict().superRefine((model, context) => {
+  if ((model.vision_override !== undefined || model.listed_image_input !== undefined) &&
+      (!model.capabilities.includes("text") || !model.output_modalities.includes("text") ||
+       !["llm-text", "openai-compatible", "aliyun-token-plan", "volcengine-agent-plan"].includes(model.adapter.id))) {
+    context.addIssue({ code: "custom", message: "Only chat models can configure picture input" });
+  }
   const managedCatalog = model.adapter.id === model.provider_id &&
     (model.provider_id === "volcengine-agent-plan" || model.provider_id === "aliyun-token-plan");
   const unclassified = managedCatalog && model.catalog_status === "pending" && !model.verified &&

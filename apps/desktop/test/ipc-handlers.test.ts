@@ -3908,7 +3908,13 @@ describe("registerIpcHandlers", () => {
 
   it.each([
     ["dashscope", "qwen3.8-max", true, "qwen-vision"],
+    ["dashscope", "qwen4-max", true, "qwen-vision"],
+    ["dashscope", "qwen3.8-flash", true, "qwen-vision"],
+    ["dashscope", "qwen3-vl-plus", true, "qwen-vision"],
+    ["dashscope", "deepseek-v4.1-flash", true, undefined],
+    ["dashscope", "kimi-k3.1-pro", true, undefined],
     ["aliyun-token-plan", "qwen4-max", true, "qwen-vision"],
+    ["aliyun-token-plan", "qwen4-max-preview", true, "qwen-vision"],
     ["aliyun-token-plan", "qwen4-max", false, undefined],
     ["aliyun-token-plan", "qwen3.8-flash", true, "qwen-vision"],
     ["aliyun-token-plan", "qwen3.6-plus", true, "qwen-vision"],

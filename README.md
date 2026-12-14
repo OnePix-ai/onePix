@@ -50,23 +50,24 @@ CLI 使用 onePix 本地保存的凭据，任务可沿用全局模型或指定�
 
 | 供应商 | 模型（示例） |
 | --- | --- |
-| 阿里云百炼 | `happywan`、`happywan-prime`、`happywan-prime-us`、`qwen3.8-max`、`wan2.7-image-pro`、`wan2.7-i2v`、`wan2.7-r2v`、`wan2.7-videoedit` |
+| 阿里云百炼 | `qwen4-max`、`deepseek-v4.1-flash`、`happywan`、`happywan-prime`、`happywan-prime-us`、`qwen3.8-max`、`wan2.7-image-pro`、`wan2.7-i2v`、`wan2.7-r2v`、`wan2.7-videoedit` |
 | 阿里云百炼 Token Plan（个人版） | `qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`glm-5.4`、`happywan`、`wan3.0-video`、`qwen-image-3.0-pro`、`qwen-audio-3.0-tts-plus`、`qwen-audio-3.0-asr-flash` |
-| 火山方舟 | `doubao-seedream-5-0-260128`、`doubao-seedance-2-0-260128`、文本接入点 |
-| 火山方舟 Agent Plan（个人版、企业版） | `glm-5.4`、`minimax-m4`、`doubao-seed-2.1-pro`、`doubao-seedream-5.5`、`doubao-seedance-2.0`、`doubao-seedance-2.5`、`doubao-seed-tts-2.0`、`doubao-seed-asr-2.0` |
-| OpenAI | `gpt-image-2.6-sunburst`、`gpt-image-2.6-flare`、账号可用的文本模型 |
+| 火山方舟 | `doubao-seedream-5-0-260128`、`doubao-seedance-2-0-260128`、文本和视觉接入点 |
+| 火山方舟 Agent Plan（个人版、企业版） | `glm-5.4`、`minimax-m4`、`deepseek-v4.1-flash`、`kimi-k3.1-pro`、`doubao-seed-2.1-pro`、`doubao-seedream-5.5`、`doubao-seedance-2.0`、`doubao-seedance-2.5`、`doubao-seed-tts-2.0`、`doubao-seed-asr-2.0` |
+| OpenAI | `gpt-image-2.6-sunburst`、`gpt-image-2.6-flare`、账号可用的文本和视觉模型 |
 | 可灵 | `kling-v3`、`kling-v2-6` |
 | WaveSpeed | `wavespeed-ai/longcat-avatar-1.5/multi`、`wavespeed-ai/infinitetalk/multi` |
-| Google Gemini | `gemini-3.1-flash-tts-preview`、账号可用的文本模型 |
-| MiniMax | `speech-2.8-hd`、账号可用的文本模型 |
-| 小米 MiMo | `mimo-v2.5-tts`、账号可用的文本模型 |
+| Google Gemini | `gemini-3.1-flash-tts-preview`、账号可用的文本和视觉模型 |
+| MiniMax | `speech-2.8-hd`、账号可用的文本和视觉模型 |
+| 小米 MiMo | `mimo-v2.5-tts`、账号可用的文本和视觉模型 |
 | Microsoft Azure | `azure-neural-tts`、Azure OpenAI 部署的模型 |
 | Microsoft Edge | `edge-read-aloud` |
 | ElevenLabs | `eleven_multilingual_v2` |
 | 硅基流动 | `fnlp/MOSS-TTSD-v0.5` |
 | Chatterbox | `chatterbox` |
-| AiHubMix、DeepSeek、Groq、Moonshot AI、Pollinations、xAI | 账号可用的文本模型 |
-| AIMLAPI、阿里云通义千问、Cloudflare Workers AI、EvoLink、魔搭 | 按模型 ID 接入的文本模型 |
+| AiHubMix、DeepSeek、Groq、Moonshot AI、Pollinations、xAI | 账号可用的文本和视觉模型 |
+| 阿里云通义千问 | `qwen4-max`、`qwen3.8-flash`、`deepseek-v4.1-flash`、`glm-5.4` |
+| AIMLAPI、Cloudflare Workers AI、EvoLink、魔搭 | 按模型 ID 接入的文本和视觉模型 |
 | OpenAI 兼容端点、Ollama、LiteLLM Proxy、OneAPI | 端点已配置的模型 |
 | ComfyUI、RunningHub | 工作流使用的模型 |
 

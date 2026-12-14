@@ -13,7 +13,7 @@ import {
 } from "@onepix/model-ports";
 import type { MessageKey } from "../../localization/core.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
-import { ModelCapabilityFields, type ModelCapabilityChanges } from "./ModelCapabilityFields.js";
+import { ModelCapabilityFields, type ModelCapabilityChanges, type ModelImageInput } from "./ModelCapabilityFields.js";
 
 export interface ProviderModelRow {
   readonly key: string;
@@ -46,6 +46,7 @@ interface ProviderModelListProps {
   maxModels: number;
   refreshable: boolean;
   settingsForRow(row: ProviderModelRow): ModelTextSettings | undefined;
+  imageInputForRow(row: ProviderModelRow): ModelImageInput | undefined;
   rowWithModelId(row: ProviderModelRow, modelId: string): ProviderModelRow;
   onChange(rows: readonly ProviderModelRow[], change?: { key: string; settings: ModelTextSettings }): void;
 }
@@ -62,6 +63,7 @@ export function ProviderModelList({
   maxModels,
   refreshable,
   settingsForRow,
+  imageInputForRow,
   rowWithModelId,
   onChange,
 }: ProviderModelListProps): React.JSX.Element {
@@ -101,7 +103,9 @@ export function ProviderModelList({
         <ul>{rows.map(row => {
           const { key, modelId } = row;
           const type = types?.get(key);
-          const canConfigure = editable || settingsForRow(row) !== undefined;
+          const settings = settingsForRow(row);
+          const canConfigure = editable || settings !== undefined;
+          const vision = settings !== undefined && (settings.vision_override ?? imageInputForRow(row)?.supported);
           return <li className={canConfigure ? "provider-models__editable-row" : undefined} key={key}>
             {editing === key ? (
               choices === undefined ? <textarea
@@ -159,6 +163,7 @@ export function ProviderModelList({
                 ))}
               </select>
             ) : type === undefined ? null : <small>{t(`providers.modelType.${type.value}`)}</small>}
+            {vision ? <small>{t("providers.modelType.vision")}</small> : null}
             {canConfigure ? (
               <div className="provider-models__row-actions">
                 <button
@@ -199,6 +204,7 @@ export function ProviderModelList({
         rows={rows}
         rowWithModelId={rowWithModelId}
         settingsForRow={settingsForRow}
+        imageInputForRow={imageInputForRow}
         onCancel={() => setSettingsRow(undefined)}
         onApply={(row, settings) => {
           if (row !== settingsModel || settings !== undefined) {
@@ -212,7 +218,7 @@ export function ProviderModelList({
   );
 }
 
-function ProviderModelSettingsDialog({ choices, editable, disabled, row, rows, rowWithModelId, settingsForRow, onApply, onCancel }: {
+function ProviderModelSettingsDialog({ choices, editable, disabled, row, rows, rowWithModelId, settingsForRow, imageInputForRow, onApply, onCancel }: {
   readonly choices?: readonly ProviderModelChoice[] | undefined;
   readonly editable: boolean;
   readonly disabled: boolean;
@@ -220,6 +226,7 @@ function ProviderModelSettingsDialog({ choices, editable, disabled, row, rows, r
   readonly rows: readonly ProviderModelRow[];
   readonly rowWithModelId: ProviderModelListProps["rowWithModelId"];
   readonly settingsForRow: ProviderModelListProps["settingsForRow"];
+  readonly imageInputForRow: ProviderModelListProps["imageInputForRow"];
   readonly onApply: (row: ProviderModelRow, settings?: ModelTextSettings) => void;
   readonly onCancel: () => void;
 }): React.JSX.Element {
@@ -298,6 +305,7 @@ function ProviderModelSettingsDialog({ choices, editable, disabled, row, rows, r
       </label>}
       {draft === undefined ? null : <ModelCapabilityFields
         value={draft}
+        imageInput={imageInputForRow(nextRow)}
         disabled={disabled}
         onChange={patch => setChanges(current => ({ ...current, ...patch }))}
       />}

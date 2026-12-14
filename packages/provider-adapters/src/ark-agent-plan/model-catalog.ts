@@ -4,7 +4,7 @@ import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
 import { createProviderFailure } from "../core/failure.js";
 import { snapshotLlmAdapterDependencies, type LlmAdapterDependencies } from "../llm/adapter.js";
 import { parseBoundedProviderJson } from "../llm/response.js";
-import { arkAgentPlanModels, arkAgentPlanPendingModelDescriptor, promoteArkAgentPlanModel } from "./catalog.js";
+import { arkAgentPlanModels, arkAgentPlanPendingModelDescriptor, promoteArkAgentPlanModel, resolveArkVisionSnapshot } from "./catalog.js";
 import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 
 const entries = z.array(z.object({ ModelID: modelIdSchema.refine(value => value.trim() === value && !/[\p{Cc}\p{Cf}]/u.test(value)) }).passthrough()).min(1).max(10000);
@@ -18,12 +18,15 @@ export function parseArkAgentPlanModelCatalog(body: Uint8Array, profile: SafePro
     const previous = new Map(profile.models.map(model => [model.model_id, model]));
     const models = new Map(arkAgentPlanModels().map(model => {
       const configured = previous.get(model.model_id);
-      return [model.model_id, configured?.catalog_status === undefined ? configured ?? model : promoteArkAgentPlanModel(configured, model)];
+      if (!configured) return [model.model_id, model];
+      const upgrade = configured.catalog_status !== undefined ||
+        (model.capabilities.includes("vision") && !configured.capabilities.includes("vision"));
+      return [model.model_id, upgrade ? promoteArkAgentPlanModel(configured, model) : configured];
     }));
     for (const { ModelID } of listed) {
       if (!isUnsupportedModelCatalogId(ModelID) && !models.has(ModelID)) {
         const configured = previous.get(ModelID);
-        models.set(ModelID, configured?.catalog_status === "available" ? configured : arkAgentPlanPendingModelDescriptor(ModelID));
+        models.set(ModelID, resolveArkVisionSnapshot(configured ?? arkAgentPlanPendingModelDescriptor(ModelID)));
       }
     }
     if (models.size > 10000) throw new TypeError();

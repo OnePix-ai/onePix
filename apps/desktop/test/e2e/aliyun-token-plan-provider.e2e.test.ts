@@ -45,6 +45,7 @@ describe("Alibaba Token Plan Personal cross-category profile", () => {
         "qwen3.8-flash": visionTools,
         "qwen3.8-max": visionTools,
         "qwen4-max": visionTools,
+        "qwen4-max-preview": visionTools,
       });
     expect(providerTemplateById("aliyun-token-plan-personal").invocation_scopes)
       .toEqual(["agent-interactive", "direct"]);

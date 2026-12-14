@@ -45,6 +45,33 @@ it("commits planning and image verification together and reuses both for the sam
   expect(h.utility.probeModelCapabilities).toHaveBeenCalledTimes(1);
 });
 
+it("withdraws only the rejected vision default and lets a manual decision override or restore the result", async () => {
+  const h = await fixture();
+  const model_id = "any-future-model";
+  const check = async (supported: boolean) => {
+    h.utility.probeModelCapabilities.mockResolvedValue({
+      schema_version: 1, profile_id: id, model_id, snapshot_id: h.service.current().snapshot_id,
+      observation: h.observation(),
+      vision_observation: {...h.observation(), feature: "vision",
+        state: supported ? "supported" : "unsupported", reason: supported ? "verified-image-input" : "unsupported-image-input"},
+    });
+    await h.coordinator.probeModelCapabilities(id, model_id, new AbortController().signal, false, undefined, true);
+  };
+  await check(true);
+  for (const capability of ["text", "vision"] as const) {
+    await h.coordinator.setDefault({capability, profile_id: id, model_id});
+  }
+  expect(h.service.current().defaults.vision?.model_id).toBe(model_id);
+  await check(false);
+  expect(h.service.current().defaults.vision).toBeUndefined();
+  expect(h.service.current().defaults.text?.model_id).toBe(model_id);
+  for (const vision_override of [true, null]) {
+    const change = await h.service.prepareUpdate({profile_id: id, model_settings: [{model_id, vision_override}]});
+    await h.service.commitPrepared(change.prepared_settings_id);
+    expect(h.service.current().profiles[0]!.models[0]?.capabilities).toEqual(vision_override ? ["text","vision"] : ["text"]);
+  }
+});
+
 it("keeps the successful vision result when the planning probe times out", async () => {
   const h = await fixture(), before = h.service.current(), observation = h.observation("unknown");
   const vision_observation = { ...h.observation(), feature: "vision", reason: "verified-image-input" } as const;

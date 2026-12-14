@@ -14,6 +14,7 @@ import {
   createProfileFromTemplate,
   createTokenPlanRegistration,
   listTokenPlanReviewedModelDescriptors,
+  modelCapabilityFingerprint,
   ProviderConcurrencyRegistry,
   type DirectMediaResourceResolver,
   type ProviderSemaphoreClock,
@@ -192,16 +193,16 @@ function jsonResponse(status: number, value: unknown): ProviderHttpResponse {
   };
 }
 
-function chatAdapterFor(modelId: string, resolver = resources) {
+function chatAdapterFor(modelId: string, resolver = resources, profile: SafeProviderProfileV4 = PROFILE) {
   const clock = new Clock();
   const concurrency = new ProviderConcurrencyRegistry(clock);
   const request = vi.fn(async (_wire: ProviderHttpRequestInput) => jsonResponse(200, {
     id: "chatcmpl-vision", object: "chat.completion", created: 1, model: modelId,
     choices: [{ finish_reason: "stop", index: 0, message: { content: "A square.", role: "assistant" } }],
   }));
-  const context = { concurrency, http: { request } as never, profile: PROFILE, snapshot_id: SNAPSHOT_ID };
+  const context = { concurrency, http: { request } as never, profile, snapshot_id: SNAPSHOT_ID };
   const registration = createTokenPlanRegistration({ ...context, clock, vision: { http: new MediaHttp(), resources: resolver } });
-  const text = registration.createText!(PROFILE.models.find(m => m.model_id === modelId)!, context);
+  const text = registration.createText!(profile.models.find(m => m.model_id === modelId)!, context);
   const { inputs, ...base } = visionRequest();
   const chat = {
     ...base, selection: { ...base.selection, model_id: modelId }, images: [inputs[0]!.resource],
@@ -211,6 +212,34 @@ function chatAdapterFor(modelId: string, resolver = resources) {
 }
 
 describe("Token Plan Vision adapter", () => {
+  it.each(["manual", "probe", "catalog"] as const)("uses a JSON prompt on a %s image chat model without asserting native JSON support", async source => {
+    const modelId = "fixture-vision";
+    const catalog = new TextEncoder().encode(JSON.stringify({
+      object: "list", data: [{ id: modelId, object: "model" }],
+    }));
+    const model = parseTokenPlanOpenAiModelCatalog(catalog).find(item => item.model_id === modelId)!;
+    const profile = { ...UNPROBED_PROFILE, models: [model] };
+    const descriptor = source === "catalog" ? model : {
+      ...model, ...(source === "manual" && { vision_override: true }),
+      capability_observations: [{
+        schema_version: 1, feature: "vision", state: source === "manual" ? "unsupported" : "supported", source: "probe",
+        reason: source === "manual" ? "unsupported-image-input" : "verified-image-input",
+        execution_fingerprint: modelCapabilityFingerprint(profile, model), observed_at: "2026-10-22T00:00:00.000Z",
+      }] as const,
+    };
+    const supported = { ...profile, models: [descriptor] };
+    const { adapter, media } = adapterFor({ profile: supported, modelId });
+    const base = visionRequest();
+    media.response = jsonResponse(200, {
+      choices: [{ finish_reason: "stop", index: 0, message: { content: '{"scene":"blue"}', role: "assistant" } }],
+    });
+    await expect(adapter.analyze(visionRequest({ selection: { ...base.selection, model_id: modelId },
+      inputs: [base.inputs[0]], response_format: "json" }), new AbortController().signal))
+      .resolves.toMatchObject({ response: { scene: "blue" } });
+    expect(media.requests[0]?.json).not.toHaveProperty("response_format");
+    expect(chatAdapterFor(modelId, resources, supported).text.generateWithImages).toBeTypeOf("function");
+  });
+
   it.each([
     "qwen4-max", "qwen3.8-flash", "qwen3.6-plus", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017",
     "glm-5.4", "kimi-k2.5", "kimi-k2.6", "kimi-k2.7-code", "kimi-k3.1-pro",

@@ -35,15 +35,20 @@ export function createOpenAiCompatibleRegistration(
     );
     const createSharedText = shared.createText;
     if (createSharedText === undefined) return shared;
+    const createSharedVision = shared.createVision;
+    const normalizeContext = (context: ProviderAdapterContext) => Object.freeze({
+      ...context, profile: normalizeOpenAiCompatibleProfile(context.profile),
+    });
     return Object.freeze({
       ...shared,
+      ...(createSharedVision && {
+        createVision(model: ModelDescriptor, context: ProviderAdapterContext) {
+          return createSharedVision(model, normalizeContext(context));
+        },
+      }),
       createText(model: ModelDescriptor, context: ProviderAdapterContext) {
         try {
-          const normalizedContext = Object.freeze({
-            ...context,
-            profile: normalizeOpenAiCompatibleProfile(context.profile),
-          });
-          createSharedText(model, normalizedContext);
+          createSharedText(model, normalizeContext(context));
           return new OpenAiCompatibleTextAdapter(context.profile, model, {
             clock: pinnedDependencies.clock,
             concurrency: context.concurrency,

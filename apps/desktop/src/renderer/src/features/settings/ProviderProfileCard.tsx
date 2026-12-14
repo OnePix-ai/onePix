@@ -22,6 +22,7 @@ import { localizedProviderAlias, localizedProviderName } from "../../localizatio
 import { CREDENTIAL_MASK } from "./credential-mask.js";
 import type { MessageKey } from "../../localization/core.js";
 import { ProviderEditableFields } from "./ProviderEditableFields.js";
+import type { ModelImageInput } from "./ModelCapabilityFields.js";
 import { isValidProviderModelId, ProviderModelList, type ProviderModelRow, type ProviderModelTypeState } from "./ProviderModelList.js";
 import {
   canonicalProviderAlias,
@@ -52,7 +53,7 @@ interface ProviderProfileCardProps {
   expanded: boolean;
   finishOperation(token: number): void;
   isOperationCurrent(token: number): boolean;
-  onChanged(profile: RendererProviderProfile, token: number): void;
+  onChanged(profile: RendererProviderProfile, token: number, source?: "probe"): void;
   onModelsRefreshed(models: ModelCatalogRefresh["models"], token: number): Promise<void>;
   onRemoved(profileId: string, token: number): void;
   onToggle(): void;
@@ -317,6 +318,39 @@ export function ProviderProfileCard({
       model_id: modelId,
       context_window_tokens: descriptor?.context_window_tokens ?? null,
       reasoning_capability: descriptor?.reasoning_capability ?? null,
+      ...(descriptor?.vision_override === undefined ? {} : { vision_override: descriptor.vision_override }),
+    };
+  };
+  const imageInputForRow = (row: ProviderModelRow): ModelImageInput | undefined => {
+    if (!template?.capabilities.includes("vision") || !template.capabilities.includes("text")) return undefined;
+    const modelId = modelRowId(row);
+    const saved = descriptors.get(modelId);
+    const probeState = saved?.image_probe_state;
+    const canCheck = profile.enabled && probeState !== undefined && row.key === savedModelKey(modelId);
+    return {
+      supported: saved?.capabilities.includes("vision") === true,
+      probeState,
+      ...(!canCheck ? {} : {
+        check: async () => {
+          const token = beginOperation("test");
+          if (token === undefined) throw new Error("Provider is busy");
+          try {
+            const result = await api.providers.probeModelCapabilities({
+              schema_version: 1, profile_id: profile.profile_id, model_id: modelId,
+              ...(probeState === "unknown" && saved?.planning_capability === "supported" ? { reuse_verified: true as const } : {}),
+              probe_authorization: { allow_unknown_cost: true, max_calls: 2 },
+            });
+            if (result.profile_id !== profile.profile_id || result.model_id !== modelId) throw new Error("Invalid model probe");
+            const { profiles } = await api.providers.settings();
+            const committed = profiles.find(candidate => candidate.profile_id === profile.profile_id);
+            if (!committed || !isOperationCurrent(token)) throw new Error("Stale model probe");
+            onChanged(committed, token, "probe");
+            if (!result.vision_observation || result.vision_observation.state === "unknown") throw new Error("No image input result");
+          } finally {
+            finishOperation(token);
+          }
+        },
+      }),
     };
   };
   const capabilityRows = modelRows.flatMap(row => {
@@ -841,6 +875,7 @@ export function ProviderProfileCard({
               rowWithModelId={rowWithModelId}
               rows={modelRows}
               settingsForRow={settingsForRow}
+              imageInputForRow={imageInputForRow}
               types={modelTypes}
             />
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (

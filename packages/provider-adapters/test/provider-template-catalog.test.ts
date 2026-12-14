@@ -187,7 +187,9 @@ describe("provider template catalog", () => {
         template_id: templateId,
       }));
 
-    expect(createDashScopeBindings(profile("dashscope-media", 1))).toHaveLength(16);
+    const dashScope = createDashScopeBindings(profile("dashscope-media", 1));
+    expect(dashScope.filter(({protocol}) => protocol.capability === "vision")).toHaveLength(34);
+    expect(dashScope.filter(({protocol}) => protocol.capability !== "vision")).toHaveLength(14);
     expect(createOpenAiImageBindings(profile("openai-image", 2)).map(({ protocol }) => protocol.model_id))
       .toEqual(["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]);
     expect(createVolcengineArkBindings(profile("volcengine-ark-media", 3)))

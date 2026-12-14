@@ -10,6 +10,32 @@ import { sanitizeProviderProfileForRenderer } from "../../src/main/provider-prof
 
 afterEach(cleanup);
 
+it("drops a rejected vision default after the catalog changes while keeping other unsaved selections", async () => {
+  const template = providerTemplateById("aliyun-token-plan-personal");
+  const profile = createProfileFromTemplate({
+    alias: "Studio", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id,
+  });
+  const model = listTokenPlanReviewedModelDescriptors().find(model => model.model_id === "qwen4-max")!;
+  const initial = sanitizeProviderProfileForRenderer({
+    ...profile, models: [model], enabled: true, credential_ref: `credential_${"b".repeat(26)}`,
+  }, template);
+  const updated: typeof initial = {
+    ...initial,
+    models: [{ ...initial.models[0]!, capabilities: ["text"], input_modalities: ["text"], image_probe_state: "unsupported" }],
+  };
+  const selection = { provider_id: profile.provider_id, profile_id: profile.profile_id, model_id: model.model_id };
+  const saved = vi.fn(async value => value);
+  const props = {
+    api: { providers: { setGlobalModelSettings: saved } } as unknown as Window["onePix"],
+    onSaved: vi.fn(), templates: [template], settings: { defaults: { vision: selection }, agent_defaults: {} },
+  };
+  const view = render(<GlobalModelSettings {...props} profiles={[initial]} />);
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Text model" }), globalModelSelectionKey(selection));
+  view.rerender(<GlobalModelSettings {...props} profiles={[updated]} />);
+  await userEvent.click(screen.getByRole("button", { name: "Save global settings" }));
+  expect(saved).toHaveBeenCalledWith({ defaults: { text: selection }, agent_defaults: {} });
+});
+
 it("offers Token Plan image understanding and standard HappyWan in the global defaults", async () => {
   const template = providerTemplateById("aliyun-token-plan-personal");
   const profile = createProfileFromTemplate({
@@ -89,7 +115,7 @@ it("automatically verifies only the newly selected planning model and displays a
  const selection={model_id:"future-text-b",profile_id:base.profile_id,provider_id:base.provider_id};
  await userEvent.selectOptions(screen.getByRole("combobox",{name:"Agent planning model"}),globalModelSelectionKey(selection));
  await vi.waitFor(()=>expect(probe).toHaveBeenCalledOnce());
- expect(probe).toHaveBeenCalledWith({schema_version:1,profile_id:base.profile_id,model_id:"future-text-b",reuse_verified:true,probe_authorization:{max_calls:1,allow_unknown_cost:true}});
+ expect(probe).toHaveBeenCalledWith({schema_version:1,profile_id:base.profile_id,model_id:"future-text-b",reuse_verified:true,probe_authorization:{max_calls:2,allow_unknown_cost:true}});
  expect(screen.getByRole("status").textContent).toMatch(/verifying/i);
  complete({schema_version:1,profile_id:base.profile_id,model_id:"future-text-b",snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1,feature:"json_object",state:"unsupported",source:"probe",execution_fingerprint:renderer.models.find(entry=>entry.model_id==="future-text-b")!.planning_verification_key!,observed_at:"2026-10-23T00:00:00.000Z",reason:"unsupported-response-format"}});
  await vi.waitFor(()=>expect(screen.getByRole("alert").className).toContain("error-text"));
