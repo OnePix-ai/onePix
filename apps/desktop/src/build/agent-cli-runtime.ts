@@ -1,6 +1,7 @@
 import { cp, lstat, mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
+import { build } from "esbuild";
 import { buildNodeRenderHost } from "../../../../scripts/build-node-render-host.mjs";
 
 export function agentCliRuntimeAssets(repositoryRoot: string, output: string) {
@@ -25,6 +26,26 @@ export function agentCliRuntimeAssets(repositoryRoot: string, output: string) {
         "lib/bootstrap.js", "lib/coreBundle.js", "lib/utilsBundle.js", "lib/utilsBundle.js.LICENSE",
       ];
       await Promise.all([
+        // The caller's Node process cannot load app.asar or Electron bindings.
+        // Bundle the same CLI and defer the optional browser driver until render.
+        build({
+          absWorkingDir: repositoryRoot,
+          entryPoints: ["scripts/onepix-agent.mjs"],
+          outfile: join(output, "onepix-agent.mjs"),
+          bundle: true, platform: "node", format: "esm", target: "node22",
+          banner: { js: 'import { createRequire as cliRequire } from "node:module"; const require = cliRequire(import.meta.url);' },
+          plugins: [{
+            name: "onepix-node-cli-chromium",
+            setup(plugin) {
+              plugin.onResolve({ filter: /^playwright-core$/ }, () => ({ path: "chromium", namespace: "cli" }));
+              plugin.onLoad({ filter: /^chromium$/, namespace: "cli" }, () => ({
+                contents: 'export const chromium = { launch(options) { return require("./playwright-core/index.js").chromium.launch(options); } };',
+              }));
+              plugin.onResolve({ filter: /^\.\/playwright-core\/index\.js$/, namespace: "cli" },
+                args => ({ path: args.path, external: true }));
+            },
+          }],
+        }),
         buildNodeRenderHost(join(output, "render-host")),
         ...files.map(async name => {
           const path = join(source, name);

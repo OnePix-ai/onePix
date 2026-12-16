@@ -53,6 +53,7 @@ export {
 } from "./speech.js";
 export {
   createStandardInput,
+  resolveStandardAuthoring,
   selectStandardDefaultTemplate,
   STANDARD_DEFAULT_TEMPLATE_ID,
 

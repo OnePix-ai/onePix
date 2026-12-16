@@ -4,6 +4,7 @@ import {
   digitalHumanInputSchema,
   imageToVideoInputSchema,
   standardInputSchema,
+  resolveStandardAuthoring,
   type CapabilitySelection,
   type NormalizedSpeechInput,
 } from "@onepix/application";
@@ -122,7 +123,7 @@ export function projectTaskCreationPreset(
           fps: value.video_fps,
           kind: "script",
           narration_enabled: value.authoring?.narration ?? true,
-          visual_kind: value.authoring?.visual_kind ?? "image",
+          visual_kind: resolveStandardAuthoring(value).visual_kind,
           max_prompt_words: maxPromptWords,
           min_prompt_words: minPromptWords,
           mode: value.mode,

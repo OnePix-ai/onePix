@@ -289,8 +289,16 @@ node skills/onepix-cli-dev/scripts/onepix.mjs capabilities
 node skills/onepix-cli-dev/scripts/onepix.mjs models video
 ```
 
-The repository launcher uses the compiled desktop CLI when present. A source
-copy of the Skill outside the checkout can locate the repository through
+The Skill launcher uses Node for validation, queries and local management.
+Desktop builds include the Node entry in `agent-cli-runtime`. The host flags
+in `capabilities` describe this Node process. Use `preflight` to check the
+desktop production environment. The launcher selects the compiled desktop
+CLI for provider and rendering operations, including creation with an initial
+Agent message. In restricted macOS Codex sessions these operations return
+`DESKTOP_SESSION_REQUIRED` before Electron starts. If a process exits on a
+signal, inspect the original task before retrying an interrupted operation.
+
+A source copy of the Skill outside the checkout can locate the repository through
 `ONEPIX_REPO`. The standalone Node fallback can use an installed browser
 selected by `ONEPIX_CHROMIUM` and a local credential envelope supplied via
 `ONEPIX_CREDENTIALS_FILE` or an inherited `--credential-fd`.

@@ -120,6 +120,12 @@ lines.on("line", (line) => {
     return;
   }
   if (frame.type === "publish") {
+    if (process.argv.includes("busy-publication")) {
+      write({ type: "failed", code: "LEASE_BUSY" });
+      process.exitCode = 1;
+      closeInput();
+      return;
+    }
     projectId = frame.project_id;
     attemptId = frame.attempt_id;
     manifestSha256 = frame.manifest_sha256;

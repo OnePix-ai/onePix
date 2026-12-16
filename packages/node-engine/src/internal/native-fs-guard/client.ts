@@ -1,4 +1,5 @@
 import { isAbsolute } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { nativeFileIdentitySchema } from "@onepix/domain";
 import type { Readable, Writable } from "node:stream";
 
@@ -32,6 +33,7 @@ const DEFAULT_EXECUTION_PERMIT_LIMIT = 64;
 const DEFAULT_IDLE_TIMEOUT_MS = 2_000;
 // Terminal publication replies follow full-tree verification and may also require fsync.
 const PUBLICATION_TERMINAL_TIMEOUT_MS = 30_000;
+const PUBLICATION_LEASE_WAIT_MS = 30_000;
 const DEFAULT_KEEPALIVE_INTERVAL_MS = 500;
 const DEFAULT_TOTAL_TIMEOUT_MS = 10 * 60 * 1_000;
 const DEFAULT_SHUTDOWN_GRACE_MS = 1_000;
@@ -185,6 +187,20 @@ export class NativeFsGuardClient {
     artifacts: readonly NativeFsGuardArtifact[],
     acknowledgeOutcome: NativeFsGuardAcknowledgeOutcome,
   ): Promise<NativeFsGuardOutcome> {
+    const deadline = performance.now() + PUBLICATION_LEASE_WAIT_MS;
+    for (let backoff = 100; ; backoff = Math.min(backoff * 2, 1_000)) {
+      const outcome = await this.#tryPublish(request, artifacts, acknowledgeOutcome);
+      if (outcome !== undefined) return outcome;
+      if (performance.now() + backoff >= deadline) throw new NativeFsGuardClientError("NATIVE_FS_GUARD_BUSY");
+      await delay(backoff);
+    }
+  }
+
+  async #tryPublish(
+    request: NativeFsGuardPublishRequest,
+    artifacts: readonly NativeFsGuardArtifact[],
+    acknowledgeOutcome: NativeFsGuardAcknowledgeOutcome,
+  ): Promise<NativeFsGuardOutcome | undefined> {
     if (typeof acknowledgeOutcome !== "function") throw failed();
     const releasePermit = reservePermit(this.#configuration().permitLimit);
     let process: RunningNativeProcess | undefined;
@@ -224,6 +240,12 @@ export class NativeFsGuardClient {
         type: "publish",
       });
       const lease = await process.nextFrame();
+      // Separate CLI processes can finish in the same project together. Only
+      // this explicit rejection proves no slot was reserved and no bytes sent.
+      if (lease.frame_sequence === 1 && lease.type === "failed" && lease.code === "LEASE_BUSY") {
+        await process.waitForCleanExit(false);
+        return undefined;
+      }
       assertFrameType(lease, "lease-acquired", 1);
       if (request.expectedRootIdentity !== undefined && lease.root_identity !== request.expectedRootIdentity) throw failed();
       slotMightExist = request.operation === "publish";

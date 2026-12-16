@@ -2,6 +2,7 @@ import { productEntryNativeFixture } from "../../../tests/support/product-entry-
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
 import { taskIdSchema, projectIdSchema, type TaskWorkspaceRecordV1 } from "@onepix/domain";
 import { FsArtifactStore, FsProjectOutputIntentStore, FsProjectRepository, FsTaskWorkspaceStore } from "@onepix/persistence";
@@ -61,7 +62,19 @@ describe.skipIf(resourcesRoot === undefined)("ProjectOutputPublisher reviewed na
         expect(await readFile(join(finalRoot, "owned.txt"), "utf8")).toBe("do not replace");
         expect((await intents.load(taskId))?.state).toBe("retained");
       } else {
-        await publisher.complete(taskId);
+        if (scope === "project" && suffix === "a") {
+          // Model another CLI finishing in this project. Hold a real native
+          // lease until the first publication attempt has had time to start.
+          const competing = await nativeClient.acquireLease({ projectId });
+          const release = delay(750).then(() => competing.release());
+          try {
+            await publisher.complete(taskId);
+          } finally {
+            await release;
+          }
+        } else {
+          await publisher.complete(taskId);
+        }
         const originalIntent = await intents.load(taskId);
         await publisher.complete(taskId); // exact probe, same original attempt/bytes
         expect(await intents.load(taskId)).toEqual(originalIntent);
