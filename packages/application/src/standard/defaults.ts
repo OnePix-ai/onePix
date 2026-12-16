@@ -5,6 +5,7 @@ import { templateBundleRefSchema, type TemplateBundleRef } from "@onepix/domain"
 import {
   standardDraftInputSchema,
   standardInputSchema,
+  type StandardDraftInputV2,
   type StandardInputV2,
 } from "./contracts.js";
 import { normalizeSpeechInput } from "../speech.js";
@@ -49,6 +50,17 @@ function deepFreeze<T>(value: T): T {
   return value;
 }
 
+/** Typed CLI requests and saved checkpoints may omit draft defaults. */
+export function resolveStandardAuthoring(
+  input: Pick<StandardDraftInputV2, "authoring" | "visual">,
+): NonNullable<StandardDraftInputV2["authoring"]> {
+  return input.authoring ?? {
+    schema_version: 1,
+    narration: true,
+    visual_kind: "mode" in input.visual ? "graphic" : "image",
+  };
+}
+
 export function createStandardInput(
   draftValue: unknown,
   options: CreateStandardInputOptions,
@@ -63,7 +75,7 @@ export function createStandardInput(
       music,
       volume: draft.bgm?.volume ?? 0.2,
     };
-  const authoring = draft.authoring ?? { schema_version: 1 as const, narration: true, visual_kind: "mode" in draft.visual ? "graphic" as const : "image" as const };
+  const authoring = resolveStandardAuthoring(draft);
   const shared = {
     production_phase: draft.production_phase ?? defaultProductionPhasePolicy(),
     authoring: { ...authoring, ...(authoring.recipe || !draft.template || !pipelineRecipeAvailable(draft.template) ? {} : { recipe: { bundle: draft.template, parameters: draft.template_params ?? {} } }) },

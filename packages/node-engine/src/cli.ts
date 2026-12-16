@@ -1,5 +1,6 @@
 import { open } from "node:fs/promises";
 import { runAgentCli } from "@onepix/agent-execution";
+import { cliCapabilities } from "./cli-capabilities.js";
 import type { EphemeralCredentials } from "./credentials.js";
 import type { createStandaloneCreationHost, StandaloneCreationHostOptions, StandaloneInstallation } from "./standalone.js";
 
@@ -65,6 +66,15 @@ export async function runNodeCreationCli(
             signal: operationSignal ?? signal,
             timeoutMs: 60_000,
           });
+        }
+        // A plain Node catalog has no desktop ports to probe. Do not enroll a
+        // workspace or start media helpers just to describe the command set.
+        if (request.command === "capabilities" && !hostOptions.createRenderHost && !hostOptions.desktopCredentialStorage) {
+          (operationSignal ?? signal).throwIfAborted();
+          const render = installation.render
+            ? await (await import("./render.js")).standaloneRenderAvailable(installation.render)
+            : false;
+          return cliCapabilities(request.input, { render, credentials: credentials !== undefined });
         }
         try {
           host = await createStandaloneCreationHost(installation, {

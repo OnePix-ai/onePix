@@ -1,0 +1,54 @@
+import { execFile } from "node:child_process";
+import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { expect, it } from "vitest";
+import { agentCliRuntimeAssets } from "../src/build/agent-cli-runtime.js";
+
+const repository = fileURLToPath(new URL("../../../", import.meta.url));
+const run = promisify(execFile);
+
+it("ships a standalone Node CLI that validates requests outside the checkout without a desktop", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-node-cli-"));
+  try {
+    const output = join(root, "agent-cli-runtime");
+    await agentCliRuntimeAssets(repository, output).closeBundle();
+    await writeFile(join(root, "request.json"), JSON.stringify({
+      schema_version: 1, task_session_id: `task_session_${"a".repeat(26)}`,
+    }));
+    const result = await run(process.execPath, [
+      join(output, "onepix-agent.mjs"), "validate", "inspect", "request.json",
+    ], { cwd: root, timeout: 20_000 });
+    expect(JSON.parse(result.stdout)).toEqual({ schema_version: 1, status: "valid", command: "inspect" });
+    const onePixRoot = join(root, ".onepix");
+    const installation = {
+      schema_version: 1, executionMode: "packaged", onePixRoot, resourcesRoot: root,
+      repositoryRoot: root, nativeFsGuardResourcesRoot: root, documentRuntimeRoot: root,
+    };
+    await writeFile(join(root, "host.json"), JSON.stringify(installation));
+    const capabilities = await run(process.execPath, [
+      join(output, "onepix-agent.mjs"), "--host", "host.json", "capabilities",
+    ], { cwd: root, timeout: 20_000 });
+    expect(JSON.parse(capabilities.stdout)).toMatchObject({
+      status: "ready", value: { items: expect.arrayContaining([
+        expect.objectContaining({ id: "tasks", availability: "ready" }),
+        expect.objectContaining({ id: "host.render", availability: "unavailable" }),
+        expect.objectContaining({ id: "host.credentials", availability: "unavailable" }),
+      ]) },
+    });
+    await writeFile(join(root, "host.json"), JSON.stringify({
+      ...installation, render: { executablePath: process.execPath, assetsRoot: join(output, "render-host") },
+    }));
+    const configured = await run(process.execPath, [
+      join(output, "onepix-agent.mjs"), "--host", "host.json", "capabilities",
+    ], { cwd: root, timeout: 20_000 });
+    expect(JSON.parse(configured.stdout).value.items).toContainEqual(
+      expect.objectContaining({ id: "host.render", availability: "ready" }),
+    );
+    await expect(lstat(onePixRoot)).rejects.toMatchObject({ code: "ENOENT" });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 45_000);

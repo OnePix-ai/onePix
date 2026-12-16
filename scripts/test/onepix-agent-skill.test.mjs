@@ -87,6 +87,7 @@ async function fixture(t) {
   delete env.ONEPIX_REPO;
   delete env.ONEPIX_CHROMIUM;
   delete env.ONEPIX_CREDENTIALS_FILE;
+  delete env.CODEX_SANDBOX;
   return {
     caller,
     dataRoot,
@@ -129,7 +130,7 @@ test("uses the onePix source installation from a separately installed skill", as
   });
 });
 
-test("source Skills prefer the compiled desktop CLI while local Electron is available", { skip: process.platform === "win32" }, async (t) => {
+test("source queries stay in Node even when a compiled desktop is available", { skip: process.platform === "win32" }, async (t) => {
   const { dataRoot, repo, run } = await fixture(t);
   const appRoot = join(repo, "apps", "desktop");
   const electron = join(repo, "node_modules", "electron");
@@ -154,7 +155,7 @@ test("source Skills prefer the compiled desktop CLI while local Electron is avai
   const { value } = JSON.parse(result.stdout);
   assert.equal(value.host.onePixRoot, dataRoot);
   assert.equal(value.host.documentRuntimeRoot, join(appRoot, "out", "document-runtime"));
-  assert.equal(value.host.render.assetsRoot, join(appRoot, "out", "agent-cli-runtime", "render-host"));
+  assert.equal(value.host.render.assetsRoot, join(repo, "packages", "node-engine", "dist", "render-host"));
   assert.equal(value.credentialsReceived, false);
 
   await rm(executable);
@@ -191,26 +192,55 @@ test("requires an explicit source checkout for a separately installed skill", as
 });
 
 for (const mode of ["development", "packaged"]) {
-  test(`launches the ${mode} application CLI from an installed Skill`, { skip: process.platform === "win32" }, async t => {
-    const { caller, dataRoot, repo } = await fixture(t);
+  test(`routes ${mode} queries and management to Node, keeping desktop execution separate`, async t => {
+    const { caller, dataRoot, repo, run } = await fixture(t);
     const installed = join(caller, "skills", mode === "packaged" ? "onepix-cli" : "onepix-cli-dev");
     await cp(skillDirectory, installed, { recursive: true });
-    const executable = join(caller, "fixture-cli.mjs");
+    const executable = join(caller, "desktop-unavailable.mjs");
+    const runtime = join(repo, "agent-cli-runtime");
+    await mkdir(runtime);
+    await writeFile(join(runtime, "onepix-agent.mjs"), `
+      const args = process.argv.slice(2);
+      console.log(JSON.stringify({ command: args[0] === "--host" ? args[2] : args[0], cwd: process.cwd() }));
+    `);
     const flags = mode === "development" ? [join(repo, "apps", "desktop"), "--onepix-agent"] : ["--onepix-agent"];
-    await writeFile(executable, `#!/usr/bin/env node\nassert.deepEqual(process.argv.splice(2, ${flags.length}), ${JSON.stringify(flags)});\n${fakeCli}`, { mode: 0o700 });
     await writeFile(join(installed, "runtime.json"), JSON.stringify({
       schema_version: 1, mode, executable, arguments: flags,
       onePixRoot: dataRoot,
-      repositoryRoot: repo, resourcesRoot: repo, nativeFsGuardResourcesRoot: repo, documentRuntimeRoot: repo, renderAssetsRoot: repo,
+      repositoryRoot: repo, resourcesRoot: repo, nativeFsGuardResourcesRoot: repo, documentRuntimeRoot: repo, renderAssetsRoot: join(runtime, "render-host"),
     }));
-    const result = spawnSync(process.execPath, [join(installed, "scripts", "onepix.mjs"), "capabilities"], {
-      cwd: caller, encoding: "utf8", timeout: launchTimeoutMs,
-    });
-    assert.ifError(result.error);
-    assert.equal(result.status, 0, result.stderr || result.stdout);
-    const { value } = JSON.parse(result.stdout);
-    assert.equal(value.host.executionMode, mode);
-    assert.equal(value.host.onePixRoot, dataRoot);
+    const entry = join(installed, "scripts", "onepix.mjs");
+    const options = { entry, env: { CODEX_SANDBOX: "seatbelt" } };
+    for (const command of ["capabilities", "validate", "tasks", "inspect", "status", "update", "undo", "cancel"]) {
+      const result = run([command], options);
+      assert.equal(result.status, 0, result.stderr || result.stdout);
+      assert.deepEqual(JSON.parse(result.stdout), { command, cwd: repo });
+    }
+    await writeFile(join(caller, "draft.json"), JSON.stringify({ kind: "manual", request: {} }));
+    const draft = run(["create", "draft.json"], options);
+    assert.equal(draft.status, 0, draft.stderr || draft.stdout);
+    assert.equal(JSON.parse(draft.stdout).command, "create");
+    if (process.platform !== "win32") {
+      await writeFile(executable, `#!/usr/bin/env node\nimport assert from "node:assert/strict";\nassert.deepEqual(process.argv.splice(2, ${flags.length}), ${JSON.stringify(flags)});\nprocess.stdout.write("desktop");`, { mode: 0o700 });
+      const desktop = run(["start"], { entry });
+      assert.equal(desktop.stdout, "desktop", desktop.stderr);
+      await writeFile(join(caller, "plan.json"), JSON.stringify({ kind: "agent", request: { initial_message: "Plan" } }));
+      const plan = run(["create", "plan.json"], { entry });
+      assert.equal(plan.stdout, "desktop", plan.stderr);
+      if (process.platform === "darwin") {
+        const blocked = run(["start"], options);
+        assert.equal(blocked.status, 4);
+        assert.equal(JSON.parse(blocked.stdout).error, "DESKTOP_SESSION_REQUIRED");
+      }
+    }
+    await writeFile(join(runtime, "onepix-agent.mjs"), 'process.kill(process.pid, "SIGTERM");');
+    if (process.platform !== "win32") {
+      const interrupted = run(["tasks"], options);
+      assert.equal(interrupted.status, 13);
+      assert.deepEqual(JSON.parse(interrupted.stdout), {
+        schema_version: 1, status: "unknown", error: "CLI_PROCESS_INTERRUPTED", signal: "SIGTERM",
+      });
+    }
   });
 }
 

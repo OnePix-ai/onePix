@@ -18,6 +18,15 @@ export function logicalRenderUrl(raw:string):string{
  return `onepix-render://host${url.pathname}`;
 }
 export interface StandaloneRenderOptions {executablePath:string;assetsRoot:string;templateLoader:VerifiedTemplateBundleLoader;content:VerifiedContentPort;lifecycle?:(event:{kind:string;request_id?:string})=>void}
+export async function standaloneRenderAvailable(options: Pick<StandaloneRenderOptions, "executablePath" | "assetsRoot">) {
+  try {
+    await access(options.executablePath);
+    await Promise.all(["host.js", "host.css", "index.html"].map(name => access(`${options.assetsRoot}/${name}`)));
+    return true;
+  } catch {
+    return false;
+  }
+}
 /** A real Chromium adapter over the same verified grants, browser binder and capture result validator. */
 export class StandaloneRenderHost {
  readonly #registry=new RenderGrantRegistry();readonly #pool:RenderWindowPool;
@@ -29,7 +38,7 @@ export class StandaloneRenderHost {
    const job=this.#execute(request,grant,signal);this.#jobs.add(job);void job.finally(()=>this.#jobs.delete(job)).catch(()=>{});return job;
   }});
  }
- async available(){try{await access(this.options.executablePath);await Promise.all(["host.js","host.css","index.html"].map(name=>access(`${this.options.assetsRoot}/${name}`)));return true;}catch{return false;}}
+ available(){return standaloneRenderAvailable(this.options);}
  async render(raw:RenderRequestedPayload,signal:AbortSignal){
   if(this.#closed)throw Error("render_host_closed");
   const {request,grant_scope:scope}=renderRequestedPayloadSchema.parse(raw);

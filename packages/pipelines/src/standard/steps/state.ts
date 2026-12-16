@@ -208,6 +208,18 @@ export function parseStandardInitializedContext(
   runtime: Pick<PipelineStepRuntime, "taskId">,
 ): StandardInitializedContext {
   const context = parseStandardSetupContext(value);
+  // Older implicit no-visual plans saved an unused image placeholder. Only
+  // normalize matching, unproduced frames on this parsed copy of the checkpoint.
+  if (!context.input.authoring && "mode" in context.input.visual && context.storyboard) {
+    for (const frame of context.storyboard.frames) {
+      if (frame.media_type === "image" && frame.image_prompt !== null &&
+          frame.image_prompt === context.visual_prompts[frame.index]) {
+        frame.media_type = null;
+        frame.image_prompt = null;
+        context.visual_prompts[frame.index] = null;
+      }
+    }
+  }
   const storyboard = requirePlanningCorrelation(
     context,
     runtime,

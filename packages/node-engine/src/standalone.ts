@@ -3,10 +3,11 @@ import {ManagedAssetStorage} from "./internal/shared/managed-asset-storage.js";
 import {NativeCreationFileReferences} from "./internal/main/creation-file-references.js";
 import {NativeSourceClient} from "./internal/native-fs-guard/source-client.js";
 import {initializeNativeGlobalWorkspace} from "@onepix/persistence";
-import {randomUUID,createHash} from "node:crypto";
+import {randomUUID} from "node:crypto";
 import {dirname,isAbsolute,normalize} from "node:path";
 import {z} from "zod";
-import {creationCliSchemas,type CreationCliHost,type CreationCliRequest} from "@onepix/agent-execution";
+import type { CreationCliHost, CreationCliRequest } from "@onepix/agent-execution";
+import { cliCapabilities } from "./cli-capabilities.js";
 import {creationCliProgress,creationCliStatus} from "./cli-status.js";
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
 import {createCliWorkspace} from "./cli-workspace.js";
@@ -176,14 +177,9 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
    };
    const done = (value: TaskSessionDetailViewV1, planningUserEventId?: string) => settled(value.task_session_id, planningUserEventId);
    switch(command.command){
-    case "capabilities":{
-     const renderAvailable=renderer?await renderer.available():false;
-     const items=Object.keys(creationCliSchemas).map(name=>({id:name,version:"1.0.0",availability:"ready"}));
-     const ports=[{id:"host.render",version:"1.0.0",availability:renderAvailable?"ready":"unavailable"},{id:"host.credentials",version:"1.0.0",availability:credentials?"ready":"unavailable"},{id:"host.browser-research",version:"1.0.0",availability:"unavailable"},{id:"host.external-search",version:"1.0.0",availability:"unavailable"}];
-     const catalog=[...items,...ports],digest=createHash("sha256").update(JSON.stringify(catalog)).digest("hex");
-     let offset=0;if(command.input.cursor){const match=new RegExp(`^${digest}:([0-9]+)$`).exec(command.input.cursor);if(!match)throw Object.assign(Error("catalog_changed"),{code:"REVISION_CONFLICT"});offset=Number(match[1]);if(!Number.isSafeInteger(offset)||offset>catalog.length)throw Error("catalog_cursor_invalid");}
-     const next=offset+command.input.limit;return {status:"ready",value:{items:catalog.slice(offset,next),catalog_digest:digest,...(next<catalog.length?{next_cursor:`${digest}:${next}`}:{})}};
-    }
+    case "capabilities": return cliCapabilities(command.input, {
+     render: renderer ? await renderer.available() : false, credentials: credentials !== undefined,
+    });
     case "projects": {
      const projects = await projectService().list();
      const search = command.input.search?.normalize("NFKC").toLowerCase();

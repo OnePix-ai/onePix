@@ -69,10 +69,10 @@ async function compiledDesktopExecutable(repo, outputRoot) {
   }
 }
 
-async function sourceRuntime(repo) {
+async function sourceRuntime(repo, useDesktop) {
   const appRoot = join(repo, "apps", "desktop");
   const outputRoot = join(appRoot, "out");
-  const desktop = await compiledDesktopExecutable(repo, outputRoot);
+  const desktop = useDesktop ? await compiledDesktopExecutable(repo, outputRoot) : undefined;
   return {
     mode: desktop ? "development" : "source",
     executable: desktop ?? process.execPath,
@@ -83,6 +83,42 @@ async function sourceRuntime(repo) {
     documentRuntimeRoot: join(outputRoot, "document-runtime"),
     renderAssetsRoot: desktop ? join(outputRoot, "agent-cli-runtime", "render-host") : join(repo, "packages", "node-engine", "dist", "render-host"),
   };
+}
+
+// These commands can dispatch provider work or check the encrypted desktop
+// credentials and renderer. Everything else uses the Node host.
+const desktopCommands = new Set([
+  "production-catalog", "preflight", "start", "generate", "approve", "new-intent",
+  "feedback", "continue", "resume", "confirm-review",
+]);
+
+async function needsDesktop([command, path]) {
+  if (command !== "create") return desktopCommands.has(command);
+  // An initial agent message starts planning. Leave validation and admission
+  // (including duplicate JSON keys) to the same CLI as every other command.
+  if (!path) return false;
+  try {
+    const info = await stat(path);
+    if (!info.isFile() || info.size > 4 * 1024 * 1024) return false;
+    const input = JSON.parse(await readFile(path, "utf8"));
+    return input?.kind === "agent" && input.request?.initial_message !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+async function selectRuntime(installed, repo, args) {
+  const desktop = await needsDesktop(args);
+  if (!installed) return sourceRuntime(await findRepository(repo), desktop);
+  if (desktop) return installed;
+  const nodeEntry = join(dirname(installed.renderAssetsRoot), "onepix-agent.mjs");
+  try {
+    await access(nodeEntry, constants.R_OK);
+  } catch {
+    if (installed.mode === "development") return sourceRuntime(await findRepository(installed.repositoryRoot), false);
+    throw new InvocationError("CLI_INSTALLATION_REQUIRED", "Update onePix and reinstall the CLI Skill from Settings.");
+  }
+  return { ...installed, executable: process.execPath, arguments: [nodeEntry] };
 }
 
 async function installedRuntime() {
@@ -175,6 +211,11 @@ async function chromiumPath(discover) {
 }
 
 async function runCli(runtime, args, credentialFd) {
+  if (runtime.arguments.at(-1) === "--onepix-agent" && process.platform === "darwin" &&
+      process.env.CODEX_SANDBOX === "seatbelt") {
+    throw new InvocationError("DESKTOP_SESSION_REQUIRED",
+      "This command needs a macOS desktop session with window service access. Run it from onePix or an authorized desktop session.");
+  }
   if (runtime.mode !== "source") {
     try { await access(runtime.executable, constants.X_OK); }
     catch { throw new InvocationError("CLI_INSTALLATION_REQUIRED", "Open onePix Settings → CLI Skill and reinstall the Skill for the current installation."); }
@@ -197,7 +238,10 @@ async function runCli(runtime, args, credentialFd) {
   process.on("SIGTERM", terminate);
   return new Promise((resolveExit, reject) => {
     child.once("error", reject);
-    child.once("close", code => resolveExit(code));
+    child.once("close", (code, signal) => {
+      if (code === null) output("unknown", { error: "CLI_PROCESS_INTERRUPTED", signal });
+      resolveExit(code ?? 13);
+    });
   }).finally(() => {
     process.off("SIGINT", interrupt);
     process.off("SIGTERM", terminate);
@@ -209,9 +253,9 @@ async function execute() {
   const installed = await installedRuntime();
   const dataRoot = flags.get("--data-root") ?? installed?.onePixRoot;
   if (args[0] === "models") return listModels(await resolveDataRoot(dataRoot), args.slice(1));
-  const runtime = installed ?? await sourceRuntime(await findRepository(flags.get("--repo") ?? process.env.ONEPIX_REPO));
   const requestIndex = args[0] === "validate" ? 2 : 1;
   if (args[requestIndex]) args[requestIndex] = resolve(args[requestIndex]);
+  const runtime = await selectRuntime(installed, flags.get("--repo") ?? process.env.ONEPIX_REPO, args);
   if (args[0] === "validate") return runCli(runtime, args);
 
   const onePixRoot = await resolveDataRoot(dataRoot);
@@ -248,11 +292,7 @@ async function execute() {
 }
 
 try {
-  const code = await execute();
-  if (code === null) {
-    output("unknown", { error: "CLI_PROCESS_INTERRUPTED" });
-  }
-  process.exitCode = code ?? 13;
+  process.exitCode = await execute();
 } catch (error) {
   const known = error instanceof InvocationError;
   const code = known ? error.exitCode : 5;

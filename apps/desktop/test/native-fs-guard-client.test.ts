@@ -378,6 +378,22 @@ describe("native filesystem guard protocol", () => {
     expect(read).toHaveBeenCalledOnce();
   });
 
+  it("waits for a competing publisher before streaming or acknowledging any bytes", async () => {
+    let starts = 0;
+    const target = await client({ invocation: () => {
+      testSpawn.modeArgv = ++starts === 1 ? ["busy-publication"] : [];
+    } });
+    const read = vi.fn(async () => bytes);
+    const acknowledge = vi.fn(async () => undefined);
+    const afterLeaseAcquired = vi.fn(async () => undefined);
+    await expect(target.publish({ ...publishRequest(), afterLeaseAcquired }, artifacts(read), acknowledge))
+      .resolves.toMatchObject({ status: "committed", attemptId: "attempt-a" });
+    expect(starts).toBe(2);
+    expect(afterLeaseAcquired).toHaveBeenCalledOnce();
+    expect(read).toHaveBeenCalledOnce();
+    expect(acknowledge).toHaveBeenCalledOnce();
+  });
+
   it("streams the exact publish frame sequence and acknowledges only after exit", async () => {
     const invocations: TestSpawnCall[] = [];
     const target = await client({ invocation: (value) => invocations.push(value) });

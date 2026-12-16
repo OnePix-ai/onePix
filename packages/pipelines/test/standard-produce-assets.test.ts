@@ -742,6 +742,34 @@ function deferred() {
 }
 
 describe("Standard produce_assets", () => {
+  it.each([false, true])("uses local graphics and keeps speech for visual:none without authoring (saved image placeholder: %s)", async saved => {
+    const base = contextFixture({ category: "static", frameCount: 1 });
+    const { authoring: _omitted, ...input } = base.input;
+    const { services, runtime, resolveRequests } = createHarness();
+    const context = standardContextSchema.parse({
+      ...base,
+      input: { ...input, visual: { mode: "none", min_prompt_words: 30, max_prompt_words: 60 } },
+      storyboard: null,
+    });
+    const signal = new AbortController().signal;
+    const planned = saved ? { ...context, visual_prompts: ["Unused image description"] }
+      : await planVisuals(context, services, signal);
+    const initialized = await initializeStoryboard(planned, {
+      clock: { now: () => new Date("2026-07-26T09:10:11.000Z") }, taskId,
+    });
+    const checkpoint = saved ? { ...initialized, storyboard: { ...initialized.storyboard!,
+      frames: initialized.storyboard!.frames.map(frame => ({ ...frame, media_type: "image" as const })),
+    } } : initialized;
+    const result = await produceAssets(checkpoint, services, signal, runtime);
+    expect(resolveRequests.map(request => request.media_kind)).toEqual(["audio"]);
+    expect(result.storyboard?.frames[0]).toMatchObject({
+      media_type: null, image_prompt: null, audio_path: "frames/0/speech.wav",
+      composed_image_path: "frames/0/composed.png",
+    });
+    expect(result.visual_prompts).toEqual([null]);
+    if (saved) expect(checkpoint.storyboard?.frames[0]?.media_type).toBe("image");
+  });
+
   it.each(["static", "image", "video"] as const)("retains work title for %s visuals without baking text or segments", async category => {
     const base=contextFixture({category,frameCount:1}),harness=createHarness();
     const context=await initializeStoryboard(standardContextSchema.parse({...base,storyboard:null,title:"赤壁赋"}),{clock:{now:()=>new Date("2026-07-26T09:10:11.000Z")},taskId});
