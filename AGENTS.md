@@ -21,6 +21,7 @@ The legacy source implementation maintained outside this repository remains read
 
 ## Product Experience Constraints
 
+- Except for the Settings page, keep user-facing capabilities in sync across the UI and CLI. A human using the UI and a third-party Agent using the CLI must be able to perform the same operations with the same scope, permissions, validation, versioning, outcomes and recovery rules. Share the application services. Ship corresponding CLI commands, Skill documentation and parity tests with UI changes. Represent dialogs and visual controls through explicit inputs and structured results.
 - Build on the existing page navigation, layout, and short interaction paths. Add necessary controls, previews, and status within current surfaces; do not make major layout changes or relocate the styles, knowledge, skills, and settings entries.
 - Preserve one-click video creation and the existing plan-review-approve-execute-pipeline path. Interactive creation with stage previews and repeated feedback is an additional workflow, not a replacement for those capabilities.
 - Keep one-click creation free of mandatory plan or stage review. Once a plan is approved, execute within its authorized scope without adding mandatory stage confirmations. Interactive creation follows its selected stage review policy.

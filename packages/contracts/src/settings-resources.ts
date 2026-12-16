@@ -8,6 +8,7 @@ import { stylePreviewCaseSchema, styleSourceBodySchema } from "@onepix/domain";
 import { skillBundlePathV2Schema } from "@onepix/skills";
 import { historyMediaDescriptorSchema } from "./history-utility.js";
 import { historyMediaRefSchema } from "./history.js";
+export { skillResourceBodySchema as settingsSkillBodySchema, skillBundlePathV2Schema as settingsSkillPathSchema };
 const resourceKind = z.enum(["knowledge", "skill", "style"]);
 const revision = z.number().int().safe().nonnegative();
 const identity = resourceIdentitySchema.extend({

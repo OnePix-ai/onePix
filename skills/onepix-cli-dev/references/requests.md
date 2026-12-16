@@ -1,6 +1,6 @@
 # onePix CLI requests
 
-The launcher takes one JSON request file per command. `capabilities`, `projects`, `tasks`, and `production-catalog` can run without a file. `validate <command> <request.json>` checks the command envelope. Use `preflight` for installed production requirements.
+The launcher takes one JSON request file per command. `capabilities`, `projects`, `tasks`, `asset-scopes` and `production-catalog` can run without a file. `validate <command> [request.json]` checks the command envelope. Use `preflight` for installed production requirements.
 
 ## Projects and new Agent tasks
 
@@ -51,3 +51,74 @@ For an existing Agent task, use `inspect` to read the current composition and re
 The installed and compiled desktop CLI reads the same local provider settings and encrypted credentials as onePix. Task requests carry model IDs and settings. Resolve missing authentication through **onePix → Settings → Providers**.
 
 The standalone Node runtime and separate development data roots support an explicitly supplied local credential envelope via an inherited descriptor. See `packages/node-engine/src/credentials.ts` in a developer checkout for the envelope contract.
+
+## Libraries
+
+All library requests use `schema_version: 1`. Supply `scope` as `{"kind":"global"}` or `{"kind":"project","project_id":"…"}` from `projects`. Resource writes require a stable `operation_id`. Generate a fresh random ID per intended change, then keep it with the original JSON for retries. Use `resource_operation_` and 32 lowercase hex digits for knowledge or skills, and `material_operation_` with 32 lowercase hex digits for assets. File paths are explicit absolute paths on this machine. On Windows escape backslashes in JSON. Use `validate` for offline request checks before dispatch.
+
+### Assets
+
+| Command | Request fields in addition to the envelope |
+| --- | --- |
+| `asset-scopes` | No file required. Lists recorded asset project IDs. Also use `projects` to discover newly registered projects. |
+| `asset-list` | Optional `filter` with `query`, `kind` (all, image, audio, video, document, subject), `source` (all, manual, imported, task), `page_size` (1–100) and optional `cursor`. |
+| `asset-read`, `asset-manifest` | Exact `version` copied from a row. The detail includes history, current version, file status and available text. The manifest lists package entries without exposing managed directories. |
+| `asset-preview`, `asset-read-file` | Exact `version`, optional `entry_id`, byte `offset` and `limit` (1–1048576). Preview is for supported media. File reads also handle documents and other declared entries. Use `data_base64` and `next_offset` until null. |
+| `asset-create`, `asset-import` | `operation_id`, `name`, `description` and either `text` for create or `path` for import. |
+| `asset-edit` | `operation_id`, exact `version`, `name`, `description`. Optionally include one replacement, `text` or `path`. Omit both to preserve the content. |
+| `asset-delete-impact`, `asset-delete` | Check `asset_id` first. Inspect dependencies and blocking tasks. Delete only with the user's authorization, `operation_id` and the exact approved `version`. A later reference may block the delete. |
+| `asset-operation` | `operation_id` to check the original save or deletion. |
+
+An `asset-create` request can look like this.
+
+```json
+{"schema_version":1,"scope":{"kind":"global"},"operation_id":"material_operation_24bc8b8097e44f3494849b7905f9c4ef","name":"Opening","description":"Draft","text":"First shot"}
+```
+
+### Knowledge and skills
+
+Use this request for `knowledge-collections` or `skill-list`. Both accept optional `query`, `lifecycle` (live, trashed, all), `origin`, `updated_after` and `cursor`. Pass `page.next_cursor` back with the original filters. `knowledge-documents` requires the selected `collection_id` as well.
+
+```json
+{"schema_version":1,"scope":{"kind":"global"}}
+```
+
+| Command | Additional fields |
+| --- | --- |
+| `knowledge-get`, `skill-get` | `id` to inspect `descriptor`, including available operations, current `ref`, `state_revision`, validation and `status.effective_ref`. |
+| `knowledge-read`, `skill-read` | Exact `ref`, optional byte `offset` and `limit` (4–65536). Reassemble `page.text` before parsing the body JSON. |
+| `knowledge-read-section`, `skill-read-file` | Same pagination with `section_id` or bundle-relative `path` respectively. |
+| `knowledge-history`, `skill-history` | `id` and optional `cursor`. Use exact revisions from the result. |
+| `knowledge-collection-save`, `knowledge-document-save`, `skill-save` | `operation_id`, `id`, `fields` and `expected_revision` (null to create). Add `description` for a collection, `collection_ref` and `text` for a document, or the full editor `body` for a skill. Preserve fields outside the requested change. |
+| `knowledge-import` | `operation_id`, `collection_ref` and `path` to nonempty UTF-8 .txt, .md, .srt or .vtt up to 256 KiB. Use the exact effective reference of the selected user-owned collection in this scope. |
+| `skill-import`, `skill-export` | Import with `operation_id` and `path` to a .zip or .skill package up to 6 MiB. Export with `ref` and a destination `path` in an existing directory. The exporter verifies bytes and uses a create-only hard link. An identical file succeeds, a different file is preserved. |
+| `knowledge-clone`, `skill-clone` | `operation_id`, a new `id` and an exact `source` reference. |
+| `knowledge-validate`, `knowledge-rebuild`, `skill-validate` | State change fields below. Validate a saved candidate. Rebuild the index for a validated document when required. Skill validation may use a configured model and the desktop credential store. |
+| `knowledge-enable`, `skill-enable` | State change fields plus `enabled` (true or false). |
+| `knowledge-trash`, `skill-trash`, `knowledge-restore`, `skill-restore` | State change fields. Use lifecycle `trashed` to find recoverable items. |
+| `knowledge-restore-version`, `skill-restore-version` | State change fields and exact historical `source` for the same resource. |
+| `knowledge-get-default`, `skill-get-default`, `knowledge-set-default`, `skill-set-default` | Get the binding first. Set with `operation_id`, the binding's `expected_revision` (null if absent), and `target` as an effective ref or null to clear. |
+| `knowledge-prepare` | `operation_id`, `ref` of a protected built-in knowledge resource requiring preparation. |
+| `skill-effect`, `skill-effect-status`, `skill-cancel` | Find the current validation by `id`, then query by `effect_operation_id`. Cancel with the same `effect_operation_id` and a new `operation_id`. |
+| `knowledge-operation`, `skill-operation` | `operation_id` to look up durable owner commits for saves, imports and state changes. For validation progress and cancellation use the skill effect commands. |
+| `library-changes` | `after_revision` of the resource catalog and optional `cursor`. |
+
+State changes require `operation_id`, `id`, `expected_revision` from `descriptor.ref.revision` and `expected_state_revision` from `descriptor.state_revision`. These revisions can differ. A saved candidate can be unverified or superseded. Check `status.effective_ref` before selecting a resource in a task. An existing task's pinned revision stays fixed.
+
+Create a collection with `knowledge-collection-save`, then get and validate it. Read it again and copy `descriptor.status.effective_ref` into the import request, replacing the illustrative reference below.
+
+```json
+{"schema_version":1,"scope":{"kind":"global"},"operation_id":"resource_operation_f05b05104abb448f94b88761ee4715ec","id":"notes","fields":{"name":"Notes","summary":"","applicability":{"stages":[],"tags":[],"languages":[],"condition":""}},"expected_revision":null,"description":"Source notes"}
+```
+
+```json
+{"schema_version":1,"scope":{"kind":"global"},"operation_id":"resource_operation_906f3f098695417cbc9bf425365740d2","collection_ref":{"scope":{"kind":"global"},"kind":"knowledge","id":"notes","revision":0,"digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"path":"/absolute/notes.md"}
+```
+
+### Recover a library operation
+
+- Exit 3 means conflict. A revision conflict includes `current` when it can be read safely. Re-read the current version. Reapply only non-overlapping edits using fresh revisions and a new ID. Resolve competing edits with the user. Keep a conflicting export destination intact.
+- After validation or index rebuilding, inspect the completion receipt. If the result is failed or still pending, use the resource's get command to read validation or projection issues before deciding whether to retry.
+- Exit 12 indicates pending work. Exit 13 means the outcome is unknown. Check the original operation in its scope first, including after a restart. An absent receipt alone cannot prove no work was started. Keep the original request, file and ID together when retrying. Never silently change the selected collection or submit the same change under a new ID.
+- For `COLLECTION_UNAVAILABLE`, check the selected collection's lifecycle and effective version. Use a different target only when authorized. For protected content, clone to a new ID before editing.
+- `resources`, `resource-read` and `resource-resolve` remain the task-facing selection commands. The library commands operate on the local user's resources without giving the in-app planning model new permissions.

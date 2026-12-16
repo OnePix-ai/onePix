@@ -36,6 +36,11 @@ export interface ResourceVersionEffectGuard {
 export interface ResourceDigestPort {
   digest(value: unknown): Promise<string>;
 }
+/** Settlement is tied to the original immutable command, independent of the current library head. */
+export async function resourceSettlementDigest(digests: ResourceDigestPort, admission: ResourceIntentAdmission<unknown>) {
+  const { operation_id: parent, intent_digest, command_digest } = admission;
+  return sha256Schema.parse(await digests.digest({ parent, intent_digest, command_digest }));
+}
 export interface ResourceMutationOutcome {
   readonly receipt: ResourceCommitReceipt;
   readonly settlement: "not_required" | "pending" | "settled" | "superseded";
@@ -284,7 +289,7 @@ export class TypedResourceOwner<T> {
       const receipt = await this.#lookupReceipt(context, admission);
       if (!receipt) return undefined;
       if (admission.command.action !== "validate" && admission.command.action !== "rebuild_projection") return { receipt, settlement: "not_required" };
-      const digest = await this.#settlementDigest(admission);
+      const digest = await resourceSettlementDigest(this.#deps.digests, admission);
       const completion = unwrapResource(await this.#deps.admissions.get(context, `resource_operation_settle_${digest}`, digest));
       if (completion) {
         const completed = await this.#lookupReceipt(context, completion);
@@ -312,9 +317,6 @@ export class TypedResourceOwner<T> {
     const receipt = snapshot(lookup.receipt, resourceCommitReceiptSchema);
     if (receipt.operation_id !== admission.operation_id || receipt.command_digest !== admission.command_digest) throw new ResourceOwnerError("operation_conflict", "Resource receipt names another original operation");
     return receipt;
-  }
-  #settlementDigest(admission: ResourceIntentAdmission<T>): Promise<string> {
-    return this.#digest({ parent: admission.operation_id, intent_digest: admission.intent_digest, command_digest: admission.command_digest });
   }
   async #digest(value: unknown): Promise<string> {
     return sha256Schema.parse(await this.#deps.digests.digest(value));
@@ -469,7 +471,7 @@ export class TypedResourceOwner<T> {
     const primary = admission.command.primary!;
     const pending = primary.state;
     const action = admission.command.action;
-    const settleDigest = await this.#settlementDigest(admission);
+    const settleDigest = await resourceSettlementDigest(this.#deps.digests, admission);
     const settlementContext: ResourceMutationContext = {
       ...context,
       operation_id: `resource_operation_settle_${settleDigest}`,

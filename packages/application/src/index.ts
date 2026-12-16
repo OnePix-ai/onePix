@@ -272,7 +272,7 @@ export {
   type ResourceAttachmentStore,
 } from "./resources/attachments.js";
 export { createResourceIntentAdmissionSchema, type ResourceMutationContext, type ResourceIntentAdmission, type ResourceIntentAdmissionInput, type ResourceIntentAdmissionStore } from "./resources/admissions.js";
-export { TypedResourceOwner, ResourceOwnerError, requireOwnerScope, unwrapResource, type ResourceDigestPort, type ResourceMutationOutcome, type ResourceValidationOutcome, type ResourceProjectionOutcome, type TypedResourceOwnerPolicy, type TypedResourceOwnerDependencies } from "./resources/owner-service.js";
+export { TypedResourceOwner, ResourceOwnerError, requireOwnerScope, unwrapResource, resourceSettlementDigest, type ResourceDigestPort, type ResourceMutationOutcome, type ResourceValidationOutcome, type ResourceProjectionOutcome, type TypedResourceOwnerPolicy, type TypedResourceOwnerDependencies } from "./resources/owner-service.js";
 export { snapshotResourceOwnerInput, snapshotResourceAccessContext, resourceOwnerResult } from "./resources/owner-service.js";
 export { readStyleDependencies, readStyleSceneSources } from "./resources/style-resolution.js";
 export { summarizeStyleExecution,styleLocalEffectsReportSchema, type StyleLocalEffectsReport, resolvedStylePlanSchema, styleEffectSchema, buildResolvedStylePlan, compileStylePrompt, stylePlanComponents, applyResolvedStylePlan, pinnedStyleSelection, resolvedStyleResourceBindings, StyleEffectUnavailable, type ResolvedStylePlanV1 } from "./creation/resolved-style-plan.js";

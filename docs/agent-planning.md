@@ -221,6 +221,15 @@ Supported names include `projects`, `tasks`, `files`, `file-reference`,
 with `schema_version: 1`, `cursor` and `limit` (1–100). Resource reads are paged;
 resolve still enforces current resource validity.
 
+The CLI also manages the asset, knowledge and skill libraries without a task.
+See the [library request reference](../skills/onepix-cli-dev/references/requests.md#libraries).
+The desktop event adapter and CLI share `DesktopTaskResourceService`, including the
+user's workspace checks, typed resource owners, validation and material lifecycle.
+Keep non-Settings UI features and CLI operations in sync. Update the request
+reference, command schemas and [library parity tests](../packages/agent-execution/test/cli-library-parity.test.ts)
+when adding a library action. File selectors become explicit paths and a material
+folder is represented by the exact publication manifest and verified file reads.
+
 The versioned installation specifies absolute `onePixRoot`, `resourcesRoot`,
 `nativeFsGuardResourcesRoot`, `repositoryRoot`, `documentRuntimeRoot` and
 `executionMode`. The packaged and development desktop CLI use the same hidden

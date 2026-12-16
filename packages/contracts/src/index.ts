@@ -383,7 +383,7 @@ export {
 } from "./utility.js";
 
 export { skillArchiveMaxBytes, taskResourceTargetSchema, taskResourceListSchema, taskResourceResolveSchema, taskResourceReadSchema, taskResourceImportSchema, taskResourceResultSchema, taskResourceInputSchema, taskResourceUtilityCommandSchema, taskResourceUtilityEventSchema, type TaskResourceTarget, type TaskResourceInput, type TaskResourceResult } from "./task-resources.js";
-export { skillTrialStatusSchema, type SkillTrialStatus, settingsResourceRequestSchema, settingsResourceActionSchema, settingsResourceValueSchema, isSettingsResourceMutation, type SettingsResourceRequest, type SettingsResourceAction, type SettingsResourceValue } from "./settings-resources.js";
+export { skillTrialStatusSchema, type SkillTrialStatus, settingsSkillBodySchema, settingsSkillPathSchema, settingsResourceRequestSchema, settingsResourceActionSchema, settingsResourceValueSchema, isSettingsResourceMutation, type SettingsResourceRequest, type SettingsResourceAction, type SettingsResourceValue } from "./settings-resources.js";
 
 export { workspaceGrantViewSchema, workspaceFilesChangedSchema, type WorkspaceGrantViewV1 } from "./workspace-ui.js";
 

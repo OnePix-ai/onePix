@@ -13,12 +13,14 @@ import {
 } from "@onepix/contracts";
 import { creationCliProductionSchemas } from "./cli-production.js";
 import { creationCliWorkspaceSchemas } from "./cli-workspace.js";
+import { creationCliLibrarySchemas, libraryConflictCurrent } from "./cli-library.js";
 const MAX_BYTES=4*1024*1024;
-const page=z.object({schema_version:z.literal(1),cursor:z.string().min(1).max(512).optional(),limit:z.number().int().min(1).max(100).default(50)}).strict();
-const pathlessCommands = new Set<string>(["capabilities", "projects", "tasks", "production-catalog"]);
+const page=z.object({schema_version:z.literal(1),cursor:z.string().min(1).max(512).optional(),limit:z.number().int().min(1).max(100).default(100)}).strict();
+const pathlessCommands = new Set<string>(["capabilities", "projects", "tasks", "production-catalog", "asset-scopes"]);
 export const creationCliSchemas={
   ...creationCliProductionSchemas,
   ...creationCliWorkspaceSchemas,
+  ...creationCliLibrarySchemas,
   capabilities:page,
   projects:z.object({schema_version:z.literal(1),search:z.string().trim().min(1).max(160).optional()}).strict(),
   tasks:taskSessionListRequestSchema,
@@ -50,6 +52,9 @@ export const creationCliSchemas={
 } as const;
 export type CreationCliCommand=keyof typeof creationCliSchemas;
 export type CreationCliRequest={ [K in CreationCliCommand]:{command:K;input:z.infer<(typeof creationCliSchemas)[K]>} }[CreationCliCommand];
+export function isCliLibraryRequest(request: CreationCliRequest): request is Extract<CreationCliRequest, { command: keyof typeof creationCliLibrarySchemas }> {
+  return Object.hasOwn(creationCliLibrarySchemas, request.command);
+}
 export interface AgentCliIo {
   readonly readText:(path:string,maxBytes:number)=>Promise<string>;
   readonly stdout:(value:string)=>void;
@@ -69,7 +74,7 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
     const validate=args[0]==="validate",command=args[validate?1:0];
     if(!command||!Object.hasOwn(creationCliSchemas,command))throw Error();
     const path=args[validate?2:1];
-    if(args.length!==(validate?3:path?2:1)||(!path&&!pathlessCommands.has(command)))throw Error();
+    if(args.length!==(validate?2:1)+(path?1:0)||(!path&&!pathlessCommands.has(command)))throw Error();
     const text=path?await io.readText(path,MAX_BYTES):'{"schema_version":1}';
     if(new TextEncoder().encode(text).byteLength>MAX_BYTES)throw Error();
     const input=creationCliSchemas[command as CreationCliCommand].parse(parseWithoutDuplicateKeys(text,false));
@@ -88,6 +93,24 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
     if (signal?.aborted || code === "NATIVE_FS_GUARD_EXECUTION_LOST") {
       output("unknown", { command: request.command, error: "OBSERVATION_INTERRUPTED" });
       return codes.unknown;
+    }
+    if (isCliLibraryRequest(request)) {
+      if (["LIBRARY_DESTINATION_EXISTS", "LIBRARY_FILE_CHANGED", "REVISION_CONFLICT", "OPERATION_CONFLICT", "NAME_CONFLICT", "DEPENDENCY_CONFLICT"].includes(code)) {
+        const current = code === "REVISION_CONFLICT" && error instanceof Error && "current" in error
+          ? libraryConflictCurrent.safeParse(error.current) : undefined;
+        output("conflict", { command: request.command, error: code, ...(current?.success ? { current: current.data } : {}) });
+        return 3;
+      }
+      if (["LIBRARY_FILE_INVALID", "LIBRARY_FILE_UNAVAILABLE", "COLLECTION_UNAVAILABLE", "IMPORT_SOURCE_INVALID",
+        "INVALID_ARCHIVE", "SCOPE_DENIED", "VALIDATION_FAILED", "PROTECTED_RESOURCE", "NOT_FOUND",
+        "CURSOR_INVALID", "CURSOR_EXPIRED", "UNSUPPORTED_CAPABILITY"].includes(code)) {
+        output("failed", { command: request.command, error: code });
+        return codes.failed;
+      }
+      if (code === "RECOVERY_REQUIRED") {
+        output("unknown", { command: request.command, error: code });
+        return codes.unknown;
+      }
     }
     if (code === "SKILL_SELECTION_UNAVAILABLE") {
       output("failed", {
