@@ -253,3 +253,13 @@ it("applies the Qwen asset-video preflight ceiling and consent to externally sta
     expect(await check(17*1024*1024,"video/webm")).toEqual(["ASSET_MEDIA_TYPE"]);
   } finally { await rm(configRoot,{recursive:true,force:true}); }
 });
+
+it("explains the host credential boundary without exposing provider details", async()=>{
+ const {options,request}=fixture();
+ const {credentials:_,...node}=options;
+ const outcome=await createCliProductionPorts(node).preflight(request);
+ expect(outcome).toMatchObject({status:"failed",value:{issues:[expect.objectContaining({
+   code:"CREDENTIAL_UNAVAILABLE",detail:expect.stringContaining("desktop")
+ })]}});
+ expect(JSON.stringify(outcome)).not.toContain("private.invalid");
+});

@@ -9,7 +9,9 @@ import {z} from "zod";
 import { isCliLibraryRequest, type CreationCliHost, type CreationCliRequest } from "@onepix/agent-execution";
 import { executeCliLibrary, libraryTarget } from "./cli-library.js";
 import { createCliMaterialFiles } from "./cli-library-files.js";
-import { cliCapabilities } from "./cli-capabilities.js";
+import { checkDirectReplay, directVideoObservation } from "./cli-recovery.js";
+import { measureCliVideo } from "./cli-media.js";
+import { cliCapabilities, describeCliHost } from "./cli-capabilities.js";
 import {creationCliProgress,creationCliStatus} from "./cli-status.js";
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
 import {createCliWorkspace} from "./cli-workspace.js";
@@ -94,6 +96,8 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  const credentials = options.credentials ?? (
   desktopStorage === undefined ? undefined : createStoredProviderCredentials(layout.configRoot, desktopStorage)
  );
+ const diagnostics=describeCliHost(installation.executionMode, !!options.desktopCredentialStorage,
+   options.credentials ? "descriptor" : desktopStorage ? "desktop" : "unavailable");
  const host=await createNodeCreationHost({installation,availableResearch:false,deferPackagedKnowledge:true,events:{postMessage(){}},...(startupSignal ? { startupSignal } : {}),async adapters(context){
   const {FsProjectRepository}=await import("@onepix/persistence");
   const projects=new FsProjectRepository(layout.projectsRoot),documents=new FileDocumentStore(layout.agentRoot);
@@ -162,9 +166,12 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  const production = () => createCliProductionPorts({
   host, credentials, canRender: () => renderer?.available() ?? Promise.resolve(false),
  });
- const cliWorkspace = createCliWorkspace({temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host});
+ const cliWorkspace = createCliWorkspace({measure:(source,record,signal)=>measureCliVideo(layout.mediaCacheRoot,host.resolveFfmpegRuntime,source,record,signal),temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host});
 
  return {
+  async lookupAdmission(task) {
+   return (await host.creationEntry.originalAdmission(task))?.task_session_id;
+  },
   async execute(command:CreationCliRequest,sourceSignal?:AbortSignal){
    sourceSignal?.throwIfAborted();
    // Observation never becomes authority to cancel an accepted command.
@@ -187,10 +194,31 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     return detailResult(planningUserEventId ? await completeStandaloneCreationAction(read, startPlan, planningUserEventId) : await read());
    };
    const done = (value: TaskSessionDetailViewV1, planningUserEventId?: string) => settled(value.task_session_id, planningUserEventId);
+   const observe = async (command:Extract<CreationCliRequest,{command:"inspect"|"status"}>) => {
+     const {input}=command;
+     const task="task_id" in input ? input.task_id : undefined;
+     const lookup="task_session_id" in input ? input : await (async()=>{
+       const {task_id,...page}=input;
+       const admission=await host.creationEntry.originalAdmission(task_id);
+       if(admission)return {...page,task_session_id:admission.task_session_id};
+     })();
+     if(!lookup)return {status:"unknown" as const,value:{task_id:task,admission:"unknown",next_action:"reconcile",automatic_retry:false}};
+     const {status,value}=await detailResult(await service.get(command.command==="status" ? {...lookup,conversation_page_size:1}:lookup,signal));
+     const run=task ? value.runs.find(item=>item.task_id===task) : value.runs.find(item=>item.selected) ?? value.runs.at(-1);
+     const failure = (status === "failed" || status === "unknown") && run?.status === "failed"
+      ? (await host.taskStore.loadRun(run.task_id))?.error?.code
+      : undefined;
+     const direct=await directVideoObservation(host,value,signal,task);
+     const progress={...creationCliProgress(value,status,failure),...(task?{task_id:task}:{}),...direct};
+     return {status,value:command.command==="status"?progress:{...value,progress}};
+    };
    switch(command.command){
-    case "capabilities": return cliCapabilities(command.input, {
-     render: renderer ? await renderer.available() : false, credentials: credentials !== undefined,
-    });
+    case "capabilities": {
+     const catalog = cliCapabilities(command.input, {
+       render: renderer ? await renderer.available() : false, credentials: credentials !== undefined,
+     });
+     return {...catalog,value:{...catalog.value,host:diagnostics}};
+    }
     case "projects": {
      const projects = await projectService().list();
      const search = command.input.search?.normalize("NFKC").toLowerCase();
@@ -200,19 +228,14 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     }
     case "tasks": return {status:"ready",value:await service.list(command.input,signal)};
     case "production-catalog": return production().catalog(command.input,sourceSignal);
-    case "preflight": return production().preflight(command.input,sourceSignal);
-    case "files": case "file-reference": case "artifacts": case "artifact-preview": case "export":
-     return cliWorkspace.execute(command, command.command === "file-reference" || command.command === "export"
-      ? signal : sourceSignal ?? signal);
-    case "inspect":return detailResult(await service.get(command.input,signal));
-    case "status": {
-     const { status, value } = await detailResult(await service.get({ ...command.input, conversation_page_size: 1 },signal));
-     const run = value.runs.find(item => item.selected) ?? value.runs.at(-1);
-     const failure = (status === "failed" || status === "unknown") && run?.status === "failed"
-      ? (await host.taskStore.loadRun(run.task_id))?.error?.code
-      : undefined;
-     return {status,value:creationCliProgress(value,status,failure)};
+    case "preflight": {
+     const result = await production().preflight(command.input,sourceSignal);
+     return {...result,value:{...result.value,host:diagnostics}};
     }
+    case "files": case "file-references": case "file-reference": case "artifacts": case "artifact-preview": case "export":
+     return cliWorkspace.execute(command, command.command === "file-reference" || command.command === "file-references" || command.command === "export"
+      ? signal : sourceSignal ?? signal);
+    case "inspect": case "status": return observe(command);
     case "register-root":{
      const project=projectService(absolute.parse(command.input.path));
      const selected=await project.pickFolder();if(!selected)throw unavailable();return{status:"ready",value:await project.create(selected.selection_id,command.input.display_name)};
@@ -234,12 +257,18 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      if(task_session_id){const session=await service.get({schema_version:1,task_session_id},signal);if(session.output_policy!==workspace.output_policy||session.project_id!==workspace.project_id)throw Object.assign(Error("workspace_conflict"),{code:"REVISION_CONFLICT"});}
      const prior=await host.creationEntry.originalAdmission(task_id);
      const request=canonicalCliStartRequest(input,prior && !("kind" in prior.request)?prior.request:undefined);
+     if(prior && request.pipeline_id==="image-to-video"){
+      checkDirectReplay(prior,request,task_session_id,workspace);
+      return observe({command:"inspect",input:{schema_version:1,task_id}});
+     }
      await host.creationEntry.start(task_id,request,task_session_id,{
       signal,prepare:()=>cliWorkspace.prepareTaskWorkspace(task_id,workspace),
       ...(creation_authorization === undefined ? {} : { creation_authorization }),
      });
      const admission=await host.creationEntry.originalAdmission(task_id);if(!admission)throw Error("creation_original_operation_unavailable");
-     return settled(admission.task_session_id);
+     if(request.pipeline_id!=="image-to-video")return settled(admission.task_session_id);
+     await host.settleOwnedWork();
+     return observe({command:"inspect",input:{schema_version:1,task_id}});
     }
     case "generate":{
      const task=await service.get({schema_version:1,task_session_id:command.input.task_session_id},signal);
@@ -256,9 +285,19 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "resume": {
      const {task_id,task_session_id} = command.input;
      const admission = await host.creationEntry.originalAdmission(task_id);
-     if(admission?.task_session_id!==task_session_id)throw Object.assign(Error("admission_owner_mismatch"),{code:"REVISION_CONFLICT"});
-     await host.creationEntry.resume(task_id,task_session_id);
-     return settled(task_session_id);
+     if (!admission || admission.source.kind!=="direct" || "kind" in admission.request ||
+         admission.request.pipeline_id!=="image-to-video" || admission.series_parent || admission.batch_parent) {
+      await host.creationEntry.resume(task_id,task_session_id);
+      return settled(task_session_id);
+     }
+     if(admission.task_session_id!==task_session_id)throw Object.assign(Error("admission_owner_mismatch"),{code:"REVISION_CONFLICT"});
+     const current=await service.get({schema_version:1,task_session_id,conversation_page_size:1},signal);
+     const observation=await directVideoObservation(host,current,signal,task_id);
+     if(observation?.next_action==="resume"){
+      await host.creationEntry.resume(task_id,task_session_id);
+      await host.settleOwnedWork();
+     }
+     return observe({command:"inspect",input:{schema_version:1,task_id}});
     }
     case "edit":return done(await service.creationEdit(command.input,signal));
     case "undo":return done(await service.creationUndo(command.input,signal));

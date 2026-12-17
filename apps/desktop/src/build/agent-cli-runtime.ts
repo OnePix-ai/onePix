@@ -30,6 +30,7 @@ export function agentCliRuntimeAssets(repositoryRoot: string, output: string) {
         // Bundle the same CLI and defer the optional browser driver until render.
         build({
           absWorkingDir: repositoryRoot,
+          define: { __ONEPIX_CLI_BUILD_VERSION__: JSON.stringify(engineRequire(join(repositoryRoot, "package.json")).version) },
           entryPoints: ["scripts/onepix-agent.mjs"],
           // Keep each module within the package scanner's 4 MiB limit. Place
           // chunks beside the entry so the relative Playwright path still works.

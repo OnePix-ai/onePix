@@ -159,6 +159,7 @@ function rendererOutputLayout(): Plugin {
 export default defineConfig({
   main: {
     define: {
+      __ONEPIX_CLI_BUILD_VERSION__: JSON.stringify(JSON.parse(readFileSync(desktopPath("package.json"), "utf8")).version),
       __ONEPIX_UPDATE_SIGNATURE_POLICY__: JSON.stringify(updateSignaturePolicy),
       "process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"),
       "process.env.WS_NO_UTF_8_VALIDATE": JSON.stringify("1"),

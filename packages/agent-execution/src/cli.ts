@@ -25,8 +25,8 @@ export const creationCliSchemas={
   projects:z.object({schema_version:z.literal(1),search:z.string().trim().min(1).max(160).optional()}).strict(),
   tasks:taskSessionListRequestSchema,
   start:ipcContract[ipcChannels.taskStart].request,
-  inspect:taskSessionGetRequestSchema,
-  status:taskSessionGetRequestSchema.pick({schema_version:true,task_session_id:true}),
+  inspect:z.union([taskSessionGetRequestSchema, taskSessionGetRequestSchema.omit({task_session_id:true}).extend({task_id:taskIdSchema})]),
+  status:z.union([taskSessionGetRequestSchema.pick({schema_version:true,task_session_id:true}), z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict()]),
   create:z.discriminatedUnion("kind",[
     z.object({kind:z.literal("agent"),request:taskSessionCreateAgentRequestSchema}).strict(),
     z.object({kind:z.literal("manual"),request:taskSessionCreateManualRequestSchema}).strict(),
@@ -62,6 +62,7 @@ export interface AgentCliIo {
 }
 export type CreationCliStatus="ready"|"completed"|"awaiting_plan_approval"|"awaiting_review"|"pending"|"unknown"|"failed";
 export interface CreationCliHost {
+  lookupAdmission?(task:z.infer<typeof taskIdSchema>):Promise<string|undefined>;
   execute(request:CreationCliRequest,signal?:AbortSignal):Promise<{status:CreationCliStatus;value:unknown}>;
 }
 const codes:Record<CreationCliStatus,number>={ready:0,completed:0,awaiting_plan_approval:10,awaiting_review:11,pending:12,unknown:13,failed:5};
@@ -82,17 +83,47 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
     if(validate){output("valid",{command});return 0;}
   }catch{output("invalid",{error:"INVALID_REQUEST"});return 2;}
   if(!host){output("unavailable",{command:request.command,error:"HOST_UNAVAILABLE"});return 4;}
+  const interrupted = async (cause:string, result?: Awaited<ReturnType<CreationCliHost["execute"]>>) => {
+    const receipt = { command:request.command, error:"OBSERVATION_INTERRUPTED", interruption:cause };
+    if (request.command !== "start" && request.command !== "resume") {
+      output("unknown",receipt);
+      return codes.unknown;
+    }
+    const {task_id,task_session_id} = request.input;
+    const observed = z.object({
+      task_session_id:taskSessionIdSchema, progress:z.object({stage:z.string().regex(/^[a-z_]{1,48}$/).optional()}).optional(),
+    }).safeParse(result?.value);
+    const recorded = observed.success ? observed.data.task_session_id :
+      await host.lookupAdmission?.(task_id).catch(()=>undefined);
+    const accepted = taskSessionIdSchema.safeParse(recorded);
+    output("unknown",{
+      ...receipt,task_id,task_session_id:accepted.success ? accepted.data : task_session_id,
+      last_stage:observed.success ? observed.data.progress?.stage : undefined,
+      admission:accepted.success ? "accepted" : "unknown", last_status:result?.status,
+      next_action:"status",lookup:{schema_version:1,task_id},
+    });
+    return codes.unknown;
+  };
   try{
     signal?.throwIfAborted();
     const result=await host.execute(request,signal);
-    if(signal?.aborted){output("unknown",{command:request.command,error:"OBSERVATION_INTERRUPTED"});return 13;}
+    if(signal?.aborted)return interrupted("observer_aborted",result);
     output(result.status,{command:request.command,value:result.value});return codes[result.status];
   }catch(error){
     // Host exceptions can contain transport/request secrets: never print their message.
     const code=error!==null&&typeof error==="object"&&"code"in error?String(error.code):"";
     if (signal?.aborted || code === "NATIVE_FS_GUARD_EXECUTION_LOST") {
-      output("unknown", { command: request.command, error: "OBSERVATION_INTERRUPTED" });
-      return codes.unknown;
+      return interrupted(code === "NATIVE_FS_GUARD_EXECUTION_LOST" ? "ownership_lost" : "observer_aborted");
+    }
+    if (code === "EXECUTION_BUSY" && (request.command === "start" || request.command === "resume")) {
+      output("conflict",{command:request.command,error:code,task_id:request.input.task_id,
+        task_session_id:request.input.task_session_id,next_action:"status",retry_after_ms:5000});
+      return 3;
+    }
+    if (request.command === "file-reference" && code === "EXECUTION_BUSY") {
+      output("conflict",{command:request.command,error:code,busy_scope:request.input.kind === "pipeline" ? "task" : "session",
+        retryable:true,retry_after_ms:500});
+      return 3;
     }
     if (isCliLibraryRequest(request)) {
       if (["LIBRARY_DESTINATION_EXISTS", "LIBRARY_FILE_CHANGED", "REVISION_CONFLICT", "OPERATION_CONFLICT", "NAME_CONFLICT", "DEPENDENCY_CONFLICT"].includes(code)) {

@@ -44,7 +44,7 @@ it("ships a standalone Node CLI that validates requests outside the checkout wit
       join(output, "onepix-agent.mjs"), "--host", "host.json", "capabilities",
     ], { cwd: root, timeout: 20_000 });
     expect(JSON.parse(capabilities.stdout)).toMatchObject({
-      status: "ready", value: { items: expect.arrayContaining([
+      status: "ready", value: { host: expect.objectContaining({runtime:"node",build_version:expect.stringMatching(/^\d+\./)}), items: expect.arrayContaining([
         expect.objectContaining({ id: "tasks", availability: "ready" }),
         expect.objectContaining({ id: "host.render", availability: "unavailable" }),
         expect.objectContaining({ id: "host.credentials", availability: "unavailable" }),

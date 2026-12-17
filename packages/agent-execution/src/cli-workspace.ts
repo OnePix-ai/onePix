@@ -18,14 +18,7 @@ const artifact = {
   artifact: artifactRefSchema,
 };
 
-export const creationCliWorkspaceSchemas = {
-  files: z.object({
-    ...scopedFile,
-    relative_path: workspaceRelativePathSchema.optional(),
-    cursor: z.string().regex(/^[a-f0-9]{64}:[1-9][0-9]{0,3}$/u).nullable().optional(),
-    limit: z.number().int().min(1).max(200).optional(),
-  }).strict(),
-  "file-reference": z.discriminatedUnion("kind", [
+const fileReference = z.discriminatedUnion("kind", [
     z.object({
       ...scopedFile,
       kind: z.literal("pipeline"),
@@ -40,7 +33,22 @@ export const creationCliWorkspaceSchemas = {
       kind: z.literal("agent"),
       task_session_id: taskSessionIdSchema,
     }).strict(),
-  ]),
+  ]);
+
+export const creationCliWorkspaceSchemas = {
+  files: z.object({
+    ...scopedFile,
+    relative_path: workspaceRelativePathSchema.optional(),
+    cursor: z.string().regex(/^[a-f0-9]{64}:[1-9][0-9]{0,3}$/u).nullable().optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  }).strict(),
+  "file-reference": fileReference,
+  "file-references": z.object({
+    schema_version: version,
+    items: z.array(z.object({
+      key:z.string().min(1).max(128), request:fileReference,
+    }).strict()).min(1).max(100).refine(items=>new Set(items.map(item=>item.key)).size===items.length),
+  }).strict(),
   artifacts: z.object({
     schema_version: version,
     task_session_id: taskSessionIdSchema,

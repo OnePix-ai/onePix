@@ -27,6 +27,7 @@ it("reports a redacted FFmpeg bootstrap failure through the preflight result", a
     expect(createHost).toHaveBeenCalledOnce();
     expect(response.exitCode).toBe(5);
     expect(JSON.parse(response.output)).toMatchObject({ status: "failed", command: "preflight", value: {
+      host: { runtime: "node", credential_source: "unavailable" },
       ready: false, pipeline_id: "standard", pipeline_version: "1.0.0",
       issues: [{ code: "FFMPEG_UNAVAILABLE", path: ["host", "ffmpeg"] }],
     } });
@@ -34,4 +35,36 @@ it("reports a redacted FFmpeg bootstrap failure through the preflight result", a
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+it("reports the actual CLI host without enrolling a workspace or disclosing paths", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "cli-host-"));
+  try {
+    const config = join(dir, "host.json");
+    await writeFile(config, JSON.stringify({executionMode: "packaged", onePixRoot: dir}));
+    const { output } = await runNodeCreationCli(["--host",config,"capabilities"], new AbortController().signal);
+    expect(JSON.parse(output).value.host).toMatchObject({
+      runtime: "node", execution_mode:"packaged", build_version:expect.any(String),
+      credential_source: "unavailable", credentials_available:false,
+    });
+    expect(output).not.toContain(dir);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+it("keeps the accepted identifiers when the local host fails to drain",async()=>{
+  const dir = await mkdtemp(join(tmpdir(), "cli-drain-"));
+  try {
+    const config=join(dir,"host.json"), request=join(dir,"request.json");
+    const task_id="task_"+"a".repeat(26), task_session_id="task_session_"+"b".repeat(26);
+    await writeFile(config,"{}");
+    await writeFile(request,JSON.stringify({schema_version:1,task_id,task_session_id}));
+    createHost.mockResolvedValueOnce({
+      execute:async()=>({status:"pending",value:{task_session_id,private:"hidden"}}),
+      close:async()=>{throw Error("secret");},
+    });
+    const {output,exitCode}=await runNodeCreationCli(["--host",config,"resume",request],new AbortController().signal);
+    expect(exitCode).toBe(13);
+    expect(JSON.parse(output)).toMatchObject({error:"HOST_DRAIN_INCOMPLETE",task_id,task_session_id,admission:"accepted",next_action:"status"});
+    expect(output).not.toMatch(/hidden|secret/);
+  } finally { await rm(dir,{recursive:true,force:true}); }
 });

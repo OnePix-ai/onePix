@@ -1,6 +1,6 @@
 import { open } from "node:fs/promises";
 import { runAgentCli } from "@onepix/agent-execution";
-import { cliCapabilities } from "./cli-capabilities.js";
+import { cliCapabilities, describeCliHost } from "./cli-capabilities.js";
 import type { EphemeralCredentials } from "./credentials.js";
 import type { createStandaloneCreationHost, StandaloneCreationHostOptions, StandaloneInstallation } from "./standalone.js";
 
@@ -29,6 +29,7 @@ export async function runNodeCreationCli(
   const { bindInstallation, ...hostOptions } = options;
   let host: Awaited<ReturnType<typeof createStandaloneCreationHost>> | undefined;
   let credentials: EphemeralCredentials | undefined;
+  let direct: {command:"start"|"resume";task_id:string;task_session_id?:string} | undefined;
   let output = "";
   let exitCode = 2;
   try {
@@ -55,7 +56,12 @@ export async function runNodeCreationCli(
       stdout: value => { output += value; },
       stderr: () => {},
     }, installationPath ? {
+      async lookupAdmission(task) { return host?.lookupAdmission?.(task); },
       async execute(request, operationSignal) {
+        if(request.command==="start" || request.command==="resume"){
+          const {task_id,task_session_id}=request.input;
+          direct={command:request.command,task_id,...(task_session_id ? {task_session_id} : {})};
+        }
         const {
           createStandaloneCreationHost, parseStandaloneInstallation, readCredentialDescriptor,
         } = await import("./standalone.js");
@@ -74,7 +80,9 @@ export async function runNodeCreationCli(
           const render = installation.render
             ? await (await import("./render.js")).standaloneRenderAvailable(installation.render)
             : false;
-          return cliCapabilities(request.input, { render, credentials: credentials !== undefined });
+          const catalog = cliCapabilities(request.input, { render, credentials: credentials !== undefined });
+          return {...catalog,value:{...catalog.value,host:describeCliHost(installation.executionMode,false,
+            credentials ? "descriptor" : "unavailable")}};
         }
         try {
           host = await createStandaloneCreationHost(installation, {
@@ -87,7 +95,9 @@ export async function runNodeCreationCli(
           const { FfmpegRuntimeError } = await import("@onepix/media/node");
           if (!(error instanceof FfmpegRuntimeError)) throw error;
           const { ffmpegUnavailablePreflight } = await import("./cli-production.js");
-          return ffmpegUnavailablePreflight(request.input.input);
+          const failure = ffmpegUnavailablePreflight(request.input.input);
+          return {...failure,value:{...failure.value,host:describeCliHost(installation.executionMode,
+            !!hostOptions.desktopCredentialStorage,credentials ? "descriptor" : "unavailable")}};
         }
         return host.execute(request, operationSignal);
       },
@@ -99,7 +109,12 @@ export async function runNodeCreationCli(
       await host?.close();
     } catch {
       exitCode = 13;
-      output = JSON.stringify({ schema_version: 1, status: "unknown", error: "HOST_DRAIN_INCOMPLETE" }) + "\n";
+      const result = JSON.parse(output || "{}");
+      const session = result.value?.task_session_id ?? result.task_session_id;
+      const accepted = result.admission === "accepted" || !!result.value?.task_session_id;
+      output = JSON.stringify({ schema_version: 1, status: "unknown", error: "HOST_DRAIN_INCOMPLETE",
+        ...(direct ? {...direct,task_session_id: session ?? direct.task_session_id, admission:accepted ? "accepted":"unknown",
+          last_status:result.status,next_action:"status",lookup:{schema_version:1,task_id:direct.task_id}} : {}) }) + "\n";
     }
     credentials?.dispose();
   }

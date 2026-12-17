@@ -58,3 +58,31 @@ export function creationCliProgress(
     runs: detail.runs,
   };
 }
+
+interface DirectRunFacts {
+  status: string;
+  checkpoint?: string;
+  owner: "free" | "busy" | "unknown";
+  provider: string;
+  available: boolean;
+}
+
+/** A persisted running flag is not proof of a live worker or of provider acceptance. */
+export function directRecovery(facts: DirectRunFacts) {
+  const {status, checkpoint, owner, provider, available} = facts;
+  const uncertain = provider === "dispatched" || provider === "unknown";
+  const stopped = ["running","pending","interrupted"].includes(status);
+  const action = status === "completed" && available ? "export"
+    : stopped && owner === "busy" ? "wait"
+    : uncertain ? "reconcile"
+    : stopped && owner === "free" && checkpoint && (provider === "succeeded" || provider === "not_recorded") ? "resume"
+    : "inspect";
+  return {
+    next_action: action, local_status:status, execution_owner:owner,
+    provider_status:provider, billing_status:"unknown", artifact_available:available,
+    ...(checkpoint ? {checkpoint_stage:checkpoint} : {}),
+    ...(status==="failed" && checkpoint ? {failed_stage:checkpoint} : {}),
+    ...(action==="wait" ? {retry_after_ms:5000} : {}),
+    ...(action==="reconcile" ? {automatic_retry:false, hint:"Check the original provider job before authorizing another generation."} : {}),
+  };
+}

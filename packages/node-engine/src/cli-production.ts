@@ -342,7 +342,11 @@ export function createCliProductionPorts(options: CliProductionOptions) {
       if (pipelineId === "digital-human" && capability === "video") {
         await host.validateDigitalHumanVideo(lease, selection, signal);
       }
-      if (!(await credentialStatus(lease, selection, signal)).credential_available) return issue("CREDENTIAL_UNAVAILABLE", path);
+      if (!(await credentialStatus(lease, selection, signal)).credential_available) {
+        const missing = issue("CREDENTIAL_UNAVAILABLE", path);
+        return options.credentials ? missing : { ...missing,
+          detail: "This host cannot access desktop credentials. Run preflight with the installed desktop CLI Skill." };
+      }
       if (speech && !selection.workflow_id) {
         const config = lease.speechConfiguration?.(selection);
         if (config && (speech.speed < config.speed.min || speech.speed > config.speed.max ||
