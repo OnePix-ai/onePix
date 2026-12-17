@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest';
-import { contextBudgetSchema, estimateTextTokens, measurePromptContext } from '../src/context-budget.js';
+import { contextBudgetSchema, estimateTextTokens, measurePromptContext, resolveAgentContextBudget } from '../src/context-budget.js';
 
 describe('complete prompt context budget', () => {
   const budget = { schema_version: 1 as const, context_window_tokens: 10_000, max_output_tokens: 1_000, safety_margin_tokens: 1_000 };
@@ -13,13 +13,19 @@ describe('complete prompt context budget', () => {
     expect(estimateTextTokens('视频')).toBe(3);
     expect(measurePromptContext('视频', budget).input_bytes).toBe(6);
   });
-  test('raises the byte cap for large declared windows and reports the effective input budget', () => {
-    const prompt = 'x'.repeat(600 * 1024);
-    expect(measurePromptContext(prompt, { ...budget, context_window_tokens: 262_144 })).toMatchObject({ fits: false });
-    expect(measurePromptContext(prompt, { ...budget, context_window_tokens: 400_000 })).toMatchObject({ fits: true, input_budget_tokens: 398_000 });
-    const large = { ...budget, context_window_tokens: 2_000_000 };
-    expect(measurePromptContext(prompt, large)).toMatchObject({ fits: true, input_budget_tokens: 524_288 });
-    expect(measurePromptContext('x'.repeat(1024 * 1024 + 1), large)).toMatchObject({ fits: false, band: 'overflow' });
+  test.each([
+    [undefined, 524_288, 483_328],
+    [131_072, 131_072, 90_112],
+    [262_144, 262_144, 221_184],
+    [1_000_000, 1_000_000, 959_040],
+    [1_048_576, 1_048_576, 1_007_616],
+    [2_000_000, 2_000_000, 1_048_576],
+  ])('reserves output and safety within window %s and bounds the complete UTF-8 prompt', (window, expected, input) => {
+    const resolved = resolveAgentContextBudget(32_768, window);
+    expect(resolved).toMatchObject({ context_window_tokens: expected, max_output_tokens: 32_768, safety_margin_tokens: 8_192 });
+    const prompt = 'x'.repeat(input * 2);
+    expect(measurePromptContext(prompt, resolved)).toMatchObject({ fits: true, input_budget_tokens: input, band: 'compact' });
+    expect(measurePromptContext(prompt + 'x', resolved)).toMatchObject({ fits: false, band: 'overflow' });
   });
   test('rejects impossible output reservations instead of silently producing a negative budget', () => {
     expect(contextBudgetSchema.safeParse({ ...budget, max_output_tokens: 9_500 }).success).toBe(false);

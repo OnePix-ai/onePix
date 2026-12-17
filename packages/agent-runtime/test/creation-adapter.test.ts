@@ -951,7 +951,7 @@ describe("creation decisions through the real SDK and bridge", () => {
     expect(port.calls).toHaveLength(1);
   });
   it("fails explicitly on bridge context overflow and invalid resource context before provider work", async () => {
-    const current = turn(); current.messages = Array.from({ length: 20 }, () => ({ role: "user", text: "x".repeat(32768), previews: [] }));
+    const current = turn(); current.messages = Array.from({ length: 36 }, () => ({ role: "user", text: "x".repeat(32768), previews: [] }));
     const port = new CountingPort();
     await expect(adapter(port).decide(current, options())).rejects.toMatchObject({ diagnostic: { reason: "prompt_too_large" } });
     await expect(adapter(port).decide(turn(), { ...options(), applied_resources: [sourcePage("字".repeat(10923))] })).rejects.toThrow();
@@ -1190,6 +1190,8 @@ it("measures the actual bridge context before charging a provider call", async (
   expect(decision.fitsContext(turn(), [])).toBe(true);
   const large = turn();
   large.messages = Array.from({ length: 20 }, () => ({ role: "user", text: "界".repeat(10000), previews: [] }));
+  expect(decision.fitsContext(large, [])).toBe(true);
+  large.messages = [...large.messages, ...large.messages];
   expect(decision.fitsContext(large, [])).toBe(false);
   expect(port.calls).toHaveLength(0);
 });

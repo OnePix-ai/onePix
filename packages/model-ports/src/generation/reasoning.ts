@@ -21,6 +21,8 @@ export const modelReasoningCapabilityV1Schema = z.discriminatedUnion("dialect", 
     .refine(value => value.minimum_budget_tokens <= value.maximum_budget_tokens, "Thinking budget range is invalid"),
 ]);
 export type ModelReasoningCapabilityV1 = z.infer<typeof modelReasoningCapabilityV1Schema>;
+export const DEFAULT_TEXT_CONTEXT_WINDOW_TOKENS = 524_288;
+export const MAX_TEXT_GENERATION_PROMPT_BYTES = 2 * 1_024 * 1_024;
 export const modelContextWindowTokensSchema = z.number().int().positive().max(2_097_152);
 /** Native-selected request combination. No arbitrary wire parameters cross this boundary. */
 export const textExecutionConfigV1Schema = z.object({
@@ -70,7 +72,7 @@ export function selectTextReasoningEffort(
 }
 
 /** The same output reserve must bound verification and the actual model call. */
-export function textOutputTokenAllowance(maxOutputTokens: number, contextWindowTokens = 131_072): number {
+export function textOutputTokenAllowance(maxOutputTokens: number, contextWindowTokens = DEFAULT_TEXT_CONTEXT_WINDOW_TOKENS): number {
   if (!Number.isSafeInteger(maxOutputTokens) || maxOutputTokens <= 0 ||
       !Number.isSafeInteger(contextWindowTokens) || contextWindowTokens <= 0) {
     throw new TypeError("Text context allowance is invalid");

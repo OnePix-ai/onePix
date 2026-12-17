@@ -1,6 +1,6 @@
 import { reportedModelIdSchema } from "@onepix/domain";
 import { z } from "zod";
-import { textReasoningRequestV1Schema, textReasoningEffectiveV1Schema } from "./reasoning.js";
+import { MAX_TEXT_GENERATION_PROMPT_BYTES as maxPromptBytes, textReasoningRequestV1Schema, textReasoningEffectiveV1Schema } from "./reasoning.js";
 import {textGenerationOutputDiagnosticV1Schema} from "./output-diagnostic.js";
 
 import {
@@ -20,7 +20,6 @@ import {
 
 export { managedToolNameSchema, type ManagedToolName };
 
-const maxPromptBytes = 1_024 * 1_024;
 export const MAX_TEXT_GENERATION_STREAM_DELTA_BYTES = 64 * 1_024;
 export const MAX_TEXT_GENERATION_IMAGES = 8;
 export const MAX_TEXT_GENERATION_TOTAL_IMAGE_BYTES = 9 * 1_024 * 1_024;

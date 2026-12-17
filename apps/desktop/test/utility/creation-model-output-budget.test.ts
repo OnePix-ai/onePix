@@ -63,7 +63,8 @@ function turn(): CreationTurnV2 {
 }
 
 it.each([
-  { contextWindow: undefined, outputTokens: 32768, inputTokens: 90112 },
+  { contextWindow: undefined, outputTokens: 32768, inputTokens: 483328 },
+  { contextWindow: 1000000, outputTokens: 32768, inputTokens: 959040 },
   { contextWindow: 262144, outputTokens: 32768, inputTokens: 221184 },
   { contextWindow: 65536, outputTokens: 16384, inputTokens: 40960 },
 ])("dispatches creator decisions with the planning output allowance bounded by context $contextWindow", async ({ contextWindow, outputTokens, inputTokens }) => {
