@@ -586,7 +586,7 @@ describe("provider HTTP transport", () => {
       bodies.push((options?.body as Uint8Array).byteLength);
       return { body: (async function* () {})(), headers: {}, statusCode: 204 } as never;
     }));
-    const body = encodeProviderTextBody({ messages: [{ role: "user", content: '"'.repeat(600 * 1024) }] });
+    const body = encodeProviderTextBody({ messages: [{ role: "user", content: "\u0001".repeat(2 * 1024 * 1024) }] });
     expect(body.byteLength).toBeGreaterThan(MAX_PROVIDER_REQUEST_BODY_BYTES);
     const marked = { ...requestFor(origin), path: "/v1/chat/completions", body,
       headers: { "content-type": "application/json" }, method: "POST", operation: "non-idempotent-submit",

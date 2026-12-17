@@ -1,7 +1,10 @@
-import { textOutputTokenAllowance } from '@onepix/model-ports/text-reasoning';
+import {
+  DEFAULT_TEXT_CONTEXT_WINDOW_TOKENS,
+  MAX_TEXT_GENERATION_PROMPT_BYTES,
+  textOutputTokenAllowance,
+} from '@onepix/model-ports/text-reasoning';
 import { z } from 'zod';
 
-const DEFAULT_CONTEXT_WINDOW_TOKENS = 131_072;
 const BYTES_PER_ESTIMATED_TOKEN = 2;
 
 const tokens = z.number().int().safe().positive().max(2_097_152);
@@ -22,7 +25,7 @@ export const contextMeasurementSchema = z.object({
 }).strict();
 export type ContextMeasurementV1 = z.infer<typeof contextMeasurementSchema>;
 
-export function resolveAgentContextBudget(maxOutputTokens: number, contextWindowTokens = DEFAULT_CONTEXT_WINDOW_TOKENS): ContextBudgetV1 {
+export function resolveAgentContextBudget(maxOutputTokens: number, contextWindowTokens = DEFAULT_TEXT_CONTEXT_WINDOW_TOKENS): ContextBudgetV1 {
   return contextBudgetSchema.parse({
     schema_version: 1,
     context_window_tokens: contextWindowTokens,
@@ -32,10 +35,9 @@ export function resolveAgentContextBudget(maxOutputTokens: number, contextWindow
 }
 
 export function effectiveInputTokenBudget(budget: ContextBudgetV1): number {
-  const promptByteLimit = (budget.context_window_tokens >= 400_000 ? 1024 : 512) * 1024;
   return Math.min(
     budget.context_window_tokens - budget.max_output_tokens - budget.safety_margin_tokens,
-    promptByteLimit / BYTES_PER_ESTIMATED_TOKEN,
+    Math.floor(MAX_TEXT_GENERATION_PROMPT_BYTES / BYTES_PER_ESTIMATED_TOKEN),
   );
 }
 

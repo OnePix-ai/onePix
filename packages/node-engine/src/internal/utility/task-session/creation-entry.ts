@@ -1,3 +1,4 @@
+import { directVideoOutput } from "./direct-video-output.js";
 import {currentCreationIntent} from "./creation-intent.js";
 import {cancelledLocalComposition} from "./cancelled-pipeline-recovery.js";
 import {terminalArkImageSelection} from "./creation-terminal-image-failure.js";
@@ -1774,6 +1775,7 @@ export class DesktopCreationEntry {
     const allowanceRoot=firstInitialization??firstAdmission;
     const parentAllowance=existing?.parent_allowance??(allowanceRoot?{schema_version:1 as const,owner_id:allowanceRoot.identity_digest,version:0,...allowanceRoot.budget}:undefined);
 
+    const requested = directVideoOutput(request.pipeline_id, request.input);
     let document = existing?.document ?? creationDocumentSchema.parse({
       schema_version: 2, work_kind: "video",
       id: `work_${hash(task_session_id).slice(0, 26)}`,
@@ -1784,13 +1786,13 @@ export class DesktopCreationEntry {
         language: "zh-CN",
         output: {
           schema_version: 1,
-          width: 1080,
-          height: 1920,
+          width: requested?.width ?? 1080,
+          height: requested?.height ?? 1920,
           fps: {
             numerator: 30,
             denominator: 1
           },
-          duration_frames: 1,
+          duration_frames: requested?.duration_frames ?? 1,
           duration_tolerance_frames: 0
         }
       },

@@ -14,12 +14,13 @@ import { GLOBAL_OUTPUT_PROJECT_ID } from "./internal/utility/project-output-publ
 import { creationPreviewMediaType } from "./internal/utility/task-session/creation-preview.js";
 
 type WorkspaceCommand = Extract<CreationCliRequest, {
-  command: "files" | "file-reference" | "artifacts" | "artifact-preview" | "export";
+  command: "files" | "file-references" | "file-reference" | "artifacts" | "artifact-preview" | "export";
 }>;
 type WorkspaceResult = Awaited<ReturnType<CreationCliHost["execute"]>>;
 type Host = Awaited<ReturnType<typeof createNodeCreationHost>>;
 
 export interface CliWorkspaceDependencies {
+  readonly measure?: (source:ProductionMediaReaderV1, record:ArtifactRecord, signal:AbortSignal) => ReturnType<typeof import("./cli-media.js").measureCliVideo>;
   readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
   readonly files: Pick<ProjectFileService, "listRelativePage" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
   readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
@@ -82,7 +83,7 @@ async function readRange(source: ProductionMediaReaderV1, offset: number, size: 
   return buffer;
 }
 
-export function createCliWorkspace({ files, fileReferences, projectService, host, temporaryVideoHostingEnabled }: CliWorkspaceDependencies) {
+export function createCliWorkspace({ measure, files, fileReferences, projectService, host, temporaryVideoHostingEnabled }: CliWorkspaceDependencies) {
   const { artifactStore, creationEntry, taskWorkspaceStore } = host;
 
   async function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef) {
@@ -144,7 +145,9 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
       const { node, sha256 } = await files.statRelative({
         scope: input.scope, relative_path: input.relative_path, max_bytes: limit, signal: active,
       });
-      if (node.kind !== "file" || sha256 === null || (input.expected_sha256 !== undefined && sha256 !== input.expected_sha256)) throw conflict();
+      if (node.kind !== "file" || sha256 === null) throw conflict();
+      if (input.expected_sha256 !== undefined && sha256 !== input.expected_sha256)
+        throw Object.assign(conflict(),{reason:"FILE_CHANGED"});
       await prepareTaskWorkspace(input.task_id, input.workspace);
       return files.reference({ scope: input.scope, node_id: node.node_id, task_id: input.task_id }, {
         expectedSha256: sha256,
@@ -158,6 +161,19 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
     };
     const owner = creationEntry.dependencies.ownership;
     return owner ? owner.withTask(input.task_id, signal, stage) : stage(signal);
+  }
+
+  async function mediaInfo(record:ArtifactRecord,signal:AbortSignal) {
+    if (!measure || record.kind !== "video") return null;
+    return artifactStore.withVerifiedSource(record, async source => {
+      try {
+        return await measure(source,record,signal);
+      } catch {
+        // A probe is supplementary. Preserve export of an otherwise verified file.
+        signal.throwIfAborted();
+        return null;
+      }
+    },signal);
   }
 
   async function listArtifacts(input: Extract<WorkspaceCommand, {command: "artifacts"}>["input"], signal: AbortSignal) {
@@ -184,6 +200,7 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
         artifact, availability: "ready" as const, byte_count: record.size, sha256: record.sha256,
         ...(mediaType ? { media_type: mediaType } : {}),
         published: intent?.state === "committed",
+        ...(artifact.kind==="video" ? {media_info:await mediaInfo(record,signal)} : {}),
         final: artifact.kind === "video" && await creationEntry.verifyOriginalFinalArtifact(artifact),
       });
     }
@@ -243,10 +260,12 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
     const output_path = `onepix-output/${receipt.output_owner_task_id}/media/${ref.task_id}/${record.path}`;
     const committed = await files.statRelative({ scope, relative_path: output_path, max_bytes: record.size, signal });
     if (committed.sha256 !== record.sha256 || committed.node.size !== record.size) throw unavailable();
+    const media = ref.kind==="video" ? {media_info:await mediaInfo(record,signal)} : {};
     if (!same(root, await files.workspaceRoot(scope))) throw conflict();
     if (!same(receipt, await host.projectOutputIntentStore.load(ref.task_id))) throw conflict();
     await recheckWork(input.task_session_id, state);
     return {
+      ...media, task_session_id:input.task_session_id, document_revision:input.document_revision,
       artifact: ref, byte_count: record.size, sha256: ref.digest, output_path,
       output_absolute_path: join(root.canonical, ...output_path.split("/")),
     };
@@ -259,6 +278,30 @@ export function createCliWorkspace({ files, fileReferences, projectService, host
       switch (command.command) {
         case "files": return { status: "ready", value: await files.listRelativePage(command.input) };
         case "file-reference": return { status: "ready", value: await referenceFile(command.input, signal) };
+        case "file-references": {
+          // One host, one admission per item. Never replay earlier successful captures.
+          const items = [];
+          for (const {key,request} of command.input.items) {
+            signal.throwIfAborted();
+            try {
+              const value = await referenceFile(request,signal);
+              items.push({key,status:"ready",value,retryable:false});
+            } catch (error) {
+              signal.throwIfAborted();
+              const code = error && typeof error==="object" && "code" in error ? error.code : undefined;
+              if (code==="EXECUTION_BUSY") {
+                items.push({key,status:"conflict",error:code,retryable:true,retry_after_ms:500,
+                  busy_scope:request.kind==="pipeline"?"task":"session"});
+              } else {
+                const reason = error && typeof error==="object" && "reason" in error && error.reason==="FILE_CHANGED"
+                  ? "FILE_CHANGED" : code==="REVISION_CONFLICT" ? code : code==="EACCES" || code==="EPERM" ? "SCOPE_DENIED" : "FILE_UNAVAILABLE";
+                items.push({key,status:"failed",error:reason,retryable:false});
+              }
+            }
+          }
+          const status = items.some(item=>item.retryable) ? "pending" : items.some(item=>item.status==="failed") ? "failed" : "ready";
+          return {status,value:{schema_version:1,items}};
+        }
         case "artifacts": return { status: "ready", value: await listArtifacts(command.input, signal) };
         case "artifact-preview": return { status: "ready", value: await previewArtifact(command.input, signal) };
         case "export": return { status: "completed", value: await exportArtifact(command.input, signal) };

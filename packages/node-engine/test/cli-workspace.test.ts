@@ -168,7 +168,9 @@ it("delivers the committed final video when the provider candidate has the same 
     const statRelative = vi.fn(async () => ({ sha256, node: { size: bytes.length } }));
     const originalFinalArtifactLocation = vi.fn(async (): Promise<{ path: string; size: number } | undefined> =>
       ({ path: "output/final.mp4", size: bytes.length }));
+    const media_info = {video:{width:1920,height:1080,frames:90,duration_seconds:3},audio:null};
     const commands = createCliWorkspace({
+      measure:async()=>media_info,
       files: {
         workspaceRoot: async () => ({ canonical: root, root_identity: "native-root", revision: 3 }),
         statRelative,
@@ -191,11 +193,11 @@ it("delivers the committed final video when the provider candidate has the same 
     const signal = new AbortController().signal;
     const input = { schema_version: 1, task_session_id: sessionId, document_revision: 4, artifact } as const;
     expect(await commands.execute({ command: "artifacts", input: { schema_version: 1, task_session_id: sessionId } }, signal))
-      .toMatchObject({ value: { artifacts: [{ artifact, availability: "ready", final: true, sha256 }] } });
+      .toMatchObject({ value: { artifacts: [{ artifact, availability: "ready", final: true, sha256, media_info }] } });
     expect(await commands.execute({ command: "artifact-preview", input }, signal))
       .toMatchObject({ value: { media_type: "video/mp4", sha256, data_base64: bytes.toString("base64") } });
     expect(await commands.execute({ command: "export", input }, signal)).toMatchObject({
-      status: "completed", value: { artifact, output_path: outputPath, output_absolute_path: join(root, ...outputPath.split("/")), sha256 },
+      status: "completed", value: { artifact, media_info, output_path: outputPath, output_absolute_path: join(root, ...outputPath.split("/")), sha256 },
     });
     expect(publishOutput).not.toHaveBeenCalled();
     expect(statRelative).toHaveBeenCalledWith({
@@ -208,4 +210,31 @@ it("delivers the committed final video when the provider candidate has the same 
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+it("binds 45 inputs in order and retries only busy tasks without losing successful files",async()=>{
+  const tried:number[]=[];
+  const host={taskWorkspaceStore:{load:async()=>workspace,loadSnapshot:async()=>workspace},taskStore:{loadRun:async()=>undefined},
+    creationEntry:{originalAdmission:async()=>undefined,dependencies:{ownership:{
+      withTask:async(id:string,signal:AbortSignal,stage:(signal:AbortSignal)=>Promise<unknown>)=>{
+        const i=Number(id.slice(-2));tried.push(i);
+        if(i%3===0&&tried.filter(n=>n===i).length===1)throw Object.assign(Error("private"),{code:"EXECUTION_BUSY"});
+        return stage(signal);
+      }
+    }}}};
+  const commands=createCliWorkspace({host,files:{statRelative:async({relative_path}:{relative_path:string})=>({node:{node_id:relative_path,kind:"file"},sha256:"a".repeat(64)}),
+    reference:async({node_id}:{node_id:string})=>({name:node_id})}} as unknown as CliWorkspaceDependencies);
+  const items=Array.from({length:45},(_,i)=>({key:"ref-"+i,request:{schema_version:1 as const,kind:"pipeline" as const,scope:{kind:"project" as const,project_id:projectId},workspace,task_id:"task_"+String(i).padStart(26,"0"),relative_path:i===44?"changed.png":i+".png",...(i===44?{expected_sha256:"b".repeat(64)}:{})}}));
+  const execute=async(batch:typeof items)=>commands.execute({command:"file-references",input:{schema_version:1,items:batch}},new AbortController().signal);
+  const first=await execute(items);
+  expect(first.status).toBe("pending");
+  const rows=(first.value as {items:{key:string;status:string;retryable:boolean}[]}).items;
+  expect(rows.map(r=>r.key)).toEqual(items.map(item=>item.key));
+  expect(rows[0]).toMatchObject({error:"EXECUTION_BUSY",busy_scope:"task",retryable:true});
+  expect(rows[1]).toMatchObject({status:"ready",value:{name:"1.png"}});
+  expect(rows[44]).toMatchObject({error:"FILE_CHANGED",retryable:false});
+  const retry=items.filter((_,i)=>rows[i]!.retryable);
+  expect(retry).toHaveLength(15);
+  expect((await execute(retry)).status).toBe("ready");
+  expect(tried).toHaveLength(60);
 });

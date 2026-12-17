@@ -21,7 +21,7 @@ import { describe, expect, test, vi } from "vitest";
 const PROFILE_ID = "provider_profile_01j00000000000000000000000";
 
 test("the text generation port bounds Unicode prompts in UTF-8 bytes", () => {
-  const limit = 1_024 * 1_024;
+  const limit = 2 * 1_024 * 1_024;
   expect(textGenerationRequestSchema.shape.prompt.safeParse("x".repeat(limit)).success).toBe(true);
   expect(textGenerationRequestSchema.shape.prompt.safeParse("界".repeat(Math.floor(limit / 3) + 1)).success).toBe(false);
 });
@@ -424,7 +424,7 @@ describe("OnePix Agents model bridge", () => {
     const model = provider.getModel();
 
     await expect(model.getResponse(request({
-      systemInstructions: "界".repeat(175_000),
+      systemInstructions: "界".repeat(325_000),
     }))).rejects.toMatchObject({
       code: "invalid_request",
       diagnostic: {
@@ -445,7 +445,7 @@ describe("OnePix Agents model bridge", () => {
       ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }),
     });
     const input = request({ input: "x".repeat(600 * 1024) });
-    const fits = contextWindow === 400_000;
+    const fits = contextWindow !== 262_144;
     expect(provider.measureContext(input).fits).toBe(fits);
     if (fits) {
       await provider.getModel().getResponse(input);
@@ -457,6 +457,24 @@ describe("OnePix Agents model bridge", () => {
       });
       expect(textPort.calls).toHaveLength(0);
     }
+  });
+
+  test("dispatches a million-window prompt up to the measured input budget, including the schema", async () => {
+    const { textPort } = fixture();
+    const provider = createOnePixAgentsModelProvider({
+      max_output_tokens: 32_768, context_window_tokens: 1_000_000, model_id: "fixture",
+      profile_id: PROFILE_ID, provider_id: "fixture", text_generation: textPort,
+    });
+    const overhead = provider.measureContext(request({ input: "" })).input_bytes;
+    const bytes = 2 * 959_040 - overhead;
+    const input = "界".repeat(Math.floor(bytes / 3)) + "x".repeat(bytes % 3);
+    expect(provider.measureContext(request({ input }))).toMatchObject({ fits: true, input_budget_tokens: 959_040 });
+    await provider.getModel().getResponse(request({ input }));
+    expect(textGenerationRequestSchema.safeParse(textPort.calls[0]).success).toBe(true);
+    await expect(provider.getModel().getResponse(request({ input: input + "x" }))).rejects.toMatchObject({
+      diagnostic: { reason: "prompt_too_large" },
+    });
+    expect(textPort.calls).toHaveLength(1);
   });
 
   test("bounds output and rejects unreviewed public configuration fields", () => {

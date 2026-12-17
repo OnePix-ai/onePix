@@ -1,5 +1,12 @@
+import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { creationCliSchemas, type CreationCliRequest } from "@onepix/agent-execution";
+
+// Bundles inject only the release version. A source checkout reads its own manifest.
+declare const __ONEPIX_CLI_BUILD_VERSION__: string;
+const buildVersion: string = typeof __ONEPIX_CLI_BUILD_VERSION__ === "string"
+  ? __ONEPIX_CLI_BUILD_VERSION__
+  : JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8")).version;
 
 export function cliCapabilities(
   input: Extract<CreationCliRequest, { command: "capabilities" }>["input"],
@@ -30,5 +37,16 @@ export function cliCapabilities(
       items: catalog.slice(offset, next), catalog_digest: digest,
       ...(next < catalog.length ? { next_cursor: `${digest}:${next}` } : {}),
     },
+  };
+}
+
+// Describe the port that was actually opened, never a provider secret or a user path.
+export function describeCliHost(mode: "packaged" | "development", desktop: boolean,
+  source: "descriptor" | "desktop" | "unavailable") {
+  return {
+    runtime: desktop ? "desktop" : "node", execution_mode: mode,
+    build_version: buildVersion, configuration_source: "onepix_settings",
+    credential_source: source, credentials_available: source !== "unavailable",
+    ...(source === "unavailable" ? {hint: "Run preflight through the installed desktop CLI Skill with the default data root."} : {}),
   };
 }

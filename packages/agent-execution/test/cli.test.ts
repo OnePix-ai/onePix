@@ -48,7 +48,7 @@ describe("delivered creation CLI boundary",()=>{
   const h = harness(JSON.stringify({ ...request, task_id: `task_${"b".repeat(26)}` }));
   const execute = async () => { throw Object.assign(Error("Private native transport details"), { code: "NATIVE_FS_GUARD_EXECUTION_LOST" }); };
   expect(await runAgentCli(["resume", "request.json"], h.io, { execute })).toBe(13);
-  expect(JSON.parse(h.stdout.join(""))).toEqual({ schema_version: 1, status: "unknown", command: "resume", error: "OBSERVATION_INTERRUPTED" });
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({ schema_version: 1, status: "unknown", command: "resume", error: "OBSERVATION_INTERRUPTED", task_session_id: task, task_id: "task_" + "b".repeat(26), next_action: "status" });
  });
  it("reports an absent host instead of advertising static executable capabilities",async()=>{
   const h=harness();expect(await runAgentCli(["capabilities"],h.io)).toBe(4);
@@ -149,4 +149,46 @@ it("requires the original run and task session for CLI recovery", async () => {
   const run = `task_${"d".repeat(26)}`;
   expect(creationCliSchemas.resume.safeParse({ ...request, task_id: run }).success).toBe(true);
   expect(creationCliSchemas.resume.safeParse({ schema_version: 1, task_id: run }).success).toBe(false);
+});
+
+describe("direct production receipts", () => {
+ const task_id = "task_" + "c".repeat(26);
+ const start = {task_id,workspace:{output_policy:"global",display_title:"Test"},
+  input:{schema_version:1,pipeline_id:"image-to-video",pipeline_version:"1.0.0",input:{}}};
+ it.each(["inspect","status"])("looks up %s by original task without a derived session ID",async command=>{
+  const h=harness(JSON.stringify({schema_version:1,task_id}));
+  expect(await runAgentCli(["validate",command,"request.json"],h.io)).toBe(0);
+ });
+ it("returns lookup details even when the initial submission cannot be confirmed",async()=>{
+  const h=harness(JSON.stringify(start));
+  const execute=async()=>{throw Object.assign(Error("secret"),{code:"NATIVE_FS_GUARD_EXECUTION_LOST"})};
+  expect(await runAgentCli(["start","request.json"],h.io,{execute})).toBe(13);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({task_id,admission:"unknown",interruption:"ownership_lost",
+   next_action:"status",lookup:{schema_version:1,task_id},error:"OBSERVATION_INTERRUPTED"});
+  expect(h.stdout.join("")).not.toContain("secret");
+ });
+ it("retains an observed admission when the caller interrupts during draining",async()=>{
+  const h=harness(JSON.stringify(start)), controller=new AbortController();
+  const execute=async()=>{controller.abort();return {status:"completed" as const,value:{task_session_id:task,untrusted:"secret"}}};
+  expect(await runAgentCli(["start","request.json"],h.io,{execute},controller.signal)).toBe(13);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({task_id,task_session_id:task,admission:"accepted",last_status:"completed",next_action:"status"});
+  expect(h.stdout.join("")).not.toContain("secret");
+ });
+});
+
+it("looks up a locally accepted submission if ownership is lost before the response",async()=>{
+  const task_id="task_"+"z".repeat(26);
+  const h=harness(JSON.stringify({task_id,workspace:{output_policy:"global",display_title:"Test"},
+    input:{schema_version:1,pipeline_id:"image-to-video",pipeline_version:"1.0.0",input:{}}}));
+  const execute=async()=>{throw Object.assign(Error("private"),{code:"NATIVE_FS_GUARD_EXECUTION_LOST"})};
+  const lookupAdmission=async(id:string)=>id===task_id ? task : undefined;
+  expect(await runAgentCli(["start","request.json"],h.io,{execute,lookupAdmission})).toBe(13);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({task_id,task_session_id:task,admission:"accepted",next_action:"status"});
+});
+it("accepts ordered batch requests but rejects duplicate binding identities before writes",async()=>{
+  const request={schema_version:1,kind:"agent",scope:{kind:"global"},relative_path:"shot.png",task_session_id:task};
+  for(const size of [1,2]){
+    const h=harness(JSON.stringify({schema_version:1,items:Array(size).fill({key:"shot-01",request})}));
+    expect(await runAgentCli(["validate","file-references","request.json"],h.io)).toBe(size===1?0:2);
+  }
 });

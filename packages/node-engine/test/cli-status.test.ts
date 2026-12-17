@@ -1,6 +1,7 @@
 import {expect,it} from "vitest";
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
-import {creationCliProgress,creationCliStatus} from "../src/cli-status.js";
+import { directVideoOutput } from "../src/internal/utility/task-session/direct-video-output.js";
+import {creationCliProgress,creationCliStatus,directRecovery} from "../src/cli-status.js";
 const emptyPlan=()=>({phase:"conversing",creation:{recoverable_status:{code:"awaiting_plan_approval"}}}) as TaskSessionDetailViewV1;
 it("requires a real selected plan before asking for plan approval",()=>{
  expect(creationCliStatus(emptyPlan())).toBe("ready");
@@ -36,4 +37,20 @@ it("never suggests re-dispatching an operation with unknown results", () => {
   expect(creationCliProgress({ ...current, creation_resume_available: true }, "unknown")).toMatchObject({
     next_action: "continue",
   });
+});
+
+it("distinguishes a live owner, a stopped checkpoint and a missing dispatch receipt",()=>{
+ const current = {status:"running",checkpoint:"generate_video",owner:"busy",provider:"succeeded",available:false} as const;
+ expect(directRecovery(current)).toMatchObject({next_action:"wait",retry_after_ms:5000});
+ expect(directRecovery({...current,owner:"free"})).toMatchObject({next_action:"resume"});
+ expect(directRecovery({...current,owner:"free",provider:"dispatched"})).toMatchObject({next_action:"reconcile",billing_status:"unknown"});
+ expect(directRecovery({...current,owner:"free",status:"failed",provider:"dispatched"})).toMatchObject({next_action:"reconcile",failed_stage:"generate_video"});
+ expect(directRecovery({...current,status:"completed",available:true})).toMatchObject({next_action:"export"});
+});
+
+it("uses the requested video canvas and duration for the initial brief and distinguishes unknown duration",()=>{
+ const input={width:1920,height:1080,parameters:{duration:5}};
+ expect(directVideoOutput("image-to-video",input)).toMatchObject({width:1920,height:1080,duration_frames:150});
+ expect(directVideoOutput("image-to-video",{...input,parameters:{}})?.duration_frames).toBeUndefined();
+ expect(directVideoOutput("standard",input)).toBeUndefined();
 });

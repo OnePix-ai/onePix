@@ -10,6 +10,14 @@ The launcher takes one JSON request file per command. `capabilities`, `projects`
 
 To prepare a local pipeline input, call `file-reference` with the same scope, a `relative_path`, `kind: "pipeline"`, and the `task_id` and `workspace` intended for `start`. For HappyWan, add `"purpose": "happywan"` to admit its supported local images (30 MiB), audio (15 MiB), and videos (200 MiB). For a Wan 2.7 or Wan 3.0 source video use `"purpose": "wan-video"` (100 MiB). For Seedance use `"purpose": "seedance-video"` (200 MiB). Local clips use the configured temporary video host or the available HappyWan native uploader. For asset-based video analysis, pass the same `analysis_selection` (provider, profile and model) used in the production request. With beacon.host enabled, supported Qwen vision models can use local MP4/MOV assets up to 128 MiB. Video generation can also take a public video URL directly in `media`. Use the returned `resource` as the pipeline's resource reference. For an existing Agent task, use `kind: "agent"` and its `task_session_id`. Add the returned `file_reference` to the task's `agent_composition.file_references`.
 
+For 1–100 bindings, send one `file-references` request. Each unique `key` identifies a full `file-reference` request. A pipeline row can pin `expected_sha256` to the source digest.
+
+```json
+{"schema_version":1,"items":[{"key":"shot01-start","request":{"schema_version":1,"kind":"pipeline","scope":{"kind":"global"},"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","workspace":{"output_policy":"global","display_title":"Shot 01"},"relative_path":"start.png"}}]}
+```
+
+Keep successful `value.items` by key, including on exits 12 and 5. For `EXECUTION_BUSY`, queue the affected keys by `busy_scope`, wait at least `retry_after_ms` and retry only rows marked `retryable`, with a bounded retry count. Recheck changed files and permissions before resubmitting other failures. A binding remains a workspace reference. Use the asset commands below to register library content.
+
 To register a user-selected existing project folder, run `register-root` with `{ "schema_version": 1, "path": "/absolute/project/folder", "display_name": "Project name" }`. Save `value.project_id`.
 
 For `create`, use this envelope after replacing the example title, message, and IDs. Generate distinct IDs using `task_session_` or `task_session_operation_` followed by 26 lowercase letters or digits. Preserve them when inspecting or retrying the same operation.
@@ -42,9 +50,19 @@ For an existing Agent task, use `inspect` to read the current composition and re
 
 `production-catalog` defaults to pipeline IDs, versions, and request schemas. Supply `schema_version: 1` and `section` of `models`, `workflows`, `voices`, or `templates` for the other installed choices. Use `limit` and the returned `next_cursor` for paging. `preflight` takes the same JSON as `start`, checks model and resource readiness, and returns `ready` and structured `issues` without dispatching production.
 
-`status` takes `{ "schema_version": 1, "task_session_id": "…" }`. Its compact result includes `state`, `reason`, `next_action`, revisions, and runs. Use `inspect` for review and planning details. Use `reject` with the current metadata revision, an operation ID, and a reason to reject a proposed plan. Use `resume` with the original run's `task_id` and owning `task_session_id` when resuming that pipeline run is appropriate.
+Check `value.host` on `capabilities` and `preflight` for the actual runtime, execution mode, build version, configuration source and credential source. The Node catalog may lack desktop credentials. Check the specific provider through the installed Skill's `preflight` with the normal desktop data root before changing settings. Credential access alone does not prove that a given provider is configured.
+
+`status` and `inspect` take either `{"schema_version":1,"task_session_id":"…"}` or `{"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa"}`. On an interrupted direct submission use the returned `lookup` or the original task ID. Keep the original request unchanged. The compact result includes `state`, `reason`, `next_action`, revisions and runs. Inspect `value.progress` for the same decision in a detailed response. Use `inspect` for review references and `reject` with the current metadata revision, an operation ID and a reason to reject a proposed plan.
+
+For a direct image-to-video run, `admission` refers to local acceptance. A dispatched provider call is not confirmation of acceptance or billing. Treat unknown cost as unknown. Check `last_progress_at`, `local_status`, `provider_status` and any `checkpoint_stage` or `failed_stage`.
+
+- On `wait`, poll after `retry_after_ms` with a bounded wait. On `resume`, send `schema_version: 1` and both the original `task_id` and `task_session_id`. If interrupted again, query the original task.
+- On `reconcile`, stop polling and verify the upstream job before authorizing any new generation. This is an operator action. On `inspect`, examine the detailed state before deciding how to continue.
+- On `export`, use the selected revision. Index takes across tasks using the task ID, document revision, artifact ID and digest together.
 
 `artifacts` takes `schema_version: 1`, `task_session_id`, and an optional `document_revision`. Use the exact artifact and revision for `artifact-preview` or `export`. `artifact-preview` accepts byte `offset` and `limit` (256 KiB by default, at most 1 MiB). Decode `value.data_base64` and continue at `value.next_offset` until it is null. For a larger response, redirect the command's JSON to a local file. `export` publishes to the task workspace and returns `output_absolute_path`, `output_path`, and SHA-256.
+
+For videos, `artifacts` and `export` include `media_info` from the verified artifact. Use `video.frames`, `video.fps` (numerator and denominator), dimensions, stream duration and `audio` for editing. A null `video.variable_frame_rate` means the packet timestamps did not establish cadence. A null `audio` in measured media means no audio track. A null `media_info` means measurement was unavailable. The requested output and planning brief are not measurements.
 
 ## Provider authentication
 
