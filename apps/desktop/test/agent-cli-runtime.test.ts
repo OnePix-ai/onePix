@@ -6,9 +6,21 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
 import { agentCliRuntimeAssets } from "../src/build/agent-cli-runtime.js";
+// @ts-expect-error The package verifier is an executable module without declarations.
+import { validateProviderCoreExternalPackageFiles } from "../../../scripts/verify-package.runtime.mjs";
 
 const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const run = promisify(execFile);
+
+it("ships a CLI runtime that passes the external package file scan", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-package-"));
+  try {
+    await agentCliRuntimeAssets(repository, join(root, "agent-cli-runtime")).closeBundle();
+    await validateProviderCoreExternalPackageFiles(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 90_000);
 
 it("ships a standalone Node CLI that validates requests outside the checkout without a desktop", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-node-cli-"));

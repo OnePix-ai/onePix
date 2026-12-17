@@ -31,7 +31,10 @@ export function agentCliRuntimeAssets(repositoryRoot: string, output: string) {
         build({
           absWorkingDir: repositoryRoot,
           entryPoints: ["scripts/onepix-agent.mjs"],
-          outfile: join(output, "onepix-agent.mjs"),
+          // Keep each module within the package scanner's 4 MiB limit. Place
+          // chunks beside the entry so the relative Playwright path still works.
+          outdir: output, outExtension: { ".js": ".mjs" },
+          splitting: true, minify: true, keepNames: true,
           bundle: true, platform: "node", format: "esm", target: "node22",
           banner: { js: 'import { createRequire as cliRequire } from "node:module"; const require = cliRequire(import.meta.url);' },
           plugins: [{
