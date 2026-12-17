@@ -6,7 +6,9 @@ import {initializeNativeGlobalWorkspace} from "@onepix/persistence";
 import {randomUUID} from "node:crypto";
 import {dirname,isAbsolute,normalize} from "node:path";
 import {z} from "zod";
-import type { CreationCliHost, CreationCliRequest } from "@onepix/agent-execution";
+import { isCliLibraryRequest, type CreationCliHost, type CreationCliRequest } from "@onepix/agent-execution";
+import { executeCliLibrary, libraryTarget } from "./cli-library.js";
+import { createCliMaterialFiles } from "./cli-library-files.js";
 import { cliCapabilities } from "./cli-capabilities.js";
 import {creationCliProgress,creationCliStatus} from "./cli-status.js";
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
@@ -84,6 +86,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  if(layout.root!==installation.onePixRoot)throw unavailable();
  let renderer:StandaloneRenderPort|undefined,files:ProjectFileService|undefined;
  let fileReferences:NativeCreationFileReferences|undefined;
+ let materialFiles:ReturnType<typeof createCliMaterialFiles>|undefined;
  const desktopStorage = options.credentials === undefined
   ? await options.desktopCredentialStorage?.(layout.root)
   : undefined;
@@ -104,6 +107,13 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
   const preview=new ProjectPreviewProtocol({nativeSource,globalRootIdentity,clock:context.clock,globalWorkspaceRoot:layout.workspaceRoot,nextPreviewId:()=>id("project_preview"),projects});
   files=new ProjectFileService({nativeSource,globalRootIdentity,agentDocuments:{deleteIfOwned:receipt=>documents.deleteIfOwned(receipt as DocumentCreationReceipt),ingest:input=>ingestProjectAgentDocument(documents,input)},globalWorkspaceRoot:layout.workspaceRoot,privateAppRoot:layout.root,previewProtocol:preview,projects,resources:context.taskResourceStore,shell:{openPath:refuse}});
   const assetStorage = new ManagedAssetStorage({root:layout.agentRoot,tasksRoot:layout.tasksRoot,source:nativeSource});
+  materialFiles = createCliMaterialFiles({
+   root:layout.agentRoot,artifacts:context.artifactStore,native:nativeSource,storage:assetStorage,clock:context.clock,
+   async authorizeScope(scope):Promise<void> {
+    const access = host.taskResources.dependencies;
+    await (access.resolveMaterial ?? access.resolve)(libraryTarget(scope));
+   },
+  });
   const native=new NativeWorkspaceClient({leaseRoot:layout.projectLeasesRoot,resolver});
   const authority=new WorkspaceAuthority({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,assetStorage,now:Date.now,observeOriginalMutations:(requests,trash,signal)=>workspace.observeOriginalMutations(requests,trash,signal),observeOriginalTrialSetup:(request,signal)=>workspace.observeOriginalTrialSetup(request,signal),readOriginalTrialSetup:(request,signal)=>workspace.readOriginalTrialSetup(request,signal),lookupOriginalMutation:(request,signal)=>workspace.lookup(request,signal),readOriginalMutationBinding:(request,signal)=>workspace.readOriginalMutationBinding(request,signal)});
   const references=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,authority,resources:context.taskResourceStore,artifacts:context.artifactStore});
@@ -159,6 +169,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
    sourceSignal?.throwIfAborted();
    // Observation never becomes authority to cancel an accepted command.
    const signal=new AbortController().signal;
+   if (isCliLibraryRequest(command)) return executeCliLibrary(command.input, host.taskResources, materialFiles!, signal);
    const detailResult = async (value: TaskSessionDetailViewV1) => {
     const attempt = value.agent_attempt_ids?.at(-1);
     const planning = attempt ? await host.runtimeOptions.agentService.getForTask(attempt) : undefined;

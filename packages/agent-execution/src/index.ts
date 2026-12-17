@@ -120,7 +120,8 @@ export {
   type AgentCapabilityRunResult,
 } from "./capability-runner.js";
 
-export { runAgentCli, creationCliSchemas, type CreationCliCommand, type CreationCliRequest, type CreationCliHost, type CreationCliStatus, type AgentCliIo } from "./cli.js";
+export { runAgentCli, creationCliSchemas, isCliLibraryRequest, type CreationCliCommand, type CreationCliRequest, type CreationCliHost, type CreationCliStatus, type AgentCliIo } from "./cli.js";
+export type { CliLibraryInput } from "./cli-library.js";
 
 export {
   CreationRunner, resolveCreationOperationPayload,

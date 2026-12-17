@@ -6,6 +6,7 @@ import { upgradeStyleSource,describeResource, readOwnedResourceBytes, styleRepre
 import { FileSkillEvaluationAttemptStore, type TaskResourceStore } from "@onepix/persistence";
 import { FileSettingsEffectControl, settingsEffectAdmissionDigest } from "./settings-effect-control.js";
 import { textSkillPreDemandIssues } from "./text-skill-evaluator.js";
+import { knowledgeImportOperationId } from "./task-selection.js";
 import type { createDesktopCreationResourceSources } from "./sources.js";
 type Sources = Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
 interface Input {
@@ -281,6 +282,14 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
   const resourceKind = action.kind === "save_collection" || action.kind === "save_document" ? "knowledge" : action.kind === "save_skill" ? "skill" : action.kind === "save_style" ? "style" : action.kind === "clone" ? action.source.kind : action.resource_kind;
   const owner = resourceKind === "knowledge" ? host.knowledge : input.owners?.[resourceKind];
   if (!owner) throw new ResourceOwnerError("unsupported_capability", `${resourceKind} settings owner is unavailable`);
+  if (resourceKind === "knowledge") {
+    // Check retained imports whose document was admitted under a derived step ID.
+    const documentId = knowledgeImportOperationId(context.operation_id, "document");
+    if (unwrapResource(await host.ownerDependencies.knowledge.admissions.readOriginal(context, documentId))) {
+      throw new ResourceOwnerError("operation_conflict", "This operation already belongs to a knowledge import");
+    }
+    await check();
+  }
   const identity: ResourceIdentity | undefined = "id" in action ? {
     kind: resourceKind,
     id: action.id,
@@ -316,7 +325,7 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
       }
       const sections: string[] = [];
       for (const section of previous?.sections ?? []) {
-        sections.push(new TextDecoder().decode(await readOwnedResourceBytes(host.files, context, section.content)));
+        sections.push(new TextDecoder("utf-8", { ignoreBOM: true }).decode(await readOwnedResourceBytes(host.files, context, section.content)));
         await check();
       }
       // Reuse the admitted body on replay and preserve all imported evidence for metadata-only changes.
@@ -326,6 +335,7 @@ export async function executeSettingsResource(input: Input): Promise<SettingsRes
           collection: action.collection
         };
       } else {
+        if (admission) throw new ResourceOwnerError("operation_conflict", "This operation already belongs to a different document intent");
         const snapshot = unwrapResource(await host.files.put(context, identity!, {
           media_type: "text/plain",
           bytes: new TextEncoder().encode(action.text)
