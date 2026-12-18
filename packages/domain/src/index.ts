@@ -314,7 +314,8 @@ export {
 } from "./style-assets.js";
 export {assertStyleComponentLocks,styleRequiresLocalProjection} from "./style-assets.js";
 
-export { assetLibraryMetadataSchema, assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, assetEntrySchema,
+export { creationAssetReferencesSchema, creationAssetReferenceKey, MAX_CREATION_ASSET_REFERENCES,
+  assetLibraryMetadataSchema, assetIdentitySchema, assetVersionRefSchema, assetEntryPathSchema, assetEntrySchema,
   assetVersionManifestSchema, assetRootBindingSchema, assetPublicationSchema, assetAdoptionReceiptSchema, MANAGED_ASSET_ROOT_ID,
   assetReferenceEdgeSchema, assetReferenceGraphSchema, assetTransferManifestSchema,
   type AssetVersionRefV1, type AssetVersionManifestV1, type AssetVersionEntryV1, type AssetPublicationV1,

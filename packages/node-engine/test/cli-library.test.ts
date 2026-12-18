@@ -16,9 +16,12 @@ const fields = { name: "Script", summary: "Short", applicability: { stages: [], 
 const operation = (id: string) => ({ operation_id: "resource_operation_cli_" + id });
 const asset = (digit: string) => ({ operation_id: "material_operation_" + digit.repeat(32) });
 async function run(command: CreationCliCommand, params: object, expected = 0) {
+  return invoke(command, { schema_version: 1, scope, ...params }, expected);
+}
+async function invoke(command: CreationCliCommand, input: object, expected = 0) {
   let output = "";
   const exit = await runAgentCli([command, "test.json"], {
-    readText: async () => JSON.stringify({ schema_version: 1, scope, ...params }),
+    readText: async () => JSON.stringify(input),
     stdout: s => { output += s; }, stderr: () => {},
   }, host);
   const result = JSON.parse(output);
@@ -200,4 +203,25 @@ it("uses exact asset versions for editing and deleting, and keeps source files i
   await run("asset-delete", { ...asset("d"), version: next });
   expect((await run("asset-list", {})).items).toEqual([]);
   expect(await readFile(path, "utf8")).toBe("Ending");
+}, 120_000);
+
+it("keeps the exact version returned by asset-list on a conversation draft across inspect", async () => {
+  const name = "Opening scene";
+  const saved = await run("asset-create", { ...asset("e"), name, description: "Script", text: "Opening" });
+  const page = await run("asset-list", { filter: { query: name } });
+  expect(page.items.map((row: { version: unknown }) => row.version)).toEqual([saved.version]);
+  const assets = { publish_global: false, references: [page.items[0].version] };
+  const identity = { schema_version: 1, task_session_id: `task_session_${"s".repeat(26)}` };
+  const draft = await invoke("create", {
+    kind: "agent", request: {
+      ...identity, idempotency_key: `task_session_operation_${"a".repeat(26)}`,
+      display_title: "Scene draft", output_policy: "global",
+      creation_authorization: {
+        schema_version: 1, execution_policy: { mode: "plan_review" }, capabilities: ["standard"],
+        budget: { max_calls: 8 }, assets,
+      },
+    },
+  });
+  expect(draft.creation_assets).toEqual(assets);
+  expect((await invoke("inspect", identity)).creation_assets).toEqual(assets);
 }, 120_000);

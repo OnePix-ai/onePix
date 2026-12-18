@@ -304,7 +304,39 @@ describe("NewAgentTaskComposer", () => {
     expect(request).not.toHaveProperty("research_authorization.budget.cost_policy");
   });
 
-  it("grants asset reads only for explicitly selected source projects in the existing task controls",async()=>{const createAgent=vi.fn(async request=>createdDetail(request.task_session_id)),id=`project_${"a".repeat(26)}`,api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{list:vi.fn(async()=>[{project_id:id,display_name:"Project A",availability:"available"},{project_id:`project_${"b".repeat(26)}`,display_name:"Project B",availability:"available"}])} as unknown as OnePixApi["project"]};renderComposer(api,vi.fn());const reference=await screen.findByRole("button",{name:"Reference other project materials"});expect(screen.queryByRole("checkbox",{name:"Allow saving global assets"})).toBeNull();await userEvent.click(reference);await userEvent.click(await screen.findByRole("checkbox",{name:"Project A"}));expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Project B"}).checked).toBe(false);await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Reuse project A's published materials");await userEvent.click(screen.getByRole("button",{name:"Start"}));await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());expect(createAgent.mock.calls[0]![0].creation_authorization.assets).toEqual({publish_global:true,read_project_ids:[id]});});
+  it("adds exact selected materials to the shared attachment tray after close without granting another project", async () => {
+    const createAgent = vi.fn(async request => createdDetail(request.task_session_id));
+    const id = `project_${"a".repeat(26)}`;
+    const api = {...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),
+      project:{list:vi.fn(async()=>[{project_id:id,display_name:"Project A",availability:"available"}])} as unknown as OnePixApi["project"]};
+    const rows = [{name:"Sky",scope:{kind:"global"}},{name:"Bunny",scope:{kind:"project",project_id:id}}]
+      .map(({name,scope})=>({version:{scope,asset_id:"shared",revision:1,digest:"a".repeat(64)},name,
+        kind:"image",description:"",source:"manual",reference_count:0,updated_at:null}));
+    api.taskResources.settings = vi.fn(async ({target}: {target:{project_id?:string}}) => {
+      const row = rows[target.project_id?1:0]!;
+      return {kind:"settings",value:{kind:"material",value:{kind:"page",scope:row.version.scope,catalog_revision:2,
+        offset:0,items:[row],total_count:1}}};
+    }) as unknown as OnePixApi["taskResources"]["settings"];
+    renderComposer(api,vi.fn());
+    const user = userEvent.setup();
+    const trigger = await screen.findByRole("button",{name:"Reference materials"});
+    await user.click(trigger);
+    await user.click(await screen.findByRole("checkbox",{name:/Sky/}));
+    await user.click(await screen.findByRole("checkbox",{name:/Bunny/}));
+    expect(screen.queryByRole("group",{name:"Added context"})).toBeNull();
+    await user.keyboard("{Escape}");
+    const attachments = await screen.findByRole("group",{name:"Added context"});
+    const sky = (await within(attachments).findByText("Sky")).closest('[data-kind="material"]')!;
+    expect(within(attachments).getByText("Bunny")).toBeDefined();
+    expect(attachments.compareDocumentPosition(screen.getByRole("button",{name:"Model settings"})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await user.click(sky.querySelector("button")!);
+    expect(within(attachments).queryByText("Sky")).toBeNull();
+    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my bunny");
+    await user.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].creation_authorization.assets)
+      .toEqual({publish_global:true,read_project_ids:[],references:[rows[1]!.version]});
+  });
 
   it("preserves persisted counts and enabled search connectors when loading legacy amount settings",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));

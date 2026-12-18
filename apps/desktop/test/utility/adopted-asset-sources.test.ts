@@ -4,6 +4,35 @@ import {creationAdmissionIdentity,defaultCreationLocalToolPolicy} from "@onepix/
 import {assetPackageSchema} from "@onepix/domain";
 import {adoptedAssetSourceFixture} from "./adopted-asset-source-fixture.js";
 import {productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
+it("checks the exact foreign reference when an adopted library view reaches the producer",async()=>{
+ const {NativeAdoptedAssetSources}=await import("../../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js");
+ const f=await adoptedAssetSourceFixture({project_asset:true,project_id:`project_${"t".repeat(26)}`,source_project_id:`project_${"s".repeat(26)}`});
+ try {
+  const g=f.g,admission=g.f.admission,signal=new AbortController().signal;
+  if(admission.document.work_kind!=="asset_preparation"||"kind" in admission.request)throw Error("asset");
+  const sources=assetPackageSchema.parse(f.adopted).sources.map(row=>({...row,subject:{kind:"single" as const,authority:"verified-source" as const}}));
+  const asset=g.input.plan.assets[0]!;
+  asset.sources=sources;
+  asset.nodes=asset.nodes.map(node=>({...node,kind:"adopt",source_binding_id:sources.find(row=>row.known_view===node.angle)!.id}));
+  admission.task_id=`task_${"z".repeat(26)}`;
+  admission.workspace_output_owner={schema_version:1,task_session_id:f.owner.session_id,task_id:f.owner.task_id,original_sha256:f.owner.original_sha256};
+  admission.document.preparation=g.input.plan;
+  g.input.work.digest=productionDigest(admission.document);
+  admission.request.input=JSON.parse(JSON.stringify(g.input));
+  admission.input_digest=productionDigest(admission.request);
+  const owner=new NativeAdoptedAssetSources({root:f.root,entry:g.hostOptions.entry,artifacts:f.artifacts,resources:f.resources,manifest:async()=>f.manifest});
+  const select=(version:typeof f.version)=>{
+   admission.local_tool_policy={...defaultCreationLocalToolPolicy,asset_access:{read_global:true,write_global:false,references:[version]}};
+   admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
+  };
+  select({...f.version,revision:f.version.revision+1});
+  await expect(owner.verify(admission,sources[0]!,signal)).rejects.toThrow("asset_source_scope_denied");
+  select(f.version);
+  await owner.verify(admission,sources[0]!,signal);
+  await owner.authorizeReadOnly(admission,asset,false,signal);
+  await expect(owner.authorizeReadOnly(admission,asset,true,signal)).rejects.toThrow("asset_preparation_scope_denied");
+ } finally { await rm(f.root,{recursive:true,force:true}); }
+},120_000);
 it("projects an originally adopted library view into the real producer task and rejects invented subject authority",async()=>{
  const {NativeAdoptedAssetSources}=await import("../../../../packages/node-engine/src/internal/utility/assets/adopted-sources.js"),f=await adoptedAssetSourceFixture();try{
   const pkg=assetPackageSchema.parse(f.adopted),g=f.g,signal=new AbortController().signal,source={...pkg.sources[0]!,subject:{kind:"single" as const,authority:"verified-source" as const}},admission=g.f.admission;admission.task_id=`task_${"z".repeat(26)}`;admission.workspace_output_owner={schema_version:1,task_session_id:f.owner.session_id,task_id:f.owner.task_id,original_sha256:f.owner.original_sha256};admission.local_tool_policy=defaultCreationLocalToolPolicy;

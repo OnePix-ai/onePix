@@ -15,6 +15,14 @@ export const assetIdentitySchema = z.object({ scope: resourceScopeSchema, asset_
 export const assetVersionRefSchema = assetIdentitySchema.extend({ digest: sha256Schema }).strict();
 export type AssetVersionRefV1 = z.infer<typeof assetVersionRefSchema>;
 
+export const MAX_CREATION_ASSET_REFERENCES = 64;
+export function creationAssetReferenceKey(ref: AssetVersionRefV1): string {
+  return JSON.stringify([ref.scope.kind, ref.scope.kind === "project" ? ref.scope.project_id : null,
+    ref.asset_id, ref.revision, ref.digest]);
+}
+export const creationAssetReferencesSchema = z.array(assetVersionRefSchema).max(MAX_CREATION_ASSET_REFERENCES)
+  .refine(refs => new Set(refs.map(creationAssetReferenceKey)).size === refs.length, "Duplicate material reference");
+
 /** Portable file names must remain unambiguous on supported desktop filesystems. */
 export const assetEntryPathSchema = z.string().min(1).max(1024).refine(path => {
   if (path !== path.normalize("NFC") || /[\\\x00-\x1f\x7f<>:"|?*]/u.test(path)) return false;

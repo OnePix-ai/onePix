@@ -1,0 +1,89 @@
+.agent-skill-picker__popup.agent-material-picker {
+  display: flex;
+  flex-direction: column;
+}
+
+.agent-material-picker__filters {
+  display: grid;
+  flex: 0 0 auto;
+  gap: 6px;
+  grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
+}
+
+.agent-material-picker__filters select {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  color: var(--color-text);
+  font-size: 12px;
+  height: 30px;
+  min-width: 0;
+  padding: 0 8px;
+  text-overflow: ellipsis;
+  width: 100%;
+}
+
+.agent-material-picker__list {
+  display: grid;
+  gap: 3px;
+  grid-template-columns: minmax(0, 1fr);
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.agent-material-picker__list label {
+  align-items: center;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+  display: grid;
+  gap: 8px;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  padding: 5px 6px;
+}
+
+.agent-material-picker__list label:hover {
+  background: var(--color-surface-subtle);
+}
+
+.agent-material-picker__list input[type="checkbox"] {
+  accent-color: var(--color-accent);
+  margin: 0;
+}
+
+.agent-material-picker__list label:has(input:checked) {
+  background: color-mix(in srgb, var(--color-accent) 8%, var(--color-surface));
+  border-color: color-mix(in srgb, var(--color-accent) 50%, var(--color-border));
+}
+
+.agent-material-picker__list label:has(input:disabled) {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.agent-material-picker__list :is(strong,small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.agent-material-picker__list strong {
+  font-size: 13px;
+  font-weight: 550;
+}
+
+.agent-material-picker__list small,
+.agent-material-picker__list p[role="status"],
+.agent-material-picker__status {
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+
+.agent-material-picker__status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: space-between;
+}

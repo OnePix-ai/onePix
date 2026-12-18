@@ -1415,6 +1415,7 @@ export class CreationTaskSessionService {
         const available = await this.dependencies.canConditionImage({
           task_session_id: current.task_session_id, artifact, document_revision: state.document.revision, scope,
           read_global_asset: original.local_tool_policy?.asset_access?.read_global === true,
+          asset_references: original.local_tool_policy?.asset_access?.references,
         }, active);
         if (available) conditioningReferences.push(artifact);
       }

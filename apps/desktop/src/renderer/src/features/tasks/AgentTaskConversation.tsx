@@ -3,7 +3,9 @@ import { DraftImageTray, SentMessageImages, pasteMessageImages, uploadMessageIma
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
 import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
 import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
-import { removeTaskSourceAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
+import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
+import { creationAssetReferenceKey, type AssetVersionRefV1 } from "@onepix/domain";
+import { removeTaskSourceAttachments, useMaterialAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
 import {conversationOperations,currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import {CreationStageCard,OperationAttempts} from "./CreationStageCard.js";
@@ -150,6 +152,14 @@ export function AgentTaskConversation({
   const automaticClaim = useRef<AutomaticPlanningClaim | undefined>(undefined);
   const pendingBudget=useRef<Parameters<OnePixApi["taskSession"]["creationBudgetExpand"]>[0]|undefined>(undefined);
   const pendingIntent = useRef<Parameters<OnePixApi["taskSession"]["creationNewIntent"]>[0] | undefined>(undefined);
+  const materialItems = useMaterialAttachments(api, intent.value.materials);
+  const materialsChanged = JSON.stringify(intent.value.materials.map(creationAssetReferenceKey)) !==
+    JSON.stringify((detail.creation_assets?.references ?? []).map(creationAssetReferenceKey));
+  const updateMaterials = (materials:AssetVersionRefV1[]) => {
+    pendingIntent.current = undefined;
+    pendingBudget.current = undefined;
+    intent.update({...intent.value,materials});
+  };
   const activeConversationSend = useRef<{
     taskSessionId:TaskSessionDetailViewV1["task_session_id"];
     operationId:string;
@@ -356,7 +366,7 @@ export function AgentTaskConversation({
       }
       return;
     }
-    if (!draftImages.length && canRecover && isConversationRecoveryRequest(text)) {
+    if (!materialsChanged && !draftImages.length && canRecover && isConversationRecoveryRequest(text)) {
       if (pendingRecoveryMessage) {
         if (await persistRecoveryMessage(pendingRecoveryMessage)) clearSentDraft();
         return;
@@ -379,7 +389,7 @@ export function AgentTaskConversation({
     }
     if (!canSubmit || text.length === 0) return;
     const management = isCreationResourceMaintenance(text);
-    const needsIntent = detail.creation !== undefined && (requiresFreshIntent || pendingIntent.current !== undefined || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
+    const needsIntent = detail.creation !== undefined && (materialsChanged || requiresFreshIntent || pendingIntent.current !== undefined || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
       !canRetryUnknownModel && (modelsReconciled && !canResumeConfirmed || detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
         detail.creation.recoverable_status.code === "model_result_unknown")));
     if (detail.creation === undefined && modelsReconciled && effectiveComposition && !await persistComposition(effectiveComposition)) return;
@@ -709,8 +719,12 @@ export function AgentTaskConversation({
               value={message}
             />
           </label>
-          <AgentComposerAttachments items={attachments.items} disabled={settingsBusy || importingContext}
+          <AgentComposerAttachments items={[...attachments.items,...materialItems]} disabled={settingsBusy || importingContext}
             onRemove={ids => {
+              if (materialItems.some(item => ids.includes(item.id))) {
+                updateMaterials(intent.value.materials.filter(ref => !ids.includes(creationAssetReferenceKey(ref))));
+                return;
+              }
               if (!resolvedComposition) return;
               const files = resolvedComposition.file_references;
               void persistComposition({
@@ -737,7 +751,9 @@ export function AgentTaskConversation({
         </div>
         <div className="agent-planning-actions">
           <div className="agent-composer-toolbar">
-            {detail.creation?<CreationIntentSettings projectApi={api.project} currentProject={detail.project_id} value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
+            {detail.creation?<CreationIntentSettings value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
+            {detail.creation && <AgentMaterialPicker api={api} currentProject={detail.project_id} selected={intent.value.materials}
+              disabled={settingsBusy || conversationOnly} onChange={updateMaterials}/>}
             <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={sourceSelections} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,storedModelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid}
               onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
               fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");}}:undefined}/>

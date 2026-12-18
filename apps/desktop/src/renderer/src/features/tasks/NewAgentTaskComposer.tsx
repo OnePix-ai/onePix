@@ -1,8 +1,8 @@
 import { DraftImageTray, pasteMessageImages, uploadMessageImages, type DraftMessageImage } from "./MessageImages.js";
 import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
-import {AssetProjectReads} from "./AssetProjectReads.js";
+import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
 import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
-import { DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
+import { creationAssetReferenceKey, type AssetVersionRefV1, DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
 import {projectTaskConversation} from "./task-conversation-turns.js";
 import {automaticPlanningClaim} from "./automatic-plan-handoff.js";
 import { conversationCapabilities } from "./creation-defaults.js";
@@ -29,7 +29,7 @@ import {
 } from "./AgentModelSettings.js";
 import { TaskSourceControls } from "./TaskSourceControls.js";
 import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
-import { removeTaskSourceAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
+import { removeTaskSourceAttachments, useMaterialAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import { agentUnavailableLabel } from "./agent-failure-format.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import {
@@ -86,7 +86,8 @@ export function NewAgentTaskComposer({
   const [researchEnabled,setResearchEnabled]=useState(true);
   const taskConfiguration=useTaskConfiguration();
   const [mode,setMode]=useState<"plan_review"|"interactive"|"direct">("plan_review");
-  const [readProjectIds,setReadProjectIds]=useState<import("@onepix/domain").ProjectId[]>([]);
+  const [materials, setMaterials] = useState<AssetVersionRefV1[]>([]);
+  const materialItems = useMaterialAttachments(api, materials);
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState<PendingAttempt>();
@@ -137,7 +138,7 @@ export function NewAgentTaskComposer({
       attempt = pendingAttempt ?? {
       composition,
       ...(researchAuthorization ? {researchAuthorization} : {}),
-      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:true,read_project_ids:readProjectIds},capabilities:conversationCapabilities(),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries}},
+      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:true,read_project_ids:[],...(materials.length ? {references:materials} : {})},capabilities:conversationCapabilities(),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries}},
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
       ...(workspacePermissions?.length?{workspacePermissions:structuredClone(workspacePermissions)}:{}),
@@ -268,8 +269,12 @@ export function NewAgentTaskComposer({
             value={message}
           />
         </label>
-        <AgentComposerAttachments items={attachments.items} disabled={settingsLocked || importingContext}
+        <AgentComposerAttachments items={[...attachments.items, ...materialItems]} disabled={settingsLocked || importingContext}
           onRemove={ids => {
+            if (materialItems.some(item => ids.includes(item.id))) {
+              setMaterials(current => current.filter(ref => !ids.includes(creationAssetReferenceKey(ref))));
+              return;
+            }
             setSourceSelections(current => removeTaskSourceAttachments(current, ids));
             const next = fileReferencesRef.current.filter(reference => !ids.includes(reference.id));
             fileReferencesRef.current = next;
@@ -293,7 +298,7 @@ export function NewAgentTaskComposer({
       <div className="agent-planning-actions">
         <div className="agent-composer-toolbar">
           <TaskCreationControls mode={mode} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onResearchChange={setResearchEnabled}/>
-          <AssetProjectReads api={api.project} currentProject={workspace.project_id} selected={readProjectIds} disabled={settingsLocked} onChange={setReadProjectIds}/>
+          <AgentMaterialPicker api={api} currentProject={workspace.project_id} selected={materials} disabled={settingsLocked} onChange={setMaterials}/>
           <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}
             onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
             fileContext={api.project?{api:api.project,scope:fileScope,permissions:workspacePermissions,references:fileReferences,onAdd:reference=>{if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");const next=appendAgentFileReference(fileReferencesRef.current,reference);fileReferencesRef.current=next;setFileReferences(next);}}:undefined}/>

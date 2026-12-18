@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { creationStageSchema } from "./creation-policy.js";
+import { creationStageSchema } from "./creation-stage.js";
 import { isoDateTimeSchema } from "./ids.js";
 import { resourceRefSchema, sha256Schema } from "./media-ref.js";
 import { projectIdSchema } from "./project-workspace.js";

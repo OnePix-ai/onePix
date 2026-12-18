@@ -38,6 +38,42 @@ For `create`, use this envelope after replacing the example title, message, and 
 
 For project output, set `output_policy` to `project` and add the exact `project_id` to `request`. `inspect` takes `{ "schema_version": 1, "task_session_id": "…" }`. `generate` also takes `expected_revision` from the current task and a new `idempotency_key`. For plan review, `approve` takes `{ "request": { …same revision fields… }, "expected_plan_id": "…", "expected_bundle_digest": "…" }` using the specific plan approved by the user. Use project or task setup in the UI for any unidentified setting or stage requirement.
 
+## Conversation assets
+
+Use `projects` to find project IDs. Search with `asset-list` once per scope, for example `{"schema_version":1,"scope":{"kind":"global"},"filter":{"query":"forest"}}`. For the task's project or another project, use `{"kind":"project","project_id":"…"}` as the scope. Pass `value.next_cursor` as `filter.cursor` for more results. Check a candidate with `asset-read` or `asset-preview`.
+
+Copy up to 64 distinct `value.items[].version` objects into `request.creation_authorization.assets.references` for an Agent `create`. Keep each scope, ID, revision and digest together. Selecting one asset from another project grants access to that version only. Global and current-project discovery continues automatically.
+
+For example, this `creation_authorization` selects a global asset and a project asset. Replace the sample versions with the actual selections and retain the user's authorized execution policy, capabilities, publication settings and budget.
+
+```json
+{
+  "schema_version": 1,
+  "execution_policy": { "mode": "plan_review" },
+  "capabilities": ["standard"],
+  "budget": { "max_calls": 8 },
+  "assets": {
+    "publish_global": false,
+    "references": [
+      {
+        "scope": { "kind": "global" },
+        "asset_id": "opening",
+        "revision": 1,
+        "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "scope": { "kind": "project", "project_id": "project_0123456789abcdefghijklmnop" },
+        "asset_id": "forest",
+        "revision": 2,
+        "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  }
+}
+```
+
+For an existing conversation, use `inspect` to read `value.creation_assets.references`. Send the complete revised selection in `creation_authorization.assets.references` with `new-intent`, preserving the other settings and using the current revisions. Send `[]` to clear manual references. If a version is unavailable, check `asset-list` again and confirm the intended replacement before changing the selection.
+
 ## Task model settings
 
 For an Agent task, place the model choices in `request.agent_composition` when creating it. A composition uses `schema_version: 3` and `source_selections`, for example `{ "knowledge": [], "skills": [] }`. Add `model_overrides` with `schema_version: 2`. Use `planning` for the planning model and `execution` for task capabilities such as `text`, `image`, `speech`, or `video`. Each explicit choice uses the exact `provider_id`, `profile_id`, and `model_id` from `models`, and the selected `workflow_id` where applicable. Omitted choices use the desktop defaults.

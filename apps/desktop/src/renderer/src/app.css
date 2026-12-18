@@ -3202,6 +3202,7 @@ h4 {
 .message-image-preview { max-width: min(94vw, 1100px); max-height: 92vh; }
 .message-image-preview img { display: block; max-width: 100%; max-height: 78vh; object-fit: contain; }
 .agent-composer-attachment[data-kind="file"] { --attachment-color: light-dark(#3066a4, #8ebdff); }
+.agent-composer-attachment[data-kind="material"] { --attachment-color: light-dark(#a04b16, #ffb27c); }
 .agent-composer-attachment[data-kind="context"] { --attachment-color: var(--color-accent); }
 .agent-composer-attachment[data-kind="knowledge"] { --attachment-color: var(--color-success); }
 .agent-composer-attachment[data-kind="skill"] { --attachment-color: light-dark(#7849a5, #c9a3f4); }

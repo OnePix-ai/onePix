@@ -3031,8 +3031,9 @@ it.each(["global","foreign-project"] as const)("retains only accessible verified
  expect((await f.entry.sessions.get(id))!.document).toEqual(document);expect(f.starts).toEqual([]);
 });
 
-it.each(["omitted","bounded"] as const)("routes prepared continuity to native planning independent of legacy monetary data (%s)",async cost=>{
+it.each(["omitted","bounded","selected-material"] as const)("routes prepared continuity to native planning independent of legacy monetary data (%s)",async cost=>{
  const f=await desktopFixture(),service=f.service(),id=`task_session_${"s".repeat(26)}`;
+ const references=[{scope:{kind:"project" as const,project_id:`project_${"f".repeat(26)}`},asset_id:"character",revision:1,digest:"f".repeat(64)}];
  const source_selections={knowledge:[],skills:[]};
  const nativeTemplate=templateBundleRefSchema.parse({id:"onepix.1080x1920.actual-caption",version:"1.0.0",digest:"f".repeat(64)});
  service.dependencies.nativeTemplates=async()=>[nativeTemplate];
@@ -3042,7 +3043,7 @@ it.each(["omitted","bounded"] as const)("routes prepared continuity to native pl
   async ({ artifact }) => artifact.id === reference.id,
  );
  service.dependencies.canConditionImage = canConditionImage;
- const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Winter continuity",output_policy:"global",initial_message:"Create the two-shot winter film",agent_composition:{schema_version:3,source_selections},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["short-drama"],budget:{max_calls:8,...(cost==="bounded"?{cost_policy:{kind:cost,max_cost_microunits:0}}:{})}}});
+ const created=await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"a".repeat(26)}`,display_title:"Winter continuity",output_policy:"global",initial_message:"Create the two-shot winter film",agent_composition:{schema_version:3,source_selections},creation_authorization:{schema_version:1,execution_policy:{mode:"plan_review"},capabilities:["short-drama"],...(cost==="selected-material"&&{assets:{publish_global:true,references}}),budget:{max_calls:8,...(cost==="bounded"?{cost_policy:{kind:cost,max_cost_microunits:0}}:{})}}});
  let state=(await f.entry.sessions.get(id))!;
  const initialization=await f.entry.initializations.get(id);
  while(state.document.revision<3){
@@ -3065,6 +3066,7 @@ it.each(["omitted","bounded"] as const)("routes prepared continuity to native pl
  expect(captured!.request.constraints?.creation_work).toMatchObject({asset_conditioning_references:[reference]});
  expect(canConditionImage.mock.calls.map(([input])=>input)).toEqual([reference,unverified].map(artifact=>({
   task_session_id:id,artifact,document_revision:document.revision,scope:{kind:"global"},read_global_asset:initialization?.local_tool_policy?.asset_access?.read_global===true,
+  ...(cost==="selected-material"&&{asset_references:references}),
  })));
  expect(captured!.request).toMatchObject({preferred_pipeline:{id:"short-drama",version:"1.0.0"},capability_requirements:["short-drama"],budget:{max_approval_points:3,max_cost_microunits:0,max_time_ms:1830000,max_tool_calls:8},source_guidance:source_selections,constraints:{creation_work:{id:document.id,revision:4,required_pipeline:"short-drama",output:{width:1080,height:1920,duration_frames:150,fps:{numerator:30,denominator:1}},shots:[{id:"shot_snowball_01",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true},{id:"shot_snowball_02",duration_frames:75,locked:{caption:true,duration:true,visual:false},continuity_locked:true}]}}});
  expect(captured!.host_selection.host_request).toMatchObject({kind:"task_session_generate",generate:{task_session_id:id,idempotency_key:`task_session_operation_${"b".repeat(26)}`}});

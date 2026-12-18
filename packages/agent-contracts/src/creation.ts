@@ -8,7 +8,7 @@ import { creationResourceContextIssuesSchema } from "./creation-port.js";
 import {
   templateBundleRefSchema, creationOperationDispositionSchema,
   resourceChangesPageSchema, resourceCatalogPageSchema, resourceCatalogCursorSchema, resourceScopeSchema, managedReferenceSchema,
-  artifactRefSchema, taskMessageImagesSchema,
+  artifactRefSchema, taskMessageImagesSchema, assetVersionRefSchema, MAX_CREATION_ASSET_REFERENCES,
   creationArtifactRevisionRefSchema,
   creationSourceLinkViewSchema, creationDocumentSchema, productionRevisionRefSchema,
   creationStageSchema,
@@ -187,6 +187,11 @@ export const creationTurnSchema = z.object({
   current_work_ref: productionRevisionRefSchema.extend({id:creationDocumentSchema.options[0].shape.id}).optional(),
   initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
   source_links:z.object({items:z.array(creationSourceLinkViewSchema).max(128),truncated:z.boolean()}).strict().optional(),
+  asset_references: z.array(z.discriminatedUnion("status", [
+    z.object({ version: assetVersionRefSchema, status: z.literal("listed"), name: z.string().min(1).max(256),
+      kind: z.enum(["image","audio","video","document","subject","media"]) }).strict(),
+    z.object({ version: assetVersionRefSchema, status: z.literal("unavailable") }).strict(),
+  ])).max(MAX_CREATION_ASSET_REFERENCES).optional(),
   file_references:creationFileContextsSchema.refine(values=>values.every(value=>(value.text?.content_bytes??0)<=32768),"Conversation file excerpt exceeds 32 KiB").optional(),
   // Host projection only; decisions cannot write approvals or confirmations.
   review_state: z.object({

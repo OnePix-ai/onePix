@@ -3,7 +3,7 @@ import {AssetManagementAdmissions,assetManagementSourceTarget} from "../utility/
 import {requireAssetManagementIntent,assetManagementReadScopes} from "../utility/assets/management-authority.js";
 import {creationManagementEvidence} from "../utility/resources/resource-management-intent.js";
 import {assetWorkspaceCommandSchema,assetWorkspaceAdmissionSchema,type AssetWorkspaceCommandV1,type AssetWorkspaceAdmissionV1} from "@onepix/agent-contracts";
-import {MANAGED_ASSET_ROOT_ID,assetRootBindingSchema,assetVersionRefSchema,sameResourceScope,taskOwnershipScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
+import {creationAssetReferenceKey,MANAGED_ASSET_ROOT_ID,assetRootBindingSchema,assetVersionRefSchema,sameResourceScope,taskOwnershipScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {FileAssetPublicationStore,FileAssetCatalogStore,FileAssetReferenceStore} from "@onepix/persistence";
 import {resolveActivatedCreationIntent,resolveActivatedCreationIntentFromEvents} from "../creation-intent-authority.js";
 import { creationModelIdentitySchema } from "../creation-model-identity.js";
@@ -329,7 +329,16 @@ export class WorkspaceAuthority {
     return binding;
   }
 
-  async #managedAssetSource(version: AssetVersionRefV1, signal: AbortSignal) {
+  async #managedAssetSource(version: AssetVersionRefV1, signal: AbortSignal, scopes: readonly ResourceScope[]) {
+    if (!scopes.some(scope => sameResourceScope(scope, version.scope))) {
+      // A reference to a foreign project is pinned to the user's choice.
+      // Revalidate it even when reusing the action admission from memory.
+      const catalog = await new FileAssetCatalogStore(this.options.root).list(version.scope);
+      const references = new FileAssetReferenceStore(this.options.root);
+      const key = creationAssetReferenceKey(version);
+      if (!catalog.entries.some(row => row.selected && creationAssetReferenceKey(row.version) === key) ||
+          await references.isDeleted(version) || (await references.lifecycle(version)).archived) throw Error("asset_source_scope_denied");
+    }
     await new FileAssetPublicationStore(this.options.root).findPublication(version);
     return this.#managedAssetBinding(version.scope, signal);
   }
@@ -348,7 +357,7 @@ export class WorkspaceAuthority {
       const ref = assetVersionRefSchema.parse(request.read_version);
       if (!scopes.some(scope => sameResourceScope(scope, ref.scope))) throw Error("asset_source_scope_denied");
       try {
-        sourceRoot = await this.#managedAssetSource(ref, signal);
+        sourceRoot = await this.#managedAssetSource(ref, signal, scopes);
       } catch (error) {
         signal.throwIfAborted();
         if (!(error instanceof Error) || error.message !== "asset_root_unbound") throw error;
@@ -372,7 +381,7 @@ export class WorkspaceAuthority {
     const target=await this.#managedAssetBinding(prior.admission.target_scope,signal);
     if(hash(target)!==hash(prior.admission.target_root))return changed();
     const version="version"in request.command?request.command.version:request.read_version;
-    if (version && hash(await this.#managedAssetSource(version, signal)) !== hash(prior.admission.source_root)) return changed();
+    if (version && hash(await this.#managedAssetSource(version, signal, prior.admission.source_scopes)) !== hash(prior.admission.source_root)) return changed();
     const current=await this.#sourceOwner(taskSessionIdSchema.parse(request.session_id),false),work=await this.#sessions.get(request.session_id);
     if(hash(current)!==prior.owner_digest||!work||hash(work)!==prior.state_digest)return changed();
     // This is the normal, fully validating history read, never an unchecked pointer.
@@ -406,6 +415,10 @@ export class WorkspaceAuthority {
     const originalDeadline=workspaceActionExpiresAt(execution,start,action as Action,events,head,request.preflight_only?"lookup":"execute",this.options.now());
     if(!request.preflight_only&&this.options.now()>=Date.parse(originalDeadline)||policy?.max_tool_calls!==null&&policy?.max_tool_calls!==undefined&&events.filter(event=>event.payload.type==="action.intent"&&event.payload.continuation_id===payload.continuation_id).length>policy.max_tool_calls)throw Error("asset_action_stale");
     const scopes = assetManagementReadScopes(owner.scope, policy);
+    // A manual reference allows reading/adopting one immutable version, never
+    // enumerating its project, exporting it, or performing library management.
+    const references = command.operation === "query" || command.operation === "adopt"
+      ? policy?.asset_access?.references : undefined;
     if (command.operation === "promote" && (owner.scope.kind !== "project" || !policy?.asset_publication?.write_global)) throw Error("asset_global_promotion_denied");
     if ((command.operation === "import" || command.operation === "register") && owner.scope.kind === "global" && !policy?.asset_publication?.write_global) throw Error("asset_global_publication_denied");
     const modifiesSource = command.operation === "edit" || command.operation === "archive" || command.operation === "restore";
@@ -414,10 +427,12 @@ export class WorkspaceAuthority {
     let sourceRoot:typeof targetRoot|undefined;
     const version="version"in command?command.version:request.read_version;
     if(version){
-      const ref=assetVersionRefSchema.parse(version);if(!scopes.some(scope=>sameResourceScope(scope,ref.scope)))throw Error("asset_source_scope_denied");
+      const ref = assetVersionRefSchema.parse(version);
+      if (!scopes.some(scope => sameResourceScope(scope, ref.scope)) &&
+          !references?.some(value => creationAssetReferenceKey(value) === creationAssetReferenceKey(ref))) throw Error("asset_source_scope_denied");
       if("version"in command&&request.read_version&&hash(request.read_version)!==hash(command.version))throw Error("asset_action_mismatch");
       if (modifiesSource && !sameResourceScope(owner.scope, ref.scope) && ref.scope.kind !== "global") throw Error("asset_target_scope_denied");
-      sourceRoot = await this.#managedAssetSource(ref, signal);
+      sourceRoot = await this.#managedAssetSource(ref, signal, scopes);
     }
     if (modifiesSource || command.operation === "copy" || command.operation === "import" || command.operation === "promote") {
       const evidence=creationManagementEvidence(id,owner.scope,events,modelRequest.sequence),publications=new FileAssetPublicationStore(this.options.root),admissions=new AssetManagementAdmissions(publications),catalog=new FileAssetCatalogStore(this.options.root),references=new FileAssetReferenceStore(this.options.root);
@@ -427,7 +442,7 @@ export class WorkspaceAuthority {
     }
     const latest=await this.#journal.readHead(id),current=await this.#sourceOwner(id,false),work=await this.#sessions.get(id);
     signal.throwIfAborted();if(hash(current)!==hash(owner)||latest?.revision!==head.revision||work?.revision!==state.revision)throw Error("asset_authority_changed");
-    const admission=assetWorkspaceAdmissionSchema.parse({schema_version:1,...(request.preflight_only?{preflight_only:true}:{}),task_session_id:id,task_id:owner.task_id,action_id:action.event_id,action_digest:hash(action),request_digest:hash(command),work:{id:state.document.id,revision:state.document.revision,digest:hash(state.document)},target_scope:targetScope,target_root:targetRoot,source_scopes:scopes,...(sourceRoot?{source_root:sourceRoot}:{}),owner_digest:owner.original_sha256,grant_revision:owner.revision});
+    const admission=assetWorkspaceAdmissionSchema.parse({schema_version:1,...(request.preflight_only?{preflight_only:true}:{}),task_session_id:id,task_id:owner.task_id,action_id:action.event_id,action_digest:hash(action),request_digest:hash(command),work:{id:state.document.id,revision:state.document.revision,digest:hash(state.document)},target_scope:targetScope,target_root:targetRoot,source_scopes:scopes,...(command.operation === "query" && references?.length ? {source_versions:references} : {}),...(sourceRoot?{source_root:sourceRoot}:{}),owner_digest:owner.original_sha256,grant_revision:owner.revision});
     if(!request.preflight_only){if(this.#assetAdmissionMemory.size>=32)this.#assetAdmissionMemory.clear();this.#assetAdmissionMemory.set(memoryKey,{admission:structuredClone(admission),head_digest:hash(head),state_digest:hash(state),owner_digest:hash(owner),expires_at:Date.parse(originalDeadline),execution:structuredClone(execution),pin:pinProof});}
     return admission;
   }

@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {assetCatalogQuerySchema,type AssetCatalogQueryV1,assetVersionRefSchema,resourceScopeSchema,type ResourceScope} from "@onepix/domain";
+import {assetCatalogQuerySchema,type AssetCatalogQueryV1,assetVersionRefSchema,creationAssetReferencesSchema,creationAssetReferenceKey,resourceScopeSchema,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {canonicalCreationValue} from "../creation/canonical-value.js";
 export const assetCatalogEntrySchema=z.object({version:assetVersionRefSchema,name:z.string().min(1).max(256),kind:z.enum(["media","subject"]),view_ids:z.array(z.string().min(1).max(128)).max(128),publication_operation_id:z.string().min(1).max(128),media:z.array(z.object({kind:z.enum(["json","image","audio","video","document"]),media_type:z.string(),byte_count:z.number().int().safe().nonnegative()}).strict()).max(128),selected:z.boolean()}).strict();
 export type AssetCatalogEntryV1=z.infer<typeof assetCatalogEntrySchema>;
@@ -13,12 +13,30 @@ export interface AssetCatalogPort {query(query:AssetCatalogQueryV1,signal:AbortS
 async function hash(value:unknown){return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",new TextEncoder().encode(canonicalCreationValue(value))))).map(byte=>byte.toString(16).padStart(2,"0")).join("");}
 export class AssetCatalogService implements AssetCatalogPort {
  private readonly ports:AssetCatalogDependencies;
+ private readonly references:readonly AssetVersionRefV1[];
 
- constructor(ports:AssetCatalogDependencies){this.ports=ports;}
+ /** Only an authenticated host supplies references. A query cannot grant itself access. */
+ constructor(ports:AssetCatalogDependencies,references:readonly AssetVersionRefV1[]=[]){
+  this.ports=ports;
+  this.references=creationAssetReferencesSchema.parse(references);
+ }
  async query(raw:AssetCatalogQueryV1,signal:AbortSignal):Promise<AssetCatalogPageV1>{
   const query=assetCatalogQuerySchema.parse(raw),scopes=z.array(resourceScopeSchema).max(32).parse(await this.ports.scopes(signal));
   const unique=[...new Map(scopes.map(scope=>[canonicalCreationValue(scope),scope])).values()].sort((a,b)=>canonicalCreationValue(a).localeCompare(canonicalCreationValue(b)));
   const snapshots=await Promise.all(unique.map(async scope=>({scope,...await this.ports.list(scope)})));
+  if (this.references.length) {
+   // Only include explicitly selected foreign versions in searches, cursors and
+   // publication checks. Do not reveal changes to unrelated project entries.
+   const permitted = new Set(this.references.map(creationAssetReferenceKey));
+   const extra = new Map(this.references.map(({scope}) => [canonicalCreationValue(scope), scope]));
+   for (const scope of unique) extra.delete(canonicalCreationValue(scope));
+   for (const scope of extra.values()) {
+    signal.throwIfAborted();
+    const catalog = await this.ports.list(scope);
+    const entries = catalog.entries.filter(row => row.selected && permitted.has(creationAssetReferenceKey(row.version)));
+    snapshots.push({scope, revision: 0, entries});
+   }
+  }
   const {cursor:_cursor,...filter}=query,binding=await hash({filter,scopes:await Promise.all(snapshots.map(async row=>({scope:row.scope,revision:row.revision,projection_digest:await hash(row.entries)})))});
   let offset=0;if(query.cursor){let cursor;try{cursor=z.object({binding:z.string(),offset:z.number().int().min(0).max(32768)}).strict().parse(JSON.parse(decodeURIComponent(query.cursor)));}catch{throw Error("asset_catalog_cursor_changed");}if(cursor.binding!==binding)throw Error("asset_catalog_cursor_changed");offset=cursor.offset;}
   const rows=snapshots.flatMap(row=>row.entries).filter(row=>(!query.name||row.name.toLocaleLowerCase().includes(query.name.toLocaleLowerCase()))&&(!query.kind||row.kind===query.kind)).sort((a,b)=>canonicalCreationValue(a.version).localeCompare(canonicalCreationValue(b.version)));

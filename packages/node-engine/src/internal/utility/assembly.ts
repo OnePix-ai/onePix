@@ -1686,6 +1686,10 @@ agentServiceRef = agentService;
 
 // Original response evidence may settle after its caller cancels; storage lives with the utility.
 creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory({
+  materialCatalog: {
+    list: scope => assetCatalog.list(scope),
+    archived: async version => (await assetReferences.lifecycle(version)).archived,
+  },
   ...(executionMode==="development"?{recordFailure:createBoundedDevelopmentDiagnosticWriter<CreationRuntimeFailureDiagnostic>(join(layout.cacheRoot,"creation-runtime-failures.jsonl"))}:{}),
   ...(productEntryAssemblyDiagnostic?{assemblyDiagnostic:productEntryAssemblyDiagnostic}:{}),
   standardTemplate:()=>createDesktopAgentPlanningDefaultTemplateResolver(templateCatalog)("standard"),
