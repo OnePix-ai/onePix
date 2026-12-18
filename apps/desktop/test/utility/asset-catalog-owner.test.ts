@@ -8,6 +8,37 @@ import {AssetCatalogOwner} from "../../../../packages/node-engine/src/internal/u
 import {assetAdoptionFixture,assetFixtureHash} from "../../../../packages/application/test/asset-adoption-fixture.js";
 import {publishedAssetFixture} from "../../../../packages/persistence/test/asset-publication-fixture.js";
 const signal=new AbortController().signal;
+it("merges exact cross-project references without opening sibling, substituted, or superseding versions",async()=>{
+ const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-manual-catalog-"))),store=new FileAssetCatalogStore(root);
+ const local=assetAdoptionFixture({kind:"global"}),foreign=assetAdoptionFixture({kind:"project",project_id:`project_${"p".repeat(26)}`});
+ const siblingManifest={...foreign.manifest,asset:{...foreign.manifest.asset,asset_id:"sibling"}};
+ const sibling={...foreign.publication,version:{...siblingManifest.asset,digest:assetFixtureHash(siblingManifest)}};
+ await store.select(local.publication,local.manifest,0,signal);
+ await store.select(foreign.publication,foreign.manifest,0,signal);
+ await store.select(sibling,siblingManifest,1,signal);
+ const publication=vi.fn(async version=>version.scope.kind==="global"?local.publication:foreign.publication);
+ const owner=new AssetCatalogOwner({store,scopes:async()=>[{kind:"global"}],publication,status:async()=>({status:"available"}),assessment:async()=>"unassessed"});
+ const version=foreign.publication.version,query={schema_version:1 as const,name:"Cup",limit:1,cursor:null,required_views:[]};
+ const selected=new AssetCatalogService(owner,[local.publication.version,version]);
+ const first=await selected.query(query,signal);
+ expect(first.cursor).not.toBeNull();
+ const next=await selected.query({...query,cursor:first.cursor},signal);
+ expect(next.cursor).toBeNull();
+ expect([...first.items,...next.items].map(row=>row.version)).toEqual(expect.arrayContaining([version,local.publication.version]));
+ expect(publication).toHaveBeenCalledTimes(2);
+ expect(publication).not.toHaveBeenCalledWith(sibling.version);
+ const automatic=new AssetCatalogService(owner);
+ await expect(automatic.query({...query,cursor:first.cursor},signal)).rejects.toThrow("asset_catalog_cursor_changed");
+ const changed=new AssetCatalogService(owner,[{...version,digest:"0".repeat(64)}]);
+ for(const service of [automatic,changed]){
+  const page=await service.query({...query,limit:50},signal);
+  expect(page.items.map(item=>item.version)).toEqual([local.publication.version]);
+ }
+ const updated={...foreign.manifest,asset:{...foreign.manifest.asset,revision:version.revision+1}};
+ await store.select({...foreign.publication,version:{...updated.asset,digest:assetFixtureHash(updated)}},updated,2,signal);
+ expect((await selected.query({...query,limit:50},signal)).items.map(row=>row.version)).toEqual([local.publication.version]);
+});
+
 it("catalog never leaks other projects or merges duplicate names and pages item 51",async()=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-catalog-"))),store=new FileAssetCatalogStore(root),projectA={kind:"project" as const,project_id:`project_${"a".repeat(26)}`},projectB={kind:"project" as const,project_id:`project_${"b".repeat(26)}`};
  const publications=new Map<string,ReturnType<typeof assetAdoptionFixture>["publication"]>();

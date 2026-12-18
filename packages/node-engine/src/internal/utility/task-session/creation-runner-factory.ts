@@ -1,4 +1,5 @@
 import {assertCreationAudioCapacity} from "./creation-audio-capacity.js";
+import { selectedMaterialEvidence, type SelectedMaterialCatalog } from "./creation-asset-policy.js";
 import {resolveCreationFileContexts} from "./creation-file-references.js";
 import {creationMediaInspectReference} from "./creation-media-inspect.js";
 import {TaskResourceStore} from "@onepix/persistence";
@@ -61,6 +62,7 @@ const freezeCopy=<T>(value:T):T=>{const copy=structuredClone(value);const freeze
 export interface DesktopCreationRunnerFactoryDependencies {
   recordFailure?(record:CreationRuntimeFailureDiagnostic):void;
   entry: DesktopCreationEntry;
+  materialCatalog?: SelectedMaterialCatalog;
   authoringRecipes?(signal:AbortSignal):Promise<import("@onepix/agent-contracts").CreationAuthoringRecipeV1[]>;
   standardTemplate?():Promise<import("@onepix/domain").TemplateBundleRef>;
   assemblyDiagnostic?:import("../product-entry-assembly-diagnostic.js").ProductEntryAssemblyDiagnostic;
@@ -454,6 +456,7 @@ export class DesktopCreationRunnerFactory {
             const latestBoundary = sourceEvents.findLast(event => event.payload.type === "user.message" || event.payload.type === "control.notice");
             const hasCurrentAttachment = latestMessage !== undefined && (latestMessage === latestBoundary ||
               intent?.user.event_id === latestMessage.event_id && intent.activation.sequence === latestBoundary?.sequence);
+            const asset_references = await selectedMaterialEvidence(policy?.asset_access?.references ?? [], this.dependencies.materialCatalog, signal);
             const compositionFiles = await resolveCreationFileContexts(entry, id, currentTaskComposition(latest.agent_composition)?.file_references ?? [], signal);
             const compositionFilesById = new Map(compositionFiles.map(file => [file.reference.id, file]));
             const messageFiles = new Map<string, (typeof compositionFiles)[number]>();
@@ -501,7 +504,7 @@ export class DesktopCreationRunnerFactory {
             const activated_intent_context=intent?{
               user_event_id:intent.user.event_id,activation_sequence:intent.activation.sequence,work_id:intent.grant.document.id,
             }:undefined;
-            return {execution_inputs,catalog,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations,...(native_outcome?{native_outcome}:{}),...(series_episode_baselines?.length?{series_episode_baselines}:{}),...(activated_intent_context?{activated_intent_context}:{})};
+            return {execution_inputs,catalog,asset_references,applied_resources:resolved?.pages ?? [],diagnostics:resolved?.diagnostics ?? [],source_links:{items:sources.links,truncated:sources.truncated},...(file_references.length?{file_references}:{}),durable_observations,...(native_outcome?{native_outcome}:{}),...(series_episode_baselines?.length?{series_episode_baselines}:{}),...(activated_intent_context?{activated_intent_context}:{})};
           }
         };
       const modelFailures=new WeakMap<object,CreationRuntimeModelFailureFacts>();

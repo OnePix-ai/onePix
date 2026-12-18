@@ -2,16 +2,10 @@ import {creationAnalysisRequestAuthorizationSchema} from "./creation-analysis.js
 import {projectIdSchema} from "./project-workspace.js";
 import { z } from "zod";
 
-export const creationStageSchema = z.enum([
-  "brief",
-  "research",
-  "script",
-  "storyboard",
-  "assets",
-  "rough_cut",
-  "final",
-]);
-export type CreationStage = z.infer<typeof creationStageSchema>;
+import { creationStageSchema, type CreationStage } from "./creation-stage.js";
+import { creationAssetReferencesSchema } from "./asset-version.js";
+
+export { creationStageSchema, type CreationStage };
 
 const revisionSchema = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 export const executionPolicySchema = z.discriminatedUnion("mode", [
@@ -47,7 +41,7 @@ export const creationAuthorizationSchema = z.object({
     z.object({mode:z.literal("interactive"),auto_advance_through:creationStageSchema.optional()}).strict(),
   ]),
   analysis:creationAnalysisRequestAuthorizationSchema.optional(),
-  assets:z.object({publish_global:z.boolean(),read_project_ids:z.array(projectIdSchema).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
+  assets:z.object({publish_global:z.boolean(),references:creationAssetReferencesSchema.optional(),read_project_ids:z.array(projectIdSchema).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
   capabilities: z.array(z.enum(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "creation.compose", "asset.analysis", "asset-preparation", "short-drama", "series-production"])).min(1).max(11),
   budget: z.object({ max_calls: z.number().int().safe().min(1).nullable(),max_tool_calls:z.number().int().safe().min(1).nullable().optional(),max_no_progress_retries:z.number().int().min(0).max(10).optional(), cost_policy: creationCostPolicySchema.optional() }).strict(),
 }).strict().refine(value=>value.capabilities.includes("asset.analysis") === (value.analysis!==undefined),"analysis_authorization_required");

@@ -4,14 +4,19 @@ import {X} from "lucide-react";
 import {useI18n} from "../../localization/LocaleProvider.js";
 
 /** Shared viewport-bound surface for task resource and project-source choices. */
-export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen,children,popupClassName}:{
-  triggerLabel:string;label:string;icon:ReactNode;disabled?:boolean;onOpen?:()=>void;children:ReactNode;popupClassName?:string;
+export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen,onClose,children,popupClassName}:{
+  triggerLabel:string;label:string;icon:ReactNode;disabled?:boolean;onOpen?:()=>void;onClose?:()=>void;children:ReactNode;popupClassName?:string;
 }):React.JSX.Element {
   const {t}=useI18n(),id=useId();
   const [open,setOpen]=useState(false);
   const [layout,setLayout]=useState<{left:number;top:number;width:number;maxHeight:number}>();
   const trigger=useRef<HTMLButtonElement>(null),popup=useRef<HTMLDivElement>(null);
-  const close=useCallback((restoreFocus:boolean)=>{setOpen(false);setLayout(undefined);if(restoreFocus)trigger.current?.focus();},[]);
+  const close=useCallback((restoreFocus:boolean)=>{
+    setOpen(false);
+    setLayout(undefined);
+    if(restoreFocus)trigger.current?.focus();
+    if(!disabled)onClose?.();
+  },[disabled,onClose]);
   useLayoutEffect(()=>{
     if(!open)return;
     const update=()=>{

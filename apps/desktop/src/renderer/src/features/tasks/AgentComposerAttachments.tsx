@@ -1,9 +1,10 @@
-import { BookOpen, FileText, Folder, Palette, Paperclip, Puzzle, X } from "lucide-react";
+import { BookOpen, Box, FileText, Folder, Palette, Paperclip, Puzzle, X } from "lucide-react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 
 const attachmentIcons = {
   file: FileText,
+  material: Box,
   context: Paperclip,
   knowledge: BookOpen,
   skill: Puzzle,

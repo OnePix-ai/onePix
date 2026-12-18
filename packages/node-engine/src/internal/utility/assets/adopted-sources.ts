@@ -1,5 +1,5 @@
 import type {NativeWorkspaceAssetSources} from "./workspace-sources.js";
-import {assetImageTransformEvidenceSchema,assetAdoptionReceiptSchema,assetDefinitionSchema,assetPackageSchema,assetSourceBindingSchema,sameResourceScope,type ArtifactRef,type AssetPreparationPlanV1,type AssetSourceBindingV1,type ResourceRef,type ResourceScope,type TaskSessionId,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
+import {creationAssetReferenceKey,type AssetVersionRefV1,assetImageTransformEvidenceSchema,assetAdoptionReceiptSchema,assetDefinitionSchema,assetPackageSchema,assetSourceBindingSchema,sameResourceScope,type ArtifactRef,type AssetPreparationPlanV1,type AssetSourceBindingV1,type ResourceRef,type ResourceScope,type TaskSessionId,type AssetAdoptionReceiptV1,type AssetVersionManifestV1} from "@onepix/domain";
 import {assetAdoptionAdmissionSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,type ArtifactStore} from "@onepix/application";
 import {FileAssetAdoptionStore,FileWorkspaceOwnerStore,type TaskResourceStore} from "@onepix/persistence";
 import {workspaceGrantPathPolicy,workspacePathAllows,type CreationAdmissionV2,type CreationJournalStore} from "@onepix/agent-contracts";
@@ -21,6 +21,12 @@ export interface ConditioningImageInput {
  readonly document_revision: number;
  readonly scope: ResourceScope;
  readonly read_global_asset: boolean;
+ readonly asset_references?: readonly AssetVersionRefV1[] | undefined;
+}
+
+/** A task-owned adoption may reuse only the selected version of an outside project. */
+function explicitlyReferenced(version: AssetVersionRefV1, references?: readonly AssetVersionRefV1[]): boolean {
+ return version.scope.kind === "project" && !!references?.some(ref => creationAssetReferenceKey(ref) === creationAssetReferenceKey(version));
 }
 
 /** Resolve exact task-owned image evidence under the same rules in planning and dispatch. */
@@ -64,7 +70,8 @@ export async function resolveCreationConditioningImage(
 
  const asset = await resolveCreationAdoptedImage(options, id, artifact, signal, document_revision);
  if (!asset || !sameResourceScope(asset.scope, scope) ||
-     (asset.version.scope.kind === "global" ? !read_global_asset : !sameResourceScope(asset.version.scope, scope))) return undefined;
+     (asset.version.scope.kind === "global" ? !read_global_asset : !sameResourceScope(asset.version.scope, scope) &&
+      !explicitlyReferenced(asset.version, input.asset_references))) return undefined;
  return asset;
 }
 
@@ -76,7 +83,7 @@ export class NativeAdoptedAssetSources {
  private async current(admission:CreationAdmissionV2,signal:AbortSignal){signal.throwIfAborted();const entry=this.options.entry(),original=await entry.originalAdmission(admission.task_id),state=await entry.sessions.get(admission.task_session_id),operation=state?.operations.find(row=>row.id===admission.operation_id);if(!same(original??null,admission)||!state||!same(state.document,admission.document)||!operation||operation.cancel_requested_at||!["running","dispatched"].includes(operation.status))throw Error("asset_source_current_owner");if(admission.workspace_output_owner){const proof=admission.workspace_output_owner,owner=await new FileWorkspaceOwnerStore(this.options.root).get(admission.task_session_id);if(!owner||owner.revoked||owner.original_sha256!==proof.original_sha256||owner.task_id!==proof.task_id||owner.scope.kind!==admission.scope||owner.scope.kind==="project"&&owner.scope.project_id!==admission.project_id)throw Error("asset_source_scope_denied");}}
  private async task(admission:CreationAdmissionV2,task:string,signal:AbortSignal){await this.current(admission,signal);if(task===admission.task_id)return;if(await this.options.reuse?.authorizeTask(admission,task,signal))return;if(admission.series_parent){if(!this.options.series)throw Error("series_source_authority_required");await this.options.series.authorizeTask(admission,task,signal);return;}const proof=admission.workspace_output_owner,owner=await new FileWorkspaceOwnerStore(this.options.root).get(admission.task_session_id);if(!proof||!owner||owner.revoked||owner.source_read_revoked||proof.task_id!==task||owner.task_id!==task||proof.original_sha256!==owner.original_sha256||owner.scope.kind!==admission.scope||owner.scope.kind==="project"&&owner.scope.project_id!==admission.project_id)throw Error("asset_source_scope_denied");}
  private async read(reference:ResourceRef,signal:AbortSignal){const value=await this.options.resources.resolve(reference,signal);if(value.mediaType!=="application/json"||value.bytes.length>1_000_000||productionBytesDigest(value.bytes)!==reference.digest)throw Error("asset_source_json_changed");return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(value.bytes)) as unknown;}
- private async authorize(admission:CreationAdmissionV2,receipt:AssetAdoptionReceiptV1,signal:AbortSignal){await this.task(admission,receipt.target_task_id,signal);if(await this.options.reuse?.authorizeReceipt(admission,receipt,signal))return;if(admission.series_parent&&receipt.target_task_id!==admission.task_id){if(!this.options.series)throw Error("series_source_authority_required");await this.options.series.authorizeReceipt(admission,receipt,signal);return;}if(receipt.target_work.id!==admission.document.id||receipt.target_scope.kind!==admission.scope||receipt.target_scope.kind==="project"&&receipt.target_scope.project_id!==admission.project_id||receipt.version.scope.kind==="global"&&!admission.local_tool_policy?.asset_access?.read_global||receipt.version.scope.kind==="project"&&(admission.scope!=="project"||receipt.version.scope.project_id!==admission.project_id))throw Error("asset_source_scope_denied");const state=await this.adoptions.load(receipt.id);if(!state?.receipt||!same(state.receipt,receipt)||receipt.target_task_id===admission.task_id&&state.admission.target_admission_digest!==productionDigest(admission))throw Error("asset_source_original_receipt");}
+ private async authorize(admission:CreationAdmissionV2,receipt:AssetAdoptionReceiptV1,signal:AbortSignal){await this.task(admission,receipt.target_task_id,signal);if(await this.options.reuse?.authorizeReceipt(admission,receipt,signal))return;if(admission.series_parent&&receipt.target_task_id!==admission.task_id){if(!this.options.series)throw Error("series_source_authority_required");await this.options.series.authorizeReceipt(admission,receipt,signal);return;}if(receipt.target_work.id!==admission.document.id||receipt.target_scope.kind!==admission.scope||receipt.target_scope.kind==="project"&&receipt.target_scope.project_id!==admission.project_id||receipt.version.scope.kind==="global"&&!admission.local_tool_policy?.asset_access?.read_global||receipt.version.scope.kind==="project"&&(admission.scope!=="project"||receipt.version.scope.project_id!==admission.project_id)&&!explicitlyReferenced(receipt.version,admission.local_tool_policy?.asset_access?.references))throw Error("asset_source_scope_denied");const state=await this.adoptions.load(receipt.id);if(!state?.receipt||!same(state.receipt,receipt)||receipt.target_task_id===admission.task_id&&state.admission.target_admission_digest!==productionDigest(admission))throw Error("asset_source_original_receipt");}
  private hydration(admission:CreationAdmissionV2,signal:AbortSignal){return new NativeAssetPackageHydration({...this.options,adoptions:this.adoptions,authorize:async original=>{const state=await this.adoptions.load(original.request.id);if(!state?.receipt)throw Error("asset_source_original_receipt");await this.authorize(admission,state.receipt,signal);}});}
  private selected(admission:CreationAdmissionV2){if("kind"in admission.request)throw Error("asset_source_not_admitted");const plan=admission.request.pipeline_id==="asset-preparation"?assetPreparationPipelineInputSchema.parse(admission.request.input).plan:admission.request.pipeline_id==="short-drama"?shortDramaPipelineInputSchema.parse(admission.request.input).asset_preparation.plan:undefined;if(!plan)throw Error("asset_source_not_admitted");return plan.assets.flatMap(asset=>asset.sources);}
  private async proof(admission:CreationAdmissionV2,source:AssetSourceBindingV1,signal:AbortSignal){
@@ -91,7 +98,11 @@ export class NativeAdoptedAssetSources {
   const proofs=[];for(const source of asset.sources)proofs.push(await this.proof(admission,source,signal));const first=proofs[0]!;if(proofs.some(row=>!same(row.receipt.version,first.receipt.version)||!same(row.definition,asset.definition)||!same(row.pkg.view_set.recipe,asset.recipe))||!asset.recipe.required_views.every(angle=>asset.sources.some(row=>row.known_view===angle)))return undefined;return first.receipt.version;
  }
  async authorizeReadOnly(admission:CreationAdmissionV2,asset:AssetPreparationPlanV1["assets"][number],publish:boolean,signal:AbortSignal){
-  if(admission.scope!=="project"||asset.definition.scope.kind!=="global"||publish||!asset.sources.length||asset.nodes.some(node=>node.kind!=="adopt"))throw Error("asset_preparation_scope_denied");
+  const globalSource = admission.scope === "project" && asset.definition.scope.kind === "global";
+  const manualSource = asset.sources.every(({origin}) => origin.kind === "asset-version" &&
+    sameResourceScope(origin.version.scope, asset.definition.scope) &&
+    explicitlyReferenced(origin.version, admission.local_tool_policy?.asset_access?.references));
+  if ((!globalSource && !manualSource) || publish || !asset.sources.length || asset.nodes.some(node => node.kind !== "adopt")) throw Error("asset_preparation_scope_denied");
   for(const source of asset.sources){const proof=await this.proof(admission,source,signal);if(!same(asset.definition,proof.definition)||!same(asset.recipe,proof.pkg.view_set.recipe)||!asset.recipe.required_views.every(angle=>asset.sources.some(row=>row.known_view===angle)))throw Error("asset_preparation_scope_denied");}
  }
  async verify(admission:CreationAdmissionV2,source:AssetSourceBindingV1,signal:AbortSignal){if(source.origin.kind==="workspace"){if(!this.options.workspace)throw Error("asset_source_assignment_required");await this.options.workspace.verify(admission,source,signal);return;}await this.proof(admission,source,signal);}
@@ -128,6 +139,7 @@ export class NativeAdoptedAssetSources {
   }, {
    task_session_id: admission.task_session_id, artifact: reference, document_revision: document.revision, scope,
    read_global_asset: admission.local_tool_policy?.asset_access?.read_global === true,
+   asset_references: admission.local_tool_policy?.asset_access?.references,
   }, signal);
   if (!original) throw Error("asset_conditioning_reference_unverified");
   await this.conditioningOwner(admission, reference, signal);

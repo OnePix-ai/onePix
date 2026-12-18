@@ -866,6 +866,29 @@ describe("TaskSessionRoute", () => {
     expect(h.generate).not.toHaveBeenCalled();
   });
 
+  it("restores manual material tags and removes a reference on the next conversation intent", async () => {
+    const current = roughCutWaiting();
+    current.phase = "conversing";
+    current.runs = [];
+    current.creation = {...current.creation!, phase:"working",current_stage:"brief",
+      recoverable_status:{code:"ready_to_continue",label:"Ready to continue"}};
+    current.agent_composition = {schema_version:3,source_selections:{knowledge:[],skills:[]}};
+    const version = {scope:{kind:"global" as const},asset_id:"sun",revision:1,digest:"a".repeat(64)};
+    current.creation_assets = {publish_global:true,references:[version]};
+    const h = renderRoute(vi.fn(),current);
+    const chip = (await screen.findByText("sun")).closest('[data-kind="material"]')!;
+    expect(screen.getByRole("button",{name:"引用素材"})).toBeDefined();
+    await userEvent.click(chip.querySelector("button")!);
+    expect(screen.queryByText("sun")).toBeNull();
+    expect(h.api.taskSession.update).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByRole("textbox",{name:"对话消息"}),"用新素材重新规划");
+    await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+    expect(h.creationNewIntent.mock.calls[0]![0].creation_authorization.assets)
+      .toEqual({publish_global:true,read_project_ids:[],references:[]});
+    expect(h.send).not.toHaveBeenCalled();
+  });
+
   it("uses the one existing model control and sends its saved choice as a new creation intent",async()=>{
     const current={...detail(),agent_composition:{schema_version:3 as const,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:2 as const,task_session_id:ID,creation_id:"work_current",aggregate_revision:7,document_revision:1,current_stage:"brief" as const,current_mode:"interactive" as const,phase:"working" as const,recoverable_status:{code:"ready_to_continue" as const,label:"Ready to continue" as const},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
     const h=renderRoute(vi.fn(),current);

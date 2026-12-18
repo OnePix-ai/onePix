@@ -96,6 +96,15 @@ function selectedAudio(letter: string, display_name: string) {
       record: { schema_version: 1, task_id, sha256: digest, size: 200, kind: "audio", path: `references/${id}.wav`, created_at: "2026-11-17T00:00:00Z" } },
   });
 }
+it("keeps explicitly selected material versions in evidence, outside the automatic directory", async () => {
+  const version = {scope:{kind:"project",project_id:`project_${"p".repeat(26)}`},asset_id:"cup",revision:3,digest:"a".repeat(64)};
+  const asset_references = [{version,name:"Cup",kind:"image",status:"listed"}];
+  const current = parseCreationTurn({...turn(),asset_references});
+  const port = new CountingPort();
+  await adapter(port).decide(current, options());
+  expect(payload(port.calls[0]!.prompt)).toMatchObject({evidence:{asset_references}});
+  expect(port.calls[0]!.prompt).toContain("evidence.asset_references");
+});
 it("binds an explicitly selected soundtrack file to the current series before planning", async () => {
   const current = turn(), music = selectedAudio("b", "比赛背景音乐.wav"), other = selectedAudio("c", "其他声音.wav");
   const foreign = selectedAudio("d", "Other project audio.wav");

@@ -1,4 +1,4 @@
-import {assetLibraryMetadataSchema,assetCatalogQuerySchema,assetVersionRefSchema,assetRootBindingSchema,resourceScopeSchema, nativeFileIdentitySchema } from "@onepix/domain";
+import {creationAssetReferencesSchema,assetLibraryMetadataSchema,assetCatalogQuerySchema,assetVersionRefSchema,assetRootBindingSchema,resourceScopeSchema, nativeFileIdentitySchema } from "@onepix/domain";
 import { z } from "zod";
 import { resourceRefSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 
@@ -170,5 +170,5 @@ export const assetWorkspaceCommandSchema=z.discriminatedUnion("operation",[
  z.object({schema_version:z.literal(1),operation:z.literal("impact"),version:assetVersionRefSchema}).strict(),
 ]);
 export type AssetWorkspaceCommandV1=z.infer<typeof assetWorkspaceCommandSchema>;
-export const assetWorkspaceAdmissionSchema=z.object({schema_version:z.literal(1),preflight_only:z.literal(true).optional(),task_session_id:taskSessionIdSchema,task_id:taskIdSchema,action_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u),action_digest:digest,request_digest:digest,work:z.object({id:z.string().min(1).max(128),revision:z.number().int().safe().nonnegative(),digest}).strict(),target_scope:resourceScopeSchema,target_root:assetRootBindingSchema,source_scopes:z.array(resourceScopeSchema).max(32),source_root:assetRootBindingSchema.optional(),owner_digest:digest,grant_revision:z.number().int().safe().nonnegative()}).strict();
+export const assetWorkspaceAdmissionSchema=z.object({schema_version:z.literal(1),preflight_only:z.literal(true).optional(),task_session_id:taskSessionIdSchema,task_id:taskIdSchema,action_id:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u),action_digest:digest,request_digest:digest,work:z.object({id:z.string().min(1).max(128),revision:z.number().int().safe().nonnegative(),digest}).strict(),target_scope:resourceScopeSchema,target_root:assetRootBindingSchema,source_scopes:z.array(resourceScopeSchema).max(32),source_versions:creationAssetReferencesSchema.optional(),source_root:assetRootBindingSchema.optional(),owner_digest:digest,grant_revision:z.number().int().safe().nonnegative()}).strict();
 export type AssetWorkspaceAdmissionV1=z.infer<typeof assetWorkspaceAdmissionSchema>;

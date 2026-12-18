@@ -1,3 +1,4 @@
+import { creationAssetReferencesSchema, MAX_CREATION_ASSET_REFERENCES } from "@onepix/domain";
 import { z } from "zod";
 import { providerRequestTimeoutPolicy } from "@onepix/model-ports/provider-request-timeouts";
 import { preflightJsonValue } from "./safety.js";
@@ -21,7 +22,7 @@ const legacy = z.object({
   // Historical admissions retain assets.rebind in their immutable authority proof.
   asset_mutations:z.array(z.object({id:z.enum(["assets.adopt","assets.archive","assets.rebind","assets.export","assets.import","assets.register","assets.promote","assets.copy","assets.edit","assets.restore"]),version:z.literal("1.0.0")}).strict()).max(10).optional(),
   asset_publication:z.object({write_global:z.boolean()}).strict().optional(),
-  asset_access:z.object({read_global:z.boolean(),write_global:z.boolean(),read_projects:z.array(z.string().regex(/^project_[a-z0-9]{26}$/u)).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
+  asset_access:z.object({references:creationAssetReferencesSchema.optional(),read_global:z.boolean(),write_global:z.boolean(),read_projects:z.array(z.string().regex(/^project_[a-z0-9]{26}$/u)).max(8).refine(ids=>new Set(ids).size===ids.length).optional()}).strict().optional(),
   quality_mutations: z.array(z.object({id:z.literal("creation.quality.repair"),version:z.literal("1.0.0")}).strict()).max(1).optional(),
   max_tool_calls: z.number().int().min(1).max(64),
   max_time_ms: z.number().int().min(1).max(600_000),
@@ -29,7 +30,7 @@ const legacy = z.object({
 const policy=z.discriminatedUnion("schema_version",[legacy,legacy.extend({schema_version:z.literal(2),max_model_calls:z.number().int().min(1).max(128).nullable(),max_tool_calls:z.number().int().min(1).max(128).nullable(),max_time_ms:z.number().int().min(1).max(MAX_CREATION_DISPATCH_MS),active_time:creationExecutionTimePolicySchema})]).refine(value => new Set(value.resource_mutations.map(ref => ref.id)).size === value.resource_mutations.length, "Duplicate resource mutation grant");
 /** Explicit original host authority; parsing never supplies a missing grant. */
 export const creationLocalToolPolicySchema = z.preprocess((value, ctx) => {
-  const parsed = preflightJsonValue(value, { maxSerializedBytes: 4096, maxStringBytes: 256, maxDepth: 8, maxNodes: 256, maxObjectKeys: 12, maxArrayItems: 16 });
+  const parsed = preflightJsonValue(value, { maxSerializedBytes: 32 * 1024, maxStringBytes: 256, maxDepth: 8, maxNodes: 768, maxObjectKeys: 12, maxArrayItems: MAX_CREATION_ASSET_REFERENCES });
   if (parsed.ok) return parsed.value;
   ctx.addIssue({ code: "custom", message: "Invalid local tool policy" });
   return z.NEVER;

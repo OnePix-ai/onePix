@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { taskSessionCreateAgentRequestSchema, taskSessionCreationNewIntentRequestSchema } from "@onepix/contracts";
 import { runAgentCli } from "../src/index.js";
 const task=`task_session_${"a".repeat(26)}`;
 const request={schema_version:1,task_session_id:task};
@@ -124,6 +125,64 @@ it("rejects provider credentials in a task model update", async () => {
   }));
   expect(await runAgentCli(["validate", "update", "request.json"], h.io)).toBe(2);
   expect(JSON.parse(h.stdout.join(""))).toEqual({ schema_version: 1, status: "invalid", error: "INVALID_REQUEST" });
+});
+
+describe("conversation asset references", () => {
+  const project_id = `project_${"p".repeat(26)}`;
+  const versions = [
+    { kind: "global" },
+    { kind: "project", project_id },
+    { kind: "project", project_id: `project_${"q".repeat(26)}` },
+  ].map((scope, index) => ({ scope, asset_id: "scene", revision: index, digest: String(index).repeat(64) }));
+  const authorization = (references: unknown[]) => ({
+    schema_version: 1, execution_policy: { mode: "plan_review" }, capabilities: ["standard"],
+    budget: { max_calls: 8 }, assets: { publish_global: false, references },
+  });
+  const create = (references: unknown[]) => ({
+    kind: "agent",
+    request: {
+      ...request, idempotency_key: operation, display_title: "Three scenes", project_id, output_policy: "project",
+      initial_message: "Use the selected scenes.", creation_authorization: authorization(references),
+    },
+  });
+  const newIntent = (references: unknown[]) => ({
+    ...request, operation_id: operation, expected_revision: 3, expected_metadata_revision: 2,
+    document_revision: 1, message: "Update the scenes.", agent_composition: taskModels,
+    creation_authorization: authorization(references),
+  });
+
+  it.each([
+    ["create", create(versions)],
+    ["new-intent", newIntent(versions)],
+    ["new-intent", newIntent([])],
+  ] as const)("forwards the same explicit selection as the desktop through %s", async (command, input) => {
+    const h = harness(JSON.stringify(input));
+    const dispatched: unknown[] = [];
+    expect(await runAgentCli([command, "request.json"], h.io, {
+      execute: async parsed => {
+        dispatched.push(parsed);
+        return { status: "ready", value: null };
+      },
+    })).toBe(0);
+    const desktop = "request" in input
+      ? { kind: "agent", request: taskSessionCreateAgentRequestSchema.parse(input.request) }
+      : taskSessionCreationNewIntentRequestSchema.parse(input);
+    expect(dispatched).toEqual([{ command, input: desktop }]);
+    expect(dispatched).toEqual([{ command, input }]);
+  });
+
+  it("rejects unpinned, duplicate and oversized selections before host execution", async () => {
+    for (const invalid of [
+      [{ ...versions[0], digest: undefined }], [{ ...versions[0], path: "/private" }],
+      [versions[0], versions[0]], Array.from({ length: 65 }, (_, i) => ({ ...versions[0], asset_id: `scene_${i}` })),
+    ]) {
+      for (const [command, input] of [["create", create(invalid)], ["new-intent", newIntent(invalid)]] as const) {
+        const h = harness(JSON.stringify(input));
+        expect(await runAgentCli(["validate", command, "request.json"], h.io)).toBe(2);
+        expect(JSON.parse(h.stdout.join(""))).toEqual({ schema_version: 1, status: "invalid", error: "INVALID_REQUEST" });
+      }
+    }
+  });
 });
 
 it("finds projects and tasks without requiring a request file", async () => {

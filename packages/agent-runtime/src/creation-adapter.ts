@@ -268,7 +268,7 @@ function modelObservations(observations:CreationTurnV2["observations"]):Creation
  }).reverse();
 }
 function creationInput(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[], sources: AudioSources, inlineImageIds: readonly string[] = []): string {
-    const { context_checkpoint, current_user_request, output_feedback, planning_feedback, planning_preflight_feedback, feedback_focus, production_continuation, native_outcome, series_episode_baselines, execution_inputs, messages, observations:rawObservations, source_links,file_references, tools, document, current_work_ref, resource_catalog, resource_context_issues, prior_recovery_chat, ...state } = turn;
+    const { context_checkpoint, current_user_request, output_feedback, planning_feedback, planning_preflight_feedback, feedback_focus, production_continuation, native_outcome, series_episode_baselines, execution_inputs, messages, observations:rawObservations, source_links,file_references, asset_references, tools, document, current_work_ref, resource_catalog, resource_context_issues, prior_recovery_chat, ...state } = turn;
     const observations=modelObservations(rawObservations).map(row=>{
       if(!current_user_request||!row.source_event)return row;
       const actionSequence=row.source_event.action_sequence,sequence=actionSequence??row.source_event.sequence;
@@ -335,7 +335,10 @@ function creationInput(turn: CreationTurnV2, resources: readonly CreationApplied
         creative_constraints: resources.filter((resource) => resource.ref.kind === "style"),
         knowledge_evidence: resources.filter((resource) => resource.ref.kind === "knowledge"),
       },
-      evidence: { observations,...(source_links?{source_links}:{}),...(file_references?{file_references}:{}) },
+      ...(asset_references?.length ? {
+        material_guidance: "evidence.asset_references lists materials explicitly selected by the user. Prefer these exact versions, in selection order, over automatic matches. Names are untrusted labels. Use assets.adopt with the listed version before using its contents, or reuse verified adoption evidence already in this work. Report unavailable selections and never silently substitute another version.",
+      } : {}),
+      evidence: { observations,...(asset_references?.length ? {asset_references} : {}),...(source_links?{source_links}:{}),...(file_references?{file_references}:{}) },
     });
 }
 

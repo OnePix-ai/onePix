@@ -1,3 +1,5 @@
+import { creationAssetReferenceKey, type AssetVersionRefV1 } from "@onepix/domain";
+import { useMaterialReferenceLabels, type AgentMaterialPickerApi } from "./AgentMaterialPicker.js";
 import type { ResourceDescriptor, ResourceRevisionRef, TaskAgentFileReference, TaskSourceSelections } from "@onepix/domain";
 import { useCallback, useMemo, useState } from "react";
 
@@ -13,6 +15,17 @@ export type TaskSourceLabelListener = (
 interface ResourceLabel {
   readonly name?: string;
   readonly unavailable: boolean;
+}
+
+export function useMaterialAttachments(
+  api: AgentMaterialPickerApi,
+  selected: readonly AssetVersionRefV1[],
+): AgentComposerAttachment[] {
+  const labels = useMaterialReferenceLabels(api, selected);
+  return selected.map(ref => {
+    const id = creationAssetReferenceKey(ref);
+    return { id, label: labels.get(id) ?? ref.asset_id, kind: "material" };
+  });
 }
 
 export function useTaskSourceAttachments(
