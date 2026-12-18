@@ -1,5 +1,5 @@
 import { canonicalCreationValue } from "@onepix/application";
-import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
+import { cloudTaskSummarySchema, type TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { PipelineRequestV1, TaskId } from "@onepix/domain";
 import type { createNodeCreationHost } from "./host.js";
 import { directRecovery } from "./cli-status.js";
@@ -7,6 +7,17 @@ import { directVideoOutput } from "./internal/utility/task-session/direct-video-
 
 type Host = Pick<Awaited<ReturnType<typeof createNodeCreationHost>>, "creationEntry" | "taskStore">;
 type Admission = NonNullable<Awaited<ReturnType<Host["creationEntry"]["originalAdmission"]>>>;
+
+const cloudTasksSchema = cloudTaskSummarySchema.array();
+export async function readCliCloudTasks(
+  host: Pick<Awaited<ReturnType<typeof createNodeCreationHost>>, "cloudTasks">,
+  taskId: TaskId,
+  signal: AbortSignal,
+) {
+  const rows = cloudTasksSchema.parse(await host.cloudTasks.list(taskId, signal));
+  if (rows.some(row => row.artifact && row.artifact.task_id !== taskId)) throw Error("cloud_task_mismatch");
+  return rows;
+}
 
 export function checkDirectReplay(admission:Admission, request:PipelineRequestV1, session:string|undefined,
   workspace:Pick<TaskSessionDetailViewV1,"project_id"|"output_policy">) {

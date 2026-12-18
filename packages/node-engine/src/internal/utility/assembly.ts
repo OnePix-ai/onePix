@@ -294,6 +294,7 @@ import {
 import { createUtilityEdgeSpeechRuntime } from "./speech/edge-runtime.js";
 import { createUtilityDirectSpeechFinalizer } from "./speech/direct-finalizer.js";
 import { createUtilityStandardServices } from "./standard/services.js";
+import { createCloudTaskService } from "./provider/cloud-tasks.js";
 import { createDesktopHistoryService } from "./history/services.js";
 import { HistoryExportService } from "./history/export-service.js";
 import { HistoryVideoSaveService } from "./history/video-save-service.js";
@@ -486,6 +487,10 @@ const historyService = createDesktopHistoryService(
     projects: projectRepository,
     resourceUsage: taskResourceUsageStore,
     workspaces: taskWorkspaceStore,
+    cloudTasks: {
+      list: (taskId, signal) => cloudTasks.list(taskId, signal),
+      recover: (input, signal) => cloudTasks.recover(input, signal),
+    },
     seriesSupplement: async (taskId, signal) => {
       const root = await creationEntry.originalAdmission(taskId);
       return root ? seriesSupplement.available(root, signal) : false;
@@ -1328,6 +1333,10 @@ creationEntry.dependencies.finalizedComposition = {
   replay: checkpoint => creationCompositionLocal.replayFinalized(checkpoint, () => coordinator.resume(checkpoint.task_id)),
 };
 creationEntry.dependencies.providerRecovery = providerRecovery;
+const cloudTasks = createCloudTaskService({
+  entry: creationEntry, providers: providerHost, ownership: executionOwnership,
+  bindings: directMediaBindings, observations: directMediaObservations, series: seriesHost.authority,
+});
 if(fixtureCapabilities)appendFileSync(join(layout.cacheRoot,"product-entry-runtime-bindings.jsonl"),JSON.stringify({
   assembly_diagnostic_fixture:productEntryAssemblyDiagnostic!==undefined,
   composition_admit_only_fixture:productEntryAssemblyDiagnostic!==undefined&&process.env.ONEPIX_PRODUCT_ENTRY_ADMIT_ONLY==="1",
@@ -1815,7 +1824,7 @@ const taskResources = new DesktopTaskResourceService({materials:manualMaterials.
  },
 });
 return {
-  layout, clock, taskStore, artifactStore, taskWorkspaceStore, projectRepository, taskResourceStore,projectOutputIntentStore,
+  cloudTasks, layout, clock, taskStore, artifactStore, taskWorkspaceStore, projectRepository, taskResourceStore,projectOutputIntentStore,
   resolveFfmpegRuntime, templateCatalog, bundleLoader,
   validateDigitalHumanVideo: (lease: ProviderRegistryLease, selection: CapabilitySelection, signal: AbortSignal) =>
     digitalHumanTaskServices.create(lease).services.capabilities.validateVideo(selection, signal),

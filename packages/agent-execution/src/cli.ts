@@ -2,7 +2,7 @@ import {taskIdSchema,taskSessionIdSchema} from "@onepix/domain";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 import {
-  ipcContract,ipcChannels,taskSessionGetRequestSchema, taskSessionCreateAgentRequestSchema,
+  cloudDownloadRequestSchema,ipcContract,ipcChannels,taskSessionGetRequestSchema, taskSessionCreateAgentRequestSchema,
   taskSessionCreateManualRequestSchema, taskSessionUpdateRequestSchema, taskSessionGenerateRequestSchema,
   taskSessionApproveRequestSchema, taskSessionListRequestSchema, taskSessionRejectRequestSchema, taskSessionSendRequestSchema,
   taskSessionCreationContinueRequestSchema, taskSessionCreationEditRequestSchema,
@@ -27,6 +27,11 @@ export const creationCliSchemas={
   start:ipcContract[ipcChannels.taskStart].request,
   inspect:z.union([taskSessionGetRequestSchema, taskSessionGetRequestSchema.omit({task_session_id:true}).extend({task_id:taskIdSchema})]),
   status:z.union([taskSessionGetRequestSchema.pick({schema_version:true,task_session_id:true}), z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict()]),
+  "cloud-tasks":z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict(),
+  "recover-download":z.union([
+    cloudDownloadRequestSchema.options[0].extend({schema_version:z.literal(1)}),
+    cloudDownloadRequestSchema.options[1].extend({schema_version:z.literal(1)}),
+  ]),
   create:z.discriminatedUnion("kind",[
     z.object({kind:z.literal("agent"),request:taskSessionCreateAgentRequestSchema}).strict(),
     z.object({kind:z.literal("manual"),request:taskSessionCreateManualRequestSchema}).strict(),
@@ -85,6 +90,12 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
   if(!host){output("unavailable",{command:request.command,error:"HOST_UNAVAILABLE"});return 4;}
   const interrupted = async (cause:string, result?: Awaited<ReturnType<CreationCliHost["execute"]>>) => {
     const receipt = { command:request.command, error:"OBSERVATION_INTERRUPTED", interruption:cause };
+    if (request.command === "recover-download") {
+      const {task_id}=request.input;
+      const cloud_task_key="cloud_task_key" in request.input ? request.input.cloud_task_key : undefined;
+      output("unknown",{...receipt,task_id,cloud_task_key,next_action:"cloud-tasks",lookup:{schema_version:1,task_id}});
+      return codes.unknown;
+    }
     if (request.command !== "start" && request.command !== "resume") {
       output("unknown",receipt);
       return codes.unknown;

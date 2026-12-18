@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { cloudFixture } from "../cloud-task-fixture.js";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import {historyDetailSchema,projectTaskActivity,type HistoryDetailV1,type TaskSessionRunSummaryV1,type TaskSessionDetailViewV1} from "@onepix/contracts";
@@ -47,6 +48,133 @@ function deferred<Value>() {
 }
 
 describe("TaskRunPanel", () => {
+  it("shows an accepted cloud number without waiting for the running stage to finish", async () => {
+    const run = { ...newer, status:"running" as const };
+    const { failed } = cloudFixture(run.task_id);
+    const get = vi.fn(async () => ({
+      summary: run, export_eligible:false,
+      ...(get.mock.calls.length > 1 ? {cloud_tasks:[{...failed,status:"accepted",can_recover:false}]} : {}),
+    } as unknown as HistoryDetailV1));
+    const api = {history:{get}} as unknown as OnePixApi;
+    vi.useFakeTimers();
+    try {
+      const view = render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}>
+        <TaskRunPanel api={api} runs={[run]} />
+      </LocaleProvider>);
+      await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      expect(get).toHaveBeenCalledOnce();
+      await act(async () => { await vi.advanceTimersByTimeAsync(15_000); });
+      expect(screen.getByText(failed.cloud_task_id)).toBeTruthy();
+      expect(screen.queryByRole("button", {name:"恢复下载"})).toBeNull();
+      view.unmount();
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(get).toHaveBeenCalledTimes(2);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it.each([false, true])("explains a cloud task download failure without inventing missing IDs (retained %s)", async retained => {
+    const stored = await failedSeriesHistoryFixture();
+    const { failed } = cloudFixture(stored.run.task_id);
+    const error = {
+      code: "PROVIDER_TRANSIENT", message: "Video result download or validation failed", retryable: false,
+    } as const;
+    const detail = historyDetailSchema.parse({
+      ...projectHistoryBundle({ ...stored, run: { ...stored.run, error } }),
+      ...(retained && { cloud_tasks: [failed] }),
+    });
+    const api = { history: { get: async () => detail, recoverDownload: vi.fn() } } as unknown as OnePixApi;
+    const noop = () => {};
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}>
+      <TaskRunPanel api={api} runs={[{ ...newer, task_id: stored.run.task_id }]} />
+      <HistoryDetail detail={detail} compact={false} loading={false} error={undefined} mutation={undefined} onBack={noop}
+        onDelete={noop} onExport={noop} onMediaFailure={noop} onRetry={noop} onSaveVideo={noop} />
+    </LocaleProvider>);
+    await waitFor(() => expect(screen.getAllByText("视频结果下载或校验失败。")).toHaveLength(2));
+    expect(screen.getAllByText("DOWNLOAD_FAILED")).toHaveLength(2);
+    expect(screen.queryAllByText(/未保留云端任务号/)).toHaveLength(retained ? 0 : 2);
+    expect(screen.queryByRole("textbox", { name: "填入云端任务号" })).toBeNull();
+    expect(screen.queryAllByRole("button", { name: "仅恢复下载" })).toHaveLength(retained ? 1 : 0);
+  });
+
+  it("allows a manual cloud task lookup only for a verified legacy failure", async () => {
+    const { failed, downloaded, result } = cloudFixture(newer.task_id);
+    const recoverDownload = vi.fn().mockRejectedValueOnce(Error("mismatch")).mockResolvedValueOnce(result);
+    const recoverable = {
+      summary: newer, allow_cloud_task_lookup: true,
+      terminal_diagnostic: { code: "PROVIDER_TRANSIENT", message: "Video result download or validation failed", retryable: false },
+    };
+    const get = async () => recoverDownload.mock.calls.length < 2 ? recoverable : {
+      summary: newer, cloud_tasks: [downloaded],
+    };
+    const api = { history: { get, recoverDownload } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}>
+      <TaskRunPanel api={api} runs={[newer]} />
+    </LocaleProvider>);
+    const field = await screen.findByRole("textbox", { name: "填入云端任务号" });
+    const button = screen.getByRole("button", { name: "恢复下载" });
+    fireEvent.change(field, { target: { value: "https://example.invalid" } });
+    fireEvent.click(button);
+    expect(recoverDownload).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "other-id" } });
+    fireEvent.click(button);
+    await screen.findByText(/请核对云端任务号/);
+    fireEvent.change(field, { target: { value: `  ${failed.cloud_task_id}  ` } });
+    fireEvent.click(button);
+    await screen.findByText(failed.cloud_task_id);
+    expect(recoverDownload).toHaveBeenLastCalledWith({ task_id: newer.task_id, cloud_task_id: failed.cloud_task_id });
+    expect(screen.queryByRole("textbox")).toBeNull();
+    expect(screen.queryByText(/未保留云端任务号/)).toBeNull();
+  });
+
+  it("recovers one cloud task, locks repeat clicks and never resumes generation", async () => {
+    const { input, result, failed, downloaded } = cloudFixture(newer.task_id);
+    const url = `onepix-media://history_media_${"a".repeat(26)}/${result.artifact.digest}.mp4`;
+    const pending = deferred<typeof result>();
+    let done = false;
+    const recoverDownload = vi.fn(() => pending.promise);
+    const resume = vi.fn();
+    const api = { history: { recoverDownload, get: async () => ({
+      summary: newer, cloud_tasks: [done ? { ...downloaded, media: { url } } : failed],
+    }) }, task: { resume } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}>
+      <TaskRunPanel api={api} runs={[newer]} />
+    </LocaleProvider>);
+    await screen.findByText(failed.cloud_task_id);
+    const button = screen.getByRole("button", { name: "仅恢复下载" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(recoverDownload).toHaveBeenCalledExactlyOnceWith(input);
+    done = true;
+    await act(async () => pending.resolve(result));
+    await screen.findByText(/已保存为本任务素材，未继续生成/);
+    expect(document.querySelector("video")?.getAttribute("src")).toBe(url);
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it("keeps a cloud task download failure on its own version and allows a retry", async () => {
+    const { failed } = cloudFixture(newer.task_id);
+    const pending = deferred<void>();
+    const recoverDownload = vi.fn(async () => {
+      await pending.promise;
+      throw Error("https://example.invalid/private");
+    });
+    const api = { history: { recoverDownload, get: async (id: string) => id === newer.task_id ?
+      { summary: newer, cloud_tasks: [failed] } : { summary: { ...older, status: "failed" } },
+    } } as unknown as OnePixApi;
+    render(<LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async value=>value}} systemLanguages={["zh-CN"]}>
+      <TaskRunPanel api={api} runs={[{ ...older, artifact_available: false }, newer]} />
+    </LocaleProvider>);
+    await userEvent.click(await screen.findByRole("button", { name: "仅恢复下载" }));
+    await userEvent.selectOptions(screen.getByRole("combobox"), older.task_id);
+    await act(async () => pending.resolve());
+    expect(screen.queryByText(/下载未完成/)).toBeNull();
+    await userEvent.selectOptions(screen.getByRole("combobox"), newer.task_id);
+    await screen.findByText(/下载未完成/);
+    expect(screen.queryByText(/example.invalid/)).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "仅恢复下载" }));
+    expect(recoverDownload).toHaveBeenCalledTimes(2);
+  });
+
   it.each([
     ["disabled","要上传这段本地视频，请在「设置 → 任务配置」中启用 beacon.host。"],
     ["rate-limited","beacon.host 当前限制上传频率，请稍后再试。"],

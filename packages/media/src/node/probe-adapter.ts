@@ -100,6 +100,9 @@ export class FfmpegProbeAdapter {
         "-v",
         "error",
         ...(countFrames ? ["-count_frames"] : []),
+        // Metadata alone can close stdin early for faststart MP4. Drain the
+        // verified input without decoding every frame or weakening write checks.
+        ...(!countFrames && context.binaryInput !== undefined ? ["-count_packets"] : []),
         "-show_entries",
         excludeAttachedPictures ? `${entries}:stream_disposition=attached_pic` : entries,
         "-of",

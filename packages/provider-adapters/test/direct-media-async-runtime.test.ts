@@ -316,6 +316,85 @@ function protocol(
 }
 
 describe("async direct media runtime", () => {
+  it.each(["DOWNLOAD_FAILED", "TIMEOUT", "NETWORK_UNAVAILABLE", "UPSTREAM_UNAVAILABLE"] as const)(
+    "retains a verified, task-scoped binding after %s while downloading and hands off the recovered output once",
+    async code => {
+      let saved: unknown;
+      const persistence = {
+        load: async () => saved,
+        update: async (transform: (value: unknown) => unknown) => { saved = structuredClone(transform(saved)); },
+      };
+      const events: string[] = [];
+      const observer = {
+        isDurable: async () => true,
+        recordCloudTask: async (row: DirectMediaTaskRecovery, status: string) => {
+          events.push(status);
+          expect(row.identity.external_task_ref).toBe("paid-job");
+        },
+      };
+      const store = ownedStore(persistence, observer);
+      const paid = protocol({ submit: async () => ({external_task_ref: "paid-job"}) });
+      await expect(executeAsyncDirectMedia({
+        ...newExecution(store), protocol: paid,
+        materialize: async () => { throw providerError(code, code !== "DOWNLOAD_FAILED", "download"); },
+      }, new AbortController().signal)).rejects.toMatchObject({failure: {code, phase: "download"}});
+      expect(events).toEqual(["accepted", "download_failed"]);
+      const restarted = ownedStore(persistence, observer);
+      expect(await restarted.listForTask("task_another")).toEqual([]);
+      const rows = await restarted.listForTask(TASK_ID);
+      expect(rows).toMatchObject([{
+        state: "polling", download_failed: true, identity: {external_task_ref: "paid-job"},
+        output_owner: {task_id: TASK_ID, request_digest: "c".repeat(64)},
+      }]);
+      const preserved = saved;
+      saved = structuredClone(saved);
+      delete (saved as {bindings: {download_failed?: boolean}[]}).bindings[0]!.download_failed;
+      await expect(restarted.listForTask(TASK_ID)).rejects.toMatchObject({failure: {code: "CONFIG_INVALID"}});
+      saved = preserved;
+      const result = await executeAsyncDirectMedia({
+        ...recoveryExecution(restarted, rows[0]!),
+        protocol: protocol({ submit: async () => { throw new Error("must never resubmit"); } }),
+      }, new AbortController().signal);
+      expect(events).toEqual(["accepted", "download_failed", "downloaded"]);
+      const [completed] = await restarted.listForTask(TASK_ID);
+      expect(completed).toMatchObject({state: "completed", output: result, output_owner: rows[0]!.output_owner});
+      expect(completed).not.toHaveProperty("download_failed");
+      await restarted.acknowledge({identity: rows[0]!.identity, request_digest: rows[0]!.request_digest!, output: result});
+      expect(await restarted.listForTask(TASK_ID)).toEqual([]);
+    },
+  );
+
+  it("isolates journal failures and never marks a remote rejection, cancellation or invalid output as a download failure", async () => {
+    let saved: unknown;
+    const events: string[] = [];
+    const store = ownedStore({
+      load: async () => saved,
+      update: async transform => { saved = structuredClone(transform(saved)); },
+    }, {
+      isDurable: async () => true,
+      recordCloudTask: async (_row, status) => {
+        events.push(status);
+        throw new Error("journal unavailable");
+      },
+    });
+    const controller = new AbortController();
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({poll: async () => ({kind: "failed", failure: providerError("UPSTREAM_REJECTED", false).failure})}),
+    }, controller.signal)).rejects.toMatchObject({failure: {code: "UPSTREAM_REJECTED"}});
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store), protocol: protocol(),
+      materialize: async () => { throw providerError("OUTPUT_INVALID", false, "download"); },
+    }, controller.signal)).rejects.toMatchObject({failure: {code: "OUTPUT_INVALID"}});
+    expect(await store.listForTask(TASK_ID)).toEqual([]);
+    await expect(executeAsyncDirectMedia({
+      ...newExecution(store),
+      protocol: protocol({poll: async () => { controller.abort(); return {kind: "pending", status: "running"}; }}),
+    }, controller.signal)).rejects.toMatchObject({failure: {code: "CANCEL_UNSAFE"}});
+    expect(events).toEqual(["accepted", "failed", "accepted", "failed", "accepted", "detached"]);
+    expect((await store.listForTask(TASK_ID))[0]).not.toHaveProperty("download_failed");
+  });
+
   it("preserves a newly accepted job under explicit local-only cancellation when no remote cancellation exists", async () => {
     const store = new MemoryStore(), controller = new AbortController();
     const binding = bindInput({ protocol: asyncProtocolBinding(model(), false) });

@@ -21,6 +21,7 @@ import type {
   MessageKey,
   MessageValues,
 } from "../../localization/core.js";
+import { useCloudDownload } from "../tasks/CloudTaskList.js";
 import { HistoryDetail } from "./HistoryDetail.js";
 import { HistoryList } from "./HistoryList.js";
 import { HistoryToolbar } from "./HistoryToolbar.js";
@@ -158,6 +159,12 @@ export function HistoryWorkbench({
       }
     }
   }, [api, onDetailChange, onDetailStateChange, utilityReady]);
+
+  const currentTask = useRef(selectedTaskId);
+  currentTask.current = selectedTaskId;
+  const downloads = useCloudDownload(api.recoverDownload, taskId => {
+    if (mounted.current && currentTask.current === taskId) void loadDetail(taskId);
+  });
 
   const loadAgentActivity = useCallback(async (taskId: TaskId) => {
     const generation = activityRequests.current.begin();
@@ -442,6 +449,7 @@ export function HistoryWorkbench({
                 ? {}
                 : { agentActivity: agentActivity.activity })}
               detail={detail}
+              downloads={downloads}
               error={detailError === undefined ? undefined : t(detailError)}
               loading={detailLoading}
               mutation={mutation}

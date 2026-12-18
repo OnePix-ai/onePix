@@ -30,6 +30,7 @@ import {
   type DownloadGrant,
   type DownloadHttpPort,
   type DownloadHttpResponse,
+  type DownloadPolicyPort,
   type DownloadRequest,
   type MediaWorkspace,
 } from "@onepix/media/node";
@@ -182,6 +183,7 @@ interface FixtureOverrides {
     ): Promise<DownloadGrant | undefined>;
   };
   readonly http?: DownloadHttpPort;
+  readonly policy?: DownloadPolicyPort;
   readonly imageDecoder?: {
     decodeComplete(
       path: string,
@@ -258,7 +260,7 @@ async function fixture(overrides: FixtureOverrides = {}) {
         return { height: 1, width: 1 };
       },
     },
-    policy: new GenericDownloadPolicy(),
+    policy: overrides.policy ?? new GenericDownloadPolicy(),
     probeAdapter: overrides.probe ?? {
       async probe() {
         throw new Error("Image download must not invoke ffprobe");
@@ -299,6 +301,210 @@ async function expectDiagnostic(
     expect(serialized).not.toContain(secret);
   }
 }
+
+describe("video transfer resumption", () => {
+  const video = {mediaKind: "video" as const, source: "https://media.example.test/result.mp4?sig=private"};
+  const etag = '"object-1"';
+  function segment(
+    text: string,
+    options: {
+      interrupted?: boolean;
+      length?: string;
+      mime?: string;
+      tag?: string;
+      range?: string;
+      extra?: [string, string][];
+    } = {},
+  ) {
+    const bytes = Buffer.from(text);
+    return response([bytes], {
+      status: options.range ? 206 : 200,
+      rawHeaders: [
+        ["Content-Type", options.mime ?? "video/mp4"],
+        ["Content-Length", options.length ?? String(bytes.length)],
+        ["ETag", options.tag ?? etag],
+        ...(options.range ? [["Content-Range", options.range] as const] : []),
+        ...(options.extra ?? []),
+      ],
+      ...(options.interrupted ? {body: {
+        async *[Symbol.asyncIterator]() {
+          yield bytes;
+          throw new DownloadRequestError("transport", "private");
+        },
+      }} : {}),
+    });
+  }
+  const first = () => segment("abc", {length: "8", interrupted: true});
+  async function scripted(responses: DownloadHttpResponse[], options: FixtureOverrides = {}) {
+    const calls: DownloadRequest[] = [];
+    const setup = await fixture({
+      ...options,
+      http: {async request(input) {
+        calls.push(input);
+        const next = responses.shift();
+        if (!next) throw new Error("Unexpected retry");
+        return next;
+      }},
+    });
+    return {...setup, calls};
+  }
+
+  it("continues from each verified byte offset and keeps one deadline and workspace", async () => {
+    const start = vi.fn(() => ({dispose: vi.fn()}));
+    const setup = await scripted([
+      first(),
+      segment("de", {range: "bytes 3-7/8", length: "5", interrupted: true}),
+      segment("fgh", {range: "bytes 5-7/8"}),
+    ], {timer: {start}});
+    const result = await setup.adapter.retrieveOutput(video);
+    expect(Buffer.from(result.bytes).toString()).toBe("abcdefgh");
+    expect(setup.calls.map(request => request.headers)).toEqual([
+      {"accept-encoding": "identity"},
+      {"accept-encoding": "identity", range: "bytes=3-", "if-range": etag},
+      {"accept-encoding": "identity", range: "bytes=5-", "if-range": etag},
+    ]);
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(setup.artifacts.puts).toEqual([]);
+    expect(await readdir(setup.root)).toEqual([]);
+  });
+
+  it("resumes a broken native socket with the exact Range and If-Range on the wire", async () => {
+    const seen: Array<readonly [unknown, unknown]> = [];
+    let interrupt: () => void;
+    const server = createServer((request, reply) => {
+      seen.push([request.headers.range, request.headers["if-range"]]);
+      const headers = {"content-type": "video/mp4", etag};
+      if (seen.length === 1) {
+        reply.writeHead(200, {...headers, "content-length": "8"});
+        interrupt = () => reply.destroy();
+        reply.write("abc");
+      } else {
+        reply.writeHead(206, {...headers, "content-length": "5", "content-range": "bytes 3-7/8"});
+        reply.end("defgh");
+      }
+    });
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    httpServers.push(server);
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Expected loopback server");
+    const target = {
+      protocol: "http:" as const, hostname: "127.0.0.1", port: address.port,
+      hostHeader: `127.0.0.1:${address.port}`, origin: `http://127.0.0.1:${address.port}`,
+      requestTarget: "/result.mp4", normalizedUrl: `http://127.0.0.1:${address.port}/result.mp4`,
+      addresses: ["127.0.0.1"],
+    };
+    const native = new NodeDownloadHttpPort();
+    const setup = await fixture({
+      resolve: async () => target.addresses,
+      policy: {
+        canonicalize: () => target,
+        reviewCanonical: () => target,
+        acceptsConnectedAddress: (_target, ip) => ip === "127.0.0.1",
+        canonicalizeRedirect() { throw new Error("No redirects"); },
+        reviewRedirect() { throw new Error("No redirects"); },
+      },
+      http: {async request(input) {
+        const result = await native.request(input);
+        if (result.status !== 200) return result;
+        return {...result, body: {
+          async *[Symbol.asyncIterator]() {
+            for await (const chunk of result.body) {
+              yield chunk;
+              interrupt();
+            }
+          },
+        }};
+      }},
+    });
+    const result = await setup.adapter.retrieveOutput({...video, source: target.normalizedUrl});
+    expect(Buffer.from(result.bytes).toString()).toBe("abcdefgh");
+    expect(seen).toEqual([[undefined, undefined], ["bytes=3-", etag]]);
+  });
+
+  it.each(["Range", "If-Range"])("keeps the %s header under adapter control for videos", async name => {
+    const bytes = Buffer.from("abcdefgh");
+    const setup = await fixture({
+      grant: grant({mediaKind: "video", expectedMime: "video/mp4", requestHeaders: {[name]: "x"}}, bytes),
+    });
+    await expectDiagnostic(setup.adapter.download(job(bytes, "video")), "MEDIA_INPUT_INVALID");
+    expect(setup.requests).toHaveLength(0);
+  });
+
+  it("discards the partial and its hash when the server returns a new complete representation", async () => {
+    const setup = await scripted([first(), segment("XY", {tag: '"object-2"'})]);
+    expect(Buffer.from((await setup.adapter.retrieveOutput(video)).bytes).toString()).toBe("XY");
+    expect(setup.calls).toHaveLength(2);
+  });
+
+  it.each([
+    {range: "bytes 2-7/8"}, {range: "bytes 3-6/8"}, {range: "bytes 3-7/9"},
+    {range: "bytes 3-7/*"}, {range: "bytes 3-7/8", tag: '"changed"'},
+    {range: "bytes 3-7/8", tag: 'W/"object-1"'}, {range: "bytes 3-7/8", length: "4"},
+    {range: "bytes 3-7/8", mime: "video/webm"},
+    {range: "bytes 3-7/8", extra: [["Content-Range", "bytes 3-7/8"] as [string, string]]},
+  ])("does not splice mismatched partial response %j", async invalid => {
+    const setup = await scripted([first(), segment("defgh", invalid)]);
+    await expectDiagnostic(setup.adapter.retrieveOutput(video), "DOWNLOAD_INTEGRITY_FAILED", ["private", etag]);
+    expect(setup.calls).toHaveLength(2);
+    expect(await readdir(setup.root)).toEqual([]);
+  });
+
+  it("rejects unsolicited partials and response overruns", async () => {
+    for (const responses of [
+      [segment("defgh", {range: "bytes 3-7/8"})],
+      [first(), segment("defghi", {range: "bytes 3-7/8", length: "5"})],
+      [first(), segment("defg", {range: "bytes 3-7/8", length: "5"})],
+    ]) {
+      const setup = await scripted(responses);
+      await expectDiagnostic(setup.adapter.retrieveOutput(video), "DOWNLOAD_INTEGRITY_FAILED");
+      expect(await readdir(setup.root)).toEqual([]);
+    }
+  });
+
+  it("stops after two resumptions and never uses weak validators or audio ranges", async () => {
+    const repeated = await scripted([first(), first(), first(), segment("full")]);
+    await expectDiagnostic(repeated.adapter.retrieveOutput(video), "DOWNLOAD_UNAVAILABLE", ["private"]);
+    expect(repeated.calls).toHaveLength(3);
+    const weak = await scripted([segment("abc", {tag: 'W/"object-1"', interrupted: true, length: "8"})]);
+    await expectDiagnostic(weak.adapter.retrieveOutput(video), "DOWNLOAD_UNAVAILABLE");
+    expect(weak.calls).toHaveLength(1);
+    const audio = await scripted([segment("abc", {mime: "audio/mpeg", interrupted: true, length: "8"})]);
+    await expectDiagnostic(audio.adapter.retrieveOutput({...video, mediaKind: "audio"}), "DOWNLOAD_POLICY_DENIED");
+    expect(audio.calls).toHaveLength(1);
+  });
+
+  it("reviews redirects again and never forwards a validator to a different URL", async () => {
+    const redirect = () => response([], {status: 302, rawHeaders: [["location", "/new.mp4"]]});
+    const setup = await scripted([first(), redirect(), segment("fresh")]);
+    expect(Buffer.from((await setup.adapter.retrieveOutput(video)).bytes).toString()).toBe("fresh");
+    expect(setup.calls[2]?.headers).toEqual({"accept-encoding": "identity"});
+    const blocked = await scripted([first(), redirect()], {
+      resolve: vi.fn().mockResolvedValueOnce([publicAddress]).mockResolvedValueOnce(["127.0.0.1"]),
+    });
+    await expectDiagnostic(blocked.adapter.retrieveOutput(video), "DOWNLOAD_POLICY_DENIED");
+    expect(blocked.calls).toHaveLength(2);
+    const unreviewed = await scripted([first(), {...segment("defgh", {range: "bytes 3-7/8"}), connectedAddress: "127.0.0.1"}]);
+    await expectDiagnostic(unreviewed.adapter.retrieveOutput(video), "DOWNLOAD_POLICY_DENIED");
+  });
+
+  it.each(["cancel", "timeout"])("stops on %s during a resumed request and cleans the partial", async mode => {
+    const controller = new AbortController();
+    let expire: () => void;
+    const resumed = segment("defgh", {range: "bytes 3-7/8"});
+    const setup = await scripted([first(), {
+      ...resumed,
+      body: stream([Buffer.from("defgh")], () => mode === "cancel" ? controller.abort() : expire()),
+    }], {
+      signal: controller.signal, timer: {start(_duration, callback) { expire = callback; return {dispose() {}}; }},
+    });
+    await expectDiagnostic(setup.adapter.retrieveOutput(video), mode === "cancel" ? "MEDIA_CANCELLED" : "MEDIA_TIMEOUT");
+    expect(setup.calls).toHaveLength(2);
+    expect(await readdir(setup.root)).toEqual([]);
+  });
+});
 
 describe("VerifiedDownloadAdapter policy and transport", () => {
   it("uses reviewed addresses directly and exposes exact connection evidence without redirects", async () => {

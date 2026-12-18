@@ -1,3 +1,4 @@
+import { cloudFixture } from "./cloud-task-fixture.js";
 import { productEntryNativeFixture } from "../../../tests/support/product-entry-native-fixture.js";
 import { unavailablePlanningInputFixture } from "../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -2161,6 +2162,30 @@ describe("registerIpcHandlers", () => {
     },
   );
 
+  it("grants a cloud task preview only for the matching recovered artifact", async () => {
+    const harness = createHarness({ ready: true });
+    const { downloaded, result } = cloudFixture(HISTORY_TASK_ID);
+    const media = {
+      ...HISTORY_FINAL_DESCRIPTOR, digest: result.artifact.digest,
+      path: `media/${result.artifact.id}.mp4`, purpose: "frame_preview" as const,
+    };
+    const projected = {
+      ...HISTORY_UTILITY_DETAIL, summary: { ...HISTORY_SUMMARY, status: "failed" as const },
+      cloud_tasks: [{ ...downloaded, media }],
+    };
+    harness.dependencies.historyUtility.get = async () => projected;
+    registerIpcHandlers(harness.dependencies);
+    const get = () => handlerFor(harness, ipcChannels.historyGet)(harness.event, { task_id: HISTORY_TASK_ID });
+    const response = await get();
+    expect(response).toMatchObject({ ok: true, value: {
+      cloud_tasks: [{ ...downloaded, media: historyReference(media) }],
+    } });
+    expect(JSON.stringify(response)).not.toContain(media.path);
+    expect(harness.effects.historyAuthorizations).toContainEqual(media);
+    media.path = "video/final.mp4";
+    expect(await get()).toMatchObject({ ok: false });
+  });
+
   it("authorizes the optional HappyWan last frame as a JPEG reference", async () => {
     const harness = createHarness({ ready: true });
     const frame = { ...HISTORY_FRAME_DESCRIPTOR, media_type: "image/jpeg" as const, path: `media/art_${"f".repeat(26)}.jpg` };
@@ -2406,6 +2431,24 @@ describe("registerIpcHandlers", () => {
       value: { schema_version: 1, status: "cancelled" },
     });
     expect(cancelled.effects.historyExports).toEqual([]);
+  });
+
+  it("accepts one cloud task key or ID for server-side validation before download", async () => {
+    const harness = createHarness({ ready: true });
+    const { input, result } = cloudFixture(HISTORY_TASK_ID);
+    const calls: unknown[] = [];
+    harness.dependencies.historyUtility.recoverDownload = async request => {
+      calls.push(request);
+      return result;
+    };
+    registerIpcHandlers(harness.dependencies);
+    const recover = handlerFor(harness, ipcChannels.historyRecoverDownload);
+    expect(await recover(harness.event, { ...input, cloud_task_id: "other" })).toMatchObject({ ok: false });
+    expect(await recover(harness.event, input)).toEqual({ ok: true, value: result });
+    const manual = { task_id: HISTORY_TASK_ID, cloud_task_id: "cloud-task-123" };
+    expect(await recover(harness.event, manual)).toEqual({ ok: true, value: result });
+    expect(await recover(harness.event, { ...manual, cloud_task_id: "https://example.invalid" })).toMatchObject({ ok: false });
+    expect(calls).toEqual([input, manual]);
   });
 
   it("saves the final video through a private grant and returns no path", async () => {

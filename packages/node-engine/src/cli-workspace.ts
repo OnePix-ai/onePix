@@ -12,6 +12,7 @@ import { videoSourceFileLimit, type ProjectFileService } from "./internal/main/p
 import type { ProjectService } from "./internal/main/project-service.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "./internal/utility/project-output-publisher.js";
 import { creationPreviewMediaType } from "./internal/utility/task-session/creation-preview.js";
+import { readCliCloudTasks } from "./cli-recovery.js";
 
 type WorkspaceCommand = Extract<CreationCliRequest, {
   command: "files" | "file-references" | "file-reference" | "artifacts" | "artifact-preview" | "export";
@@ -25,7 +26,7 @@ export interface CliWorkspaceDependencies {
   readonly files: Pick<ProjectFileService, "listRelativePage" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
   readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
   readonly projectService: () => Pick<ProjectService, "createTaskWorkspaces">;
-  readonly host: Pick<Host, "artifactStore" | "creationEntry" | "projectOutputIntentStore" | "publishOutput" | "taskStore" | "taskWorkspaceStore">;
+  readonly host: Pick<Host, "artifactStore" | "creationEntry" | "cloudTasks" | "projectOutputIntentStore" | "publishOutput" | "taskStore" | "taskWorkspaceStore">;
 }
 
 function conflict() {
@@ -215,7 +216,15 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
       await creationEntry.dependencies.phasePreview?.(input.task_session_id, input.document_revision, input.artifact, signal)
       || await creationEntry.dependencies.productionView?.verifyPreview(input.task_session_id, input.document_revision, input.artifact, signal)
     );
-    if (!declared && !approvedReview) throw conflict();
+    if (!declared && !approvedReview) {
+      // An independently recovered download is not yet part of the document.
+      // Authorize only its exact receipt for this session, without granting publication.
+      const taskId = input.artifact.task_id;
+      const admission = await creationEntry.originalAdmission(taskId);
+      if (admission?.task_session_id !== input.task_session_id || admission.task_id !== taskId) throw conflict();
+      const rows = await readCliCloudTasks(host, taskId, signal);
+      if (!rows.some(row => row.status === "downloaded" && row.artifact && same(row.artifact, input.artifact))) throw conflict();
+    }
     await checkArtifactScope(state, input.artifact);
     const record = await matchingRecord(await artifactStore.list(input.artifact.task_id), input.artifact);
     if (!record) throw unavailable();

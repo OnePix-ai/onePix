@@ -89,7 +89,7 @@ async function sourceRuntime(repo, useDesktop) {
 // credentials and renderer. Everything else uses the Node host.
 const desktopCommands = new Set([
   "production-catalog", "preflight", "start", "generate", "approve", "new-intent",
-  "feedback", "continue", "resume", "confirm-review", "skill-validate",
+  "feedback", "continue", "resume", "recover-download", "confirm-review", "skill-validate",
 ]);
 
 async function needsDesktop([command, path]) {

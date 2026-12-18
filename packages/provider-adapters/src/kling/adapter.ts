@@ -1,4 +1,5 @@
 import { readReportedModelId } from "../core/reported-model.js";
+import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { createHash } from "node:crypto";
 import {
   modelDescriptorSchema,
@@ -141,6 +142,23 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     } catch {
       throw new TypeError("Kling Video adapter configuration is invalid");
     }
+  }
+
+  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    const {taskId, correlationId, externalTaskRef, recovery} = await requireAcceptedDownload(
+      this.#dependencies, this.#binding, this.#profile, signal,
+    );
+    // A Kling model can submit to either endpoint. Only the saved operation
+    // identifies the endpoint that accepted this particular job.
+    const {operation} = recovery;
+    if (operation !== "kling-image-video" && operation !== "kling-text-video") {
+      throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    }
+    const endpoint = operation === "kling-image-video" ? "image2video" : "text2video";
+    const result = requireReady(await this.#poll(
+      endpoint, externalTaskRef, correlationId, signal, this.#deadlineAtMs(correlationId),
+    ));
+    return this.#materialize(result, taskId, correlationId, signal);
   }
 
   async generate(

@@ -84,7 +84,23 @@ export function createUtilityDirectMediaComposition(
   const dependencies = validateDependencies(dependenciesValue);
   return Object.freeze({
     createRegistration(input: UtilityDirectMediaRegistrationInput) {
-      return createRegistration(input, dependencies);
+      if (!input.download_only) return createRegistration(input, dependencies);
+      // Ark and WaveSpeed use the media transport for status queries.
+      const {identity} = verifyDirectMediaTaskRecovery(input.recovery);
+      const id = encodeURIComponent(identity.external_task_ref);
+      return createRegistration(input, {
+        ...dependencies,
+        media: {
+          request(request, signal) {
+            if (request.method !== "GET" || request.operation !== "read" ||
+                request.origin !== input.profile.endpoint.origin ||
+                !(request.path.endsWith("/" + id) || request.path === `/api/v3/predictions/${id}/result`)) {
+              throw invalidComposition();
+            }
+            return dependencies.media.request(request, signal);
+          },
+        },
+      });
     },
     recover(taskId: string, snapshot: ProviderConfigSnapshot, requestDigest?:string) {
       return dependencies.recovery.discoverForTaskSnapshot({
@@ -399,7 +415,7 @@ function profileFromSnapshot(
   return selected[0]!;
 }
 
-function bindingsFor(
+export function bindingsFor(
   profile: SafeProviderProfileV4,
 ): readonly DirectMediaModelBinding[] {
   switch (providerIdentity(profile)) {

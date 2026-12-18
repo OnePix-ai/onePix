@@ -62,23 +62,25 @@ export type DirectMediaMaterializationRequest = z.infer<
   typeof directMediaMaterializationRequestSchema
 >;
 
-export type DirectMediaMaterializationFailureKind =
-  | "download-integrity"
-  | "download-policy-denied"
-  | "download-timeout"
-  | "download-unavailable"
-  | "input-invalid"
-  | "output-invalid"
-  | "verification-failed"
-  | "verification-cleanup-failed"
-  | "verification-content-invalid"
-  | "verification-decode-failed"
-  | "verification-input-invalid"
-  | "verification-integrity-failed"
-  | "verification-probe-failed"
-  | "verification-runtime-failed"
-  | "verification-storage-failed"
-  | "verification-workspace-invalid";
+const materializationFailureKindSchema = z.enum([
+  "download-integrity",
+  "download-policy-denied",
+  "download-timeout",
+  "download-unavailable",
+  "input-invalid",
+  "output-invalid",
+  "verification-failed",
+  "verification-cleanup-failed",
+  "verification-content-invalid",
+  "verification-decode-failed",
+  "verification-input-invalid",
+  "verification-integrity-failed",
+  "verification-probe-failed",
+  "verification-runtime-failed",
+  "verification-storage-failed",
+  "verification-workspace-invalid",
+]);
+export type DirectMediaMaterializationFailureKind = z.infer<typeof materializationFailureKindSchema>;
 
 export class DirectMediaMaterializationError extends TypeError {
   readonly kind: DirectMediaMaterializationFailureKind;
@@ -87,6 +89,21 @@ export class DirectMediaMaterializationError extends TypeError {
     super("Direct media result materialization is invalid");
     this.kind = kind;
     Object.freeze(this);
+  }
+}
+
+/** Only copy enumerated data properties, never exception text, URLs or getters. */
+export function safeDirectMediaMaterializationFailureKind(
+  value: unknown,
+): DirectMediaMaterializationFailureKind | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
+  try {
+    if (!(value instanceof DirectMediaMaterializationError) &&
+        Object.getOwnPropertyDescriptor(value, "name")?.value !== "DirectMediaMaterializationError") return undefined;
+    const kind: unknown = Object.getOwnPropertyDescriptor(value, "kind")?.value;
+    return materializationFailureKindSchema.safeParse(kind).data;
+  } catch {
+    return undefined;
   }
 }
 

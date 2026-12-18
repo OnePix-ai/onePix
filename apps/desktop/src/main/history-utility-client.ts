@@ -8,6 +8,8 @@ import {
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
   type HistoryVideoSaveGrantV1,
+  type CloudDownloadRequestV1,
+  type CloudDownloadResultV1,
   type HistoryVideoSaveResultV1,
   type UtilityCommand,
   type UtilityEvent,
@@ -16,19 +18,21 @@ import type { TaskId } from "@onepix/domain";
 
 const MAX_ISSUED_REQUEST_IDS = 4_096;
 const MUTATION_REQUEST_TIMEOUT_MS = 5 * 60 * 1_000;
+// Recovery can include a status query, three 120s transfers and local media verification.
+const DOWNLOAD_REQUEST_TIMEOUT_MS = 15 * 60 * 1_000;
 
 type HistoryCommand = Extract<
   UtilityCommand,
   {
     type: "history.delete" | "history.export" | "history.get" |
-      "history.list" | "history.save-video";
+      "history.list" | "history.recover-download" | "history.save-video";
   }
 >;
 type HistorySuccessEvent = Extract<
   UtilityEvent,
   {
     type: "history.deleted" | "history.exported" | "history.got" |
-      "history.listed" | "history.video-saved";
+      "history.listed" | "history.download-recovered" | "history.video-saved";
   }
 >;
 
@@ -57,7 +61,7 @@ interface PendingRequest {
   readonly command: HistoryCommand;
   readonly expectedType: HistorySuccessEvent["type"];
   readonly operation: "delete" | "export" | "get" | "import" | "list" |
-    "save-video";
+    "recover-download" | "save-video";
   readonly reject: (error: HistoryUtilityClientError) => void;
   readonly resolve: (event: HistorySuccessEvent) => void;
   readonly signal: AbortSignal | undefined;
@@ -171,6 +175,25 @@ export class HistoryUtilityClient {
     return event.result;
   }
 
+  async recoverDownload(
+    input: CloudDownloadRequestV1,
+    signal?: AbortSignal,
+  ): Promise<CloudDownloadResultV1> {
+    const event = await this.#request(
+      "history.download-recovered",
+      "recover-download",
+      (metadata) => ({ ...metadata, input, type: "history.recover-download" }),
+      signal,
+      DOWNLOAD_REQUEST_TIMEOUT_MS,
+    );
+    if (event.type !== "history.download-recovered" ||
+        event.result.task_id !== input.task_id ||
+        ("cloud_task_key" in input && event.result.cloud_task_key !== input.cloud_task_key)) {
+      throw clientError("STORAGE_FAILED", false);
+    }
+    return event.result;
+  }
+
   async saveVideo(
     grant: HistoryVideoSaveGrantV1,
     signal?: AbortSignal,
@@ -236,6 +259,7 @@ export class HistoryUtilityClient {
         parsed.data.type !== "history.export" &&
         parsed.data.type !== "history.get" &&
         parsed.data.type !== "history.list" &&
+        parsed.data.type !== "history.recover-download" &&
         parsed.data.type !== "history.save-video")
     ) {
       return Promise.reject(clientError("INPUT_INVALID", false));
@@ -306,6 +330,7 @@ export class HistoryUtilityClient {
         event.type !== "history.deleted" &&
         event.type !== "history.exported" &&
         event.type !== "history.got" &&
+        event.type !== "history.download-recovered" &&
         event.type !== "history.video-saved") ||
       event.type !== pending.expectedType
     ) {

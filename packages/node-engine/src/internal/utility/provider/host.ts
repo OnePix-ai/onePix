@@ -147,6 +147,7 @@ export interface UtilityDirectMediaRegistrationInput {
   readonly profile: SafeProviderProfileV4;
   readonly recovery?: DirectMediaTaskRecovery;
   readonly recovery_cancel_mode?: "local-only";
+  readonly download_only?: true;
   readonly recoverable_fresh_submission?: true;
   readonly snapshot: ProviderConfigSnapshot;
   readonly speech?: {
@@ -673,6 +674,62 @@ export class UtilityProviderHost implements ProviderUtilityControl {
       signal.throwIfAborted();
       return videoGenerationResultSchema.parse(await lease.resolveVideo(selection).generate(request, signal));
     } finally { lease.release(); }
+  }
+
+  /** Only the accepted job can be queried. This route has no generation request. */
+  async downloadAcceptedMedia(
+    saved: ProviderConfigSnapshot, expected: DirectMediaTaskRecovery, signal: AbortSignal,
+  ): Promise<DirectMediaMaterializedResult> {
+    this.#assertAvailable();
+    signal.throwIfAborted();
+    const snapshot = verifyProviderConfigSnapshot(saved);
+    const direct = this.#dependencies.directMedia;
+    const binding = verifyDirectMediaTaskRecovery(expected);
+    const {identity, request_digest} = binding;
+    if (!direct || !request_digest || !binding.download_failed || binding.state !== "polling" ||
+        binding.protocol.submission !== "async-task" || identity.snapshot_id !== snapshot.snapshot_id) {
+      throw new UtilityProviderHostError("CONFIG_INVALID");
+    }
+    this.#dependencies.verifyCredentialSnapshot?.(snapshot);
+    const release = this.#dependencies.removalReservations?.trackSnapshot(snapshot);
+    try {
+      const current = await direct.recover(identity.task_id, snapshot, request_digest);
+      if (!current || current.binding_digest !== binding.binding_digest) throw new UtilityProviderHostError("CONFIG_INVALID");
+      const profile = snapshot.profiles.find(row => row.profile_id === identity.profile_id);
+      const model = profile?.models.find(row => row.model_id === identity.model_id);
+      if (!profile?.enabled || profile.endpoint.kind !== "https" || !model?.verified ||
+          canonicalProviderJson(profile) !== canonicalProviderJson(binding.profile.value) ||
+          canonicalProviderJson(model) !== canonicalProviderJson(binding.model.value)) {
+        throw new UtilityProviderHostError("CONFIG_INVALID");
+      }
+      const original = createHttpTransport(this.#dependencies);
+      const http = {
+        request: (value: Parameters<ProviderHttpTransport["request"]>[0], active: AbortSignal) => {
+          if (value.method !== "GET" || "target" in value || value.operation !== "read" ||
+              value.origin !== profile.endpoint.origin || !value.path.endsWith("/" + encodeURIComponent(identity.external_task_ref))) {
+            throw new UtilityProviderHostError("CONFIG_INVALID");
+          }
+          return original.request(value, active);
+        },
+        consumeStream: async () => { throw new UtilityProviderHostError("CONFIG_INVALID"); },
+      } as unknown as ProviderHttpTransport;
+      const concurrency = new ProviderConcurrencyRegistry(this.#dependencies.clock);
+      const registration = direct.createRegistration({
+        profile, snapshot, http, concurrency, recovery: binding, download_only: true, recovery_cancel_mode: "local-only",
+      });
+      const context = {profile, snapshot_id: snapshot.snapshot_id, http, concurrency};
+      const adapter = binding.protocol.capability === "video"
+        ? registration.createVideo?.(model, context) : registration.createImage?.(model, context);
+      if (!adapter || !("downloadAccepted" in adapter) || typeof adapter.downloadAccepted !== "function") {
+        throw new UtilityProviderHostError("CONFIG_INVALID");
+      }
+      signal.throwIfAborted();
+      const output = directMediaMaterializedResultSchema.parse(await adapter.downloadAccepted(signal));
+      if (output.kind !== binding.protocol.capability || output.task_id !== identity.task_id) {
+        throw new UtilityProviderHostError("CONFIG_INVALID");
+      }
+      return output;
+    } finally { release?.(); }
   }
 
   /** A required original binding is never replaced by a new/current registry. */

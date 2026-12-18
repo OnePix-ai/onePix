@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 
+import { cloudFixture } from "./cloud-task-fixture.js";
 import {
   act,
   cleanup,
@@ -244,7 +245,7 @@ function createHistoryApiHarness(): HistoryApiHarness {
       status: "saved",
     });
   return {
-    api: { deleteTask, exportTask, get, list, resourceUsage, saveVideo },
+    api: { deleteTask, exportTask, get, list, recoverDownload: vi.fn(), resourceUsage, saveVideo },
     deleteTask,
     exportTask,
     get,
@@ -833,6 +834,22 @@ describe("HistoryPreviewPanel", () => {
 });
 
 describe("HistoryWorkbench", () => {
+  it("shows a cloud task and recovers a single download from history", async () => {
+    const harness = createHistoryApiHarness();
+    const { input, result, failed, downloaded } = cloudFixture("task_history_launch");
+    const record = { summary: summary({ status: "failed" }) };
+    harness.get.mockResolvedValueOnce(detail({ ...record, cloud_tasks: [failed] }))
+      .mockResolvedValue(detail({ ...record, cloud_tasks: [downloaded] }));
+    vi.mocked(harness.api.recoverDownload).mockResolvedValue(result);
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
+    await userEvent.click(await screen.findByText("Launch reel"));
+    await screen.findByText(failed.cloud_task_id);
+    await userEvent.click(screen.getByRole("button", { name: "Recover download only" }));
+    await screen.findByText(/Saved to this task/);
+    expect(harness.api.recoverDownload).toHaveBeenCalledWith(input);
+    expect(harness.saveVideo).not.toHaveBeenCalled();
+  });
+
   it("loads the exact reusable preset before starting a similar task", async () => {
     const harness = createHistoryApiHarness();
     const preset = creationPreset();

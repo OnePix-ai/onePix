@@ -119,6 +119,43 @@ it("rejects a conflicting existing task workspace before reading the proposed so
   expect(read).not.toHaveBeenCalled();
 });
 
+it("previews verified cloud downloads only in the owning session and keeps export gated by document adoption", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-cloud-preview-"));
+  try {
+    const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4]);
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    const artifact = artifactRefSchema.parse({schema_version:1,id:id("art"),task_id:taskId,kind:"image",digest});
+    const artifactStore = new FsArtifactStore(root,{now:()=>new Date("2026-11-20T00:00:00Z")});
+    await artifactStore.put({task_id:taskId,kind:"image",path:"frame.png",bytes});
+    const admission={task_session_id:sessionId,task_id:taskId};
+    const cloud={cloud_task_key:"1".repeat(64),cloud_task_id:"image-123",provider_id:"dashscope",model_id:"qwen-image",
+      capability:"image",status:"downloaded",can_recover:false,artifact};
+    const list=vi.fn().mockResolvedValue([cloud]);
+    const originalAdmission=vi.fn().mockResolvedValue(admission);
+    const publishOutput=vi.fn();
+    const commands = createCliWorkspace({host:{
+      artifactStore,cloudTasks:{list},publishOutput,taskWorkspaceStore:{load:async()=>workspace},
+      creationEntry:{originalAdmission,dependencies:{},sessions:{get:async()=>({
+        document:{revision:7,artifacts:[]},session:{scope:"project",project_id:projectId},
+      })}},
+    }} as unknown as CliWorkspaceDependencies);
+    const signal = new AbortController().signal;
+    const input = {schema_version:1,task_session_id:sessionId,document_revision:7,artifact} as const;
+    const preview=()=>commands.execute({command:"artifact-preview",input:{...input,offset:8,limit:2}},signal);
+    expect(await preview()).toMatchObject({value:{data_base64:"AQI=",next_offset:10,sha256:digest}});
+    list.mockResolvedValueOnce([{...cloud,status:"failed",artifact:undefined}]);
+    await expect(preview()).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+    list.mockResolvedValueOnce([{...cloud,artifact:{...artifact,id:id("art","b")}}]);
+    await expect(preview()).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+    originalAdmission.mockResolvedValueOnce({...admission,task_session_id:id("task_session","b")});
+    await expect(preview()).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+    await expect(commands.execute({command:"export",input},signal)).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+    expect(publishOutput).not.toHaveBeenCalled();
+  } finally {
+    await rm(root,{recursive:true,force:true});
+  }
+});
+
 it("lists current revisions and returns a bounded preview without adding an artifact", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-workspace-"));
   try {

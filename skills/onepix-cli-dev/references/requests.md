@@ -102,6 +102,30 @@ For a direct image-to-video run, `admission` refers to local acceptance. A dispa
 
 For videos, `artifacts` and `export` include `media_info` from the verified artifact. Use `video.frames`, `video.fps` (numerator and denominator), dimensions, stream duration and `audio` for editing. A null `video.variable_frame_rate` means the packet timestamps did not establish cadence. A null `audio` in measured media means no audio track. A null `media_info` means measurement was unavailable. The requested output and planning brief are not measurements.
 
+### Recover a download
+
+For an image or video run, check `status` at `value.cloud_tasks` or `inspect` at `value.progress.cloud_tasks`. Pass the original `task_id` to target a specific run. A session lookup uses the selected run or the latest run if none is selected. If `cloud_tasks_unavailable` is true, use the read-only `cloud-tasks` command with the same local task ID.
+
+```json
+{"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa"}
+```
+
+Match the provider, model and displayed `cloud_task_id` in `value.cloud_tasks`. When the user requests a download and that row has `can_recover: true`, copy its exact `cloud_task_key` into a `recover-download` request. Replace both example values below. The desktop host uses the stored credentials. Never supply URLs or credentials.
+
+```json
+{"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","cloud_task_key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+```
+
+For an older run that lost the cloud ID after a failed download, use the original provider job ID supplied by the user. Include exactly one of `cloud_task_id` and `cloud_task_key`. The host must verify the supplied ID against the local run's saved digest before contacting the provider. Stop if verification fails or the provider no longer has the result. Never guess IDs.
+
+```json
+{"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","cloud_task_id":"original-provider-job-id"}
+```
+
+This retrieves one result without resuming production or submitting a generation. After an interruption, use `cloud-tasks` to check the same key. If no job can be recovered, report the state. Never run `start`, `generate` or `resume` as a fallback for a download.
+
+Use the returned `value.artifact` or the downloaded row's `artifact` unchanged with `artifact-preview`. Supply `schema_version` 1, the owning `task_session_id` and the current `document_revision` from `artifacts`. Read the byte ranges as above and verify `byte_count` and `sha256`. Recovery alone leaves the task and document unchanged. Use `export` only for eligible artifacts already included in the current document.
+
 ## Provider authentication
 
 The installed and compiled desktop CLI reads the same local provider settings and encrypted credentials as onePix. Task requests carry model IDs and settings. Resolve missing authentication through **onePix → Settings → Providers**.

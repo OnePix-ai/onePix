@@ -300,6 +300,35 @@ describe("Volcengine Ark binding catalog", () => {
 });
 
 describe("Seedance Video", () => {
+  it.each(["succeeded", "running", "cancelled"] as const)(
+    "downloads an accepted cloud task with one GET and leaves generation untouched when %s",
+    async status => {
+      const selectedBinding = binding();
+      const accepted = createDirectMediaTaskRecovery({
+        credential_ref: CREDENTIAL_REF, external_task_ref: "cgt-1", model: MODEL,
+        request_digest: createHash("sha256").update(canonicalProviderJson(request())).digest("hex"),
+        profile: PROFILE, protocol: selectedBinding.protocol, snapshot: snapshot(), task_id: TASK_ID,
+      });
+      const recovery = transitionDirectMediaTaskRecovery(accepted, {
+        identity: accepted.identity, expected_state: "submitted", next_state: "polling",
+      });
+      const http = new Http([status === "succeeded" ? succeeded() : state(status), succeeded()]);
+      const resolver = { resolve: vi.fn(async () => { throw new Error("no input resolution"); }) };
+      const result = adapterFor(http, {recovery, selectedBinding, resolver});
+      const download = result.adapter.downloadAccepted(new AbortController().signal);
+      if (status === "succeeded") {
+        await expect(download).resolves.toMatchObject({task_id: TASK_ID, kind: "video", artifact: {task_id: TASK_ID}});
+      } else {
+        await expect(download).rejects.toThrow();
+      }
+      expect(http.requests).toMatchObject([{method: "GET", path: "/api/v3/contents/generations/tasks/cgt-1"}]);
+      expect(result.materializer.requests).toHaveLength(status === "succeeded" ? 1 : 0);
+      expect(result.store.events).toEqual(status === "succeeded" ? ["require", "materialize"] : ["require"]);
+      expect(result.observeFailure).not.toHaveBeenCalled();
+      expect(resolver.resolve).not.toHaveBeenCalled();
+    },
+  );
+
 
   it("uses a five-second default for new tasks with no duration override", async () => {
     const http = new Http([accepted(), succeeded()]);

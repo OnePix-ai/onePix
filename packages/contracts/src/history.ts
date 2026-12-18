@@ -1,3 +1,4 @@
+import { cloudTaskSummarySchema, type CloudTaskSummaryV1 } from "./cloud-tasks.js";
 import {styleExecutionSummarySchema} from "@onepix/domain";
 import { z } from "zod";
 import {
@@ -238,7 +239,44 @@ export const historyFactSchema = z.object({
   value: historyJsonValueSchema,
 }).strict();
 
+type CloudTaskMedia = Pick<HistoryMediaRefV1, "task_id" | "purpose" | "digest" | "media_type"> & { path?: string };
+
+export function validateHistoryCloudTasks(
+  detail: {
+    summary: HistoryTaskSummaryV1;
+    allow_cloud_task_lookup?: true | undefined;
+    cloud_tasks?: (CloudTaskSummaryV1 & { media?: CloudTaskMedia | undefined })[] | undefined;
+  },
+  context: z.RefinementCtx,
+) {
+  if (detail.allow_cloud_task_lookup && (detail.summary.status !== "failed" ||
+      detail.summary.pipeline_id !== "standard" || detail.cloud_tasks?.length)) {
+    context.addIssue({ code: "custom", message: "Invalid cloud task lookup", path: ["allow_cloud_task_lookup"] });
+  }
+  const keys = new Set<string>();
+  for (const [index, row] of (detail.cloud_tasks ?? []).entries()) {
+    const { artifact, media } = row;
+    const canRestore = detail.summary.status === "failed" || detail.summary.status === "interrupted";
+    if (
+      keys.has(row.cloud_task_key) ||
+      (artifact && artifact.task_id !== detail.summary.task_id) ||
+      (row.can_recover && !canRestore) ||
+      (media && (!canRestore || !artifact ||
+        media.task_id !== detail.summary.task_id ||
+        media.purpose !== "frame_preview" ||
+        media.digest !== artifact.digest ||
+        !media.media_type.startsWith(`${artifact.kind}/`) ||
+        (media.path !== undefined && media.path !== `media/${artifact.id}.${previewMediaExtensions[media.media_type]}`)))
+    ) {
+      context.addIssue({ code: "custom", message: "Invalid cloud task binding", path: ["cloud_tasks", index] });
+    }
+    keys.add(row.cloud_task_key);
+  }
+}
+
 export const historyDetailSchema = z.object({
+  allow_cloud_task_lookup: z.literal(true).optional(),
+  cloud_tasks: z.array(cloudTaskSummarySchema.safeExtend({ media: historyMediaRefSchema.optional() })).max(4096).optional(),
   style_execution:styleExecutionSummarySchema.optional(),
   creation_preset: taskCreationPresetSchema.optional(),
   delete_eligible: z.boolean(),
@@ -258,6 +296,7 @@ export const historyDetailSchema = z.object({
     normalizedRendererTextSchema.pipe(z.string().max(1_024)),
   ).max(64),
 }).strict().superRefine((detail, context) => {
+  validateHistoryCloudTasks(detail, context);
   if (
     detail.creation_preset !== undefined &&
     detail.creation_preset.source_task_id !== detail.summary.task_id

@@ -1,4 +1,5 @@
 import { readReportedModelId } from "../core/reported-model.js";
+import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { ProviderOperationError, videoGenerationRequestSchema, videoGenerationResultSchema, type ModelDescriptor, type ProviderFailure, type ProviderFailureCode, type ProviderFailurePhase, type StrictJsonRecord, type SafeProviderProfileV4, type VideoGenerationPort, type VideoGenerationRequest, type ProviderConfigSnapshot } from "@onepix/model-ports";
@@ -129,6 +130,11 @@ function readExplicitRefusal(response: ProviderHttpResponse): { readonly code: n
   } catch {/* Status alone or a possible accepted ID cannot prove refusal. */}
   return;
 }
+interface WaveSpeedProviderResult {
+  readonly url: string;
+  readonly reported_model_id?: string | undefined;
+}
+
 export interface WaveSpeedAvatarAdapterDependencies {
   readonly clock: ProviderSemaphoreClock;
   readonly concurrency: ProviderConcurrencyRegistry;
@@ -160,6 +166,17 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
     if (!this.#profile.enabled || !this.#profile.models.some(m => canonicalProviderJson(m) === canonicalProviderJson(model)) || !expected || binding.parameters !== expected.parameters || binding.profile_id !== expected.profile_id || canonicalProviderJson(binding.protocol) !== canonicalProviderJson(expected.protocol) || !snapshot.profiles.some(p => canonicalProviderJson(p) === canonicalProviderJson(this.#profile)) || !Number.isSafeInteger(deps.poll_interval_ms) || deps.poll_interval_ms < 2000 || typeof deps.store.reserveSubmission !== "function" || typeof deps.store.acceptSubmission !== "function") throw new TypeError("WaveSpeed adapter configuration is invalid");
     this.#binding = expected;
   }
+  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    const {taskId, correlationId, externalTaskRef} = await requireAcceptedDownload(
+      this.#deps, this.#binding, this.#profile, signal,
+    );
+    const deadline = this.#deps.clock.now() + this.#profile.limits.total_timeout_ms;
+    if (!Number.isSafeInteger(deadline)) throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
+    const result = requireReady(await this.#poll(externalTaskRef, correlationId, deadline, signal));
+    signal.throwIfAborted();
+    return this.#materialize(result, taskId, correlationId, signal);
+  }
+
   async generate(raw: VideoGenerationRequest, signal: AbortSignal) {
     const correlation = typeof raw?.correlation_id === "string" && /^correlation_[a-z0-9]{26}$/u.test(raw.correlation_id) ? raw.correlation_id : "correlation_00000000000000000000000000";
     let request: VideoGenerationRequest | undefined, parameters: StrictJsonRecord;
@@ -212,10 +229,7 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
     } | undefined;
     let result: DirectMediaMaterializedResult;
     try {
-      result = await executeAsyncDirectMedia<{
-        url: string;
-        reported_model_id?: string | undefined;
-      }>({
+      result = await executeAsyncDirectMedia<WaveSpeedProviderResult>({
         local_cancel_only: true,
         preserve_accepted_observation_failures: true,
         execution: recovery ? {
@@ -268,23 +282,8 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
           },
           poll: (id, active) => this.#poll(id, request.correlation_id, deadline, active)
         },
-        materialize: async (output, persisted, active) => {
-          const input = {
-            expected_kind: "video" as const,
-            source: {
-              kind: "url" as const,
-              url: output.url
-            },
-            task_id: persisted.identity.task_id
-          };
-          try {
-            const media = await this.#deps.materializer.materialize(input, active);
-            return verifyDirectMediaMaterializedResult(input, { ...media, ...(output.reported_model_id ? {reported_model_id: output.reported_model_id} : {}) });
-          } catch (error) {
-            if (error instanceof ProviderOperationError) throw error;
-            throw this.#failure(active.aborted ? "CANCELLED" : "DOWNLOAD_FAILED", request.correlation_id, "download", true);
-          }
-        },
+        materialize: (output, persisted, active) =>
+          this.#materialize(output, persisted.identity.task_id, request.correlation_id, active),
         retry: {
           clock: this.#deps.clock,
           sleeper: this.#deps.sleeper,
@@ -407,10 +406,33 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
       controller.abort();
     }
   }
-  async #poll(id: string, correlation: string, deadline: number, signal: AbortSignal): Promise<AsyncDirectMediaPollResult<{
-    url: string;
-    reported_model_id?: string | undefined;
-  }>> {
+  async #materialize(
+    output: WaveSpeedProviderResult,
+    taskId: VideoGenerationRequest["task_id"],
+    correlationId: string,
+    signal: AbortSignal,
+  ): Promise<DirectMediaMaterializedResult> {
+    const input = {
+      expected_kind: "video" as const,
+      source: {kind: "url" as const, url: output.url},
+      task_id: taskId,
+    };
+    let media: DirectMediaMaterializedResult;
+    try {
+      media = await this.#deps.materializer.materialize(input, signal);
+    } catch (error) {
+      if (error instanceof ProviderOperationError) throw error;
+      throw this.#failure(signal.aborted ? "CANCELLED" : "DOWNLOAD_FAILED", correlationId, "download", true);
+    }
+    try {
+      return verifyDirectMediaMaterializedResult(input, {
+        ...media, ...(output.reported_model_id ? {reported_model_id: output.reported_model_id} : {}),
+      });
+    } catch {
+      throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
+    }
+  }
+  async #poll(id: string, correlation: string, deadline: number, signal: AbortSignal): Promise<AsyncDirectMediaPollResult<WaveSpeedProviderResult>> {
     const response = await this.#http(this.#request("GET", `/api/v3/predictions/${encodeURIComponent(id)}/result`, deadline, correlation), signal, correlation, "poll");
     this.#status(response, correlation, "poll");
     try {

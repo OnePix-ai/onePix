@@ -1,4 +1,6 @@
+import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
+import { safeDirectMediaMaterializationFailureKind } from "../direct-media/materialization.js";
 import { happyWanLocalMedia, isValidVideoSourceCombination, videoGenerationMediaUrlSchema, videoSourceRolesForSelection } from "@onepix/domain";
 import { supportsHappyWanLocalUpload, uploadHappyWanResource } from "./happywan-upload.js";
 import { readReportedModelId } from "../core/reported-model.js";
@@ -27,6 +29,7 @@ import { createProviderFailure, temporaryVideoUploadOperationError } from "../co
 import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../core/semaphore.js";
 import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
 import {
+  DirectMediaMaterializationError,
   directMediaMaterializationRequestSchema,
   directMediaModelBindingMatchesModel,
   executeAsyncDirectMedia,
@@ -184,6 +187,38 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     }
   }
 
+  async downloadAccepted(signal: AbortSignal) {
+    const { taskId, correlationId, externalTaskRef } = await requireAcceptedDownload(
+      this.#dependencies, this.#binding, this.#profile, signal,
+    );
+    const deadline = this.#deadlineAtMs(correlationId);
+    const result = requireReady(await this.#poll(externalTaskRef, correlationId, signal, deadline));
+    return this.#materializeResult(result, taskId, correlationId, signal, deadline, Boolean(result.last_frame_url));
+  }
+
+  async #materializeResult(
+    result: DashScopeVideoProviderResult,
+    taskId: VideoGenerationRequest["task_id"],
+    correlationId: string,
+    operationSignal: AbortSignal,
+    deadlineAtMs: number,
+    wantsFrame: boolean,
+    expectedMime?: string,
+  ) {
+    if (wantsFrame && !result.last_frame_url) throw this.#failure("OUTPUT_INVALID", correlationId, "decode", false);
+    const video = await this.#materializeAsset("video", result.url, taskId, correlationId, operationSignal, deadlineAtMs);
+    if (video.kind !== "video" || (expectedMime && video.mime_type !== expectedMime)) {
+      throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
+    }
+    const frame = wantsFrame && result.last_frame_url
+      ? await this.#materializeAsset("image", result.last_frame_url, taskId, correlationId, operationSignal, deadlineAtMs)
+      : undefined;
+    if (frame && (frame.kind !== "image" || frame.mime_type !== "image/jpeg" || frame.width !== video.width || frame.height !== video.height || frame.artifact.id === video.artifact.id)) {
+      throw this.#failure("OUTPUT_INVALID", correlationId, "download", false);
+    }
+    return { ...video, ...(frame && { last_frame: frame.artifact }), ...(result.reported_model_id && { reported_model_id: result.reported_model_id }) };
+  }
+
   async generate(
     untrusted: VideoGenerationRequest,
     signal: AbortSignal,
@@ -231,6 +266,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     const wantsFrame = happyWan && parameters.return_last_frame === true;
     let submitRejection:Readonly<DashScopeVideoSubmitRejection>|undefined,submitFailure:ProviderFailure|undefined;
     const materialized = await executeAsyncDirectMedia<DashScopeVideoProviderResult>({
+      // A local download or verification error is not a remote terminal failure.
+      // Keep the original task reference so recovery can poll it without submitting again.
+      ...(happyWan ? { preserve_accepted_observation_failures: true as const } : {}),
       ...(recovery !== undefined && this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
       execution: recovery === undefined ? {
         bind_input: (accepted) => ({
@@ -263,21 +301,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         model_id: this.#model.model_id,
         provider_id: this.#profile.provider_id,
       },
-      materialize: async (result, persisted, operationSignal) => {
-        const taskId = persisted.identity.task_id;
-        if (wantsFrame && !result.last_frame_url) throw this.#failure("OUTPUT_INVALID", request.correlation_id, "decode", false);
-        const video = await this.#materializeAsset("video", result.url, taskId, request.correlation_id, operationSignal);
-        if (video.kind !== "video" || (expectedMime && video.mime_type !== expectedMime)) {
-          throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
-        }
-        const frame = wantsFrame && result.last_frame_url
-          ? await this.#materializeAsset("image", result.last_frame_url, taskId, request.correlation_id, operationSignal)
-          : undefined;
-        if (frame && (frame.kind !== "image" || frame.mime_type !== "image/jpeg" || frame.width !== video.width || frame.height !== video.height || frame.artifact.id === video.artifact.id)) {
-          throw this.#failure("OUTPUT_INVALID", request.correlation_id, "download", false);
-        }
-        return { ...video, ...(frame && { last_frame: frame.artifact }), ...(result.reported_model_id && { reported_model_id: result.reported_model_id }) };
-      },
+      materialize: (result, persisted, operationSignal) => this.#materializeResult(
+        result, persisted.identity.task_id, request.correlation_id, operationSignal, deadlineAtMs, wantsFrame, expectedMime,
+      ),
       observe_failure: this.#dependencies.observe_failure,
       poll_interval_ms: this.#dependencies.poll_interval_ms,
       protocol: {
@@ -489,6 +515,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     taskId: VideoGenerationRequest["task_id"],
     correlationId: string,
     signal: AbortSignal,
+    deadlineAtMs: number,
   ) {
     let materializationRequest: DirectMediaMaterializationRequest;
     try {
@@ -503,8 +530,25 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
 
     let materialized: DirectMediaMaterializedResult;
     try {
-      if (signal.aborted) throw new TypeError();
-      materialized = await this.#dependencies.materializer.materialize(materializationRequest, signal);
+      const { clock, materializer, sleeper } = this.#dependencies;
+      const policy = this.#retryPolicy(deadlineAtMs);
+      // Only retrieval failures occur before publication. Do not replay verification,
+      // storage, the other asset (e.g. video for a failed last frame), or submission.
+      for (let attempt = 1; ; attempt++) {
+        if (signal.aborted) throw new TypeError();
+        try {
+          materialized = await materializer.materialize(materializationRequest, signal);
+          break;
+        } catch (error) {
+          if (signal.aborted || attempt >= policy.max_attempts ||
+              !(error instanceof DirectMediaMaterializationError) ||
+              (error.kind !== "download-timeout" && error.kind !== "download-unavailable")) throw error;
+          const delay = Math.min(policy.max_delay_ms, policy.initial_delay_ms * 2 ** (attempt - 1));
+          if (clock.now() + delay >= deadlineAtMs) throw error;
+          await sleeper.sleep(delay, signal);
+          if (clock.now() >= deadlineAtMs) throw error;
+        }
+      }
       if (signal.aborted) throw new TypeError();
     } catch (value) {
       if (signal.aborted) {
@@ -784,6 +828,13 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
   }
 
   #materializerFailure(value: unknown, correlationId: string): ProviderOperationError {
+    const kind = safeDirectMediaMaterializationFailureKind(value);
+    if (kind !== undefined) {
+      return new ProviderOperationError(createProviderFailure({
+        ...this.#failureValue("DOWNLOAD_FAILED", correlationId, "download", false),
+        detail: `DASHSCOPE_VIDEO_MATERIALIZATION_FAILED:${kind}`,
+      }));
+    }
     if (value instanceof ProviderOperationError) {
       const key = `${value.failure.code}:${value.failure.phase}:${String(value.failure.retryable)}`;
       if (MATERIALIZER_FAILURE_ALLOWLIST.has(key)) {

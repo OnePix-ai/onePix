@@ -4,7 +4,7 @@ import {canonicalCreationValue} from "@onepix/application";
 import {creationAdmissionAuthorization,creationAdmissionIdentity} from "@onepix/agent-contracts";
 import {fixture} from "./creation-provider-recovery-fixture.js";
 import {reconstructAcceptedStandardVideoRequest} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-provider-recovery.js";
-import {pipelineCheckpointSchema,requireVideoCreationDocument} from "@onepix/domain";
+import {pipelineCheckpointSchema,requireVideoCreationDocument,resourceRefSchema} from "@onepix/domain";
 import {standardContextSchema} from "@onepix/pipelines";
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 
@@ -31,6 +31,38 @@ it("prepares a running Agent-owned original call with its active continuation",a
  const f=fixture();const prepared=await f.recovery.prepareCall({snapshot:f.snapshot,request:f.request,task_session_id:f.admission.task_session_id,operation_id:f.admission.operation_id},new AbortController().signal);
  expect(prepared.binding_digest).toBe("e".repeat(64));expect(f.prepare).toHaveBeenCalledTimes(1);expect(f.execute).not.toHaveBeenCalled();expect(f.save).not.toHaveBeenCalled();prepared.close();
 });
+
+it.each(["settled", "unknown", "failed", "foreign", "other-snapshot", "stopped"] as const)(
+  "checks preceding Standard shots before recovering the active video (%s)", async mode => {
+    const f = fixture(mode === "stopped");
+    const operation = f.state.operations[0]!;
+    const current = operation.provider_calls![0]!;
+    const prior = {
+      ...current, id: "previous-video-call", request_digest: "9".repeat(64),
+      provider_snapshot_digest: mode === "other-snapshot" ? "8".repeat(64) : current.provider_snapshot_digest,
+      status: "succeeded" as const,
+      result_ref: resourceRefSchema.parse({ schema_version: 1, task_id: f.admission.task_id,
+        id: `res_${"p".repeat(26)}`, digest: "a".repeat(64) }),
+    };
+    if (mode === "foreign") f.state.operations.unshift({ ...operation, id: "foreign-operation", provider_calls: [prior] });
+    else operation.provider_calls!.unshift(mode === "unknown" || mode === "failed"
+      ? { ...current, id: prior.id, request_digest: prior.request_digest, status: mode }
+      : prior);
+    const lease = f.recovery.prepareCall({
+      snapshot: f.snapshot, request: f.request, task_session_id: f.admission.task_session_id,
+      operation_id: f.admission.operation_id,
+    }, new AbortController().signal);
+    if (mode === "settled") {
+      (await lease).close();
+      expect(f.prepare).toHaveBeenCalledWith({ snapshot: f.snapshot, request: f.request, scope: "agent-interactive" }, expect.any(AbortSignal));
+    } else {
+      await expect(lease).rejects.toThrow("creation_accepted_video_recovery_denied");
+      expect(f.prepare).not.toHaveBeenCalled();
+    }
+    expect(f.save).not.toHaveBeenCalled();
+    expect(f.execute).not.toHaveBeenCalled();
+  },
+);
 
 it("keeps the original running stage request and Agent invocation scope",async()=>{
  const f=fixture();

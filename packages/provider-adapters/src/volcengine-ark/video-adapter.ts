@@ -1,4 +1,5 @@
 import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
+import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { readReportedModelId } from "../core/reported-model.js";
 import { prepareDirectMediaDataUrls, DirectMediaDataUrlStopError } from "../direct-media/data-url.js";
 import { createHash } from "node:crypto";
@@ -197,6 +198,16 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     } catch {
       throw new TypeError("Seedance Video adapter configuration is invalid");
     }
+  }
+
+  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    const {taskId, correlationId, externalTaskRef} = await requireAcceptedDownload(
+      this.#dependencies, this.#binding, this.#profile, signal,
+    );
+    const result = requireReady(await this.#poll(
+      externalTaskRef, correlationId, signal, this.#deadlineAtMs(correlationId), {count: 0, limit: 1},
+    ));
+    return this.#materializeProviderResult(result, taskId, correlationId, signal);
   }
 
   async generate(

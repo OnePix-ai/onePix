@@ -327,6 +327,8 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
     expect(observedPathBytes).toEqual(replacement);
     expect(observedInput).toEqual(source);
     expect(observedArgv?.at(-1)).toBe("pipe:0");
+    expect(observedArgv).toContain("-count_packets");
+    expect(observedArgv).not.toContain("-count_frames");
     expect(result).toMatchObject({
       durationSeconds: 2,
       height: 1_080,
@@ -790,6 +792,55 @@ describe("VerifiedLocalMediaOutputMaterializer", () => {
       new Array(tinyPng.byteLength).fill(0),
     );
   });
+
+  it.runIf(hasAuditedRuntime).each([true, false])(
+    "publishes the verified bytes of a large MP4 with faststart=%s",
+    async (faststart) => {
+      const { artifactStore, puts, utilityRoot } = await setup();
+      const runtime = await new FfmpegRuntimeResolver().resolve({
+        env: {
+          ONEPIX_DEV_FFMPEG: auditedFfmpegPath,
+          ONEPIX_DEV_FFPROBE: auditedFfprobePath,
+        },
+        isPackaged: false,
+        repositoryRoot: process.cwd(),
+      });
+      const fixtureRoot = await mkdtemp(join(tmpdir(), "onepix-mp4-fixture-"));
+      roots.push(fixtureRoot);
+      const path = join(fixtureRoot, "large.mp4");
+      await promisify(execFile)(runtime.ffmpegPath, [
+        "-nostdin", "-v", "error", "-f", "lavfi", "-i", "testsrc2=s=640x360:r=24:d=5",
+        "-c:v", "libx264", "-preset", "ultrafast", "-g", "1", "-crf", "12",
+        ...(faststart ? ["-movflags", "+faststart"] : []), path,
+      ]);
+      const bytes = await readFile(path);
+      expect(bytes.byteLength).toBeGreaterThan(1024 * 1024);
+      expect(bytes.indexOf("moov") < bytes.indexOf("mdat")).toBe(faststart);
+      const materializer = new VerifiedLocalMediaOutputMaterializer({
+        artifactStore,
+        resolveRuntime: async () => runtime,
+        utilityRoot,
+      });
+      const result = await materializer.materialize({
+        bytes: new Uint8Array(bytes),
+        expectedMime: "video/mp4",
+        output: {
+          id: "art_01j00000000000000000000001",
+          kind: "video",
+          schema_version: 1,
+          task_id: taskId,
+        },
+      }, {
+        correlationId: "correlation_01j00000000000000000000000",
+        signal: new AbortController().signal,
+      });
+      expect(result).toMatchObject({ durationSeconds: 5, height: 360, kind: "video", width: 640 });
+      expect(puts).toHaveLength(1);
+      expect(sha256(puts[0]!.bytes)).toBe(sha256(bytes));
+      expect(await readdir(utilityRoot)).toEqual([]);
+    },
+    30_000,
+  );
 
   it.runIf(hasAuditedRuntime)(
     "materializes real PNG, MP4 and QuickTime MOV with the audited runtime and default supervisor",

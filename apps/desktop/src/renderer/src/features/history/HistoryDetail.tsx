@@ -1,4 +1,4 @@
-import { formatTaskErrorMessage } from "../tasks/task-failure-format.js";
+import { formatHistoryDownloadFailure, formatTaskErrorMessage } from "../tasks/task-failure-format.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
 import {
   Archive,
@@ -17,6 +17,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AgentProcessDisclosure } from "../tasks/AgentProcessDisclosure.js";
+import { CloudTaskList } from "../tasks/CloudTaskList.js";
 import { CopyableTaskId } from "../tasks/CopyableTaskId.js";
 import { nextFrameLimit } from "./history-controller.js";
 import {
@@ -30,6 +31,7 @@ import {
 const INITIAL_FRAME_LIMIT = 24;
 
 export interface HistoryDetailProps {
+  readonly downloads?: React.ComponentProps<typeof CloudTaskList>["downloads"];
   readonly agentActivity?: Extract<AgentActivitySnapshotViewV1, { record_status: "available" }>;
   readonly compact: boolean;
   readonly detail: HistoryDetailV1 | undefined;
@@ -49,6 +51,7 @@ export function HistoryDetail({
   agentActivity,
   compact,
   detail,
+  downloads,
   error,
   loading,
   mutation,
@@ -97,9 +100,10 @@ export function HistoryDetail({
     );
   }
 
-  const busy = loading || error !== undefined || mutation !== undefined;
+  const downloadFailure = formatHistoryDownloadFailure(detail, t);
+  const busy = loading || error !== undefined || mutation !== undefined || !!downloads?.busy;
   const frames = detail.frames.slice(0, visibleFrames);
-  const hasMedia = detail.final_media !== undefined ||
+  const hasMedia = detail.final_media !== undefined || detail.cloud_tasks?.some(row => row.media) ||
     detail.frames.some(({ media }) => media !== undefined);
 
   return (
@@ -208,10 +212,13 @@ export function HistoryDetail({
       {detail.terminal_diagnostic === null ? null : (
         <section className="history-detail-section history-diagnostic" aria-labelledby="history-diagnostic-heading">
           <h4 id="history-diagnostic-heading">{t("history.diagnostic")}</h4>
-          <code>{detail.terminal_diagnostic.code}</code>
-          <p>{formatTaskErrorMessage(detail.terminal_diagnostic.message, t)}</p>
+          <code>{downloadFailure?.code ?? detail.terminal_diagnostic.code}</code>
+          <p>{downloadFailure?.reason ?? formatTaskErrorMessage(detail.terminal_diagnostic.message, t)}</p>
+          {downloadFailure?.action && <p>{downloadFailure.action}</p>}
         </section>
       )}
+
+      <CloudTaskList detail={detail} downloads={downloads} disabled={busy} />
 
       {showMedia ? <section className="history-detail-section" aria-labelledby="history-final-video-heading">
         <h4 id="history-final-video-heading">{t(detail.summary.stage_preview ? "history.stagePreview" : "history.finalVideo")}</h4>

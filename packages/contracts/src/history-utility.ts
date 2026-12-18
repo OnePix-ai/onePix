@@ -1,3 +1,4 @@
+import { cloudTaskSummarySchema, cloudDownloadRequestSchema, cloudDownloadResultSchema } from "./cloud-tasks.js";
 import {styleExecutionSummarySchema} from "@onepix/domain";
 import { z } from "zod";
 import {
@@ -10,6 +11,7 @@ import {
 } from "@onepix/domain";
 
 import {
+  validateHistoryCloudTasks,
   historyDeleteResultSchema,
   historyExportResultSchema,
   historyFactSchema,
@@ -155,6 +157,8 @@ export const historyUtilityFrameSummarySchema = z.object({
 });
 
 export const historyUtilityDetailSchema = z.object({
+  allow_cloud_task_lookup: z.literal(true).optional(),
+  cloud_tasks: z.array(cloudTaskSummarySchema.safeExtend({ media: historyMediaDescriptorSchema.optional() })).max(4096).optional(),
   style_execution:styleExecutionSummarySchema.optional(),
   creation_preset: taskCreationPresetSchema.optional(),
   delete_eligible: z.boolean(),
@@ -174,6 +178,7 @@ export const historyUtilityDetailSchema = z.object({
     normalizedRendererTextSchema.pipe(z.string().max(1_024)),
   ).max(64),
 }).strict().superRefine((detail, context) => {
+  validateHistoryCloudTasks(detail, context);
   if (
     detail.creation_preset !== undefined &&
     detail.creation_preset.source_task_id !== detail.summary.task_id
@@ -263,6 +268,11 @@ export const historyExportCommandSchema = z.object({
 }).strict().superRefine((command, context) => {
   checkGrantWindow(command.timestamp, command.grant.expires_at, context);
 });
+export const historyRecoverDownloadCommandSchema = z.object({
+  ...historyEnvelope,
+  input: cloudDownloadRequestSchema,
+  type: z.literal("history.recover-download"),
+}).strict();
 export const historyVideoSaveCommandSchema = z.object({
   ...historyEnvelope,
   grant: historyVideoSaveGrantSchema,
@@ -291,6 +301,11 @@ export const historyExportedEventSchema = z.object({
   result: historyExportResultSchema,
   type: z.literal("history.exported"),
 }).strict();
+export const historyDownloadRecoveredEventSchema = z.object({
+  ...historyEnvelope,
+  result: cloudDownloadResultSchema,
+  type: z.literal("history.download-recovered"),
+}).strict();
 export const historyVideoSavedEventSchema = z.object({
   ...historyEnvelope,
   result: historyVideoSaveResultSchema,
@@ -308,6 +323,7 @@ export const historyFailedEventSchema = z.object({
     "list",
     "get",
     "export",
+    "recover-download",
     "save-video",
     "delete",
   ]),

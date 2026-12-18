@@ -864,7 +864,10 @@ function directMediaDownloadFailureKind(
       return "download-policy-denied";
     case "MEDIA_TIMEOUT":
       return "download-timeout";
-    default:
+    case "DOWNLOAD_UNAVAILABLE":
+    case "MEDIA_PROCESS_FAILED":
       return "download-unavailable";
+    default:
+      return "output-invalid";
   }
 }

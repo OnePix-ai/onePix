@@ -579,6 +579,7 @@ describe("ipcContract", () => {
       historyExportTask: "history:export-task",
       historyGet: "history:get",
       historyList: "history:list",
+      historyRecoverDownload: "history:recover-download",
       historySaveVideo: "history:save-video",
       materialFiles: "materials:files",
       projectCreate: "project:create",

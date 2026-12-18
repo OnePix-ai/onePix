@@ -61,7 +61,9 @@ import {
   historyGotEventSchema,
   historyListCommandSchema,
   historyListedEventSchema,
+  historyRecoverDownloadCommandSchema,
   historyVideoSaveCommandSchema,
+  historyDownloadRecoveredEventSchema,
   historyVideoSavedEventSchema,
 } from "./history-utility.js";
 import {
@@ -260,6 +262,7 @@ export const utilityCommandSchema = z.discriminatedUnion("type", [
   historyListCommandSchema,
   historyGetCommandSchema,
   historyExportCommandSchema,
+  historyRecoverDownloadCommandSchema,
   historyVideoSaveCommandSchema,
   historyDeleteCommandSchema,
   ...taskResourceUtilityCommandSchema.options,
@@ -616,6 +619,7 @@ export const utilityEventSchema = z.discriminatedUnion("type", [
   historyListedEventSchema,
   historyGotEventSchema,
   historyExportedEventSchema,
+  historyDownloadRecoveredEventSchema,
   historyVideoSavedEventSchema,
   historyDeletedEventSchema,
   historyFailedEventSchema,

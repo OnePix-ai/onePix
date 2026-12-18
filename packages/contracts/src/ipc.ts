@@ -1,3 +1,4 @@
+import { cloudDownloadRequestSchema, cloudDownloadResultSchema } from "./cloud-tasks.js";
 import {materialFileRequestSchema,materialFileValueSchema} from "./materials.js";
 import { modelTextSettingsSchema, textReasoningModeSchema, planningVerificationConfigurationsSchema, providerModelTypeAssignmentsSchema } from "@onepix/model-ports";
 import {
@@ -163,6 +164,7 @@ export const ipcChannels = {
   historyExportTask: "history:export-task",
   historyGet: "history:get",
   historyList: "history:list",
+  historyRecoverDownload: "history:recover-download",
   historySaveVideo: "history:save-video",
   taskResourcesSettings: "task-resources:settings",
   taskResourcesList: "task-resources:list",
@@ -1177,6 +1179,10 @@ const coreIpcContract = {
   [ipcChannels.historyList]: {
     request: z.object({ query: historyListQuerySchema }).strict(),
     response: responseSchema(historyPageSchema),
+  },
+  [ipcChannels.historyRecoverDownload]: {
+    request: cloudDownloadRequestSchema,
+    response: responseSchema(cloudDownloadResultSchema),
   },
   [ipcChannels.historySaveVideo]: {
     request: taskRequestSchema,

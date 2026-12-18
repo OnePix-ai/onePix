@@ -257,3 +257,21 @@ it.each(["missing", "foreign-task", "foreign-model", "foreign-prompt", "foreign-
     expect(f.methods).toEqual([]);
   } finally { f.host.dispose(); }
 });
+
+it.each([false, true, "wavespeed"] as const)("downloads one original output via the host without running the pipeline (%s)", async provider => {
+  const f = await fixture(provider);
+  try {
+    const signal = new AbortController().signal;
+    const polling = await f.bindings.transition({identity: f.binding.identity, expected_state:"submitted", next_state:"polling"});
+    await expect(f.host.downloadAcceptedMedia(f.snapshot, polling, signal)).rejects.toThrow();
+    expect(f.methods).toEqual([]);
+    await f.bindings.markDownloadFailed(polling);
+    const failed = await f.bindings.require(polling.identity);
+    const output = await f.host.downloadAcceptedMedia(f.snapshot, failed, signal);
+    expect(output.artifact).toMatchObject({kind:"video", task_id:f.request.task_id});
+    expect(f.methods).toEqual(["GET"]);
+    f.clear();
+    await expect(f.host.downloadAcceptedMedia(f.snapshot, failed, signal)).rejects.toThrow();
+    expect(f.methods).toEqual(["GET"]);
+  } finally { f.host.dispose(); }
+});

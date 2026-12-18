@@ -9,13 +9,13 @@ import {z} from "zod";
 import { isCliLibraryRequest, type CreationCliHost, type CreationCliRequest } from "@onepix/agent-execution";
 import { executeCliLibrary, libraryTarget } from "./cli-library.js";
 import { createCliMaterialFiles } from "./cli-library-files.js";
-import { checkDirectReplay, directVideoObservation } from "./cli-recovery.js";
+import { checkDirectReplay, directVideoObservation, readCliCloudTasks } from "./cli-recovery.js";
 import { measureCliVideo } from "./cli-media.js";
 import { cliCapabilities, describeCliHost } from "./cli-capabilities.js";
 import {creationCliProgress,creationCliStatus} from "./cli-status.js";
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
 import {createCliWorkspace} from "./cli-workspace.js";
-import type {TaskSessionDetailViewV1, TaskSessionGenerateRequestV1} from "@onepix/contracts";
+import {cloudDownloadResultSchema, type TaskSessionDetailViewV1, type TaskSessionGenerateRequestV1} from "@onepix/contracts";
 import {FileDocumentStore,FilePlanningAttachmentStore,FileTaskSessionStore,FileWorkspaceOperationStore,type DocumentCreationReceipt} from "@onepix/persistence";
 import {CreationResourceSourceReader} from "@onepix/library-management";
 import {unwrapResource} from "@onepix/application";
@@ -209,7 +209,11 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
       ? (await host.taskStore.loadRun(run.task_id))?.error?.code
       : undefined;
      const direct=await directVideoObservation(host,value,signal,task);
-     const progress={...creationCliProgress(value,status,failure),...(task?{task_id:task}:{}),...direct};
+     // A missing receipt must not hide local status or change the decision to resume a run.
+     const cloud=run ? await readCliCloudTasks(host,run.task_id,signal)
+       .then(cloud_tasks=>({task_id:run.task_id,cloud_tasks}))
+       .catch(()=>({task_id:run.task_id,cloud_tasks_unavailable:true})) : {};
+     const progress={...creationCliProgress(value,status,failure),...(task?{task_id:task}:{}),...direct,...cloud};
      return {status,value:command.command==="status"?progress:{...value,progress}};
     };
    switch(command.command){
@@ -236,6 +240,19 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      return cliWorkspace.execute(command, command.command === "file-reference" || command.command === "file-references" || command.command === "export"
       ? signal : sourceSignal ?? signal);
     case "inspect": case "status": return observe(command);
+    case "cloud-tasks": {
+     const {task_id}=command.input;
+     const cloud_tasks=await readCliCloudTasks(host,task_id,sourceSignal ?? signal);
+     return {status:"ready",value:{task_id,cloud_tasks}};
+    }
+    case "recover-download": {
+     const {schema_version:_,...request}=command.input;
+     const value=cloudDownloadResultSchema.parse(await host.cloudTasks.recover(request,signal));
+     if(value.task_id!==request.task_id || ("cloud_task_key" in request && value.cloud_task_key!==request.cloud_task_key)) {
+       throw Error("cloud_download_mismatch");
+     }
+     return {status:"ready",value};
+    }
     case "register-root":{
      const project=projectService(absolute.parse(command.input.path));
      const selected=await project.pickFolder();if(!selected)throw unavailable();return{status:"ready",value:await project.create(selected.selection_id,command.input.display_name)};

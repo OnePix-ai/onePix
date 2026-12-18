@@ -1,6 +1,6 @@
 import { temporaryVideoUploadFailureMessage } from "@onepix/model-ports/temporary-video-upload-failures";
 import { safeDashScopeVideoTerminalFailureClass, safeDashScopeVideoSubmitRejection, videoProviderFailureReasons } from "../provider/dashscope-video-failure.js";
-import { arkVideoRateLimitReasonSchema } from "@onepix/provider-adapters";
+import { arkVideoRateLimitReasonSchema, type DirectMediaMaterializationFailureKind } from "@onepix/provider-adapters";
 import {
   type CapabilitySelection,
 } from "@onepix/application";
@@ -216,11 +216,52 @@ const arkVideoLimitMessages = {
   usage_cap: "The video provider's configured usage limit was reached",
 } satisfies Record<keyof typeof arkVideoRateLimitReasonSchema.enum, string>;
 
+const videoResultMessages = {
+  "download-integrity": "The video download failed integrity verification",
+  "download-policy-denied": "The result host or download policy denied the video download",
+  "download-timeout": "The video download timed out",
+  "download-unavailable": "The video download failed. Check the network connection",
+  "input-invalid": "The video download request was invalid",
+  "output-invalid": "The video download returned invalid data",
+  "verification-failed": "Local verification of the downloaded video failed",
+  "verification-cleanup-failed": "Local video verification could not clean up temporary files",
+  "verification-content-invalid": "The downloaded video has invalid media content",
+  "verification-decode-failed": "The downloaded video could not be decoded",
+  "verification-input-invalid": "Local video verification received invalid input",
+  "verification-integrity-failed": "The downloaded video failed local integrity verification",
+  "verification-probe-failed": "FFprobe could not verify the downloaded video metadata",
+  "verification-runtime-failed": "The local video verification tools could not be started",
+  "verification-storage-failed": "The downloaded video could not be saved locally",
+  "verification-workspace-invalid": "The local workspace for verifying the downloaded video is invalid",
+} satisfies Record<DirectMediaMaterializationFailureKind, string>;
+
+function videoResultFailureMessage(failure: ProviderFailure): string {
+  const prefix = "DASHSCOPE_VIDEO_MATERIALIZATION_FAILED:";
+  if (failure.phase === "download" && failure.adapter.version === "1.0.0" &&
+      ((failure.provider_id === "dashscope" && failure.adapter.id === "dashscope-media") ||
+       (failure.provider_id === "aliyun-token-plan" && failure.adapter.id === "aliyun-token-plan")) &&
+      failure.detail.startsWith(prefix)) {
+    const kind = failure.detail.slice(prefix.length);
+    if (Object.hasOwn(videoResultMessages, kind)) {
+      return videoResultMessages[kind as DirectMediaMaterializationFailureKind];
+    }
+  }
+  return "Video result download or validation failed";
+}
+
 export function mapProviderFailure(
   failure: ProviderFailure,
   capability: "Speech" | "Text" | "Transcription" | "Video" | "Vision" = "Text",
 ): OnePixErrorRecord {
   const code = providerFailureErrorCode(failure.code);
+  if (capability === "Video" && failure.code === "DOWNLOAD_FAILED") {
+    return Object.freeze(onePixErrorRecordSchema.parse({
+      code,
+      message: videoResultFailureMessage(failure),
+      retryable: failure.retryable,
+      diagnostic: { provider: providerFailureDiagnostic(failure) },
+    }));
+  }
   const limitPrefix = "ARK_VIDEO_RATE_LIMIT:";
   const arkVideoLimit = capability === "Video" && failure.code === "RATE_LIMITED" && failure.phase === "submit" &&
     failure.adapter.version === "1.0.0" && failure.detail.startsWith(limitPrefix) &&

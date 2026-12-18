@@ -272,6 +272,42 @@ describe("Kling binding catalog", () => {
 
 describe("Kling Video protocol", () => {
   it.each([
+    ["kling-image-video", "image2video"],
+    ["kling-text-video", "text2video"],
+    [undefined, undefined],
+  ] as const)("downloads an accepted cloud task only through the original %s endpoint", async (operation, endpoint) => {
+    const selectedModel = model("kling-v3");
+    const selectedProfile = profile(selectedModel);
+    const selectedBinding = binding(selectedModel);
+    const selectedSnapshot = snapshot(selectedProfile);
+    const accepted = createDirectMediaTaskRecovery({
+      request_digest: createHash("sha256").update(canonicalProviderJson(request(selectedModel))).digest("hex"),
+      credential_ref: CREDENTIAL_REF, external_task_ref: "kling-task-1", model: selectedModel,
+      ...(operation ? {operation} : {}), profile: selectedProfile, protocol: selectedBinding.protocol,
+      snapshot: selectedSnapshot, task_id: TASK_ID,
+    });
+    const recovery = transitionDirectMediaTaskRecovery(accepted, {
+      identity: accepted.identity, expected_state: "submitted", next_state: "polling",
+    });
+    const http = new ScriptedHttp(poll("succeed"));
+    const resolver = {resolve: vi.fn(async () => { throw new Error("no input resolution"); })};
+    const harness = adapterFor(selectedModel, http, {
+      recovery, resources: resolver, selectedBinding, snapshot: selectedSnapshot,
+    });
+    const download = harness.adapter.downloadAccepted(new AbortController().signal);
+    if (endpoint) {
+      await expect(download).resolves.toMatchObject({kind: "video", task_id: TASK_ID});
+      expect(http.requests).toMatchObject([{method: "GET", path: `/v1/videos/${endpoint}/kling-task-1`}]);
+      expect(harness.materializer.requests).toHaveLength(1);
+      expect(harness.store.events).toEqual(["require"]);
+    } else {
+      await expect(download).rejects.toThrow();
+      expect(http.requests).toHaveLength(0);
+    }
+    expect(resolver.resolve).not.toHaveBeenCalled();
+  });
+
+  it.each([
     ["empty frame and scan segments", [
       0xff, 0xd8,
       0xff, 0xc0, 0x00, 0x02,

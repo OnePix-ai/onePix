@@ -68,3 +68,22 @@ it("keeps the accepted identifiers when the local host fails to drain",async()=>
     expect(output).not.toMatch(/hidden|secret/);
   } finally { await rm(dir,{recursive:true,force:true}); }
 });
+
+it("directs an interrupted cloud download to a read-only lookup when the host fails to drain", async () => {
+  const dir = await mkdtemp(join(tmpdir(),"cli-download-drain-"));
+  try {
+    const config=join(dir,"host.json"), request=join(dir,"request.json");
+    const task_id="task_"+"a".repeat(26), cloud_task_key="b".repeat(64);
+    await writeFile(config,"{}");
+    await writeFile(request,JSON.stringify({schema_version:1,task_id,cloud_task_key}));
+    createHost.mockResolvedValueOnce({
+      execute:async()=>({status:"ready",value:{task_id,cloud_task_key,private:"hidden"}}),
+      close:async()=>{throw Error("secret");},
+    });
+    const {output,exitCode}=await runNodeCreationCli(["--host",config,"recover-download",request],new AbortController().signal);
+    expect(exitCode).toBe(13);
+    expect(JSON.parse(output)).toMatchObject({command:"recover-download",error:"HOST_DRAIN_INCOMPLETE",task_id,cloud_task_key,
+      next_action:"cloud-tasks",lookup:{schema_version:1,task_id}});
+    expect(output).not.toMatch(/hidden|secret/);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});

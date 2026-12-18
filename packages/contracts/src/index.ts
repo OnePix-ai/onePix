@@ -1,4 +1,8 @@
 export {
+  cloudTaskSummarySchema, cloudDownloadRequestSchema, cloudDownloadResultSchema,
+  type CloudTaskSummaryV1, type CloudDownloadRequestV1, type CloudDownloadResultV1,
+} from "./cloud-tasks.js";
+export {
   providerModelCapabilityProbeRequestV1Schema,
   providerModelCapabilityProbeResultV1Schema,
   type ProviderModelCapabilityProbeRequestV1,
@@ -244,7 +248,9 @@ export {
   historyGrantIdSchema,
   historyListCommandSchema,
   historyListedEventSchema,
+  historyRecoverDownloadCommandSchema,
   historyVideoSaveCommandSchema,
+  historyDownloadRecoveredEventSchema,
   historyVideoSavedEventSchema,
   historyVideoSaveGrantSchema,
   historyMediaDescriptorSchema,

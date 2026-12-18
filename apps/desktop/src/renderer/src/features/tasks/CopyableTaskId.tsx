@@ -3,7 +3,8 @@ import { useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 
-export function CopyableTaskId({ taskId, outputFolder, onLocate }: {
+export function CopyableTaskId({ taskId, outputFolder, onLocate, cloudTask }: {
+  readonly cloudTask?: boolean;
   readonly taskId: string;
   readonly outputFolder?: string;
   readonly onLocate?: (() => void) | undefined;
@@ -11,7 +12,7 @@ export function CopyableTaskId({ taskId, outputFolder, onLocate }: {
   const { t } = useI18n();
   const code = useRef<HTMLElement>(null);
   const [copyState, setCopyState] = useState<"copied" | "failed">();
-  const copyLabel = t(outputFolder ? "workspace.task.copyId" : "history.copyRunId");
+  const copyLabel = t(cloudTask ? "history.copyCloudId" : outputFolder ? "workspace.task.copyId" : "history.copyRunId");
   const feedback = copyState === "copied" ? t("workspace.task.idCopied")
     : copyState === "failed" ? t("workspace.task.idCopyFailed") : undefined;
   const Icon = copyState === "copied" ? Check : copyState === "failed" ? AlertCircle : Copy;
