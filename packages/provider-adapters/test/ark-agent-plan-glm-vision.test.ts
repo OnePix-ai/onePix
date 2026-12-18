@@ -9,7 +9,7 @@ import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
 import { createProviderMediaHttpBoundary } from "../src/node/utility-media-http-boundary.js";
 
 describe.each([
-  "glm-5.4", "minimax-m4", "deepseek-v4.1-flash", "deepseek-v4.1-flash-economy", "glm-5.3-flash",
+  "glm-5.4", "minimax-m4", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-economy", "glm-5.3-flash",
   "kimi-k2.8-preview", "kimi-k3.1-pro", "doubao-seed-evolving", "doubao-seed-2.1-pro",
   "doubao-seed-2.1-lite", "doubao-seed-2.0-mini",
 ])("Ark Agent Plan %s", modelId => {

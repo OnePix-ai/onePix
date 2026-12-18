@@ -40,12 +40,13 @@ export function arkAgentPlanPendingModelDescriptor(modelId: string): ModelDescri
 }
 
 // Only the entries explicitly marked ["text", "image"] in the official Pi configuration support image chat.
-// https://console.volcengine.com/ark/region%3Acn-beijing/docs/agent-plan-personal-pi
+// https://docs.volcengine.com/docs/ark/agent-plan-personal-pi?lang=zh
 const textModels = [
   ["doubao-seed-2.1-pro", 1_048_576, "image"], ["doubao-seed-2.0-mini", 262_144, "image"],
   ["doubao-seed-2.1-lite", 1_048_576, "image"], ["doubao-seed-evolving", 1_048_576, "image"],
   ["deepseek-v4-flash", 1_048_576], ["deepseek-v4-pro", 1_048_576],
-  ["deepseek-v4.1-flash", 1_048_576, "image"], ["deepseek-v4.1-flash-economy", 1_048_576, "image"],
+  ["deepseek-v4.1-flash", 1_048_576, "image"], ["deepseek-v4.1-flash-1214", 1_024_000, "image", "2026-12-15"],
+  ["deepseek-v4.1-flash-economy", 1_048_576, "image"],
   ["glm-5.3-flash", 1_048_576, "image"], ["glm-5.3", 1_048_576],
   ["kimi-k2.8-preview", 1_048_576, "image"], ["kimi-k3", 1_048_576], ["kimi-k3.1-pro", 1_048_576, "image"],
   ["ark-code-latest", 262_144], ["glm-latest", 262_144], ["kimi-latest", 262_144],
@@ -60,6 +61,7 @@ const arkVisionSnapshots = new Set([
   "doubao-seed-2-1-pro-260628", "doubao-seed-2-0-lite-260428", "doubao-seed-2-0-mini-260428",
   "doubao-seed-2-0-pro-260215", "doubao-seed-character-260628",
   "deepseek-v4-1-flash-261017", "deepseek-v4-1-flash-260910", "deepseek-v4-1-flash-economy-261017",
+  "deepseek-v4-1-flash-261214", "deepseek-v4-1-flash-economy-261214",
   "glm-5-4-261123", "glm-5-3-flash-260828", "kimi-k3-1-pro-261024",
 ]);
 

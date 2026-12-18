@@ -163,9 +163,14 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
       isArkAgentPlanVisionModel(model.model_id) ? promoteArkAgentPlanModel(model, preset) : model;
   });
   if (template.template_id === "volcengine-ark-media") return { ...validated, models };
-  // Previous factory lists either contained GLM-5.4 alone or predated both vision presets.
-  const upgraded = addNewPresetsToFactoryList(models, template, id => id === "minimax-m4");
-  return { ...validated, models: addNewPresetsToFactoryList(upgraded, template, id => id === "glm-5.4" || id === "minimax-m4") };
+  // Compare with each shipped factory list, removing new presets in reverse release order.
+  const additions = new Set<string>();
+  for (const id of ["deepseek-v4.1-flash-1214", "minimax-m4", "glm-5.4"]) {
+    additions.add(id);
+    const upgraded = addNewPresetsToFactoryList(models, template, modelId => additions.has(modelId));
+    if (upgraded !== models) return { ...validated, models: upgraded };
+  }
+  return { ...validated, models };
 }
 
 // Membership edits and refreshes sort the selected models. Only the original ordered factory list

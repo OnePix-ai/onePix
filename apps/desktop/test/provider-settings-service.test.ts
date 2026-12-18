@@ -179,6 +179,8 @@ describe("PersistentProviderSettingsService", () => {
   it.each([
     ["alibaba-qwen", "qwen4-max"], ["alibaba-qwen", "deepseek-v4.1-flash-1017"],
     ["alibaba-qwen", "ZHIPU/GLM-5.4"], ["volcengine-ark", "deepseek-v4-1-flash-261017"],
+    ["volcengine-agent-plan", "deepseek-v4.1-flash-1214"], ["volcengine-ark", "deepseek-v4-1-flash-261214"],
+    ["volcengine-ark", "deepseek-v4-1-flash-economy-261214"],
     ["volcengine-ark", "doubao-seed-2-1-pro-260915"], ["volcengine-agent-plan", "deepseek-v4.1-flash-economy"],
     ["volcengine-agent-plan", "doubao-seed-2-1-pro-260915"], ["xiaomi-mimo", "mimo-v2.5"],
     ["alibaba-qwen", "qwen-vl-max"], ["alibaba-qwen", "qwen-vl-plus"], ["openai", "o1-2024-12-17"],
