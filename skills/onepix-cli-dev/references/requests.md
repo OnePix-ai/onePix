@@ -76,6 +76,8 @@ For an existing conversation, use `inspect` to read `value.creation_assets.refer
 
 ## Task model settings
 
+For Ark Agent Plan, use the exact ID `deepseek-v4.1-flash-1214` for text or image understanding. If `models vision` still shows an older saved list after an upgrade, run `production-catalog` with `{"schema_version":1,"section":"models"}` and use the matching item's `selection`. Saving the provider settings also updates the list read by `models`.
+
 For an Agent task, place the model choices in `request.agent_composition` when creating it. A composition uses `schema_version: 3` and `source_selections`, for example `{ "knowledge": [], "skills": [] }`. Add `model_overrides` with `schema_version: 2`. Use `planning` for the planning model and `execution` for task capabilities such as `text`, `image`, `speech`, or `video`. Each explicit choice uses the exact `provider_id`, `profile_id`, and `model_id` from `models`, and the selected `workflow_id` where applicable. Omitted choices use the desktop defaults.
 
 For an existing Agent task, use `inspect` to read the current composition and revision. Send `update` with `schema_version: 1`, `task_session_id`, `expected_revision`, a new `idempotency_key`, and the complete updated `agent_composition`, preserving its other selections. When work has already been admitted, use `new-intent` with the current revisions, updated composition, message, and the task's execution authorization. The new intent applies the changed settings at the same boundary as the desktop. Use the task workspace if a model, revision, or authorization is unclear.

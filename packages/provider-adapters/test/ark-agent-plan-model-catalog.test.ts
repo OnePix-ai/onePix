@@ -5,7 +5,7 @@ import type { ProviderHttpRequestInput } from "../src/http/contracts.js";
 
 const profile = () => ({ ...createProfileFromTemplate({ alias: "Plan", profile_id: "provider_profile_01j00000000000000000000000", template_id: "volcengine-agent-plan" }), model_catalog_credential_ref: "credential_01j00000000000000000000001" });
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
-it.each([["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000]] as const)(
+it.each([["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000], ["deepseek-v4.1-flash-1214", 1_024_000]] as const)(
   "refreshes the exact multimodal %s while keeping unreviewed variants pending", (modelId, contextWindow) => {
     const current = profile();
     const previous = { ...current, models: [arkAgentPlanManualModelDescriptor(modelId, "text")] };
@@ -35,8 +35,10 @@ it("retains explicit MiniMax text settings through catalog promotion and repeat 
   expect(configured.capability_observations).toHaveLength(1);
 });
 
-it("recognizes the dated IDs returned by ListArkAgentPlanModel without guessing future snapshots", () => {
-  const ids = ["doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915", "doubao-seed-2-1-pro-991231"];
+it.each([
+  ["doubao-seed-2-1-pro-260915", "doubao-seed-2-1-lite-260915", "doubao-seed-2-1-pro-991231"],
+  ["deepseek-v4-1-flash-261214", "deepseek-v4-1-flash-economy-261214", "deepseek-v4-1-flash-991231"],
+])("recognizes the dated ID %s returned by ListArkAgentPlanModel without guessing future snapshots", (...ids) => {
   const listed = bytes({ Result: { Datas: ids.map(ModelID => ({ModelID})) } });
   const rows = parseArkAgentPlanModelCatalog(listed, profile());
   for (const id of ids.slice(0, 2)) {

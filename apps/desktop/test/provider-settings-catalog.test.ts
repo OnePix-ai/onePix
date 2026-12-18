@@ -203,8 +203,9 @@ describe("loadProviderSettingsCatalog", () => {
   });
 
   it.each([
-    { missing: ["minimax-m4"] },
-    { missing: ["glm-5.4", "minimax-m4"] },
+    { missing: ["deepseek-v4.1-flash-1214"] },
+    { missing: ["minimax-m4", "deepseek-v4.1-flash-1214"] },
+    { missing: ["glm-5.4", "minimax-m4", "deepseek-v4.1-flash-1214"] },
   ])("updates the factory Ark catalog missing $missing and preserves a curated subset", ({missing}) => {
     const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "volcengine-agent-plan"});
     const original = base.models.filter(row => !missing.includes(row.model_id));
@@ -218,7 +219,7 @@ describe("loadProviderSettingsCatalog", () => {
     expect(original.some(row => missing.includes(row.model_id))).toBe(false);
   });
 
-  describe.each([["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000]] as const)("saved %s", (modelId, contextWindow) => {
+  describe.each([["glm-5.4", 1_024_000], ["minimax-m4", 1_049_000], ["deepseek-v4.1-flash-1214", 1_024_000]] as const)("saved %s", (modelId, contextWindow) => {
     it.each(["pending", "text", "image"] as const)("upgrades earlier %s rows and preserves eligible defaults", type => {
       const base = createProfileFromTemplate({alias: "Plan", profile_id: PROFILE_A, template_id: "volcengine-agent-plan"});
       const old = type === "pending" ? arkAgentPlanPendingModelDescriptor(modelId) : arkAgentPlanManualModelDescriptor(modelId, type);

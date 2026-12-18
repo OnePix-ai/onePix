@@ -3,10 +3,12 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createAssetBasedInput } from "@onepix/application";
 import { pipelineRequestSchema, templateBundleRefSchema } from "@onepix/domain";
+import { arkAgentPlanPendingModelDescriptor, createProfileFromTemplate } from "@onepix/provider-adapters";
 import { resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 
 import { canonicalCliStartRequest, createCliProductionPorts, type CliProductionOptions } from "../src/cli-production.js";
+import { loadProviderSettingsCatalog } from "../src/internal/main/provider-settings-catalog.js";
 
 const taskId = `task_${"1".repeat(26)}`;
 const selection = { model_id: "video-test", profile_id: `provider_profile_${"2".repeat(26)}`, provider_id: "local-test" };
@@ -104,6 +106,21 @@ it("describes actual one-click input schemas and projects safe installed model c
   expect(JSON.stringify(models)).not.toMatch(/credential_[a-z0-9]{26}|private\.invalid/u);
   expect(release).toHaveBeenCalledOnce();
   expect(ffmpeg).not.toHaveBeenCalled();
+});
+
+it("exposes a previously pending Agent Plan DeepSeek 1214 as text and vision in the CLI model catalog", async () => {
+  const model = { ...selection, provider_id: "volcengine-agent-plan", model_id: "deepseek-v4.1-flash-1214" };
+  const profile = createProfileFromTemplate({ alias: "Plan", template_id: model.provider_id, profile_id: model.profile_id });
+  const settings = loadProviderSettingsCatalog({
+    schema_version: 6, revision: 1, defaults: {}, agent_defaults: {},
+    profiles: [{ ...profile, enabled: true, credential_ref: credentialRef, models: [arkAgentPlanPendingModelDescriptor(model.model_id)] }],
+  });
+  const { api, lease } = fixture(model);
+  Object.assign(lease.catalog[0]!, { model: settings.profiles[0]!.models[0] });
+  const result = await api.catalog({ ...page, section: "models" });
+  expect(result.value.items).toMatchObject([{
+    selection: model, verified: true, capabilities: ["text", "vision"], input_modalities: ["text", "image"],
+  }]);
 });
 
 it("preflights an exact scoped video request with no provider or render effects", async () => {

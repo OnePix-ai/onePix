@@ -53,7 +53,7 @@ The CLI uses credentials saved locally by onePix. Agent tasks can inherit global
 | Alibaba Cloud Model Studio | `qwen4-max`, `deepseek-v4.1-flash`, `happywan`, `happywan-prime`, `happywan-prime-us`, `qwen3.8-max`, `wan2.7-image-pro`, `wan2.7-i2v`, `wan2.7-r2v`, `wan2.7-videoedit` |
 | Alibaba Cloud Token Plan (Personal) | `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017`, `glm-5.4`, `happywan`, `wan3.0-video`, `qwen-image-3.0-pro`, `qwen-audio-3.0-tts-plus`, `qwen-audio-3.0-asr-flash` |
 | Volcengine Ark | `doubao-seedream-5-0-260128`, `doubao-seedance-2-0-260128`, text and vision endpoints |
-| Volcengine Ark Agent Plan (Personal and Enterprise) | `glm-5.4`, `minimax-m4`, `deepseek-v4.1-flash`, `kimi-k3.1-pro`, `doubao-seed-2.1-pro`, `doubao-seedream-5.5`, `doubao-seedance-2.0`, `doubao-seedance-2.5`, `doubao-seed-tts-2.0`, `doubao-seed-asr-2.0` |
+| Volcengine Ark Agent Plan (Personal and Enterprise) | `glm-5.4`, `minimax-m4`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1214`, `kimi-k3.1-pro`, `doubao-seed-2.1-pro`, `doubao-seedream-5.5`, `doubao-seedance-2.0`, `doubao-seedance-2.5`, `doubao-seed-tts-2.0`, `doubao-seed-asr-2.0` |
 | OpenAI | `gpt-image-2.6-sunburst`, `gpt-image-2.6-flare`, text and vision models in the account catalog |
 | Kling | `kling-v3`, `kling-v2-6` |
 | WaveSpeed | `wavespeed-ai/longcat-avatar-1.5/multi`, `wavespeed-ai/infinitetalk/multi` |

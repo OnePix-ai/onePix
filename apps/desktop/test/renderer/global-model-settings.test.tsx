@@ -69,6 +69,19 @@ it("offers Token Plan image understanding and standard HappyWan in the global de
   expect(saved).toHaveBeenCalledWith({ defaults, agent_defaults: {} });
 });
 
+it("offers Agent Plan DeepSeek 1214 for planning, text and image understanding", () => {
+  const template = providerTemplateById("volcengine-agent-plan");
+  const profile = createProfileFromTemplate({ alias: "Plan", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id });
+  const renderer = sanitizeProviderProfileForRenderer({ ...profile, enabled: true, credential_ref: `credential_${"b".repeat(26)}` }, template);
+  render(<GlobalModelSettings api={{} as Window["onePix"]} onSaved={vi.fn()} profiles={[renderer]}
+    templates={[template]} settings={{ defaults: {}, agent_defaults: {} }} />);
+  const name = "deepseek-v4.1-flash-1214";
+  for (const label of ["Agent planning model", "Text model", "Vision model"]) {
+    expect(within(screen.getByRole("combobox", { name: label })).getByRole("option", { name })).toHaveProperty("disabled", false);
+  }
+  expect(within(screen.getByRole("combobox", { name: "Video model" })).queryByRole("option", { name })).toBeNull();
+});
+
 it("does not expose an unused vector-model setting or invoke a model when saving defaults",async()=>{
   const template=providerTemplateById("volcengine-agent-plan");
   const base=createProfileFromTemplate({alias:"Plan",profile_id:`provider_profile_${"a".repeat(26)}`,template_id:template.template_id});
