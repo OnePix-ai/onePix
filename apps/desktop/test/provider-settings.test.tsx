@@ -564,6 +564,7 @@ function harness(
         list: async () => {
           throw new Error("not used");
         },
+        recoverDownload: vi.fn(),
         resourceUsage: async () => {
           throw new Error("not used");
         },

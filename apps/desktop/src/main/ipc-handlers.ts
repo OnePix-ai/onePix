@@ -48,6 +48,8 @@ import {
   type HistoryTaskSummaryV1,
   type HistoryUtilityDetailV1,
   type HistoryVideoSaveGrantV1,
+  type CloudDownloadRequestV1,
+  type CloudDownloadResultV1,
   type HistoryVideoSaveResultV1,
   type SearchConnectorId,
   type SearchConnectorSettingsViewV1,
@@ -220,6 +222,7 @@ export interface IpcHandlerDependencies {
       query: HistoryListQueryV1,
       signal?: AbortSignal,
     ): Promise<HistoryPageV1>;
+    recoverDownload?(input: CloudDownloadRequestV1, signal?: AbortSignal): Promise<CloudDownloadResultV1>;
     saveVideo(
       grant: HistoryVideoSaveGrantV1,
       signal?: AbortSignal,
@@ -1225,6 +1228,18 @@ class HandlerRegistration implements Registration {
           frame,
           send,
         );
+      case ipcChannels.historyRecoverDownload: {
+        const input = request as CloudDownloadRequestV1;
+        return this.#runHistoryRequest(input.task_id, sender, frame, send, async (entry, signal) => {
+          const result = await this.#dependencies.historyUtility.recoverDownload?.(input, signal);
+          this.#requireLiveEntry(entry);
+          if (!result || result.task_id !== input.task_id ||
+              ("cloud_task_key" in input && result.cloud_task_key !== input.cloud_task_key)) {
+            throw new IpcFailure("STORAGE_FAILED", "Cloud download is unavailable");
+          }
+          return result;
+        });
+      }
       case ipcChannels.historySaveVideo:
         return this.#saveVideo(
           (request as IpcRequest<typeof ipcChannels.historySaveVideo>).task_id,
@@ -2042,6 +2057,7 @@ class HandlerRegistration implements Registration {
           await this.#dependencies.historyUtility.get(taskId, signal),
         );
         this.#requireLiveEntry(entry);
+        if (detail.summary.task_id !== taskId) throw new IpcFailure("STORAGE_FAILED", "History task is unavailable");
         const accesses: ActiveHistoryMediaAccess[] = [];
         const authorize = async (
           descriptor: HistoryMediaDescriptorV1,
@@ -2063,6 +2079,17 @@ class HandlerRegistration implements Registration {
             ? undefined
             : await authorize(detail.final_media);
           const lastFrame = detail.last_frame && await authorize(detail.last_frame);
+          const cloudTasks = [];
+          for (const { media, ...row } of detail.cloud_tasks ?? []) {
+            const before = accesses.length;
+            try {
+              cloudTasks.push(media ? { ...row, media: await authorize(media) } : row);
+            } catch {
+              for (const access of accesses.splice(before)) this.#revokeHistoryMedia(access);
+              this.#requireLiveEntry(entry);
+              cloudTasks.push(row);
+            }
+          }
           const frames = [];
           for (const frameSummary of detail.frames) {
             frames.push({
@@ -2079,6 +2106,7 @@ class HandlerRegistration implements Registration {
           if (interruptedAt !== undefined && !interrupted) this.#workerInterruptions.delete(taskId);
           const projected = historyDetailSchema.parse({
             ...detail,
+            ...(detail.cloud_tasks && { cloud_tasks: cloudTasks }),
             // This host observed its worker exit. The original JSON and media
             // stay untouched; explicit resume still acquires the exact task lease.
             ...(interrupted ? {

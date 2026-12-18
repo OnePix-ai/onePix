@@ -19,6 +19,40 @@ function harness(source=JSON.stringify(request)) {
  return {stdout,stderr,io:{async readText(){return source;},stdout:(s:string)=>{stdout.push(s);},stderr:(s:string)=>{stderr.push(s);}}};
 }
 describe("delivered creation CLI boundary",()=>{
+ it("requires a local task and exactly one saved key or original cloud ID to recover a download", async () => {
+  const lookup = {schema_version:1, task_id:`task_${"b".repeat(26)}`};
+  const input = {...lookup, cloud_task_key:"c".repeat(64)};
+  const legacy = {...lookup, cloud_task_id:"remote-job.123"};
+  for(const [command,body] of [["cloud-tasks",lookup],["recover-download",input],["recover-download",legacy]] as const) {
+   const h=harness(JSON.stringify(body));
+   expect(await runAgentCli(["validate",command,"request.json"],h.io)).toBe(0);
+  }
+  for(const body of [lookup, {...input,cloud_task_key:"remote-job"}, {...input,cloud_task_id:"remote-job"},
+    {...legacy,cloud_task_id:"https://private.invalid/signed"}, {...legacy,cloud_task_id:"../job"}, {...legacy,schema_version:2},
+    {...legacy,extra:true}, {...input,url:"https://private.invalid/signed"}, {...input,task_id:"../not-local"}]) {
+   const h=harness(JSON.stringify(body));
+   expect(await runAgentCli(["validate","recover-download","request.json"],h.io)).toBe(2);
+   expect(h.stdout.join("")).not.toContain("private.invalid");
+  }
+ });
+ it("does not echo a supplied cloud ID if recovery is interrupted before validation", async () => {
+  const task_id=`task_${"b".repeat(26)}`, cloud_task_id="unverified-job";
+  const h=harness(JSON.stringify({schema_version:1,task_id,cloud_task_id}));
+  const execute=async()=>{throw Object.assign(Error("private"),{code:"NATIVE_FS_GUARD_EXECUTION_LOST"});};
+  expect(await runAgentCli(["recover-download","request.json"],h.io,{execute})).toBe(13);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({command:"recover-download",status:"unknown",
+   task_id,next_action:"cloud-tasks",lookup:{schema_version:1,task_id}});
+  expect(h.stdout.join("")).not.toContain(cloud_task_id);
+ });
+ it("points interrupted cloud downloads back to their receipt without authorizing a new generation", async () => {
+  const task_id=`task_${"b".repeat(26)}`, cloud_task_key="c".repeat(64);
+  const h=harness(JSON.stringify({schema_version:1,task_id,cloud_task_key}));
+  const execute=async()=>{throw Object.assign(Error("Private transport details"),{code:"NATIVE_FS_GUARD_EXECUTION_LOST"});};
+  expect(await runAgentCli(["recover-download","request.json"],h.io,{execute})).toBe(13);
+  expect(JSON.parse(h.stdout.join(""))).toMatchObject({command:"recover-download",status:"unknown",
+   task_id,cloud_task_key,next_action:"cloud-tasks",lookup:{schema_version:1,task_id}});
+  expect(h.stdout.join("")).not.toContain("Private transport details");
+ });
  it.each(["OPERATION_ID_REUSED", "REVIEW_CONFLICT"] as const)("reports typed creation %s as a safe conflict",async code=>{
   const {CreationSessionError}=await import("@onepix/application");const h=harness();
   expect(await runAgentCli(["inspect","request.json"],h.io,{execute:async()=>{throw new CreationSessionError(code);}})).toBe(3);

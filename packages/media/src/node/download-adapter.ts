@@ -52,6 +52,12 @@ const correlationIdPattern = /^correlation_[a-z0-9]{26}$/u;
 const taskIdPattern =
   /^(?:[a-z][a-z0-9_-]*|[0-9]{8}_[0-9]{6}_[a-z0-9]+)$/u;
 const redirectStatuses = new Set([301, 302, 303, 307, 308]);
+const maxVideoResumptions = 2;
+
+interface VideoRange {
+  readonly offset: number;
+  readonly etag: string;
+}
 
 interface OwnedDownloadLimits {
   readonly bytes: number;
@@ -396,11 +402,14 @@ interface OwnedDownloadResponse extends DownloadHttpResponse {
 async function* nativeResponseBody(
   response: IncomingMessage,
 ): AsyncIterable<Uint8Array> {
-  for await (const chunk of response) {
-    if (!(chunk instanceof Uint8Array)) {
-      throw new DownloadRequestError("transport");
+  try {
+    for await (const chunk of response) {
+      if (!(chunk instanceof Uint8Array)) throw new DownloadRequestError("transport");
+      yield new Uint8Array(chunk);
     }
-    yield new Uint8Array(chunk);
+  } catch {
+    // Native socket errors can also occur after headers and part of the body.
+    throw new DownloadRequestError("transport");
   }
 }
 
@@ -699,6 +708,13 @@ export class VerifiedDownloadAdapter {
     } catch (error) {
       if (candidate !== undefined) candidate.bytes.fill(0);
       await workspace?.cleanup().catch(() => undefined);
+      // A direct visual result has not been published. Its caller may retry just
+      // the transfer, with the same URL, address, redirect and integrity checks.
+      if (grant.mediaKind !== "audio" && error instanceof DownloadRequestError && error.kind === "transport") {
+        throw new DownloadExecutionError(downloadDiagnostic(
+          context.correlationId, "DOWNLOAD_UNAVAILABLE", "Result transfer unavailable",
+        ));
+      }
       throw error;
     }
   }
@@ -856,14 +872,33 @@ export class VerifiedDownloadAdapter {
     scope: DownloadOperationScope,
     correlationId: string,
   ): Promise<DownloadedCandidate> {
-    let target = initialTarget;
-    let redirects = 0;
+    const route = {target: initialTarget, redirects: 0};
+    const request = (range?: VideoRange) =>
+      this.#requestResponse(route, pinnedTarget, grant, scope, correlationId, range);
+    const response = await request();
+    try {
+      return await consumeResponse(response, grant, workspace, scope, correlationId, request);
+    } catch (error) {
+      response.cancel();
+      throw error;
+    }
+  }
+
+  async #requestResponse(
+    route: {target: ReviewedDownloadTarget; redirects: number},
+    pinnedTarget: ReviewedDownloadTarget,
+    grant: OwnedRetrievalGrant,
+    scope: DownloadOperationScope,
+    correlationId: string,
+    range?: VideoRange,
+  ): Promise<OwnedDownloadResponse> {
     for (;;) {
       scope.throwIfInterrupted(correlationId);
+      const {target} = route;
       let rawResponse: DownloadHttpResponse;
       try {
         rawResponse = await awaitInterruptible(
-          this.#http.request(downloadRequest(target, grant, scope.signal)),
+          this.#http.request(downloadRequest(target, grant, scope.signal, range)),
           scope,
           correlationId,
           (lateResponse) => {
@@ -871,10 +906,7 @@ export class VerifiedDownloadAdapter {
           },
         );
       } catch (error) {
-        if (error instanceof DownloadRequestError) {
-          throw requestError(error.kind, correlationId);
-        }
-        if (error instanceof DownloadExecutionError) {
+        if (error instanceof DownloadRequestError || error instanceof DownloadExecutionError) {
           throw error;
         }
         throw policyError(correlationId);
@@ -893,7 +925,7 @@ export class VerifiedDownloadAdapter {
       }
 
       if (redirectStatuses.has(response.status)) {
-        if (redirects >= currentDownloadLimits().redirects) {
+        if (route.redirects >= currentDownloadLimits().redirects) {
           response.cancel();
           throw policyError(correlationId);
         }
@@ -920,7 +952,7 @@ export class VerifiedDownloadAdapter {
           correlationId,
         );
         try {
-          target = this.#policy.reviewRedirect(
+          route.target = this.#policy.reviewRedirect(
             pinnedTarget,
             redirectCanonical.normalizedUrl,
             addresses,
@@ -928,26 +960,27 @@ export class VerifiedDownloadAdapter {
         } catch {
           throw policyError(correlationId);
         }
-        redirects += 1;
+        route.redirects += 1;
+        // An ETag identifies one representation of one URL. On a new URL
+        // request the full representation and never forward its predecessor's tag.
+        range = undefined;
         continue;
       }
 
       if (response.status < 200 || response.status > 299) {
         response.cancel();
+        if ([408, 500, 502, 503, 504].includes(response.status)) throw new DownloadRequestError("transport");
         throw policyError(correlationId);
       }
-      try {
-        return await consumeResponse(
-          response,
-          grant,
-          workspace,
-          scope,
-          correlationId,
-        );
-      } catch (error) {
+      if (grant.mediaKind === "video" && (
+        response.status === 206
+          ? range === undefined
+          : response.status !== 200 || headersFor(response.rawHeaders, "content-range").length !== 0
+      )) {
         response.cancel();
-        throw error;
+        throw integrityError(correlationId);
       }
+      return response;
     }
   }
 
@@ -1336,10 +1369,15 @@ function ownGrant(
     throw inputError(correlationId);
   }
   const expectedMime = parseMimeEssence(expectedMimeValue);
+  const requestHeaders = ownRequestHeaders(
+    requestHeadersValue as Readonly<Record<string, string>> | undefined,
+    correlationId,
+  );
   if (
     expectedMime === undefined ||
     expectedMime !== expectedMimeValue.toLowerCase() ||
-    mediaKindForMime(expectedMime) !== mediaKindValue
+    mediaKindForMime(expectedMime) !== mediaKindValue ||
+    (mediaKindValue === "video" && ("range" in requestHeaders || "if-range" in requestHeaders))
   ) {
     throw inputError(correlationId);
   }
@@ -1348,10 +1386,7 @@ function ownGrant(
     expectedMime,
     maxBytes,
     mediaKind: mediaKindValue,
-    requestHeaders: ownRequestHeaders(
-      requestHeadersValue as Readonly<Record<string, string>> | undefined,
-      correlationId,
-    ),
+    requestHeaders,
     resource: Object.freeze({ ...job.resource }),
     source: sourceValue,
     timeoutMs: timeoutMsValue as number,
@@ -1458,10 +1493,12 @@ function downloadRequest(
   target: ReviewedDownloadTarget,
   grant: OwnedRetrievalGrant,
   signal: AbortSignal,
+  range?: VideoRange,
 ): DownloadRequest {
   const headers = Object.freeze({
     ...grant.requestHeaders,
     "accept-encoding": "identity",
+    ...(range ? {range: `bytes=${range.offset}-`, "if-range": range.etag} : {}),
   });
   return Object.freeze({
     addresses: Object.freeze([...target.addresses]),
@@ -1573,31 +1610,30 @@ function connectedToReviewedTarget(
   );
 }
 
-async function consumeResponse(
+function strongVideoETag(response: OwnedDownloadResponse): string | undefined {
+  const tag = exactlyOneHeader(response.rawHeaders, "etag");
+  // Accept a single strong, quoted, printable ASCII opaque tag only.
+  return tag !== undefined && /^"[\x21\x23-\x7e]{1,512}"$/u.test(tag) ? tag : undefined;
+}
+
+interface DownloadProgress {
+  readonly hash: ReturnType<typeof createHash>;
+  readonly total: number | undefined;
+  observed: number;
+}
+
+async function appendResponseBody(
   response: OwnedDownloadResponse,
   grant: OwnedRetrievalGrant,
-  workspace: MediaWorkspace,
+  handle: FileHandle,
+  progress: DownloadProgress,
   scope: DownloadOperationScope,
   correlationId: string,
-): Promise<DownloadedCandidate> {
-  const framing = parseResponseHeaders(response.rawHeaders, grant, correlationId);
-  if (
-    framing.contentLength !== undefined &&
-    framing.contentLength > grant.maxBytes
-  ) {
-    throw policyError(correlationId);
-  }
-  const extension = extensionForMime(framing.mime);
-  const candidate = await workspace.createCandidate(extension);
-  await validateCandidate(candidate, workspace, extension);
-
-  let handle: FileHandle | undefined;
+): Promise<void> {
   const iterator = response.body[Symbol.asyncIterator]();
-  const hash = createHash("sha256");
-  let observed = 0;
   try {
-    handle = await openExclusive(candidate.path);
     for (;;) {
+      scope.throwIfInterrupted(correlationId);
       const step = await awaitInterruptible(
         Promise.resolve(iterator.next()),
         scope,
@@ -1618,22 +1654,84 @@ async function consumeResponse(
         throw inputError(correlationId);
       }
       const chunk = new Uint8Array(step.value);
+      const {observed, total} = progress;
       if (
         chunk.byteLength > grant.maxBytes - observed ||
         !Number.isSafeInteger(observed + chunk.byteLength)
       ) {
         throw policyError(correlationId);
       }
-      observed += chunk.byteLength;
-      await writeAll(handle, chunk);
-      hash.update(chunk);
+      if (grant.mediaKind === "video" && total !== undefined && chunk.byteLength > total - observed) {
+        throw integrityError(correlationId);
+      }
+      await writeAll(handle, chunk, observed);
+      progress.hash.update(chunk);
+      progress.observed += chunk.byteLength;
     }
-    if (
-      framing.contentLength !== undefined &&
-      framing.contentLength !== observed
-    ) {
-      throw inputError(correlationId);
+  } catch (error) {
+    closeIterator(iterator);
+    throw error;
+  }
+}
+
+async function consumeResponse(
+  response: OwnedDownloadResponse,
+  grant: OwnedRetrievalGrant,
+  workspace: MediaWorkspace,
+  scope: DownloadOperationScope,
+  correlationId: string,
+  requestRange: (range: VideoRange) => Promise<OwnedDownloadResponse>,
+): Promise<DownloadedCandidate> {
+  const framing = parseResponseHeaders(response.rawHeaders, grant, correlationId);
+  if (framing.contentLength !== undefined && framing.contentLength > grant.maxBytes) {
+    throw policyError(correlationId);
+  }
+  const extension = extensionForMime(framing.mime);
+  const candidate = await workspace.createCandidate(extension);
+  await validateCandidate(candidate, workspace, extension);
+
+  let handle: FileHandle | undefined;
+  let progress: DownloadProgress = {hash: createHash("sha256"), observed: 0, total: framing.contentLength};
+  try {
+    handle = await openExclusive(candidate.path);
+    for (let attempt = 0; ; attempt += 1) {
+      const {observed: start, total} = progress;
+      try {
+        await appendResponseBody(response, grant, handle, progress, scope, correlationId);
+        if (total === undefined || total === progress.observed) break;
+        if (grant.mediaKind !== "video") throw inputError(correlationId);
+        if (response.status === 206) throw integrityError(correlationId);
+        // Some transports signal a truncated full body with an early EOF.
+      } catch (error) {
+        if (grant.mediaKind !== "video" || !(error instanceof DownloadRequestError) || error.kind !== "transport") {
+          throw error;
+        }
+      }
+      response.cancel();
+      scope.throwIfInterrupted(correlationId);
+      const etag = strongVideoETag(response);
+      const offset = progress.observed;
+      if (attempt >= maxVideoResumptions || !etag || total === undefined || offset <= start || offset >= total) {
+        throw new DownloadRequestError("transport");
+      }
+      response = await requestRange({offset, etag});
+      const next = parseResponseHeaders(response.rawHeaders, grant, correlationId);
+      if (next.contentLength !== undefined && next.contentLength > grant.maxBytes) throw policyError(correlationId);
+      if (next.mime !== framing.mime) throw integrityError(correlationId);
+      if (response.status === 206) {
+        const range = exactlyOneHeader(response.rawHeaders, "content-range");
+        if (strongVideoETag(response) !== etag || next.contentLength !== total - offset ||
+            range?.toLowerCase() !== `bytes ${offset}-${total - 1}/${total}`) {
+          throw integrityError(correlationId);
+        }
+      } else {
+        // A full 200 can represent a changed object or a server ignoring Range.
+        // Reset both file and digest before writing any bytes of the new body.
+        await handle.truncate(0);
+        progress = {hash: createHash("sha256"), observed: 0, total: next.contentLength};
+      }
     }
+    const {hash, observed} = progress;
     await handle.sync();
     await handle.close();
     handle = undefined;
@@ -1662,7 +1760,6 @@ async function consumeResponse(
     });
   } catch (error) {
     response.cancel();
-    closeIterator(iterator);
     throw error;
   } finally {
     await handle?.close().catch(() => undefined);
@@ -1872,14 +1969,14 @@ async function verifyCandidateUnchanged(
   }
 }
 
-async function writeAll(handle: FileHandle, bytes: Uint8Array): Promise<void> {
+async function writeAll(handle: FileHandle, bytes: Uint8Array, position: number): Promise<void> {
   let offset = 0;
   while (offset < bytes.byteLength) {
     const result = await handle.write(
       bytes,
       offset,
       bytes.byteLength - offset,
-      null,
+      position + offset,
     );
     if (result.bytesWritten <= 0) {
       throw new Error("Candidate write failed");

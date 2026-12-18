@@ -19,7 +19,7 @@ import type {
   MediaWorkspace,
   VerifiedFfmpegRuntime,
 } from "@onepix/media/node";
-import { DownloadExecutionError, TaskMediaWorkspace } from "@onepix/media/node";
+import { DownloadExecutionError, DownloadRequestError, TaskMediaWorkspace } from "@onepix/media/node";
 
 import {
   createUtilityDirectMediaTaskResourceStoreAdapter,
@@ -738,6 +738,51 @@ describe("direct media result materialization", () => {
       retrieved.bytes.fill(0);
     } finally {
       await rm(utilityRoot, { force: true, recursive: true });
+    }
+  });
+
+  it.each([
+    ["transport", "download-unavailable"],
+    ["stream", "download-unavailable"],
+    [503, "download-unavailable"],
+    [403, "download-policy-denied"],
+    [200, "output-invalid"],
+  ] as const)("distinguishes a video result transfer failure from unsafe or invalid data (%s)", async (status, kind) => {
+    const root = await mkdtemp(join(tmpdir(), "onepix-video-transfer-"));
+    const retriever = createVerifiedDirectMediaOutputRetriever({
+      http: {
+        async request() {
+          if (status === "transport") throw new DownloadRequestError("transport", "private");
+          return {
+            status: status === "stream" ? 200 : status,
+            connectedAddress: "93.184.216.34",
+            connectedFamily: "IPv4" as const,
+            rawHeaders: [["content-type", status === "stream" ? "video/mp4" : "text/html"]] as const,
+            body: {
+              async *[Symbol.asyncIterator]() {
+                yield new Uint8Array([1, 2]);
+                if (status === "stream") throw new DownloadRequestError("transport", "private");
+              },
+            },
+            cancel: vi.fn(),
+          };
+        },
+      },
+      outputPolicy: { endpoint_origin: "https://media.example.test", policy_id: "same-origin", result_origins: [] },
+      resolver: { async resolve() { return ["93.184.216.34"]; } },
+      utilityRoot: root,
+    });
+    const fixture = await directMediaMaterializerFor({ urlRetriever: retriever });
+    try {
+      await expect(fixture.materializer.materialize({
+        expected_kind: "video", task_id: taskId,
+        source: { kind: "url", url: "https://media.example.test/movie.mp4?signature=secret" },
+      }, new AbortController().signal)).rejects.toMatchObject({ kind });
+      expect(fixture.puts).toEqual([]);
+      expect(fixture.executions).toEqual([]);
+    } finally {
+      await fixture.cleanup();
+      await rm(root, { force: true, recursive: true });
     }
   });
 

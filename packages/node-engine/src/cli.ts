@@ -30,6 +30,7 @@ export async function runNodeCreationCli(
   let host: Awaited<ReturnType<typeof createStandaloneCreationHost>> | undefined;
   let credentials: EphemeralCredentials | undefined;
   let direct: {command:"start"|"resume";task_id:string;task_session_id?:string} | undefined;
+  let download: {task_id:string;cloud_task_key?:string} | undefined;
   let output = "";
   let exitCode = 2;
   try {
@@ -61,6 +62,9 @@ export async function runNodeCreationCli(
         if(request.command==="start" || request.command==="resume"){
           const {task_id,task_session_id}=request.input;
           direct={command:request.command,task_id,...(task_session_id ? {task_session_id} : {})};
+        } else if(request.command==="recover-download"){
+          const {task_id}=request.input;
+          download="cloud_task_key" in request.input ? {task_id,cloud_task_key:request.input.cloud_task_key} : {task_id};
         }
         const {
           createStandaloneCreationHost, parseStandaloneInstallation, readCredentialDescriptor,
@@ -113,6 +117,7 @@ export async function runNodeCreationCli(
       const session = result.value?.task_session_id ?? result.task_session_id;
       const accepted = result.admission === "accepted" || !!result.value?.task_session_id;
       output = JSON.stringify({ schema_version: 1, status: "unknown", error: "HOST_DRAIN_INCOMPLETE",
+        ...(download ? {command:"recover-download",...download,next_action:"cloud-tasks",lookup:{schema_version:1,task_id:download.task_id}} : {}),
         ...(direct ? {...direct,task_session_id: session ?? direct.task_session_id, admission:accepted ? "accepted":"unknown",
           last_status:result.status,next_action:"status",lookup:{schema_version:1,task_id:direct.task_id}} : {}) }) + "\n";
     }

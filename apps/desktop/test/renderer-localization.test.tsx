@@ -121,6 +121,7 @@ function localizedApi(settings: OnePixApi["settings"] = {
         schema_version: 1,
         token_reporting: "not_applicable",
       }),
+      recoverDownload: vi.fn(),
       saveVideo: async () => ({ schema_version: 1, status: "cancelled" }),
     },
     taskResources: {

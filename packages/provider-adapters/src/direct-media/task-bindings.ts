@@ -44,6 +44,8 @@ const MAX_BINDINGS = 4_096;
 // Matches the existing task JSON writer. Admission checks the same UTF8 pretty
 // serialization, including its final newline, before any paid submission.
 const MAX_DOCUMENT_BYTES = 1_048_576;
+// One extra property in a binding inside the pretty-printed bindings array.
+const DOWNLOAD_MARKER_BYTES = Buffer.byteLength('      "download_failed": true,\n', "utf8");
 const MAX_SNAPSHOT_DEPTH = 64;
 const MAX_SNAPSHOT_NODES = 100_000;
 const MAX_ARRAY_ITEMS = 10_000;
@@ -98,6 +100,8 @@ export interface DirectMediaTaskRecovery {
   readonly operation?: DirectMediaOperation;
   /** Absent historical identity never authorizes a newly inferred request. */
   readonly request_digest?: string;
+  /** A successful cloud poll was followed by a failed local transfer. */
+  readonly download_failed?: true;
   /** Only completed records carry local, URL-free output facts. */
   readonly output?: DirectMediaMaterializedResult;
   readonly output_owner?: DirectMediaTaskOutputOwner;
@@ -204,6 +208,7 @@ export interface DirectMediaTaskBindingStore {
     input: DirectMediaTaskRecoveryQuery,
   ): Promise<readonly DirectMediaTaskRecovery[]>;
   require(input: DirectMediaTaskIdentity): Promise<DirectMediaTaskRecovery>;
+  markDownloadFailed?(expected: DirectMediaTaskRecovery): Promise<void>;
   transition(input: DirectMediaTaskTransition): Promise<DirectMediaTaskRecovery>;
   complete(input: DirectMediaTaskCompletion): Promise<DirectMediaTaskRecovery>;
 }
@@ -213,8 +218,11 @@ export interface DirectMediaTaskBindingPersistence {
   update(transform: (current: unknown | undefined) => unknown): Promise<void>;
 }
 
+type CloudTaskStatus = "accepted" | "download_failed" | "downloaded" | "failed" | "detached";
+
 export interface DirectMediaTaskTerminalObservationVerifier {
   isDurable(observation: DirectMediaTaskTerminalObservation): Promise<boolean>;
+  recordCloudTask?(recovery: DirectMediaTaskRecovery, status: CloudTaskStatus): Promise<void>;
 }
 
 export class DefaultDirectMediaTaskBindingStore
@@ -229,6 +237,14 @@ implements DirectMediaTaskBindingStore {
   ) {
     this.#persistence = persistence;
     this.#terminalObservations = terminalObservations;
+  }
+
+  async #recordCloudTask(recovery: DirectMediaTaskRecovery, status: CloudTaskStatus): Promise<void> {
+    try {
+      await this.#terminalObservations.recordCloudTask?.(recovery, status);
+    } catch {
+      // History is advisory. Never invalidate an accepted job or its durable result.
+    }
   }
 
   withOutputHandoff<T>(owner: DirectMediaTaskOutputOwner, operation: () => Promise<T>): Promise<T> {
@@ -333,7 +349,88 @@ implements DirectMediaTaskBindingStore {
         // transaction consumes it. Other jobs cannot take this caller's space.
         ], reservations.map(candidate => candidate.token === reserved?.token ? {...candidate,padding:"x".repeat(candidate.completion_bytes),capacity_nodes:64} : candidate));
       });
+      await this.#recordCloudTask(recovery, "accepted");
       return recovery;
+    });
+  }
+
+  async listForTask(taskId: GenerationTaskId): Promise<readonly DirectMediaTaskRecovery[]> {
+    return storeOperation(async () => {
+      const id = generationTaskIdSchema.parse(taskId);
+      const document = parseStoredDocument(await this.#persistence.load());
+      return Object.freeze(document.bindings.filter(row => isCurrentStoredRecovery(row) && row.identity.task_id === id));
+    });
+  }
+
+  /** Rebuild an old polling receipt entirely in memory. The caller commits only a unique match. */
+  async prepareDownloadRestore(
+    input: DirectMediaTaskBindInput,
+    owner: DirectMediaTaskOutputOwner,
+    expectedDigest: string,
+  ): Promise<((signal: AbortSignal) => Promise<DirectMediaTaskRecovery>) | undefined> {
+    let staged: unknown;
+    const temporary = new DefaultDirectMediaTaskBindingStore({
+      async load() { return staged; },
+      async update(transform) { staged = transform(staged); },
+    }, { isDurable: async () => false });
+    const polling = await temporary.withOutputHandoff(owner, async () => {
+      const {external_task_ref, ...submit} = snapshotData(input) as DirectMediaTaskBindInput;
+      const reservation = await temporary.reserveSubmission(submit);
+      const {identity} = await temporary.acceptSubmission(reservation, {...submit, external_task_ref});
+      return temporary.transition({identity, expected_state: "submitted", next_state: "polling"});
+    });
+    if (polling.binding_digest !== expectedDigest) return;
+    await temporary.markDownloadFailed(polling);
+    const prepared = parseStoredDocument(staged);
+    const row = prepared.bindings[0], reservation = prepared.reservations?.[0];
+    if (!row?.download_failed || !reservation || reservation.token !== row.reservation_token) throw invalidBinding();
+    return signal => storeOperation(async () => {
+      signal.throwIfAborted();
+      await this.#persistence.update(current => {
+        signal.throwIfAborted();
+        const document = parseStoredDocument(current);
+        const reserved = document.reservations ?? [];
+        if (document.bindings.some(item => item.identity.task_id === row.identity.task_id && item.request_digest === row.request_digest) ||
+            reserved.some(item => item.task_id === row.identity.task_id && item.request_digest === row.request_digest)) throw invalidBinding();
+        return createStoredDocument([...document.bindings, row], [...reserved, reservation]);
+      });
+      await this.#recordCloudTask(row, "download_failed");
+      return row;
+    });
+  }
+
+  async markDownloadFailed(expected: DirectMediaTaskRecovery): Promise<void> {
+    return storeOperation(async () => {
+      const target = verifyDirectMediaTaskRecovery(expected);
+      let marked: DirectMediaTaskRecovery | undefined;
+      await this.#persistence.update(current => {
+        const document = parseStoredDocument(current);
+        const recovery = requireDirectMediaTaskRecovery(currentDocument(document), target.identity);
+        if (recovery.state !== "polling" || recovery.binding_digest !== target.binding_digest) throw invalidBinding();
+        if (recovery.download_failed) {
+          marked = recovery;
+          return document;
+        }
+        const body: DirectMediaTaskRecoveryBody = {...recoveryBody(recovery), download_failed: true};
+        marked = verifyRecoveryInternal({...body, binding_digest: digestRecoveryBody(body)});
+        // Pay for the marker from this job's reserved completion space, including
+        // when the document was already at its size limit before the transfer.
+        const reservations = document.reservations?.map(reservation => {
+          if (reservation.token !== recovery.reservation_token) return reservation;
+          if (reservation.task_id !== recovery.identity.task_id || reservation.request_digest !== recovery.request_digest ||
+              reservation.padding.length <= DOWNLOAD_MARKER_BYTES || reservation.capacity_nodes <= 1) {
+            throw invalidBinding();
+          }
+          return {
+            ...reservation,
+            padding: reservation.padding.slice(DOWNLOAD_MARKER_BYTES),
+            capacity_nodes: reservation.capacity_nodes - 1,
+          };
+        });
+        return replaceRecovery({...document, reservations: reservations ?? []}, marked);
+      });
+      if (!marked) throw invalidBinding();
+      await this.#recordCloudTask(marked, "download_failed");
     });
   }
 
@@ -418,6 +515,7 @@ implements DirectMediaTaskBindingStore {
         return replaceRecovery(document, updated);
       });
       if (updated === undefined) throw invalidBinding();
+      if (updated.state === "detached") await this.#recordCloudTask(updated, "detached");
       return updated;
     });
   }
@@ -448,7 +546,7 @@ implements DirectMediaTaskBindingStore {
             completed = recovery;
             return createStoredDocument(document.bindings.filter(candidate => identityKey(candidate.identity) !== identityKey(recovery.identity)), document.reservations?.filter(candidate=>candidate.token!==recovery.reservation_token));
           }
-          const {reservation_token:_reservation,...originalBody}=recoveryBody(recovery);
+          const {reservation_token:_reservation, download_failed: _failure, ...originalBody}=recoveryBody(recovery);
           const body: DirectMediaTaskRecoveryBody = {
             ...originalBody, output: completion.output, state: "completed",
           };
@@ -467,6 +565,7 @@ implements DirectMediaTaskBindingStore {
         );
       });
       if (completed === undefined) throw invalidBinding();
+      await this.#recordCloudTask(completed, completion.observation.kind === "output" ? "downloaded" : "failed");
       return completed;
     });
   }
@@ -506,6 +605,7 @@ const recoveryObjectSchema = z.object({
   model: taskModelSnapshotObjectSchema,
   operation: directMediaOperationSchema.optional(),
   request_digest: z.string().regex(SHA256_PATTERN).optional(),
+  download_failed: z.literal(true).optional(),
   output: directMediaMaterializedResultSchema.optional(),
   output_owner: z.object({task_id:generationTaskIdSchema,call_id:z.string().regex(/^provider_[a-f0-9]{48}$/u),request_digest:z.string().regex(SHA256_PATTERN),provider_snapshot_digest:z.string().regex(SHA256_PATTERN)}).strict().optional(),
   reservation_token:z.string().regex(SHA256_PATTERN).optional(),
@@ -833,8 +933,9 @@ export function transitionDirectMediaTaskRecovery(
     ) {
       throw invalidBinding();
     }
+    const {download_failed: _failure, ...originalBody} = recoveryBody(recovery);
     const body: DirectMediaTaskRecoveryBody = {
-      ...recoveryBody(recovery),
+      ...originalBody,
       state: transition.next_state,
     };
     return verifyRecoveryInternal({
@@ -959,6 +1060,7 @@ function verifyRecoveryInternal(value: unknown): DirectMediaTaskRecovery {
     credential_ref: recovery.credential_ref,
     identity,
     model: { digest: modelDigest, value: model },
+    ...(recovery.download_failed ? {download_failed: true} : {}),
     ...(recovery.operation === undefined ? {} : { operation: recovery.operation }),
     ...(recovery.request_digest === undefined ? {} : { request_digest: recovery.request_digest }),
     ...(recovery.output === undefined ? {} : { output: recovery.output }),
@@ -974,6 +1076,7 @@ function verifyRecoveryInternal(value: unknown): DirectMediaTaskRecovery {
     state: recovery.state,
   };
   if (
+    (recovery.download_failed && recovery.state !== "polling") ||
     (recovery.state === "completed") !== (recovery.output !== undefined) ||
     recovery.output && (!recovery.request_digest || !recovery.output_owner ||
       recovery.output.task_id !== identity.task_id ||
@@ -1015,6 +1118,7 @@ function recoveryBody(
     credential_ref: recovery.credential_ref,
     identity: recovery.identity,
     model: recovery.model as DirectMediaTaskModelSnapshot,
+    ...(recovery.download_failed ? {download_failed: true} : {}),
     ...(recovery.operation === undefined ? {} : { operation: recovery.operation }),
     ...(recovery.request_digest === undefined ? {} : { request_digest: recovery.request_digest }),
     ...(recovery.output === undefined ? {} : { output: recovery.output }),

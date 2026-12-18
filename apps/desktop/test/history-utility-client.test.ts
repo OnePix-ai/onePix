@@ -1,3 +1,4 @@
+import { cloudFixture } from "./cloud-task-fixture.js";
 import {
   historyDeleteResultSchema,
   historyExportResultSchema,
@@ -197,6 +198,37 @@ function listed(requestId: string): UtilityEvent {
 }
 
 describe("HistoryUtilityClient", () => {
+  it("forwards a manually supplied cloud task ID and accepts the resolved task key", async () => {
+    const { client, supervisor, timer } = harness();
+    supervisor.generationReady();
+    const { result, downloaded } = cloudFixture(TASK_ID);
+    const input = { task_id: TASK_ID, cloud_task_id: downloaded.cloud_task_id };
+    const pending = client.recoverDownload(input);
+    expect(timer.scheduled.at(-1)?.delayMs).toBeGreaterThan(3 * 120_000);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toMatchObject({ type: "history.recover-download", input });
+    supervisor.emit({
+      type: "history.download-recovered", schema_version: 1, request_id: command.request_id,
+      timestamp: TIMESTAMP, result,
+    });
+    await expect(pending).resolves.toEqual(result);
+  });
+
+  it.each([false, true])("matches the cloud task download result to its request (mismatch %s)", async mismatch => {
+    const { client, supervisor } = harness();
+    supervisor.generationReady();
+    const { input, result } = cloudFixture(TASK_ID);
+    const pending = client.recoverDownload(input);
+    const command = supervisor.commands.at(-1)!;
+    expect(command).toMatchObject({ type: "history.recover-download", input });
+    supervisor.emit({
+      type: "history.download-recovered", schema_version: 1, request_id: command.request_id,
+      timestamp: TIMESTAMP, result: mismatch ? { ...result, cloud_task_key: "b".repeat(64) } : result,
+    });
+    if (mismatch) await expect(pending).rejects.toBeDefined();
+    else await expect(pending).resolves.toEqual(result);
+  });
+
   it("waits for initialization and correlates exactly one list/get response", async () => {
     const { client, supervisor } = harness();
     await expect(client.list(QUERY)).rejects.toMatchObject({

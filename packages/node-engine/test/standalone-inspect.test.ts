@@ -5,13 +5,17 @@ import { expect, it, vi } from "vitest";
 import type { TaskSessionGetRequestV1 } from "@onepix/contracts";
 import { createStandaloneCreationHost } from "../src/standalone.js";
 
-const { settle, get, getForTask, initialize, close } = vi.hoisted(() => ({
+const { settle, get, getForTask, initialize, close, listCloud, recover, originalAdmission } = vi.hoisted(() => ({
   settle: vi.fn(), get: vi.fn(), getForTask: vi.fn(), initialize: vi.fn(), close: vi.fn(),
+  listCloud: vi.fn(), recover: vi.fn(), originalAdmission: vi.fn(),
 }));
 vi.mock("../src/host.js", () => ({
   createNodeCreationHost: async () => ({
     providerHost: { applyStartupSnapshot: vi.fn(), dispose: vi.fn() },
     runtimeOptions: { agentService: { initialize, getForTask } },
+    taskStore: { loadRun: async () => ({ pipeline_id:"standard" }) },
+    creationEntry: { originalAdmission },
+    cloudTasks: { list: listCloud, recover },
     taskSessionService: { initialize: vi.fn(), get },
     taskResources: { dispose: vi.fn() }, close, settleOwnedWork: settle,
   }),
@@ -23,7 +27,7 @@ it("inspects the requested page once and projects the retained planning status",
   const input = { schema_version: 1 as const, task_session_id: task, conversation_page_size: 2, conversation_after_sequence: 49 };
   get.mockImplementation(async (request: TaskSessionGetRequestV1) => {
     const first = (request.conversation_after_sequence ?? -1) + 1;
-    return { task_session_id: task, phase: "conversing", agent_attempt_ids: ["attempt"],
+    return { task_session_id: task, phase: "conversing", agent_attempt_ids: ["attempt"], runs: [],
       conversation: Array.from({ length: request.conversation_page_size ?? 50 }, (_, i) => ({ sequence: first + i })),
     };
   });
@@ -43,6 +47,59 @@ it("inspects the requested page once and projects the retained planning status",
   } finally {
     await host?.close();
     await rm(home, { recursive: true, force: true });
+  }
+});
+
+it("projects only the requested run's cloud jobs and recovers a single download independently", async () => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-cloud-"));
+  const session = "task_session_" + "a".repeat(26);
+  const task_id = "task_" + "b".repeat(26);
+  const other = "task_" + "c".repeat(26);
+  const key = "d".repeat(64);
+  const cloud = {cloud_task_key:key, cloud_task_id:"job-123", provider_id:"aliyun-token-plan",
+    model_id:"happywan", capability:"video", status:"download_failed", can_recover:true};
+  const artifact = {schema_version:1,task_id,kind:"video",id:"art_"+"e".repeat(26),digest:"f".repeat(64)};
+  const result = {task_id,cloud_task_key:key,artifact};
+  const input = {schema_version:1 as const,task_id};
+  get.mockResolvedValue({ task_session_id:session, phase:"conversing", last_outcome:"failed",
+    runs:[{task_id,selected:false,status:"failed"},{task_id:other,selected:true,status:"failed"}] });
+  originalAdmission.mockResolvedValue({task_session_id:session});
+  listCloud.mockImplementation(async id => id === task_id ? [cloud] : []);
+  recover.mockResolvedValue(result);
+  let host: Awaited<ReturnType<typeof createStandaloneCreationHost>> | undefined;
+  try {
+    host=await createStandaloneCreationHost({
+      schema_version:1,onePixRoot:join(home,".onepix"),repositoryRoot:resolve("."),
+      resourcesRoot:resolve("resources"),nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard"),
+      documentRuntimeRoot:resolve("apps/desktop/out/document-runtime"),executionMode:"development",
+    });
+    expect(await host.execute({command:"status",input})).toMatchObject({value:{task_id,cloud_tasks:[cloud]}});
+    expect(await host.execute({command:"inspect",input})).toMatchObject({value:{progress:{task_id,cloud_tasks:[cloud]}}});
+    const selected = await host.execute({command:"status",input:{schema_version:1,task_session_id:session}});
+    expect(listCloud).toHaveBeenLastCalledWith(other,expect.any(AbortSignal));
+    expect(JSON.stringify(selected)).not.toContain("job-123");
+    expect(await host.execute({command:"cloud-tasks",input})).toEqual({status:"ready",value:{task_id,cloud_tasks:[cloud]}});
+    expect(recover).not.toHaveBeenCalled();
+    expect(await host.execute({command:"recover-download",input:{...input,cloud_task_key:key}})).toEqual({status:"ready",value:result});
+    expect(recover).toHaveBeenCalledExactlyOnceWith({task_id,cloud_task_key:key},expect.any(AbortSignal));
+    expect(settle).not.toHaveBeenCalled();
+    recover.mockResolvedValueOnce({...result,cloud_task_key:"a".repeat(64)});
+    await expect(host.execute({command:"recover-download",input:{...input,cloud_task_key:key}})).rejects.toThrow();
+    const oldJob = {...input,cloud_task_id:"legacy-job"};
+    expect(await host.execute({command:"recover-download",input:oldJob})).toEqual({status:"ready",value:result});
+    expect(recover).toHaveBeenLastCalledWith({task_id,cloud_task_id:"legacy-job"},expect.any(AbortSignal));
+    recover.mockResolvedValueOnce({...result,task_id:other,artifact:{...artifact,task_id:other}});
+    await expect(host.execute({command:"recover-download",input:oldJob})).rejects.toThrow();
+    expect(settle).not.toHaveBeenCalled();
+    listCloud.mockResolvedValueOnce([{...cloud,status:"downloaded",can_recover:false,artifact:{...artifact,task_id:other}}]);
+    await expect(host.execute({command:"cloud-tasks",input})).rejects.toThrow();
+    listCloud.mockRejectedValueOnce(Error("private cloud diagnostic"));
+    const unavailable = await host.execute({command:"status",input});
+    expect(unavailable).toMatchObject({value:{task_id,cloud_tasks_unavailable:true}});
+    expect(JSON.stringify(unavailable)).not.toContain("private cloud diagnostic");
+  } finally {
+    await host?.close();
+    await rm(home,{recursive:true,force:true});
   }
 });
 

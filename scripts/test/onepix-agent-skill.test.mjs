@@ -211,7 +211,7 @@ for (const mode of ["development", "packaged"]) {
     }));
     const entry = join(installed, "scripts", "onepix.mjs");
     const options = { entry, env: { CODEX_SANDBOX: "seatbelt" } };
-    for (const command of ["capabilities", "validate", "tasks", "inspect", "status", "update", "undo", "cancel",
+    for (const command of ["capabilities", "validate", "tasks", "inspect", "status", "cloud-tasks", "update", "undo", "cancel",
       "asset-import", "skill-export", "knowledge-import", "skill-effect-status", "skill-cancel"]) {
       const result = run([command], options);
       assert.equal(result.status, 0, result.stderr || result.stdout);
@@ -225,6 +225,8 @@ for (const mode of ["development", "packaged"]) {
       await writeFile(executable, `#!/usr/bin/env node\nimport assert from "node:assert/strict";\nassert.deepEqual(process.argv.splice(2, ${flags.length}), ${JSON.stringify(flags)});\nprocess.stdout.write("desktop");`, { mode: 0o700 });
       const desktop = run(["start"], { entry });
       assert.equal(desktop.stdout, "desktop", desktop.stderr);
+      const recovery = run(["recover-download", "draft.json"], { entry });
+      assert.equal(recovery.stdout, "desktop", recovery.stderr);
       const evaluation = run(["skill-validate", "draft.json"], { entry });
       assert.equal(evaluation.stdout, "desktop", evaluation.stderr);
       await writeFile(join(caller, "plan.json"), JSON.stringify({ kind: "agent", request: { initial_message: "Plan" } }));

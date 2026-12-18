@@ -803,6 +803,7 @@ function createApiHarness(
       get: historyGet,
       list: historyList,
       resourceUsage: historyResourceUsage,
+      recoverDownload: vi.fn(),
       saveVideo: async () => {
         throw new Error("Quick Create does not save history video");
       },

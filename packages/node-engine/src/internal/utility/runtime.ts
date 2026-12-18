@@ -18,6 +18,8 @@ import {
   type HistoryUtilityDetailV1,
   type HistoryUtilityErrorV1,
   type HistoryVideoSaveGrantV1,
+  type CloudDownloadRequestV1,
+  type CloudDownloadResultV1,
   type HistoryVideoSaveResultV1,
   type ProviderUtilityControl,
   type UtilityCommand,
@@ -197,6 +199,7 @@ export interface UtilityHistoryService {
     query: HistoryListQueryV1,
     signal: AbortSignal,
   ): Promise<HistoryPageV1>;
+  recoverDownload?(input: CloudDownloadRequestV1, signal: AbortSignal): Promise<CloudDownloadResultV1>;
   saveVideo?(
     grant: HistoryVideoSaveGrantV1,
     signal: AbortSignal,
@@ -213,7 +216,7 @@ interface ProviderRequestState {
 interface HistoryRequestState {
   readonly controller: AbortController;
   readonly operation: "delete" | "export" | "get" | "list" |
-    "save-video";
+    "recover-download" | "save-video";
   terminal: boolean;
 }
 
@@ -1345,7 +1348,7 @@ export function createUtilityRuntime(
       UtilityCommand,
       {
         type: "history.delete" | "history.export" | "history.get" |
-          "history.list" | "history.save-video";
+          "history.list" | "history.recover-download" | "history.save-video";
       }
     >,
   ): void => {
@@ -1353,6 +1356,8 @@ export function createUtilityRuntime(
       ? "list"
       : command.type === "history.export"
       ? "export"
+      : command.type === "history.recover-download"
+      ? "recover-download"
       : command.type === "history.save-video"
       ? "save-video"
       : command.type === "history.delete"
@@ -1415,13 +1420,16 @@ export function createUtilityRuntime(
     historyRequests.set(command.request_id, state);
     let pending: Promise<
       HistoryDeleteResultV1 | HistoryExportResultV1 |
-        HistoryPageV1 | HistoryUtilityDetailV1 | HistoryVideoSaveResultV1
+        HistoryPageV1 | HistoryUtilityDetailV1 | HistoryVideoSaveResultV1 | CloudDownloadResultV1
     >;
     try {
       pending = command.type === "history.list"
         ? options.historyService.list(command.query, state.controller.signal)
         : command.type === "history.export"
         ? options.historyService.exportTask!(command.grant, state.controller.signal)
+        : command.type === "history.recover-download"
+        ? options.historyService.recoverDownload?.(command.input, state.controller.signal)
+          ?? Promise.reject({ code: "CONFIG_MISSING", retryable: false })
         : command.type === "history.save-video"
         ? options.historyService.saveVideo!(command.grant, state.controller.signal)
         : command.type === "history.delete"
@@ -1460,6 +1468,14 @@ export function createUtilityRuntime(
             schema_version: 1,
             timestamp: clock.now().toISOString(),
             type: "history.exported",
+          });
+        } else if (command.type === "history.recover-download") {
+          post({
+            request_id: command.request_id,
+            result: result as CloudDownloadResultV1,
+            schema_version: 1,
+            timestamp: clock.now().toISOString(),
+            type: "history.download-recovered",
           });
         } else if (command.type === "history.save-video") {
           post({
@@ -2190,6 +2206,7 @@ export function createUtilityRuntime(
       case "history.list":
       case "history.get":
       case "history.export":
+      case "history.recover-download":
       case "history.save-video":
       case "history.delete":
         runHistoryOperation(result.data);

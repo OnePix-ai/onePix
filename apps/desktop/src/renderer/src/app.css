@@ -1003,6 +1003,65 @@ button:disabled {
   padding: 12px clamp(16px, 2vw, 24px);
 }
 
+.cloud-task-lookup {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-block: 8px;
+}
+
+.cloud-task-lookup input {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+
+.cloud-task-lookup [role="alert"] {
+  color: var(--color-warning);
+  flex-basis: 100%;
+  font-size: 12px;
+}
+
+.cloud-tasks {
+  display: grid;
+  gap: 12px;
+  list-style: none;
+  margin: 0;
+  max-height: min(50vh, 520px);
+  overflow: auto;
+  padding: 0;
+}
+
+.cloud-tasks li {
+  color: var(--color-text-muted);
+  display: grid;
+  font-size: 12px;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cloud-task-heading {
+  color: var(--color-text);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  justify-content: space-between;
+}
+
+.cloud-tasks .secondary-button {
+  justify-self: start;
+}
+
+.cloud-tasks [role="alert"] {
+  color: var(--color-warning);
+}
+
+.cloud-tasks img {
+  max-height: 240px;
+  max-width: 100%;
+  object-fit: contain;
+}
+
 .task-session-route--agent .task-session-conversation {
   display: flex;
   flex: 1 1 auto;

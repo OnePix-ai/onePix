@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { canonicalProviderJson } from "@onepix/provider-adapters";
+import { cloudFixture } from "./cloud-task-fixture.js";
 import {
   createActionTransferInput,
   createAssetBasedInput,
@@ -8,6 +11,7 @@ import {
 import {
   storyboardSchema,
   templateBundleRefSchema,
+  taskEventRecordSchema,
   taskMetadataSchema,
   taskRunSchema,
   type ArtifactRecord,
@@ -22,7 +26,7 @@ import type {
   HistoryStoredBundle,
   StoredProjectV1,
 } from "@onepix/persistence";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   createDesktopHistoryService,
@@ -285,6 +289,87 @@ function addBundle(
 }
 
 describe("desktop history projection", () => {
+  it.each(["verified", "tampered", "other task", "previous stage", "ambiguous", "specific message"] as const)(
+    "distinguishes old cloud task download failures using the final stage trace (%s)", async variant => {
+      const task_id = "task_history_download";
+      const timestamp = "2026-08-04T08:00:00.000Z";
+      const generic = "Video provider is temporarily unavailable";
+      const error = {
+        code: "PROVIDER_TRANSIENT", retryable: false,
+        message: variant === "specific message" ? "Video metadata verification failed" : generic,
+      } as const;
+      const body = {
+        adapter_id: "aliyun-token-plan", adapter_version: "1.0.0", binding_digest: "b".repeat(64),
+        code: "DOWNLOAD_FAILED", event_type: "direct-media.safe-failure", model_id: "happywan",
+        phase: "download", provider_id: "aliyun-token-plan", retryable: false, schema_version: 1,
+      };
+      const digest = createHash("sha256").update("onepix-direct-media-safe-failure-v1\0")
+        .update(canonicalProviderJson({ body, task_id })).digest("hex");
+      const receipt = { kind: "trace", event: {
+        name: body.event_type, attributes: { ...body, observation_digest: variant === "tampered" ? "c".repeat(64) : digest },
+      } };
+      const rows = [
+        { kind: "pipeline", event: { type: "stage.started", stage: "produce_assets" } },
+        receipt,
+        ...(variant === "previous stage" ? [{ kind: "pipeline", event: { type: "stage.completed", stage: "produce_assets" } }] : []),
+        ...(variant === "ambiguous" ? [receipt] : []),
+        { kind: "pipeline", event: { type: "pipeline.failed", error } },
+      ].map((record, journal_sequence) => taskEventRecordSchema.parse({
+        ...record, journal_sequence, schema_version: 1,
+        task_id: variant === "other task" && record === receipt ? "task_other" : task_id,
+        event: { ...record.event, schema_version: 1, sequence: journal_sequence, timestamp },
+      }));
+      const stored = bundle(run(task_id, "standard", timestamp, "failed", error), undefined, undefined, rows);
+      const detail = projectHistoryBundle(stored);
+      expect(detail.terminal_diagnostic).toEqual({
+        ...error, message: variant === "verified" ? "Video result download or validation failed" : error.message,
+      });
+      expect(stored.run.error).toEqual(error);
+      expect(detail.summary.resumable).toBe(false);
+      expect(detail.cloud_tasks).toBeUndefined();
+      expect(detail.allow_cloud_task_lookup).toBe(variant === "verified" ? true : undefined);
+      if (variant === "verified") {
+        const repository = new FakeHistoryRepository();
+        addBundle(repository, stored);
+        const { downloaded, result } = cloudFixture(task_id);
+        const service = createDesktopHistoryService(repository, undefined, undefined, undefined, {
+          cloudTasks: { list: async () => [downloaded], recover: async () => result },
+        });
+        const recovered = await service.get(task_id, SIGNAL);
+        expect(recovered.allow_cloud_task_lookup).toBeUndefined();
+        expect(recovered.cloud_tasks).toEqual([downloaded]);
+      }
+    },
+  );
+
+  it("reads cloud task details only on demand and matches the recovered local artifact", async () => {
+    const repository = new FakeHistoryRepository();
+    const { input, result, downloaded } = cloudFixture("task_history_cloud");
+    const { task_id: taskId } = input;
+    const stored = bundle(run(taskId, "standard", "2026-08-04T08:00:00.000Z", "interrupted"), undefined);
+    const path = `media/${result.artifact.id}.mp4`;
+    const media = artifact(taskId, path, "video", result.artifact.digest);
+    addBundle(repository, { ...stored, artifacts: [media] });
+    const cloudTasks = { list: vi.fn(async () => [downloaded]), recover: vi.fn(async () => result) };
+    const service = createDesktopHistoryService(repository, undefined, undefined, undefined, { cloudTasks });
+    await service.list({ schema_version: 1, page: 1, page_size: 20, sort: "created_desc" }, SIGNAL);
+    expect(cloudTasks.list).not.toHaveBeenCalled();
+    expect(await service.recoverDownload(input, SIGNAL)).toEqual(result);
+    expect(cloudTasks.recover).toHaveBeenCalledWith(input, SIGNAL);
+    const manual = { task_id: taskId, cloud_task_id: downloaded.cloud_task_id };
+    await expect(service.recoverDownload(manual, SIGNAL)).resolves.toEqual(result);
+    expect(cloudTasks.recover).toHaveBeenCalledWith(manual, SIGNAL);
+    expect(await service.get(taskId, SIGNAL)).toMatchObject({
+      cloud_tasks: [{ ...downloaded, media: { purpose: "frame_preview", path } }],
+    });
+    addBundle(repository, { ...stored, artifacts: [{ ...media, path: "video/final.mp4" }] });
+    expect((await service.get(taskId, SIGNAL)).cloud_tasks).toEqual([downloaded]);
+    addBundle(repository, { ...stored, run: { ...stored.run, status: "completed" }, artifacts: [media] });
+    expect((await service.get(taskId, SIGNAL)).cloud_tasks).toEqual([downloaded]);
+    cloudTasks.list.mockRejectedValueOnce(new Error("unavailable"));
+    expect(await service.get(taskId, SIGNAL)).toMatchObject({ summary: { task_id: taskId } });
+  });
+
   it("groups only currently resolving projects before statistics, sorting, and pagination", async () => {
     const repository = new FakeHistoryRepository();
     const projectA = "project_01k00000000000000000000000";

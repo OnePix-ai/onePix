@@ -19,6 +19,7 @@ export const mediaDiagnosticCodeSchema = z.enum([
   "RENDER_TIMEOUT",
   "SPEECH_UNAVAILABLE",
   "DOWNLOAD_POLICY_DENIED",
+  "DOWNLOAD_UNAVAILABLE",
   "DOWNLOAD_INTEGRITY_FAILED",
 ]);
 

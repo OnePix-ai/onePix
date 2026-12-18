@@ -246,6 +246,7 @@ function harness(options: {
       } : {})
     });
     return {
+      downloadAccepted: (signal: AbortSignal) => adapter.downloadAccepted(signal),
       generate: (request: any, signal: AbortSignal) => store.withOutputHandoff({
         task_id,
         call_id: `provider_${"a".repeat(48)}`,
@@ -267,6 +268,31 @@ function harness(options: {
   };
 }
 describe("WaveSpeed avatar deterministic async integration", () => {
+  it("does not advertise a cross-task materialization as a failed download", async () => {
+    const h = harness({states: [state("completed")]});
+    const materialize = h.dependencies.materializer.materialize;
+    h.dependencies.materializer.materialize = async input => ({...await materialize(input), task_id: "another_task"});
+    await expect(h.build().generate(h.request, h.controller.signal)).rejects.toMatchObject({failure: {code: "OUTPUT_INVALID"}});
+    expect(h.document().bindings[0]).not.toHaveProperty("download_failed");
+  });
+
+  it("downloads an accepted cloud task without another upload, submit or binding transition", async () => {
+    const h = harness({states: [state("completed"), state("completed", ["https://static.wavespeed.ai/fresh.mp4"])]});
+    const materialize = h.dependencies.materializer.materialize;
+    h.dependencies.materializer.materialize = async () => { throw new Error("interrupted transfer"); };
+    await expect(h.build().generate(h.request, h.controller.signal)).rejects.toMatchObject({failure: {code: "DOWNLOAD_FAILED"}});
+    const recovery = h.document().bindings[0];
+    expect(recovery).toMatchObject({state: "polling", download_failed: true});
+    const before = h.mediaRequests.length;
+    h.dependencies.materializer.materialize = materialize;
+    await expect(h.build(recovery).downloadAccepted(h.controller.signal)).resolves.toMatchObject({
+      task_id, kind: "video", artifact: {task_id},
+    });
+    expect(h.mediaRequests.slice(before)).toMatchObject([{method: "GET", path: "/api/v3/predictions/pred_multi_01/result"}]);
+    expect(h.materializations).toMatchObject([{source: {url: "https://static.wavespeed.ai/fresh.mp4"}}]);
+    expect(h.document().bindings).toEqual([recovery]);
+  });
+
   it.each([modelId, "wavespeed-ai/infinitetalk/multi"])("uploads three native resources then submits %s only once with exact roles and wire fields", async selected => {
     const h = harness({
       modelId: selected

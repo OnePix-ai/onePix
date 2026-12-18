@@ -22,12 +22,13 @@ import {
   createDirectMediaProtocolBinding,
   createDirectMediaTaskRecovery,
   createProviderConfigSnapshot,
+  transitionDirectMediaTaskRecovery,
   type DirectMediaTaskRecovery,
   type DirectMediaTaskTerminalObservation,
 } from "@onepix/provider-adapters";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { UtilityDirectMediaTerminalObservationService } from
+import { cloudTaskKey, UtilityDirectMediaTerminalObservationService } from
   "../src/utility/provider/direct-media-observations.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
@@ -134,12 +135,12 @@ function snapshot(selectedProfile: SafeProviderProfileV4): ProviderConfigSnapsho
   });
 }
 
-function recovery(): DirectMediaTaskRecovery {
+function recovery(externalTaskRef = "dashscope/task-observation"): DirectMediaTaskRecovery {
   const selectedModel = model();
   const selectedProfile = profile(selectedModel);
   return createDirectMediaTaskRecovery({
     credential_ref: CREDENTIAL_REF,
-    external_task_ref: "dashscope/task-observation",
+    external_task_ref: externalTaskRef,
     model: selectedModel,
     operation: "dashscope-image",
     profile: selectedProfile,
@@ -179,6 +180,65 @@ function failure(overrides: Partial<ProviderFailure> = {}): ProviderFailure {
 function sha256(bytes: Uint8Array): string {
   return createHash("sha256").update(bytes).digest("hex");
 }
+
+describe("cloud task history", () => {
+  it("retains the latest safe status in acceptance order after restart, preserving only explicit recovery artifacts", async () => {
+    const {artifacts, events} = await stores();
+    const observations = service(artifacts, events);
+    const first = recovery("job-2");
+    const second = recovery("job-1");
+    const polling = transitionDirectMediaTaskRecovery(first, {
+      identity: first.identity, expected_state: "submitted", next_state: "polling",
+    });
+    const artifact = artifactRefSchema.parse({
+      digest: "d".repeat(64), id: ARTIFACT_ID, kind: "image", schema_version: 1, task_id: TASK_ID,
+    });
+    expect(cloudTaskKey(first)).toMatch(/^[a-f0-9]{64}$/u);
+    expect(cloudTaskKey(first)).toBe(cloudTaskKey(polling));
+    await observations.recordCloudTask(first, "accepted");
+    await observations.recordCloudTask(second, "accepted");
+    await observations.recordCloudTask(polling, "download_failed");
+    await observations.recordCloudTask(second, "downloaded");
+    const signal = new AbortController().signal;
+    const common = {capability: "image", provider_id: "dashscope", model_id: "wan2.7-image", can_recover: false};
+    const firstRow = {...common, cloud_task_id: "job-2", cloud_task_key: cloudTaskKey(first), status: "download_failed"};
+    const secondRow = {...common, cloud_task_id: "job-1", cloud_task_key: cloudTaskKey(second), status: "downloaded"};
+    expect(await observations.listCloudTasks(TASK_ID, signal)).toEqual([firstRow, secondRow]);
+    await observations.recordCloudTask(polling, "downloaded", artifact);
+    await observations.recordCloudTask(polling, "downloaded");
+    expect(await service(artifacts, events).listCloudTasks(TASK_ID, signal)).toEqual([
+      {...firstRow, status: "downloaded", artifact}, secondRow,
+    ]);
+    const stored = JSON.stringify(await events.read(TASK_ID));
+    expect(stored).not.toMatch(/credential|authorization|https?:|snapshot|profile|reservation_token|request_digest/iu);
+  });
+
+  it("rejects unsafe identifiers and cross-task artifacts and discards tampered or replayed trace data", async () => {
+    const {artifacts, events} = await stores();
+    const observations = service(artifacts, events);
+    const row = recovery("valid-job");
+    await expect(observations.recordCloudTask(recovery(), "accepted")).rejects.toThrow();
+    const artifact = artifactRefSchema.parse({
+      digest: "d".repeat(64), id: ARTIFACT_ID, kind: "image", schema_version: 1, task_id: OTHER_TASK_ID,
+    });
+    await expect(observations.recordCloudTask(row, "downloaded", artifact)).rejects.toThrow();
+    await observations.recordCloudTask(row, "accepted");
+    const [record] = await events.read(TASK_ID);
+    if (record?.kind !== "trace") throw new Error("Expected cloud task trace");
+    const replayed = service(artifacts, {
+      append: async () => { throw new Error("unused"); },
+      read: async taskId => [
+        {...record, task_id: taskId, event: {...record.event, attributes: {...record.event.attributes, observation_digest: "a".repeat(64)}}},
+        {...record, task_id: OTHER_TASK_ID},
+      ],
+    });
+    const controller = new AbortController();
+    expect(await replayed.listCloudTasks(TASK_ID, controller.signal)).toEqual([]);
+    expect(await replayed.listCloudTasks(OTHER_TASK_ID, controller.signal)).toEqual([]);
+    controller.abort();
+    await expect(observations.listCloudTasks(TASK_ID, controller.signal)).rejects.toThrow();
+  });
+});
 
 describe("UtilityDirectMediaTerminalObservationService output verification", () => {
   it("recognizes a persisted and verified MOV output", async () => {

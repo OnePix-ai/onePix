@@ -87,8 +87,20 @@ export function createCreationProviderRecovery(options: { entry: () => DesktopCr
     if(!billingState||!billingOperation?.dispatched_at||billingOperation.cancel_requested_at||parent&&!["running","dispatched"].includes(billingOperation.status)||!same(billingOperation.authorization,creationAdmissionAuthorization(billingOwner))||billingState.session.phase!=="working"||billingState.session.pending_review||!billingRun||parent&&billingRun.status!=="running"||billingRun.origin?.kind!=="creation"||billingRun.origin.operation_id!==billingOwner.operation_id||billingRun.origin.task_session_id!==billingOwner.task_session_id||billingState.document.id!==billingOwner.document.id||parent&&billingState.parent_allowance?.owner_id!==creationAdmissionAuthorization(billingOwner).parent_allowance.owner_id)return fail();
     if(parent){await assertCreationAdmissionNotCancelled(parent,entry.journal);const initialRoot=await entry.sessions.store.getDocument(parent.task_session_id,parent.document.revision);if(!same(initialRoot,parent.document)||!same(billingState.document,parent.document)||billingRun.pipeline_id!=="series-production")return fail();}
     const calls = billingState.operations.flatMap(value => value.provider_calls ?? []).filter(call => call.provider_task_id === taskId && call.capability === "video");
-    const pending=isDrama?calls.filter(call=>call.status!=="succeeded"&&call.status!=="failed"):calls;
-    const call = pending[0], callId = `provider_${hash({ task_id: taskId, capability: "video", correlation_id: request.correlation_id }).slice(0, 48)}`;
+    const callId = `provider_${hash({ task_id: taskId, capability: "video", correlation_id: request.correlation_id }).slice(0, 48)}`;
+    let pending = calls;
+    if (isDrama) {
+      pending = calls.filter(call => call.status !== "succeeded" && call.status !== "failed");
+    } else if (!stopped && activeRequest && admission.request.pipeline_id === "standard" && calls.length > 1) {
+      // A live Standard stage supplies the exact request for the current shot.
+      // Only settled earlier shots owned by this dispatch may precede it.
+      const snapshotDigest = hash(snapshot);
+      if (!calls.slice(0, -1).every(prior => billingOperation.provider_calls?.includes(prior) &&
+          prior.id !== callId && prior.status === "succeeded" && prior.result_ref?.task_id === taskId &&
+          prior.provider_snapshot_digest === snapshotDigest)) return fail();
+      pending = calls.slice(-1);
+    }
+    const call = pending[0];
     if (stopped && !isDrama && request.minimum_duration_seconds !== undefined && call?.request_digest !== hash(request)) {
       // Older accepted Standard jobs predate the duration hint. Only recover the exact persisted request.
       const {minimum_duration_seconds: _duration, ...prior} = request;

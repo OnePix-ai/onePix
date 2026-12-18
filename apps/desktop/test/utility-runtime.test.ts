@@ -1,3 +1,4 @@
+import { cloudFixture } from "./cloud-task-fixture.js";
 import {createHash} from "node:crypto";
 import {canonicalCreationValue,type CheckpointStore} from "@onepix/application";
 import {pipelineCheckpointSchema} from "@onepix/domain";
@@ -1834,6 +1835,32 @@ describe("createUtilityRuntime", () => {
       }));
     }
     expect(grants).toEqual([grant]);
+  });
+
+  it("routes a cloud task download directly to history without starting a run", async () => {
+    const port = new FakeUtilityPort();
+    const { input, result } = cloudFixture(HISTORY_TASK_ID);
+    createUtilityRuntime(port, clock, {
+      historyService: {
+        async get() { return HISTORY_DETAIL; },
+        async list() { return HISTORY_PAGE; },
+        async reconcile() { return {}; },
+        async recoverDownload(request, signal) {
+          signal.throwIfAborted();
+          expect(request).toEqual(input);
+          return result;
+        },
+      },
+    });
+    await settleBackground();
+    port.emit({
+      type: "history.recover-download", request_id: "history_cloud_task",
+      schema_version: 1, timestamp: HISTORY_TIMESTAMP, input,
+    });
+    await settleBackground();
+    expect(port.posted.at(-1)).toMatchObject({
+      type: "history.download-recovered", request_id: "history_cloud_task", result,
+    });
   });
 
   it("saves video through an unexpired one-use grant and rejects reuse", async () => {

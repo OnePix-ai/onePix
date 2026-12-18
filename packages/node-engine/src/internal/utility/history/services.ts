@@ -1,4 +1,8 @@
 import {
+  type CloudTaskSummaryV1,
+  cloudDownloadRequestSchema,
+  cloudDownloadResultSchema,
+  historyUtilityDetailSchema,
   historyDeleteResultSchema,
   historyExportGrantSchema,
   historyExportResultSchema,
@@ -15,6 +19,8 @@ import {
   type HistoryTaskSummaryV1,
   type HistoryUtilityDetailV1,
   type HistoryVideoSaveGrantV1,
+  type CloudDownloadRequestV1,
+  type CloudDownloadResultV1,
   type HistoryVideoSaveResultV1,
 } from "@onepix/contracts";
 import type {
@@ -31,6 +37,7 @@ import type {
 } from "@onepix/persistence";
 
 import {
+  projectCloudTasks,
   projectHistoryBundle,
   projectUnavailableHistorySummary,
   type HistoryProjectionContext,
@@ -45,6 +52,7 @@ export interface DesktopHistoryRepository {
 }
 
 export interface DesktopHistoryService {
+  recoverDownload(input: CloudDownloadRequestV1, signal: AbortSignal): Promise<CloudDownloadResultV1>;
   deleteTask(taskId: TaskId, signal: AbortSignal): Promise<HistoryDeleteResultV1>;
   reconcile(signal: AbortSignal): Promise<HistoryReconcileResult>;
   list(
@@ -94,6 +102,10 @@ export interface HistoryResourceUsageReader {
 }
 
 export interface DesktopHistoryProjectionReaders {
+  readonly cloudTasks?: {
+    list(taskId: TaskId, signal: AbortSignal): Promise<CloudTaskSummaryV1[]>;
+    recover(input: CloudDownloadRequestV1, signal: AbortSignal): Promise<CloudDownloadResultV1>;
+  };
   readonly projects?: HistoryProjectReader;
   readonly resourceUsage?: HistoryResourceUsageReader;
   readonly workspaces?: HistoryWorkspaceReader;
@@ -157,7 +169,17 @@ export function createDesktopHistoryService(
         const supplement = value.run.pipeline_id === "series-production" && value.run.status === "completed" &&
           await safeRead(() => readers.seriesSupplement?.(taskId, signal));
         signal.throwIfAborted();
-        return projectHistoryBundle(value, { ...context, ...(supplement ? { series_supplement_available: true } : {}) });
+        const base = projectHistoryBundle(value, { ...context, ...(supplement ? { series_supplement_available: true } : {}) });
+        const cloudTasks = readers.cloudTasks;
+        if (!cloudTasks) return base;
+        const detail = await safeRead(async () => {
+          const rows = await cloudTasks.list(taskId, signal);
+          if (!rows.length) return base;
+          const { allow_cloud_task_lookup: _lookup, ...detail } = base;
+          return historyUtilityDetailSchema.parse({ ...detail, cloud_tasks: projectCloudTasks(value, rows) });
+        });
+        signal.throwIfAborted();
+        return detail ?? base;
       } catch {
         throw {
           code: "STORAGE_FAILED",
@@ -179,6 +201,18 @@ export function createDesktopHistoryService(
       const result = await exporter.export(grant, signal);
       signal.throwIfAborted();
       return historyExportResultSchema.parse(result);
+    },
+    async recoverDownload(input, signal) {
+      signal.throwIfAborted();
+      if (!readers.cloudTasks) throw { code: "CONFIG_MISSING", retryable: false };
+      const request = cloudDownloadRequestSchema.parse(input);
+      const result = cloudDownloadResultSchema.parse(await readers.cloudTasks.recover(request, signal));
+      signal.throwIfAborted();
+      if (result.task_id !== request.task_id ||
+          ("cloud_task_key" in request && result.cloud_task_key !== request.cloud_task_key)) {
+        throw { code: "STORAGE_FAILED", retryable: false };
+      }
+      return result;
     },
     async saveVideo(grantValue, signal) {
       const grant = historyVideoSaveGrantSchema.parse(grantValue);

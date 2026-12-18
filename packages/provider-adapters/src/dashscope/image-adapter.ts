@@ -1,3 +1,5 @@
+import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
+import { safeDirectMediaMaterializationFailureKind } from "../direct-media/materialization.js";
 import { readReportedModelId } from "../core/reported-model.js";
 import { createHash } from "node:crypto";
 import {
@@ -25,7 +27,7 @@ import { ProviderConcurrencyRegistry, type ProviderSemaphoreClock } from "../cor
 import { verifyProviderConfigSnapshot } from "../core/snapshot.js";
 import {
   DirectMediaDataUrlStopError,
-  DirectMediaMaterializationError,
+  type DirectMediaMaterializationError,
   directMediaModelBindingMatchesModel,
   directMediaMaterializationRequestSchema,
   executeAsyncDirectMedia,
@@ -167,6 +169,15 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     } catch {
       throw new TypeError("DashScope Image adapter configuration is invalid");
     }
+  }
+
+  async downloadAccepted(signal: AbortSignal) {
+    const { taskId, correlationId, externalTaskRef } = await requireAcceptedDownload(
+      this.#dependencies, this.#binding, this.#profile, signal,
+    );
+    const deadline = this.#deadlineAtMs(correlationId);
+    const result = requireReady(await this.#poll(externalTaskRef, correlationId, signal, deadline));
+    return this.#materializeProviderResult(result, taskId, correlationId, signal, true);
   }
 
   async generate(
@@ -1025,45 +1036,5 @@ function safeDashScopeImageMaterializationDetail(
     return kind === undefined ? hostDetail : `${hostDetail}:kind=${kind}`;
   } catch {
     return fallback;
-  }
-}
-
-function safeDirectMediaMaterializationFailureKind(
-  value: unknown,
-): DirectMediaMaterializationError["kind"] | undefined {
-  if (value instanceof DirectMediaMaterializationError) return value.kind;
-  if (typeof value !== "object" || value === null) return undefined;
-  try {
-    const name = Object.getOwnPropertyDescriptor(value, "name");
-    const kind = Object.getOwnPropertyDescriptor(value, "kind");
-    if (
-      name === undefined ||
-      !("value" in name) ||
-      name.value !== "DirectMediaMaterializationError" ||
-      kind === undefined ||
-      !("value" in kind) ||
-      typeof kind.value !== "string" ||
-      ![
-        "download-integrity",
-        "download-policy-denied",
-        "download-timeout",
-        "download-unavailable",
-        "input-invalid",
-        "output-invalid",
-        "verification-failed",
-        "verification-cleanup-failed",
-        "verification-content-invalid",
-        "verification-decode-failed",
-        "verification-input-invalid",
-        "verification-integrity-failed",
-        "verification-probe-failed",
-        "verification-runtime-failed",
-        "verification-storage-failed",
-        "verification-workspace-invalid",
-      ].includes(kind.value)
-    ) return undefined;
-    return kind.value as DirectMediaMaterializationError["kind"];
-  } catch {
-    return undefined;
   }
 }

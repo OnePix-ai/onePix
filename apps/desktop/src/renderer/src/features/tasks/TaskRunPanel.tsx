@@ -1,4 +1,5 @@
 import { makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.js";
+import { CloudTaskList, useCloudDownload } from "./CloudTaskList.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
 import {StyleExecutionStatus} from "./StyleExecutionStatus.js";
 import type { HistoryDetailV1, TaskSessionDetailViewV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
@@ -9,7 +10,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { historyStatusLabel } from "../history/history-format.js";
-import { formatTaskErrorMessage, formatTaskRunProviderFailure } from "./task-failure-format.js";
+import { formatHistoryDownloadFailure, formatTaskErrorMessage, formatTaskRunProviderFailure } from "./task-failure-format.js";
 
 const PENDING_LATEST_RETRY_LIMIT = 4;
 const PENDING_LATEST_RETRY_MS = 150;
@@ -52,6 +53,9 @@ export function TaskRunPanel({
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState<"export" | "load" | "resume" | "save">();
   const [reloadRevision, setReloadRevision] = useState(0);
+  const downloads = useCloudDownload(api.history.recoverDownload, () => {
+    setReloadRevision(revision => revision + 1);
+  });
   const [retryRevision, setRetryRevision] = useState(0);
   const generation = useRef(0);
   const observedRunIdentity = useRef<string | undefined>(undefined);
@@ -208,8 +212,34 @@ export function TaskRunPanel({
   }, [api.history, reloadRevision, retryRevision, runIdentity, runKey, t]);
 
   const detail = selected === undefined ? undefined : details.get(selected);
+  // A single generation stage can poll the same provider for many minutes
+  // without any task status change. Read just the visible run's local history.
+  useEffect(() => {
+    if (!selected || detail?.summary.status !== "running") return;
+    let active = true;
+    let timer: number;
+    const refresh = async () => {
+      const revision = generation.current;
+      try {
+        const latest = await api.history.get(selected);
+        if (!active || revision !== generation.current || latest.summary.task_id !== selected) return;
+        setDetails(previous => {
+          const prior = previous.get(selected);
+          if (prior?.summary.status !== "running") return previous;
+          return new Map(previous).set(selected, latest);
+        });
+      } catch {
+        // Keep the last verified detail if a simultaneous history write is busy.
+      } finally {
+        if (active) timer = window.setTimeout(refresh, 15_000);
+      }
+    };
+    timer = window.setTimeout(refresh, 15_000);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [api.history, selected, detail?.summary.status]);
   const terminal = detail?.terminal_diagnostic;
-  const providerFailure = terminal == null ? undefined : formatTaskRunProviderFailure(terminal, t);
+  const providerFailure = terminal == null || !detail ? undefined :
+    formatHistoryDownloadFailure(detail, t) ?? formatTaskRunProviderFailure(terminal, t);
   const finalMedia=detail?.final_media;
   const match=(ref:{task_id:string;digest:string})=>!!finalMedia&&ref.task_id===finalMedia.task_id&&ref.digest===finalMedia.digest;
   const current=creation?.creation_document;
@@ -226,7 +256,7 @@ export function TaskRunPanel({
   if (runs.length === 0) return null;
 
   const mutate = async (kind: "export" | "save"): Promise<void> => {
-    if (selected === undefined || busy !== undefined) return;
+    if (selected === undefined || busy !== undefined || downloads.busy) return;
     setBusy(kind);
     setError(undefined);
     try {
@@ -240,7 +270,7 @@ export function TaskRunPanel({
   };
 
   const resume = async (): Promise<void> => {
-    if (selected === undefined || busy !== undefined) return;
+    if (selected === undefined || busy !== undefined || downloads.busy) return;
     setBusy("resume");
     setError(undefined);
     try {
@@ -306,9 +336,10 @@ export function TaskRunPanel({
             <div className="history-diagnostic" role="alert">
               <code>{providerFailure?.code ?? terminal.code}</code>
               <p>{providerFailure?.reason ?? formatTaskErrorMessage(terminal.message, t)}</p>
-              {providerFailure === undefined ? null : <p>{providerFailure.action}</p>}
+              {providerFailure?.action && <p>{providerFailure.action}</p>}
             </div>
           )}
+          <CloudTaskList detail={detail} downloads={downloads} disabled={busy !== undefined || downloads.busy} />
           {detail.final_media === undefined ? (
             <div className="history-media-unavailable">{t("history.finalVideoUnavailable")}</div>
           ) : (
@@ -335,7 +366,7 @@ export function TaskRunPanel({
             {detail.summary.series_supplement_available || detail.summary.resumable || detail.terminal_diagnostic?.retryable === true || detail.summary.status === "running" || detail.summary.status === "pending" ? (
               <button
                 className="secondary-button"
-                disabled={busy !== undefined}
+                disabled={busy !== undefined || downloads.busy}
                 onClick={() => void resume()}
                 type="button"
               >
@@ -347,7 +378,7 @@ export function TaskRunPanel({
             ) : null}
             <button
               className="secondary-button"
-              disabled={busy !== undefined || detail.final_media === undefined}
+              disabled={busy !== undefined || downloads.busy || detail.final_media === undefined}
               onClick={() => void mutate("save")}
               type="button"
             >
@@ -356,7 +387,7 @@ export function TaskRunPanel({
             </button>
             <button
               className="secondary-button"
-              disabled={busy !== undefined || !detail.export_eligible}
+              disabled={busy !== undefined || downloads.busy || !detail.export_eligible}
               onClick={() => void mutate("export")}
               type="button"
             >
@@ -366,7 +397,7 @@ export function TaskRunPanel({
             <button
               aria-label={t("history.refreshMedia")}
               className="icon-button"
-              disabled={busy !== undefined}
+              disabled={busy !== undefined || downloads.busy}
               onClick={() => {
                 setReloadRevision((revision) => revision + 1);
               }}

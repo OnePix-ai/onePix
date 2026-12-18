@@ -14,6 +14,7 @@ import {
   historyUtilityDetailSchema,
   historyUtilityErrorSchema,
   normalizedRendererTextSchema,
+  type CloudTaskSummaryV1,
   type HistoryFactV1,
   type HistoryMediaDescriptorV1,
   type HistoryTaskSummaryV1,
@@ -22,6 +23,7 @@ import {
   type TaskResourceUsageV1,
 } from "@onepix/contracts";
 import {
+  previewMediaExtensions,
   onePixErrorCodeSchema,
   videoTypeFromPath,
   type ArtifactRecord,
@@ -45,6 +47,7 @@ import {
   type CreationCompositionPipelineOutput,
 } from "@onepix/pipelines/creation-composition";
 import { compositionEvidenceSchema, normalizedProbeSchema } from "@onepix/media";
+import { readDirectMediaSafeFailure } from "../provider/direct-media-observations.js";
 import type { HistoryStoredBundle } from "@onepix/persistence";
 
 import { isStoppedCompositionRun } from "../composition/pipeline.js";
@@ -153,6 +156,7 @@ export function projectHistoryBundle(
   const finalType = finalArtifact && videoTypeFromPath(finalArtifact.path);
   const finalMedia = finalArtifact && finalType && descriptor(finalArtifact, finalType, "final_playback");
   const frames = projectFrames(bundle.storyboard, bundle.artifacts);
+  const allowLookup = hasTerminalDownloadFailure(bundle.run, bundle.events);
   const terminalDiagnostic = projectTerminalDiagnostic(bundle.run, bundle.events);
   const creationPreset = projectTaskCreationPreset(bundle, context);
   const persistenceWarning = output.persistence_warning ||
@@ -204,7 +208,10 @@ export function projectHistoryBundle(
       : { resource_usage: context.resource_usage }),
     schema_version: 1,
     summary,
-    terminal_diagnostic: terminalDiagnostic,
+    ...(allowLookup && { allow_cloud_task_lookup: true }),
+    terminal_diagnostic: allowLookup && terminalDiagnostic
+      ? { ...terminalDiagnostic, message: "Video result download or validation failed" }
+      : terminalDiagnostic,
     warnings: persistenceWarning ? [PERSISTENCE_WARNING] : [],
   });
 }
@@ -547,6 +554,30 @@ function projectFrames(
     });
 }
 
+export function projectCloudTasks(
+  { artifacts, run }: HistoryStoredBundle,
+  rows: CloudTaskSummaryV1[],
+): HistoryUtilityDetailV1["cloud_tasks"] {
+  if (run.status !== "failed" && run.status !== "interrupted") {
+    return rows.map(row => ({ ...row, can_recover: false }));
+  }
+  const files = new Map(artifacts.map(file => [file.path, file]));
+  return rows.map(row => {
+    const { artifact } = row;
+    if (!artifact || artifact.task_id !== run.task_id) return row;
+    for (const ext of Object.values(previewMediaExtensions)) {
+      const path = `media/${artifact.id}.${ext}`;
+      const file = files.get(path);
+      const type = mediaType(path);
+      if (type?.startsWith(`${artifact.kind}/`) && file?.task_id === run.task_id &&
+          file.kind === artifact.kind && file.sha256 === artifact.digest) {
+        return { ...row, media: descriptor(file, type, "frame_preview") };
+      }
+    }
+    return row;
+  });
+}
+
 function descriptor(
   artifact: ArtifactRecord,
   media_type: HistoryMediaDescriptorV1["media_type"],
@@ -573,6 +604,32 @@ function mediaType(
   if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
   if (lower.endsWith(".webp")) return "image/webp";
   return undefined;
+}
+
+// Older runs saved a generic terminal error even after a verified media failure.
+// Only use an unambiguous receipt from the final attempt to refine its display.
+export function hasTerminalDownloadFailure(run: TaskRunV1, events: readonly TaskEventRecordV1[]): boolean {
+  if (run.status !== "failed" || run.pipeline_id !== "standard" ||
+      run.error?.code !== "PROVIDER_TRANSIENT" || run.error.retryable ||
+      run.error.diagnostic?.provider || run.error.message !== "Video provider is temporarily unavailable") {
+    return false;
+  }
+  const owned = events.filter(row => row.task_id === run.task_id);
+  const terminal = owned.findLast(row => row.kind === "pipeline");
+  const stage = owned.findLast(row => row.kind === "pipeline" && (
+    row.event.type === "stage.started" || row.event.type === "stage.completed" ||
+    row.event.type === "pipeline.started" || row.event.type === "pipeline.resumed"
+  ));
+  if (terminal?.kind !== "pipeline" || terminal.event.type !== "pipeline.failed" ||
+      terminal.event.error.code !== run.error.code || terminal.event.error.message !== run.error.message ||
+      terminal.event.error.retryable !== run.error.retryable ||
+      stage?.kind !== "pipeline" || stage.event.type !== "stage.started" || stage.event.stage !== "produce_assets") return false;
+  const receipts = owned.filter(row =>
+    row.journal_sequence > stage.journal_sequence && row.journal_sequence < terminal.journal_sequence &&
+    row.kind === "trace" && row.event.name === "direct-media.safe-failure");
+  if (receipts.length !== 1) return false;
+  const receipt = readDirectMediaSafeFailure(receipts[0]!, run.task_id);
+  return receipt?.code === "DOWNLOAD_FAILED" && receipt.phase === "download" && !receipt.retryable;
 }
 
 function projectTerminalDiagnostic(

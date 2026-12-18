@@ -339,6 +339,55 @@ describe("Utility Standard service assembly", () => {
   });
 
   it.each([
+    ["download-policy-denied", /policy/i],
+    ["download-timeout", /timed out/i],
+    ["download-unavailable", /connect|network|unreachable/i],
+    ["download-integrity", /integrity/i],
+    ["verification-probe-failed", /probe/i],
+    ["verification-storage-failed", /stor|sav/i],
+    ["verification-decode-failed", /decod/i],
+  ] as const)("identifies a video result failure without losing its provider diagnostic: %s", (kind, reason) => {
+    for (const [provider_id, id] of [["aliyun-token-plan", "aliyun-token-plan"], ["dashscope", "dashscope-media"]] as const) {
+      const failure = createProviderFailure({
+        adapter: { id, version: "1.0.0" }, provider_id, phase: "download", code: "DOWNLOAD_FAILED",
+        correlation_id: "correlation_01k00000000000000000000000", retryable: false,
+        detail: `DASHSCOPE_VIDEO_MATERIALIZATION_FAILED:${kind}`,
+      });
+      expect(mapProviderFailure(failure, "Video")).toEqual({
+        code: "PROVIDER_TRANSIENT", retryable: false, message: expect.stringMatching(reason),
+        diagnostic: { provider: {
+          code: "DOWNLOAD_FAILED", phase: "download", provider_id,
+          correlation_id: "correlation_01k00000000000000000000000",
+        } },
+      });
+    }
+  });
+
+  it("keeps unclassified video result failures distinct from outages and ignores untrusted details", () => {
+    const failure = createProviderFailure({
+      adapter: { id: "dashscope-media", version: "1.0.0" }, provider_id: "dashscope",
+      phase: "download", code: "DOWNLOAD_FAILED", retryable: true,
+      correlation_id: "correlation_01k00000000000000000000000",
+      detail: "DASHSCOPE_VIDEO_MATERIALIZATION_FAILED:verification-probe-failed",
+    });
+    for (const change of [
+      { detail: "DashScope video operation failed" },
+      { detail: "DASHSCOPE_VIDEO_MATERIALIZATION_FAILED:constructor" },
+      { detail: `${failure.detail}\nhttps://private.example/result?token=secret` },
+      { adapter: { id: "other-video", version: "1.0.0" } },
+      { provider_id: "other-video" },
+      { phase: "poll" as const },
+    ]) {
+      const error = mapProviderFailure({ ...failure, ...change }, "Video");
+      expect(error).toMatchObject({
+        message: "Video result download or validation failed", retryable: true,
+        diagnostic: { provider: { code: "DOWNLOAD_FAILED" } },
+      });
+      expect(JSON.stringify(error)).not.toMatch(/private|secret|https|DASHSCOPE_VIDEO/);
+    }
+  });
+
+  it.each([
     ["invalid_request","invalid request parameters"],["permission","access permissions"],["quota","quota or account balance"],
     ["content_policy","content policy"],["upstream","upstream processing failure"],["unknown","unknown"],
   ])("shows a finite Video initial HTTP rejection reason: %s",(category,reason)=>{

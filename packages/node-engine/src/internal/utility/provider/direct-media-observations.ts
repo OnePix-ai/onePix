@@ -2,12 +2,14 @@ import { dashScopeVideoTerminalFailureClassSchema, safeDashScopeVideoTerminalFai
 import { createHash } from "node:crypto";
 
 import type { ArtifactStore, Clock, EventJournalPort } from "@onepix/application";
+import { cloudTaskSummarySchema, type CloudTaskSummaryV1 } from "@onepix/contracts";
 import {
   artifactRecordSchema,
   artifactRefSchema,
   taskEventRecordSchema,
   taskIdSchema,
   type ArtifactRecord,
+  type ArtifactRef,
   type TaskEventRecordV1,
   type TaskId,
 } from "@onepix/domain";
@@ -15,6 +17,7 @@ import { providerFailureSchema, type ProviderFailure } from "@onepix/model-ports
 import type {
   AsyncDirectMediaFailureObservation,
   AsyncDirectMediaFailureObservationInput,
+  DirectMediaTaskRecovery,
   DirectMediaTaskTerminalObservation,
   DirectMediaTaskTerminalObservationVerifier,
 } from "@onepix/provider-adapters";
@@ -25,6 +28,7 @@ import {
 import { z } from "zod";
 
 const SAFE_FAILURE_EVENT = "direct-media.safe-failure";
+const CLOUD_TASK_EVENT = "direct-media.cloud-task";
 const SAFE_FAILURE_DIGEST_DOMAIN = "onepix-direct-media-safe-failure-v1\0";
 const MAX_MANIFEST_RECORDS = 10_000;
 const MAX_JOURNAL_RECORDS = 100_000;
@@ -46,6 +50,40 @@ const safeFailureAttributesSchema = z.object({
 }).strict();
 
 type SafeFailureAttributes = z.infer<typeof safeFailureAttributesSchema>;
+
+const cloudTaskAttributesSchema = z.object({
+  schema_version: z.literal(1),
+  summary: cloudTaskSummarySchema,
+  observation_digest: z.string().regex(SHA256_PATTERN),
+}).strict();
+
+/** The mutable binding digest changes as the job moves from polling to completion. */
+export function cloudTaskKey(value: DirectMediaTaskRecovery): string {
+  const {identity, request_digest} = verifyDirectMediaTaskRecovery(value);
+  return createHash("sha256")
+    .update("onepix-direct-media-cloud-task-v1\0")
+    .update(canonicalProviderJson({identity, request_digest: request_digest ?? null}))
+    .digest("hex");
+}
+
+function cloudTaskDigest(taskId: TaskId, summary: CloudTaskSummaryV1): string {
+  return createHash("sha256")
+    .update("onepix-direct-media-cloud-observation-v1\0")
+    .update(canonicalProviderJson({task_id: taskId, summary}))
+    .digest("hex");
+}
+
+function readCloudTask(value: unknown, taskId: TaskId): CloudTaskSummaryV1 | undefined {
+  const record = taskEventRecordSchema.safeParse(value);
+  if (!record.success || record.data.task_id !== taskId ||
+      record.data.kind !== "trace" || record.data.event.name !== CLOUD_TASK_EVENT) return;
+  const attributes = cloudTaskAttributesSchema.safeParse(record.data.event.attributes);
+  if (!attributes.success) return;
+  const {summary, observation_digest} = attributes.data;
+  if (summary.can_recover || (summary.artifact && summary.artifact.task_id !== taskId) ||
+      cloudTaskDigest(taskId, summary) !== observation_digest) return;
+  return summary;
+}
 
 interface Dependencies {
   readonly artifactGet: ArtifactStore["get"];
@@ -70,6 +108,64 @@ implements DirectMediaTaskTerminalObservationVerifier {
 
   constructor(dependencies: UtilityDirectMediaTerminalObservationDependencies) {
     this.#dependencies = snapshotDependencies(dependencies);
+  }
+
+  /** Public history never provides authority to download, even after the binding is retired. */
+  async recordCloudTask(
+    value: DirectMediaTaskRecovery,
+    status: CloudTaskSummaryV1["status"],
+    artifact?: ArtifactRef,
+  ): Promise<void> {
+    try {
+      const recovery = verifyDirectMediaTaskRecovery(value);
+      const {task_id, external_task_ref, provider_id, model_id} = recovery.identity;
+      const summary = cloudTaskSummarySchema.parse({
+        cloud_task_key: cloudTaskKey(recovery),
+        cloud_task_id: external_task_ref,
+        provider_id,
+        model_id,
+        capability: recovery.protocol.capability,
+        status,
+        can_recover: false,
+        ...(artifact === undefined ? {} : {artifact}),
+      });
+      if (summary.artifact && summary.artifact.task_id !== task_id) throw terminalObservationFailure();
+      const observation_digest = cloudTaskDigest(task_id, summary);
+      const timestamp = Reflect.apply(this.#dependencies.now, this.#dependencies.clock, []);
+      const appended = await Reflect.apply(this.#dependencies.eventAppend, this.#dependencies.eventJournal, [
+        task_id, {
+          kind: "trace",
+          event: {
+            name: CLOUD_TASK_EVENT, schema_version: 1, sequence: 0,
+            timestamp: timestamp.toISOString(),
+            attributes: {schema_version: 1, summary, observation_digest},
+          },
+        },
+      ]);
+      const recorded = readCloudTask(appended, task_id);
+      if (!recorded || cloudTaskDigest(task_id, recorded) !== observation_digest) throw terminalObservationFailure();
+    } catch {
+      throw terminalObservationFailure();
+    }
+  }
+
+  async listCloudTasks(taskId: TaskId, signal: AbortSignal): Promise<CloudTaskSummaryV1[]> {
+    signal.throwIfAborted();
+    const id = taskIdSchema.parse(taskId);
+    const records = await Reflect.apply(this.#dependencies.eventRead, this.#dependencies.eventJournal, [id]);
+    signal.throwIfAborted();
+    if (!Array.isArray(records) || records.length > MAX_JOURNAL_RECORDS) throw terminalObservationFailure();
+    const tasks = new Map<string, CloudTaskSummaryV1>();
+    for (const record of records) {
+      const summary = readCloudTask(record, id);
+      if (!summary) continue;
+      const previous = tasks.get(summary.cloud_task_key);
+      // Ordinary completions carry no artifact. Keep an explicit recovery result
+      // available even if the original caller later completes its own handoff.
+      if (previous?.artifact && summary.status === "downloaded" && !summary.artifact) continue;
+      tasks.set(summary.cloud_task_key, summary);
+    }
+    return [...tasks.values()];
   }
 
   async observeFailure(

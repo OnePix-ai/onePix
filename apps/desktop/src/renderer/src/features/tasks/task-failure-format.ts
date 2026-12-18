@@ -1,4 +1,5 @@
 import { temporaryVideoUploadFailures } from "@onepix/model-ports/temporary-video-upload-failures";
+import type { HistoryDetailV1 } from "@onepix/contracts";
 import type { OnePixErrorRecord } from "@onepix/domain";
 import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
@@ -66,6 +67,20 @@ function formatTaskFailure(
   }
   const reasonKey = reason !== undefined && Object.hasOwn(reasons, reason) ? reasons[reason]! : "taskSession.failure.reason.unknown";
   return { reason: t(reasonKey), action: t(action) };
+}
+
+export function formatHistoryDownloadFailure(detail: HistoryDetailV1, t: Translate) {
+  const error = detail.terminal_diagnostic;
+  if (error?.code !== "PROVIDER_TRANSIENT") return undefined;
+  const provider = error.diagnostic?.provider;
+  const generic = error.message === "Video result download or validation failed";
+  if (provider ? provider.code !== "DOWNLOAD_FAILED" : !generic) return undefined;
+  return {
+    code: "DOWNLOAD_FAILED",
+    reason: generic ? t("history.videoDownloadFailed") : error.message,
+    action: detail.allow_cloud_task_lookup ? t("history.lookupCloudId") :
+      !provider && !detail.cloud_tasks?.length ? t("history.missingCloudId") : undefined,
+  };
 }
 
 export function formatTaskRunProviderFailure(error: OnePixErrorRecord, t: Translate) {

@@ -362,6 +362,37 @@ describe("direct media task binding documents and ownership", () => {
 });
 
 describe("direct media task state and store port", () => {
+  it("charges a download marker once to the same job's reserved space and rejects mismatched reservations", async () => {
+    let document: unknown;
+    const store = new DefaultDirectMediaTaskBindingStore({
+      load: async () => document,
+      update: async transform => { document = clone(transform(document)); },
+    }, {isDurable: async () => true});
+    const binding = bindInput({request_digest: "c".repeat(64)});
+    const {external_task_ref: _ref, ...input} = binding;
+    const reservation = await store.reserveSubmission(input);
+    const accepted = await store.acceptSubmission(reservation, binding);
+    const polling = await store.transition({
+      identity: accepted.identity, expected_state: "submitted", next_state: "polling",
+    });
+    const before = clone(document);
+    (document as {reservations: {task_id: string}[]}).reservations[0]!.task_id = "another_task";
+    await expect(store.markDownloadFailed(polling)).rejects.toMatchObject({failure: {code: "CONFIG_INVALID"}});
+    document = before;
+    await store.markDownloadFailed(polling);
+    const after = JSON.stringify(document, undefined, 2);
+    expect(Buffer.byteLength(after)).toBeLessThanOrEqual(Buffer.byteLength(JSON.stringify(before, undefined, 2)));
+    const marked = await store.require(polling.identity);
+    expect(marked.download_failed).toBe(true);
+    await store.markDownloadFailed(marked);
+    expect(JSON.stringify(document, undefined, 2)).toEqual(after);
+    await expect(store.markDownloadFailed(polling)).rejects.toMatchObject({failure: {code: "CONFIG_INVALID"}});
+    const detached = await store.transition({
+      identity: marked.identity, expected_state: "polling", next_state: "detached",
+    });
+    expect(detached).not.toHaveProperty("download_failed");
+  });
+
   it("reserves space and checks durability for a video and its optional last frame on completion and recovery", async () => {
     const taskId = `task_${"x".repeat(4096)}`;
     const base = createProfileFromTemplate({alias: "Video", profile_id: PROFILE_ID, template_id: "dashscope-media"});

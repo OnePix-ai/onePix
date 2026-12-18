@@ -220,6 +220,18 @@ async function completeOutput<Result>(
     materialized = await request.materialize(result, recovery, signal);
   } catch (value) {
     const materializationFailure = asFailure(request, value, "download");
+    // Only the local transfer after an observed cloud success is recoverable
+    // here. A poll failure, cancellation or rejected output is not evidence.
+    if (
+      !signal.aborted && request.store.markDownloadFailed &&
+      value instanceof ProviderOperationError && materializationFailure.phase === "download" &&
+      (materializationFailure.code === "DOWNLOAD_FAILED" ||
+        materializationFailure.retryable &&
+        ["TIMEOUT", "NETWORK_UNAVAILABLE", "UPSTREAM_UNAVAILABLE"].includes(materializationFailure.code))
+    ) {
+      await request.store.markDownloadFailed(recovery);
+      throw new ProviderOperationError(materializationFailure);
+    }
     if (request.preserve_accepted_observation_failures) {
       if (signal.aborted) throw failure(request, "CANCELLED", "cancel", false);
       throw new ProviderOperationError(materializationFailure);

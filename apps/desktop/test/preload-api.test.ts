@@ -1,3 +1,4 @@
+import { cloudFixture } from "./cloud-task-fixture.js";
 import {
   batchActivitySchema,
   desktopBatchCreateInputSchema,
@@ -423,6 +424,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       return { ok: true, value: HISTORY_EXPORT_RESULT };
     case ipcChannels.historyDeleteTask:
       return { ok: true, value: HISTORY_DELETE_RESULT };
+    case ipcChannels.historyRecoverDownload:
+      return { ok: true, value: cloudFixture(HISTORY_TASK_ID).result };
     case ipcChannels.historySaveVideo:
       return { ok: true, value: HISTORY_VIDEO_SAVE_RESULT };
     case ipcChannels.projectCreate:
@@ -891,6 +894,7 @@ describe("createOnePixApi", () => {
       "exportTask",
       "get",
       "list",
+      "recoverDownload",
       "resourceUsage",
       "saveVideo",
     ]);
@@ -1139,6 +1143,8 @@ describe("createOnePixApi", () => {
     await expect(api.history.deleteTask(HISTORY_TASK_ID)).resolves.toEqual(
       HISTORY_DELETE_RESULT,
     );
+    const cloud = cloudFixture(HISTORY_TASK_ID);
+    await expect(api.history.recoverDownload(cloud.input)).resolves.toEqual(cloud.result);
     await expect(api.history.saveVideo(HISTORY_TASK_ID)).resolves.toEqual(
       HISTORY_VIDEO_SAVE_RESULT,
     );
@@ -1234,6 +1240,10 @@ describe("createOnePixApi", () => {
       {
         channel: ipcChannels.historyDeleteTask,
         request: { task_id: HISTORY_TASK_ID },
+      },
+      {
+        channel: ipcChannels.historyRecoverDownload,
+        request: cloud.input,
       },
       {
         channel: ipcChannels.historySaveVideo,

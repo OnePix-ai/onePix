@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from "vitest";
 import * as providerAdapters from "../src/index.js";
 import { ProviderOperationError } from "@onepix/model-ports";
 import { canonicalProviderJson } from "../src/core/canonical-json.js";
+import { DirectMediaMaterializationError } from "../src/direct-media/materialization.js";
 
 import {
   videoGenerationRequestSchema,
@@ -355,6 +356,7 @@ function adapterFor(
       },
     ),
     binding: selectedBinding,
+    clock,
     observeFailure,
     materialize,
     profile: selectedProfile,
@@ -363,6 +365,113 @@ function adapterFor(
 }
 
 describe("Token Plan Video adapter", () => {
+  it.each(["download-timeout", "download-unavailable"] as const)(
+    "retries only the HappyWan result transfer on %s",
+    async kind => {
+      const selected = model("happywan");
+      const http = new Http(accepted(), succeeded());
+      const f = adapterFor(selected, http);
+      f.materialize.mockRejectedValueOnce(new DirectMediaMaterializationError(kind));
+      const result = await f.adapter.generate(request(selected), new AbortController().signal);
+      expect(result.mime_type).toBe("video/mp4");
+      expect(f.materialize).toHaveBeenCalledTimes(2);
+      expect(f.materialize.mock.calls[1]?.[0]).toEqual(f.materialize.mock.calls[0]?.[0]);
+      expect(http.requests.map(item => item.method)).toEqual(["POST", "GET"]);
+      expect(f.observeFailure).not.toHaveBeenCalled();
+      expect(f.store.events.filter(item => item === "complete")).toHaveLength(1);
+    },
+  );
+
+  it.each([
+    ["download-unavailable", 2],
+    ["download-timeout", 2],
+    ["download-integrity", 1],
+    ["download-policy-denied", 1],
+    ["verification-probe-failed", 1],
+    ["verification-storage-failed", 1],
+  ] as const)("keeps the accepted HappyWan task for GET-only recovery after %s", async (kind, attempts) => {
+    const selected = model("happywan");
+    const http = new Http(accepted(), succeeded());
+    const f = adapterFor(selected, http);
+    f.materialize.mockRejectedValue(new DirectMediaMaterializationError(kind));
+    const input = request(selected);
+    const signal = new AbortController().signal;
+    await expect(f.adapter.generate(input, signal)).rejects.toMatchObject({
+      failure: {
+        code: "DOWNLOAD_FAILED", phase: "download", retryable: false,
+        detail: `DASHSCOPE_VIDEO_MATERIALIZATION_FAILED:${kind}`,
+      },
+    });
+    expect(f.materialize).toHaveBeenCalledTimes(attempts);
+    expect(http.requests.map(item => item.method)).toEqual(["POST", "GET"]);
+    expect(f.observeFailure).not.toHaveBeenCalled();
+    expect(f.store.current?.state).toBe("polling");
+    expect(JSON.stringify(f.store.current)).not.toContain("signature=secret");
+    const recoveryHttp = new Http(succeeded());
+    const recovered = adapterFor(selected, recoveryHttp, f.store.current);
+    await recovered.adapter.generate(input, signal);
+    expect(recoveryHttp.requests.map(item => item.method)).toEqual(["GET"]);
+    expect(recoveryHttp.requests[0]?.path).toBe("/api/v1/tasks/provider-video-task");
+    expect(recovered.store.current).toBeUndefined();
+  });
+
+  it("downloads just the accepted HappyWan result without rebuilding its input or submitting", async () => {
+    const selected = model("happywan");
+    const signal = new AbortController().signal;
+    const f = adapterFor(selected, new Http(accepted(), succeeded()));
+    const input = request(selected);
+    f.materialize.mockRejectedValue(new DirectMediaMaterializationError("download-unavailable"));
+    await expect(f.adapter.generate(input, signal)).rejects.toMatchObject({ failure: { phase: "download" } });
+    const http = new Http(succeeded());
+    const recovered = adapterFor(selected, http, f.store.current);
+    await expect(recovered.adapter.downloadAccepted(signal)).resolves.toMatchObject({
+      kind: "video", artifact: { task_id: input.task_id },
+    });
+    expect(http.requests.map(item => [item.method, item.path])).toEqual([["GET", "/api/v1/tasks/provider-video-task"]]);
+    expect(recovered.store.events).toEqual(["require"]);
+    await expect(adapterFor(selected, http).adapter.downloadAccepted(signal)).rejects.toThrow();
+    expect(http.requests).toHaveLength(1);
+  });
+
+  it("does not echo a forged materialization reason or discard the accepted HappyWan task", async () => {
+    const selected = model("happywan");
+    const f = adapterFor(selected, new Http(accepted(), succeeded()));
+    f.materialize.mockRejectedValue({ name: "DirectMediaMaterializationError", kind: "download-timeout?signature=secret" });
+    await expect(f.adapter.generate(request(selected), new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "DOWNLOAD_FAILED", detail: "DashScope video operation failed", retryable: false },
+    });
+    expect(f.materialize).toHaveBeenCalledOnce();
+    expect(f.store.current?.state).toBe("polling");
+  });
+
+  it("does not authorize another transfer from serialized error text alone", async () => {
+    const selected = model("happywan");
+    const f = adapterFor(selected, new Http(accepted(), succeeded()));
+    f.materialize.mockRejectedValue({ name: "DirectMediaMaterializationError", kind: "download-timeout" });
+    await expect(f.adapter.generate(request(selected), new AbortController().signal)).rejects.toMatchObject({
+      failure: { code: "DOWNLOAD_FAILED", retryable: false },
+    });
+    expect(f.materialize).toHaveBeenCalledOnce();
+  });
+
+  it.each(["cancel", "deadline"] as const)("stops HappyWan transfer retries on %s", async stop => {
+    const selected = model("happywan");
+    const http = new Http(accepted(), succeeded());
+    const f = adapterFor(selected, http);
+    const controller = new AbortController();
+    f.materialize.mockImplementationOnce(async () => {
+      if (stop === "cancel") controller.abort();
+      else f.clock.nowMs = f.profile.limits.total_timeout_ms - f.profile.limits.retry_base_delay_ms;
+      throw new DirectMediaMaterializationError("download-timeout");
+    });
+    await expect(f.adapter.generate(request(selected), controller.signal)).rejects.toMatchObject({
+      failure: { code: stop === "cancel" ? "CANCELLED" : "DOWNLOAD_FAILED", retryable: false },
+    });
+    expect(f.materialize).toHaveBeenCalledOnce();
+    expect(f.store.current?.state).toBe("polling");
+    expect(http.requests.map(item => item.method)).toEqual(["POST", "GET"]);
+  });
+
   it("submits the HappyWan text contract with all output controls at the 45-second boundary", async () => {
     const selected = model("happywan");
     const http = new Http(accepted(), succeeded());
@@ -1094,7 +1203,7 @@ it("accepts exactly fifteen measured seconds of canonical Wan3 reference audio",
  await f.adapter.generate(request(selected,{inputs:[a,b]}),new AbortController().signal);expect(http.requests).toHaveLength(2);
 });
 
-it("downloads the requested HappyWan last frame as an image alongside its video", async () => {
+it.each([false, true])("downloads the HappyWan last frame without republishing its video (retry=%s)", async retry => {
   const selected = model("happywan");
   const http = new Http(accepted(), reply({ output: {
     task_id: "provider-video-task", task_status: "SUCCEEDED",
@@ -1102,6 +1211,8 @@ it("downloads the requested HappyWan last frame as an image alongside its video"
   } }));
   const { adapter, materialize } = adapterFor(selected, http);
   const original = materialize.getMockImplementation()!;
+  if (retry) materialize.mockImplementationOnce(original)
+    .mockRejectedValueOnce(new DirectMediaMaterializationError("download-timeout"));
   materialize.mockImplementation(async input => input.expected_kind === "video" ? original(input) :
     directMediaMaterializedResultSchema.parse({
       kind: "image", task_id: TASK_ID, width: 1920, height: 1080, mime_type: "image/jpeg",
@@ -1109,7 +1220,9 @@ it("downloads the requested HappyWan last frame as an image alongside its video"
     }));
   const result = await adapter.generate(request(selected, { parameters: { return_last_frame: true } }), new AbortController().signal);
   expect(result.last_frame?.digest).toBe("c".repeat(64));
-  expect(materialize.mock.calls.map(([input]) => input.expected_kind).sort()).toEqual(["image", "video"]);
+  expect(materialize.mock.calls.map(([input]) => input.expected_kind))
+    .toEqual(retry ? ["video", "image", "image"] : ["video", "image"]);
+  expect(http.requests.map(item => item.method)).toEqual(["POST", "GET"]);
 });
 
 it("preserves mixed HappyWan resource and OSS order and opts into server-side OSS resolution", async () => {
