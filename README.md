@@ -50,7 +50,8 @@ CLI 使用 onePix 本地保存的凭据，任务可沿用全局模型或指定�
 
 | 供应商 | 模型（示例） |
 | --- | --- |
-| 阿里云百炼 | `qwen4-max`、`deepseek-v4.1-flash`、`happywan`、`happywan-prime`、`happywan-prime-us`、`qwen3.8-max`、`wan2.7-image-pro`、`wan2.7-i2v`、`wan2.7-r2v`、`wan2.7-videoedit` |
+| 阿里云百炼 · 千问文本与视觉（OpenAI 兼容 / DashScope） | `qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`qwen3.7-max-2026-06-08`、`qwen-plus`、`qwen3-coder-plus`、`deepseek-v4.1-flash-1214`、`glm-5.4`、`kimi-k3.1-pro`、`MiniMax/MiniMax-M4` |
+| 阿里云百炼多媒体 | `qwen4-max`、`deepseek-v4.1-flash`、`glm-5.4`、`qwen-image-3.0-pro`、`qwen-image-3.0`、`qwen-image-2.1-pro`、`qwen-image-2.1-turbo`、`happywan`、`happywan-prime`、`happywan-prime-us`、`wan3.0-video`、`wan3.0-video-prime`、`wan2.7-image-pro`、`wan2.7-i2v`、`wan2.7-r2v`、`wan2.7-videoedit` |
 | 阿里云百炼 Token Plan（个人版） | `qwen4-max`、`qwen3.8-max`、`qwen3.8-flash`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1017`、`glm-5.4`、`happywan`、`wan3.0-video`、`qwen-image-3.0-pro`、`qwen-audio-3.0-tts-plus`、`qwen-audio-3.0-asr-flash` |
 | 火山方舟 | `doubao-seedream-5-0-260128`、`doubao-seedance-2-0-260128`、文本和视觉接入点 |
 | 火山方舟 Agent Plan（个人版、企业版） | `glm-5.4`、`minimax-m4`、`deepseek-v4.1-flash`、`deepseek-v4.1-flash-1214`、`kimi-k3.1-pro`、`doubao-seed-2.1-pro`、`doubao-seedream-5.5`、`doubao-seedance-2.0`、`doubao-seedance-2.5`、`doubao-seed-tts-2.0`、`doubao-seed-asr-2.0` |
@@ -66,7 +67,6 @@ CLI 使用 onePix 本地保存的凭据，任务可沿用全局模型或指定�
 | 硅基流动 | `fnlp/MOSS-TTSD-v0.5` |
 | Chatterbox | `chatterbox` |
 | AiHubMix、DeepSeek、Groq、Moonshot AI、Pollinations、xAI | 账号可用的文本和视觉模型 |
-| 阿里云通义千问 | `qwen4-max`、`qwen3.8-flash`、`deepseek-v4.1-flash`、`glm-5.4` |
 | AIMLAPI、Cloudflare Workers AI、EvoLink、魔搭 | 按模型 ID 接入的文本和视觉模型 |
 | OpenAI 兼容端点、Ollama、LiteLLM Proxy、OneAPI | 端点已配置的模型 |
 | ComfyUI、RunningHub | 工作流使用的模型 |

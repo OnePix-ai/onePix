@@ -727,14 +727,14 @@ describe("closed special endpoint policies", () => {
     }
   });
 
-  it("exposes Qwen and MiniMax only as official finite origin choices", async () => {
+  it("uses a dedicated workspace policy for Qwen and closed origins for MiniMax", async () => {
     for (const providerId of ["alibaba-qwen", "minimax"] as const) {
       const fixture = await loadFixture(providerId);
       const template = providerTemplateById(providerId);
       expect(template?.editable_fields).toContainEqual({
         kind: "origin",
         name: "origin",
-        options: fixture.authority.template.allowed_origins!,
+        ...(providerId === "alibaba-qwen" ? { endpoint_policy: "bailian-chat" } : { options: fixture.authority.template.allowed_origins! }),
       });
     }
   });

@@ -13,13 +13,12 @@ import {
 } from "@onepix/domain";
 
 import { intendedArtifactSchema, type IntendedArtifact } from "../contracts/media-job.js";
-import { mediaLimits } from "../contracts/policy.js";
 import { FfmpegProbeAdapter, type MediaProcessRunner } from "./probe-adapter.js";
 import {
   MediaProcessSupervisor,
   type MediaProcessBinaryInput,
 } from "./process-supervisor.js";
-import { inspectPng } from "./png-inspection.js";
+import { inspectProviderPng } from "./png-inspection.js";
 import type { VerifiedFfmpegRuntime } from "./runtime-verifier.js";
 import {
   isTaskMediaCandidate,
@@ -380,14 +379,8 @@ function identifyMedia(bytes: Uint8Array): IdentifiedMedia {
   if (isPng(bytes)) {
     const width = readUint32(bytes, 16);
     const height = readUint32(bytes, 20);
-    if (
-      width === undefined ||
-      height === undefined ||
-      width <= 0 ||
-      height <= 0 ||
-      exceedsCanvasPixelLimit(width, height)
-    ) throw new TypeError("PNG header");
-    const decoded = inspectPng(bytes, {
+    if (width === undefined || height === undefined) throw new TypeError("PNG header");
+    const decoded = inspectProviderPng(bytes, {
       height,
       maxBytes: MAX_DIRECT_MEDIA_IMAGE_BYTES,
       width,
@@ -441,6 +434,7 @@ async function verifyImage(
       persisted,
       maxBytes,
       context,
+      "image",
     );
     const stream = oneVideoStream(inspection.probe.streams);
     return Object.freeze({ height: stream.height, kind: "image", mimeType: media.mimeType, width: stream.width });
@@ -464,6 +458,7 @@ async function verifyVideo(
     persisted,
     maxBytes,
     context,
+    "video",
   );
   const formats = inspection.probe.format.format_name.split(",");
   const requiredFormat = media.mimeType === "video/quicktime" ? "mov" : media.mimeType === "video/mp4" ? "mp4" : "webm";
@@ -491,8 +486,12 @@ async function inspect(
   persisted: PersistedCandidate,
   maxBytes: number,
   context: VerifiedLocalMediaOutputContext,
+  kind: "image" | "video",
 ) {
   return new FfmpegProbeAdapter(runner).inspect(candidate.path, {
+    // Still-image pipes have no timeline. Only their decoded dimensions are retained.
+    ...(kind === "image" && { durationFallbackSeconds: 1 }),
+    providerOutput: true,
     binaryInput: processBinaryInput(persisted, maxBytes),
     candidatePath: candidate.path,
     candidateRoot: candidate.root,
@@ -845,13 +844,6 @@ function text(bytes: Uint8Array, offset: number, length: number): string {
 function readUint32(bytes: Uint8Array, offset: number): number | undefined {
   if (bytes.byteLength < offset + 4) return undefined;
   return ((bytes[offset]! << 24) >>> 0) + (bytes[offset + 1]! << 16) + (bytes[offset + 2]! << 8) + bytes[offset + 3]!;
-}
-
-function exceedsCanvasPixelLimit(width: number, height: number): boolean {
-  return (
-    height > mediaLimits.maxCanvasPixels ||
-    width > Math.floor(mediaLimits.maxCanvasPixels / height)
-  );
 }
 
 function hash(bytes: Uint8Array): string {

@@ -36,4 +36,6 @@ To [reference library assets in a conversation](references/requests.md#conversat
 
 For `start`, supply the model selections supported by that pipeline. Use `creation_authorization` when the task requires explicit model or tool call limits.
 
+For image editing, check `production-catalog` with `section` set to `models`. Look for `reference_image` in `image_input_roles` and read the matching route in `production_capabilities` for reference counts, file types and byte limits. Missing metadata means the limit is unknown. Use `image_configuration` for output dimensions.
+
 Report the project or global location, task ID, and completion state. In an open desktop, use **Refresh projects and tasks** in the project sidebar and find the task by its title.

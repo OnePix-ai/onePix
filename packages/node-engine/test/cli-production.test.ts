@@ -3,7 +3,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createAssetBasedInput } from "@onepix/application";
 import { pipelineRequestSchema, templateBundleRefSchema } from "@onepix/domain";
-import { arkAgentPlanPendingModelDescriptor, createProfileFromTemplate } from "@onepix/provider-adapters";
+import { arkAgentPlanPendingModelDescriptor, createDashScopeBindings, createProfileFromTemplate } from "@onepix/provider-adapters";
 import { resolve } from "node:path";
 import { expect, it, vi } from "vitest";
 
@@ -106,6 +106,37 @@ it("describes actual one-click input schemas and projects safe installed model c
   expect(JSON.stringify(models)).not.toMatch(/credential_[a-z0-9]{26}|private\.invalid/u);
   expect(release).toHaveBeenCalledOnce();
   expect(ffmpeg).not.toHaveBeenCalled();
+});
+
+it("reports registered image reference roles and limits without guessing from model names", async () => {
+  const image = { ...selection, provider_id: "dashscope", model_id: "qwen-image-2.1-pro" };
+  const profile = createProfileFromTemplate({ alias: "Bailian", template_id: "dashscope-media", profile_id: image.profile_id });
+  const model = profile.models.find(entry => entry.model_id === image.model_id)!;
+  const binding = createDashScopeBindings({ ...profile, models: [model] })[0]!;
+  const { api, lease } = fixture(image);
+  Object.assign(lease.catalog[0]!, { model });
+  const production = {
+    capability: "image", model_id: image.model_id, model_version: model.version, adapter: model.adapter,
+    schema_version: 1, mapping_version: "production-routes-1",
+    routes: [{ id: "reference-image", subjects: ["scene"],
+      inputs: [{ role: "reference_image", min: 0, max: 10, media_types: ["image/png"], max_bytes: 10485760, streaming: false }],
+      max_total_bytes: 31457280, reference_derivation: true, lip_sync: "none", duration_seconds: [] }],
+  };
+  const roles = vi.fn(() => binding.protocol.input_roles);
+  const descriptors = vi.fn(() => production);
+  Object.assign(lease, { imageInputRoles: roles, productionCapabilities: descriptors });
+  const read = async () => (await api.catalog({ ...page, section: "models" })).value.items[0];
+  expect(await read()).toMatchObject({
+    selection: image, capabilities: ["image"], image_input_roles: ["reference_image"],
+    production_capabilities: [production], parameter_schema: model.parameter_schema,
+  });
+  expect(roles).toHaveBeenCalledWith(image);
+  expect(descriptors).toHaveBeenCalledWith(image, "image");
+  roles.mockImplementation(() => { throw new Error("Unavailable"); });
+  descriptors.mockImplementation(() => { throw new Error("Unavailable"); });
+  const unavailable = await read();
+  expect(unavailable).not.toHaveProperty("image_input_roles");
+  expect(unavailable).not.toHaveProperty("production_capabilities");
 });
 
 it("exposes a previously pending Agent Plan DeepSeek 1214 as text and vision in the CLI model catalog", async () => {
@@ -216,6 +247,22 @@ it("leaves a foreign reference unread and reports safe setup diagnostics", async
   ]) } });
   expect(JSON.stringify(result)).not.toContain("private");
   expect(stream).not.toHaveBeenCalled();
+});
+
+it("advertises URL-only Wan 3 sources and preflights them without reading the URL", async () => {
+  const target = {...selection, provider_id:"dashscope",model_id:"wan3.0-video"};
+  const {api, options, request, stream} = fixture(target);
+  const media_roles = ["first_frame","reference_video","file","link"];
+  Object.assign(options.host.providerHost, { listImageToVideoCapabilities: async () => [{ selection:target,source:"direct",media_roles }] });
+  const {value} = await api.catalog({...page,section:"models"});
+  expect(value.items[0]).toMatchObject({media_roles});
+  const input = {...request.input.input, images:[],prompt:"",media:[{kind:"link",url:"https://example.org/news"}]};
+  expect(await api.preflight({...request,input:{...request.input,input}})).toMatchObject({status:"ready",value:{issues:[]}});
+  expect(stream).not.toHaveBeenCalled();
+  const local = {...input, media:[{kind:"reference_audio",resource:reference}]};
+  expect(await api.preflight({...request,input:{...request.input,input:local}})).toMatchObject({
+    status:"failed",value:{issues:expect.arrayContaining([expect.objectContaining({code:"AUDIO_URL_REQUIRED"})])},
+  });
 });
 
 it("preflights HappyWan ordered source types and URLs without fetching a remote reference", async () => {

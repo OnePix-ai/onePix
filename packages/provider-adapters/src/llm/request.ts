@@ -1,7 +1,8 @@
 import { TextGenerationImagesUnavailableError, type TextExecutionConfigV1 } from "@onepix/model-ports";
 import { encodeProviderTextBody, MAX_MULTIMODAL_GENERATION_BODY_BYTES } from "../http/text-request-body.js";
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
-import { chatCompletionBody, usesOfficialOpenAiChat } from "./chat-completion-body.js";
+import { dashScopeChatContract, dashScopeChatTarget, hasBailianWorkspace, usesDashScopeChat } from "./bailian.js";
+import { chatCompletionBody, usesOfficialOpenAiChat, type ChatContract } from "./chat-completion-body.js";
 import { jsonObjectProbeBody, visionProbeBody } from "../capabilities/probe-contract.js";
 import { resolveTextExecutionReasoning, textJsonExecutionAllowed } from "../capabilities/evidence.js";
 import type {
@@ -38,6 +39,17 @@ interface LlmRequestAuthority {
   readonly model: ModelDescriptor;
   readonly profile: SafeProviderProfileV4;
   readonly request: TextGenerationRequest;
+}
+
+function chatRoute(binding: LlmProtocolBinding, profile: SafeProviderProfileV4, model: ModelDescriptor, withImages: boolean):
+  { contract: ChatContract; target: URL } {
+  if (usesDashScopeChat(profile)) {
+    const contract = dashScopeChatContract(model, withImages);
+    return { contract, target: dashScopeChatTarget(profile, contract) };
+  }
+  const contract = usesOfficialOpenAiChat(profile) ? "openai"
+    : profile.template_id === "alibaba-qwen" ? "bailian-openai" : "chat-completions";
+  return { contract, target: codecFor(binding).chatTarget(profile) };
 }
 
 export function buildLlmChatRequest(
@@ -98,8 +110,10 @@ function buildLlmChatRequestWithMode(
     const deadline = snapshotDeadline(deadlineValue);
     const common = buildRequestCommon(authority.binding, authority.profile, deadline);
     const { model, profile, request } = authority;
+    const { contract, target } = chatRoute(authority.binding, profile, model, imageUrls !== undefined);
+    const native = usesDashScopeChat(profile);
     const body = encodeProviderTextBody(chatCompletionBody({
-      contract: usesOfficialOpenAiChat(profile) ? "openai" : "chat-completions",
+      contract,
       modelId: model.model_id,
       prompt: request.prompt,
       ...(imageUrls === undefined ? {} : { imageUrls }),
@@ -118,15 +132,14 @@ function buildLlmChatRequestWithMode(
       headers: Object.freeze({
         accept: stream ? "text/event-stream" : "application/json",
         "content-type": "application/json",
+        ...(native && stream && { "x-dashscope-sse": "enable" }),
       }),
       method: "POST" as const,
       operation: "non-idempotent-submit" as const,
-      ...(imageUrls !== undefined || authority.binding.redirect_policy === "reject"
+      ...(native || imageUrls !== undefined || authority.binding.redirect_policy === "reject"
         ? { redirectPolicy: "reject" as const }
         : {}),
-      target: codecFor(authority.binding).chatTarget(
-        authority.profile,
-      ),
+      target,
     });
   } catch (error) {
     if (error instanceof TextGenerationImagesUnavailableError) throw error;
@@ -143,8 +156,16 @@ export function buildLlmModelsRequest(
     const binding = pinLlmBinding(bindingValue);
     const profile = pinLlmProfile(profileValue);
     assertBindingMatchesProfile(binding, profile);
-    if (binding.models_path === null) throw invalidChatRequest();
     const deadline = snapshotDeadline(deadlineValue);
+    if (hasBailianWorkspace(profile)) {
+      return Object.freeze({
+        ...buildRequestCommon(binding, profile, deadline),
+        headers: Object.freeze({ accept: "application/json" }),
+        method: "GET" as const, operation: "read" as const, redirectPolicy: "reject" as const,
+        origin: profile.endpoint.origin, path: "/api/v1/models", query: Object.freeze({ page_size: "1" }),
+      });
+    }
+    if (binding.models_path === null) throw invalidChatRequest();
     return Object.freeze({
       ...buildRequestCommon(binding, profile, deadline),
       headers: Object.freeze({ accept: "application/json" }),
@@ -239,7 +260,7 @@ function assertBindingProfileAuthority(
     binding.template_version !== profile.template_version ||
     (binding.template_id !== "openai-compatible" &&
       binding.provider_id !== profile.provider_id) ||
-    profile.config.base_path !== binding.base_path ||
+    (profile.config.base_path !== binding.base_path && !usesDashScopeChat(profile)) ||
     !endpointMatchesPolicy(profile, binding.endpoint_policy)
   ) {
     throw invalidChatRequest();
@@ -406,7 +427,7 @@ export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding,
   const model = models[0];
   if (!model || models.length !== 1 || model.provider_id !== profile.provider_id || model.adapter.id !== profile.adapter.id || model.adapter.version !== profile.adapter.version) throw invalidChatRequest();
   const reasoning = resolveTextReasoning(model, executionConfig?.reasoning, "chat-completions", "json", executionConfig?.max_output_tokens ?? 32768, profile);
-  const contract = usesOfficialOpenAiChat(profile) ? "openai" : "chat-completions";
+  const { contract, target } = chatRoute(binding, profile, model, typeof challenge !== "string");
   return Object.freeze({
     ...buildRequestCommon(binding, profile, snapshotDeadline(deadlineValue)),
     body: typeof challenge === "string"
@@ -414,6 +435,6 @@ export function buildLlmJsonObjectProbeRequest(bindingValue: LlmProtocolBinding,
       : visionProbeBody(modelId, challenge.imageUrl, contract, executionConfig, reasoning.parameters),
     headers: Object.freeze({ accept: "application/json", "content-type": "application/json" }),
     method: "POST" as const, operation: "non-idempotent-submit" as const, redirectPolicy: "reject" as const,
-    target: codecFor(binding).chatTarget(profile),
+    target,
   });
 }

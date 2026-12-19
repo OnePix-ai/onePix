@@ -564,6 +564,28 @@ describe("FfmpegMediaExecutor", () => {
     expect(ports.artifacts.put).not.toHaveBeenCalled();
   }, 120_000);
 
+  it("allows 4K only when measuring provider video output, without relaxing ordinary probes", async () => {
+    const bytes = Buffer.from("probeable");
+    const media = artifact("art_01k00000000000000000000003", "video", bytes);
+    const ports = memoryPorts([[media, bytes]]);
+    const executor = new FfmpegMediaExecutor({
+      artifactStore: ports.artifacts, inputBytes: ports.inputs, runtime: {} as VerifiedFfmpegRuntime,
+      supervisorFactory: () => ({ run: async () => ({
+        exitCode: 0, ok: true, stderr: "", stdout: JSON.stringify({
+          format: { duration: "5", format_name: "mov,mp4" },
+          streams: [{ index: 0, codec_type: "video", codec_name: "hevc", pix_fmt: "yuv420p10le", width: 4096, height: 2160 }],
+        }),
+      }) }),
+      utilityRoot: await utilityRoot(),
+    });
+    const job = { kind: "probe", operation: "collect_stable_probe", media } as const;
+    const context = { correlationId, taskId, signal: new AbortController().signal };
+    await expect(executor.execute(job, context)).rejects.toMatchObject({ diagnostic: { code: "MEDIA_INPUT_INVALID" } });
+    await expect(executor.execute({ ...job, inspection: "provider-output" }, context)).resolves.toMatchObject({
+      kind: "probe", probe: { streams: [{ codec_name: "hevc", width: 4096, height: 2160 }] },
+    });
+  });
+
   it("uses a direct-child candidate root for every supervised process", async () => {
     const root = await utilityRoot();
     const bytes = Buffer.from("not-media");

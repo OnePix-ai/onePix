@@ -53,6 +53,7 @@ export const PROVIDER_CORE_PROVIDER_SOURCE_ALLOWLIST = Object.freeze([
   "packages/provider-adapters/src/internal/provider-http-transport-test-seam.ts",
   "packages/provider-adapters/src/internal/test-only-provider-http-grant.ts",
   "packages/provider-adapters/src/llm/adapter.ts",
+  "packages/provider-adapters/src/llm/bailian.ts",
   "packages/provider-adapters/src/llm/binding.ts",
   "packages/provider-adapters/src/llm/catalog-modalities.ts",
   "packages/provider-adapters/src/llm/catalog.ts",

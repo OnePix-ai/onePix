@@ -12,7 +12,7 @@ import {
 } from "../src/index.js";
 
 describe("Token Plan media parameter authority", () => {
-  it("uses HappyWan's native defaults and the same parameter contract for standard and Prime models", () => {
+  it("keeps 4K HDR exclusive to the Bailian HappyWan Prime model", () => {
     const authority = tokenPlanVideoParameterValidator("happywan");
     expect(authority.protocol).toBe("dashscope-video-happywan");
     expect(authority.input_roles).toEqual(["first_frame", "last_frame", "reference_image", "reference_video", "reference_audio"]);
@@ -20,11 +20,15 @@ describe("Token Plan media parameter authority", () => {
       audio: true, duration: -1, output_format: "mp4", ratio: "adaptive",
       reference_task_type: "auto", resolution: "1080P", return_last_frame: false, watermark: false,
     };
-    for (const id of ["happywan", "happywan-prime", "happywan-prime-us"]) {
+    for (const id of ["happywan", "happywan-prime-us"]) {
       const validator = dashScopeVideoParameterValidator(id);
       expect(validator?.parse({})).toEqual(defaults);
       expect(validator?.parameter_schema).toEqual(authority.parameters.parameter_schema);
     }
+    expect(dashScopeVideoParameterValidator("happywan-prime")?.parse({})).toEqual({ ...defaults, dynamic_range: "sdr" });
+    const hdr = { resolution: "4K", ratio: "UHD", dynamic_range: "hdr" };
+    expect(dashScopeVideoParameterValidator("happywan-prime")?.parse(hdr)).toMatchObject(hdr);
+    expect(() => authority.parameters.parse(hdr)).toThrow();
     expect(authority.parameters.parse({ duration: 45, resolution: "480P", ratio: "21:9", output_format: "mov" }))
       .toMatchObject({ duration: 45, resolution: "480P", ratio: "21:9", output_format: "mov" });
     for (const invalid of [{ duration: 0 }, { duration: 1 }, { duration: 46 }, { duration: 2.5 }, { prompt_extend: true }, { negative_prompt: "old" }]) {

@@ -1,5 +1,6 @@
 import {
   credentialRefSchema,
+  isBailianChatOrigin,
   isBailianMediaOrigin,
   isProviderModelAvailableForScope,
   isModelCapabilityCandidate,
@@ -460,7 +461,7 @@ implements PersistentProviderSettingsServiceContract {
         ...(command.endpoint === undefined ? {} : { endpoint: command.endpoint }),
         ...(command.limits === undefined ? {} : { limits: command.limits }),
         ...((command.model_ids !== undefined || (providerTemplateHasEditableModelList(template) &&
-          template.model_catalog?.descriptor_source !== "pinned" && template.template_id !== "openai-image"))
+          template.model_catalog?.descriptor_source !== "pinned" && template.template_id !== "openai-image" && template.template_id !== "alibaba-qwen"))
           ? { model_ids: command.model_ids ?? [] }
           : {}),
         ...(command.model_settings === undefined ? {} : { model_settings: command.model_settings }),
@@ -1174,8 +1175,9 @@ function replaceEndpointOrigin(
   origin: string,
   template: ProviderTemplate,
 ): SafeProviderProfileV4["endpoint"] {
-  if (template.editable_fields.some(field => field.kind === "origin" && field.endpoint_policy === "bailian-media")) {
-    if (!isBailianMediaOrigin(origin)) throw new TypeError("Invalid Bailian workspace endpoint");
+  const chat = template.editable_fields.some(field => field.kind === "origin" && field.endpoint_policy === "bailian-chat");
+  if (chat || template.editable_fields.some(field => field.kind === "origin" && field.endpoint_policy === "bailian-media")) {
+    if (!(chat ? isBailianChatOrigin(origin) : isBailianMediaOrigin(origin))) throw new TypeError("Invalid Bailian workspace endpoint");
     return { kind: "https", origin, proxy: endpoint.proxy };
   }
   const suffixPolicy = singleLabelHttpsSuffixPolicy(template);

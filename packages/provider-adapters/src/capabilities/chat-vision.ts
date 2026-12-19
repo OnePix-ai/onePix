@@ -22,7 +22,7 @@ const imageChatIds = [
   /^qwen(?:3\.[56]|4)-(?:\d+b(?:-a\d+b)?)(?:-instruct)?(?::[\w.-]+)?$/u,
 ];
 
-function reviewedImageChat(id: string): boolean {
+export function reviewedImageChat(id: string): boolean {
   if (/^(?:@cf\/)?minimax\/m(?:4|3(?:\.1)?(?:-flash)?)$/iu.test(id)) return true;
   const name = openAiBaseModelId(id.toLowerCase())
     .replace(/^@(?:cf|hf)\//u, "")

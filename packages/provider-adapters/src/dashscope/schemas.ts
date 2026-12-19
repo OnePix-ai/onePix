@@ -9,7 +9,9 @@ import {
   type DirectMediaParameterValidator,
 } from "../direct-media/parameters.js";
 import { parseAssistantJsonText } from "../core/provider-json.js";
-import { happyWanVideoParameters, isHappyWanModelId } from "./happywan.js";
+import { happyWanPrimeVideoParameters, happyWanVideoParameters, isHappyWanModelId } from "./happywan.js";
+import { canonicalProviderJson } from "../core/canonical-json.js";
+import type { ModelDescriptor } from "@onepix/model-ports";
 
 const MAX_PROVIDER_JSON_BYTES = 1024 * 1024;
 const MAX_PROVIDER_JSON_DEPTH = 64;
@@ -43,6 +45,7 @@ const defaultVisionParameters = createDirectMediaParameterValidator({});
 // https://help.aliyun.com/zh/model-studio/deepseek-api
 export const dashScopeVisionModels = Object.freeze([
   ...dashScopeQwenVideoModelIds.map(id => ({ id, video: true })),
+  { id: "glm-5.4", video: false }, { id: "deepseek-v4.1-flash-1214", video: false },
   { id: "deepseek-v4.1-flash", video: false }, { id: "deepseek-v4.1-flash-1017", video: false },
   { id: "kimi-k3.1-pro", video: false }, { id: "kimi-k3", video: false },
   { id: "kimi-k2.7-code", video: true }, { id: "kimi-k2.6", video: true }, { id: "kimi-k2.5", video: true },
@@ -61,6 +64,41 @@ const dashScopeWan27ImageParameters = createDirectMediaParameterValidator({
   watermark: { default: false, kind: "boolean" },
 });
 
+// https://docs.bailian.console.aliyun.com/zh/model-studio/qwen-image-generation-and-editing-api-reference
+export const dashScopeQwenImageDimensions = Object.freeze({
+  ...dashScopeWan27ImageDimensions,
+  min_pixels: 512 ** 2,
+});
+export const dashScopeQwenImageMaxBytes = 10 * 1024 ** 2;
+const qwenImageFields = {
+  enable_thinking: { default: true, kind: "boolean" },
+  prompt_extend: { default: true, kind: "boolean" },
+  prompt_extend_mode: { default: "direct", kind: "enum", values: ["direct", "agent"] },
+  seed: { kind: "integer", maximum: 2_147_483_647, minimum: 0 },
+  watermark: { default: false, kind: "boolean" },
+} as const;
+const qwenImage21 = Object.freeze({ maxReferences: 10, parameters: createDirectMediaParameterValidator(qwenImageFields) });
+const qwenImage30 = Object.freeze({
+  maxReferences: 3,
+  parameters: createDirectMediaParameterValidator({
+    ...qwenImageFields,
+    negative_prompt: { kind: "string", maximum_length: 20_000, minimum_length: 0 },
+  }),
+});
+const qwenImages = new Map<string, typeof qwenImage21 | typeof qwenImage30>([
+  ["qwen-image-3.0-pro", qwenImage30],
+  ["qwen-image-3.0", qwenImage30],
+  ["qwen-image-2.1-pro", qwenImage21],
+  ["qwen-image-2.1-turbo", qwenImage21],
+]);
+export const dashScopeQwenImageIds = Object.freeze([...qwenImages.keys()]);
+export function dashScopeQwenImage(modelId: string) {
+  return qwenImages.get(modelId);
+}
+export function dashScopeImageModelVersion(modelId: string): string {
+  return qwenImages.has(modelId) ? "provider-managed" : "2026-01-01";
+}
+
 export function dashScopeImageParameterValidator(
   modelId: string,
 ): DirectMediaParameterValidator | undefined {
@@ -68,7 +106,7 @@ export function dashScopeImageParameterValidator(
     case "wan2.6-t2i": return dashScopeLegacyImageParameters;
     case "wan2.7-image":
     case "wan2.7-image-pro": return dashScopeWan27ImageParameters;
-    default: return undefined;
+    default: return dashScopeQwenImage(modelId)?.parameters;
   }
 }
 
@@ -123,11 +161,28 @@ const wan27VideoEditParameters = createDirectMediaParameterValidator({
   watermark: { default: false, kind: "boolean" },
 });
 
+const wan3VideoParameters = createDirectMediaParameterValidator({
+  audio: { default: true, kind: "boolean" },
+  duration: { default: 5, kind: "enum", values: [-1, ...Array.from({ length: 29 }, (_, i) => i + 2)] },
+  prompt_extend: { default: true, kind: "boolean" },
+  ratio: { default: "adaptive", kind: "enum", values: ["adaptive", "21:9", ...VIDEO_RATIOS] },
+  resolution: { default: "1080P", kind: "enum", values: ["480P", "720P", "1080P"] },
+  seed: { kind: "integer", minimum: -1, maximum: 2_147_483_647 },
+  watermark: { default: false, kind: "boolean" },
+});
+
 export function dashScopeVideoParameterValidator(
-  modelId: string,
+  modelId: string, pinnedSchema?: ModelDescriptor["parameter_schema"],
 ): DirectMediaParameterValidator | undefined {
+  if (modelId === "happywan-prime") {
+    // Existing accepted jobs are bound to the original schema digest.
+    return pinnedSchema && canonicalProviderJson(pinnedSchema) === canonicalProviderJson(happyWanVideoParameters.parameter_schema)
+      ? happyWanVideoParameters : happyWanPrimeVideoParameters;
+  }
   if (isHappyWanModelId(modelId)) return happyWanVideoParameters;
   switch (modelId) {
+    case "wan3.0-video":
+    case "wan3.0-video-prime": return wan3VideoParameters;
     case "wan2.6-i2v": return legacyVideoParameters;
     case "wan2.7-i2v":
     case "wan2.7-i2v-2026-04-25": return wan27I2vParameters;
@@ -231,15 +286,16 @@ export const dashScopeImageSyncResponseSchema = z.object({
   }),
 });
 
+const qwenImageChoices = z.array(imageChoiceSchema.extend({
+  message: imageChoiceSchema.shape.message.extend({
+    content: z.array(imageContentSchema.extend({ type: z.literal("image").optional() })).length(1),
+  }),
+})).length(1);
 export const dashScopeQwenImageSyncResponseSchema = z.object({
   ...imageEnvelope,
   output: z.object({
     ...noImageFailure,
-    choices: z.array(imageChoiceSchema.extend({
-      message: imageChoiceSchema.shape.message.extend({
-        content: z.array(imageContentSchema.extend({ type: z.literal("image").optional() })).length(1),
-      }),
-    })).length(1),
+    choices: qwenImageChoices,
   }),
 });
 
@@ -249,7 +305,8 @@ export const dashScopeImageAsyncAcceptedResponseSchema = z.object({
   output: z.object({ ...noImageFailure, task_id: imageTaskId, task_status: z.literal("PENDING") }),
 });
 
-export const dashScopeImageAsyncPollResponseSchema = z.object({
+// Qwen signals completion by task_status. Wan also requires finished=true.
+const imageAsyncPollResponse = (qwen: boolean) => z.object({
   ...imageEnvelope,
   output: z.discriminatedUnion("task_status", [
     z.object({
@@ -258,7 +315,8 @@ export const dashScopeImageAsyncPollResponseSchema = z.object({
     }),
     z.object({
       ...noImageFailure,
-      choices: z.array(imageChoiceSchema).length(1), finished: z.literal(true),
+      choices: qwen ? qwenImageChoices : z.array(imageChoiceSchema).length(1),
+      finished: qwen ? z.literal(true).optional() : z.literal(true),
       task_id: imageTaskId, task_status: z.literal("SUCCEEDED"),
     }),
     z.object({
@@ -268,6 +326,9 @@ export const dashScopeImageAsyncPollResponseSchema = z.object({
     z.object({ task_id: imageTaskId, task_status: z.enum(["CANCELED", "UNKNOWN"]) }),
   ]),
 });
+
+export const dashScopeImageAsyncPollResponseSchema = imageAsyncPollResponse(false);
+export const dashScopeQwenImageAsyncPollResponseSchema = imageAsyncPollResponse(true);
 
 export const dashScopeImageCancelResponseSchema = z.object({
   model: z.unknown().optional(),

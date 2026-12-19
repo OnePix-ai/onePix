@@ -164,6 +164,24 @@ function workflowCatalog(
 }
 
 describe("Image-to-Video capability catalog", () => {
+  it.each([["cn-beijing",true],["ap-southeast-1",true],["us-east-1",false]] as const)(
+    "advertises Wan 3 file and link roles independently of regional uploads in %s", (region, local) => {
+      const model = {...i2vModel,model_id:"wan3.0-video-prime"};
+      const value = registry();
+      const scoped: ProviderRegistrySnapshot = {
+        ...value, catalog:[{alias:"Bailian",model,profile_id:PROFILE_A}],
+        snapshot:{...snapshot,profiles:[{...snapshot.profiles[0]!,endpoint:{kind:"https",origin:`https://ws-prod.${region}.maas.aliyuncs.com`,proxy:null}}]},
+        videoInputRoles:()=>["first_frame","last_frame","reference_image","reference_video","reference_audio"],
+      };
+      expect(createImageToVideoCapabilityCatalog(scoped)[0]).toMatchObject({
+        media_roles:["first_frame","last_frame","reference_image","reference_video","reference_audio","file","link"],
+        local_audio_upload:local,local_video_upload:local,
+      });
+      expect(createImageToVideoCapabilityCatalog(scoped,undefined,true)[0]).toMatchObject({
+        local_audio_upload:local,local_video_upload:true,local_video_max_bytes:100*1024*1024,
+      });
+    },
+  );
   it("retains two same-provider aliases and profile identities", () => {
     const value = registry();
     const configured = {

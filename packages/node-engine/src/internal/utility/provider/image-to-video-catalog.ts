@@ -1,4 +1,4 @@
-import { isHappyWanSelection, videoSourceRolesForSelection, videoSourceImportPolicy, videoSourceImportPurpose } from "@onepix/domain";
+import { isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, videoSourceImportPolicy, videoSourceImportPurpose } from "@onepix/domain";
 import {
   imageToVideoCapabilityEntrySchema,
   type ImageToVideoCapabilityEntry,
@@ -56,7 +56,7 @@ export function createImageToVideoCapabilityCatalog(
       throw error;
     }
     const expectedRoles = videoSourceRolesForSelection(selection);
-    const orderedMedia = expectedRoles.length > 0 && expectedRoles.every(role => roles.includes(role));
+    const orderedMedia = expectedRoles.length > 0 && expectedRoles.every(role => role === "file" || role === "link" || roles.includes(role));
     if (!orderedMedia && !isFirstFrameImageToVideoRoles(roles)) {
       if (!roles.includes("first_frame")) continue;
       // Mixed input roles are usable only when the provider declares a route
@@ -69,11 +69,12 @@ export function createImageToVideoCapabilityCatalog(
       )) continue;
     }
     const profile = registry.snapshot.profiles.find(item => item.profile_id === profile_id);
-    const nativeUpload = isHappyWanSelection(selection) && model.provider_id === "dashscope" && profile?.endpoint.kind === "https" &&
+    const nativeUpload = (isHappyWanSelection(selection) || isDashScopeWan3Selection(selection)) && model.provider_id === "dashscope" && profile?.endpoint.kind === "https" &&
       supportsHappyWanLocalUpload(profile.endpoint.origin);
     entries.push(parseEntry({
       ...(orderedMedia ? {
         media_roles: expectedRoles,
+        ...(isDashScopeWan3Selection(selection) ? {local_audio_upload: nativeUpload} : {}),
         local_video_upload: nativeUpload || temporaryVideoHostingEnabled,
         ...(nativeUpload || temporaryVideoHostingEnabled ? {local_video_max_bytes: videoSourceImportPolicy(videoSourceImportPurpose(selection, "video")!, "video")!.maxBytes} : {}),
         ...(!isHappyWanSelection(selection) ? {parameter_options: videoParameterOptions(model.parameter_schema)} : {}),
@@ -120,7 +121,7 @@ function videoParameterOptions(schema: Record<string, unknown>): NonNullable<Ima
           value.maximum >= value.minimum && value.maximum - value.minimum < 90) {
         options.duration = Array.from({length:value.maximum-value.minimum+1}, (_,index) => value.minimum+index);
       }
-    } else if ((key === "generate_audio" || key === "audio" || key === "watermark") && value.type === "boolean") options[key] = [true,false];
+    } else if ((key === "generate_audio" || key === "prompt_extend" || key === "audio" || key === "watermark") && value.type === "boolean") options[key] = [true,false];
     else if ((key === "ratio" || key === "resolution" || key === "audio_setting") && Array.isArray(value.enum) &&
         value.enum.every((option: unknown) => typeof option === "string" && option.length <= 24)) options[key] = value.enum;
   }

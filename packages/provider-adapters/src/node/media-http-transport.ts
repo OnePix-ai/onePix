@@ -1,4 +1,4 @@
-import { happyWanLocalMedia, isHappyWanSelection, videoSourceRolesForSelection, videoGenerationMediaUrlSchema } from "@onepix/domain";
+import { happyWanLocalMedia, isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, videoGenerationMediaUrlSchema } from "@onepix/domain";
 import { createBeaconUploader } from "./beacon-video-upload.js";
 import { consumeHappyWanPolicyUpload } from "../internal/happywan-upload-authority.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -502,7 +502,7 @@ function snapshotMediaRequest(
       credential?.placements.length === 1 && credential.placements[0]?.kind === "bearer";
     const bailianRoute = candidate.path === "/api/v1/services/aigc/video-generation/video-synthesis" &&
       ((provider === "dashscope" && typeof candidate.origin === "string" &&
-        (bailianWorkspaceRegion(candidate.origin) !== undefined || (!isHappyWanSelection(selection) && candidate.origin === "https://dashscope.aliyuncs.com"))) ||
+        (bailianWorkspaceRegion(candidate.origin) !== undefined || (!isHappyWanSelection(selection) && !isDashScopeWan3Selection(selection) && candidate.origin === "https://dashscope.aliyuncs.com"))) ||
        (provider === "aliyun-token-plan" && candidate.origin === "https://token-plan.cn-beijing.maas.aliyuncs.com"));
     const arkRoute = candidate.origin === "https://ark.cn-beijing.volces.com" &&
       ((provider === "volcengine-ark" && candidate.path === "/api/v3/contents/generations/tasks") ||
@@ -543,7 +543,8 @@ function snapshotMediaRequest(
     if (multipartValue === undefined) {
       const encodedJson = encodeMediaJson(
         mediaControl ? json : request.json,
-        mediaControl && isHappyWanSelection(selection) ? {...limits, maxDataUrlDecodedBytes:happyWanLocalMedia.image.maxBytes} : limits,
+        mediaControl && isHappyWanSelection(selection) ? {...limits, maxDataUrlDecodedBytes:happyWanLocalMedia.image.maxBytes}
+          : mediaControl && isDashScopeWan3Selection(selection) ? {...limits, maxDataUrlDecodedBytes:20 * 1024 * 1024} : limits,
         preparedKlingJson !== undefined,
       );
       if (encodedJson.body instanceof Uint8Array) {
@@ -587,9 +588,13 @@ function bailianMediaControl(
     if (videoEdit && type === "first_clip" || selection.model_id.startsWith("wan2.7-r2v") && type === "reference_audio") throw configInvalid();
     const role = type === "video" && videoEdit ? "first_clip" : type;
     if (typeof role !== "string" || typeof type !== "string" || !allowed.includes(role) || typeof url !== "string") throw configInvalid();
+    if (role === "link" && !/^https?:\/\//iu.test(url)) throw configInvalid();
     if (url.startsWith("data:")) {
-      if (role === "reference_video" || role === "first_clip") throw configInvalid();
-      if (happyWan) {
+      if (role === "file" || role === "reference_video" || role === "first_clip") throw configInvalid();
+      if (isDashScopeWan3Selection(selection)) {
+        if (role === "reference_audio" || !/^data:image\/(?:jpeg|png|webp|bmp);base64,/u.test(url)) throw configInvalid();
+        assertDataUrl(url, 20 * 1024 * 1024);
+      } else if (happyWan) {
         const kind = role === "reference_audio" ? "audio" : "image";
         if (!(happyWanLocalMedia[kind].mediaTypes as readonly string[]).includes(url.slice(5, url.indexOf(";")))) throw configInvalid();
         assertDataUrl(url, happyWanLocalMedia[kind].maxBytes);

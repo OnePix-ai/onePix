@@ -1,4 +1,4 @@
-import { isHappyWanSelection, videoSourceRolesForSelection, reportedModelIdSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
+import { isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, reportedModelIdSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import {
@@ -66,14 +66,15 @@ export const videoGenerationRequestSchema = z.object({
   width: dimensionSchema,
 }).strict().superRefine((request, context) => {
   const happyWan = isHappyWanSelection(request.selection);
+  const wan3 = isDashScopeWan3Selection(request.selection);
   const inputs = request.source_media ?? request.inputs;
   const allowedRoles: readonly string[] = videoSourceRolesForSelection(request.selection);
   if (request.source_media && (!allowedRoles.length || request.inputs.length || request.source_media.some(item => !allowedRoles.includes(item.kind)))) {
     context.addIssue({ code: "custom", path: ["source_media"], message: "Unsupported or ambiguous video source list" });
   }
   if ((!happyWan && inputs.length > 50) ||
-      (happyWan ? Array.from(request.prompt).length > 25_000 : request.prompt.length > maxPromptCharacters) ||
-      (!request.prompt.length && (!happyWan || !inputs.length))) {
+      (happyWan || wan3 ? Array.from(request.prompt).length : request.prompt.length) > (happyWan ? 25_000 : maxPromptCharacters) ||
+      (!request.prompt.length && (!(happyWan || wan3) || !inputs.length))) {
     context.addIssue({ code: "custom", message: "Invalid video prompt or media count" });
   }
   if (request.inputs.some(input => input.kind === "driving_audio") &&

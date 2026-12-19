@@ -112,7 +112,513 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "capabilities": [
           "text",
         ],
-        "model_id": "replace-with-provider-model-id",
+        "model_id": "qwen-plus",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.8-max",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-plus-2026-02-15",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen4-max",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen4-35b-a3b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.8-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.8-max-0902",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.8-27b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.7-max-2026-06-08",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.7-plus",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.7-plus-2026-05-26",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.7-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.7-flash-2026-07-15",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.6-plus",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.6-plus-2026-04-02",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.6-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.6-flash-2026-04-16",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.6-27b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.6-35b-a3b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-plus",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-plus-2026-04-20",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-flash-2026-02-23",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-397b-a17b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-122b-a10b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-35b-a3b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3.5-27b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3-vl-plus",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "qwen3-vl-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen3.8-2.4t-a95b",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen3.7-max",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen3.7-max-2026-05-20",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen3-max",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen-max",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen3-coder-plus",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "qwen3-coder-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "deepseek-v4.1-flash",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "deepseek-v4.1-flash-1214",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "deepseek-v4.1-flash-1017",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-pro",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-pro-0813",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "deepseek-v4-flash-0731",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "kimi-k3.1-pro",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "kimi-k3",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "kimi-k2.7-code",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "kimi-k2.6",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "kimi-k2.5",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "glm-5.4",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "glm-5.3",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "glm-5.2",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+        ],
+        "model_id": "glm-5.1",
+        "provider_id": "alibaba-qwen",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "MiniMax/MiniMax-M4",
         "provider_id": "alibaba-qwen",
         "verified": true,
         "version": "provider-managed",
@@ -459,6 +965,15 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "capabilities": [
           "vision",
         ],
+        "model_id": "qwen3.7-max-2026-06-08",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-06-08",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
         "model_id": "qwen3.7-plus",
         "provider_id": "dashscope",
         "verified": true,
@@ -639,6 +1154,24 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "capabilities": [
           "vision",
         ],
+        "model_id": "glm-5.4",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
+        "model_id": "deepseek-v4.1-flash-1214",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "vision",
+        ],
         "model_id": "deepseek-v4.1-flash",
         "provider_id": "dashscope",
         "verified": true,
@@ -727,6 +1260,42 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "image",
+        ],
+        "model_id": "qwen-image-3.0-pro",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "qwen-image-3.0",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "qwen-image-2.1-pro",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "image",
+        ],
+        "model_id": "qwen-image-2.1-turbo",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
           "video",
         ],
         "model_id": "wan2.6-i2v",
@@ -796,6 +1365,24 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "provider_id": "dashscope",
         "verified": true,
         "version": "2026-01-01",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan3.0-video",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "wan3.0-video-prime",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
       },
       {
         "capabilities": [
@@ -1797,6 +2384,16 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "provider_id": "volcengine-agent-plan",
         "verified": true,
         "version": "2026-10-27",
+      },
+      {
+        "capabilities": [
+          "text",
+          "vision",
+        ],
+        "model_id": "deepseek-v4.1-flash-1214",
+        "provider_id": "volcengine-agent-plan",
+        "verified": true,
+        "version": "2026-12-15",
       },
       {
         "capabilities": [

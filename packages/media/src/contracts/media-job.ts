@@ -214,11 +214,13 @@ export function deriveConcatPolicy(
 const probeJobSchema = z
   .object({
     kind: z.literal("probe"),
-    inspection: z.literal("composition").optional(),
+    inspection: z.enum(["composition", "provider-output"]).optional(),
     media: mediaRefSchema,
     operation: z.literal("collect_stable_probe"),
   })
-  .strict();
+  .strict()
+  .refine(job => job.inspection !== "provider-output" || ("kind" in job.media && job.media.kind === "video"),
+    "Provider output inspection requires a published video artifact");
 
 const extractFrameJobSchema = z.object({
   kind: z.literal("extractFrame"),

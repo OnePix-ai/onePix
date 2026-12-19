@@ -602,6 +602,24 @@ describe("provider HTTP transport", () => {
     expect(bodies).toEqual([body.byteLength]);
   });
 
+  it("restricts marked DashScope bodies to official native endpoints without redirects", () => {
+    const origin = "https://ws-demo.cn-beijing.maas.aliyuncs.com";
+    const path = "/api/v1/services/aigc/multimodal-generation/generation";
+    const body = encodeProviderTextBody({ input: { messages: [{ role: "user", content: [{ image: "fixture" }] }] } }, true);
+    const request = {
+      ...requestFor(origin), path, body, headers: { "content-type": "application/json" },
+      method: "POST", operation: "non-idempotent-submit", redirectPolicy: "reject",
+    } as const;
+    const { redirectPolicy: _policy, ...redirectable } = request;
+    for (const input of [
+      { ...request, origin: "https://provider.example" }, redirectable,
+      { ...request, path: "/api/v1/services/aigc/text-generation/generation" },
+      { ...request, path: "/v1/chat/completions" },
+      { ...request, path: "/proxy" + path },
+      { ...request, body: encodeProviderTextBody({ messages: [{ role: "user", content: "fixture" }] }) },
+    ]) expect(() => snapshotProviderHttpRequest(input)).toThrow();
+  });
+
   it("allows the existing attachment size on the authorized multimodal Chat route", async () => {
     const origin = "https://provider.example";
     const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor({

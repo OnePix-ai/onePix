@@ -1,5 +1,6 @@
 import {
   normalizedProbeSchema,
+  providerOutputProbeSchema,
   roundProbeDuration,
   type NormalizedProbe,
 } from "../contracts/probe.js";
@@ -70,6 +71,14 @@ function deepFreeze<T>(value: T): T {
 }
 
 export function normalizeProbe(raw: unknown): NormalizedProbe {
+  return normalizeWithSchema(raw, normalizedProbeSchema);
+}
+
+export function normalizeProviderOutputProbe(raw: unknown): NormalizedProbe {
+  return normalizeWithSchema(raw, providerOutputProbeSchema);
+}
+
+function normalizeWithSchema(raw: unknown, schema: typeof normalizedProbeSchema): NormalizedProbe {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
     throw new TypeError("Probe evidence must be an object");
   }
@@ -129,7 +138,7 @@ export function normalizeProbe(raw: unknown): NormalizedProbe {
     return left.index - right.index;
   });
   return deepFreeze(
-    normalizedProbeSchema.parse({
+    schema.parse({
       format: { duration: roundProbeDuration(duration), format_name },
       streams: ordered.map(({ stream }) => stream),
     }),

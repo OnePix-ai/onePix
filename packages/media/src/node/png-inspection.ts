@@ -32,6 +32,10 @@ export function inspectPng(
   return pngInspection(decodeExpectedPng(input, expected));
 }
 
+export function inspectProviderPng(input: Uint8Array, expected: ExpectedPng): PngInspection {
+  return pngInspection(decodeExpectedPng(input, expected, mediaLimits.maxProviderPngPixels));
+}
+
 /** Screens for repeated panels separated by full-frame gutters. Ambiguous scenes remain unclassified. */
 export function inspectStoryboardPng(input: Uint8Array, expected: ExpectedPng) {
   const decoded = decodeExpectedPng(input, expected);
@@ -47,7 +51,7 @@ export function inspectStoryboardPng(input: Uint8Array, expected: ExpectedPng) {
   });
 }
 
-function decodeExpectedPng(input: Uint8Array, expected: ExpectedPng) {
+function decodeExpectedPng(input: Uint8Array, expected: ExpectedPng, maxPixels = mediaLimits.maxCanvasPixels) {
   if (
     !(input instanceof Uint8Array) ||
     input.buffer instanceof SharedArrayBuffer ||
@@ -57,7 +61,7 @@ function decodeExpectedPng(input: Uint8Array, expected: ExpectedPng) {
     expected.height <= 0 ||
     !Number.isSafeInteger(expected.maxBytes) ||
     expected.maxBytes <= 0 ||
-    exceedsCanvasPixelLimit(expected.width, expected.height)
+    exceedsCanvasPixelLimit(expected.width, expected.height, maxPixels)
   ) {
     throw new TypeError("Invalid PNG inspection input");
   }
@@ -82,7 +86,7 @@ function decodeExpectedPng(input: Uint8Array, expected: ExpectedPng) {
   if (
     claimedWidth !== expected.width ||
     claimedHeight !== expected.height ||
-    exceedsCanvasPixelLimit(claimedWidth, claimedHeight)
+    exceedsCanvasPixelLimit(claimedWidth, claimedHeight, maxPixels)
   ) {
     throw new TypeError("PNG dimensions are invalid");
   }
@@ -198,9 +202,6 @@ function isNeutralGutter(image: ReturnType<typeof PNG.sync.read>, vertical: bool
   return Math.max(bright, dark) >= 61;
 }
 
-function exceedsCanvasPixelLimit(width: number, height: number): boolean {
-  return (
-    height > mediaLimits.maxCanvasPixels ||
-    width > Math.floor(mediaLimits.maxCanvasPixels / height)
-  );
+function exceedsCanvasPixelLimit(width: number, height: number, maxPixels: number): boolean {
+  return height > maxPixels || width > Math.floor(maxPixels / height);
 }

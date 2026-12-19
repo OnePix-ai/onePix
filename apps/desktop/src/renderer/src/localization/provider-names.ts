@@ -12,7 +12,7 @@ interface ProviderNameDefinition {
 export const providerNameCatalog: Readonly<Record<string, ProviderNameDefinition>> = Object.freeze({
   aihubmix: { en: "AiHubMix" },
   aimlapi: { en: "AIMLAPI" },
-  "alibaba-qwen": { en: "Alibaba Qwen", zh: "阿里云通义千问" },
+  "alibaba-qwen": { en: "Alibaba Qwen (Model Studio)", zh: "阿里云百炼 · 千问文本与视觉" },
   "aliyun-token-plan-personal": { en: "Alibaba Cloud Model Studio Token Plan Personal", zh: "阿里云百炼 Token Plan 个人版", provider_id: "aliyun-token-plan" },
   "azure-ai-speech": { en: "Azure AI Speech" },
   "azure-openai": { en: "Azure OpenAI" },

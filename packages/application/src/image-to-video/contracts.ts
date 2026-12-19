@@ -1,5 +1,5 @@
 export { isHappyWanSelection } from "@onepix/domain";
-import { happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, isHappyWanSelection, isValidVideoSourceCombination, videoSourceRolesForSelection, resourceRefSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
+import { isDashScopeWan3Selection, happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, isHappyWanSelection, isValidVideoSourceCombination, videoSourceRolesForSelection, resourceRefSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import { capabilitySelectionSchema } from "../capability.js";
@@ -55,7 +55,10 @@ type OrderedInput = {
   parameters?: z.output<typeof standardSafeJsonRecordSchema> | undefined;
 };
 
-export function motionMediaKind(role: string): "audio" | "video" | "image" {
+export function motionMediaKind(role: Extract<Media[number], {resource: unknown}>["kind"]): "audio" | "video" | "image";
+export function motionMediaKind(role: string): "audio" | "video" | "image" | "url";
+export function motionMediaKind(role: string) {
+  if (role === "file" || role === "link") return "url";
   if (role === "reference_video" || role === "first_clip") return "video";
   if (role === "reference_audio" || role === "driving_audio") return "audio";
   return "image";
@@ -63,9 +66,19 @@ export function motionMediaKind(role: string): "audio" | "video" | "image" {
 
 const happyWanParameters = z.object({
   audio: z.boolean().optional(), duration: z.number().refine(value => happyWanDurations.includes(value)).optional(),
-  output_format: z.enum(happyWanFormats).optional(), ratio: z.enum(happyWanRatios).optional(),
-  reference_task_type: z.enum(happyWanTaskTypes).optional(), resolution: z.enum(happyWanResolutions).optional(),
+  output_format: z.enum(happyWanFormats).optional(), ratio: z.enum([...happyWanRatios, "UHD", "DCI"]).optional(), dynamic_range: z.enum(["sdr", "hdr"]).optional(),
+  reference_task_type: z.enum(happyWanTaskTypes).optional(), resolution: z.enum([...happyWanResolutions, "4K"]).optional(),
   return_last_frame: z.boolean().optional(), watermark: z.boolean().optional(),
+}).strict();
+
+const wan3Parameters = z.object({
+  audio: z.boolean().optional(),
+  duration: z.union([z.literal(-1), z.number().int().min(2).max(30)]).optional(),
+  prompt_extend: z.boolean().optional(),
+  ratio: z.enum(["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"]).optional(),
+  resolution: z.enum(["480P", "720P", "1080P"]).optional(),
+  seed: z.number().int().min(-1).max(2_147_483_647).optional(),
+  watermark: z.boolean().optional(),
 }).strict();
 
 function checkMotionInput(input: OrderedInput, context: z.RefinementCtx): void {
@@ -77,8 +90,9 @@ function checkMotionInput(input: OrderedInput, context: z.RefinementCtx): void {
       (input.parameters?.reference_task_type !== undefined || input.parameters?.output_format !== undefined)) {
     context.addIssue({code:"custom",path:["parameters"],message:"This video model does not accept HappyWan mode or format controls"});
   }
-  if (isHappyWanSelection(selection)) {
-    const checked = happyWanParameters.safeParse(input.parameters ?? {});
+  const parameters = isHappyWanSelection(selection) ? happyWanParameters : isDashScopeWan3Selection(selection) ? wan3Parameters : undefined;
+  if (parameters) {
+    const checked = parameters.safeParse(input.parameters ?? {});
     if (!checked.success) {
       for (const issue of checked.error.issues) context.addIssue({code:"custom",path:["parameters", ...issue.path],message:issue.message});
     }
@@ -96,7 +110,7 @@ function checkMotionInput(input: OrderedInput, context: z.RefinementCtx): void {
     return;
   }
   if (!prompt.trim() && !media.length) context.addIssue({code:"custom",path:["prompt"],message:"Supply a prompt or media"});
-  if (!isHappyWanSelection(selection) && !prompt.trim()) {
+  if (!isHappyWanSelection(selection) && !isDashScopeWan3Selection(selection) && !prompt.trim()) {
     context.addIssue({code:"custom",path:["prompt"],message:"Enter a motion prompt"});
   }
   if (selection.provider_id.startsWith("volcengine-") && media.some(item => "url" in item && !item.url.startsWith("https://"))) {

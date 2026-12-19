@@ -8,6 +8,7 @@ import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderHttpRequestInput, ProviderHttpResponse } from "../http/contracts.js";
 import type { LlmAdapterDependencies } from "../llm/adapter.js";
 import { supportsLlmImageInput } from "../llm/binding.js";
+import { normalizeDashScopeChat, usesDashScopeChat } from "../llm/bailian.js";
 import { llmProtocolBindingForProfile } from "../llm/catalog.js";
 import { openAiCompatibleLlmBinding } from "../llm/openai-compatible-binding.js";
 import { buildLlmJsonObjectProbeRequest } from "../llm/request.js";
@@ -70,7 +71,9 @@ async function verifyModelCapability(feature: "json_object" | "vision", profileV
   if (matches.length !== 1 || canonicalProviderJson(matches[0]) !== canonicalProviderJson(model)) throw new TypeError("Capability probe model selection is invalid");
   if (executionConfig !== undefined) executionConfig = { ...executionConfig, max_output_tokens: textOutputTokenAllowance(executionConfig.max_output_tokens ?? 32768, model.context_window_tokens) };
   const outputAllowance = textOutputTokenAllowance(32768, model.context_window_tokens);
-  const wireConfig = executionConfig ?? (outputAllowance < 32768 ? { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, max_output_tokens: outputAllowance } : undefined);
+  // Recent Model Studio models count hidden reasoning against the answer limit.
+  const probeLimit = profile.template_id === "alibaba-qwen" ? Math.min(outputAllowance, 2048) : outputAllowance;
+  const wireConfig = executionConfig ?? (probeLimit < 32768 ? { schema_version: 1 as const, protocol: "chat-completions" as const, response_format: "json" as const, max_output_tokens: probeLimit } : undefined);
   const fingerprint = modelCapabilityFingerprint(originalProfile, model, executionConfig);
   const observation = (state: ModelCapabilityState, reason: ModelCapabilityReason): ModelCapabilityObservationV1 => Object.freeze(modelCapabilityObservationV1Schema.parse({
     schema_version: 1, ...(executionConfig === undefined ? {} : { execution_config: executionConfig }), feature, source: "probe", state, reason, execution_fingerprint: fingerprint, observed_at: new Date().toISOString(),
@@ -134,7 +137,8 @@ async function verifyModelCapability(feature: "json_object" | "vision", profileV
     }
     try {
       if (safe.body.byteLength > 16384) throw new Error();
-      const wire = probeWireSchema.parse(parseBoundedProviderJson(safe.body));
+      const raw = parseBoundedProviderJson(safe.body);
+      const wire = probeWireSchema.parse(usesDashScopeChat(profile) ? normalizeDashScopeChat(raw) : raw);
       const value = parseBoundedProviderJson(new TextEncoder().encode(wire.choices[0]!.message.content));
       validateAnswer(value);
       return observation("supported", feature === "vision" ? "verified-image-input" : "verified-json-object");

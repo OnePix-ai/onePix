@@ -1,4 +1,5 @@
 import * as adapters from "../src/index.js";
+import { listDashScopeModelDescriptors } from "../src/dashscope/catalog.js";
 import { createHash } from "node:crypto";
 import { canonicalProviderJson } from "@onepix/provider-adapters";
 import { describe, expect, it, vi } from "vitest";
@@ -647,6 +648,107 @@ describe("DashScope binding catalog", () => {
     const { credential_ref: _credentialRef, ...selectedProfile } = profile([model("wan2.6-t2i")]);
 
     expect(dashScopeCatalog({ ...selectedProfile, enabled: false })).toHaveLength(1);
+  });
+});
+
+describe("Bailian Qwen Image", () => {
+  function qwen(modelId: string) {
+    const selected = listDashScopeModelDescriptors().find(entry => entry.model_id === modelId);
+    expect(selected).toMatchObject({ capabilities: ["image"], input_modalities: ["text", "image"] });
+    return selected!;
+  }
+
+  it.each([
+    ["qwen-image-3.0-pro", 3], ["qwen-image-3.0", 3],
+    ["qwen-image-2.1-pro", 10], ["qwen-image-2.1-turbo", 10],
+  ] as const)("registers %s and edits up to %i ordered images with a recoverable task", async (id, count) => {
+    const selected = qwen(id);
+    const pinned = profile([selected]);
+    const catalog = dashScopeCatalog(pinned);
+    const url = "https://dashscope-result-sz.oss-cn-shenzhen.aliyuncs.com/image.png";
+    const http = new ScriptedHttp(accepted(), poll("RUNNING"), poll("SUCCEEDED", url, { finished: "missing" }));
+    const clock = new TestClock();
+    const materializer = new RecordingMaterializer();
+    const store = new MemoryStore();
+    const selectedSnapshot = snapshot(pinned);
+    const registration = createDashScopeRegistration(pinned, catalog, {
+      clock, http, resources: resources(),
+      image: {
+        materializer, store, snapshot: selectedSnapshot, resources: resources(),
+        poll_interval_ms: 1, sleeper: { sleep: async () => undefined },
+        observe_failure: vi.fn(),
+      },
+    });
+    expect(registration.production_capabilities?.[id]?.routes[0]?.inputs[0]).toMatchObject({
+      role: "reference_image", min: 0, max: count, max_bytes: 10 * 1024 ** 2,
+    });
+    expect(registration.image_configurations?.[id]?.dimensions).toMatchObject({
+      min_pixels: 512 ** 2, max_pixels: 2048 ** 2, max_aspect_ratio: 8,
+    });
+    expect(catalog[0]?.protocol).toMatchObject({
+      submission: "async-task", protocol: "dashscope-qwen-image-async", input_roles: ["reference_image"],
+    });
+    const { adapter } = adapterFor(selected, http, { selectedBinding: catalog[0]!, store, materializer });
+    const params = {
+      prompt_extend: true, prompt_extend_mode: "direct", enable_thinking: false, seed: 0,
+      ...(count === 3 ? { negative_prompt: "blur" } : {}), watermark: true,
+    };
+    const inputs = Array.from({ length: count }, (_, i) => reference(i));
+    await adapter.generate(request(selected, {
+      inputs, width: 512, height: 512, parameters: params,
+    }), new AbortController().signal);
+    expect(http.requests.map(req => [req.method, req.path])).toEqual([
+      ["POST", "/api/v1/services/aigc/image-generation/generation"],
+      ["GET", "/api/v1/tasks/task-image-1"], ["GET", "/api/v1/tasks/task-image-1"],
+    ]);
+    expect(http.requests[0]?.headers).toMatchObject({ "x-dashscope-async": "enable" });
+    expect(http.requests[0]?.json).toEqual({
+      input: { messages: [{ role: "user", content: [
+        ...inputs.map(({ resource }) => ({
+          image: "data:image/png;base64," + Buffer.from("image:" + resource.id).toString("base64"),
+        })),
+        { text: "A precise ink drawing." },
+      ] }] },
+      model: id, parameters: { ...params, n: 1, size: "512*512" },
+    });
+    expect(store.events).toContain("bind");
+    expect(materializer.requests[0]?.source).toEqual({ kind: "url", url });
+  });
+
+  it("allows agent prompt enhancement for text-to-image and resumes download without resubmitting", async () => {
+    const selected = qwen("qwen-image-3.0");
+    const selectedBinding = dashScopeCatalog(profile([selected]))[0]!;
+    const http = new ScriptedHttp(accepted(), poll("SUCCEEDED", undefined, { finished: "missing" }));
+    const { adapter, store } = adapterFor(selected, http, { selectedBinding, materializer: new FailsOnceMaterializer() });
+    const input = request(selected, { parameters: { prompt_extend_mode: "agent" } });
+    await failure(adapter.generate(input, new AbortController().signal), "UPSTREAM_UNAVAILABLE");
+    expect(http.requests[0]?.json).toMatchObject({
+      input: { messages: [{ role: "user", content: [{ text: input.prompt }] }] },
+      parameters: { prompt_extend: true, prompt_extend_mode: "agent", enable_thinking: true, watermark: false },
+    });
+    const second = new ScriptedHttp(poll("SUCCEEDED", undefined, { finished: "missing" }));
+    await adapterFor(selected, second, {
+      selectedBinding, store, recovery: store.current!,
+    }).adapter.downloadAccepted(new AbortController().signal);
+    expect(second.requests.map(r => [r.method, r.path])).toEqual([["GET", "/api/v1/tasks/task-image-1"]]);
+  });
+
+  it("rejects unsupported options, input counts and dimensions before submit", async () => {
+    const http = new ScriptedHttp();
+    const selected = qwen("qwen-image-3.0-pro");
+    const { adapter } = adapterFor(selected, http, { selectedBinding: dashScopeCatalog(profile([selected]))[0]! });
+    for (const overrides of [
+      { inputs: [reference(1)], parameters: { prompt_extend_mode: "agent" } },
+      { inputs: [reference(1), reference(2), reference(3), reference(4)] },
+      { width: 511, height: 512 }, { width: 2049, height: 2048 }, { width: 2400, height: 299 },
+      { parameters: { seed: 2147483648 } }, { parameters: { n: 2 } },
+      { parameters: { response_format: "b64_json" } },
+    ]) {
+      await failure(adapter.generate(request(selected, overrides), new AbortController().signal), "CONFIG_INVALID");
+    }
+    const turbo = qwen("qwen-image-2.1-turbo");
+    expect(() => dashScopeCatalog(profile([turbo]))[0]!.parameters.parse({ negative_prompt: "blur" })).toThrow();
+    expect(http.requests).toHaveLength(0);
   });
 });
 

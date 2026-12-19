@@ -1,4 +1,5 @@
-import {dashScopeProductionCapability} from "./production-capability.js";
+import { dashScopeDirectVideo, dashScopeProductionCapability } from "./production-capability.js";
+import { happyWanPrimeVideoParameters } from "./happywan.js";
 import { safeProviderProfileV4Schema, type ImageGenerationConstraints, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
@@ -14,7 +15,10 @@ import {
 import { dashScopeVideoProtocol, listDashScopeModelDescriptors } from "./catalog.js";
 import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from "./image-adapter.js";
 import {
+  dashScopeImageModelVersion,
   dashScopeImageParameterValidator,
+  dashScopeQwenImage,
+  dashScopeQwenImageDimensions,
   dashScopeVideoParameterValidator,
   dashScopeVisionInputRoles,
   dashScopeVisionModelVersion,
@@ -26,7 +30,6 @@ import { DashScopeVideoAdapter, type DashScopeVideoAdapterDependencies } from ".
 import { DashScopeVisionAdapter, type DashScopeVisionAdapterDependencies } from "./vision-adapter.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
-const IMAGE_MODEL_VERSION = "2026-01-01";
 
 export type DashScopeRegistration = ProviderAdapterRegistration;
 export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDependencies, "concurrency" | "snapshot_id"> & {
@@ -54,20 +57,23 @@ export function createDashScopeBindings(
     ) throw invalidCatalog();
 
     const expectedModels = listDashScopeModelDescriptors();
-    const selected = new Set<string>();
+    const selected = new Map<string, ModelDescriptor>();
     for (const model of parsed.models) {
       const expected = expectedModels.find((entry) => entry.model_id === model.model_id);
+      const pinnedVideo = expected?.capabilities.includes("video")
+        ? dashScopeVideoParameterValidator(model.model_id, model.parameter_schema) : undefined;
       if (
         expected === undefined ||
         selected.has(model.model_id) ||
-        canonicalProviderJson(model) !== canonicalProviderJson(expected)
+        canonicalProviderJson(model) !== canonicalProviderJson(pinnedVideo
+          ? { ...expected, parameter_schema: pinnedVideo.parameter_schema } : expected)
       ) throw invalidCatalog();
-      selected.add(model.model_id);
+      selected.set(model.model_id, model);
     }
 
     return Object.freeze(expectedModels
       .filter((model) => selected.has(model.model_id))
-      .map((model) => createDashScopeBinding(parsed.profile_id, model)));
+      .map((model) => createDashScopeBinding(parsed.profile_id, selected.get(model.model_id)!)));
   } catch {
     throw invalidCatalog();
   }
@@ -82,7 +88,8 @@ export function createDashScopeRegistration(profile: SafeProviderProfileV4, bind
   const profileJson = canonicalProviderJson(pinned);
   const imageConfigurations = Object.fromEntries(pinned.models.flatMap(({ model_id, version }) => {
     const dimensions = model_id === "wan2.6-t2i" ? dashScopeWan26ImageDimensions
-      : model_id === "wan2.7-image" ? dashScopeWan27ImageDimensions : undefined;
+      : model_id === "wan2.7-image" ? dashScopeWan27ImageDimensions
+      : dashScopeQwenImage(model_id) ? dashScopeQwenImageDimensions : undefined;
     return dimensions ? [[model_id, Object.freeze({
       schema_version: 1,
       id: `dashscope-image.${model_id}`,
@@ -174,23 +181,21 @@ function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bind
   }
   if (capability === "video") {
     const expected = dashScopeVideoProtocol(model.model_id);
-    const expectedParameters = dashScopeVideoParameterValidator(model.model_id);
+    const expectedParameters = dashScopeVideoParameterValidator(model.model_id, model.parameter_schema);
     if (expected === undefined || model.version !== expected.version || binding.protocol.operation !== "dashscope-video" || binding.protocol.output_policy !== "dashscope-managed" || binding.protocol.protocol !== expected.protocol || binding.protocol.submission !== "async-task" || !binding.protocol.supports_cancel || canonicalProviderJson(binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles)) return false;
+    const directVideo = dashScopeDirectVideo(expected.protocol, expectedParameters === happyWanPrimeVideoParameters);
     return expectedParameters !== undefined &&
+      canonicalProviderJson(binding.directVideo ?? null) === canonicalProviderJson(directVideo ?? null) &&
       canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(expectedParameters.parameter_schema) &&
       canonicalProviderJson(binding.parameters.parameter_schema) === canonicalProviderJson(expectedParameters.parameter_schema);
   }
-  if (capability !== "image" || model.version !== IMAGE_MODEL_VERSION || binding.protocol.operation !== "dashscope-image" || binding.protocol.output_policy !== "dashscope-managed") return false;
+  if (capability !== "image" || model.version !== dashScopeImageModelVersion(model.model_id) || binding.protocol.operation !== "dashscope-image" || binding.protocol.output_policy !== "dashscope-managed") return false;
   const expected = imageProtocol(model.model_id);
   if (expected === undefined || binding.protocol.protocol !== expected.protocol || binding.protocol.submission !== expected.submission || binding.protocol.supports_cancel !== expected.supportsCancel || canonicalProviderJson(binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles)) return false;
-  try {
-    const defaults = binding.parameters.parse({});
-    const keys = Object.keys(defaults).sort();
-    const expectedKeys = expected.inputRoles.length === 0 ? ["watermark"] : ["thinking_mode", "watermark"];
-    return canonicalProviderJson(keys) === canonicalProviderJson(expectedKeys) && typeof defaults.watermark === "boolean" && (expected.inputRoles.length === 0 || typeof defaults.thinking_mode === "boolean");
-  } catch {
-    return false;
-  }
+  const parameters = dashScopeImageParameterValidator(model.model_id);
+  return parameters !== undefined &&
+    canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(parameters.parameter_schema) &&
+    canonicalProviderJson(binding.parameters.parameter_schema) === canonicalProviderJson(parameters.parameter_schema);
 }
 
 function assertOperational(profile: SafeProviderProfileV4, model: ModelDescriptor, pinned: SafeProviderProfileV4, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: "image" | "video" | "vision"): void {
@@ -205,6 +210,9 @@ function bindingFor(bindings: readonly DirectMediaModelBinding[], model: ModelDe
 }
 
 function imageProtocol(modelId: string): { readonly inputRoles: readonly "reference_image"[]; readonly protocol: string; readonly submission: "async-task" | "synchronous"; readonly supportsCancel: boolean } | undefined {
+  if (dashScopeQwenImage(modelId)) return {
+    inputRoles: ["reference_image"], protocol: "dashscope-qwen-image-async", submission: "async-task", supportsCancel: true,
+  };
   switch (modelId) {
     case "wan2.6-t2i": return { inputRoles: [], protocol: "dashscope-image-2.6-sync", submission: "synchronous", supportsCancel: false };
     case "wan2.7-image": return { inputRoles: ["reference_image"], protocol: "dashscope-image-2.7-sync", submission: "synchronous", supportsCancel: false };
@@ -277,12 +285,14 @@ function createDashScopeBinding(
     });
   }
   if (capability === "video") {
-    const parameters = dashScopeVideoParameterValidator(model.model_id);
+    const parameters = dashScopeVideoParameterValidator(model.model_id, model.parameter_schema);
     const expected = dashScopeVideoProtocol(model.model_id);
     if (parameters === undefined || expected === undefined) throw invalidCatalog();
+    const directVideo = dashScopeDirectVideo(expected.protocol, parameters === happyWanPrimeVideoParameters);
     return createDirectMediaModelBinding({
       model,
       parameters,
+      ...(directVideo && { directVideo }),
       profile_id: profileId,
       protocol: createDirectMediaProtocolBinding({
         adapter: ADAPTER,

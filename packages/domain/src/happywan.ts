@@ -30,6 +30,21 @@ export function isHappyWanSelection(selection: { model_id: string; provider_id: 
   return selection.provider_id === "dashscope" && ["happywan", "happywan-prime", "happywan-prime-us"].includes(selection.model_id);
 }
 
+export function isHappyWanPrimeSelection(selection: Parameters<typeof isHappyWanSelection>[0]): boolean {
+  return isHappyWanSelection(selection) && selection.model_id === "happywan-prime";
+}
+
+export function validHappyWanOutput(
+  selection: Parameters<typeof isHappyWanSelection>[0], roles: readonly string[], parameters: Readonly<Record<string, unknown>>,
+): boolean {
+  const fourK = parameters.resolution === "4K";
+  const cinemaRatio = parameters.ratio === "UHD" || parameters.ratio === "DCI";
+  if (!isHappyWanPrimeSelection(selection) && (fourK || cinemaRatio || parameters.dynamic_range !== undefined)) return false;
+  if (!fourK) return !cinemaRatio && parameters.dynamic_range !== "hdr";
+  return (parameters.output_format ?? "mp4") === "mp4" && !((cinemaRatio || parameters.ratio === "16:9") &&
+    roles.some(kind => kind === "first_frame" || kind === "last_frame"));
+}
+
 export const happyWanRatios = ["adaptive", "21:9", "16:9", "4:3", "1:1", "3:4", "9:16"] as const;
 export const happyWanResolutions = ["480P", "720P", "1080P"] as const;
 export const happyWanTaskTypes = ["auto", "reference", "edit", "extend"] as const;

@@ -298,6 +298,7 @@ export class FfmpegMediaExecutor {
             workspace,
             context,
             probeAdapter,
+            job.inspection === "provider-output",
           ),
         });
       }
@@ -938,9 +939,11 @@ async function probeOwned(
   workspace: MediaWorkspace,
   context: MediaExecutionContext,
   adapter: FfmpegProbeAdapter,
+  providerOutput = false,
 ): Promise<NormalizedProbe> {
   const candidate = await workspace.createCandidate("probe");
   return adapter.probe(path, {
+    ...(providerOutput && { providerOutput }),
     candidatePath: candidate.path,
     candidateRoot: candidate.root,
     correlationId: context.correlationId,

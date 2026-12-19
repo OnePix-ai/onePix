@@ -65,6 +65,8 @@ export function sanitizeProviderProfileForRenderer(
     ...(connectionMode === undefined ? {} : { connection_mode: connectionMode }),
     credential_configured: credentialRef !== undefined,
     ...(profile.provider_id === "volcengine-agent-plan" ? { model_catalog_credential_configured: catalogCredentialRef !== undefined } : {}),
+    ...(profile.template_id === "alibaba-qwen"
+      ? { bailian_chat_protocol: profile.config.base_path === "/api/v1" ? "dashscope" : "openai" } : {}),
     editable_config: editableConfig,
     editable_limits: editableLimits,
     ...(resultSources === undefined ? {} : { result_sources: resultSources }),

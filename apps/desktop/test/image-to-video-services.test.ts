@@ -665,7 +665,19 @@ describe("Utility Image-to-Video services", () => {
     expect(harness.media.probe).toHaveBeenCalledWith(
       publication.artifact,
       SIGNAL,
+      "provider-output",
     );
+  });
+
+  it("persists the original 4K provider dimensions and HDR pixel format on publication", async () => {
+    const harness = createHarness();
+    const probe = { ...VIDEO_PROBE, streams: [{ codec_name: "hevc", codec_type: "video" as const,
+      width: 4096, height: 2160, pixel_format: "yuv420p10le" }] };
+    harness.media.probe.mockResolvedValueOnce(probe);
+    const publication = await harness.factory.create(harness.lease).services.media.publishFinal({
+      candidate: CANDIDATE, output: intended, task_id: TASK_ID,
+    }, SIGNAL);
+    expect(publication.probe).toEqual(probe);
   });
 
   it("rejects an artifact-store acknowledgement without persisted final bytes", async () => {

@@ -13,6 +13,9 @@ interface Props {
   disabled: boolean;
   localVideo: boolean;
   happyWan: boolean;
+  wan3: boolean;
+  localAudio?: boolean | undefined;
+  prime?: boolean;
   modelName: string;
   mediaRoles: readonly Role[];
   options?: ImageToVideoCapabilityEntry["parameter_options"];
@@ -26,11 +29,14 @@ interface Props {
   onRole(role: Role): void;
 }
 
-export function MotionMediaControls({ disabled, localVideo, sources, parameters, onSources, onParameters, onImport, onRole, happyWan, modelName, mediaRoles, options, allowOss, httpsOnly }: Props) {
+export function MotionMediaControls({ disabled, localVideo, sources, parameters, onSources, onParameters, onImport, onRole, happyWan, wan3, localAudio, prime, modelName, mediaRoles, options, allowOss, httpsOnly }: Props) {
   const { t } = useI18n();
   const [requestedRole, setRequestedRole] = useState<Role>("first_frame");
   const [url, setUrl] = useState("");
   const [urlError, setUrlError] = useState(false);
+  const fourK = prime && parameters.resolution === "4K";
+  const frames = sources.some(({input}) => input.kind === "first_frame" || input.kind === "last_frame");
+  const ratios = !fourK ? happyWanRatios : frames ? happyWanRatios.filter(value => value !== "16:9") : [...happyWanRatios, "UHD", "DCI"];
   const mode = parameters.reference_task_type;
   const isEdit = mode === "edit";
   const isExtend = mode === "extend";
@@ -43,9 +49,21 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
       ...(value === "edit" || value === "extend" ? { ratio: "adaptive" } : {}),
       ...(value === "edit" ? { duration: -1 } : {}) });
   }
+  function changeResolution(resolution: string) {
+    const next = {...parameters};
+    next.resolution = resolution;
+    if (resolution === "4K") {
+      next.output_format = "mp4";
+      if (frames && next.ratio === "16:9") next.ratio = "adaptive";
+    } else {
+      delete next.dynamic_range;
+      if (next.ratio === "UHD" || next.ratio === "DCI") next.ratio = "adaptive";
+    }
+    onParameters(next);
+  }
   function addUrl() {
     const parsed = videoGenerationMediaUrlSchema.safeParse(url.trim());
-    if (!parsed.success || (!allowOss && parsed.data.startsWith("oss:")) || (httpsOnly && !parsed.data.startsWith("https://"))) { setUrlError(true); return; }
+    if (!parsed.success || ((!allowOss || role === "link") && parsed.data.startsWith("oss:")) || (httpsOnly && !parsed.data.startsWith("https://"))) { setUrlError(true); return; }
     setUrlError(false);
     const location = new URL(parsed.data);
     onSources([...sources, { input: { kind:role, url:parsed.data }, label:location.pathname.split("/").pop() || location.hostname }]);
@@ -67,13 +85,15 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
       </label>}
       <label className="field-label">{t("tasks.happywan.role")}
         <select value={role} onChange={event => setRequestedRole(event.currentTarget.value as Role)}>
-          {roles.map(value => <option key={value} value={value}>{t(`tasks.happywan.${value}`)}</option>)}
+          {roles.map(value => <option key={value} value={value}>{t(value === "file" ? "tasks.happywan.document" : `tasks.happywan.${value}`)}</option>)}
         </select>
       </label>
     </div>
     {happyWan && <p className="quiet-text">{t(isEdit ? "tasks.happywan.editHelp" : isExtend ? "tasks.happywan.extendHelp" : "tasks.happywan.roleHelp")}</p>}
     <div className="happywan-fields">
-      {motionMediaKind(role) !== "video" || localVideo
+      {role === "link" || role === "file" ? null : wan3 && role === "reference_audio" && !localAudio
+        ? <span className="quiet-text">{t("tasks.motion.hostedAudioHint")}</span>
+        : motionMediaKind(role) !== "video" || localVideo
         ? <button className="secondary-button" type="button" onClick={() => onImport(role)}>{t("tasks.happywan.file")}</button>
         : <span className="quiet-text">{t("tasks.motion.hostedVideoHint")}</span>}
       <label className="field-label">{t("tasks.happywan.url")}<input value={url} onChange={event => { setUrl(event.currentTarget.value); setUrlError(false); }} /></label>
@@ -81,13 +101,22 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
     </div>
     {urlError && <p role="alert">{t(httpsOnly ? "tasks.motion.httpsOnly" : "tasks.happywan.invalidUrl")}</p>}
     {sources.length > 0 && <ol>{sources.map(({ input, label }, index) => <li key={index}>
-      {t(`tasks.happywan.${input.kind}`)} · {label}
+      {t(input.kind === "file" ? "tasks.happywan.document" : `tasks.happywan.${input.kind}`)} · {label}
       <button className="secondary-button" type="button" disabled={!index} onClick={() => move(index, -1)}>{t("tasks.happywan.moveUp")}</button>
       <button className="secondary-button" type="button" disabled={index === sources.length - 1} onClick={() => move(index, 1)}>{t("tasks.happywan.moveDown")}</button>
       <button className="secondary-button" type="button" onClick={() => onSources(sources.filter((_, i) => i !== index))}>{t("common.delete")}</button>
     </li>)}</ol>}
+    {wan3 && <label className="field-label">{t("tasks.motion.seed")}
+      <input type="number" min={-1} max={2147483647} step={1} placeholder={t("tasks.motion.providerDefault")}
+        value={String(parameters.seed ?? "")} onChange={event => {
+          const next = {...parameters};
+          if (event.currentTarget.value === "") delete next.seed;
+          else next.seed = Number(event.currentTarget.value);
+          onParameters(next);
+        }} />
+    </label>}
     {!happyWan && options && <div className="happywan-fields">
-      {(["ratio","resolution","duration","generate_audio","audio","audio_setting","watermark"] as const).map(key => {
+      {(["ratio","resolution","duration","generate_audio","audio","audio_setting","prompt_extend","watermark"] as const).map(key => {
         const choices = options[key];
         if (!choices?.length) return null;
         const label = key === "generate_audio" ? "audio" : key;
@@ -110,21 +139,26 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
     {happyWan && <><div className="happywan-fields">
       <label className="field-label">{t("tasks.happywan.ratio")}
         <select disabled={isEdit || isExtend} value={String(parameters.ratio)} onChange={e => onParameters({...parameters,ratio:e.currentTarget.value})}>
-          {happyWanRatios.map(value=><option key={value} value={value}>{value === "adaptive" ? t("tasks.happywan.adaptive") : value}</option>)}
+          {ratios.map(value=><option key={value} value={value}>{value === "adaptive" ? t("tasks.happywan.adaptive") : value}</option>)}
         </select>
       </label>
       <label className="field-label">{t("tasks.happywan.resolution")}
-        <select value={String(parameters.resolution)} onChange={e => onParameters({...parameters,resolution:e.currentTarget.value})}>
-          {happyWanResolutions.map(value=><option key={value}>{value}</option>)}
+        <select value={String(parameters.resolution)} onChange={e => changeResolution(e.currentTarget.value)}>
+          {(prime ? [...happyWanResolutions, "4K"] : happyWanResolutions).map(value=><option key={value}>{value}</option>)}
         </select>
       </label>
+      {fourK && <label className="field-label">{t("tasks.happywan.dynamicRange")}
+        <select value={String(parameters.dynamic_range ?? "sdr")} onChange={e => onParameters({...parameters,dynamic_range:e.currentTarget.value})}>
+          <option value="sdr">SDR</option><option value="hdr">HDR</option>
+        </select>
+      </label>}
       <label className="field-label">{t("tasks.happywan.duration")}
         <select disabled={isEdit} value={Number(parameters.duration)} onChange={e => onParameters({...parameters,duration:Number(e.currentTarget.value)})}>
           {happyWanDurations.map(value=><option key={value} value={value}>{value === -1 ? t("tasks.happywan.smart") : t("tasks.happywan.seconds",{count:value})}</option>)}
         </select>
       </label>
       <label className="field-label">{t("tasks.happywan.format")}
-        <select value={String(parameters.output_format)} onChange={e => onParameters({...parameters,output_format:e.currentTarget.value})}>
+        <select disabled={fourK} value={String(parameters.output_format)} onChange={e => onParameters({...parameters,output_format:e.currentTarget.value})}>
           <option value="mp4">MP4</option><option value="mov">MOV</option>
         </select>
       </label>

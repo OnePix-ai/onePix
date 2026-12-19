@@ -18,7 +18,9 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join, win32 } from "node:path";
 
+import { PNG } from "pngjs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { inspectPng } from "../src/node/png-inspection.js";
 
 import type { ArtifactPutRequest, ArtifactStore } from "@onepix/application";
 
@@ -130,6 +132,50 @@ async function setup(options: {
 }
 
 describe("VerifiedLocalMediaOutputMaterializer", () => {
+  it("keeps a 4K JPEG last frame when FFprobe reports no still-image duration", async () => {
+    const fixture = await setup({ run: async request => ({
+      exitCode: 0, ok: true, stderr: "", stdout: request.executable === "ffmpeg" ? "" : JSON.stringify({
+        format: { format_name: "jpeg_pipe" },
+        streams: [{ index: 0, codec_name: "mjpeg", codec_type: "video", width: 4096, height: 2160, pix_fmt: "yuvj420p" }],
+      }),
+    }) });
+    const output = await fixture.materializer.materialize({
+      bytes: Uint8Array.of(0xff, 0xd8, 0xff, 0xd9),
+      output: { id: "art_01j00000000000000000000000", kind: "image", schema_version: 1, task_id: taskId },
+    }, { correlationId: "correlation_01j00000000000000000000000", signal: new AbortController().signal });
+    expect(output).toMatchObject({ kind: "image", mimeType: "image/jpeg", width: 4096, height: 2160 });
+    expect(output).not.toHaveProperty("durationSeconds");
+    expect(fixture.run.mock.calls.map(([request]) => request.executable)).toEqual(["ffmpeg", "ffprobe"]);
+  });
+
+  it("accepts provider PNGs up to 2048 square without changing the rendering canvas", async () => {
+    const fixture = await setup();
+    const width = 2048, height = 2048;
+    const png = PNG.sync.write(new PNG({ width, height, fill: true }));
+    expect(() => inspectPng(png, { width, height, maxBytes: png.byteLength })).toThrow();
+    await expect(fixture.materializer.materialize({
+      bytes: new Uint8Array(png),
+      output: { id: "art_01j00000000000000000000000", kind: "image", schema_version: 1, task_id: taskId },
+    }, { correlationId: "correlation_01j00000000000000000000000", signal: new AbortController().signal }))
+      .resolves.toMatchObject({ kind: "image", width, height });
+    expect(fixture.puts).toHaveLength(1);
+  });
+
+  it.each([[4096, 2160, true], [4410, 1890, true], [4096, 2161, false]] as const)(
+    "bounds provider HEVC output at the 4K pixel budget (%i x %i)", async (width, height, valid) => {
+      const fixture = await setup({ run: async () => ({
+        exitCode: 0, ok: true, stderr: "",
+        stdout: videoProbe(2, width, height).replace("h264", "hevc").replace("yuv420p", "yuv420p10le"),
+      }) });
+      const output = fixture.materializer.materialize({
+        bytes: new Uint8Array(await readFile(new URL("../../../tests/fixtures/media/input.mp4", import.meta.url))),
+        output: { id: "art_01j00000000000000000000000", kind: "video", schema_version: 1, task_id: taskId },
+      }, { correlationId: "correlation_01j00000000000000000000000", signal: new AbortController().signal });
+      if (valid) await expect(output).resolves.toMatchObject({ kind: "video", width, height });
+      else await expect(output).rejects.toBeInstanceOf(VerifiedLocalMediaOutputError);
+      expect(fixture.puts).toHaveLength(valid ? 1 : 0);
+    },
+  );
   it("completes image verification before publishing and removes its staging workspace", async () => {
     const fixture = await setup();
 

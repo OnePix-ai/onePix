@@ -13,7 +13,7 @@ import {
   resourceRefSchema,
   taskIdSchema,
 } from "@onepix/domain";
-import { intendedArtifactSchema, normalizedProbeSchema } from "@onepix/media";
+import { intendedArtifactSchema, providerOutputProbeSchema } from "@onepix/media";
 import { z } from "zod";
 
 import { standardProviderSnapshotTraceSchema } from "../standard/contracts.js";
@@ -53,7 +53,7 @@ export const imageToVideoIntendedVideoSchema = z.object({
 export const imageToVideoMeasuredPublishedVideoSchema = z.object({
   artifact: artifactRefSchema,
   path: relativeArtifactPathSchema,
-  probe: normalizedProbeSchema,
+  probe: providerOutputProbeSchema,
   size: z.number().int().positive(),
 }).strict().superRefine((value, context) => {
   if (value.artifact.kind !== "video") {
@@ -281,7 +281,7 @@ export const imageToVideoContextSchema = z.object({
 export const imageToVideoOutputSchema = z.object({
   final_video: imageToVideoMeasuredPublishedVideoSchema,
   first_image: resourceRefSchema.nullable(),
-  media_roles: z.array(videoGenerationSourceMediaSchema.options[0].shape.kind).max(70).optional(),
+  media_roles: z.array(videoGenerationSourceMediaSchema.options[1].shape.kind).max(70).optional(),
   last_frame: lastFrameSchema.optional(),
   ignored_image_count: z.number().int().min(0).max(15),
   pipeline: z.object({

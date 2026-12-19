@@ -14,6 +14,7 @@ import {
   type LlmAdapterDependencies,
 } from "./adapter.js";
 import { supportsLlmImageInput, type LlmProtocolBinding } from "./binding.js";
+import { hasBailianWorkspace } from "./bailian.js";
 import { createChatVisionBinding, createChatVisionPort } from "./vision.js";
 import { LlmModelCatalogClient } from "./model-catalog.js";
 import {
@@ -99,7 +100,8 @@ function createRegistration(
         snapshot_id: context.snapshot_id,
       });
     };
-    const connection = mode === "remote-safe"
+    const legacyQwen = profile.template_id === "alibaba-qwen" && !hasBailianWorkspace(profile);
+    const connection = mode === "remote-safe" && !legacyQwen
       ? Object.freeze({
         mode,
         probe: (signal: AbortSignal) => new LlmModelCatalogClient(
@@ -108,7 +110,7 @@ function createRegistration(
           pinnedDependencies,
         ).testConnection(signal),
       })
-      : Object.freeze({ mode });
+      : Object.freeze({ mode: "local-validation" as const });
 
     return Object.freeze({
       connection,
