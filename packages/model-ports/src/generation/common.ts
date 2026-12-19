@@ -347,17 +347,20 @@ function cloneClosedBasePathField(
     data("name") !== "base_path" ||
     typeof defaultValue !== "string" ||
     !Array.isArray(options) ||
-    options.length !== 1 ||
-    options[0] !== defaultValue ||
+    (options.length !== 1 && options.length !== 2) ||
+    Object.getOwnPropertyDescriptor(options, "0")?.value !== defaultValue ||
     !isCanonicalProviderBasePath(defaultValue)
   ) {
     return undefined;
   }
+  // Only the two fixed Model Studio chat protocols can be selected on one template.
+  if (options.length === 2 && (defaultValue !== "/compatible-mode/v1" ||
+      Object.getOwnPropertyDescriptor(options, "1")?.value !== "/api/v1")) return undefined;
   return {
     default: defaultValue,
     kind: "enum",
     name: "base_path",
-    options: [defaultValue],
+    options: options.length === 2 ? [defaultValue, "/api/v1"] : [defaultValue],
   };
 }
 

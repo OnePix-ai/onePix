@@ -11,6 +11,7 @@ import { isUnsupportedModelCatalogId } from "../catalog/unsupported-models.js";
 import { executeProviderOperation } from "../core/operation.js";
 import type { ProviderHttpRequestInput } from "../http/contracts.js";
 import { openAiBaseModelId } from "./chat-completion-body.js";
+import { hasBailianWorkspace, verifyBailianWorkspaceResponse } from "./bailian.js";
 import { catalogImageInput } from "./catalog-modalities.js";
 import type { LlmProtocolBinding } from "./binding.js";
 import { llmProtocolBindingForProfile } from "./catalog.js";
@@ -56,6 +57,7 @@ export function createLlmModelCatalogRefresher(
 export class LlmModelCatalogClient {
   readonly #operations: LlmProviderOperations;
   readonly #profile: SafeProviderProfileV4;
+  readonly #workspaceProbe?: (signal: AbortSignal) => Promise<void>;
   readonly #readModels: (signal: AbortSignal) => Promise<ReadonlyMap<string, boolean | undefined>>;
 
   constructor(
@@ -65,6 +67,10 @@ export class LlmModelCatalogClient {
   ) {
     this.#operations = new LlmProviderOperations(profile, dependencies);
     this.#profile = profile;
+    if (hasBailianWorkspace(profile)) {
+      this.#workspaceProbe = createCatalogRead(profile, dependencies,
+        deadline => buildLlmModelsRequest(binding, profile, deadline), "text", verifyBailianWorkspaceResponse);
+    }
     this.#readModels = binding.models_path === null
       ? async () => {
         throw this.#operations.failure(
@@ -81,6 +87,7 @@ export class LlmModelCatalogClient {
     if (!this.#profile.enabled) {
       throw this.#operations.failure("CONFIG_INVALID", PROBE_CORRELATION_ID, modelId, "configure", false);
     }
+    if (this.#workspaceProbe) return this.#workspaceProbe(signal);
     const listedIds = [...(await this.#readModels(signal)).keys()];
     const ids = new Set(this.#profile.template_id === "openai"
       ? listedIds
@@ -142,6 +149,26 @@ function createModelCatalogReader(
   buildRequest: (deadline: LlmRequestDeadline) => ProviderHttpRequestInput,
   capability: "text" | "image" = "text",
 ): (signal: AbortSignal) => Promise<ReadonlyMap<string, boolean | undefined>> {
+  return createCatalogRead(profile, dependencies, buildRequest, capability, value => {
+    const parsed = openAiModelsListSchema.parse(value);
+    const models = new Map<string, boolean | undefined>();
+    for (const entry of parsed.data) {
+      const id = modelIdSchema.safeParse(entry.id);
+      if (!id.success || models.has(id.data)) continue;
+      models.set(id.data, catalogImageInput(entry));
+    }
+    if (parsed.data.length > 0 && models.size === 0) throw new TypeError("Invalid model identifiers");
+    return models;
+  });
+}
+
+function createCatalogRead<T>(
+  profile: SafeProviderProfileV4,
+  dependencies: LlmAdapterDependencies,
+  buildRequest: (deadline: LlmRequestDeadline) => ProviderHttpRequestInput,
+  capability: "text" | "image",
+  decode: (value: unknown) => T,
+): (signal: AbortSignal) => Promise<T> {
   const operations = new LlmProviderOperations(profile, dependencies);
   const modelId = profile.models[0]?.model_id;
   return async (signal) => {
@@ -175,7 +202,7 @@ function createModelCatalogReader(
   async function readAttempt(
     signal: AbortSignal,
     deadlineAtMs: number,
-  ): Promise<ReadonlyMap<string, boolean | undefined>> {
+  ): Promise<T> {
     let input: ProviderHttpRequestInput;
     try {
       input = buildRequest({
@@ -195,15 +222,7 @@ function createModelCatalogReader(
     operations.throwForStatus(metadata, PROBE_CORRELATION_ID, modelId);
     try {
       const response = snapshotLlmHttpResponse(transportResponse);
-      const parsed = openAiModelsListSchema.parse(parseBoundedProviderJson(response.body));
-      const models = new Map<string, boolean | undefined>();
-      for (const entry of parsed.data) {
-        const id = modelIdSchema.safeParse(entry.id);
-        if (!id.success || models.has(id.data)) continue;
-        models.set(id.data, catalogImageInput(entry));
-      }
-      if (parsed.data.length > 0 && models.size === 0) throw new TypeError("Invalid model identifiers");
-      return models;
+      return decode(parseBoundedProviderJson(response.body));
     } catch {
       throw operations.outputInvalid(PROBE_CORRELATION_ID, modelId);
     }

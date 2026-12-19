@@ -85,7 +85,7 @@ export function ProviderEditableFields({
         );
         const labelId = `${fieldId}-${field.name}-label`;
         const errorId = `${fieldId}-${field.name}-error`;
-        const workspaceHint = field.kind === "origin" && field.endpoint_policy === "bailian-media";
+        const workspaceHint = field.kind === "origin" && (field.endpoint_policy === "bailian-media" || field.endpoint_policy === "bailian-chat");
         const hintId = `${fieldId}-workspace-hint`;
         const integerError = !invalidInteger || field.kind !== "integer" ? undefined
           : field.minimum !== undefined && field.maximum !== undefined
@@ -112,7 +112,7 @@ export function ProviderEditableFields({
               type={field.kind === "integer" ? "number" : field.kind === "origin" ? "url" : "text"}
               value={typeof value === "string" ? value : ""}
             />
-            {workspaceHint && <small id={hintId}>{t("providers.bailianWorkspaceHint")}</small>}
+            {workspaceHint && <small id={hintId}>{t(field.endpoint_policy === "bailian-chat" ? "providers.bailianChatHint" : "providers.bailianWorkspaceHint")}</small>}
             {integerError === undefined ? null : (
               <small className="error-text" id={errorId} role="alert">{integerError}</small>
             )}

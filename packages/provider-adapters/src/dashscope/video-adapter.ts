@@ -56,7 +56,8 @@ import {
 } from "../node/media-http-transport.js";
 import { dashScopeVideoProtocol } from "./catalog.js";
 import { assertHappyWanRequest, happyWanRequestParameters } from "./happywan.js";
-import { isHappyWanWorkspaceOrigin } from "@onepix/model-ports";
+import { isProviderModelAvailableForScope } from "@onepix/model-ports";
+import { commonVideoCanvases } from "./production-capability.js";
 import {
   dashScopeVideoAsyncAcceptedResponseSchema,
   dashScopeVideoAsyncPollResponseSchema,
@@ -108,6 +109,7 @@ const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
 
 type DashScopeVideoProtocol =
   | "token-plan-video-wan3"
+  | "dashscope-video-wan3"
   | "dashscope-video-happywan"
   | "dashscope-video-edit"
   | "dashscope-video-legacy-first-frame"
@@ -119,7 +121,7 @@ type DashScopeVideoProtocol =
   | "token-plan-video-text";
 
 type PreparedVideoInput = {
-  readonly kind: VideoGenerationRequest["inputs"][number]["kind"];
+  readonly kind: VideoGenerationRequest["inputs"][number]["kind"] | NonNullable<VideoGenerationRequest["source_media"]>[number]["kind"];
   readonly url: string;
 };
 
@@ -268,7 +270,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     const materialized = await executeAsyncDirectMedia<DashScopeVideoProviderResult>({
       // A local download or verification error is not a remote terminal failure.
       // Keep the original task reference so recovery can poll it without submitting again.
-      ...(happyWan ? { preserve_accepted_observation_failures: true as const } : {}),
+      ...(happyWan || this.#protocol() === "dashscope-video-wan3"
+        ? { preserve_accepted_observation_failures: true as const } : {}),
       ...(recovery !== undefined && this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
       execution: recovery === undefined ? {
         bind_input: (accepted) => ({
@@ -469,7 +472,8 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         clock: this.#dependencies.clock,
         deadline_at_ms: deadlineAtMs,
         inputs: request.source_media ?? request.inputs,
-        ...(this.#protocol() === "dashscope-video-happywan" && supportsHappyWanLocalUpload(this.#profile.endpoint.origin) && {
+        ...((this.#protocol() === "dashscope-video-happywan" || this.#protocol() === "dashscope-video-wan3") &&
+          supportsHappyWanLocalUpload(this.#profile.endpoint.origin) && {
           upload: (resource, active) => uploadHappyWanResource({
             request: this.#httpRequest({ method: "GET", path: "/api/v1/uploads", operation: "read", headers: { accept: "application/json" } }, deadlineAtMs, request.correlation_id),
             model: this.#model.model_id, resource, signal: active,
@@ -635,7 +639,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     const expected = expectedProtocol(this.#model, tokenPlan);
     const expectedParameters = tokenPlan
       ? safeTokenPlanParameters(this.#model)
-      : dashScopeVideoParameterValidator(this.#model.model_id);
+      : dashScopeVideoParameterValidator(this.#model.model_id, this.#model.parameter_schema);
     const exactIdentity = tokenPlan
       ? this.#profile.adapter.id === "aliyun-token-plan" &&
         this.#profile.adapter.version === "1.0.0" &&
@@ -647,8 +651,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         this.#profile.provider_id === "dashscope";
     if (
       !exactIdentity ||
-      (!tokenPlan && expected?.protocol === "dashscope-video-happywan" &&
-        !isHappyWanWorkspaceOrigin(this.#profile.endpoint.origin, this.#model.model_id)) ||
+      !isProviderModelAvailableForScope(this.#profile, this.#model.model_id, "direct") ||
       this.#profile.endpoint.kind !== "https" ||
       this.#profile.credential_kind !== "bearer" ||
       this.#profile.credential_ref === undefined ||
@@ -697,10 +700,16 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       return;
     }
     const media = request.source_media ?? request.inputs;
+    if (this.#protocol() === "dashscope-video-wan3") {
+      // file/link are URL-only and deliberately not local resource binding roles.
+      if ((!request.prompt.trim() && !media.length) ||
+          !isValidVideoSourceCombination(request.selection, media.map(({kind}) => kind), parameters)) throw new TypeError();
+      return;
+    }
     if (request.prompt.length === 0 ||
       request.prompt.length > (this.#protocol() === "token-plan-video-wan3" ? 20_000 : 5_000)) throw new TypeError();
     if (media.some(({ kind }) =>
-      !this.#binding.protocol.input_roles.includes(kind)
+      kind === "file" || kind === "link" || !this.#binding.protocol.input_roles.includes(kind)
     )) throw new TypeError();
     const roles = media.map(entry => entry.kind);
     if (videoSourceRolesForSelection(request.selection).length) {
@@ -724,7 +733,16 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     let parameters = request.parameters;
     switch (protocol) {
       case "dashscope-video-happywan":
-        return happyWanRequestParameters(request, this.#dependencies.recovery !== undefined);
+        return happyWanRequestParameters(request, this.#dependencies.recovery !== undefined, this.#binding.parameters);
+      case "dashscope-video-wan3": {
+        const canvas = dashScopeGenerationCanvases.find(([width, height]) => request.width === width && request.height === height);
+        if (canvas) parameters = {
+          resolution: canvas[3],
+          ...(!(request.source_media ?? request.inputs).length && { ratio: canvas[2] }),
+          ...parameters,
+        };
+        break;
+      }
       case "token-plan-video-text":
       case "token-plan-video-reference":
       case "token-plan-video-wan3":
@@ -907,11 +925,14 @@ function expectedProtocol(
   return dashScopeVideoProtocol(model.model_id);
 }
 
+const buildBailianVideo: DashScopeVideoBuilder = (modelId, prompt, inputs, parameters) => providerBody(modelId, {
+  ...(prompt.trim() && { prompt }),
+  ...(inputs.length > 0 && { media: inputs.map(({ kind, url }) => ({ type: kind, url })) }),
+}, parameters);
+
 const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> = Object.freeze({
-  "dashscope-video-happywan": (modelId, prompt, inputs, parameters) => providerBody(modelId, {
-    ...(prompt.trim() && { prompt }),
-    ...(inputs.length > 0 && { media: inputs.map(({ kind, url }) => ({ type: kind, url })) }),
-  }, parameters),
+  "dashscope-video-happywan": buildBailianVideo,
+  "dashscope-video-wan3": buildBailianVideo,
   "token-plan-video-wan3": (modelId,prompt,inputs,parameters)=>providerBody(modelId,{prompt,...(inputs.length?{media:inputs.map(({kind,url})=>({type:kind,url}))}:{})},parameters),
   "dashscope-video-edit": buildVideoEdit,
   "dashscope-video-legacy-first-frame": buildLegacyFirstFrame,
@@ -1107,6 +1128,7 @@ async function prepareDashScopeVideoDataUrls(
   const inline: Array<{ index: number; role: PreparedVideoInput["kind"]; resource: Resource }> = [];
   const uploads: Array<{ index: number; resource: Resource; native: boolean }> = [];
   const happyWan = input.protocol === "dashscope-video-happywan";
+  const wan3 = input.protocol === "dashscope-video-wan3";
   try {
     let jsonBytes = Buffer.byteLength(canonicalProviderJson(input.build_json(dataUrls)));
     for (const [index, item] of input.inputs.entries()) {
@@ -1116,15 +1138,18 @@ async function prepareDashScopeVideoDataUrls(
       }
       const expectedKind = inputKind(item.kind);
       const hostedVideo = input.supportsVideoUrl && expectedKind === "video";
+      // Wan 3.0 accepts Base64 for images only. Never send audio to the temporary video host.
+      const hostedAudio = wan3 && expectedKind === "audio";
+      if (hostedAudio && !input.upload) throw new TypeError("Wan3 reference audio requires a provider-readable URL");
       const resolve = hostedVideo
         ? input.resources.resolveVideoUpload ?? input.resources.resolveHappyWan ?? input.resources.resolve
-        : happyWan ? input.resources.resolveHappyWan ?? input.resources.resolve : input.resources.resolve;
+        : happyWan || wan3 ? input.resources.resolveHappyWan ?? input.resources.resolve : input.resources.resolve;
       const resource = await racePreparation(scope, () => resolve.call(input.resources, {
         expected_kind: expectedKind, resource: item.resource, task_id: input.task_id,
       }, scope.signal));
       if (!validResolvedInput(input.protocol, item.kind, resource, hostedVideo)) throw new TypeError();
       const dataUrlBytes = `data:${resource.content_type};base64,`.length + 4 * Math.ceil(resource.size / 3);
-      const native = input.upload !== undefined && (hostedVideo || happyWan && (
+      const native = input.upload !== undefined && (hostedVideo || hostedAudio || (happyWan || wan3) && (
         resource.size > 8 * 1024 * 1024 || jsonBytes + dataUrlBytes > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES - 512 * 1024
       ));
       if (hostedVideo || native) {
@@ -1209,6 +1234,11 @@ function mediaConstraints(
     if (role === "first_clip" || role === "driving_audio") return undefined;
     return { maxBytes: happyWanLocalMedia[kind].maxBytes, mimeTypes:new Set(happyWanLocalMedia[kind].mediaTypes as readonly string[]) };
   }
+  if (protocol === "dashscope-video-wan3") {
+    if (role === "reference_audio") return { maxBytes: T2V_AUDIO_MAX_BYTES, mimeTypes: WAN27_AUDIO_MIME_TYPES };
+    if (["first_frame", "last_frame", "reference_image"].includes(role)) return { maxBytes: 20 * 1024 * 1024, mimeTypes: WAN27_IMAGE_MIME_TYPES };
+    return undefined;
+  }
   if(protocol==="token-plan-video-wan3"){
     // Inline reference audio is measured from the canonical WAV payload.
     if(role==="reference_audio")return{maxBytes:15*1024*1024,mimeTypes:new Set(["audio/wav","audio/x-wav"])};
@@ -1269,12 +1299,6 @@ function mediaConstraints(
     : undefined;
 }
 
-const commonVideoCanvases = [
-  [1920, 1080, "16:9", "1080P"],
-  [1080, 1920, "9:16", "1080P"],
-  [1280, 720, "16:9", "720P"],
-  [720, 1280, "9:16", "720P"],
-] as const;
 const dashScopeGenerationCanvases = [
   ...commonVideoCanvases,
   [1440, 1440, "1:1", "1080P"],

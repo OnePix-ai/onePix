@@ -373,7 +373,7 @@ export { creationManagementDirectText, hasCreationManagementIntent, isCreationRe
 export {authoredSceneText,type AuthoredSceneText} from './creation-scene-text.js';
 export { shotOverlaySchema, shotOverlaysSchema, shotOverlayCopyLimits, fitInheritedOverlayCopy, maxShotOverlays, overlayTitleSchema, overlayEpisodeNumberSchema, overlayTimingFields, overlayCharacterFields, overlappingCharacterOverlays, type ShotOverlay } from "./shot-overlay.js";
 
-export { videoSourceRolesForSelection, isValidVideoSourceCombination, videoGenerationMediaUrlSchema, videoGenerationSourceMediaSchema, type VideoGenerationSourceMedia } from "./video-source-media.js";
-export { creationFileByteLimit, happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, happyWanDefaults, happyWanLocalMedia, isHappyWanSelection, isValidHappyWanMedia } from "./happywan.js";
+export { isDashScopeWan3Selection, videoSourceRolesForSelection, isValidVideoSourceCombination, videoGenerationMediaUrlSchema, videoGenerationSourceMediaSchema, type VideoGenerationSourceMedia } from "./video-source-media.js";
+export { creationFileByteLimit, happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, happyWanDefaults, happyWanLocalMedia, isHappyWanPrimeSelection, isHappyWanSelection, validHappyWanOutput, isValidHappyWanMedia } from "./happywan.js";
 
 export { dashScopeQwenVideoModelIds, supportsQwenVisionVideo, videoSourceImportPurpose, videoSourceImportPolicy, type VideoSourceImportPurpose } from "./video-source-file.js";

@@ -16,7 +16,7 @@ import {
   type ArtifactRef,
   type ResourceRef,
 } from "@onepix/domain";
-import { normalizedProbeSchema } from "@onepix/media";
+import { providerOutputProbeSchema } from "@onepix/media";
 import {
   providerSnapshotIdSchema,
   ProviderOperationError,
@@ -469,8 +469,8 @@ async function measuredPublication(
     digest: candidate.digest,
   });
   dependencies.artifactManifest.bind(artifact, record);
-  const probe = normalizedProbeSchema.parse(
-    await dependencies.media.probe(artifact, signal),
+  const probe = providerOutputProbeSchema.parse(
+    await dependencies.media.probe(artifact, signal, "provider-output"),
   );
   if (
     probe.format.duration <= 0 ||

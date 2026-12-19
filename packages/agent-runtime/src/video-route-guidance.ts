@@ -1,4 +1,4 @@
-import { isHappyWanSelection, videoSourceRolesForSelection } from "@onepix/domain";
+import { isDashScopeWan3Selection, isHappyWanPrimeSelection, isHappyWanSelection, videoSourceRolesForSelection } from "@onepix/domain";
 
 /** Scope each retained provider protocol to the pipeline that actually consumes it. */
 export const standardDirectVideoGuidance = `For Standard direct video, use the selected capability_catalog entry's direct_video and video_input_roles. capability_catalog.production_capabilities describes specialized production recipes; a short-drama first-frame-only or voiceover route cannot establish a Standard limit. Missing direct_video evidence leaves the Standard capability unknown. For two independent character images, bind both exact reference_image pins and check max_reference_images, frames_and_references and the advertised roles. An empty role list permits no media inputs. Check max_reference_audio, audio_reference_requires_image, last_frame_requires_first, output_sizes and min_duration_seconds/max_duration_seconds for the actual shot. Keep the final canvas in authoring.output. If a generated video's native dimensions differ from that canvas, set authoring.shots[].video_size to a supported {width,height} from direct_video.output_sizes for that shot's model. Preserve any requested source quality. Omit video_size on reused footage. Retain the user's model and each required input. For native scene dialogue, check native_audio and the admitted audio setting (default_generate_audio for the default request), set authoring.narration=false to omit separate narration, and preserve the video's own sound with a positive shot source_audio.gain. Verify delivered speech and picture from the result. An exact locked source_work clip reuses its existing picture without a video call. Select source_audio when the user wants its native sound.`;
@@ -18,3 +18,16 @@ export function hasReferenceVideo(entry: Parameters<typeof hasHappyWanVideo>[0])
 }
 
 export const referenceVideoMotionGuidance = `For one motion generation using an existing source video, use the image-to-video pipeline with images=[] and ordered media entries. Supply a user-provided URL or a task resource for each admitted role. Use first_clip for wan2.7-i2v continuation or wan2.7-videoedit, and reference_video for wan2.7-r2v, Wan3 or Seedance. Each entry contains kind plus resource or url. Use HTTPS for Seedance. Respect the selected model's video_input_roles and parameters. Use a local video only when its local_video_upload is true, otherwise use a supplied public URL or request one. For wan2.7-r2v pair reference_audio immediately after its reference image or video and limit output to ten seconds when using a reference video. No reference_task_type, output_format or HappyWan defaults belong on these routes.`;
+
+export function motionGuidance(catalog: readonly Parameters<typeof hasHappyWanVideo>[0][]): string[] {
+  const instructions: string[] = [];
+  if (catalog.some(hasHappyWanVideo)) instructions.push(happyWanMotionGuidance);
+  if (catalog.some(entry => hasHappyWanVideo(entry) && isHappyWanPrimeSelection(entry))) {
+    instructions.push("Only dashscope happywan-prime supports resolution=4K with output_format=mp4 and optionally dynamic_range=hdr. UHD and DCI ratios require 4K. Avoid UHD, DCI and 16:9 at 4K with a first or last frame.");
+  }
+  if (catalog.some(hasReferenceVideo)) instructions.push(referenceVideoMotionGuidance);
+  if (catalog.some(entry => hasReferenceVideo(entry) && isDashScopeWan3Selection(entry))) {
+    instructions.push("For dashscope wan3.0-video or wan3.0-video-prime use media=[] for prompt-only, or an empty prompt with media. Choose first_frame and optional last_frame, or up to 10 reference images, 5 videos and 5 audio tracks. Use local audio only with local_audio_upload=true. With references you may add a single user-supplied document URL (file) or HTTP(S) webpage (link) with prompt_extend=true. Use duration=-1 or 2–30 seconds. Keep input plus output video within 30 seconds.");
+  }
+  return instructions;
+}

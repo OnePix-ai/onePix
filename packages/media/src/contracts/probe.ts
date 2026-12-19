@@ -61,7 +61,7 @@ export const normalizedVideoStreamSchema = z
   })
   .strict();
 
-export const normalizedProbeSchema = z
+const probeShape = z
   .object({
     format: z
       .object({
@@ -71,8 +71,10 @@ export const normalizedProbeSchema = z
       .strict(),
     streams: z.array(z.union([normalizedAudioStreamSchema, normalizedVideoStreamSchema])),
   })
-  .strict()
-  .superRefine((probe, context) => {
+  .strict();
+
+function probeSchema(maxPixels: number) {
+  return probeShape.superRefine((probe, context) => {
     let videoCount = 0;
     let sawVideo = false;
     if (roundProbeDuration(probe.format.duration) !== probe.format.duration) {
@@ -95,7 +97,7 @@ export const normalizedProbeSchema = z
       }
       sawVideo = true;
       videoCount += 1;
-      if (stream.width * stream.height > mediaLimits.maxCanvasPixels) {
+      if (stream.width * stream.height > maxPixels) {
         context.addIssue({
           code: z.ZodIssueCode.custom,
           message: "Video pixels exceed the media-resources media limit",
@@ -111,6 +113,10 @@ export const normalizedProbeSchema = z
       });
     }
   });
+}
+
+export const normalizedProbeSchema = probeSchema(mediaLimits.maxCanvasPixels);
+export const providerOutputProbeSchema = probeSchema(mediaLimits.maxProviderOutputPixels);
 
 export type NormalizedAudioStream = z.infer<typeof normalizedAudioStreamSchema>;
 export type NormalizedVideoStream = z.infer<typeof normalizedVideoStreamSchema>;

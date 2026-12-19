@@ -1,7 +1,9 @@
 import { happyWanInputRoles } from "./happywan.js";
 import type { ModelDescriptor, VideoGenerationRequest } from "@onepix/model-ports";
 import {
+  dashScopeImageModelVersion,
   dashScopeImageParameterValidator,
+  dashScopeQwenImageIds,
   dashScopeVideoParameterValidator,
   dashScopeVisionModelVersion,
   dashScopeVisionModels,
@@ -12,6 +14,7 @@ const ADAPTER = Object.freeze({ id: "dashscope-media", version: "1.0.0" });
 const MANAGED_MODEL_VERSION = "provider-managed";
 
 type DashScopeVideoProtocol =
+  | "dashscope-video-wan3"
   | "dashscope-video-happywan"
   | "dashscope-video-edit"
   | "dashscope-video-legacy-first-frame"
@@ -25,6 +28,10 @@ export function dashScopeVideoProtocol(modelId: string): {
   readonly version: string;
 } | undefined {
   switch (modelId) {
+    case "wan3.0-video":
+    case "wan3.0-video-prime": return {
+      inputRoles: happyWanInputRoles, protocol: "dashscope-video-wan3", version: MANAGED_MODEL_VERSION,
+    };
     case "happywan":
     case "happywan-prime":
     case "happywan-prime-us": return {
@@ -90,7 +97,7 @@ function vision({ id: modelId, video }: typeof dashScopeVisionModels[number]): M
 }
 
 function image(modelId: string, inputModalities: ModelDescriptor["input_modalities"]): ModelDescriptor {
-  return model(modelId, "2026-01-01", "image",
+  return model(modelId, dashScopeImageModelVersion(modelId), "image",
     inputModalities, ["image"], dashScopeImageParameterValidator(modelId)!.parameter_schema);
 }
 
@@ -107,6 +114,7 @@ const models = Object.freeze([
   image("wan2.6-t2i", ["text"]),
   image("wan2.7-image", ["text", "image"]),
   image("wan2.7-image-pro", ["text", "image"]),
+  ...dashScopeQwenImageIds.map(id => image(id, ["text", "image"])),
   video("wan2.6-i2v"),
   video("wan2.7-i2v"),
   video("wan2.7-i2v-2026-04-25"),
@@ -115,6 +123,8 @@ const models = Object.freeze([
   video("wan2.7-t2v", ["text", "audio"]),
   video("wan2.7-t2v-2026-06-12", ["text", "audio"]),
   video("wan2.7-videoedit"),
+  video("wan3.0-video"),
+  video("wan3.0-video-prime"),
   video("happywan"),
   video("happywan-prime"),
   video("happywan-prime-us"),

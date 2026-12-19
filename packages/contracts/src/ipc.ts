@@ -507,6 +507,7 @@ export const rendererProviderProfileSchema = z.object({
   connection_mode: z.enum(["local-validation", "remote-safe"]).optional(),
   credential_configured: z.boolean(),
   model_catalog_credential_configured: z.boolean().optional(),
+  bailian_chat_protocol: z.enum(["openai", "dashscope"]).optional(),
   editable_config: rendererEditableConfigSchema,
   editable_limits: rendererEditableLimitsSchema,
   profile_id: providerProfileIdSchema,

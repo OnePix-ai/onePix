@@ -18,7 +18,8 @@ import {
 import {
   type LlmProtocolBinding,
 } from "../llm/binding.js";
-import { listLlmProtocolBindings } from "../llm/catalog.js";
+import { reviewedImageChat } from "../capabilities/chat-vision.js";
+import { BAILIAN_CHAT_MODELS, listLlmProtocolBindings } from "../llm/catalog.js";
 import type { DirectTtsProtocolBinding } from "../tts/binding.js";
 import { listTtsProviderBindings } from "../tts/catalog.js";
 import { tokenPlanPersonalTemplate } from "../token-plan/catalog.js";
@@ -417,11 +418,7 @@ const llmTemplateMetadata: Readonly<Record<string, LlmTemplateMetadata>> = Objec
     [{
       kind: "origin",
       name: "origin",
-      options: [
-        "https://dashscope.aliyuncs.com",
-        "https://dashscope-intl.aliyuncs.com",
-        "https://dashscope-us.aliyuncs.com",
-      ],
+      endpoint_policy: "bailian-chat",
     }],
   ),
   "azure-openai": remoteLlm(
@@ -538,6 +535,7 @@ function localLlm(
 
 function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
   const metadata = llmTemplateMetadata[binding.provider_id];
+  const bailian = binding.provider_id === "alibaba-qwen";
   if (metadata === undefined) throw new TypeError("Named LLM template metadata is unavailable");
   return providerTemplateSchema.parse({
     capabilities: ["text", "vision"],
@@ -548,13 +546,13 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
         default: binding.base_path,
         kind: "enum",
         name: "base_path",
-        options: [binding.base_path],
+        options: bailian ? [binding.base_path, "/api/v1"] : [binding.base_path],
       },
       ...(metadata.fields ?? []),
       {
         kind: "model-id",
         name: "model_id",
-        placeholder: "replace-with-provider-model-id",
+        ...(bailian ? {} : { placeholder: "replace-with-provider-model-id" }),
       },
     ],
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
@@ -570,17 +568,13 @@ function namedLlmTemplate(binding: LlmProtocolBinding): ProviderTemplate {
       enabled: false,
       endpoint: metadata.endpoint,
       limits: DEFAULT_LIMITS,
-      models: [model(
-        LLM_ADAPTER,
-        binding.provider_id,
-        "replace-with-provider-model-id",
-        "provider-managed",
-        "text",
-        ["text"],
-        ["text", "json"],
-        {},
-        true,
-      )],
+      models: (bailian ? BAILIAN_CHAT_MODELS : ["replace-with-provider-model-id"]).map(id => {
+        const descriptor = model(LLM_ADAPTER, binding.provider_id, id, "provider-managed", "text",
+          ["text"], ["text", "json"], {}, true);
+        return bailian && reviewedImageChat(id)
+          ? { ...descriptor, capabilities: ["text", "vision"], input_modalities: ["text", "image"] }
+          : descriptor;
+      }),
       result_origins: [],
     },
     provider_id: binding.provider_id,

@@ -68,3 +68,39 @@ it("adds a local Seedance video when hosting is enabled and preserves the select
     input:expect.objectContaining({media:[{kind:"reference_video",resource}],parameters:{ratio:"9:16",resolution:"480p"}})
   })));
 });
+
+function renderBailianMotion(model_id: string, media_roles: string[]) {
+  const selection = {model_id,provider_id:"dashscope",profile_id:"provider_profile_01j00000000000000000000000"};
+  const start = vi.fn(async () => ({task_id:"task_motion"}));
+  const api = {providers:{i2vCatalog:async () => [{selection,source:"direct",display_name:model_id,media_roles}]},
+    task:{prepare:async () => ({task_id:"task_motion"}),start}} as unknown as WorkspaceScopedOnePixApi;
+  render(<ImageToVideoForm active={false} api={api} capabilityCatalog={{entries:[{...selection,alias:"China",capability:"video",enabled:true,verified:true,model_display_name:model_id,provider_display_name:"DashScope"}],defaults:{video:selection}} as never}
+    capabilityCatalogLoading={false} onStarting={()=>{}} onStarted={()=>{}} onStartFailed={()=>{}} prepareCycle={0} utilityReady workflowCatalogRevision={0}/>);
+  return start;
+}
+
+it("accepts a Wan 3 webpage without forcing a prompt or offering a local file", async () => {
+  const start = renderBailianMotion("wan3.0-video", ["first_frame","link","file"]);
+  fireEvent.change(await screen.findByLabelText("Input role"), {target:{value:"link"}});
+  fireEvent.change(screen.getByLabelText("Seed"), {target:{value:"0"}});
+  expect(screen.queryByRole("button",{name:"Add file"})).toBeNull();
+  fireEvent.change(screen.getByLabelText("Media URL"),{target:{value:"https://example.org/news"}});
+  fireEvent.click(screen.getByRole("button",{name:"Add URL"}));
+  fireEvent.click(screen.getByRole("button",{name:"Create"}));
+  await waitFor(()=>expect(start).toHaveBeenCalledWith("task_motion",expect.objectContaining({input:expect.objectContaining({
+    prompt:"",images:[],media:[{kind:"link",url:"https://example.org/news"}],parameters:{seed:0},
+  })})));
+});
+
+it("sends the Prime-only 4K settings and enforces MP4", async () => {
+  const start = renderBailianMotion("happywan-prime", ["first_frame","reference_video"]);
+  fireEvent.change(await screen.findByLabelText("Output format"),{target:{value:"mov"}});
+  fireEvent.change(screen.getByLabelText("Resolution"),{target:{value:"4K"}});
+  fireEvent.change(screen.getByLabelText("Aspect ratio"),{target:{value:"UHD"}});
+  fireEvent.change(screen.getByLabelText("Dynamic range"),{target:{value:"hdr"}});
+  fireEvent.change(screen.getByRole("textbox",{name:/motion prompt/i}),{target:{value:"A rising sun"}});
+  fireEvent.click(screen.getByRole("button",{name:"Create"}));
+  await waitFor(()=>expect(start).toHaveBeenCalledWith("task_motion",expect.objectContaining({input:expect.objectContaining({
+    parameters:expect.objectContaining({resolution:"4K",ratio:"UHD",output_format:"mp4",dynamic_range:"hdr"}),
+  })})));
+});

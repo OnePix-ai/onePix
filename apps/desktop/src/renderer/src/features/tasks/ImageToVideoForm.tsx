@@ -8,6 +8,8 @@ import type {
 import {
   defaultTaskCreationDraft,
   happyWanDefaults,
+  isDashScopeWan3Selection,
+  isHappyWanPrimeSelection,
   isValidVideoSourceCombination,
   videoSourceRolesForSelection,
   videoSourceImportPurpose,
@@ -102,12 +104,14 @@ export function ImageToVideoForm({
   const startInFlight = useRef(false);
 
   const happyWan = selection !== undefined && isHappyWanSelection(selection);
+  const wan3 = selection !== undefined && isDashScopeWan3Selection(selection);
   const entry = capabilities.find(item => selection && providerOptionKey(item.selection) === providerOptionKey(selection));
   const roles = entry?.media_roles ?? (happyWan && selection ? videoSourceRolesForSelection(selection) : []);
   const ordered = roles.length > 0;
   const localVideo = entry?.local_video_upload === true;
+  const localAudio = !wan3 || entry?.local_audio_upload === true;
   useEffect(() => { onLocalVideoChange?.(localVideo); return () => onLocalVideoChange?.(false); }, [localVideo,onLocalVideoChange]);
-  const legacyImages = !happyWan && (!ordered || selection && isValidVideoSourceCombination(selection, ["first_frame"], {}));
+  const legacyImages = !happyWan && !wan3 && (!ordered || selection && isValidVideoSourceCombination(selection, ["first_frame"], {}));
   const parameters = useMemo(() => {
     const preset = selection && initialConfiguration ? resolveTaskCreationParameters({
       configured: initialConfiguration.selection, current: selection, parameters: initialConfiguration.parameters,
@@ -118,7 +122,7 @@ export function ImageToVideoForm({
   const changeSelection = useCallback((next: CapabilitySelection | undefined) => {
     importGeneration.current += 1;
     setSelection(next);
-    if (next && (isHappyWanSelection(next) || videoSourceRolesForSelection(next).length &&
+    if (next && (isHappyWanSelection(next) || isDashScopeWan3Selection(next) || videoSourceRolesForSelection(next).length &&
         !isValidVideoSourceCombination(next, ["first_frame"], {}))) setImages([]);
     setSources([]);
     setMediaRole("first_frame");
@@ -229,13 +233,14 @@ export function ImageToVideoForm({
       const mediaKind = fileReference.mediaType.split("/")[0];
       const candidates = roles.filter(role => motionMediaKind(role) === mediaKind);
       const kind = candidates.includes(mediaRole) ? mediaRole : candidates[0];
-      if (!kind) { setError("tasks.happywan.invalidMedia"); return; }
+      if (!kind || kind === "file" || kind === "link") { setError("tasks.happywan.invalidMedia"); return; }
+      if (mediaKind === "audio" && !localAudio) { setError("tasks.motion.hostedAudioHint"); return; }
       if (mediaKind === "video" && !localVideo) { setError("tasks.motion.hostedVideoHint"); return; }
       setSources(current => [...current, { input:{ kind, resource:fileReference.resource }, label:fileReference.displayName }]);
     } else if (fileReference.mediaType.startsWith("image/")) {
       setImages(current => current.some(({ id }) => id === fileReference.resource.id) ? current : [...current, fileReference.resource].slice(0, 16));
     }
-  }, [fileReference, preparedTaskId, ordered, roles, localVideo, mediaRole]);
+  }, [fileReference, preparedTaskId, ordered, roles, localVideo, localAudio, mediaRole]);
 
   const selectImages = useCallback(async () => {
     const taskId = preparedTaskId;
@@ -262,7 +267,7 @@ export function ImageToVideoForm({
   }, [active, api, preparedTaskId]);
 
   const importSource = async (kind: MotionSource["input"]["kind"]) => {
-    if (!preparedTaskId || active || startInFlight.current) return;
+    if (kind === "file" || kind === "link" || !preparedTaskId || active || startInFlight.current) return;
     const generation = ++importGeneration.current;
     try {
       const mediaKind = motionMediaKind(kind);
@@ -295,8 +300,8 @@ export function ImageToVideoForm({
       setError("tasks.motion.error.required");
       return;
     }
-    if (!prompt.trim() && (!happyWan || !sources.length)) {
-      setError(happyWan ? "tasks.happywan.input" : "tasks.motion.error.prompt");
+    if (!prompt.trim() && (!(happyWan || wan3) || !sources.length)) {
+      setError(happyWan || wan3 ? "tasks.happywan.input" : "tasks.motion.error.prompt");
       return;
     }
     let request;
@@ -403,7 +408,7 @@ export function ImageToVideoForm({
           value={selection}
         />
       </div>
-      {ordered && !images.length && parameters && selection && <MotionMediaControls key={providerOptionKey(selection)} happyWan={happyWan} modelName={happyWan ? "HappyWan" : selection.model_id}
+      {ordered && !images.length && parameters && selection && <MotionMediaControls key={providerOptionKey(selection)} happyWan={happyWan} wan3={wan3} localAudio={localAudio} prime={isHappyWanPrimeSelection(selection)} modelName={selection.model_id === "happywan" ? "HappyWan" : selection.model_id}
         mediaRoles={roles} options={entry?.parameter_options} httpsOnly={selection.provider_id.startsWith("volcengine-")} allowOss={selection.provider_id === "dashscope" || happyWan}
         disabled={controlsDisabled || !preparedTaskId}
         sources={sources} onSources={setSources} parameters={parameters} onParameters={setParameterOverrides}

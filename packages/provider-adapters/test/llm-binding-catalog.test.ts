@@ -383,7 +383,10 @@ describe("named LLM provider templates", () => {
         origin: evidence.template.default_origin,
         proxy: null,
       });
-      if (evidence.template.allowed_origins !== undefined) {
+      const bailian = template.template_id === "alibaba-qwen";
+      if (bailian) {
+        expect(template.editable_fields).toContainEqual({kind: "origin", name: "origin", endpoint_policy: "bailian-chat"});
+      } else if (evidence.template.allowed_origins !== undefined) {
         expect(template.editable_fields).toContainEqual({
           kind: "origin",
           name: "origin",
@@ -394,12 +397,12 @@ describe("named LLM provider templates", () => {
         default: binding.base_path,
         kind: "enum",
         name: "base_path",
-        options: [binding.base_path],
+        options: bailian ? [binding.base_path, "/api/v1"] : [binding.base_path],
       });
       expect(template.editable_fields).toContainEqual({
         kind: "model-id",
         name: "model_id",
-        placeholder: "replace-with-provider-model-id",
+        ...(bailian ? {} : { placeholder: "replace-with-provider-model-id" }),
       });
       const profile = profileFor(template.template_id);
       expect(safeProviderProfileV4Schema.parse(profile)).toEqual(profile);
@@ -407,16 +410,19 @@ describe("named LLM provider templates", () => {
       expect(assertProfileMatchesTemplate(profile)).toEqual(profile);
       expect(Object.isFrozen(profile)).toBe(true);
       expect(Object.isFrozen(profile.config)).toBe(true);
-      expect(profile.models).toHaveLength(1);
+      if (bailian) expect(profile.models.map(row => row.model_id)).toContain("qwen4-max");
+      else expect(profile.models).toHaveLength(1);
       expect(profile.models[0]?.provider_id).toBe(template.provider_id);
       expect(profile.models[0]?.verified).toBe(true);
-      expect(() => assertProfileMatchesTemplate({
+      const enable = () => assertProfileMatchesTemplate({
         ...profile,
         ...(profile.credential_kind === "none"
           ? {}
           : { credential_ref: "credential_01j00000000000000000000000" }),
         enabled: true,
-      })).toThrow(TypeError);
+      });
+      if (bailian) expect(enable).not.toThrow();
+      else expect(enable).toThrow(TypeError);
     }
   });
 

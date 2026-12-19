@@ -49,6 +49,7 @@ import type {
 import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { DirectMediaOutputDownloadPolicy } from "@onepix/resources";
 import { listDashScopeModelDescriptors } from "../src/dashscope/catalog.js";
+import { dashScopeProductionCapability } from "../src/dashscope/production-capability.js";
 
 const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 const CREDENTIAL_REF = "credential_01j00000000000000000000000" as const;
@@ -626,6 +627,149 @@ describe("DashScope Video binding catalog", () => {
     ]) {
       expect(() => dashScopeCatalog(invalid)).toThrow(TypeError);
     }
+  });
+});
+
+describe("Bailian workspace video generation", () => {
+  const origin = "https://ws-demo.cn-beijing.maas.aliyuncs.com";
+  const accepted = () => reply({ output: { task_id: "task-video-1", task_status: "PENDING" } });
+  function workspace(id: string, regionalOrigin = origin) {
+    const selected = listDashScopeModelDescriptors().find(item => item.model_id === id);
+    if (!selected) throw new Error(`Missing video model ${id}`);
+    const selectedProfile = { ...profile(selected), endpoint: { kind: "https" as const, origin: regionalOrigin, proxy: null } };
+    const selectedBinding = dashScopeCatalog(selectedProfile)[0]!;
+    return { selected, selectedBinding, selectedProfile };
+  }
+
+  it.each(["wan3.0-video", "wan3.0-video-prime"])("binds and executes %s on a regional workspace", async id => {
+    const config = workspace(id);
+    const { selected, selectedBinding } = config;
+    expect(selectedBinding.protocol).toMatchObject({
+      protocol: "dashscope-video-wan3", operation: "dashscope-video", submission: "async-task",
+      input_roles: ["first_frame", "last_frame", "reference_image", "reference_video", "reference_audio"],
+    });
+    expect(selectedBinding.directVideo).toMatchObject({
+      max_reference_images: 10, max_reference_videos: 5, max_reference_audio: 5, native_audio: true,
+      max_duration_seconds: 30, min_duration_seconds: 2, last_frame_requires_first: true,
+    });
+    const route = dashScopeProductionCapability(id, selected.version)?.routes[0];
+    expect(route?.duration_seconds).toEqual(Array.from({ length: 29 }, (_, i) => i + 2));
+    expect(route?.output_sizes).toContainEqual({ width: 1280, height: 720 });
+    const http = new ScriptedHttp(accepted(), succeeded());
+    const { adapter } = adapterFor(selected, http, config);
+    const parameters = { seed: -1, audio: false, prompt_extend: false, watermark: true, duration: 30 };
+    await adapter.generate(request(selected, { parameters }), new AbortController().signal);
+    expect(http.requests[0]).toMatchObject({
+      method: "POST", origin, path: "/api/v1/services/aigc/video-generation/video-synthesis",
+      headers: { "x-dashscope-async": "enable" },
+      json: { model: id, input: { prompt: "motion" }, parameters: { ...parameters, resolution: "720P", ratio: "16:9" } },
+    });
+    expect(http.requests[0]?.json).not.toHaveProperty("input.media");
+    expect(http.requests[1]).toMatchObject({ method: "GET", origin, path: "/api/v1/tasks/task-video-1" });
+    expect(() => adapterFor(selected, http, { selectedBinding })).toThrow();
+  });
+
+  it.each(["file", "link"])("accepts ordered Wan3 %s and reference inputs in media-only mode", async kind => {
+    const config = workspace("wan3.0-video");
+    const http = new ScriptedHttp(accepted(), succeeded());
+    const { adapter } = adapterFor(config.selected, http, config);
+    const media = [
+      { kind: "reference_image", url: "https://example.test/cover.png" },
+      { kind, url: "https://example.test/article" },
+      { kind: "reference_video", url: "oss://dashscope-instant/test/clip.mp4" },
+      { kind: "reference_audio", url: "https://example.test/track.mp3" },
+    ];
+    const parameters = { duration: -1, resolution: "480P", ratio: "21:9", seed: 2147483647 };
+    await adapter.generate(request(config.selected, { source_media: media, prompt: "", parameters }), new AbortController().signal);
+    expect(http.requests[0]?.headers).toMatchObject({ "x-dashscope-ossresourceresolve": "enable" });
+    expect(http.requests[0]?.json).toEqual({
+      model: config.selected.model_id, input: { media: media.map(({ kind: type, url }) => ({ type, url })) },
+      parameters: { ...parameters, audio: true, prompt_extend: true, watermark: false },
+    });
+  });
+
+  it.each([
+    [["file", "link"], {}], [["file"], { prompt_extend: false }], [["last_frame"], {}],
+    [["first_frame", "reference_image"], {}], [["reference_video"], { duration: 30 }],
+    [Array(11).fill("reference_image"), {}], [[], { duration: 1 }], [[], { duration: 31 }],
+    [[], { resolution: "4K" }], [[], { seed: -2 }], [[], { reference_task_type: "auto" }],
+  ] as const)("rejects invalid Wan3 sources %j and parameters %j before upload or submission", async (roles, parameters) => {
+    const config = workspace("wan3.0-video-prime");
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(config.selected, http, config);
+    const media = roles.map((kind, index) => ({ kind, url: `https://example.test/${index}` }));
+    await failure(adapter.generate(request(config.selected, {
+      ...(media.length && { source_media: media }), parameters,
+    }), new AbortController().signal), "CONFIG_INVALID");
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("uploads Wan3 audio and video through scoped OSS, keeping the image inline", async () => {
+    const config = workspace("wan3.0-video");
+    const policy = reply({ data: { upload_dir: "dashscope-instant/test", upload_host: "https://dashscope-file-test.oss-cn-beijing.aliyuncs.com",
+      policy: "policy", signature: "signature", oss_access_key_id: "access", max_file_size_mb: 100,
+      x_oss_object_acl: "private", x_oss_forbid_overwrite: "true" } });
+    const http = new ScriptedHttp(policy, reply({}), policy, reply({}), accepted(), succeeded());
+    const { adapter } = adapterFor(config.selected, http, { ...config, disableTemporaryVideo: true });
+    await adapter.generate(request(config.selected, {
+      inputs: [input("reference_audio", "a"), input("reference_image", "i"), input("reference_video", "v")],
+    }), new AbortController().signal);
+    expect(http.requests[0]).toMatchObject({ path: "/api/v1/uploads", query: { action: "getPolicy", model: "wan3.0-video" } });
+    expect(http.requests[4]).toMatchObject({
+      headers: { "x-dashscope-ossresourceresolve": "enable" },
+      json: { input: { media: [
+        { type: "reference_audio", url: expect.stringMatching(/^oss:.*\.wav$/u) },
+        { type: "reference_image", url: "data:image/png;base64,AQ==" },
+        { type: "reference_video", url: expect.stringMatching(/^oss:.*\.mp4$/u) },
+      ] } },
+    });
+  });
+
+  it("keeps a failed Wan3 download recoverable without a second submit", async () => {
+    const config = workspace("wan3.0-video");
+    const materializer = new FailsOnceMaterializer(materializerFailure("DOWNLOAD_FAILED", false));
+    const http = new ScriptedHttp(accepted(), succeeded(), succeeded());
+    const first = adapterFor(config.selected, http, { ...config, materializer });
+    await failure(first.adapter.generate(request(config.selected), new AbortController().signal), "DOWNLOAD_FAILED");
+    expect(first.store.current?.state).toBe("polling");
+    const recovered = adapterFor(config.selected, http, {
+      ...config, materializer, store: first.store, recovery: first.store.current!,
+    });
+    await recovered.adapter.generate(request(config.selected), new AbortController().signal);
+    expect(http.requests.map(item => item.method)).toEqual(["POST", "GET", "GET"]);
+    expect(first.store.current).toBeUndefined();
+  });
+
+  it("supports the Prime-only 4K HDR canvas and preserves the old profile for recovery", async () => {
+    const config = workspace("happywan-prime");
+    const http = new ScriptedHttp(accepted(), succeeded());
+    const { adapter } = adapterFor(config.selected, http, config);
+    await adapter.generate(request(config.selected, {
+      width: 4096, height: 2160, parameters: { dynamic_range: "hdr" },
+    }), new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({ parameters: { resolution: "4K", ratio: "DCI", dynamic_range: "hdr", output_format: "mp4" } });
+    expect(config.selectedBinding.directVideo?.output_sizes).toContainEqual({ width: 4096, height: 2160 });
+    const old = { ...config.selected, parameter_schema: workspace("happywan").selected.parameter_schema };
+    const selectedProfile = { ...config.selectedProfile, models: [old] };
+    const selectedBinding = dashScopeCatalog(selectedProfile)[0]!;
+    expect(selectedBinding.parameters.parameter_schema).toEqual(old.parameter_schema);
+    expect(() => adapterFor(old, http, { selectedProfile, selectedBinding })).not.toThrow();
+    expect(() => selectedBinding.parameters.parse({ resolution: "4K" })).toThrow();
+  });
+
+  it.each([
+    ["happywan-prime", { resolution: "4K", output_format: "mov" }, []],
+    ["happywan-prime", { resolution: "720P", dynamic_range: "hdr" }, []],
+    ["happywan-prime", { ratio: "UHD" }, []],
+    ["happywan-prime", { ratio: "DCI", resolution: "4K" }, [input("first_frame", "i")]],
+    ["happywan", { resolution: "4K" }, []],
+    ["happywan-prime-us", { resolution: "4K" }, []],
+  ] as const)("rejects incompatible %s parameters %j before submission", async (id, parameters, inputs) => {
+    const config = workspace(id, id.endsWith("-us") ? "https://ws-demo.us-east-1.maas.aliyuncs.com" : "https://ws-demo.cn-beijing.maas.aliyuncs.com");
+    const http = new ScriptedHttp();
+    const { adapter } = adapterFor(config.selected, http, config);
+    await failure(adapter.generate(request(config.selected, { inputs, parameters }), new AbortController().signal), "CONFIG_INVALID");
+    expect(http.requests).toHaveLength(0);
   });
 });
 

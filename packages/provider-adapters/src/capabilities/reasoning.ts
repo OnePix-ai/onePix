@@ -16,7 +16,8 @@ type TextProtocol = TextExecutionConfigV1["protocol"];
 /** Provider defaults are candidates. A manual declaration still governs that model. */
 export function resolveTextReasoning(model: ModelDescriptor, value: TextGenerationRequest["reasoning"], protocol: TextProtocol, format: "text" | "json", maxOutputTokens: number, profile?: ExecutionProfile): ResolvedTextReasoning {
   const request = textReasoningRequestV1Schema.parse(value ?? { schema_version: 1, mode: "auto" });
-  const capability = model.reasoning_capability === undefined ? undefined : modelReasoningCapabilityV1Schema.parse(model.reasoning_capability);
+  const capability = model.reasoning_capability === undefined
+    ? bailianReasoning(model, protocol) : modelReasoningCapabilityV1Schema.parse(model.reasoning_capability);
   const fallback = (detail: string): ResolvedTextReasoning => ({ parameters: {}, effective: "provider-default", diagnostics: [{ code: "REASONING_PROVIDER_DEFAULT", detail, retryable: false }] });
   if (capability?.dialect === "provider-default") return { parameters: {}, effective: "provider-default", diagnostics: [] };
   const disableForJson = format === "json" && capability?.json_mode === "requires-disabled";
@@ -59,6 +60,23 @@ export function resolveTextReasoning(model: ModelDescriptor, value: TextGenerati
     }
   }
   return { parameters, effective, diagnostics: disableForJson ? [{ code: "REASONING_JSON_DISABLED", detail: "The declared JSON interface requires thinking to be disabled; effective thinking is disabled.", retryable: false }] : [] };
+}
+
+// Model Studio's JSON-mode limits and thinking controls apply to both chat APIs.
+// Keep these defaults out of stored descriptors so per-model overrides still win.
+// https://help.aliyun.com/zh/model-studio/qwen-structured-output
+function bailianReasoning(model: ModelDescriptor, protocol: TextProtocol): ModelDescriptor["reasoning_capability"] {
+  if (protocol !== "chat-completions" || model.provider_id !== "alibaba-qwen" || model.adapter.id !== "llm-text") return;
+  const id = model.model_id;
+  if (/^(?:qwen4-(?:max|35b-a3b)|qwen3\.8-(?:max|flash|2\.4t-a95b|27b)|deepseek-v4(?:\.1-flash|-(?:flash|pro))|glm-5\.[1-4]|kimi-k3(?:\.1-pro)?|MiniMax\/MiniMax-M4)(?:-\d{4})?$/iu.test(id)) {
+    return { schema_version: 1, dialect: "reasoning-effort", json_mode: "supported", efforts: ["low", "high"] };
+  }
+  if (/^qwen3\.7-(?:plus|flash|max)(?:-\d{4}-\d{2}-\d{2})?$/u.test(id)) {
+    return { schema_version: 1, dialect: "enable-thinking", json_mode: "supported" };
+  }
+  if (/^qwen(?:-(?:plus|flash|turbo)|3-vl-(?:plus|flash)|3\.([56])-(?:plus|flash|\d+b(?:-a\d+b)?))(?:-latest|-\d{4}-\d{2}-\d{2})?$/u.test(id)) {
+    return { schema_version: 1, dialect: "enable-thinking", json_mode: "requires-disabled" };
+  }
 }
 
 function effortParameters(protocol: TextProtocol, effort: string): StrictJsonRecord {

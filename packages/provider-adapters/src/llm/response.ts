@@ -15,6 +15,7 @@ import { z } from "zod";
 import { parseAssistantJsonText, parseBoundedProviderJson } from "../core/provider-json.js";
 import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { LlmProtocolBinding } from "./binding.js";
+import { normalizeDashScopeChat, usesDashScopeChat } from "./bailian.js";
 import { catalogModalities } from "./catalog-modalities.js";
 import { validateLlmRequestAuthority } from "./request.js";
 import {observeChatOutput,outputFailureDiagnostic,completedOutputDiagnostic,markTextOutputError,readTextOutputDiagnostic} from "../core/text-output-diagnostic.js";
@@ -68,7 +69,7 @@ const chatCompletionWireSchema = z.object({
   usage: chatTokenUsageSchema,
 });
 
-function decodeChatCompletionWire(value: unknown) {
+function assertSafeChatKeys(value: unknown): void {
   const pending: unknown[] = [value];
   while (pending.length) {
     const current = pending.pop();
@@ -78,6 +79,9 @@ function decodeChatCompletionWire(value: unknown) {
       pending.push(child);
     }
   }
+}
+
+function decodeChatCompletionWire(value: unknown) {
   const wire = chatCompletionWireSchema.parse(value);
   return openAiChatCompletionSchema.parse({
     choices: wire.choices.map(choice => ({
@@ -116,7 +120,9 @@ export function parseLlmChatResponse(
     const wireBytes=responseBytes===null?undefined:responseBytes??snapshot.body.byteLength;
     diagnostic=observeChatOutput(authority.request,wireBytes,undefined);
     if (snapshot.status < 200 || snapshot.status >= 300) throw invalidResponse();
-    const wire=parseBoundedProviderJson(snapshot.body);
+    const raw = parseBoundedProviderJson(snapshot.body);
+    assertSafeChatKeys(raw);
+    const wire = usesDashScopeChat(authority.profile) ? normalizeDashScopeChat(raw) : raw;
     diagnostic=observeChatOutput(authority.request,wireBytes,wire);
     const parsed = decodeChatCompletionWire(wire);
     const choice = parsed.choices[0]!;

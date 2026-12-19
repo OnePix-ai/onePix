@@ -1,4 +1,4 @@
-import { isBailianMediaOrigin } from "@onepix/model-ports";
+import { isBailianChatOrigin, isBailianMediaOrigin } from "@onepix/model-ports";
 import {
   isExactSingleLabelHttpsOrigin,
   providerTemplateSupportsProxy,
@@ -154,6 +154,7 @@ function exactOrigin(
   options: readonly string[] | undefined,
 ): boolean {
   if (options !== undefined) return options.includes(value);
+  if (endpointPolicy === "bailian-chat") return isBailianChatOrigin(value);
   if (endpointPolicy === "bailian-media") return isBailianMediaOrigin(value);
   if (endpointPolicy === "single-label-https-suffix") {
     return isExactSingleLabelHttpsOrigin(value, hostnameSuffixes);
@@ -194,6 +195,8 @@ export function providerProfileFieldValues(
   for (const field of template.editable_fields) {
     if (field.kind === "origin") {
       values[field.name] = profile.endpoint.origin;
+    } else if (template.template_id === "alibaba-qwen" && field.name === "base_path" && profile.bailian_chat_protocol) {
+      values[field.name] = profile.bailian_chat_protocol === "dashscope" ? "/api/v1" : "/compatible-mode/v1";
     } else if (field.kind === "model-id") {
       values[field.name] = profile.models[0]?.model_id ?? "";
     } else if (

@@ -1,3 +1,4 @@
+import { isDashScopeWan3Selection } from "@onepix/domain";
 import {
   providerCapabilitySchema,
   isProviderModelAvailableForScope,
@@ -97,7 +98,7 @@ function templateConsistentBody(
   // Editable defaults may refer to capabilities assigned manually before these models were reviewed.
   const obsoleteDefault = (selection: GenerationCapabilitySelection | undefined, capability: string, scope: ProviderInvocationScope): boolean => {
     if (!selection || selection.workflow_id) return false;
-    const updated = capability === "vision" || (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
+    const updated = capability === "vision" || isDashScopeWan3Selection(selection) || (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
       (selection.provider_id === "aliyun-token-plan" && tokenPlanVisionModels.has(selection.model_id)) ||
       (selection.provider_id === "volcengine-agent-plan" && isArkAgentPlanVisionModel(selection.model_id));
     if (!updated) return false;
@@ -147,9 +148,26 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
     const addedVision = new Set(template.profile_defaults.models.filter(row =>
       row.capabilities.includes("vision") && !["qwen3.8-max", "qwen3.5-plus-2026-02-15"].includes(row.model_id),
     ).map(row => row.model_id));
-    const upgraded = addNewPresetsToFactoryList(validated.models, template, id => addedVision.has(id) || isHappyWanModelId(id));
-    const withVision = addNewPresetsToFactoryList(upgraded, template, id => addedVision.has(id));
-    return { ...validated, models: addNewPresetsToFactoryList(withVision, template, isHappyWanModelId) };
+    const newPresets = new Set([
+      "qwen3.7-max-2026-06-08", "glm-5.4", "deepseek-v4.1-flash-1214",
+      "qwen-image-3.0", "qwen-image-3.0-pro", "qwen-image-2.1-pro", "qwen-image-2.1-turbo",
+      "wan3.0-video", "wan3.0-video-prime",
+    ]);
+    const prime = template.profile_defaults.models.find(row => row.model_id === "happywan-prime");
+    const models = validated.models.map(row => prime && row.model_id === prime.model_id
+      ? { ...row, parameter_schema: prime.parameter_schema } : row);
+    for (const added of [
+      (id: string) => newPresets.has(id),
+      (id: string) => newPresets.has(id) || isHappyWanModelId(id),
+      (id: string) => newPresets.has(id) || addedVision.has(id),
+      (id: string) => newPresets.has(id) || addedVision.has(id) || isHappyWanModelId(id),
+      (id: string) => addedVision.has(id),
+      isHappyWanModelId,
+    ]) {
+      const upgraded = addNewPresetsToFactoryList(models, template, added);
+      if (upgraded !== models) return { ...validated, models: upgraded };
+    }
+    return { ...validated, models };
   }
   if (!["volcengine-ark-media", "volcengine-agent-plan"].includes(template.template_id)) return validated;
   const reviewed = new Map(template.profile_defaults.models.map((model) => [model.model_id, model]));

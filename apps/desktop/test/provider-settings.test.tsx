@@ -686,6 +686,22 @@ it("places the localized provider heading in the add-provider row", async () => 
   expect(screen.getAllByRole("heading", { name: /^服务商$/u })).toEqual([heading]);
 });
 
+it("creates a native Bailian chat profile with a regional workspace", async () => {
+  const template = providerTemplateById("alibaba-qwen") as RendererProviderTemplate;
+  const fixture = harness([], [template]);
+  render(<ProviderSettings api={fixture.api} onWorkflowCatalogChanged={vi.fn()} />);
+  await userEvent.click(await screen.findByRole("button", {name: "Add provider"}));
+  const form = within(screen.getByRole("form", {name: "Add provider"}));
+  const origin = form.getByLabelText("Base URL");
+  await userEvent.clear(origin);
+  await userEvent.type(origin, "https://ws-demo.cn-beijing.maas.aliyuncs.com");
+  await userEvent.selectOptions(form.getByLabelText("Base path"), "/api/v1");
+  await userEvent.click(form.getByRole("button", {name: "Create provider"}));
+  expect(fixture.create).toHaveBeenCalledWith(expect.objectContaining({
+    template_id: "alibaba-qwen", config:{base_path:"/api/v1"}, endpoint: {origin:"https://ws-demo.cn-beijing.maas.aliyuncs.com"},
+  }));
+});
+
 it("saves an official HappyWan workspace URL in the ordinary Bailian provider form", async () => {
   const template = providerTemplateById("dashscope-media") as RendererProviderTemplate;
   const fixture = harness([], [template]);
@@ -693,7 +709,7 @@ it("saves an official HappyWan workspace URL in the ordinary Bailian provider fo
   await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
   const form = screen.getByRole("form", {name: "Add provider"});
   const origin = within(form).getByLabelText("Base URL");
-  expect(within(form).getByText(/HappyWan requires the dedicated workspace URL/)).toBeTruthy();
+  expect(within(form).getByText(/HappyWan and Wan 3.0 require the dedicated workspace URL/)).toBeTruthy();
   await userEvent.clear(origin);
   await userEvent.type(origin, "https://llm-myspace.cn-beijing.maas.aliyuncs.com");
   await userEvent.click(within(form).getByRole("button", {name: "Create provider"}));

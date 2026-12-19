@@ -17,6 +17,7 @@ export interface MediaProcessRunner {
 }
 
 export interface ProbeContext {
+  readonly providerOutput?: boolean;
   readonly binaryInput?: MediaProcessBinaryInput;
   readonly candidatePath?: string;
   readonly candidateRoot?: string;
@@ -137,7 +138,7 @@ export class FfmpegProbeAdapter {
       throw probeExecutionError(result.diagnostic, "process");
     }
     try {
-      const { normalizeProbe } = await import("../planning/probe.js");
+      const { normalizeProbe, normalizeProviderOutputProbe } = await import("../planning/probe.js");
       const parsed = JSON.parse(result.stdout) as unknown;
       const raw = excludeAttachedPictures ? withoutAttachedPictures(parsed) : parsed;
       const normalizedInput = withDurationFallback(
@@ -145,7 +146,7 @@ export class FfmpegProbeAdapter {
         context.durationFallbackSeconds,
       );
       return Object.freeze({
-        probe: normalizeProbe(normalizedInput),
+        probe: context.providerOutput ? normalizeProviderOutputProbe(normalizedInput) : normalizeProbe(normalizedInput),
         timing: streamTiming(raw, countFrames),
       });
     } catch {

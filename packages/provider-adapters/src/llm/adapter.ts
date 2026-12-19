@@ -48,7 +48,8 @@ import {
   snapshotLlmAdapterDependencies,
   type LlmAdapterDependencies,
 } from "./operations.js";
-import { decodeOpenAiChatCompletionSse } from "./sse.js";
+import { decodeChatSse } from "./sse.js";
+import { usesDashScopeChat } from "./bailian.js";
 import {
   pinLlmBinding,
   pinLlmModel,
@@ -434,9 +435,11 @@ export class LlmTextAdapter implements TextGenerationPort {
         let usage: TextGenerationResult["usage"];
         let completed = false;
         try {
-          for await (const event of decodeOpenAiChatCompletionSse(
+          const native = usesDashScopeChat(this.#profile);
+          for await (const event of decodeChatSse(
             transportResponse.body,
             signal,
+            native,
           )) {
             if (event.type === "content.delta") {
               content += event.content;
@@ -449,17 +452,14 @@ export class LlmTextAdapter implements TextGenerationPort {
             }
           }
           if (!completed) throw new TypeError("Missing stream completion");
+          const choices = [{ finish_reason: "stop", index: 0, message: { content, role: "assistant" } }];
           return parseLlmChatResponse(
             this.#binding,
             this.#profile,
             request,
             {
-              body: new TextEncoder().encode(JSON.stringify({
-                choices: [{
-                  finish_reason: "stop",
-                  index: 0,
-                  message: { content, role: "assistant" },
-                }],
+              body: new TextEncoder().encode(JSON.stringify(native ? { output: { choices }, model: reportedModel, usage } : {
+                choices,
                 model: reportedModel,
                 ...(usage === undefined ? {} : {
                   usage: {

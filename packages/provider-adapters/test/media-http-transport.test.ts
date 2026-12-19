@@ -202,6 +202,43 @@ describe("provider media HTTP transport", () => {
     await expect(transport.request({...request,path:"/other"},new AbortController().signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
   });
 
+  it.each(["wan3.0-video", "wan3.0-video-prime"])("sends signed Wan3 sources only to the %s workspace synthesis route", async model => {
+    const media = [
+      { type: "reference_image", url: "data:image/png;base64,AQ==" },
+      { type: "reference_audio", url: "oss://dashscope-instant/session/track.wav" },
+      { type: "file", url: "https://example.test/source.pdf?signature=temporary" },
+    ];
+    const bodies: unknown[] = [];
+    const transport = transportFor(async (_url, options) => {
+      bodies.push(JSON.parse(new TextDecoder().decode(options!.body as Uint8Array)));
+      return emptyResponse();
+    }, { credentialResolver: resolverWithRelease("dummy", () => {}) });
+    const request = { ...requestFor(), credential: { ...bearerCredential(), purpose: { ...bearerCredential().purpose, provider_id: "dashscope" } },
+      origin: "https://ws-demo.ap-southeast-1.maas.aliyuncs.com", path: "/api/v1/services/aigc/video-generation/video-synthesis",
+      json: { model, input: { media }, parameters: { prompt_extend: true } } };
+    const signal = new AbortController().signal;
+    await expect(transport.request(request, signal)).resolves.toMatchObject({ status: 200 });
+    await expect(transport.request({ ...request, origin: "https://dashscope.aliyuncs.com" }, signal))
+      .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    await expect(transport.request({ ...request, path: "/other" }, signal))
+      .rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(bodies).toEqual([request.json]);
+  });
+
+  it.each([
+    ["reference_audio", "data:audio/wav;base64,AQ=="], ["reference_image", "data:image/gif;base64,AQ=="],
+    ["reference_video", "data:video/mp4;base64,AQ=="], ["file", "data:image/png;base64,AQ=="],
+    ["link", "oss://dashscope-instant/session/article"], ["link", "data:image/png;base64,AQ=="],
+  ])("rejects an unsupported Wan3 %s encoding before transport", async (type, url) => {
+    const execute = vi.fn(async () => emptyResponse());
+    const transport = transportFor(execute, { credentialResolver: resolverWithRelease("dummy", () => {}) });
+    const request = { ...requestFor(), credential: { ...bearerCredential(), purpose: { ...bearerCredential().purpose, provider_id: "dashscope" } },
+      origin: "https://ws-demo.cn-beijing.maas.aliyuncs.com", path: "/api/v1/services/aigc/video-generation/video-synthesis",
+      json: { model: "wan3.0-video", input: { media: [{ type, url }] } } };
+    await expect(transport.request(request, new AbortController().signal)).rejects.toMatchObject({ failure: { code: "CONFIG_INVALID" } });
+    expect(execute).not.toHaveBeenCalled();
+  });
+
   it.each([
     ["dashscope", "wan2.7-videoedit", "https://dashscope.aliyuncs.com", "/api/v1/services/aigc/video-generation/video-synthesis", "video"],
     ["aliyun-token-plan", "wan3.0-video", "https://token-plan.cn-beijing.maas.aliyuncs.com", "/api/v1/services/aigc/video-generation/video-synthesis", "reference_video"],

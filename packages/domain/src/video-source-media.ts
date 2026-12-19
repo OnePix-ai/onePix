@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isHappyWanSelection, isValidHappyWanMedia } from "./happywan.js";
+import { isHappyWanSelection, isValidHappyWanMedia, validHappyWanOutput } from "./happywan.js";
 import { artifactRefSchema, resourceRefSchema } from "./media-ref.js";
 
 /** A media locator passed to a provider. onePix never opens an authored URL locally. */
@@ -19,7 +19,8 @@ export const videoGenerationMediaUrlSchema = z.string().min(1).max(8192).refine(
 const kind = z.enum(["first_frame", "last_frame", "first_clip", "reference_image", "reference_audio", "reference_video", "driving_audio"]);
 export const videoGenerationSourceMediaSchema = z.union([
   z.object({ kind, resource: z.union([artifactRefSchema, resourceRefSchema]) }).strict(),
-  z.object({ kind, url: videoGenerationMediaUrlSchema }).strict(),
+  z.object({ kind: z.enum([...kind.options, "file", "link"]), url: videoGenerationMediaUrlSchema }).strict()
+    .refine(input => input.kind !== "link" || /^https?:\/\//iu.test(input.url), "A webpage must use HTTP(S)"),
 ]);
 export type VideoGenerationSourceMedia = z.infer<typeof videoGenerationSourceMediaSchema>;
 
@@ -30,9 +31,15 @@ const continuationRoles = ["first_frame", "last_frame", "first_clip", "driving_a
 const referenceWanRoles = ["first_frame", "reference_image", "reference_video", "reference_audio"] as const;
 const planSeedance = new Set(["doubao-seedance-2.0", "doubao-seedance-2.0-fast", "doubao-seedance-2.0-mini", "doubao-seedance-2.5", "doubao-seedance-2.5-flash"]);
 
+export function isDashScopeWan3Selection(selection: VideoSelection): boolean {
+  return !selection.workflow_id && selection.provider_id === "dashscope" &&
+    (selection.model_id === "wan3.0-video" || selection.model_id === "wan3.0-video-prime");
+}
+
 export function videoSourceRolesForSelection(selection: VideoSelection): readonly SourceRole[] {
   if (selection.workflow_id) return [];
   if (isHappyWanSelection(selection)) return referenceRoles;
+  if (isDashScopeWan3Selection(selection)) return [...referenceRoles, "file", "link"];
   const { provider_id: provider, model_id: model } = selection;
   if (provider === "aliyun-token-plan" && model === "wan3.0-video") return referenceRoles;
   if (provider === "volcengine-agent-plan" && planSeedance.has(model)) return referenceRoles;
@@ -50,13 +57,20 @@ export function isValidVideoSourceCombination(selection: VideoSelection, roles: 
   const allowed: readonly string[] = videoSourceRolesForSelection(selection);
   if (!allowed.length || roles.some(role => !allowed.includes(role))) return false;
   if (isHappyWanSelection(selection)) {
-    return isValidHappyWanMedia(roles, String(parameters.reference_task_type ?? "auto"), String(parameters.ratio ?? "adaptive"), Number(parameters.duration ?? -1));
+    return validHappyWanOutput(selection, roles, parameters) && isValidHappyWanMedia(roles, String(parameters.reference_task_type ?? "auto"), String(parameters.ratio ?? "adaptive"), Number(parameters.duration ?? -1));
   }
   const count = (role: SourceRole) => roles.filter(value => value === role).length;
   const first = count("first_frame"), last = count("last_frame"), clip = count("first_clip");
   const images = count("reference_image"), videos = count("reference_video"), audio = count("reference_audio");
   if (first > 1 || last > 1 || clip > 1 || count("driving_audio") > 1) return false;
   const model = selection.model_id;
+  if (isDashScopeWan3Selection(selection)) {
+    if (first || last) return first === 1 && first + last === roles.length;
+    const documents = count("file") + count("link");
+    return images <= 10 && videos <= 5 && audio <= 5 &&
+      !(videos && typeof parameters.duration === "number" && parameters.duration + videos > 30) &&
+      documents <= 1 && (!documents || parameters.prompt_extend !== false);
+  }
   if (selection.provider_id === "dashscope") {
     if (model === "wan2.7-videoedit") return clip === 1 && images <= 4;
     if (model.includes("-i2v")) return first + clip === 1 && !(clip && count("driving_audio"));

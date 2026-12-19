@@ -9,7 +9,7 @@ import {
 } from "@onepix/application";
 import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 import { readTemporaryVideoHostingEnabled } from "./internal/main/temporary-media-hosting.js";
-import { supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, type VideoSourceImportPurpose, pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
+import { isDashScopeWan3Selection, supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, type VideoSourceImportPurpose, pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
 import { isModelCapabilityCandidate, type CredentialRef, type ProviderRegistryLease } from "@onepix/model-ports";
 import { validateTemplateParameters } from "@onepix/resources";
 import type { createNodeCreationHost } from "./host.js";
@@ -34,6 +34,7 @@ interface ModelInput {
   readonly selection: CapabilitySelection;
   readonly speech?: SpeechSettings;
   readonly localVideo?: boolean;
+  readonly localWanAudio?: boolean;
 }
 interface ResourceInput {
   readonly path: Path;
@@ -83,6 +84,7 @@ const details = {
   ASSET_UNAVAILABLE: "Select the asset again in the task workspace.",
   ASSET_MEDIA_TYPE: "Select an asset of the required media type.",
   ASSET_MEDIA_LIMIT: "Select an asset within this model’s size limit.",
+  AUDIO_URL_REQUIRED: "Supply an HTTP(S) or DashScope temporary OSS URL for Wan 3 audio on this endpoint.",
   VIDEO_URL_REQUIRED: "Supply an HTTP(S) or DashScope temporary OSS URL for video on this endpoint.",
   RETAINED_SOURCE_REVIEW_REQUIRED: "Check the selected previous production source in the onePix task workspace.",
   MODEL_UNAVAILABLE: "Select a compatible installed model or workflow in onePix Settings.",
@@ -178,6 +180,7 @@ const pipelines = {
   }),
   "image-to-video": definePipeline(imageToVideoInputSchema, input => ({
     models: [{ ...model(["selection"], "video", input.selection),
+      localWanAudio: isDashScopeWan3Selection(input.selection) && input.media?.some(item => item.kind === "reference_audio" && "resource" in item) === true,
       localVideo: input.media?.some(item => motionMediaKind(item.kind) === "video" && "resource" in item) === true }],
     resources: [
       ...input.images.map((reference, index) => resource(["images", index], "image", reference)),
@@ -303,14 +306,21 @@ export function createCliProductionPorts(options: CliProductionOptions) {
         const video_input_roles = capabilities.includes("video") ? installedConstraint(() => lease.videoInputRoles(selection)) : undefined;
         const speech_configuration = capabilities.includes("speech") ? installedConstraint(() => lease.speechConfiguration?.(selection)) : undefined;
         const image_configuration = capabilities.includes("image") ? installedConstraint(() => lease.imageConfiguration?.(selection)) : undefined;
+        const image_input_roles = capabilities.includes("image") ? installedConstraint(() => lease.imageInputRoles?.(selection)) : undefined;
+        const imageProduction = capabilities.includes("image")
+          ? installedConstraint(() => lease.productionCapabilities?.(selection, "image")) : undefined;
         return {
           ...row,
           ...await current,
           ...(video_input_roles ? { video_input_roles } : {}),
+          ...(motionRoute?.media_roles ? { media_roles: motionRoute.media_roles } : {}),
+          ...(motionRoute?.local_audio_upload === undefined ? {} : {local_audio_upload:motionRoute.local_audio_upload}),
           ...(motionRoute?.local_video_upload === undefined ? {} : {local_video_upload:motionRoute.local_video_upload}),
           ...(motionRoute?.local_video_max_bytes === undefined ? {} : {local_video_max_bytes:motionRoute.local_video_max_bytes}),
           ...(speech_configuration ? { speech_configuration } : {}),
           ...(image_configuration ? { image_configuration } : {}),
+          ...(image_input_roles ? { image_input_roles } : {}),
+          ...(imageProduction ? { production_capabilities: [imageProduction] } : {}),
         };
       }));
       return { status: "ready" as const, value: { ...page, items, defaults } };
@@ -325,6 +335,9 @@ export function createCliProductionPorts(options: CliProductionOptions) {
       const route = pipelineId === "image-to-video" ? await host.providerHost.listImageToVideoCapabilities(lease)
         : pipelineId === "action-transfer" ? await host.providerHost.listActionTransferCapabilities() : undefined;
       if (route && !route.some(row => sameSelection(row.selection, selection))) return issue("MODEL_UNAVAILABLE", path);
+      if (input.localWanAudio && !route?.some(row => sameSelection(row.selection, selection) && "local_audio_upload" in row && row.local_audio_upload === true)) {
+        return issue("AUDIO_URL_REQUIRED", path);
+      }
       if (input.localVideo && !route?.some(row => sameSelection(row.selection, selection) && "local_video_upload" in row && row.local_video_upload === true)) {
         return issue("VIDEO_URL_REQUIRED", path);
       }

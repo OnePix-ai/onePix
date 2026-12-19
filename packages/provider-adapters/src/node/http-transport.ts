@@ -58,7 +58,7 @@ import {
   withKlingJwtAuthorization,
 } from "./kling-jwt.js";
 import { snapshotOwnDataEntries } from "./untrusted-snapshot.js";
-import { MAX_MULTIMODAL_GENERATION_BODY_BYTES, providerTextBodyLimit } from "../http/text-request-body.js";
+import { matchesTextBodyTarget, providerTextBodyLimit } from "../http/text-request-body.js";
 
 export const MAX_PROVIDER_REDIRECTS = 3;
 export const MAX_PROVIDER_REQUEST_BODY_BYTES = 1024 * 1024;
@@ -617,9 +617,7 @@ function snapshotLegacyProviderHttpRequest(
   const headers = Object.fromEntries(headerEntries);
   const textBodyLimit = input.body === undefined ? undefined : providerTextBodyLimit(input.body);
   if (textBodyLimit !== undefined && (input.method !== "POST" || input.operation !== "non-idempotent-submit" ||
-      !/\/(?:chat\/completions|responses)$/u.test(input.path) ||
-      (textBodyLimit === MAX_MULTIMODAL_GENERATION_BODY_BYTES &&
-        (!input.path.endsWith("/chat/completions") || input.redirectPolicy !== "reject")) ||
+      !matchesTextBodyTarget(input) ||
       !Object.entries(headers).some(([name, value]) => name.toLowerCase() === "content-type" && value === "application/json"))) {
     throw configInvalid();
   }

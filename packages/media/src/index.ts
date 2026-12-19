@@ -37,6 +37,7 @@ export { mediaLimits } from "./contracts/policy.js";
 export {
   normalizedAudioStreamSchema,
   normalizedProbeSchema,
+  providerOutputProbeSchema,
   normalizedVideoStreamSchema,
   type NormalizedAudioStream,
   type NormalizedProbe,

@@ -1456,3 +1456,18 @@ it("instructs interactive planning to bind a supplied source clip for a scoped o
   expect(port.calls[0]!.prompt.split("[USER]\n")[0]).toContain("wan2.7-videoedit");
   expect(port.calls[0]!.prompt.split("[USER]\n")[0]).toContain("first_clip");
 });
+
+it.each(["wan3.0-video", "wan3.0-video-prime", "happywan-prime", "happywan-prime-us"])(
+  "scopes Bailian motion parameters to the advertised %s route", async model_id => {
+    const selection = {provider_id:"dashscope",model_id,profile_id:"provider_profile_01j00000000000000000000000"};
+    const current = turn();
+    current.execution_inputs = {schema_version:1,provider_snapshot:{id:`provider_snapshot_${"a".repeat(64)}`,digest:"a".repeat(64)},
+      capability_defaults:{video:selection},capability_catalog:[{...selection,alias:"Media",capabilities:["video"],
+        model_display_name:model_id,provider_display_name:"Bailian",video_input_roles:["first_frame","last_frame","reference_image","reference_video","reference_audio"]}]};
+    const port = new CountingPort();
+    await adapter(port).decide(current,options());
+    const instructions = port.calls[0]!.prompt.split("[USER]\n")[0]!;
+    expect(instructions.includes("dynamic_range=hdr")).toBe(model_id === "happywan-prime");
+    expect(instructions.includes("prompt_extend=true")).toBe(model_id.startsWith("wan3."));
+  },
+);

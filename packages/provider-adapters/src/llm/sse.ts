@@ -3,6 +3,7 @@ import { readReportedModelId } from "../core/reported-model.js";
 import { type TextTokenUsage } from "@onepix/model-ports";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
+import { normalizeDashScopeChat } from "./bailian.js";
 
 const MAX_SSE_FRAME_BYTES = 256 * 1_024;
 const MAX_SSE_STREAM_BYTES = 8 * 1_024 * 1_024;
@@ -29,9 +30,17 @@ export type OpenAiChatSseEvent =
   | Readonly<{ content: string; type: "content.delta" }>
   | Readonly<{ type: "response.completed"; usage?: TextTokenUsage; reported_model_id?: string }>;
 
-export async function* decodeOpenAiChatCompletionSse(
+export function decodeOpenAiChatCompletionSse(
   source: AsyncIterable<Uint8Array>,
   signal: AbortSignal,
+): AsyncIterable<OpenAiChatSseEvent> {
+  return decodeChatSse(source, signal, false);
+}
+
+export async function* decodeChatSse(
+  source: AsyncIterable<Uint8Array>,
+  signal: AbortSignal,
+  dashScope: boolean,
 ): AsyncIterable<OpenAiChatSseEvent> {
   const decoder = new TextDecoder("utf-8", { fatal: true });
   let buffer = "";
@@ -65,7 +74,7 @@ export async function* decodeOpenAiChatCompletionSse(
           sawDone = true;
           continue;
         }
-        const parsed = parseChunk(data);
+        const parsed = parseChunk(data, dashScope);
         if (sawStop && parsed.choices.length > 0) throw invalidSse();
         if (parsed.model) reportedModel = parsed.model;
         if (parsed.usage !== null && parsed.usage !== undefined) usage = parsed.usage;
@@ -122,11 +131,12 @@ function frameData(frame: string): string | undefined {
   return values.length === 0 ? undefined : values.join("\n");
 }
 
-function parseChunk(value: string): z.infer<typeof openAiChatChunkSchema> {
+function parseChunk(value: string, dashScope: boolean): z.infer<typeof openAiChatChunkSchema> {
   try {
     if (new TextEncoder().encode(value).byteLength > MAX_SSE_FRAME_BYTES) throw invalidSse();
     parseWithoutDuplicateKeys(value, false);
-    return openAiChatChunkSchema.parse(JSON.parse(value) as unknown);
+    const raw = JSON.parse(value) as unknown;
+    return openAiChatChunkSchema.parse(dashScope ? normalizeDashScopeChat(raw, true) : raw);
   } catch {
     throw invalidSse();
   }

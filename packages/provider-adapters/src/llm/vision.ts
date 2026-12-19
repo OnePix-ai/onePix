@@ -20,6 +20,7 @@ import {
 } from "../direct-media/index.js";
 import { chatVisionParameters } from "../direct-media/parameters.js";
 import type { LlmProtocolBinding } from "./binding.js";
+import { usesDashScopeChat } from "./bailian.js";
 
 const planParameters = createDirectMediaParameterValidator({});
 
@@ -39,7 +40,8 @@ export function createChatVisionBinding(
     protocol: createDirectMediaProtocolBinding({
       adapter: profile.adapter, capability: "vision", input_roles: ["reference_image"], model_id: model.model_id,
       model_version: model.version, provider_id: profile.provider_id, operation: plan ? "ark-agent-plan-vision" : "llm-vision",
-      output_policy: "none", protocol: binding.codec, submission: "synchronous", supports_cancel: false, version: "1.0.0",
+      output_policy: "none", protocol: usesDashScopeChat(profile) ? "dashscope-multimodal" : binding.codec,
+      submission: "synchronous", supports_cancel: false, version: "1.0.0",
     }),
   });
 }

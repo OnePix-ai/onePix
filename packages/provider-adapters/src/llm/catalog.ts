@@ -1,3 +1,4 @@
+import { dashScopeQwenVideoModelIds } from "@onepix/domain";
 import type { SafeProviderProfileV4 } from "@onepix/model-ports";
 
 import {
@@ -6,6 +7,18 @@ import {
   snapshotLlmBindingProfileIdentity,
   type LlmProtocolBinding,
 } from "./binding.js";
+
+// Reviewed direct Model Studio deployments shared by the two chat interfaces.
+// Availability still depends on the workspace and region, so the list stays editable.
+export const BAILIAN_CHAT_MODELS = Object.freeze([
+  "qwen-plus", ...dashScopeQwenVideoModelIds, "qwen3.8-2.4t-a95b",
+  "qwen3.7-max", "qwen3.7-max-2026-05-20", "qwen3-max", "qwen-max",
+  "qwen-flash", "qwen3-coder-plus", "qwen3-coder-flash",
+  "deepseek-v4.1-flash", "deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-1017",
+  "deepseek-v4-pro", "deepseek-v4-pro-0813", "deepseek-v4-flash-0731",
+  "kimi-k3.1-pro", "kimi-k3", "kimi-k2.7-code", "kimi-k2.6", "kimi-k2.5",
+  "glm-5.4", "glm-5.3", "glm-5.2", "glm-5.1", "MiniMax/MiniMax-M4",
+]);
 
 const definitions = [
   binding("aihubmix", "bearer", "/v1", "/chat/completions", "openai-chat", { kind: "bearer" }, "fixed-https", "/models"),

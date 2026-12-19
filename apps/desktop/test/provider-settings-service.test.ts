@@ -1245,13 +1245,16 @@ describe("PersistentProviderSettingsService", () => {
     }).models.map(({ model_id }) => model_id)).toEqual(["alpha-model", "another-model"]);
   });
 
-  it.each(["openai", "alibaba-qwen", "openai-compatible"])("saves %s without a model ID and persists first and last model edits", async (templateId) => {
+  it.each(["openai", "alibaba-qwen", "openai-compatible"])("uses the default %s model list and persists first and last model edits", async (templateId) => {
     const file = new GateFile();
     const service = await createService(undefined, file);
     const created = await service.prepareCreate({ template_id: templateId });
     await service.commitPrepared(created.prepared_settings_id);
     const profileId = created.profile.profile_id;
-    expect(sanitizeProviderProfileForRenderer(created.profile, providerTemplateById(templateId)).models).toEqual([]);
+    const initial = sanitizeProviderProfileForRenderer(created.profile, providerTemplateById(templateId)).models;
+    if (templateId === "alibaba-qwen") {
+      expect(initial).toContainEqual(expect.objectContaining({model_id: "qwen4-max", capabilities: ["text", "vision"]}));
+    } else expect(initial).toEqual([]);
 
     const edited = await service.prepareUpdate({ profile_id: profileId, model_ids: ["custom-b", "custom-a"] });
     await service.commitPrepared(edited.prepared_settings_id);

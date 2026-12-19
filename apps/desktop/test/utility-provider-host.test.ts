@@ -95,7 +95,7 @@ function namedLlmProfile(index: number, enabled: boolean): SafeProviderProfileV4
         proxy: null,
       }
       : created.endpoint,
-    models: created.models.map((modelValue) => ({
+    models: created.models.slice(0, 1).map((modelValue) => ({
       ...modelValue,
       model_id: `utility-model-${index + 1}`,
       verified: true,
@@ -717,7 +717,10 @@ describe("UtilityProviderHost", () => {
         profile_id: indexedId("provider_profile", index + 200),
         template_id: binding.template_id,
       });
-      expect(dormant.models).toHaveLength(1);
+      if (binding.provider_id === "alibaba-qwen") {
+        expect(dormant.models.map(row => row.model_id)).toContain("qwen4-max");
+        expect(dormant.models.every(row => row.verified)).toBe(true);
+      } else expect(dormant.models).toHaveLength(1);
       expect(dormant.models[0]!.verified).toBe(true);
       expect(namedLlmProfile(index, true).models[0]!.verified).toBe(true);
       expect(() => assertProfileMatchesTemplate({
@@ -735,7 +738,9 @@ describe("UtilityProviderHost", () => {
       snapshot_id: enabled.snapshot_id,
     });
     await expect(host.listConnectionCapabilities()).resolves.toEqual(
-      enabled.profiles.map(({ profile_id }) => ({ mode: "remote-safe", profile_id })),
+      enabled.profiles.map(({ profile_id, provider_id }) => ({
+        mode: provider_id === "alibaba-qwen" ? "local-validation" : "remote-safe", profile_id,
+      })),
     );
     expect(http.requests).toEqual([]);
     expect(clock.timeoutCalls).toBe(0);
@@ -899,10 +904,7 @@ describe("UtilityProviderHost", () => {
         origin: "https://dashscope.aliyuncs.com",
         proxy: null,
       },
-      models: created.models.map((model) => ({
-        ...model,
-        model_id: "deepseek-v4-pro-0813",
-      })),
+      models: created.models.filter(model => model.model_id === "deepseek-v4-pro-0813"),
     });
     const candidate = createProviderConfigSnapshot({
       defaults: {},
@@ -1881,7 +1883,7 @@ describe("UtilityProviderHost", () => {
     expect(clock.timeoutCalls).toBe(0);
 
     const lease = host.retainCurrent();
-    expect(lease.catalog).toHaveLength(20);
+    expect(lease.catalog).toHaveLength(dormant.profiles.flatMap(profile => profile.models).length);
     for (const profile of dormant.profiles) {
       expect(() => lease.resolveText({
         model_id: profile.models[0]!.model_id,

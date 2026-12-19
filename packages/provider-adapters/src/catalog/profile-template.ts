@@ -1,4 +1,4 @@
-import { isBailianMediaOrigin } from "@onepix/model-ports";
+import { isBailianChatOrigin, isBailianMediaOrigin } from "@onepix/model-ports";
 import {
   isExactSingleLabelHttpsOrigin,
   manualProviderModelTypeSchema,
@@ -276,6 +276,9 @@ function matchesTemplateEndpoint(
   template: ProviderTemplate,
 ): boolean {
   if (endpoint.proxy !== null && !providerTemplateSupportsProxy(template)) return false;
+  if (template.editable_fields.some(field => field.kind === "origin" && field.endpoint_policy === "bailian-chat")) {
+    return endpoint.kind === "https" && isBailianChatOrigin(endpoint.origin);
+  }
   if (template.editable_fields.some(field => field.kind === "origin" && field.endpoint_policy === "bailian-media")) {
     return endpoint.kind === "https" && isBailianMediaOrigin(endpoint.origin);
   }
@@ -360,6 +363,13 @@ function matchesTemplateModels(
   function matchesModel(model: Model, preset: Model): boolean {
     const actual = withoutModelEvidence(model);
     if (sameJson(actual, withoutModelEvidence(preset))) return true;
+    if (template.template_id === "dashscope-media" && preset.model_id === "happywan-prime") {
+      // Retained tasks can predate the Prime-only output controls.
+      const standard = canonical.find(row => row.model_id === "happywan");
+      return !!standard && sameJson(actual, withoutModelEvidence({ ...preset, parameter_schema: standard.parameter_schema }));
+    }
+    if (template.template_id === "alibaba-qwen" && preset.capabilities.includes("vision") &&
+        sameJson(actual, withoutModelEvidence({ ...preset, capabilities: ["text"], input_modalities: ["text"] }))) return true;
     if (!template.capabilities.includes("vision") || !preset.capabilities.includes("text")) return false;
     // Only the text/vision delta is editable. Compare every protocol field against its preset.
     const expected = resolveChatVisionModel(profile, {

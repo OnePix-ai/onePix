@@ -50,7 +50,8 @@ The CLI uses credentials saved locally by onePix. Agent tasks can inherit global
 
 | Provider | Models (examples) |
 | --- | --- |
-| Alibaba Cloud Model Studio | `qwen4-max`, `deepseek-v4.1-flash`, `happywan`, `happywan-prime`, `happywan-prime-us`, `qwen3.8-max`, `wan2.7-image-pro`, `wan2.7-i2v`, `wan2.7-r2v`, `wan2.7-videoedit` |
+| Alibaba Qwen (Model Studio, OpenAI Chat / DashScope) | `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `qwen3.7-max-2026-06-08`, `qwen-plus`, `qwen3-coder-plus`, `deepseek-v4.1-flash-1214`, `glm-5.4`, `kimi-k3.1-pro`, `MiniMax/MiniMax-M4` |
+| Alibaba Cloud Model Studio (media) | `qwen4-max`, `deepseek-v4.1-flash`, `glm-5.4`, `qwen-image-3.0-pro`, `qwen-image-3.0`, `qwen-image-2.1-pro`, `qwen-image-2.1-turbo`, `happywan`, `happywan-prime`, `happywan-prime-us`, `wan3.0-video`, `wan3.0-video-prime`, `wan2.7-image-pro`, `wan2.7-i2v`, `wan2.7-r2v`, `wan2.7-videoedit` |
 | Alibaba Cloud Token Plan (Personal) | `qwen4-max`, `qwen3.8-max`, `qwen3.8-flash`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1017`, `glm-5.4`, `happywan`, `wan3.0-video`, `qwen-image-3.0-pro`, `qwen-audio-3.0-tts-plus`, `qwen-audio-3.0-asr-flash` |
 | Volcengine Ark | `doubao-seedream-5-0-260128`, `doubao-seedance-2-0-260128`, text and vision endpoints |
 | Volcengine Ark Agent Plan (Personal and Enterprise) | `glm-5.4`, `minimax-m4`, `deepseek-v4.1-flash`, `deepseek-v4.1-flash-1214`, `kimi-k3.1-pro`, `doubao-seed-2.1-pro`, `doubao-seedream-5.5`, `doubao-seedance-2.0`, `doubao-seedance-2.5`, `doubao-seed-tts-2.0`, `doubao-seed-asr-2.0` |
@@ -66,7 +67,6 @@ The CLI uses credentials saved locally by onePix. Agent tasks can inherit global
 | SiliconFlow | `fnlp/MOSS-TTSD-v0.5` |
 | Chatterbox | `chatterbox` |
 | AiHubMix, DeepSeek, Groq, Moonshot AI, Pollinations, xAI | Text and vision models in each provider’s account catalog |
-| Alibaba Qwen | `qwen4-max`, `qwen3.8-flash`, `deepseek-v4.1-flash`, `glm-5.4` |
 | AIMLAPI, Cloudflare Workers AI, EvoLink, ModelScope | Text and vision models by provider model ID |
 | OpenAI-compatible endpoints, Ollama, LiteLLM Proxy, OneAPI | Models configured on the endpoint |
 | ComfyUI, RunningHub | Models used by the workflow |

@@ -224,6 +224,7 @@ export class StandardMediaService implements StandardMediaPort {
   async probe(
     media: MediaReference,
     signal: AbortSignal,
+    inspection?: "provider-output",
   ): Promise<NormalizedProbe> {
     const reference = "kind" in media
       ? artifactRefSchema.parse(media)
@@ -231,6 +232,7 @@ export class StandardMediaService implements StandardMediaPort {
     const result = await this.#execute({
       kind: "probe",
       media: reference,
+      ...(inspection && { inspection }),
       operation: "collect_stable_probe",
     }, reference.task_id, signal);
     if (result.kind !== "probe") {

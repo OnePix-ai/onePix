@@ -1108,6 +1108,7 @@ function capabilityCatalogFromLease(
       ...(capabilities.includes("image")&&lease.imageConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{image_configuration:lease.imageConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
       ...(capabilities.includes("speech")&&lease.speechConfiguration?.({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})?{speech_configuration:lease.speechConfiguration!({profile_id:profileId,provider_id:model.provider_id,model_id:model.model_id})!}:{}),
       ...(videoInputRoles===undefined?{}:{video_input_roles:[...videoInputRoles]}),
+      ...(motion?.local_audio_upload === undefined ? {} : {local_audio_upload:motion.local_audio_upload}),
       ...(motion?.local_video_upload === undefined ? {} : {local_video_upload:motion.local_video_upload}),
       ...(directVideo ? {direct_video: directVideo} : {}),
       model_display_name: model.model_id,
