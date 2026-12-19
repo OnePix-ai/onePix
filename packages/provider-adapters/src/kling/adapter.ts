@@ -1,5 +1,5 @@
 import { readReportedModelId } from "../core/reported-model.js";
-import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
+import { acceptedStatus, requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { createHash } from "node:crypto";
 import {
   modelDescriptorSchema,
@@ -144,7 +144,11 @@ export class KlingVideoAdapter implements VideoGenerationPort {
     }
   }
 
-  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+  async inspectAccepted(signal: AbortSignal) {
+    return acceptedStatus((await this.#readAccepted(signal)).poll);
+  }
+
+  async #readAccepted(signal: AbortSignal) {
     const {taskId, correlationId, externalTaskRef, recovery} = await requireAcceptedDownload(
       this.#dependencies, this.#binding, this.#profile, signal,
     );
@@ -155,9 +159,15 @@ export class KlingVideoAdapter implements VideoGenerationPort {
       throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
     }
     const endpoint = operation === "kling-image-video" ? "image2video" : "text2video";
-    const result = requireReady(await this.#poll(
+    const poll = await this.#poll(
       endpoint, externalTaskRef, correlationId, signal, this.#deadlineAtMs(correlationId),
-    ));
+    );
+    return { taskId, correlationId, poll };
+  }
+
+  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    const { taskId, correlationId, poll } = await this.#readAccepted(signal);
+    const result = requireReady(poll);
     return this.#materialize(result, taskId, correlationId, signal);
   }
 

@@ -32,7 +32,7 @@ export interface CreationProviderAccountingOptions {outputHandoff?:{run<T>(owner
 const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const requestOwner=z.object({task_id:taskIdSchema,correlation_id:z.string().min(1).max(256),selection:z.object({profile_id:z.string(),provider_id:z.string(),model_id:z.string(),workflow_id:z.string().optional()}).strict()});
-const resultSchema=z.object({schema_version:z.literal(1),kind:z.literal("creation-provider-result"),call_id:z.string(),request_digest:z.string(),provider_task_id:taskIdSchema,provider_snapshot_digest:z.string(),output:z.json()}).strict();
+import { resultSchema } from "../provider/cloud-source.js";
 const submitRejectionSchema=providerFailureSchema.omit({detail:true,retry_after_ms:true}).extend({
  schema_version:z.literal(1),kind:z.literal("dashscope-video-submit-rejection"),
  http_status:z.union([z.literal(400),z.literal(401),z.literal(402),z.literal(403),z.literal(404),z.literal(405),z.literal(413),z.literal(415),z.literal(422),z.literal(429)]),

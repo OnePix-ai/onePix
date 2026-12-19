@@ -1,5 +1,5 @@
 import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
-import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
+import { acceptedStatus, requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { readReportedModelId } from "../core/reported-model.js";
 import { prepareDirectMediaDataUrls, DirectMediaDataUrlStopError } from "../direct-media/data-url.js";
 import { createHash } from "node:crypto";
@@ -200,13 +200,23 @@ export class SeedanceVideoAdapter implements VideoGenerationPort {
     }
   }
 
-  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+  async inspectAccepted(signal: AbortSignal) {
+    return acceptedStatus((await this.#readAccepted(signal)).poll);
+  }
+
+  async #readAccepted(signal: AbortSignal) {
     const {taskId, correlationId, externalTaskRef} = await requireAcceptedDownload(
       this.#dependencies, this.#binding, this.#profile, signal,
     );
-    const result = requireReady(await this.#poll(
+    const poll = await this.#poll(
       externalTaskRef, correlationId, signal, this.#deadlineAtMs(correlationId), {count: 0, limit: 1},
-    ));
+    );
+    return { taskId, correlationId, poll };
+  }
+
+  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    const { taskId, correlationId, poll } = await this.#readAccepted(signal);
+    const result = requireReady(poll);
     return this.#materializeProviderResult(result, taskId, correlationId, signal);
   }
 

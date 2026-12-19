@@ -121,7 +121,13 @@ For an image or video run, check `status` at `value.cloud_tasks` or `inspect` at
 {"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa"}
 ```
 
-Match the provider, model and displayed `cloud_task_id` in `value.cloud_tasks`. When the user requests a download and that row has `can_recover: true`, copy its exact `cloud_task_key` into a `recover-download` request. Replace both example values below. The desktop host uses the stored credentials. Never supply URLs or credentials.
+Match the provider, model and displayed `cloud_task_id` in `value.cloud_tasks`. Use the exact `cloud_task_key` for that shot. Never guess a key from the most recent shot. A local timeout can leave a generation running remotely. The list reads local records. For `refresh_cloud_status`, run `cloud-tasks` with this input to query the original job through the desktop host.
+
+```json
+{"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","cloud_task_key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","refresh":true}
+```
+
+Check `remote_status`, `checked_at`, `issue` and `next_action` on the matching row. For `wait`, respect `retry_after_ms` before checking again. A failed check leaves the previous status unconfirmed. For `report`, surface the terminal result. If a submission has no receipt, report uncertainty and never assume it was free. When recovery is requested and the row says `recover-download` or `reconcile`, run `recover-download` with the following input. Reconciliation reuses the recorded outcome. Replace both example values. Never supply URLs or credentials.
 
 ```json
 {"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","cloud_task_key":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
@@ -135,7 +141,9 @@ For an older run that lost the cloud ID after a failed download, use the origina
 
 This retrieves one result without resuming production or submitting a generation. After an interruption, use `cloud-tasks` to check the same key. If no job can be recovered, report the state. Never run `start`, `generate` or `resume` as a fallback for a download.
 
-Use the returned `value.artifact` or the downloaded row's `artifact` unchanged with `artifact-preview`. Supply `schema_version` 1, the owning `task_session_id` and the current `document_revision` from `artifacts`. Read the byte ranges as above and verify `byte_count` and `sha256`. Recovery alone leaves the task and document unchanged. Use `export` only for eligible artifacts already included in the current document.
+Use the returned `value.artifact` or the downloaded row's `artifact` unchanged with `artifact-preview`. Supply `schema_version` 1, the owning `task_session_id` and the current `document_revision` from `artifacts`. Read the byte ranges as above and verify `byte_count` and `sha256`. The `artifacts` list marks independently recovered sources with `recovered: true`. Recovery can settle an outstanding call and close its interrupted step. It leaves the timeline unchanged. Use `export` only for eligible artifacts already included in the current document.
+
+Read `inspect` again before editing. On `REVISION_CONFLICT`, compare the current and requested revisions. On `PROVIDER_RESULT_UNRESOLVED`, check the blocking task first. When `creation_local_edit_available` is true, one stopped video call can be isolated. For an independent local edit, use `file-references` to bind verified local clips and send `new-intent` with those `agent_composition.file_references`, only `creation.compose` authorized and no research authorization. The original job remains separately recoverable. On `COMPOSITION_SOURCE_UNAVAILABLE`, verify the source files before retrying.
 
 ## Provider authentication
 

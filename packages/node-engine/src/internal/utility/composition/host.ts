@@ -101,6 +101,7 @@ export function createDesktopCompositionHost(options: DesktopCompositionHostOpti
   const store = new FileCreationCompositionStore(options.root);
   const preparation = new DesktopCompositionPreparation(new FileCompositionPreparationStore(options.root));
   const sourceAuthority = new DesktopCreationCompositionAuthority({
+    resources: options.resources,
     ...(options.retainedRateLimit?{retainedRateLimit:{...options.retainedRateLimit,inputs:{resolve:options.resources.resolve.bind(options.resources)}}}:{}),
     retainedAudioSource:(input,signal)=>fullPipeline.readCompletedRetainedAudio(input,signal),
     assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage(options,sessionId,ref,signal),

@@ -227,6 +227,9 @@ for (const mode of ["development", "packaged"]) {
       assert.equal(desktop.stdout, "desktop", desktop.stderr);
       const recovery = run(["recover-download", "draft.json"], { entry });
       assert.equal(recovery.stdout, "desktop", recovery.stderr);
+      await writeFile(join(caller, "check.json"), JSON.stringify({ refresh: true, cloud_task_key: "receipt" }));
+      const check = run(["cloud-tasks", "check.json"], { entry });
+      assert.equal(check.stdout, "desktop", check.stderr);
       const evaluation = run(["skill-validate", "draft.json"], { entry });
       assert.equal(evaluation.stdout, "desktop", evaluation.stderr);
       await writeFile(join(caller, "plan.json"), JSON.stringify({ kind: "agent", request: { initial_message: "Plan" } }));

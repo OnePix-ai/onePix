@@ -834,6 +834,24 @@ describe("HistoryPreviewPanel", () => {
 });
 
 describe("HistoryWorkbench", () => {
+  it("only refreshes an accepted job from history and shows the remote state", async () => {
+    const harness = createHistoryApiHarness();
+    const { input, failed } = cloudFixture("task_history_launch");
+    const record = { summary: summary({ status: "failed" }) };
+    const accepted={...failed,status:"accepted" as const,next_action:"refresh_cloud_status" as const};
+    const running={...accepted,remote_status:"running" as const,next_action:"wait" as const,issue:"check_unavailable" as const};
+    harness.get.mockResolvedValueOnce(detail({ ...record, cloud_tasks:[accepted] }))
+      .mockResolvedValue(detail({ ...record, cloud_tasks:[running] }));
+    vi.mocked(harness.api.recoverDownload).mockResolvedValue({...input,cloud_task:running});
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
+    await userEvent.click(await screen.findByText("Launch reel"));
+    await userEvent.click(await screen.findByRole("button",{name:"Check cloud status"}));
+    expect(harness.api.recoverDownload).toHaveBeenCalledWith({...input,refresh_only:true});
+    await screen.findByText("Generating in the cloud");
+    expect(screen.getByText(/Could not refresh/)).toBeTruthy();
+    expect(screen.queryByText(/Saved to this task/)).toBeNull();
+  });
+
   it("shows a cloud task and recovers a single download from history", async () => {
     const harness = createHistoryApiHarness();
     const { input, result, failed, downloaded } = cloudFixture("task_history_launch");

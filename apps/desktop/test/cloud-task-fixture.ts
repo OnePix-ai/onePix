@@ -8,6 +8,7 @@ export function cloudFixture(taskId: string) {
     },
   });
   const { artifact, ...input } = result;
+  if (!artifact) throw Error("Expected a saved artifact");
   const failed = cloudTaskSummarySchema.parse({
     cloud_task_key: input.cloud_task_key, cloud_task_id: "cloud-task-123",
     provider_id: "dashscope", model_id: "happywan", capability: "video",
@@ -16,5 +17,5 @@ export function cloudFixture(taskId: string) {
   const downloaded = cloudTaskSummarySchema.parse({
     ...failed, status: "downloaded", can_recover: false, artifact,
   });
-  return { input, result, failed, downloaded };
+  return { input, result: {...result,artifact}, failed, downloaded };
 }

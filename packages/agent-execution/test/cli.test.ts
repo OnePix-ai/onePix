@@ -19,11 +19,31 @@ function harness(source=JSON.stringify(request)) {
  return {stdout,stderr,io:{async readText(){return source;},stdout:(s:string)=>{stdout.push(s);},stderr:(s:string)=>{stderr.push(s);}}};
 }
 describe("delivered creation CLI boundary",()=>{
+ it("reports the blocking provider receipt separately from stale revisions without echoing private diagnostics", async()=>{
+  const input={...request,operation_id:operation,expected_revision:14,expected_metadata_revision:2,document_revision:3,
+    message:"Use selected clips",agent_composition:taskModels,
+    creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["creation.compose"],budget:{max_calls:2}}};
+  const blocking_task_id="task_"+"a".repeat(26);
+  for(const error of [
+   {code:"PROVIDER_RESULT_UNRESOLVED",blocking_task_id},
+   {code:"REVISION_CONFLICT",current:{revision:15,metadata_revision:2,document_revision:3}},
+  ]){
+    const h=harness(JSON.stringify(input));
+    expect(await runAgentCli(["new-intent","request.json"],h.io,{execute:async()=>{
+      throw Object.assign(Error("private"),error,{token:"private"});
+    }})).toBe(3);
+    const result=JSON.parse(h.stdout.join(""));
+    expect(result).toMatchObject(error.code==="REVISION_CONFLICT"?
+      {error:error.code,current:error.current,expected:{revision:14,metadata_revision:2,document_revision:3}}:
+      {error:error.code,blocking_task_id,next_action:"cloud-tasks",retry_generation:false});
+    expect(JSON.stringify(result)).not.toContain("private");
+  }
+ });
  it("requires a local task and exactly one saved key or original cloud ID to recover a download", async () => {
   const lookup = {schema_version:1, task_id:`task_${"b".repeat(26)}`};
   const input = {...lookup, cloud_task_key:"c".repeat(64)};
   const legacy = {...lookup, cloud_task_id:"remote-job.123"};
-  for(const [command,body] of [["cloud-tasks",lookup],["recover-download",input],["recover-download",legacy]] as const) {
+  for(const [command,body] of [["cloud-tasks",lookup],["cloud-tasks",{...input,refresh:true}],["recover-download",input],["recover-download",legacy]] as const) {
    const h=harness(JSON.stringify(body));
    expect(await runAgentCli(["validate",command,"request.json"],h.io)).toBe(0);
   }

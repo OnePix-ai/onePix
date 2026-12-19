@@ -1,4 +1,4 @@
-import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
+import { acceptedStatus, requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { safeDirectMediaMaterializationFailureKind } from "../direct-media/materialization.js";
 import { readReportedModelId } from "../core/reported-model.js";
 import { createHash } from "node:crypto";
@@ -176,12 +176,22 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     }
   }
 
-  async downloadAccepted(signal: AbortSignal) {
+  async inspectAccepted(signal: AbortSignal) {
+    return acceptedStatus((await this.#readAccepted(signal)).poll);
+  }
+
+  async #readAccepted(signal: AbortSignal) {
     const { taskId, correlationId, externalTaskRef } = await requireAcceptedDownload(
       this.#dependencies, this.#binding, this.#profile, signal,
     );
     const deadline = this.#deadlineAtMs(correlationId);
-    const result = requireReady(await this.#poll(externalTaskRef, correlationId, signal, deadline));
+    const poll = await this.#poll(externalTaskRef, correlationId, signal, deadline, true);
+    return { taskId, correlationId, poll };
+  }
+
+  async downloadAccepted(signal: AbortSignal) {
+    const { taskId, correlationId, poll } = await this.#readAccepted(signal);
+    const result = requireReady(poll);
     return this.#materializeProviderResult(result, taskId, correlationId, signal, true);
   }
 
@@ -414,6 +424,7 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
     correlationId: string,
     signal: AbortSignal,
     deadlineAtMs: number,
+    checkingReceipt = false,
   ): Promise<AsyncDirectMediaPollResult<DashScopeImageProviderResult>> {
     const response = await this.#request(
       this.#dependencies.control,
@@ -445,8 +456,10 @@ export class DashScopeImageAdapter implements ImageGenerationPort {
           };
         case "CANCELED":
           return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
-        case "FAILED":
         case "UNKNOWN":
+          if (checkingReceipt) throw new TypeError();
+          return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
+        case "FAILED":
           return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
       }
     } catch (value) {

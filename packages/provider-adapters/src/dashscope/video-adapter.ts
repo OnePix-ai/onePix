@@ -1,4 +1,4 @@
-import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
+import { acceptedStatus, requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
 import { safeDirectMediaMaterializationFailureKind } from "../direct-media/materialization.js";
 import { happyWanLocalMedia, isValidVideoSourceCombination, videoGenerationMediaUrlSchema, videoSourceRolesForSelection } from "@onepix/domain";
@@ -189,12 +189,22 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     }
   }
 
-  async downloadAccepted(signal: AbortSignal) {
+  async inspectAccepted(signal: AbortSignal) {
+    return acceptedStatus((await this.#readAccepted(signal)).poll);
+  }
+
+  async #readAccepted(signal: AbortSignal) {
     const { taskId, correlationId, externalTaskRef } = await requireAcceptedDownload(
       this.#dependencies, this.#binding, this.#profile, signal,
     );
     const deadline = this.#deadlineAtMs(correlationId);
-    const result = requireReady(await this.#poll(externalTaskRef, correlationId, signal, deadline));
+    const poll = await this.#poll(externalTaskRef, correlationId, signal, deadline, true);
+    return { taskId, correlationId, poll, deadline };
+  }
+
+  async downloadAccepted(signal: AbortSignal) {
+    const { taskId, correlationId, poll, deadline } = await this.#readAccepted(signal);
+    const result = requireReady(poll);
     return this.#materializeResult(result, taskId, correlationId, signal, deadline, Boolean(result.last_frame_url));
   }
 
@@ -396,6 +406,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     correlationId: string,
     signal: AbortSignal,
     deadlineAtMs: number,
+    checkingReceipt = false,
   ): Promise<AsyncDirectMediaPollResult<DashScopeVideoProviderResult>> {
     const response = await this.#request(
       this.#dependencies.control,
@@ -420,11 +431,13 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         case "RUNNING": return { kind: "pending", status: "running" };
         case "SUCCEEDED": return { kind: "succeeded", result: { url: parsed.output.video_url, ...(typeof parsed.output.last_frame_url === "string" && { last_frame_url: parsed.output.last_frame_url }), reported_model_id: readReportedModelId(parsed.output.model) ?? readReportedModelId(parsed.model) } };
         case "CANCELED": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
+        case "UNKNOWN":
+          if (checkingReceipt) throw new TypeError();
+          return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
         case "FAILED": {
           const category = "failure_class" in parsed.output ? parsed.output.failure_class : dashScopeVideoTerminalFailureClass(parsed.output.code);
           return { failure: { ...this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), detail: `DASHSCOPE_VIDEO_TERMINAL_FAILURE:${category}` }, kind: "failed" };
         }
-        case "UNKNOWN": return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
       }
     } catch (value) {
       if (value instanceof ProviderOperationError) throw value;

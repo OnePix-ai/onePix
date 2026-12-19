@@ -1,3 +1,4 @@
+import { isolateCloudEdit, localEditCandidate } from "../provider/cloud-reconciliation.js";
 import { resolveCreationFileContexts } from "./creation-file-references.js";
 import { approvedTaskId } from "./creation-plan-entry.js";
 import { isStoppedCompositionRun } from "../composition/pipeline.js";
@@ -142,8 +143,11 @@ type CreationOperation = CreationStateV2["operations"][number];
 const unresolvedProviderCall = (call: NonNullable<CreationOperation["provider_calls"]>[number]) =>
   call.status === "unknown" || call.status === "dispatched";
 
-function supersededFailedImageOperations(state: CreationStateV2): ReadonlySet<string> {
+function supersededFailedImageOperations(state: CreationStateV2, isolated?:string): ReadonlySet<string> {
   const superseded = new Set<string>();
+  if (isolated && state.operations.some(op => op.id===isolated && op.status==="failed" && op.capability==="image-to-video")) {
+    superseded.add(isolated);
+  }
   if (state.document.work_kind !== "video") return superseded;
   const adoptedFilmIndex = state.operations.findLastIndex(operation => {
     const { outcome, provider_receipt: taskId } = operation;
@@ -813,7 +817,7 @@ export class CreationTaskSessionService {
       const entry=this.dependencies.entry,state=await entry.sessions.get(id);
       // Only a separately activated user grant may retire an old model request.
       // Action receipts and nested review lanes retain their original owner.
-      if(!state||requiresOperationReconciliation(state)||requiresContinuationReconciliation(cursor,await this.events(id)))
+      if(!state||requiresOperationReconciliation(state,supersededFailedImageOperations(state,intent.grant.isolated_cloud_operation))||requiresContinuationReconciliation(cursor,await this.events(id)))
         return {status:"blocked" as const,reason:"creation_operation_reconciliation_required"};
       const append=async(payload:CreationJournalEventV2["payload"],event_id:string)=>{
         signal?.throwIfAborted();
@@ -877,7 +881,7 @@ export class CreationTaskSessionService {
           !active.execution_time?.reservations.some(reservation=>reservation.kind==="model"&&reservation.retained)&&
           !requiresContinuationReconciliation(active,await this.events(id))){
         const current=await this.dependencies.entry.sessions.get(id);
-        const superseded = current && supersededFailedImageOperations(current);
+        const superseded = current && supersededFailedImageOperations(current,intent?.grant.isolated_cloud_operation);
         const uncertain=current?.operations.some(operation=>{
           const outcome=operation.late_outcome??operation.outcome;
           return operation.status==="unknown"||operation.status==="dispatched"||outcome?.status==="unknown"||
@@ -1754,6 +1758,12 @@ export class CreationTaskSessionService {
       if(grant&&grant.request_digest!==intentDigest(request))throw conflict();
       let metadata=await this.required(request.task_session_id);
       if(!grant){
+        const before=await entry.sessions.get(request.task_session_id);
+        if (before && (before.revision!==request.expected_revision || metadata.revision!==request.expected_metadata_revision ||
+            before.document.revision!==request.document_revision)) {
+          throw Object.assign(conflict(),{current:{revision:before.revision,metadata_revision:metadata.revision,
+            document_revision:before.document.revision}});
+        }
         await this.reconcileCancelledUnadmittedAction(request,signal);
         const state=await this.creationDocumentCommand(request);
         if (metadata.revision !== request.expected_metadata_revision) throw conflict();
@@ -1769,8 +1779,16 @@ export class CreationTaskSessionService {
             : await entry.reconcileTerminalProviderFailure(request.task_session_id, stoppedRun, active);
           if (observed) readyState = await entry.sessions.get(request.task_session_id) ?? readyState;
         }
-        if(requiresOperationReconciliation(readyState)||
-            requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
+        const isolated=requiresOperationReconciliation(readyState) ? await isolateCloudEdit(entry,readyState,request,active) : undefined;
+        if (isolated) readyState=await entry.sessions.get(request.task_session_id) ?? readyState;
+        if(requiresOperationReconciliation(readyState,supersededFailedImageOperations(readyState,isolated)) ||
+            requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id))) {
+          const pending=readyState.operations.flatMap(op=>op.provider_calls??[]).filter(unresolvedProviderCall);
+          throw Object.assign(Error("task_session_conflict"),{
+            code:pending.length ? "PROVIDER_RESULT_UNRESOLVED" : "ACTION_RESULT_UNRESOLVED",
+            ...(pending.length===1 && {blocking_task_id:pending[0]!.provider_task_id}),
+          });
+        }
         const initial=await entry.initializations.get(request.task_session_id);
         const original=initial??(state.operations[0]?await entry.admissions.get(state.operations[0].id):undefined);
         if(!original||original.task_session_id!==request.task_session_id||original.document.id!==state.document.id)throw Error("creation_intent_owner_missing");
@@ -1805,7 +1823,7 @@ export class CreationTaskSessionService {
           document_revision: retainedAudioBase.document_revision, document_digest: retainedAudioBase.document_digest,
         } : undefined;
         const analysisScope=await captureCreationAnalysisScope(entry,{task_session_id:request.task_session_id,work_id:state.document.id,scope:state.session.scope==="project"?{kind:"project",project_id:state.session.project_id!}:{kind:"global"},authorization:request.creation_authorization,...(original.analysis_scope?{original:original.analysis_scope}:{})});
-        const input={...(retainedComposition?{retained_final_composition:true as const}:{}),...(audioBase?{retained_final_audio_base:audioBase}:{}),...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
+        const input={...(isolated ? {isolated_cloud_operation:isolated} : {}),...(retainedComposition?{retained_final_composition:true as const}:{}),...(audioBase?{retained_final_audio_base:audioBase}:{}),...(retainedPreparation?.readinessProof?{retained_resource_readiness:retainedPreparation.readinessProof}:{}),...(analysisScope?{analysis_scope:analysisScope}:{}),operation_id:request.operation_id,request_digest:intentDigest(request),user_event_id:request.operation_id,original_metadata:metadata,
           ...(resource_selection_intent?{resource_selection_intent}:{}),
           original_owner:{source:initial?"initialization" as const:"admission" as const,operation_id:original.operation_id,identity_digest:original.identity_digest},
           task_session_id:request.task_session_id,scope:state.session.scope,...(state.session.project_id?{project_id:state.session.project_id}:{}),
@@ -1833,7 +1851,7 @@ export class CreationTaskSessionService {
         return this.publish(request.task_session_id);
       }
       const recoveryState=await entry.sessions.get(request.task_session_id);
-      if(!recoveryState||requiresOperationReconciliation(recoveryState)||
+      if(!recoveryState||requiresOperationReconciliation(recoveryState,supersededFailedImageOperations(recoveryState,grant.isolated_cloud_operation))||
           requiresContinuationReconciliation((await entry.journal.readHead(request.task_session_id))?.continuation,await this.events(request.task_session_id)))throw conflict();
       const reopenOperation=`intent_work_${intentDigest(request.operation_id).slice(0,40)}`;
       const reopened=recoveryState?.receipts.some(receipt=>receipt.operation_id===reopenOperation);
@@ -3012,7 +3030,7 @@ export class CreationTaskSessionService {
       (!activeIntent||events.some(event=>event.sequence>activeIntent.activation.sequence&&event.payload.type==="continuation.start"&&event.payload.continuation_id===continuation.continuation_id))&&
       await FileCreationModelPinStore.isQuarantined(this.dependencies.entry.dependencies.root,request.task_session_id,continuation.continuation_id);
     const creation_intent_required=Boolean(retainedAudioSetup||cancelledIntent||quarantinedModelPin||analysisAuthority&&intentDigest(metadata.agent_composition??null)!==intentDigest(analysisAuthority.agent_composition??null));
-    const supersededImageOperations = state && supersededFailedImageOperations(state);
+    const supersededImageOperations = state && supersededFailedImageOperations(state,activeIntent?.grant.isolated_cloud_operation);
     const needsIntentReconciliation=creation_intent_required&&state&&(requiresOperationReconciliation(state,supersededImageOperations)||requiresContinuationReconciliation(intentHead?.continuation,events));
     const unadmittedAction=needsIntentReconciliation&&!historical&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)?await cancelledUnadmittedPipeline(this.dependencies.entry,request.task_session_id)??await cancelledUnadmittedAssetAdoption(this.dependencies.entry,request.task_session_id)??await cancelledAdmittedPipeline(this.dependencies.entry,request.task_session_id):undefined;
     const stoppedComposition=needsIntentReconciliation&&!historical&&!unadmittedAction?await this.readCancelledLocalComposition(request.task_session_id):undefined;
@@ -3073,6 +3091,10 @@ export class CreationTaskSessionService {
       !creation_intent_required&&(requiresOperationReconciliation(state,supersededImageOperations)||
         requiresContinuationReconciliation(continuation,events)||modelRecovery?.stopped)
     )&&!await this.taskExecutionActive(metadata,state);
+    const localEdit = !historical && state && !activeIntent?.grant.isolated_cloud_operation &&
+      !continuation?.conversation && !continuation?.phase_feedback ? localEditCandidate(state) : undefined;
+    const localEditAvailable=localEdit && runs.some(run=>run.task_id===localEdit.call.provider_task_id && run.status==="failed") &&
+      (conversationOnlyAvailable || !await this.taskExecutionActive(metadata,state!));
     const confirmedResume=!historical?await this.confirmedResume(request.task_session_id,signal):undefined;
     const compositionResume=!historical&&state?.operations.at(-1)?.capability==="creation.compose"&&
       !this.#localProductionResumes.has(request.task_session_id)&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)&&
@@ -3106,6 +3128,7 @@ export class CreationTaskSessionService {
       ...(episodeVersions !== undefined ? {series_episode_versions: episodeVersions} : {}),
       ...(confirmedResume?{creation_resume_available:true}:{}),
       ...(compositionResume?{creation_composition_resume_available:true}:{}),
+      ...(localEditAvailable?{creation_local_edit_available:true}:{}),
       ...(modelRecovery?.stopped?{creation_model_unknown_stopped:true}:{}),
       ...(modelRecovery?.retry_available?{creation_model_retry_available:true}:{}),
       creation_readiness,

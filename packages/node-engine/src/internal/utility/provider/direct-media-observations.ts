@@ -115,6 +115,7 @@ implements DirectMediaTaskTerminalObservationVerifier {
     value: DirectMediaTaskRecovery,
     status: CloudTaskSummaryV1["status"],
     artifact?: ArtifactRef,
+    details?: Pick<CloudTaskSummaryV1,"checked_at"|"remote_status"|"issue">,
   ): Promise<void> {
     try {
       const recovery = verifyDirectMediaTaskRecovery(value);
@@ -127,6 +128,7 @@ implements DirectMediaTaskTerminalObservationVerifier {
         capability: recovery.protocol.capability,
         status,
         can_recover: false,
+        ...details,
         ...(artifact === undefined ? {} : {artifact}),
       });
       if (summary.artifact && summary.artifact.task_id !== task_id) throw terminalObservationFailure();

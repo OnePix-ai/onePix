@@ -294,6 +294,31 @@ it.each(["running","awaiting_approval"] as const)("lets the Agent answer while %
  expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
 
+it("offers an explicit local-only edit with the selected clip and keeps ordinary chat separate",async()=>{
+ const current=cancelledEarlierVersionFixture();
+ current.phase="idle";
+ current.creation_conversation_only_available=true;
+ current.creation_local_edit_available=true;
+ current.creation_intent_blocked="reconciliation_required";
+ const video=taskAgentFileReferenceSchema.parse({schema_version:1,id:"agent_file_"+"c".repeat(32),digest:"d".repeat(64),
+   display_name:"clip.mp4",kind:"video",scope:{kind:"global"}});
+ current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]},file_references:[video]};
+ const h=mount(current);
+ const edit=screen.getByRole("button",{name:"仅用已有素材剪辑"});
+ expect(edit).toHaveProperty("disabled",true);
+ fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:"剪辑选中的片段"}});
+ await waitFor(()=>expect(edit).toHaveProperty("disabled",false));
+ fireEvent.click(edit);
+ await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ const request=h.creationNewIntent.mock.calls[0]![0];
+ expect(request).toMatchObject({message:"剪辑选中的片段",creation_authorization:{capabilities:["creation.compose"]},
+   agent_composition:{file_references:[video]},expected_revision:current.creation!.aggregate_revision});
+ expect(request).not.toHaveProperty("research_authorization");
+ expect(request).not.toHaveProperty("creation_authorization.analysis");
+ expect(h.send).not.toHaveBeenCalled();
+ expect(h.generate).not.toHaveBeenCalled();
+});
+
 it("keeps the composer disabled during a live send even with a stopped-work chat capability",()=>{
  const current=cancelledEarlierVersionFixture();current.creation_conversation_only_available=true;
  const h=mount(current);h.rerender(current,"sending");

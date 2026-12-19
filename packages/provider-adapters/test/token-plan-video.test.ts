@@ -415,6 +415,21 @@ describe("Token Plan Video adapter", () => {
     expect(recovered.store.current).toBeUndefined();
   });
 
+  it("only refreshes the saved HappyWan job, without passing download URLs to the caller", async () => {
+    const selected = model("happywan"), signal = new AbortController().signal;
+    const f = adapterFor(selected, new Http(accepted(), succeeded()));
+    f.materialize.mockRejectedValue(new DirectMediaMaterializationError("download-unavailable"));
+    await expect(f.adapter.generate(request(selected),signal)).rejects.toThrow();
+    const http = new Http(accepted(), accepted(), succeeded(),reply({output:{task_id:"wrong",task_status:"SUCCEEDED",video_url:"https://example.org/v.mp4"}}));
+    const recovered = adapterFor(selected,http,f.store.current);
+    await expect(recovered.adapter.downloadAccepted(signal)).rejects.toMatchObject({remote_status:"queued"});
+    expect(await recovered.adapter.inspectAccepted(signal)).toBe("queued");
+    expect(await recovered.adapter.inspectAccepted(signal)).toBe("succeeded");
+    await expect(recovered.adapter.inspectAccepted(signal)).rejects.toThrow();
+    expect(http.requests.map(r=>r.method)).toEqual(["GET","GET","GET","GET"]);
+    expect(recovered.materialize).not.toHaveBeenCalled();
+  });
+
   it("downloads just the accepted HappyWan result without rebuilding its input or submitting", async () => {
     const selected = model("happywan");
     const signal = new AbortController().signal;

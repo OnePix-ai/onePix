@@ -24,7 +24,12 @@ export function useCloudDownload(
     const scope = { task_id: input.task_id, cloud_task_key: "cloud_task_key" in input ? input.cloud_task_key : undefined };
     setState({ ...scope, phase: "pending" });
     try {
-      await recoverDownload(input);
+      const result = await recoverDownload(input);
+      if (!result.artifact) {
+        setState(undefined);
+        refresh(input.task_id);
+        return;
+      }
     } catch {
       setState({ ...scope, phase: "failed" });
       return;
@@ -91,21 +96,27 @@ export function CloudTaskList({ detail, downloads, disabled }: {
           const { cloud_task_key, cloud_task_id, media } = row;
           const phase = operation?.cloud_task_key === cloud_task_key ? operation.phase : undefined;
           const saved = !!row.artifact || phase === "saved";
+          const check = row.next_action === "refresh_cloud_status" || row.next_action === "wait";
+          const remote = row.remote_status;
           return (
             <li key={cloud_task_key}>
               <div className="cloud-task-heading">
                 <span>{row.provider_id} · {row.model_id}</span>
-                <strong>{t(`history.cloudStatus.${saved ? "downloaded" : row.status}`)}</strong>
+                <strong>{saved ? t("history.cloudStatus.downloaded") : remote
+                  ? t(`history.remoteStatus.${remote}`) : t(`history.cloudStatus.${row.status}`)}</strong>
               </div>
               <CopyableTaskId taskId={cloud_task_id} cloudTask />
-              {downloads && row.can_recover && !saved ? (
+              {row.checked_at && <small>{t("history.cloudChecked")} {new Date(row.checked_at).toLocaleString()}</small>}
+              {row.issue && <small role="status">{t(`history.cloudIssue.${row.issue}`)}</small>}
+              {downloads && (row.can_recover && !saved || row.next_action === "reconcile" || row.next_action === "refresh_cloud_status") ? (
                 <button
                   className="secondary-button"
                   disabled={disabled || downloads.busy}
-                  onClick={() => void downloads.start({ task_id, cloud_task_key })}
+                  onClick={() => void downloads.start({ task_id, cloud_task_key, ...(check && {refresh_only:true as const}) })}
                   type="button"
                 >
-                  {t(phase === "pending" ? "history.recoveringDownload" : "history.recoverDownload")}
+                  {t(phase === "pending" ? "history.cloudChecking" : check ? "history.cloudCheck" :
+                    row.next_action === "reconcile" ? "history.reconcile" : "history.recoverDownload")}
                 </button>
               ) : null}
               {!saved && phase === "failed" ? <span role="alert">{t("history.downloadFailed")}</span> : null}

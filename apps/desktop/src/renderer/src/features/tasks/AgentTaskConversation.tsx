@@ -251,6 +251,10 @@ export function AgentTaskConversation({
     : resolvedComposition;
   const canSubmit = !conversationOnly && detail.creation_intent_blocked === undefined && (pendingIntent.current!==undefined || taskConfiguration.ready) && resolvedComposition !== undefined && (!detail.creation || validCreationIntentOptions(intent.value)) && !composerBusy && selectedSkillsValid &&
     currentAvailability !== undefined && areAgentModelSelectionsValid(currentAvailability, modelOverrides);
+  const showLocalEdit = detail.creation_local_edit_available && effectiveComposition?.file_references?.some(ref=>ref.kind==="video");
+  const canEditLocal = showLocalEdit && detail.creation && !composerBusy && utilityReady && !imageDrafts.length &&
+    taskConfiguration.ready && selectedSkillsValid && currentAvailability !== undefined &&
+    areAgentModelSelectionsValid(currentAvailability, modelOverrides) && pendingIntent.current === undefined;
   const canSendConversationOnly = conversationOnly && utilityReady && !savingComposition && operation === undefined;
   const conversationRecovery = retryAction ?? (planningRecovery ? {
     operation: "generating" as const,
@@ -336,14 +340,15 @@ export function AgentTaskConversation({
     if (saved !== undefined) setPendingRecoveryMessage(undefined);
     return saved !== undefined;
   };
-  const send = async (text = message.trim(), fromComposer = true): Promise<void> => {
+  const send = async (text = message.trim(), fromComposer = true, localEdit = false): Promise<void> => {
+    if (localEdit && !canEditLocal) return;
     const draftImages=fromComposer?imageDrafts:[];
     const clearSentDraft = () => {
       if (!fromComposer) return;
       setMessage(current => current.trim() === text ? "" : current);
       if (draftImages.length) setImageDrafts(current => current.filter(image => !draftImages.includes(image)));
     };
-    if (fromComposer && conversationOnly) {
+    if (!localEdit && fromComposer && conversationOnly) {
       if (!canSendConversationOnly || text.length === 0 || activeConversationSend.current?.taskSessionId === detail.task_session_id) return;
       const stopped = Promise.withResolvers<undefined>();
       const attempt:NonNullable<typeof activeConversationSend.current> = {
@@ -366,7 +371,7 @@ export function AgentTaskConversation({
       }
       return;
     }
-    if (!materialsChanged && !draftImages.length && canRecover && isConversationRecoveryRequest(text)) {
+    if (!localEdit && !materialsChanged && !draftImages.length && canRecover && isConversationRecoveryRequest(text)) {
       if (pendingRecoveryMessage) {
         if (await persistRecoveryMessage(pendingRecoveryMessage)) clearSentDraft();
         return;
@@ -383,13 +388,13 @@ export function AgentTaskConversation({
       } else if (recovered) clearSentDraft();
       return;
     }
-    if (fromComposer && !draftImages.length && canContinueAdopted && isConversationRecoveryRequest(text)) {
+    if (!localEdit && fromComposer && !draftImages.length && canContinueAdopted && isConversationRecoveryRequest(text)) {
       if (await continueCreation()) clearSentDraft();
       return;
     }
-    if (!canSubmit || text.length === 0) return;
+    if ((!localEdit && !canSubmit) || text.length === 0) return;
     const management = isCreationResourceMaintenance(text);
-    const needsIntent = detail.creation !== undefined && (materialsChanged || requiresFreshIntent || pendingIntent.current !== undefined || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
+    const needsIntent = detail.creation !== undefined && (localEdit || materialsChanged || requiresFreshIntent || pendingIntent.current !== undefined || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
       !canRetryUnknownModel && (modelsReconciled && !canResumeConfirmed || detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
         detail.creation.recoverable_status.code === "model_result_unknown")));
     if (detail.creation === undefined && modelsReconciled && effectiveComposition && !await persistComposition(effectiveComposition)) return;
@@ -401,11 +406,15 @@ export function AgentTaskConversation({
         if (pendingIntent.current === undefined) {
           const configuration=taskConfiguration.configuration;
           if(!configuration)throw Error("Invalid task configuration");
-          const creationAuthorization=creationIntentAuthorization(current,intent.value,configuration);
+          const base=creationIntentAuthorization(current,intent.value,configuration);
+          const creationAuthorization=localEdit ? {
+            schema_version:base.schema_version,execution_policy:base.execution_policy,
+            capabilities:["creation.compose" as const],budget:base.budget,
+          } : base;
           const expansion=creationBudgetExpansion(current,creationAuthorization.budget);
           if(expansion&&pendingBudget.current===undefined)pendingBudget.current={schema_version:1,task_session_id:current.task_session_id,operation_id:newTaskSessionOperationId(),expected_revision:current.creation.aggregate_revision,expected_allowance_version:current.creation_parent_allowance!.version,...expansion};
           if(pendingBudget.current)current=await api.taskSession.creationBudgetExpand(pendingBudget.current);
-          const research=intent.value.research?await taskResearchAuthorization(api.searchConnectors):undefined;
+          const research=!localEdit&&intent.value.research?await taskResearchAuthorization(api.searchConnectors):undefined;
           pendingIntent.current = {
           schema_version: 1, task_session_id: current.task_session_id,
           expected_revision: current.creation!.aggregate_revision, document_revision: current.creation!.document_revision,
@@ -700,6 +709,10 @@ export function AgentTaskConversation({
         <div className="agent-composer__body">
           <DraftImageTray items={imageDrafts} disabled={composerBusy && !canSendConversationOnly} onRemove={index=>{pendingIntent.current=undefined;setImageDrafts(values=>values.filter((_,i)=>i!==index));}}/>
           {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
+          {showLocalEdit && <button className="secondary-button" type="button"
+            disabled={!canEditLocal || !message.trim()} onClick={()=>void send(message.trim(),true,true)}>
+            {t("taskSession.editLocalOnly")}
+          </button>}
           {conversationOnly ? <p className="quiet-text" role="status">{t("taskSession.conversationOnly")}</p> : <>
             {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
             {needsExecutionReconciliation && !canResumeLocalComposition ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}

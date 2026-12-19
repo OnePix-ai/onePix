@@ -1,3 +1,4 @@
+export { AcceptedTaskNotReadyError } from "./accepted-download.js";
 export {
   directMediaKindSchema,
   directMediaMaterializationRequestSchema,

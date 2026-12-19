@@ -27,9 +27,12 @@ export const creationCliSchemas={
   start:ipcContract[ipcChannels.taskStart].request,
   inspect:z.union([taskSessionGetRequestSchema, taskSessionGetRequestSchema.omit({task_session_id:true}).extend({task_id:taskIdSchema})]),
   status:z.union([taskSessionGetRequestSchema.pick({schema_version:true,task_session_id:true}), z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict()]),
-  "cloud-tasks":z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict(),
+  "cloud-tasks":z.union([
+    z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict(),
+    cloudDownloadRequestSchema.options[0].omit({refresh_only:true}).extend({schema_version:z.literal(1),refresh:z.literal(true)}),
+  ]),
   "recover-download":z.union([
-    cloudDownloadRequestSchema.options[0].extend({schema_version:z.literal(1)}),
+    cloudDownloadRequestSchema.options[0].omit({refresh_only:true}).extend({schema_version:z.literal(1)}),
     cloudDownloadRequestSchema.options[1].extend({schema_version:z.literal(1)}),
   ]),
   create:z.discriminatedUnion("kind",[
@@ -90,7 +93,7 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
   if(!host){output("unavailable",{command:request.command,error:"HOST_UNAVAILABLE"});return 4;}
   const interrupted = async (cause:string, result?: Awaited<ReturnType<CreationCliHost["execute"]>>) => {
     const receipt = { command:request.command, error:"OBSERVATION_INTERRUPTED", interruption:cause };
-    if (request.command === "recover-download") {
+    if (request.command === "recover-download" || request.command === "cloud-tasks" && "refresh" in request.input) {
       const {task_id}=request.input;
       const cloud_task_key="cloud_task_key" in request.input ? request.input.cloud_task_key : undefined;
       output("unknown",{...receipt,task_id,cloud_task_key,next_action:"cloud-tasks",lookup:{schema_version:1,task_id}});
@@ -161,6 +164,30 @@ export async function runAgentCli(args:readonly string[],io:AgentCliIo,host?:Cre
         hint: "Reselect the skill's current effective version or remove it from source_selections.skills, then submit the task request again.",
       });
       return codes.failed;
+    }
+    if(request.command==="new-intent" && error instanceof Error) {
+      if (code==="PROVIDER_RESULT_UNRESOLVED") {
+        const task=taskIdSchema.safeParse("blocking_task_id" in error ? error.blocking_task_id : undefined);
+        output("conflict",{command:request.command,error:code,retry_generation:false,
+          ...(task.success ? {blocking_task_id:task.data,next_action:"cloud-tasks",lookup:{schema_version:1,task_id:task.data}}
+            : {next_action:"reconcile"})});
+        return 3;
+      }
+      if (code==="COMPOSITION_SOURCE_UNAVAILABLE" || code==="ACTION_RESULT_UNRESOLVED") {
+        output("conflict",{command:request.command,error:code,retry_generation:false,
+          next_action:code==="COMPOSITION_SOURCE_UNAVAILABLE"?"file-references":"reconcile"});
+        return 3;
+      }
+      if (code==="REVISION_CONFLICT" && "current" in error) {
+        const version=z.number().int().nonnegative();
+        const current=z.object({revision:version,metadata_revision:version,document_revision:version}).safeParse(error.current);
+        if(current.success){
+          const {expected_revision:revision,expected_metadata_revision:metadata_revision,document_revision}=request.input;
+          output("conflict",{command:request.command,error:code,expected:{revision,metadata_revision,document_revision},
+            current:current.data,next_action:"inspect"});
+          return 3;
+        }
+      }
     }
     const conflict=code==="EXECUTION_BUSY"||code==="REVISION_CONFLICT"||code==="IDENTITY_CONFLICT"||code==="OPERATION_ID_REUSED"||code==="REVIEW_CONFLICT";
     const unavailable=code==="HOST_UNAVAILABLE"||code.startsWith("CREDENTIAL_");

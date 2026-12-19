@@ -180,6 +180,27 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
   async function listArtifacts(input: Extract<WorkspaceCommand, {command: "artifacts"}>["input"], signal: AbortSignal) {
     const state = await currentWork(input.task_session_id, input.document_revision);
     const refs = new Map([...documentReferences(state), ...reviewReferences(state)].map(artifact => [canonicalCreationValue(artifact), artifact]));
+    // Only expose verified recovery receipts belonging to this session. They
+    // have preview rights but no publication rights until explicitly adopted.
+    const recovered = new Set<string>();
+    for (const op of state.operations ?? []) {
+      if (op.status !== "failed" || op.provider_id !== "desktop_pipeline") continue;
+      const call = op.provider_calls?.find(c => c.provider_task_id === op.provider_receipt &&
+        (c.capability === "video" || c.capability === "image") && c.status === "succeeded");
+      if (!call) continue;
+      signal.throwIfAborted();
+      const id = call.provider_task_id;
+      const admission = await creationEntry.originalAdmission(id);
+      if (admission?.task_session_id !== input.task_session_id || admission.task_id !== id || admission.operation_id !== op.id) continue;
+      const rows = await readCliCloudTasks(host, id, signal);
+      for (const row of rows) {
+        if (row.status !== "downloaded" || !row.artifact) continue;
+        const key = canonicalCreationValue(row.artifact);
+        if (refs.has(key)) continue;
+        recovered.add(key);
+        refs.set(key, row.artifact);
+      }
+    }
     const manifests = new Map<TaskId, readonly ArtifactRecord[]>();
     const artifacts = [];
     for (const artifact of refs.values()) {
@@ -196,13 +217,15 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
         continue;
       }
       const mediaType = recordMediaType(record);
-      const intent = await host.projectOutputIntentStore.load(artifact.task_id);
+      const source = recovered.has(canonicalCreationValue(artifact));
+      const intent = source ? undefined : await host.projectOutputIntentStore.load(artifact.task_id);
       artifacts.push({
         artifact, availability: "ready" as const, byte_count: record.size, sha256: record.sha256,
         ...(mediaType ? { media_type: mediaType } : {}),
         published: intent?.state === "committed",
         ...(artifact.kind==="video" ? {media_info:await mediaInfo(record,signal)} : {}),
-        final: artifact.kind === "video" && await creationEntry.verifyOriginalFinalArtifact(artifact),
+        ...(source && {recovered:true}),
+        final: !source && artifact.kind === "video" && await creationEntry.verifyOriginalFinalArtifact(artifact),
       });
     }
     await recheckWork(input.task_session_id, state);

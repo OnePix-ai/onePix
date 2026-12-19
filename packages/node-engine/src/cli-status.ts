@@ -46,6 +46,7 @@ export function creationCliProgress(
     reason: (planReady ? "planning_ready" : undefined) ??
       work?.recoverable_status.code ?? detail.planning_status ?? failureCode ?? detail.phase,
     next_action: action,
+    ...(detail.creation_local_edit_available && {creation_local_edit_available:true,retry_generation:false}),
     revision: detail.revision,
     updated_at: detail.updated_at,
     ...(detail.project_id === undefined ? {} : { project_id: detail.project_id }),
@@ -57,6 +58,23 @@ export function creationCliProgress(
     }),
     runs: detail.runs,
   };
+}
+
+/** Project a specific receipt only when it is unambiguous. Multiple shots
+ * stay individually addressable by cloud_task_key. */
+export function cloudFollowUp(task_id:string, rows:readonly import("@onepix/contracts").CloudTaskSummaryV1[], state:CreationCliStatus) {
+  if (state !== "unknown" && state !== "failed" && state !== "pending") return {};
+  if (state === "pending" && !rows.some(row=>row.issue==="execution_busy" || row.next_action==="refresh_cloud_status")) return {};
+  const candidates=rows.filter(row=>row.next_action && row.next_action!=="inspect" && row.next_action!=="report");
+  if (!candidates.length) return rows.some(row=>row.next_action==="report")
+    ? {next_action:"report",retry_generation:false} : {};
+  const lookup={schema_version:1,task_id};
+  if (candidates.length!==1) return {next_action:"cloud-tasks",retry_generation:false,lookup};
+  const row=candidates[0]!;
+  const refresh=row.next_action==="refresh_cloud_status" || row.next_action==="wait";
+  return {next_action:row.next_action,retry_generation:false,
+    ...(row.retry_after_ms && {retry_after_ms:row.retry_after_ms}),
+    lookup:{...lookup,cloud_task_key:row.cloud_task_key,...(refresh && {refresh:true})}};
 }
 
 interface DirectRunFacts {
