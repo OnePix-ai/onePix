@@ -397,6 +397,8 @@ describe("direct media task resources", () => {
   it.each([
     ["前赤壁赋-宽舟鸟瞰补镜-道具修正首帧.png", "image", "image/png", "png"],
     ["说话人 甲.录音", "audio", "audio/mpeg", "mp3"],
+    ["百炼转写 样本.flac", "audio", "audio/flac", "flac"],
+    ["百炼转写 样本.ogg", "audio", "audio/ogg", "ogg"],
     ["镜头二.素材", "video", "video/quicktime", "mov"],
   ] as const)("issues a transport filename for the local display name %s", async (displayName, kind, mediaType, extension) => {
     const bytes = Uint8Array.of(1, 2, 3, 4);

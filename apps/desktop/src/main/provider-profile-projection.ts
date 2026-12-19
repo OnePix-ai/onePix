@@ -1,5 +1,5 @@
 import { rendererProviderProfileSchema, type RendererProviderProfile } from "@onepix/contracts";
-import type { ProviderCapability, ProviderTemplate, SafeProviderProfileV4 } from "@onepix/model-ports";
+import { isProviderModelAvailableForScope, type ProviderCapability, type ProviderTemplate, type SafeProviderProfileV4 } from "@onepix/model-ports";
 import { resolveModelCapability, modelCapabilityFingerprint, modelImageProbeState, modelPlanningConfigurations } from "@onepix/provider-adapters";
 import {
   directMediaOutputPolicyRuleManifest,
@@ -12,7 +12,7 @@ const resultDownloadBindings = new Map<string, {
   readonly policyId: DirectMediaOutputPolicyId;
 }>([
   ["aliyun-token-plan", { capabilities: ["image", "video", "speech"], policyId: "dashscope-managed" }],
-  ["dashscope", { capabilities: ["image", "video"], policyId: "dashscope-managed" }],
+  ["dashscope", { capabilities: ["image", "video", "speech"], policyId: "dashscope-managed" }],
   ["kling", { capabilities: ["video"], policyId: "kling-managed" }],
   ["volcengine-agent-plan", { capabilities: ["video"], policyId: "ark-managed" }],
   ["volcengine-ark", { capabilities: ["video"], policyId: "ark-managed" }],
@@ -84,7 +84,8 @@ function resultSourcesForProfile(
 
   const binding = resultDownloadBindings.get(profile.provider_id);
   if (!binding || !profile.models.some((model) =>
-    model.verified && model.capabilities.some((capability) => binding.capabilities.includes(capability))
+    model.verified && isProviderModelAvailableForScope(profile, model.model_id, "direct") &&
+    model.capabilities.some((capability) => binding.capabilities.includes(capability))
   )) return undefined;
 
   const rule = directMediaOutputPolicyRuleManifest[binding.policyId];

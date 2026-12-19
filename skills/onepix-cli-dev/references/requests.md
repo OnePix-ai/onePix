@@ -2,6 +2,13 @@
 
 The launcher takes one JSON request file per command. `capabilities`, `projects`, `tasks`, `asset-scopes` and `production-catalog` can run without a file. `validate <command> [request.json]` checks the command envelope. Use `preflight` for installed production requirements.
 
+## Model Studio speech and transcription
+
+Use `production-catalog` with `section: "models"` to find available selections for the configured workspace. Direct Model Studio uses `provider_id: "dashscope"` and a regional workspace URL. Token Plan has a separate profile even when the model ID matches.
+
+- For narration, check `section: "voices"` for the chosen profile and model. Use a listed voice or an existing custom voice ID for that model when allowed. CosyVoice v3.5 requires a custom voice ID.
+- For `audio-transcription` version `1.0.0`, use input `schema_version: 1`, the task-owned `audio` resource, the exact `selection`, and `language_hints` such as `["zh"]` or `[]` for auto-detection. Direct ASR accepts a local recording up to five minutes. Keep the file within 16 MiB for Qwen-Audio and Fun-ASR or 7.5 MiB for Qwen3-ASR. Qwen3-ASR excludes M4A. These models receive the audio directly. No public link is needed.
+
 ## Projects and new Agent tasks
 
 `projects` accepts `{ "schema_version": 1, "search": "title or part of title" }`. `tasks` accepts `schema_version: 1` and optional `project_id`, `kind`, `phase`, `search`, `page_size`, and `cursor`. Use `project_id: null` for global tasks and `next_cursor` to continue.

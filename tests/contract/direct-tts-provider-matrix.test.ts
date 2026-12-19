@@ -17,6 +17,7 @@ const PROVIDER_IDS = [
   "aliyun-token-plan",
   "azure-ai-speech",
   "chatterbox-local",
+  "dashscope",
   "edge-speech",
   "elevenlabs",
   "google-gemini-tts",
@@ -25,7 +26,7 @@ const PROVIDER_IDS = [
   "xiaomi-mimo-tts",
 ] as const;
 const FIXTURE_PROVIDER_IDS = PROVIDER_IDS.filter((providerId) =>
-  providerId !== "aliyun-token-plan" && providerId !== "edge-speech"
+  providerId !== "aliyun-token-plan" && providerId !== "dashscope" && providerId !== "edge-speech"
 );
 const CASE_IDS = [
   "success",
@@ -53,11 +54,14 @@ const DIRECT_TTS_TESTS = [
 ] as const;
 
 describe("Direct TTS provider program matrix", () => {
-  it("contains Token Plan, Edge, and the seven fixture-backed direct providers exactly once", () => {
+  it("contains both Alibaba profiles, Edge, and the seven standalone direct providers exactly once", () => {
     const bindings = listTtsProviderBindings();
     expect(bindings.map(({ provider_id }) => provider_id)).toEqual(PROVIDER_IDS);
     expect(bindings.filter(({ kind }) => kind === "edge-existing")).toHaveLength(1);
-    expect(bindings.filter(({ kind }) => kind === "direct-http")).toHaveLength(8);
+    expect(bindings.filter(({ kind }) => kind === "direct-http")).toHaveLength(9);
+    expect(bindings.find(binding => binding.provider_id === "dashscope")).toMatchObject({
+      template_id: "dashscope-media", request_codec: "dashscope-tts", response_codec: "json-audio-url",
+    });
   });
 
   it.each(FIXTURE_PROVIDER_IDS)("owns the complete offline fixture matrix for %s", async (providerId) => {

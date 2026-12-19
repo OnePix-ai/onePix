@@ -7,6 +7,7 @@ import type {
 
 import { assertProfileMatchesTemplate } from "../catalog/profile-template.js";
 import { canonicalProviderJson } from "../core/canonical-json.js";
+import { acceptsDashScopeVoice } from "../dashscope/speech.js";
 import type {
   CanonicalProviderHttpRequest,
   ProviderHttpLimits,
@@ -198,6 +199,9 @@ export function validateTtsRequestAuthority(
       canonicalProviderJson(candidate) === canonicalProviderJson(model)
     ).length !== 1
   ) throw invalidTtsRequest();
+  if (binding.request_codec === "dashscope-tts" && !acceptsDashScopeVoice(profile, model, request.voice)) {
+    throw invalidTtsRequest();
+  }
   if (
     (binding.request_codec === "gemini-tts" || binding.request_codec === "mimo-audio-chat") &&
     request.speed !== 1
@@ -257,6 +261,18 @@ function buildRequestBody(authority: TtsRequestAuthority): Uint8Array {
       return jsonBody(buildOpenAiSpeechPayload(model.model_id, request));
     case "dashscope-token-plan-binary":
       return jsonBody(buildDashScopeTokenPlanTtsPayload(model, request));
+    case "dashscope-tts":
+      // The media retriever validates MP3. The finalizer handles WAV requests.
+      return jsonBody({
+        model: model.model_id,
+        input: {
+          text: request.text,
+          voice: request.voice,
+          format: "mp3",
+          sample_rate: 24_000,
+          rate: request.speed,
+        },
+      });
     case "gemini-tts":
       return jsonBody({
         generation_config: {
@@ -390,6 +406,10 @@ function adapterMatchesBinding(
   profile: SafeProviderProfileV4,
   binding: DirectTtsProtocolBinding,
 ): boolean {
+  if (binding.request_codec === "dashscope-tts") {
+    return profile.adapter.id === "dashscope-media" && profile.adapter.version === "1.0.0" &&
+      profile.provider_id === "dashscope" && profile.template_id === "dashscope-media";
+  }
   if (binding.request_codec === "dashscope-token-plan-binary") {
     return profile.adapter.id === "aliyun-token-plan" &&
       profile.adapter.version === "1.0.0" &&

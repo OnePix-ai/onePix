@@ -22,6 +22,7 @@ import {
   type WorkflowAvailabilitySummary,
 } from "@onepix/contracts";
 import {
+  isProviderModelAvailableForScope,
   ProviderOperationError,
   videoGenerationRequestSchema, videoGenerationResultSchema,
   type VideoGenerationRequest, type VideoGenerationResult,
@@ -1109,9 +1110,14 @@ function buildRegistry(
       }
       const tokenPlan = identity === "aliyun-token-plan@1.0.0";
       const arkPlan = identity === "volcengine-agent-plan@1.0.0";
-      const speechEnabled = (tokenPlan || arkPlan) && profile.enabled && profile.models.some(
-        ({ capabilities }) => capabilities.includes("speech"),
-      );
+      const dashScopeSpeech = tokenPlan || identity === "dashscope-media@1.0.0";
+      const speechModels = (dashScopeSpeech || arkPlan) && profile.enabled
+        ? profile.models.filter(({ capabilities, model_id, verified }) =>
+            verified && capabilities.includes("speech") &&
+            isProviderModelAvailableForScope(profile, model_id, "direct")
+          )
+        : [];
+      const speechEnabled = speechModels.length > 0;
       const directSpeechDependencies = speechEnabled
         ? dependencies.directSpeech
         : undefined;
@@ -1120,14 +1126,14 @@ function buildRegistry(
         : {
             finalizer: directSpeechDependencies.finalizer,
             http: directSpeechDependencies.http,
-            ...(!tokenPlan || directSpeechDependencies.createRetriever === undefined
+            ...(!dashScopeSpeech || directSpeechDependencies.createRetriever === undefined
               ? {}
               : {
                   retriever: directSpeechDependencies.createRetriever(profile),
                 }),
           };
       if (speechEnabled && directSpeech === undefined) {
-        throw new TypeError("Token Plan Speech dependencies are unavailable");
+        throw new TypeError("Direct media speech dependencies are unavailable");
       }
       registration = directMedia.createRegistration({
         concurrency,
@@ -1168,10 +1174,7 @@ function buildRegistry(
         });
         modelRefreshers.set(profile.profile_id, signal => catalog.refreshModels(signal));
       }
-      if ((tokenPlan || arkPlan) && directSpeech !== undefined) {
-        const speechModels = profile.models.filter(({ capabilities, verified }) =>
-          verified && capabilities.includes("speech")
-        );
+      if (directSpeech !== undefined) {
         for (const speechModel of speechModels) {
           const voiceCatalog = arkPlan ? createArkAgentPlanSpeechVoiceCatalogSource(profile, speechModel) : createUtilityTtsVoiceCatalogSource({
             clock: dependencies.clock,
@@ -1181,7 +1184,7 @@ function buildRegistry(
             snapshot,
           }, speechModel);
           if (voiceCatalog === undefined) {
-            throw new TypeError("Token Plan Speech voice catalog is unavailable");
+            throw new TypeError("Direct media voice catalog is unavailable");
           }
           voiceCatalogs.set(
             voiceCatalogKey(profile.profile_id, speechModel.model_id),

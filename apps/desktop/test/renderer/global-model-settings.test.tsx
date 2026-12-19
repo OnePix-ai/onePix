@@ -10,6 +10,43 @@ import { sanitizeProviderProfileForRenderer } from "../../src/main/provider-prof
 
 afterEach(cleanup);
 
+it("selects and persists Bailian speech and transcription in their own workspace", async () => {
+  const template = providerTemplateById("dashscope-media");
+  const profile = createProfileFromTemplate({
+    alias: "Bailian", profile_id: `provider_profile_${"a".repeat(26)}`, template_id: template.template_id,
+  });
+  const project = (origin: string) => sanitizeProviderProfileForRenderer({
+    ...profile, endpoint: { kind: "https", proxy: null, origin }, enabled: true, credential_ref: `credential_${"b".repeat(26)}`,
+  }, template);
+  const saved = vi.fn(async value => value);
+  const props = {
+    api: { providers: { setGlobalModelSettings: saved } } as unknown as Window["onePix"],
+    templates: [template], settings: { defaults: {}, agent_defaults: {} }, onSaved: vi.fn(),
+  };
+  const view = render(<GlobalModelSettings {...props} profiles={[project("https://ws-demo.cn-beijing.maas.aliyuncs.com")]} />);
+  const speech = screen.getByRole("combobox", { name: "Speech model" });
+  const transcription = screen.getByRole("combobox", { name: "Transcription model" });
+  for (const version of ["3.1", "3.0"]) {
+    for (const tier of ["plus", "flash"]) {
+      const name = `qwen-audio-${version}-tts-${tier}`;
+      expect(within(speech).getByRole("option", { name })).toHaveProperty("disabled", false);
+      expect(within(transcription).queryByRole("option", { name })).toBeNull();
+    }
+    const name = `qwen-audio-${version}-asr-flash`;
+    expect(within(transcription).getByRole("option", { name })).toHaveProperty("disabled", false);
+    expect(within(speech).queryByRole("option", { name })).toBeNull();
+  }
+  const selection = (model_id: string) => ({ model_id, provider_id: "dashscope", profile_id: profile.profile_id });
+  const defaults = { speech: selection("qwen-audio-3.0-tts-plus"), transcription: selection("qwen-audio-3.0-asr-flash") };
+  await userEvent.selectOptions(speech, globalModelSelectionKey(defaults.speech));
+  await userEvent.selectOptions(transcription, globalModelSelectionKey(defaults.transcription));
+  await userEvent.click(screen.getByRole("button", { name: "Save global settings" }));
+  expect(saved).toHaveBeenCalledWith({ defaults, agent_defaults: {} });
+  view.rerender(<GlobalModelSettings {...props} profiles={[project("https://dashscope.aliyuncs.com")]} />);
+  expect(within(speech).queryByRole("option", { name: defaults.speech.model_id })).toBeNull();
+  expect(within(transcription).queryByRole("option", { name: defaults.transcription.model_id })).toBeNull();
+});
+
 it("drops a rejected vision default after the catalog changes while keeping other unsaved selections", async () => {
   const template = providerTemplateById("aliyun-token-plan-personal");
   const profile = createProfileFromTemplate({

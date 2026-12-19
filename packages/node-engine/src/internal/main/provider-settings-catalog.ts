@@ -98,7 +98,8 @@ function templateConsistentBody(
   // Editable defaults may refer to capabilities assigned manually before these models were reviewed.
   const obsoleteDefault = (selection: GenerationCapabilitySelection | undefined, capability: string, scope: ProviderInvocationScope): boolean => {
     if (!selection || selection.workflow_id) return false;
-    const updated = capability === "vision" || isDashScopeWan3Selection(selection) || (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
+    const updated = capability === "vision" || (selection.provider_id === "dashscope" && (capability === "speech" || capability === "transcription")) ||
+      isDashScopeWan3Selection(selection) || (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
       (selection.provider_id === "aliyun-token-plan" && tokenPlanVisionModels.has(selection.model_id)) ||
       (selection.provider_id === "volcengine-agent-plan" && isArkAgentPlanVisionModel(selection.model_id));
     if (!updated) return false;
@@ -156,7 +157,13 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
     const prime = template.profile_defaults.models.find(row => row.model_id === "happywan-prime");
     const models = validated.models.map(row => prime && row.model_id === prime.model_id
       ? { ...row, parameter_schema: prime.parameter_schema } : row);
+    const audio = new Set(template.profile_defaults.models.filter(row =>
+      row.capabilities.includes("speech") || row.capabilities.includes("transcription"),
+    ).map(row => row.model_id));
+    // Each earlier factory catalog predates audio. Match the entire list in order
+    // so that adding sound models does not undo any other user selections.
     for (const added of [
+      () => false,
       (id: string) => newPresets.has(id),
       (id: string) => newPresets.has(id) || isHappyWanModelId(id),
       (id: string) => newPresets.has(id) || addedVision.has(id),
@@ -164,7 +171,7 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
       (id: string) => addedVision.has(id),
       isHappyWanModelId,
     ]) {
-      const upgraded = addNewPresetsToFactoryList(models, template, added);
+      const upgraded = addNewPresetsToFactoryList(models, template, id => audio.has(id) || added(id));
       if (upgraded !== models) return { ...validated, models: upgraded };
     }
     return { ...validated, models };

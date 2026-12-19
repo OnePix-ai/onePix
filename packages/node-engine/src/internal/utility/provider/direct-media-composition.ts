@@ -260,7 +260,8 @@ function createRegistration(
     snapshot,
     bindings,
   );
-  if (bindings.length === 0) return dormantRegistration(profile, bindings, "local-validation");
+  // Speech and ASR models use their own ports and have no direct media binding.
+  if (profile.models.length === 0) return dormantRegistration(profile, bindings, "local-validation");
   const materializer = policyId === "none"
     ? undefined
     : dependencies.createMaterializer(profile, policyId);
@@ -299,6 +300,7 @@ function createRegistration(
         ...videoUpload,
         clock: dependencies.clock,
         http: dependencies.media,
+        ...(input.speech === undefined ? {} : { speech: input.speech }),
         ...(hasImage
           ? {
               image: {
@@ -536,7 +538,7 @@ function dormantRegistration(
   bindings: readonly DirectMediaModelBinding[],
   mode: "local-validation" | "remote-safe",
 ): ProviderAdapterRegistration {
-  const capabilities = (["vision", "image", "video"] as const).filter(
+  const capabilities = (["vision", "image", "video", "speech", "transcription"] as const).filter(
     (capability) => profile.models.some((model) =>
       model.capabilities.includes(capability)
     ),
@@ -554,6 +556,8 @@ function dormantRegistration(
         })
       : Object.freeze({ mode }),
     ...(capabilities.includes("image") ? { createImage: unavailable } : {}),
+    ...(capabilities.includes("speech") ? { createSpeech: unavailable } : {}),
+    ...(capabilities.includes("transcription") ? { createTranscription: unavailable } : {}),
     ...(capabilities.includes("video") ? { createVideo: unavailable } : {}),
     ...(capabilities.includes("vision") ? { createVision: unavailable } : {}),
     descriptor: Object.freeze({

@@ -123,7 +123,7 @@ function comfyUiTemplate(): ProviderTemplate {
 function dashScopeTemplate(): ProviderTemplate {
   const adapter = { id: "dashscope-media", version: BUILT_IN_VERSION } as const;
   return providerTemplateSchema.parse({
-    capabilities: ["vision", "image", "video"],
+    capabilities: ["vision", "image", "video", "speech", "transcription"],
     display_name: "DashScope Direct Media",
     editable_fields: [...EDITABLE_EXECUTION_LIMITS, { kind: "origin", name: "origin", endpoint_policy: "bailian-media" }],
     invocation_scopes: DEFAULT_INVOCATION_SCOPES,
@@ -728,6 +728,7 @@ const providerTemplates = Object.freeze([
   ...listTtsProviderBindings()
     .filter((binding): binding is DirectTtsProtocolBinding =>
       binding.kind === "direct-http" &&
+      binding.template_id !== "dashscope-media" &&
       binding.template_id !== "aliyun-token-plan-personal"
     )
     .map(directTtsTemplate),

@@ -164,8 +164,11 @@ it("preflights an exact scoped video request with no provider or render effects"
   expect(release).toHaveBeenCalledOnce();
 });
 
-it("catalogs and preflights task-owned Token Plan transcription without invoking render or FFmpeg", async () => {
-  const transcription = { ...selection, provider_id: "aliyun-token-plan", model_id: "qwen-audio-3.0-asr-flash" };
+it.each([
+  ["aliyun-token-plan", "qwen-audio-3.0-asr-flash"],
+  ["dashscope", "qwen-audio-3.1-asr-flash"],
+])("catalogs and preflights task-owned %s transcription without invoking render or FFmpeg", async (provider_id, model_id) => {
+  const transcription = { ...selection, provider_id, model_id };
   const { api, configured, ffmpeg, lease, request, stream, options } = fixture(transcription);
   const wav = await readFile(new URL("../../../tests/fixtures/media/spoken-input-139.wav", import.meta.url));
   const audio = { ...reference, digest: createHash("sha256").update(wav).digest("hex") };
@@ -186,6 +189,23 @@ it("catalogs and preflights task-owned Token Plan transcription without invoking
   expect(configured).toHaveBeenCalledWith(credentialRef);
   expect(options.canRender).not.toHaveBeenCalled();
   expect(ffmpeg).not.toHaveBeenCalled();
+});
+
+it.each([
+  ["qwen3-asr-flash", "audio/wav", 8 * 1024 ** 2, "ASSET_MEDIA_LIMIT"],
+  ["qwen3-asr-flash", "audio/mp4", 50, "ASSET_MEDIA_TYPE"],
+  ["qwen-audio-3.1-asr-flash", "audio/flac", 16 * 1024 ** 2 + 1, "ASSET_MEDIA_LIMIT"],
+] as const)("preflights the %s local input boundary for %s", async (model_id, mediaType, size, code) => {
+  const model = { ...selection, provider_id: "dashscope", model_id };
+  const { api, request, stream } = fixture(model);
+  stream.mockImplementationOnce(async (_reference, consume) =>
+    consume({ mediaType, size, chunks: (async function* () { yield Uint8Array.of(1); })() }));
+  const result = await api.preflight({
+    ...request, input: { schema_version: 1, pipeline_id: "audio-transcription", pipeline_version: "1.0.0", input: {
+      schema_version: 1, audio: reference, language_hints: [], selection: model,
+    } },
+  });
+  expect(result.value.issues).toContainEqual(expect.objectContaining({ code }));
 });
 
 it("reports missing FFmpeg before Ark transcription requires local audio normalization", async () => {

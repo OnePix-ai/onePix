@@ -1,4 +1,6 @@
 export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
+  "packages/provider-adapters/src/dashscope/asr-adapter.ts",
+  "packages/provider-adapters/src/dashscope/asr-codec.ts",
   "packages/provider-adapters/src/dashscope/catalog.ts",
   "packages/provider-adapters/src/dashscope/happywan-production.ts",
   "packages/provider-adapters/src/dashscope/happywan-upload.ts",
@@ -8,6 +10,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/dashscope/production-capability.ts",
   "packages/provider-adapters/src/dashscope/registration.ts",
   "packages/provider-adapters/src/dashscope/schemas.ts",
+  "packages/provider-adapters/src/dashscope/speech.ts",
   "packages/provider-adapters/src/dashscope/video-adapter.ts",
   "packages/provider-adapters/src/dashscope/video-terminal-failure.ts",
   "packages/provider-adapters/src/dashscope/vision-adapter.ts",

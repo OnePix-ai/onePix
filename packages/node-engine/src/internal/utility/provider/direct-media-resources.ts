@@ -57,7 +57,7 @@ const UPLOAD_EXTENSIONS: Readonly<Record<string, string>> = {
   "video/quicktime": "mov",
 };
 const GRANT_CHUNK_BYTES = 64 * 1024;
-const AUDIO_MIME_TYPES = new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]);
+const AUDIO_MIME_TYPES = new Set(["audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]);
 const INPUT_IMAGE_MIME_TYPES = new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp"]);
 const OUTPUT_IMAGE_MIME_TYPES = new Set(["image/gif", "image/jpeg", "image/png", "image/webp"]);
 const VIDEO_MIME_TYPES = new Set(["video/mp4", "video/quicktime", "video/webm"]);

@@ -91,7 +91,7 @@ export function readProviderMediaLocalRejection(error: ProviderOperationError, r
 }
 
 const MIME_BY_KIND = Object.freeze({
-  audio: new Set(["audio/aac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]),
+  audio: new Set(["audio/aac", "audio/flac", "audio/mp4", "audio/mpeg", "audio/ogg", "audio/wav", "audio/webm", "audio/x-wav"]),
   image: new Set(["image/bmp", "image/gif", "image/jpeg", "image/png", "image/webp", "image/tiff", "image/heic", "image/heif"]),
   video: new Set(["video/mp4", "video/quicktime", "video/webm"]),
 });

@@ -7,7 +7,7 @@ import type {
 import { z } from "zod";
 import {retainedTokenPlanSpeechVoiceIds} from "../../token-plan/speech-voices.js";
 
-const tokenPlanTtsAudioUrlSchema = z.string().min(1).max(65_536).transform((value, context) => {
+const dashScopeTtsAudioUrlSchema = z.string().min(1).max(65_536).transform((value, context) => {
   try {
     const url = new URL(value);
     if (
@@ -26,7 +26,7 @@ const tokenPlanTtsAudioUrlSchema = z.string().min(1).max(65_536).transform((valu
   } catch {
     context.addIssue({
       code: z.ZodIssueCode.custom,
-      message: "Token Plan TTS audio URL is invalid",
+      message: "DashScope TTS audio URL is invalid",
     });
     return z.NEVER;
   }
@@ -36,10 +36,18 @@ export const dashScopeTokenPlanTtsResponseSchema = z.object({
   model: z.unknown().transform(readReportedModelId).optional(),
   output: z.object({
     audio: z.object({
-      url: tokenPlanTtsAudioUrlSchema,
+      url: dashScopeTtsAudioUrlSchema,
     }).passthrough(),
   }).passthrough(),
 }).passthrough();
+
+export const dashScopeTtsResponseSchema = dashScopeTokenPlanTtsResponseSchema.extend({
+  code: z.literal("").nullish(),
+  error: z.null().optional(),
+  output: dashScopeTokenPlanTtsResponseSchema.shape.output.extend({
+    finish_reason: z.literal("stop").optional(),
+  }),
+});
 
 export function buildDashScopeTokenPlanTtsPayload(
   model: ModelDescriptor,

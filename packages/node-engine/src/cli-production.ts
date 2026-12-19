@@ -10,7 +10,7 @@ import {
 import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 import { readTemporaryVideoHostingEnabled } from "./internal/main/temporary-media-hosting.js";
 import { isDashScopeWan3Selection, supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, type VideoSourceImportPurpose, pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
-import { isModelCapabilityCandidate, type CredentialRef, type ProviderRegistryLease } from "@onepix/model-ports";
+import { bailianTranscriptionInput, isModelCapabilityCandidate, type CredentialRef, type ProviderRegistryLease } from "@onepix/model-ports";
 import { validateTemplateParameters } from "@onepix/resources";
 import type { createNodeCreationHost } from "./host.js";
 import { createAtomicFileAdapter } from "./internal/main/atomic-file-adapter.js";
@@ -41,6 +41,7 @@ interface ResourceInput {
   readonly reference: ResourceRef;
   readonly mediaKind: MediaKind;
   readonly purpose?: VideoSourceImportPurpose | undefined;
+  readonly audioPolicy?: ReturnType<typeof bailianTranscriptionInput>;
   readonly assetVideo?: boolean;
 }
 interface TemplateInput {
@@ -194,7 +195,10 @@ const pipelines = {
   })),
   "audio-transcription": definePipeline(audioTranscriptionInputSchema, input => ({
     models: [model(["selection"], "transcription", input.selection)],
-    resources: [resource(["audio"], "audio", input.audio)],
+    resources: [{
+      ...resource(["audio"], "audio", input.audio),
+      ...(input.selection.provider_id === "dashscope" && { audioPolicy: bailianTranscriptionInput(input.selection.model_id) }),
+    }],
   })),
 };
 
@@ -382,7 +386,7 @@ export function createCliProductionPorts(options: CliProductionOptions) {
         for await (const _chunk of source.chunks) signal.throwIfAborted();
         return { mediaType: source.mediaType, size: source.size };
       }, signal);
-      const policy = input.purpose ? videoSourceImportPolicy(input.purpose, input.mediaKind) : undefined;
+      const policy = input.purpose ? videoSourceImportPolicy(input.purpose, input.mediaKind) : input.audioPolicy;
       if (!mediaType.startsWith(`${input.mediaKind}/`) || policy && (!input.assetVideo || size > MAX_TASK_RESOURCE_BYTES) && !policy.mediaTypes.some(mime => mime === mediaType)) {
         return issue("ASSET_MEDIA_TYPE", input.path);
       }
@@ -450,10 +454,10 @@ export function createCliProductionPorts(options: CliProductionOptions) {
       if (checks.templates && !await options.canRender(signal).catch(() => unavailable(signal))) {
         issues.push(issue("RENDER_UNAVAILABLE", ["host", "render"]));
       }
-      // Token Plan sends the admitted audio bytes directly. Other pipelines
-      // can require local media conversion, including Ark transcription.
+      // Both Bailian endpoints send the admitted audio bytes directly.
+      // Ark transcription still requires local audio normalization.
       const requiresFfmpeg = pipeline_id !== "audio-transcription" ||
-        checks.models.some(({ selection }) => selection.provider_id !== "aliyun-token-plan");
+        checks.models.some(({ selection }) => !["aliyun-token-plan", "dashscope"].includes(selection.provider_id));
       if (requiresFfmpeg && !await host.resolveFfmpegRuntime().then(() => true).catch(() => unavailable(signal))) {
         issues.push(ffmpegIssue());
       }
