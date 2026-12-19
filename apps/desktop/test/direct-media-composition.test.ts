@@ -1,7 +1,7 @@
 import { createProviderMediaHttpBoundary } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import {artifactRefSchema} from "@onepix/domain";
+import { artifactRefSchema, resourceRefSchema } from "@onepix/domain";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -41,6 +41,7 @@ import { FsArtifactStore } from "@onepix/persistence";
 import { describe, expect, it, vi } from "vitest";
 
 import { createUtilityDirectMediaComposition } from "../src/utility/provider/direct-media-composition.js";
+import { resolveAgentSpeechVoiceId } from "../src/utility/agent/speech-voice.js";
 import {UtilityProviderHost} from "../src/utility/provider/host.js";
 import {
   createUtilityDirectMediaResultMaterializer,
@@ -63,6 +64,154 @@ const LIMITS = {
 } as const;
 
 describe("Utility direct-media composition", () => {
+  it.each(["mixed", "audio-only"])("routes Bailian audio through %s profiles for desktop and Agent", async mode => {
+    const base = createProfileFromTemplate({ alias: "Bailian", profile_id: PROFILE_ID, template_id: "dashscope-media" });
+    const origin = "https://ws-audio.cn-beijing.maas.aliyuncs.com";
+    const select = (model_id: string) => ({ model_id, profile_id: PROFILE_ID, provider_id: base.provider_id });
+    const speech = select("qwen-audio-3.1-tts-plus");
+    const transcription = select("qwen-audio-3.0-asr-flash");
+    const models = mode === "mixed" ? base.models : base.models.filter(
+      model => model.model_id === speech.model_id || model.model_id === transcription.model_id,
+    );
+    expect(models.map(m => m.model_id)).toEqual(expect.arrayContaining([speech.model_id, transcription.model_id]));
+    const profile = assertProfileMatchesTemplate({
+      ...base, models, endpoint: { kind: "https", proxy: null, origin }, credential_ref: CREDENTIAL_REF, enabled: true,
+    });
+    const snapshot = createProviderConfigSnapshot({
+      schema_version: 6, revision: 1, profiles: [profile], defaults: { speech, transcription }, agent_defaults: {},
+    });
+    const unexpected = async (): Promise<never> => { throw new Error("Unexpected provider operation"); };
+    const source = "https://dashscope-result.oss-cn-hangzhou.aliyuncs.com/speech.mp3";
+    const retrieve = vi.fn(async () => ({ bytes: Uint8Array.of(0x49, 0x44, 0x33), mime_type: "audio/mpeg" as const }));
+    const json = (body: unknown) => ({
+      status: 200, headers: { "content-type": "application/json" }, body: new TextEncoder().encode(JSON.stringify(body)),
+    });
+    const speechRequest = vi.fn(async () => json({ output: { audio: { data: "", url: source }, finish_reason: "stop" } }));
+    const mediaRequest = vi.fn(async () => json({
+      output: {
+        sentence: { begin_time: 0, channel_id: 0, end_time: 1000, sentence_end: true, sentence_id: 1, text: "你好", words: [] },
+        text: "你好",
+      },
+      request_id: "request-bailian-asr", usage: { duration: 1, input_tokens: 11, output_tokens: 2, total_tokens: 13 },
+    }));
+    const { grantIssuer } = createProviderMediaHttpBoundary();
+    const composition = createUtilityDirectMediaComposition({
+      bindings: noWriteBindingStore(), clock: providerClock(), createMaterializer: () => materializer(),
+      media: { request: mediaRequest }, observations: { observeFailure: unexpected },
+      poll_interval_ms: 1, recovery: { discoverForTaskSnapshot: unexpected }, sleeper: { sleep: unexpected },
+      resources: {
+        async resolve({ expected_kind }) {
+          expect(expected_kind).toBe("audio");
+          const audio = mode === "mixed"
+            ? { filename: "sample.flac", content_type: "audio/flac" as const }
+            : { filename: "sample.wav", content_type: "audio/wav" as const };
+          return { ...audio, size: 4, grant: grantIssuer.issue({
+            ...audio, byte_length: 4, kind: "audio", async *open() { yield Uint8Array.of(82, 73, 70, 70); },
+          }) };
+        },
+      },
+    });
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { resolve: unexpected }, directMedia: composition,
+      ids: { preparedProviderRegistryId: () => `provider_prepared_${"b".repeat(26)}` },
+      directSpeech: {
+        http: { request: speechRequest },
+        createRetriever: () => ({ retrieve }),
+        finalizer: { async finalize(input) {
+          return {
+            artifact: {
+              digest: "a".repeat(64), id: "art_01j00000000000000000000000",
+              kind: "audio", schema_version: 1, task_id: input.task_id,
+            },
+            channels: 1, duration_seconds: 1, format: input.requested_format, sample_rate: 24_000,
+          };
+        } },
+      },
+    });
+    try {
+      await host.applyStartupSnapshot(snapshot);
+      const direct = host.retainCurrent();
+      const agent = host.retainAgentCurrent();
+      try {
+        const voices = await host.listVoices(PROFILE_ID, speech.model_id);
+        const voice = await resolveAgentSpeechVoiceId(host, speech, undefined);
+        expect(voice).toBe("longanhuan_v3.1");
+        if (mode === "mixed") {
+          const custom = select("cosyvoice-v3.5-plus");
+          await expect(resolveAgentSpeechVoiceId(host, custom, undefined)).resolves.toBeUndefined();
+          await expect(resolveAgentSpeechVoiceId(host, custom, "my-voice-id")).resolves.toBe("my-voice-id");
+        }
+        for (const lease of [direct, agent]) {
+          expect(lease.speechConfiguration?.(speech)?.voice_ids).toEqual(voices.catalog!.voices.map(row => row.voice_id));
+          expect(lease.productionCapabilities?.(speech, "speech")).toMatchObject({ capability: "speech", model_id: speech.model_id });
+          expect(lease.resolveSpeech(speech).synthesize).toBeTypeOf("function");
+          expect(lease.resolveTranscription(transcription).transcribe).toBeTypeOf("function");
+          if (mode === "mixed") expect(lease.resolveImage(select("qwen-image-3.0"))).toBeDefined();
+        }
+        expect(speechRequest).not.toHaveBeenCalled();
+        expect(mediaRequest).not.toHaveBeenCalled();
+        const task_id = "task_01j00000000000000000000000";
+        const correlation_id = "correlation_01j00000000000000000000000";
+        const signal = new AbortController().signal;
+        await expect(agent.resolveSpeech(speech).synthesize({
+          budget: { max_duration_seconds: 30, max_text_characters: 1000 },
+          task_id, correlation_id, format: "mp3", speed: 1, text: "你好", voice: voice!,
+        }, signal)).resolves.toMatchObject({ artifact: { kind: "audio" }, format: "mp3" });
+        expect(retrieve).toHaveBeenCalledWith({ task_id, correlation_id, source }, expect.any(AbortSignal));
+        await expect(direct.resolveTranscription(transcription).transcribe({
+          task_id, correlation_id, selection: transcription, language_hints: [],
+          audio: resourceRefSchema.parse({ task_id, id: "res_01j00000000000000000000000", schema_version: 1, digest: "a".repeat(64) }),
+        }, signal)).resolves.toMatchObject({ transcript: "你好", adapter: profile.adapter });
+        expect(mediaRequest).toHaveBeenCalledWith(expect.objectContaining({
+          origin, path: "/api/v1/services/aigc/multimodal-generation/generation",
+          json: expect.objectContaining({
+            model: transcription.model_id, parameters: expect.objectContaining({ format: mode === "mixed" ? "flac" : "wav" }),
+          }),
+        }), expect.any(AbortSignal));
+        expect(mediaRequest).toHaveBeenCalledTimes(1);
+        expect(speechRequest).toHaveBeenCalledTimes(1);
+        if (mode === "mixed") {
+          await host.applyStartupSnapshot(providerSnapshot({
+            ...profile, endpoint: { kind: "https", origin: "https://ws-test.us-east-1.maas.aliyuncs.com", proxy: null },
+          }, 2));
+          await expect(host.listVoices(PROFILE_ID, speech.model_id)).rejects.toThrow();
+          const switched = host.retainCurrent();
+          try {
+            expect(() => switched.resolveSpeech(speech)).toThrow();
+            expect(switched.resolveTranscription(select("qwen3-asr-flash"))).toBeDefined();
+            expect(switched.resolveImage(select("qwen-image-3.0"))).toBeDefined();
+          } finally { switched.release(); }
+          expect(agent.speechConfiguration?.(speech)?.voice_ids).toContain(voice);
+        }
+      } finally { agent.release(); direct.release(); }
+    } finally { host.dispose(); }
+  });
+
+  it.each(["disabled", "legacy-origin", "asr-only"])("activates %s Bailian without a speech runtime", async mode => {
+    const base = createProfileFromTemplate({ alias: "Bailian", profile_id: PROFILE_ID, template_id: "dashscope-media" });
+    const models = mode === "asr-only" ? base.models.filter(row => row.capabilities.includes("transcription")) : base.models;
+    expect(models.some(row => row.capabilities.includes("transcription"))).toBe(true);
+    const profile = {
+      ...base, models,
+      endpoint: { kind: "https" as const, proxy: null, origin: mode === "legacy-origin" ? "https://dashscope.aliyuncs.com" : "https://ws-audio.cn-beijing.maas.aliyuncs.com" },
+      ...(mode === "disabled" ? {} : { enabled: true, credential_ref: CREDENTIAL_REF }),
+    };
+    const host = new UtilityProviderHost({
+      clock: providerClock(), credentialResolver: { async resolve() { throw Error("Unexpected I/O"); } },
+      directMedia: compositionFixture(), ids: { preparedProviderRegistryId: () => `provider_prepared_${"c".repeat(26)}` },
+    });
+    try {
+      await host.applyStartupSnapshot(providerSnapshot(profile, 2));
+      await expect(host.listVoices(PROFILE_ID, "qwen-audio-3.1-tts-plus")).rejects.toThrow();
+      const lease = host.retainCurrent();
+      try {
+        const asr = () => lease.resolveTranscription({ profile_id: PROFILE_ID, provider_id: "dashscope", model_id: "qwen-audio-3.0-asr-flash" });
+        if (mode === "asr-only") expect(asr().transcribe).toBeTypeOf("function");
+        else expect(asr).toThrow();
+      } finally { lease.release(); }
+    } finally { host.dispose(); }
+  });
+
   it("activates a disabled WaveSpeed profile without a Key or media construction", async () => {
     const profile = createProfileFromTemplate({
       alias: "WaveSpeed pending", profile_id: PROFILE_ID, template_id: "wavespeed",

@@ -313,6 +313,35 @@ describe("projectRendererCapabilityCatalog", () => {
     ]);
   });
 
+  it("keeps Bailian voice selection scoped and adjustable alongside the same Token Plan model ID", () => {
+    const modelId = "qwen-audio-3.0-tts-plus";
+    const profiles = [
+      createProfileFromTemplate({ alias: "Bailian", profile_id: PROFILE_A, template_id: "dashscope-media" }),
+      createProfileFromTemplate({ alias: "Token Plan", profile_id: PROFILE_B, template_id: "aliyun-token-plan-personal" }),
+    ].map(profile => ({
+      ...profile,
+      enabled: true,
+      credential_ref: `credential_${profile.profile_id.slice("provider_profile_".length)}`,
+      endpoint: profile.provider_id === "dashscope"
+        ? { kind: "https" as const, origin: "https://ws-audio.cn-beijing.maas.aliyuncs.com", proxy: null }
+        : profile.endpoint,
+      models: (profile.provider_id === "dashscope" ? profile.models : listTokenPlanReviewedModelDescriptors())
+        .filter(model => model.model_id === modelId),
+    }));
+    const snapshot = createProviderConfigSnapshot({
+      agent_defaults: {}, profiles, revision: 5, schema_version: 6,
+      defaults: { speech: { model_id: modelId, profile_id: PROFILE_A, provider_id: "dashscope" } },
+    });
+    const { entries, defaults } = projectRendererCapabilityCatalog(snapshot, []);
+    expect(defaults.speech).toEqual(snapshot.defaults.speech);
+    expect(entries).toHaveLength(2);
+    expect(entries.find(entry => entry.profile_id === PROFILE_A)).toMatchObject({
+      model_id: modelId, capability: "speech", voice_catalog: "profile-scoped",
+    });
+    expect(entries.find(entry => entry.profile_id === PROFILE_A)?.speech_speed).toBeUndefined();
+    expect(entries.find(entry => entry.profile_id === PROFILE_B)?.speech_speed).toEqual({ default: 1, maximum: 1, minimum: 1 });
+  });
+
   it("omits Agent-only profiles and defaults from the Renderer projection", () => {
     const profile = enabledProfile(PROFILE_A, "Agent only");
     const selection = {

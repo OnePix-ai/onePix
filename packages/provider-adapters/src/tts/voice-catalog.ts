@@ -1,5 +1,6 @@
 import { z } from "zod";
 import {retainedTokenPlanSpeechVoiceIds} from "../token-plan/speech-voices.js";
+import { dashScopeSpeechVoices } from "../dashscope/speech.js";
 
 import {
   voiceCatalogSchema,
@@ -142,6 +143,14 @@ export function initialCatalog(
   if (binding.voice_catalog === "remote") return result(null, false);
   if (binding.voice_catalog === "validated-id") {
     return result(catalog(profile, model, []), true);
+  }
+  if (binding.provider_id === "dashscope") {
+    // Catalogs sort by display name. Keep the default ahead of other locales
+    // for Agent auto-selection while also accepting existing custom IDs.
+    const system = dashScopeSpeechVoices(profile, model).map(([id, name, locales], index) =>
+      descriptor(profile, model, id, index === 0 ? `★ ${name}` : name, locales)
+    );
+    return result(catalog(profile, model, system), true);
   }
   const voices = binding.provider_id === "google-gemini-tts"
     ? GOOGLE_VOICES.map((voiceId) => descriptor(profile, model, voiceId, voiceId, []))

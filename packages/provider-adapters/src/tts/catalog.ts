@@ -14,6 +14,7 @@ const directDefinitions = [
   binding("aliyun-token-plan", "bearer", "/api/v1", { kind: "bearer" }, "fixed-https", ["mp3"], "dashscope-token-plan-binary", "binary", "/services/audio/tts/SpeechSynthesizer", "builtin", "aliyun-token-plan-personal"),
   binding("azure-ai-speech", "api-key", "", { kind: "header-api-key", name: "ocp-apim-subscription-key" }, "resource-https", ["mp3", "wav"], "ssml", "binary", "/cognitiveservices/v1", "remote"),
   binding("chatterbox-local", "none", "/v1", null, "loopback", ["mp3", "wav"], "openai-speech", "binary", "/audio/speech", "validated-id"),
+  binding("dashscope", "bearer", "/api/v1", { kind: "bearer" }, "fixed-https", ["mp3"], "dashscope-tts", "json-audio-url", "/services/audio/tts/SpeechSynthesizer", "builtin", "dashscope-media"),
   binding("elevenlabs", "api-key", "/v1", { kind: "header-api-key", name: "xi-api-key" }, "fixed-https", ["mp3", "wav"], "elevenlabs", "binary", "/text-to-speech", "remote"),
   binding("google-gemini-tts", "api-key", "/v1beta", { kind: "header-api-key", name: "x-goog-api-key" }, "fixed-https", ["mp3", "wav"], "gemini-tts", "json-base64", "/interactions", "builtin"),
   binding("minimax-tts", "bearer", "/v1", { kind: "bearer" }, "fixed-https", ["mp3", "wav"], "minimax-t2a", "json-hex", "/t2a_v2", "remote"),

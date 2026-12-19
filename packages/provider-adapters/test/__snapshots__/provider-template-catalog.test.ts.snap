@@ -1411,6 +1411,123 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
         "verified": true,
         "version": "provider-managed",
       },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "qwen-audio-3.1-tts-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "qwen-audio-3.1-tts-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "qwen-audio-3.0-tts-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "qwen-audio-3.0-tts-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "cosyvoice-v3-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "cosyvoice-v3-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "cosyvoice-v2",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "cosyvoice-v3.5-plus",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "speech",
+        ],
+        "model_id": "cosyvoice-v3.5-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "transcription",
+        ],
+        "model_id": "qwen-audio-3.1-asr-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "transcription",
+        ],
+        "model_id": "qwen-audio-3.0-asr-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "transcription",
+        ],
+        "model_id": "fun-asr-flash-2026-06-15",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "2026-06-15",
+      },
+      {
+        "capabilities": [
+          "transcription",
+        ],
+        "model_id": "qwen3-asr-flash",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
     ],
     "provider_id": "dashscope",
     "result_origins": [

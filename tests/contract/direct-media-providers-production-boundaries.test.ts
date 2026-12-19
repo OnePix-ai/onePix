@@ -63,7 +63,10 @@ describe("Direct media providers production boundaries", () => {
   it("governs every direct-media provider source included in the desktop build", () => {
     expect(DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS).toEqual(expect.arrayContaining([
       "packages/provider-adapters/src/direct-media/async-runtime.ts",
+      "packages/provider-adapters/src/dashscope/asr-adapter.ts",
+      "packages/provider-adapters/src/dashscope/asr-codec.ts",
       "packages/provider-adapters/src/dashscope/catalog.ts",
+      "packages/provider-adapters/src/dashscope/speech.ts",
       "packages/provider-adapters/src/dashscope/image-adapter.ts",
       "packages/provider-adapters/src/dashscope/video-adapter.ts",
       "packages/provider-adapters/src/dashscope/video-terminal-failure.ts",

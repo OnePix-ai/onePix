@@ -15,6 +15,7 @@ const TTS_PROVIDER_IDS = [
   "aliyun-token-plan",
   "azure-ai-speech",
   "chatterbox-local",
+  "dashscope",
   "edge-speech",
   "elevenlabs",
   "google-gemini-tts",
@@ -24,7 +25,7 @@ const TTS_PROVIDER_IDS = [
 ] as const;
 const TTS_TEMPLATE_IDS = [
   "aliyun-token-plan-personal",
-  ...TTS_PROVIDER_IDS.slice(1),
+  ...TTS_PROVIDER_IDS.slice(1).map(id => id === "dashscope" ? "dashscope-media" : id),
 ] as const;
 
 const DIRECT_FACTS = Object.freeze({
@@ -63,6 +64,17 @@ const DIRECT_FACTS = Object.freeze({
     response_codec: "binary",
     synthesize_path: "/audio/speech",
     voice_catalog: "validated-id",
+  },
+  dashscope: {
+    auth: "bearer",
+    base_path: "/api/v1",
+    credential_placement: { kind: "bearer" },
+    endpoint_policy: "fixed-https",
+    formats: ["mp3"],
+    request_codec: "dashscope-tts",
+    response_codec: "json-audio-url",
+    synthesize_path: "/services/audio/tts/SpeechSynthesizer",
+    voice_catalog: "builtin",
   },
   elevenlabs: {
     auth: "api-key",
@@ -205,7 +217,7 @@ describe("reviewed TTS provider binding catalog", () => {
         ]);
         continue;
       }
-      expect(speechModels).toHaveLength(1);
+      expect(speechModels).toHaveLength(binding.provider_id === "dashscope" ? 9 : 1);
       expect(speechModels?.[0]).toMatchObject({
         capabilities: ["speech"],
         input_modalities: ["text"],
@@ -267,7 +279,7 @@ describe("reviewed TTS provider binding catalog", () => {
     for (const providerId of TTS_PROVIDER_IDS.filter((id) => id !== "edge-speech")) {
       const templateId = providerId === "aliyun-token-plan"
         ? "aliyun-token-plan-personal"
-        : providerId;
+        : providerId === "dashscope" ? "dashscope-media" : providerId;
       expect(directTtsProtocolBindingForProfile(profileFor(templateId)).provider_id)
         .toBe(providerId);
     }

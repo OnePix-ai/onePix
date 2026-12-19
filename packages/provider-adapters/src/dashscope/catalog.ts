@@ -1,4 +1,5 @@
 import { happyWanInputRoles } from "./happywan.js";
+import { dashScopeSpeechModels } from "./speech.js";
 import type { ModelDescriptor, VideoGenerationRequest } from "@onepix/model-ports";
 import {
   dashScopeImageModelVersion,
@@ -72,7 +73,7 @@ export function dashScopeVideoProtocol(modelId: string): {
 function model(
   modelId: string,
   version: string,
-  capability: "image" | "video" | "vision",
+  capability: "image" | "video" | "vision" | "transcription",
   inputModalities: ModelDescriptor["input_modalities"],
   outputModalities: ModelDescriptor["output_modalities"],
   parameterSchema: ModelDescriptor["parameter_schema"],
@@ -109,6 +110,14 @@ function video(
     inputModalities, ["video"], dashScopeVideoParameterValidator(modelId)!.parameter_schema);
 }
 
+export const dashScopeAsrModels = Object.freeze([
+  "qwen-audio-3.1-asr-flash", "qwen-audio-3.0-asr-flash", "fun-asr-flash-2026-06-15", "qwen3-asr-flash",
+].map(id => model(
+  id, id === "fun-asr-flash-2026-06-15" ? "2026-06-15" : MANAGED_MODEL_VERSION,
+  "transcription", ["audio"], ["text"],
+  Object.freeze({ additionalProperties: false, properties: Object.freeze({}), type: "object" }),
+)));
+
 const models = Object.freeze([
   ...dashScopeVisionModels.map(vision),
   image("wan2.6-t2i", ["text"]),
@@ -128,6 +137,8 @@ const models = Object.freeze([
   video("happywan"),
   video("happywan-prime"),
   video("happywan-prime-us"),
+  ...dashScopeSpeechModels,
+  ...dashScopeAsrModels,
 ]);
 
 export function listDashScopeModelDescriptors(): readonly ModelDescriptor[] {

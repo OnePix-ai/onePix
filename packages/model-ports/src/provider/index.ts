@@ -1,4 +1,4 @@
-export { bailianWorkspaceRegion, isBailianChatOrigin, isBailianMediaOrigin, isHappyWanWorkspaceOrigin, isProviderModelAvailableForScope } from "./bailian-endpoint.js";
+export { bailianTranscriptionInput, bailianWorkspaceRegion, isBailianChatOrigin, isBailianMediaOrigin, isHappyWanWorkspaceOrigin, isProviderModelAvailableForScope } from "./bailian-endpoint.js";
 export {
   credentialRefSchema,
   credentialPlacementSchema,

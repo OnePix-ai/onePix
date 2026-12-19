@@ -2,6 +2,7 @@ export { buildAzureSpeechSsml } from "./azure-speech.js";
 export {
   buildDashScopeTokenPlanTtsPayload,
   dashScopeTokenPlanTtsResponseSchema,
+  dashScopeTtsResponseSchema,
 } from "./dashscope-token-plan.js";
 export { elevenLabsBinaryContentTypes } from "./elevenlabs.js";
 export { geminiTtsResponseSchema } from "./gemini-tts.js";

@@ -31,6 +31,7 @@ export interface UtilityTtsRegistrationInput {
 const directTtsTemplateIdentities = Object.freeze(
   listTtsProviderBindings().flatMap((binding) => binding.kind === "direct-http"
     && binding.template_id !== "aliyun-token-plan-personal"
+    && binding.template_id !== "dashscope-media"
     ? [Object.freeze({
         template_id: binding.template_id,
         template_version: binding.template_version,

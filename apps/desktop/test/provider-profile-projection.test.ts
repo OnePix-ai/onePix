@@ -67,6 +67,25 @@ describe("provider result origin projection", () => {
     });
   });
 
+  it("shows Bailian result sources for eligible speech-only profiles and omits them for ASR", () => {
+    const template = providerTemplateById("dashscope-media");
+    const base = createProfileFromTemplate({
+      alias: "Bailian", profile_id: "provider_profile_01j00000000000000000000000", template_id: template.template_id,
+    });
+    const workspace = "https://ws-speech.cn-beijing.maas.aliyuncs.com";
+    const sources = (id: string, origin: string) => sanitizeProviderProfileForRenderer({
+      ...base,
+      endpoint: { kind: "https", proxy: null, origin },
+      models: base.models.filter(model => model.model_id === id),
+    }, template).result_sources;
+    expect(sources("qwen-audio-3.1-tts-plus", workspace)).toEqual({
+      origins: ["https://dashscope-result.oss-cn-hangzhou.aliyuncs.com", workspace],
+      provider_managed: true,
+    });
+    expect(sources("qwen-audio-3.1-tts-plus", "https://dashscope.aliyuncs.com")).toBeUndefined();
+    expect(sources("qwen-audio-3.0-asr-flash", workspace)).toBeUndefined();
+  });
+
   it("preserves captured origin settings while projecting the real RunningHub result host", () => {
     const result = project("runninghub");
 

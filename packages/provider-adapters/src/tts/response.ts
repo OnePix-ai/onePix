@@ -4,6 +4,7 @@ import type { ProviderHttpResponse } from "../http/contracts.js";
 import type { DirectTtsProtocolBinding } from "./binding.js";
 import {
   dashScopeTokenPlanTtsResponseSchema,
+  dashScopeTtsResponseSchema,
   geminiTtsResponseSchema,
   minimaxTtsResponseSchema,
   mimoTtsResponseSchema,
@@ -57,21 +58,22 @@ export function decodeTtsResponse(
   try {
     const snapshot = snapshotTtsHttpResponse(response);
     if (snapshot.status < 200 || snapshot.status >= 300) throw invalidResponse();
+    if (binding.response_codec === "json-audio-url" ||
+        (binding.request_codec === "dashscope-token-plan-binary" &&
+         normalizedContentType(snapshot.headers["content-type"]) === "application/json")) {
+      assertJsonContentType(snapshot.headers);
+      const schema = binding.response_codec === "json-audio-url"
+        ? dashScopeTtsResponseSchema
+        : dashScopeTokenPlanTtsResponseSchema;
+      const parsed = schema.parse(parseBoundedTtsJson(snapshot.body));
+      return Object.freeze({
+        ...(parsed.model ? { reported_model_id: parsed.model } : {}),
+        kind: "url" as const,
+        source: parsed.output.audio.url,
+        source_audio_format: "auto" as const,
+      });
+    }
     if (binding.response_codec === "binary") {
-      if (
-        binding.request_codec === "dashscope-token-plan-binary" &&
-        normalizedContentType(snapshot.headers["content-type"]) === "application/json"
-      ) {
-        const parsed = dashScopeTokenPlanTtsResponseSchema.parse(
-          parseBoundedTtsJson(snapshot.body),
-        );
-        return Object.freeze({
-          ...(parsed.model ? { reported_model_id: parsed.model } : {}),
-          kind: "url" as const,
-          source: parsed.output.audio.url,
-          source_audio_format: "auto" as const,
-        });
-      }
       assertBinaryContentType(snapshot.headers);
       return Object.freeze({
         bytes: ownedNonEmptyBytes(snapshot.body),

@@ -709,7 +709,7 @@ it("saves an official HappyWan workspace URL in the ordinary Bailian provider fo
   await userEvent.click(await screen.findByRole("button", { name: "Add provider" }));
   const form = screen.getByRole("form", {name: "Add provider"});
   const origin = within(form).getByLabelText("Base URL");
-  expect(within(form).getByText(/HappyWan and Wan 3.0 require the dedicated workspace URL/)).toBeTruthy();
+  expect(within(form).getByText(/HappyWan, Wan 3.0, speech and transcription require the dedicated workspace URL/)).toBeTruthy();
   await userEvent.clear(origin);
   await userEvent.type(origin, "https://llm-myspace.cn-beijing.maas.aliyuncs.com");
   await userEvent.click(within(form).getByRole("button", {name: "Create provider"}));

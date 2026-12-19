@@ -18,6 +18,37 @@ const file = {kind: "file", url: "https://example.org/doc.pdf"};
 const link = {kind: "link", url: "https://example.org/news"};
 const motion = { schema_version: 2, width:1280, height:720, images: [], selection, prompt:"", media: [link] };
 describe("Bailian model settings and motion commands", () => {
+  it("upgrades untouched media profiles to include direct audio without restoring removed presets", () => {
+    const audio = ["qwen-audio-3.0-tts-plus", "qwen-audio-3.1-asr-flash", "qwen3-asr-flash", "fun-asr-flash-2026-06-15"];
+    const previous = media.models.filter(m => !m.capabilities.some(c => c === "speech" || c === "transcription"));
+    const load = (models: typeof previous) => loadProviderSettingsCatalog({
+      schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [{...media, models}],
+    }).profiles[0]!.models.map(m => m.model_id);
+    expect(load(previous)).toEqual(expect.arrayContaining(audio));
+    const edited = media.models.filter(m => m.model_id !== audio[0]);
+    expect(load(edited)).toEqual(edited.map(m => m.model_id));
+  });
+
+  it("limits direct audio to supported workspace regions, independently from Token Plan", () => {
+    const allowed = (region: string, id: string) => isProviderModelAvailableForScope({
+      provider_id: "dashscope", endpoint: {origin: `https://ws-demo.${region}.maas.aliyuncs.com`},
+    }, id, "agent-interactive");
+    for (const id of ["qwen-audio-3.1-tts-plus", "qwen-audio-3.0-asr-flash", "fun-asr-flash-2026-06-15"]) {
+      expect(allowed("cn-beijing", id)).toBe(true);
+      expect(allowed("ap-southeast-1", id)).toBe(true);
+      expect(allowed("cn-hongkong", id)).toBe(false);
+      expect(isProviderModelAvailableForScope(media, id, "direct")).toBe(false);
+    }
+    expect(allowed("eu-central-1", "qwen-audio-3.1-tts-flash")).toBe(true);
+    for (const id of ["qwen-audio-3.0-tts-flash", "qwen-audio-3.0-tts-plus", "qwen-audio-3.1-tts-plus"]) {
+      expect(allowed("eu-central-1", id)).toBe(false);
+    }
+    expect(allowed("eu-central-1", "qwen-audio-3.0-asr-flash")).toBe(false);
+    expect(allowed("us-east-1", "qwen3-asr-flash")).toBe(true);
+    expect(allowed("us-east-1", "qwen-audio-3.1-asr-flash")).toBe(false);
+    expect(allowed("ap-southeast-1", "cosyvoice-v3-flash")).toBe(false);
+    expect(isProviderModelAvailableForScope({provider_id:"aliyun-token-plan", endpoint:{origin:"https://token-plan.cn-beijing.maas.aliyuncs.com"}}, "qwen-audio-3.0-tts-plus", "direct")).toBe(true);
+  });
   it("offers real chat presets and both protocol paths on validated workspace domains", () => {
     const template = providerTemplateById("alibaba-qwen");
     expect(chat.models.map(m => m.model_id)).toEqual(expect.arrayContaining(["qwen-plus", "qwen4-max"]));
@@ -44,7 +75,7 @@ describe("Bailian model settings and motion commands", () => {
   });
   it("upgrades untouched preset lists, preserving manually selected models and old Prime settings", () => {
     const added = ["qwen-image-3.0","qwen-image-3.0-pro","qwen-image-2.1-pro","qwen-image-2.1-turbo","wan3.0-video","wan3.0-video-prime","qwen3.7-max-2026-06-08","glm-5.4","deepseek-v4.1-flash-1214"];
-    const old = media.models.filter(m=>!added.includes(m.model_id)).map(m=>m.model_id === "happywan-prime" ?
+    const old = media.models.filter(m=>!added.includes(m.model_id) && !m.capabilities.some(c=>c==="speech"||c==="transcription")).map(m=>m.model_id === "happywan-prime" ?
       {...m,parameter_schema:media.models.find(m=>m.model_id==="happywan")!.parameter_schema}:m);
     const load = (models: typeof old) => loadProviderSettingsCatalog({schema_version:6,revision:1,defaults:{},agent_defaults:{},profiles:[{...media,models}]}).profiles[0]!.models;
     expect(load(old).map(m=>m.model_id)).toEqual(expect.arrayContaining(added));

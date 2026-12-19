@@ -1,6 +1,6 @@
 import { dashScopeDirectVideo, dashScopeProductionCapability } from "./production-capability.js";
 import { happyWanPrimeVideoParameters } from "./happywan.js";
-import { safeProviderProfileV4Schema, type ImageGenerationConstraints, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
+import { isProviderModelAvailableForScope, safeProviderProfileV4Schema, type ImageGenerationConstraints, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
 
 import { canonicalProviderJson } from "../core/canonical-json.js";
 import type { ProviderAdapterContext, ProviderAdapterRegistration } from "../core/registry.js";
@@ -13,6 +13,11 @@ import {
   type DirectMediaModelBinding,
 } from "../direct-media/index.js";
 import { dashScopeVideoProtocol, listDashScopeModelDescriptors } from "./catalog.js";
+import { DashScopeAsrAdapter } from "./asr-adapter.js";
+import { ProviderSpeechAdapter } from "../speech/provider-speech-adapter.js";
+import { DirectTtsAdapter, type DirectTtsAdapterDependencies } from "../tts/adapter.js";
+import { directTtsProtocolBindingForProfile } from "../tts/catalog.js";
+import { retainedSpeechConfiguration } from "../tts/speech-configuration.js";
 import { DashScopeImageAdapter, type DashScopeImageAdapterDependencies } from "./image-adapter.js";
 import {
   dashScopeImageModelVersion,
@@ -33,6 +38,7 @@ const ADAPTER = { id: "dashscope-media", version: "1.0.0" } as const;
 
 export type DashScopeRegistration = ProviderAdapterRegistration;
 export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDependencies, "concurrency" | "snapshot_id"> & {
+  readonly speech?: Pick<DirectTtsAdapterDependencies, "finalizer" | "http" | "retriever">;
   readonly image?: Omit<
     DashScopeImageAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
@@ -72,7 +78,7 @@ export function createDashScopeBindings(
     }
 
     return Object.freeze(expectedModels
-      .filter((model) => selected.has(model.model_id))
+      .filter((model) => selected.has(model.model_id) && !isAudioModel(model))
       .map((model) => createDashScopeBinding(parsed.profile_id, selected.get(model.model_id)!)));
   } catch {
     throw invalidCatalog();
@@ -86,6 +92,13 @@ export function createDashScopeRegistration(profile: SafeProviderProfileV4, bind
   if (capabilities.includes("image") && dependencies.image === undefined) throw invalidRegistration();
   if (capabilities.includes("video") && dependencies.video === undefined) throw invalidRegistration();
   const profileJson = canonicalProviderJson(pinned);
+  // Recovery-only hosts do not install a synthesizer. Keep their image/video
+  // bindings usable even when the saved profile also contains audio models.
+  const speech = dependencies.speech;
+  const speechConfigurations = Object.fromEntries(pinned.models
+    .filter(model => speech && model.capabilities.includes("speech") &&
+      isProviderModelAvailableForScope(pinned, model.model_id, "direct"))
+    .map(model => [model.model_id, retainedSpeechConfiguration(pinned, model, directTtsProtocolBindingForProfile(pinned))]));
   const imageConfigurations = Object.fromEntries(pinned.models.flatMap(({ model_id, version }) => {
     const dimensions = model_id === "wan2.6-t2i" ? dashScopeWan26ImageDimensions
       : model_id === "wan2.7-image" ? dashScopeWan27ImageDimensions
@@ -100,6 +113,22 @@ export function createDashScopeRegistration(profile: SafeProviderProfileV4, bind
   }));
   return Object.freeze({
     connection: Object.freeze({ mode: "local-validation" as const }),
+    speech_configurations: Object.freeze(speechConfigurations),
+    ...(capabilities.includes("speech") ? { createSpeech(model: ModelDescriptor, context: ProviderAdapterContext) {
+      if (!speech) throw invalidRegistration();
+      assertOperational(context.profile, model, pinned, pinnedBindings, profileJson, "speech");
+      const inner = new DirectTtsAdapter(pinned, model, directTtsProtocolBindingForProfile(pinned), {
+        ...speech, clock: dependencies.clock, concurrency: context.concurrency, snapshot_id: context.snapshot_id,
+      });
+      return new ProviderSpeechAdapter({ adapter: pinned.adapter, inner, model_id: model.model_id, provider_id: pinned.provider_id });
+    } } : {}),
+    ...(capabilities.includes("transcription") ? { createTranscription(model: ModelDescriptor, context: ProviderAdapterContext) {
+      assertOperational(context.profile, model, pinned, pinnedBindings, profileJson, "transcription");
+      return new DashScopeAsrAdapter(pinned, model, {
+        clock: dependencies.clock, concurrency: context.concurrency, http: dependencies.http,
+        resources: dependencies.resources, snapshot_id: context.snapshot_id,
+      });
+    } } : {}),
     ...(capabilities.includes("image") ? { createImage(model: ModelDescriptor, context: ProviderAdapterContext) {
       assertOperational(context.profile, model, pinned, pinnedBindings, profileJson, "image");
       const binding = bindingFor(pinnedBindings, model, "image");
@@ -155,12 +184,20 @@ function pinProfile(profile: SafeProviderProfileV4, bindings: readonly DirectMed
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     if (parsed.adapter.id !== ADAPTER.id || parsed.adapter.version !== ADAPTER.version || parsed.provider_id !== "dashscope" || parsed.endpoint.kind !== "https" || parsed.credential_kind !== "bearer" || parsed.credential_ref === undefined || parsed.models.length === 0 || parsed.models.some((model) => !validModel(parsed, model, bindings))) throw invalidRegistration();
-    if (bindings.length !== parsed.models.length) throw invalidRegistration();
+    if (bindings.length !== parsed.models.filter(model => !isAudioModel(model)).length) throw invalidRegistration();
     return freezeValue(parsed) as SafeProviderProfileV4;
   } catch { throw invalidRegistration(); }
 }
 
+function isAudioModel(model: ModelDescriptor): boolean {
+  return model.capabilities.includes("speech") || model.capabilities.includes("transcription");
+}
+
 function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bindings: readonly DirectMediaModelBinding[]): boolean {
+  if (isAudioModel(model)) {
+    const preset = listDashScopeModelDescriptors().find(entry => entry.model_id === model.model_id);
+    return preset !== undefined && canonicalProviderJson(model) === canonicalProviderJson(preset);
+  }
   const capability = model.capabilities.length === 1 ? model.capabilities[0] : undefined;
   const binding = capability === "vision" || capability === "image" || capability === "video"
     ? bindingFor(bindings, model, capability)
@@ -198,9 +235,10 @@ function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bind
     canonicalProviderJson(binding.parameters.parameter_schema) === canonicalProviderJson(parameters.parameter_schema);
 }
 
-function assertOperational(profile: SafeProviderProfileV4, model: ModelDescriptor, pinned: SafeProviderProfileV4, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: "image" | "video" | "vision"): void {
+function assertOperational(profile: SafeProviderProfileV4, model: ModelDescriptor, pinned: SafeProviderProfileV4, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: DashScopeCapability): void {
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
+    if (isAudioModel(model) && !isProviderModelAvailableForScope(pinned, model.model_id, "direct")) throw invalidRegistration();
     if (model.capabilities.length !== 1 || model.capabilities[0] !== capability || canonicalProviderJson(parsed) !== profileJson || !pinned.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(model)) || !validModel(parsed, model, bindings)) throw invalidRegistration();
   } catch { throw invalidRegistration(); }
 }
@@ -221,12 +259,12 @@ function imageProtocol(modelId: string): { readonly inputRoles: readonly "refere
   }
 }
 
-function capabilitiesFor(profile: SafeProviderProfileV4): readonly ("vision" | "image" | "video")[] {
-  const values: Array<"vision" | "image" | "video"> = [];
-  if (profile.models.some((model) => model.capabilities.includes("vision"))) values.push("vision");
-  if (profile.models.some((model) => model.capabilities.includes("image"))) values.push("image");
-  if (profile.models.some((model) => model.capabilities.includes("video"))) values.push("video");
-  return Object.freeze(values);
+const dashScopeCapabilities = ["vision", "image", "video", "speech", "transcription"] as const;
+type DashScopeCapability = typeof dashScopeCapabilities[number];
+
+function capabilitiesFor(profile: SafeProviderProfileV4): readonly DashScopeCapability[] {
+  return Object.freeze(dashScopeCapabilities.filter(capability =>
+    profile.models.some(model => model.capabilities.includes(capability))));
 }
 
 function invalidRegistration(): TypeError { return new TypeError("DashScope registration configuration is invalid"); }

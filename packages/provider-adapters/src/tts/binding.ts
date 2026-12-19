@@ -65,11 +65,12 @@ export interface DirectTtsProtocolBinding {
     | "ssml"
     | "openai-speech"
     | "dashscope-token-plan-binary"
+    | "dashscope-tts"
     | "gemini-tts"
     | "mimo-audio-chat"
     | "minimax-t2a"
     | "elevenlabs";
-  readonly response_codec: "binary" | "json-base64" | "json-hex" | "audio-chat-json";
+  readonly response_codec: "binary" | "json-base64" | "json-hex" | "audio-chat-json" | "json-audio-url";
   readonly stream: false;
   readonly synthesize_path: string;
   readonly template_id: string;
@@ -101,20 +102,31 @@ const directTtsProtocolBindingObjectSchema = z.object({
     "ssml",
     "openai-speech",
     "dashscope-token-plan-binary",
+    "dashscope-tts",
     "gemini-tts",
     "mimo-audio-chat",
     "minimax-t2a",
     "elevenlabs",
   ]),
-  response_codec: z.enum(["binary", "json-base64", "json-hex", "audio-chat-json"]),
+  response_codec: z.enum(["binary", "json-base64", "json-hex", "audio-chat-json", "json-audio-url"]),
   stream: z.literal(false),
   synthesize_path: canonicalOperationPathSchema,
   template_id: providerTemplateIdSchema,
   template_version: z.literal(1),
   voice_catalog: z.enum(["builtin", "remote", "validated-id"]),
 }).strict().superRefine((binding, context) => {
+  const dashScope = binding.provider_id === "dashscope" && binding.template_id === "dashscope-media";
+  if (dashScope !== (binding.request_codec === "dashscope-tts") ||
+      dashScope !== (binding.response_codec === "json-audio-url")) {
+    context.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "DashScope TTS requires its exact provider and codec pair",
+      path: ["request_codec"],
+    });
+  }
   if (
     binding.template_id !== binding.provider_id &&
+    !dashScope &&
     !(
       binding.provider_id === "aliyun-token-plan" &&
       binding.template_id === "aliyun-token-plan-personal" &&

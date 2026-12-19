@@ -17,6 +17,8 @@ When a required choice or setting is missing or uncertain, explain what is missi
 - For `MODEL_CONFIGURATION_REQUIRED`, `MODEL_CONFIGURATION_UNREADABLE`, or a model-selection error reported by the task, tell the user to open **onePix → Settings → Providers**, configure and verify a compatible model, and save the relevant default under **Global model settings** if needed. Name the missing capability, then recheck. In Chinese, use **onePix → 设置 → 服务商** and **全局模型设置**.
 - The desktop CLI uses the provider credentials saved in onePix on the same machine and user profile. Run it without authentication flags. Keep credentials out of request JSON, prompts, chat, and displayed output. If authentication is unavailable, ask the user to check the provider in **onePix → Settings → Providers** and confirm the Skill points to their current desktop installation. For a source-only copy, build the desktop CLI to use its credential store.
 
+For direct Alibaba Cloud Model Studio narration or transcription, check [workspace models, voices and audio limits](references/requests.md#model-studio-speech-and-transcription) before choosing a model.
+
 ## Manage the libraries
 
 Use [Library requests](references/requests.md#libraries) for the complete command list, examples and recovery steps. These operations use the desktop user's library without creating a task. Start with `asset-list`, `knowledge-collections` or `skill-list` in the intended scope. Use only the files and changes the user authorized. Keep the original request and operation ID before writing. Inspect the exact version, default, collection or deletion impact first. A saved candidate can still require validation. Use the effective reference when selecting an available resource.

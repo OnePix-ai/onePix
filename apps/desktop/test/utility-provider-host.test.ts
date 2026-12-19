@@ -66,7 +66,7 @@ const NAMED_LLM_BINDINGS = listLlmProtocolBindings();
 const DIRECT_TTS_BINDINGS = listTtsProviderBindings().filter(
   (binding) =>
     binding.kind === "direct-http" &&
-    binding.provider_id !== "aliyun-token-plan",
+    binding.provider_id !== "aliyun-token-plan" && binding.provider_id !== "dashscope",
 );
 
 function indexedId(prefix: "credential" | "provider_profile", index: number): string {
