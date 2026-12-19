@@ -678,16 +678,28 @@ export class UtilityProviderHost implements ProviderUtilityControl {
   }
 
   /** Only the accepted job can be queried. This route has no generation request. */
-  async downloadAcceptedMedia(
-    saved: ProviderConfigSnapshot, expected: DirectMediaTaskRecovery, signal: AbortSignal,
-  ): Promise<DirectMediaMaterializedResult> {
+  async inspectAcceptedMedia(saved: ProviderConfigSnapshot, expected: DirectMediaTaskRecovery, signal: AbortSignal) {
+    const value = await this.#readAcceptedMedia(saved, expected, signal, true);
+    if (typeof value !== "string") throw new UtilityProviderHostError("CONFIG_INVALID");
+    return value;
+  }
+
+  async downloadAcceptedMedia(saved: ProviderConfigSnapshot, expected: DirectMediaTaskRecovery, signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    const value = await this.#readAcceptedMedia(saved, expected, signal, false);
+    if (typeof value === "string") throw new UtilityProviderHostError("CONFIG_INVALID");
+    return value;
+  }
+
+  async #readAcceptedMedia(
+    saved: ProviderConfigSnapshot, expected: DirectMediaTaskRecovery, signal: AbortSignal, inspect: boolean,
+  ): Promise<DirectMediaMaterializedResult | "queued" | "running" | "succeeded" | "cancelled" | "failed"> {
     this.#assertAvailable();
     signal.throwIfAborted();
     const snapshot = verifyProviderConfigSnapshot(saved);
     const direct = this.#dependencies.directMedia;
     const binding = verifyDirectMediaTaskRecovery(expected);
     const {identity, request_digest} = binding;
-    if (!direct || !request_digest || !binding.download_failed || binding.state !== "polling" ||
+    if (!direct || !request_digest || binding.state !== "polling" ||
         binding.protocol.submission !== "async-task" || identity.snapshot_id !== snapshot.snapshot_id) {
       throw new UtilityProviderHostError("CONFIG_INVALID");
     }
@@ -725,6 +737,14 @@ export class UtilityProviderHost implements ProviderUtilityControl {
         throw new UtilityProviderHostError("CONFIG_INVALID");
       }
       signal.throwIfAborted();
+      if (inspect) {
+        if ("inspectAccepted" in adapter && typeof adapter.inspectAccepted === "function") {
+          const status: unknown = await adapter.inspectAccepted(signal);
+          if (status === "queued" || status === "running" || status === "succeeded" ||
+              status === "cancelled" || status === "failed") return status;
+        }
+        throw new UtilityProviderHostError("CONFIG_INVALID");
+      }
       const output = directMediaMaterializedResultSchema.parse(await adapter.downloadAccepted(signal));
       if (output.kind !== binding.protocol.capability || output.task_id !== identity.task_id) {
         throw new UtilityProviderHostError("CONFIG_INVALID");

@@ -93,7 +93,7 @@ const desktopCommands = new Set([
 ]);
 
 async function needsDesktop([command, path]) {
-  if (command !== "create") return desktopCommands.has(command);
+  if (command !== "create" && command !== "cloud-tasks") return desktopCommands.has(command);
   // An initial agent message starts planning. Leave validation and admission
   // (including duplicate JSON keys) to the same CLI as every other command.
   if (!path) return false;
@@ -101,6 +101,7 @@ async function needsDesktop([command, path]) {
     const info = await stat(path);
     if (!info.isFile() || info.size > 4 * 1024 * 1024) return false;
     const input = JSON.parse(await readFile(path, "utf8"));
+    if (command === "cloud-tasks") return input?.refresh === true;
     return input?.kind === "agent" && input.request?.initial_message !== undefined;
   } catch {
     return false;

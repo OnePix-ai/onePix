@@ -3846,6 +3846,49 @@ it("projects unresolved prior writes as blocking new selection authorization wit
  expect(await f.entry.journal.readHead(id)).toEqual(head);expect(turns).toHaveLength(1);
 });
 
+it("accepts a compose-only intent in the same session after a timed-out stage without resolving its cloud call",async()=>{
+  const {f,service,id,request,authored}=await workingIntentFixture();
+  const entry=service.dependencies.entry;
+  const {taskAgentFileReferenceSchema,taskRunSchema}=await import("@onepix/domain");
+  const {fixture}=await import("./creation-provider-recovery-fixture.js");
+  const previous=fixture(true), admission=previous.admission;
+  const state=(await entry.sessions.get(id))!;
+  const hash=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
+  Object.assign(admission,{task_session_id:id,document:authored,source:{kind:"stage",action_event_id:"original_action",
+    decision_event_id:"original_decision",continuation_id:"stopped",authorization:{kind:"initialization"}}});
+  Object.assign(admission.request,{pipeline_id:"image-to-video"});
+  admission.input_digest=hash(admission.request);
+  admission.identity_digest=hash(creationAdmissionIdentity(admission));
+  const op=previous.state.operations[0]!;
+  Object.assign(op,{capability:"image-to-video",status:"unknown",outcome:{status:"unknown",provider_receipt:admission.task_id},
+    input_digest:admission.input_digest,admission_digest:admission.identity_digest,document_revision:authored.revision,
+    created_at:f.now,updated_at:f.now});
+  await entry.sessions.store.save({...state,revision:state.revision+1,operations:[op]},state.revision);
+  const clip=taskAgentFileReferenceSchema.parse({schema_version:1,id:"agent_file_"+"c".repeat(32),kind:"video",
+    display_name:"take.mp4",scope:{kind:"global"},digest:"1".repeat(64)});
+  const task_id="task_"+"m".repeat(26);
+  Object.assign(entry.dependencies,{fileReferences:{materialize:async()=>({
+    schema_version:1,reference:clip,resource:{schema_version:1,id:"res_"+"a".repeat(26),task_id,digest:clip.digest},
+    byte_count:24,media_type:"video/mp4",materialization_digest:"c".repeat(64),
+    media:{assessment:"unassessed",artifact:{schema_version:1,id:"art_"+"a".repeat(26),kind:"video",task_id,digest:clip.digest},
+      record:{schema_version:1,kind:"video",created_at:f.now,task_id,path:"video.mp4",size:24,sha256:clip.digest}},
+  })}});
+  vi.spyOn(entry,"originalAdmission").mockResolvedValue(admission);
+  f.runs.set(admission.task_id,taskRunSchema.parse({...previous.run,updated_at:f.now,pipeline_id:"image-to-video",
+    origin:{...previous.run.origin,task_session_id:id}}));
+  const edit={...request,expected_revision:state.revision+1,agent_composition:{...request.agent_composition,file_references:[clip]}};
+  await expect(service.creationNewIntent({...edit,expected_revision:state.revision})).rejects.toMatchObject({
+    code:"REVISION_CONFLICT",current:{revision:state.revision+1}});
+  await expect(service.creationNewIntent({...edit,creation_authorization:{...edit.creation_authorization,
+    capabilities:["image-to-video"]}})).rejects.toMatchObject({code:"PROVIDER_RESULT_UNRESOLVED",blocking_task_id:admission.task_id});
+  await service.creationNewIntent(edit);
+  const grant=await new FileCreationIntentStore(f.root).get(request.operation_id);
+  expect(grant?.isolated_cloud_operation).toBe(op.id);
+  expect((await entry.sessions.get(id))?.operations[0]).toMatchObject({status:"failed",provider_calls:[{status:"unknown"}]});
+  expect((await entry.sessions.get(id))?.document).toEqual(authored);
+  expect(f.starts).toEqual([]);
+});
+
 it("recovers the original grant after working-work metadata commits before its activation notice", async () => {
   const { f, service, id, authored, original, request } = await workingIntentFixture();
   const interruption = vi.spyOn(service.dependencies.entry.controller, "recordIntent").mockRejectedValueOnce(Error("crash_after_metadata_commit"));

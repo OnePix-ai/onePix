@@ -270,6 +270,54 @@ it.each([false, true])("uses real video source offsets for both independent tran
   expect(result.evidence.video.frames).toBe(90);
 }, 60_000);
 
+it("cuts four local clips at 24 fps with frame-aligned original audio after a delayed source arrives", async () => {
+  const h = await harness(); roots.push(h.root);
+  const lengths = [313, 313, 481, 327];
+  const raw = imagePlan([imageBytes([20,30,40])], {numerator:24,denominator:1});
+  const work = raw.document;
+  work.brief.output.duration_frames = 1434;
+  const audio = { id:"original_audio", role:"source" as const, locked:true, clips:work.audio_tracks.flatMap(t=>t.clips) };
+  work.audio_tracks = [audio];
+  let start_frame = 0;
+  for (const [i, duration_frames] of lengths.entries()) {
+    const generated = await h.run(["-f","lavfi","-i","testsrc2=s=160x90:r=24","-f","lavfi","-i",
+      `sine=frequency=${300*(i+1)}:sample_rate=48000`,"-t",String(Math.ceil(duration_frames/24)+1),
+      "-c:v","libx264","-preset","ultrafast","-pix_fmt","yuv420p","-c:a","aac"], "mp4");
+    const artifact = artifactRefSchema.parse({...raw.output,id:`art_${String(i).padStart(26,"0")}`,digest:digest(generated.bytes)});
+    h.values.set(artifact.digest,generated.bytes);
+    const probe = await h.executor.execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:artifact},context);
+    if (probe.kind!=="composition-source" || probe.evidence.kind!=="video") throw Error("Expected video");
+    const ref = {id:`video_${i}`,revision:0};
+    work.artifacts[i] = {...ref,kind:"video",content:artifact,digest:artifact.digest,dependencies:[]};
+    raw.sources[i] = {original:{...ref,digest:artifact.digest},artifact,evidence:probe.evidence};
+    const shot_id = `shot_${i+1}`;
+    work.shots[i] = {...work.shots[0]!,id:shot_id,duration_frames,candidates:[ref],selected_visual:ref,visual_motion:{kind:"native_video"}};
+    const window = {artifact:ref,start_frame,duration_frames,source_in_frame:0};
+    work.timeline.clips[i] = {...window,id:`clip_${i}`,shot_id};
+    audio.clips.push({...window,id:`audio_${i}`,gain:1});
+    start_frame += duration_frames;
+  }
+  const result = await h.executor.execute(planComposition({document:work,sources:raw.sources,output:raw.output}),context);
+  if (result.kind!=="composition-artifact" || !result.evidence.audio) throw Error("Expected composition with audio");
+  expect(result.evidence.video.frames).toBe(1434);
+  const bytes = h.published.get(result.artifact.digest)!;
+  expect(digest(bytes)).toBe(result.artifact.digest);
+  const pcm = await decodeAudio(h,bytes,"four-clips");
+  // 48 kHz stereo f32. Check the tones one frame either side of each cut
+  // so silence, a missing source or an off-by-one trim is detected.
+  expect(pcm.length/8).toBeGreaterThanOrEqual(59.75*48000);
+  expect(pcm.length/8).toBeLessThan(59.75*48000+1024);
+  for (const [i,clip] of audio.clips.entries()) {
+    for (const frame of [clip.start_frame,clip.start_frame+clip.duration_frames-1]) {
+      let crossings=0;
+      for (let sample=frame*2000+200;sample<frame*2000+1800;sample++) {
+        if (pcm.readFloatLE((sample-1)*8)<=0 && pcm.readFloatLE(sample*8)>0) crossings++;
+      }
+      expect(Math.abs(crossings-10*(i+1))).toBeLessThanOrEqual(1);
+    }
+  }
+},90_000);
+
 it("preserves actual video-source audio through a visual-only replacement", async () => {
   const h = await harness(); roots.push(h.root);
   const generated = await h.run(["-f", "lavfi", "-i", "testsrc2=s=160x90:r=30", "-f", "lavfi", "-i", "sine=frequency=660:sample_rate=48000:duration=1.2", "-t", "1.2", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac"], "mp4");

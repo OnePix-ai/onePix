@@ -1,3 +1,4 @@
+import {resolveRecoveredCloudSource} from "../provider/cloud-source.js";
 import {resolveCreationFileArtifact} from "../task-session/creation-file-references.js";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
 import {shortDramaSourceInventoryItemSchema} from "@onepix/pipelines/composition-sources";
@@ -153,6 +154,17 @@ export class DesktopCompletedCompositionPublication {
         if(!origin||!("asset_adoption"in origin)||!same(origin.asset_adoption,pin.asset_adoption))throw Error("Completed composition asset origin differs");
         const source=await resolveCreationAdoptedImage({root:this.#options.root,resources:this.#options.resources,artifacts:new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()})},child.task_session_id,pin.source,signal);
         if(!source||source.adoption_id!==pin.asset_adoption.id||source.entry_id!==pin.asset_adoption.entry_id||source.receipt_digest!==pin.asset_adoption.receipt_digest||source.work_id!==child.document.id||!same(source.scope,child.scope)||!same(source.record,pin.record)||!child.document.artifacts.some(value=>value.id===pin.original.id&&value.revision===pin.original.revision&&value.kind!=="text"&&same(value.content,pin.source)))throw Error("Completed composition asset publication differs");
+      }else if(pin.recovered_media){
+        if (!origin || !("recovered_media" in origin) || !same(origin.recovered_media,pin.recovered_media)) throw Error("Completed composition recovered origin differs");
+        const source=await resolveRecoveredCloudSource({
+          sessions:new FileCreationSessionStore(this.#options.root),resources:this.#options.resources,
+          artifacts:new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()}),
+        },child.task_session_id,pin.source,signal);
+        if (!source || source.work_id!==child.document.id || !same(source.record,pin.record) ||
+            !same(source.origin,pin.recovered_media) || !child.document.artifacts.some(value=>value.id===pin.original.id &&
+              value.revision===pin.original.revision && value.kind!=="text" && same(value.content,pin.source))) {
+          throw Error("Completed composition recovered source differs");
+        }
       }else if(pin.file_reference){
         if(!origin||!("file_reference"in origin)||!same(origin.file_reference,pin.file_reference))throw Error("Completed composition file origin differs");
         const receipt=await resolveCreationFileArtifact({root:this.#options.root,tasksRoot:this.#options.tasksRoot,sessions:new FileCreationSessionStore(this.#options.root),artifacts:new FsArtifactStore(this.#options.tasksRoot,{now:()=>new Date()})},child.task_session_id,pin.source,signal);

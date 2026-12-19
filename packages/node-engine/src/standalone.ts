@@ -12,7 +12,7 @@ import { createCliMaterialFiles } from "./cli-library-files.js";
 import { checkDirectReplay, directVideoObservation, readCliCloudTasks } from "./cli-recovery.js";
 import { measureCliVideo } from "./cli-media.js";
 import { cliCapabilities, describeCliHost } from "./cli-capabilities.js";
-import {creationCliProgress,creationCliStatus} from "./cli-status.js";
+import {cloudFollowUp,creationCliProgress,creationCliStatus} from "./cli-status.js";
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
 import {createCliWorkspace} from "./cli-workspace.js";
 import {cloudDownloadResultSchema, type TaskSessionDetailViewV1, type TaskSessionGenerateRequestV1} from "@onepix/contracts";
@@ -210,10 +210,13 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
       : undefined;
      const direct=await directVideoObservation(host,value,signal,task);
      // A missing receipt must not hide local status or change the decision to resume a run.
-     const cloud=run ? await readCliCloudTasks(host,run.task_id,signal)
-       .then(cloud_tasks=>({task_id:run.task_id,cloud_tasks}))
-       .catch(()=>({task_id:run.task_id,cloud_tasks_unavailable:true})) : {};
-     const progress={...creationCliProgress(value,status,failure),...(task?{task_id:task}:{}),...direct,...cloud};
+     const cloud_tasks=run ? await readCliCloudTasks(host,run.task_id,signal).catch(()=>undefined) : undefined;
+     const progress={...creationCliProgress(value,status,failure),...(task?{task_id:task}:{}),...direct,
+       ...(value.creation_local_edit_available && !cloud_tasks?.length && status==="unknown" &&
+          {next_action:"reconcile",cloud_receipt:"unavailable"}),
+       ...(run && {task_id:run.task_id,...(cloud_tasks
+         ? {cloud_tasks,...cloudFollowUp(run.task_id,cloud_tasks,status)}
+         : {cloud_tasks_unavailable:true})})};
      return {status,value:command.command==="status"?progress:{...value,progress}};
     };
    switch(command.command){
@@ -242,6 +245,13 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "inspect": case "status": return observe(command);
     case "cloud-tasks": {
      const {task_id}=command.input;
+     if ("refresh" in command.input) {
+       const {cloud_task_key}=command.input;
+       const result=cloudDownloadResultSchema.parse(await host.cloudTasks.recover({task_id,cloud_task_key,refresh_only:true},signal));
+       if(result.task_id!==task_id || result.cloud_task_key!==cloud_task_key || !result.cloud_task) throw Error("cloud_check_mismatch");
+       return {status:result.cloud_task.issue ? "unknown" : "ready",value:{task_id,cloud_tasks:[result.cloud_task],
+         ...cloudFollowUp(task_id,[result.cloud_task],"unknown")}};
+     }
      const cloud_tasks=await readCliCloudTasks(host,task_id,sourceSignal ?? signal);
      return {status:"ready",value:{task_id,cloud_tasks}};
     }
@@ -251,7 +261,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      if(value.task_id!==request.task_id || ("cloud_task_key" in request && value.cloud_task_key!==request.cloud_task_key)) {
        throw Error("cloud_download_mismatch");
      }
-     return {status:"ready",value};
+     return {status:value.cloud_task ? "unknown" : "ready",value};
     }
     case "register-root":{
      const project=projectService(absolute.parse(command.input.path));

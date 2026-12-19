@@ -1,5 +1,6 @@
 import {defaultStyleLayout, styleComponentTypes, taskOwnershipScope, videoCreationDocumentSchema} from "@onepix/domain";
 import {resolveSeriesAuthoringOwner,seriesAuthoringIterationAudio,seriesAuthoringRetainedReader} from "../series/authoring-owner.js";
+import {resolveRecoveredCloudSource} from "../provider/cloud-source.js";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import {TaskResourceStore} from "@onepix/persistence";
 import {resolveCreationAdoptedImage} from "../assets/adopted-image-sources.js";
@@ -384,7 +385,7 @@ export class DesktopCreationLiveStage {
    const latest=await this.authorization(current);
    if(latest.initial.identity_digest!==auth.initial.identity_digest||latest.owner.original_sha256!==auth.owner.original_sha256)throw Error("series_authoring_owner_changed");
   }}):undefined;
-  let typed=analysis?{kind:"asset.analysis" as const,input:await this.analysis(command.input,state,auth,binding.action.timestamp)}:local?{kind:"creation.compose" as const,input:await this.compose(command.input,state,task_id,binding.operation_id)}:auth.original?agentExecutionRequestSchema.parse(command.input):await prepareCreationExecutionRequest(command.input,await this.requireExecutionInputs(),seriesOwner);
+  let typed=analysis?{kind:"asset.analysis" as const,input:await this.analysis(command.input,state,auth,binding.action.timestamp)}:local?{kind:"creation.compose" as const,input:await this.compose(command.input,state,task_id,binding.operation_id,this.entry.dependencies.resources?.signal??active)}:auth.original?agentExecutionRequestSchema.parse(command.input):await prepareCreationExecutionRequest(command.input,await this.requireExecutionInputs(),seriesOwner);
   if(typed.kind==="batch")throw Error("creation_stage_batch_unsupported");
   if(!auth.original&&(typed.kind==="standard"||typed.kind==="asset-based")&&state.document.work_kind==="video"){
    const authoring=inheritPipelineVisualIntent(typed.input.authoring,state.document.shots);
@@ -520,7 +521,7 @@ export class DesktopCreationLiveStage {
   if(!workspace)throw Error("creation_workspace_missing");
   await this.entry.bind(admission.task_id,workspace,admission.task_session_id);
  }
- private async compose(raw: unknown,state:CreationStateV2,task_id:string,operation_id:string) {
+ private async compose(raw: unknown,state:CreationStateV2,task_id:string,operation_id:string,signal:AbortSignal) {
   const input=composeCommandInput.parse(raw),preparation=this.entry.dependencies.compositionPreparation;
   if(!preparation)throw Error("creation_composition_host_unavailable");
   const original=requireVideoCreationDocument(state.document), progress=projectProductionContinuation(state);
@@ -542,6 +543,11 @@ export class DesktopCreationLiveStage {
     if(imported){origins.push({artifact:{id:selected.id,revision:selected.revision},research_import:{id:imported.id,task_id:imported.task_id,receipt_digest:digest(imported)}});continue;}
     const asset=await resolveCreationAdoptedImage({root:this.entry.dependencies.root,resources:new TaskResourceStore(this.entry.dependencies.sourceTasksRoot??this.entry.dependencies.root),sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts},state.session.task_session_id,selected.content);
     if(asset){origins.push({artifact:{id:selected.id,revision:selected.revision},asset_adoption:{id:asset.adoption_id,entry_id:asset.entry_id,receipt_digest:asset.receipt_digest}});continue;}
+    const recovered=await resolveRecoveredCloudSource({
+      sessions:this.entry.sessions.store,artifacts:this.entry.dependencies.artifacts,
+      resources:new TaskResourceStore(this.entry.dependencies.sourceTasksRoot??this.entry.dependencies.root),
+    },state.session.task_session_id,selected.content,signal);
+    if(recovered){origins.push({artifact:{id:selected.id,revision:selected.revision},recovered_media:recovered.origin});continue;}
     const producer=await this.entry.originalAdmission(selected.content.task_id),capture=await captures.getFinal(selected.content.task_id);
     if(!producer||!capture||capture.producer.operation_id!==producer.operation_id||capture.producer.identity_digest!==producer.identity_digest||capture.producer.input_digest!==producer.input_digest)throw Error("creation_composition_original_source_missing");
     origins.push({artifact:{id:selected.id,revision:selected.revision},producer_operation_id:producer.operation_id,checkpoint_digest:capture.checkpoint_digest});

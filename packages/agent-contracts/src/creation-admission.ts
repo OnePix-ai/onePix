@@ -180,6 +180,7 @@ export const creationInitializationSchema = bounded(z.object({
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch"));
 export const creationIntentGrantSchema = bounded(z.object({
   ...initializationFields,
+  isolated_cloud_operation: id.optional(),
   retained_final_composition: z.literal(true).optional(),
   retained_final_audio_base: z.object({document_revision:revision,document_digest:digest}).strict().optional(),
   retained_resource_readiness:z.object({owner:z.object({kind:z.enum(["initialization","intent"]),operation_id:id,identity_digest:digest}).strict(),operation_id:id,document_revision:revision}).strict().optional(),
@@ -190,6 +191,11 @@ export const creationIntentGrantSchema = bounded(z.object({
   original_metadata: taskSessionSchema,
   original_owner:z.object({source:z.enum(["initialization","admission"]),operation_id:id,identity_digest:digest}).strict(),
 }).strict().refine(value => value.scope === "project" === (value.project_id !== undefined), "scope_mismatch").refine(value =>
+  !value.isolated_cloud_operation || value.creation_authorization.capabilities.length === 1 &&
+    value.creation_authorization.capabilities[0] === "creation.compose" && !value.research_authorization &&
+    value.agent_composition && "file_references" in value.agent_composition &&
+    value.agent_composition.file_references?.some(ref=>ref.kind==="video"),
+"isolated_cloud_operation_requires_local_clip").refine(value =>
   !value.retained_final_composition || value.document.work_kind === "video" && value.execution_policy.mode === "plan_review" &&
     value.execution_policy.approved_plan_revision === null && value.creation_authorization.capabilities.includes("creation.compose"),
 "retained_final_composition_requires_local_intent").refine(value =>

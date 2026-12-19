@@ -1,5 +1,5 @@
 import { readReportedModelId } from "../core/reported-model.js";
-import { requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
+import { acceptedStatus, requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { z } from "zod";
 import { createHash } from "node:crypto";
 import { ProviderOperationError, videoGenerationRequestSchema, videoGenerationResultSchema, type ModelDescriptor, type ProviderFailure, type ProviderFailureCode, type ProviderFailurePhase, type StrictJsonRecord, type SafeProviderProfileV4, type VideoGenerationPort, type VideoGenerationRequest, type ProviderConfigSnapshot } from "@onepix/model-ports";
@@ -166,13 +166,23 @@ export class WaveSpeedAvatarAdapter implements VideoGenerationPort {
     if (!this.#profile.enabled || !this.#profile.models.some(m => canonicalProviderJson(m) === canonicalProviderJson(model)) || !expected || binding.parameters !== expected.parameters || binding.profile_id !== expected.profile_id || canonicalProviderJson(binding.protocol) !== canonicalProviderJson(expected.protocol) || !snapshot.profiles.some(p => canonicalProviderJson(p) === canonicalProviderJson(this.#profile)) || !Number.isSafeInteger(deps.poll_interval_ms) || deps.poll_interval_ms < 2000 || typeof deps.store.reserveSubmission !== "function" || typeof deps.store.acceptSubmission !== "function") throw new TypeError("WaveSpeed adapter configuration is invalid");
     this.#binding = expected;
   }
-  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+  async inspectAccepted(signal: AbortSignal) {
+    return acceptedStatus((await this.#readAccepted(signal)).poll);
+  }
+
+  async #readAccepted(signal: AbortSignal) {
     const {taskId, correlationId, externalTaskRef} = await requireAcceptedDownload(
       this.#deps, this.#binding, this.#profile, signal,
     );
     const deadline = this.#deps.clock.now() + this.#profile.limits.total_timeout_ms;
     if (!Number.isSafeInteger(deadline)) throw this.#failure("CONFIG_INVALID", correlationId, "configure", false);
-    const result = requireReady(await this.#poll(externalTaskRef, correlationId, deadline, signal));
+    const poll = await this.#poll(externalTaskRef, correlationId, deadline, signal);
+    return { taskId, correlationId, poll };
+  }
+
+  async downloadAccepted(signal: AbortSignal): Promise<DirectMediaMaterializedResult> {
+    const { taskId, correlationId, poll } = await this.#readAccepted(signal);
+    const result = requireReady(poll);
     signal.throwIfAborted();
     return this.#materialize(result, taskId, correlationId, signal);
   }

@@ -127,7 +127,7 @@ it("previews verified cloud downloads only in the owning session and keeps expor
     const artifact = artifactRefSchema.parse({schema_version:1,id:id("art"),task_id:taskId,kind:"image",digest});
     const artifactStore = new FsArtifactStore(root,{now:()=>new Date("2026-11-20T00:00:00Z")});
     await artifactStore.put({task_id:taskId,kind:"image",path:"frame.png",bytes});
-    const admission={task_session_id:sessionId,task_id:taskId};
+    const admission={task_session_id:sessionId,task_id:taskId,operation_id:"stage"};
     const cloud={cloud_task_key:"1".repeat(64),cloud_task_id:"image-123",provider_id:"dashscope",model_id:"qwen-image",
       capability:"image",status:"downloaded",can_recover:false,artifact};
     const list=vi.fn().mockResolvedValue([cloud]);
@@ -137,10 +137,14 @@ it("previews verified cloud downloads only in the owning session and keeps expor
       artifactStore,cloudTasks:{list},publishOutput,taskWorkspaceStore:{load:async()=>workspace},
       creationEntry:{originalAdmission,dependencies:{},sessions:{get:async()=>({
         document:{revision:7,artifacts:[]},session:{scope:"project",project_id:projectId},
+        operations:[{id:"stage",status:"failed",provider_id:"desktop_pipeline",provider_receipt:taskId,
+          provider_calls:[{provider_task_id:taskId,capability:"image",status:"succeeded"}]}],
       })}},
     }} as unknown as CliWorkspaceDependencies);
     const signal = new AbortController().signal;
     const input = {schema_version:1,task_session_id:sessionId,document_revision:7,artifact} as const;
+    expect(await commands.execute({command:"artifacts",input:{schema_version:1,task_session_id:sessionId,document_revision:7}},signal))
+      .toMatchObject({value:{artifacts:[{artifact,recovered:true,final:false,published:false,sha256:digest}]}});
     const preview=()=>commands.execute({command:"artifact-preview",input:{...input,offset:8,limit:2}},signal);
     expect(await preview()).toMatchObject({value:{data_base64:"AQI=",next_offset:10,sha256:digest}});
     list.mockResolvedValueOnce([{...cloud,status:"failed",artifact:undefined}]);

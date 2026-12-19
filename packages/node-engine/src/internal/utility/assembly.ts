@@ -1149,6 +1149,7 @@ const producerCheckpointStore = new DesktopProducerCheckpointStore({
   captures: producerCheckpointCaptures,
   authority: new DesktopCreationCompositionAuthority({
     assetSource:(sessionId,ref,signal)=>resolveCreationAdoptedImage({root:agentRoot,resources:taskResourceStore,artifacts:artifactStore},sessionId,ref,signal),
+    resources: taskResourceStore,
     fileSource:(sessionId,ref,signal)=>resolveCreationFileArtifact({root:agentRoot,tasksRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref,signal),
     workspaceSource: (sessionId,ref) => resolveCreationWorkspaceArtifact({root:agentRoot,tasksRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
     researchSource: (sessionId,ref) => resolveCreationResearchArtifact({root:agentRoot,sessions:new FileCreationSessionStore(agentRoot),artifacts:artifactStore},sessionId,ref),
@@ -1334,6 +1335,7 @@ creationEntry.dependencies.finalizedComposition = {
 };
 creationEntry.dependencies.providerRecovery = providerRecovery;
 const cloudTasks = createCloudTaskService({
+  resources: taskResourceStore,
   entry: creationEntry, providers: providerHost, ownership: executionOwnership,
   bindings: directMediaBindings, observations: directMediaObservations, series: seriesHost.authority,
 });

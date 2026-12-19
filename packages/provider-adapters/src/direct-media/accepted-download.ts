@@ -39,7 +39,28 @@ export async function requireAcceptedDownload(
   };
 }
 
+/** Discard signed URLs and provider payloads before returning a status to the host. */
+export function acceptedStatus(value: AsyncDirectMediaPollResult<unknown>) {
+  if (value.kind === "pending") return value.status;
+  if (value.kind === "succeeded") return "succeeded";
+  if (value.failure.phase === "poll" && !value.failure.retryable) {
+    if (value.failure.code === "CANCELLED") return "cancelled";
+    if (value.failure.code === "UPSTREAM_REJECTED") return "failed";
+  }
+  throw Error("Cloud status unavailable");
+}
+
+export class AcceptedTaskNotReadyError extends Error {
+  constructor(readonly remote_status: Exclude<ReturnType<typeof acceptedStatus>,"succeeded">) {
+    super("Cloud result unavailable");
+  }
+}
+
 export function requireReady<T>(value: AsyncDirectMediaPollResult<T>): T {
-  if (value.kind !== "succeeded") throw new Error("Cloud result unavailable");
+  if (value.kind !== "succeeded") {
+    const status = acceptedStatus(value);
+    if (status !== "succeeded") throw new AcceptedTaskNotReadyError(status);
+    throw Error("Cloud status unavailable");
+  }
   return value.result;
 }

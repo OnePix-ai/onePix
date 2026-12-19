@@ -75,6 +75,17 @@ it("projects only the requested run's cloud jobs and recovers a single download 
     });
     expect(await host.execute({command:"status",input})).toMatchObject({value:{task_id,cloud_tasks:[cloud]}});
     expect(await host.execute({command:"inspect",input})).toMatchObject({value:{progress:{task_id,cloud_tasks:[cloud]}}});
+    get.mockResolvedValueOnce({task_session_id:session,phase:"running",creation:{recoverable_status:{code:"execution_result_unknown"}},runs:[{task_id,status:"failed"}]});
+    listCloud.mockResolvedValueOnce([{...cloud,status:"accepted",next_action:"refresh_cloud_status"}]);
+    expect(await host.execute({command:"status",input})).toMatchObject({status:"unknown",value:{
+      task_id,next_action:"refresh_cloud_status",retry_generation:false,lookup:{task_id,cloud_task_key:key,refresh:true},
+    }});
+    get.mockResolvedValueOnce({task_session_id:session,phase:"running",creation_local_edit_available:true,
+      creation:{recoverable_status:{code:"execution_result_unknown"}},runs:[{task_id,status:"failed"}]});
+    listCloud.mockResolvedValueOnce([]);
+    expect(await host.execute({command:"status",input})).toMatchObject({status:"unknown",value:{
+      next_action:"reconcile",retry_generation:false,creation_local_edit_available:true,cloud_receipt:"unavailable",
+    }});
     const selected = await host.execute({command:"status",input:{schema_version:1,task_session_id:session}});
     expect(listCloud).toHaveBeenLastCalledWith(other,expect.any(AbortSignal));
     expect(JSON.stringify(selected)).not.toContain("job-123");
@@ -82,6 +93,10 @@ it("projects only the requested run's cloud jobs and recovers a single download 
     expect(recover).not.toHaveBeenCalled();
     expect(await host.execute({command:"recover-download",input:{...input,cloud_task_key:key}})).toEqual({status:"ready",value:result});
     expect(recover).toHaveBeenCalledExactlyOnceWith({task_id,cloud_task_key:key},expect.any(AbortSignal));
+    const accepted = {...cloud,status:"accepted",remote_status:"running",next_action:"wait",retry_generation:false};
+    recover.mockResolvedValueOnce({task_id,cloud_task_key:key,cloud_task:accepted});
+    expect(await host.execute({command:"cloud-tasks",input:{...input,refresh:true,cloud_task_key:key}})).toMatchObject({value:{cloud_tasks:[accepted]}});
+    expect(recover).toHaveBeenLastCalledWith({task_id,cloud_task_key:key,refresh_only:true}, expect.any(AbortSignal));
     expect(settle).not.toHaveBeenCalled();
     recover.mockResolvedValueOnce({...result,cloud_task_key:"a".repeat(64)});
     await expect(host.execute({command:"recover-download",input:{...input,cloud_task_key:key}})).rejects.toThrow();
