@@ -9,7 +9,7 @@ import {deriveDialogueClock,dialogueClockSchema,type DialogueClockV2} from "./di
 export interface ResolvedShotDialogue {
  cue:ShotPerformanceV2["dialogue_cues"][number];
  utterance:DialogueUtteranceV1;
- character:CharacterBindingV1 & {voice:NonNullable<CharacterBindingV1["voice"]>};
+ character:CharacterBindingV1;
  target?:ShotPerformanceV2["speaker_targets"][number];
 }
 export interface MeasuredShotDialogue extends ResolvedShotDialogue {
@@ -22,7 +22,7 @@ const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationV
 /** Join original canonical objects; authoring cues never duplicate text, voice, or timing. */
 export function resolveShotDialogue(
  shot:Pick<ShotPerformanceV2,"shot_id"|"dialogue_cues"|"speaker_targets"|"visible_instance_ids">,
- screenplay:ScreenplayV1,characters:readonly CharacterBindingV1[],mode:"native"|"postprocess"|"voiceover",
+ screenplay:ScreenplayV1,characters:readonly CharacterBindingV1[],mode:"original"|"native"|"postprocess"|"voiceover",
 ):ResolvedShotDialogue[]{
  screenplaySchema.parse(screenplay);
  for(const character of characters)characterBindingSchema.parse(character);
@@ -36,10 +36,10 @@ export function resolveShotDialogue(
   const index=lines.findIndex(line=>line.utterance_id===cue.utterance_id),utterance=lines[index];
   if(!utterance||index<=previous)throw Error("shot_dialogue_utterance_order_or_identity");previous=index;
   const character=characters.find(character=>character.role_id===utterance.role_id);
-  if(!character?.voice)throw Error("shot_dialogue_voice_missing");
-  const target=mode!=="voiceover"&&cue.delivery==="on_screen"?shot.speaker_targets.find(target=>target.instance_id===character.instance_id):undefined;
-  if(mode!=="voiceover"&&cue.delivery==="on_screen"&&(!shot.visible_instance_ids.includes(character.instance_id)||!target))throw Error("shot_dialogue_target_missing");
-  return {cue,utterance,character:character as ResolvedShotDialogue["character"],...(target?{target}:{})};
+  if(!character||mode!=="original"&&!character.voice)throw Error("shot_dialogue_voice_missing");
+  const target=mode!=="original"&&mode!=="voiceover"&&cue.delivery==="on_screen"?shot.speaker_targets.find(target=>target.instance_id===character.instance_id):undefined;
+  if(mode!=="original"&&mode!=="voiceover"&&cue.delivery==="on_screen"&&(!shot.visible_instance_ids.includes(character.instance_id)||!target))throw Error("shot_dialogue_target_missing");
+  return {cue,utterance,character,...(target?{target}:{})};
  });
 }
 
@@ -51,13 +51,13 @@ export async function resolveMeasuredShotDialogue(
  for(const binding of bindings)dialogueAudioBindingSchema.parse(binding);
  if(!unique(bindings.map(binding=>binding.utterance_id))||!unique(resolved.map(row=>row.cue.utterance_id)))throw Error("shot_dialogue_measured_identity_conflict");
  const shot=clock.shots.find(shot=>shot.shot_id===shotId),placements=clock.placements.filter(placement=>placement.shot_id===shotId);
- const spoken=resolved.filter(row=>row.cue.utterance_id!==shot?.subtitle_only_utterance_id);
+ const spoken=shot?.native_audio?[]:resolved.filter(row=>row.cue.utterance_id!==shot?.subtitle_only_utterance_id);
  if(!shot||!same(shot.utterance_ids,resolved.map(row=>row.cue.utterance_id))||placements.length!==spoken.length)throw Error("shot_dialogue_measured_shot_mismatch");
  // Reuse the deterministic clock policy to check every absolute/local sample boundary,
  // frame projection, lead/tail interval, order, canonical reference and total length.
  const expected=deriveDialogueClock({schema_version:1,output:clock.output,lead_frames:clock.lead_frames,tail_frames:clock.tail_frames,
   shots:clock.shots.map(shot=>({shot_id:shot.shot_id,duration_policy:"locked",duration_frames:shot.duration_frames,
-   utterance_ids:shot.utterance_ids,padding:shot.padding,subtitle_only_utterance_id:shot.subtitle_only_utterance_id})),dialogue:bindings});
+   utterance_ids:shot.utterance_ids,padding:shot.padding,native_audio:shot.native_audio,subtitle_only_utterance_id:shot.subtitle_only_utterance_id})),dialogue:bindings});
  if(!same(expected,clock))throw Error("shot_dialogue_measured_clock_mismatch");
  return Promise.all(spoken.map(async(row,index)=>{
   const binding=bindings.find(binding=>binding.utterance_id===row.cue.utterance_id),placement=placements[index];

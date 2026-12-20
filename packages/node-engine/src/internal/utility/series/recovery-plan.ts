@@ -1,3 +1,4 @@
+import { usesNativeAudio } from "@onepix/application";
 import { framesToSamplesCeil, productionIdSchema, resourceRefSchema, sha256Schema, taskIdSchema } from "@onepix/domain";
 import { z } from "zod";
 
@@ -25,7 +26,7 @@ export const seriesRecoveryApprovalSchema = z.object({
       episode_id: productionIdSchema,
       original_task_id: taskIdSchema,
       kind: z.literal("dialogue"),
-      decisions: z.array(decisionSchema).min(1).max(1024),
+      decisions: z.array(decisionSchema).max(1024),
       padding: z.array(paddingSchema).max(128),
     }).strict(),
   ])).min(1).max(12),
@@ -36,11 +37,13 @@ export type RecoverySpeechInspection =
   | { utterance_id: string; kind: "reuse"; measurement: { samples: number } }
   | { utterance_id: string; kind: "subtitle_only" | "synthesize" };
 interface DialogueRecipe {
+  video?:{audio_mode?:"native"|"hybrid"|"voice_driven"|undefined};
   output: { fps: { numerator: number; denominator: number } };
   lead_frames: number;
   tail_frames: number;
   shots: readonly {
     shot_id: string;
+    audio_mode?:"native"|"voice_driven"|undefined;
     duration_policy: "auto" | "explicit" | "locked";
     duration_frames?: number | undefined;
     dialogue_cues: readonly { utterance_id: string }[];
@@ -48,7 +51,7 @@ interface DialogueRecipe {
 }
 
 export function planRecoveredDialogue(recipe: DialogueRecipe, rows: readonly RecoverySpeechInspection[]) {
-  const ids = recipe.shots.flatMap(shot => shot.dialogue_cues.map(cue => cue.utterance_id));
+  const ids = recipe.shots.filter(shot=>!usesNativeAudio(recipe,shot)).flatMap(shot => shot.dialogue_cues.map(cue => cue.utterance_id));
   const byId = new Map(rows.map(row => [row.utterance_id, row]));
   if (new Set(ids).size !== ids.length || byId.size !== rows.length ||
       ids.length !== rows.length || ids.some(id => !byId.has(id))) {
@@ -59,6 +62,7 @@ export function planRecoveredDialogue(recipe: DialogueRecipe, rows: readonly Rec
   const sample = (frame: number) => framesToSamplesCeil(frame, 48_000, recipe.output.fps);
   for (const shot of recipe.shots) {
     const duration = shot.duration_frames;
+    if(usesNativeAudio(recipe,shot)&&duration){start+=duration;continue;}
     if (shot.duration_policy === "auto" || !duration) throw Error("series_recovery_dialogue_fixed_clock");
     const selected = shot.dialogue_cues.map(cue => byId.get(cue.utterance_id)!);
     const subtitle = selected.some(row => row.kind === "subtitle_only");

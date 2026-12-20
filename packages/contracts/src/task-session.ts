@@ -431,6 +431,10 @@ export const taskSessionDetailViewSchema = z.object({
   creation_analysis: creationAuthorizationSchema.shape.analysis,
   creation_assets: creationAuthorizationSchema.shape.assets,
   creation_document: creationDocumentSchema.optional(),
+  creation_seams: z.array(z.strictObject({
+    from:z.string(),to:z.string(),frame:z.number().int().nonnegative(),
+    start_seconds:z.number().nonnegative(),end_seconds:z.number().positive(),
+  })).optional(),
   creation_production:productionWorkViewSchema.optional(),
   creation_series_assessment:z.object({current:z.boolean(),assessment:seriesAssessmentSchema}).strict().optional(),
   creation_series_queue:z.array(z.strictObject({

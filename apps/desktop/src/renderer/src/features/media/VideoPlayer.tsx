@@ -32,6 +32,7 @@ export interface VideoPlayerProps {
   readonly onError?: (() => void) | undefined;
   readonly onDownload?: (() => void | Promise<void>) | undefined;
   readonly fps?: VideoFrameRate | undefined;
+  readonly seams?:readonly {from:string;to:string;frame:number;start_seconds:number;end_seconds:number}[] | undefined;
   readonly onCapture?: ((frame: CapturedVideoFrame) => void | Promise<void>) | undefined;
 }
 
@@ -66,11 +67,12 @@ export function VideoPlayer(props: VideoPlayerProps): React.JSX.Element {
   return <SourcePlayer key={props.src} {...props} />;
 }
 
-function SourcePlayer({src, label, poster, muted = false, className, preload = "metadata", onError, onDownload, fps, onCapture}: VideoPlayerProps): React.JSX.Element {
+function SourcePlayer({src, label, poster, muted = false, className, preload = "metadata", onError, onDownload, fps, seams, onCapture}: VideoPlayerProps): React.JSX.Element {
   const { t, locale } = useI18n();
   const container = useRef<HTMLDivElement>(null);
   const video = useRef<HTMLVideoElement>(null);
   const active = useRef(false);
+  const stopAt=useRef<number|undefined>(undefined);
   const presented = useRef<number | undefined>(undefined);
   const pendingFrame = useRef<((time: number) => void) | undefined>(undefined);
   const [clock, setClock] = useState(0);
@@ -123,9 +125,26 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
     return () => { stopped = true; media.cancelVideoFrameCallback(handle); };
   }, [watchFrames]);
 
+  function previewCut(index:number) {
+    const media=video.current,cut=seams?.[index];
+    if(!media||!cut)return;
+    invalidateFrame();
+    setMessage(undefined);
+    stopAt.current=cut.end_seconds;
+    media.currentTime=cut.start_seconds;
+    void media.play().catch(()=>{
+      stopAt.current=undefined;
+      if(active.current)setMessage("videoPlayer.playFailed");
+    });
+  }
+
   function syncClock(): void {
     const media = video.current;
     if (!media) return;
+    if(stopAt.current!==undefined&&media.currentTime>=stopAt.current){
+      stopAt.current=undefined;
+      media.pause();
+    }
     setClock(Number.isFinite(media.currentTime) ? media.currentTime : 0);
     setDuration(Number.isFinite(media.duration) ? Math.max(0, media.duration) : 0);
     setHasFrame(media.readyState >= HAVE_CURRENT_FRAME && media.videoWidth > 0 && !media.seeking);
@@ -234,7 +253,7 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
       onError={() => { invalidateFrame(); setPlaying(false); onError?.(); }} />
     <div className="video-player-controls" role="group" aria-label={t("videoPlayer.controls")}>
       <input type="range" className="video-player-seek" aria-label={t("videoPlayer.seek")} aria-valuetext={timestamp(time)} min="0" max={duration} step="any" value={Math.min(time,duration)} disabled={!duration}
-        onChange={e => { const media=video.current; if(media) { const target=e.currentTarget.valueAsNumber; invalidateFrame(); media.currentTime=target; setClock(target); } }} />
+        onChange={e => { const media=video.current; if(media) { const target=e.currentTarget.valueAsNumber; stopAt.current=undefined; invalidateFrame(); media.currentTime=target; setClock(target); } }} />
       <div className="video-player-actions">
         <Control label={t(playing ? "videoPlayer.pause" : "videoPlayer.play")} action={() => void togglePlay()}>{playing ? <Pause/> : <Play/>}</Control>
         <span className="video-player-clock">{timestamp(time)} / {timestamp(duration)}</span>
@@ -257,6 +276,11 @@ function SourcePlayer({src, label, poster, muted = false, className, preload = "
         <Control label={fullscreenLabel} action={() => void toggleFullscreen()}>{fullscreen ? <Minimize/> : <Maximize/>}</Control>
       </div>
     </div>
+    {seams?.length ? <select aria-label={t("videoPlayer.cut")} value="" disabled={!duration}
+      onChange={event=>{if(event.currentTarget.value!=="")previewCut(Number(event.currentTarget.value));}}>
+      <option value="" disabled>{t("videoPlayer.cut")}</option>
+      {seams.map((cut,i)=><option key={i} value={i}>{cut.from} → {cut.to} · {timestamp(cut.start_seconds)}–{timestamp(cut.end_seconds)}</option>)}
+    </select>:null}
     {message && <span className="video-player-status" role="status">{t(message)}</span>}
   </div>;
 }

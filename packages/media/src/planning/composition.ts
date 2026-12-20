@@ -1,12 +1,25 @@
+import {planEpisodeComposition} from "@onepix/application";
 import {compositionTextIdentity} from "../contracts/composition.js";
 import {authoredSceneText,creationDeliveryOutput,creationVisibleTitle} from "@onepix/domain";
 import { z } from "zod";
 import { sameResourceRevision, creationClipHandles, videoCreationDocumentSchema, creationTransitionWindow } from "@onepix/domain";
-import { compositionJobFields, compositionInputsFit, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
+import { compositionJobFields, compositionLimits, compositionSampleBoundary, CompositionError, type CompositionScene, type CompositionSourceBinding } from "../contracts/composition.js";
 import { intendedArtifactSchema, mediaJobSchema, type MediaJob } from "../contracts/media-job.js";
 import { exactSourceRangeFits } from "../contracts/exact-timing.js";
 
 export type CompositionJob = Extract<MediaJob, { kind: "composition" }>;
+export function compositionPasses(job:Pick<CompositionJob,"clips"|"scenes"|"audio"|"output_spec"|"document">) {
+  const layout=(id:string)=>job.document.shots.find(shot=>shot.id===id)?.performance?.layout.id;
+  return planEpisodeComposition({
+    fps:job.output_spec.fps,
+    clips:job.clips.map((clip,i)=>({...clip,
+      scene_break:i>0&&!!layout(clip.shot_id)&&layout(clip.shot_id)!==layout(job.clips[i-1]!.shot_id),
+      planes:job.scenes.find(s=>s.shot_id===clip.shot_id)!.layers
+      .flatMap(p=>p.kind==="image" || p.kind==="raster" && p.coordinate_space==="scene" ? [p.id] : [])})),
+    output_planes:job.scenes.flatMap(s=>s.layers.flatMap(p=>p.kind==="raster" && p.coordinate_space==="output" ? [p] : [])),
+    audio_sources:job.audio.map(c=>c.source_id),
+  });
+}
 const inputSchema = z.object({ document: videoCreationDocumentSchema, sources: compositionJobFields.sources, scenes: compositionJobFields.scenes.optional(), output: intendedArtifactSchema }).strict();
 export type CompositionPlanInput = z.input<typeof inputSchema>;
 const key = (ref: { id: string; revision: number }) => `${ref.id}@${ref.revision}`;
@@ -155,8 +168,8 @@ export function planComposition(raw: unknown, options?:{readonly historicalTitle
   }
   if (!titleMeasured) fail("TEXT_EVIDENCE", [document.id], "Title needs an actual measured raster");
   if (planeIds.size > compositionLimits.maxRasterPlanes) fail("LIMIT", [...planeIds], "Composition exceeds raster plane capacity");
-  const visualSources = new Set(clips.map(clip => clip.source_id)); const audioSources = new Set(audio.map(clip => clip.source_id));
-  if (!compositionInputsFit(visualSources.size, audioSources.size, planeIds.size)) fail("LIMIT", [...clips.map(clip => clip.id), ...audio.map(clip => clip.id)], "Composition inputs exceed supervised argument capacity");
+  try { compositionPasses({clips,audio,scenes,output_spec,document}); }
+  catch { fail("LIMIT",clips.map(clip=>clip.id),"Composition exceeds episode or single render capacity"); }
   const transitions = (document.timeline.transitions ?? []).map(transition => {
     const right = clips.find(clip => clip.id === transition.right_clip_id)!;
     const window = creationTransitionWindow(transition, right.start_frame);

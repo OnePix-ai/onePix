@@ -25,7 +25,7 @@ it("refuses an additional clip when writing a revision would exceed the existing
 it("checks distinct audio references rather than counting repeated uses of the same source", () => {
   const limit = Math.floor(compositionLimits.maxInputArguments / 8);
   const before = work(limit, true);
-  expect(() => assertCreationAudioCapacity(before, work(limit + 1, true))).toThrow("creation_audio_source_capacity");
+  expect(() => assertCreationAudioCapacity(before, work(limit + 1, true))).not.toThrow();
   const anotherUse = structuredClone(before);
   anotherUse.audio_tracks[0]!.clips.push({
     ...anotherUse.audio_tracks[0]!.clips[0]!, id: "repeated", start_frame: limit,

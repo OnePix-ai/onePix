@@ -1096,7 +1096,7 @@ const taskSessionContract = {
   },
 } as const;
 
-const coreIpcContract = {
+const agentIpcContract = {
   [ipcChannels.agentActivityForTask]: {
     request: agentActivityForTaskRequestSchema,
     response: responseSchemaWithError(
@@ -1137,6 +1137,9 @@ const coreIpcContract = {
     request: agentSessionRequestSchema,
     response: responseSchemaWithError(agentSessionViewSchema, agentDesktopErrorSchema),
   },
+} as const;
+
+const coreIpcContract = {
   [ipcChannels.batchCancel]: {
     request: batchRequestSchema,
     response: responseSchema(batchValueSchema),
@@ -1478,8 +1481,8 @@ const updateIpcContract = {
   },
 } as const;
 
-export const ipcContract: typeof coreIpcContract & typeof taskSessionContract & typeof updateIpcContract = {
-  ...coreIpcContract, ...taskSessionContract, ...updateIpcContract,
+export const ipcContract: typeof agentIpcContract & typeof coreIpcContract & typeof taskSessionContract & typeof updateIpcContract = {
+  ...agentIpcContract, ...coreIpcContract, ...taskSessionContract, ...updateIpcContract,
 };
 
 export type IpcRequest<C extends IpcChannel> = z.infer<

@@ -7,6 +7,26 @@ import {dramaVideoFixture} from "./drama-video-fixture.js";
 import {snapshotFixture,digest,json} from "./production-snapshot-fixture.js";
 const signal=new AbortController().signal;
 
+it("keeps original sound only on the selected shot and rejects stale audio policies",async()=>{
+ const input=await fixture(true),initial=input.clock;
+ const dialogue=input.snapshot.value.dialogue.filter(row=>row.utterance_id!=="line_B");
+ const clock=deriveDialogueClock({schema_version:1,output:initial.output,lead_frames:initial.lead_frames,tail_frames:initial.tail_frames,
+  shots:initial.shots.map(shot=>({shot_id:shot.shot_id,duration_policy:"explicit",duration_frames:shot.duration_frames,
+   utterance_ids:shot.utterance_ids,...(shot.shot_id==="S3"?{native_audio:true}:{})})),dialogue});
+ input.prepared.audio_tracks=input.prepared.audio_tracks.filter(row=>row.id!=="dialogue_B");
+ input.intent.work.digest=digest(input.prepared);
+ input.snapshot.value={...input.snapshot.value,dialogue,clock:json(clock),work:{...input.snapshot.value.work,digest:digest(input.prepared)}};
+ input.snapshot.reference=json(input.snapshot.value);
+ for(const receipt of input.receipts)receipt.snapshot=input.snapshot.reference;
+ Object.assign(input.receipts[2]!,{route:"silent",canonical_dialogue:[],provider_audio:"preserve"});
+ const result=await buildDramaFinalDocument({...input,clock});
+ const visual=result.timeline.clips[2]!,native=result.audio_tracks.filter(t=>t.role==="source");
+ expect(native).toHaveLength(1);
+ expect(native[0]!.clips).toMatchObject([{artifact:visual.artifact,start_frame:visual.start_frame,duration_frames:visual.duration_frames,source_in_frame:0}]);
+ expect(result.audio_tracks.flatMap(t=>t.clips).filter(c=>c.dialogue_binding)).toHaveLength(1);
+ input.receipts[2]!.provider_audio="discard";
+ await expect(buildDramaFinalDocument({...input,clock})).rejects.toThrow(/drama_final_clip_mismatch/);
+});
 it("keeps a subtitle-only shot in the final composition with native motion and no speech source",async()=>{
  const input=await fixture(true),initial=input.clock;
  const dialogue=input.snapshot.value.dialogue.filter(row=>row.utterance_id!=="line_B");

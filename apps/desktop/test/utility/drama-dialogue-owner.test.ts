@@ -9,6 +9,27 @@ import {NativeDramaDialogueOwner} from "../../../../packages/node-engine/src/int
 import {resolveNativeDramaCapabilities} from "../../../../packages/node-engine/src/internal/utility/short-drama/capabilities.js";
 const signal=new AbortController().signal;
 const setup=dramaMediaHostFixture;
+it.each(["native","hybrid","unsupported"])("uses original sound without duplicate speech (%s)",async mode=>{
+ const f=await setup(),admission=f.f.f.f.admission;
+ if("kind"in admission.request)throw Error("pipeline");
+ const input=shortDramaPipelineInputSchema.parse(admission.request.input);
+ Object.assign(input.video,{audio_mode:mode==="hybrid"?"hybrid":"native",dialogue_route:"voiceover",route_id:"first-frame"});
+ for(const [i,shot] of input.shots.entries())Object.assign(shot,{duration_frames:i===2?126:90,duration_policy:"explicit",
+  ...(mode==="hybrid"?{audio_mode:i===2?"voice_driven":"native"}:{})});
+ if(mode==="native")for(const role of input.characters)delete role.voice;
+ admission.request.input=JSON.parse(JSON.stringify(input));
+ admission.input_digest=productionDigest(admission.request);
+ admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));
+ Object.assign(f.options.lease,{directVideo:()=>({native_audio:mode!=="unsupported",default_generate_audio:true})});
+ if(mode==="unsupported"){
+  await expect(f.owner.produce(admission,signal)).rejects.toThrow(/drama_native_audio_unavailable/);
+  expect(f.requests).toHaveLength(0);return;
+ }
+ const result=await f.owner.produce(admission,signal);
+ expect(result.bindings.map(b=>b.utterance_id)).toEqual(mode==="hybrid"?["line_B"]:[]);
+ expect(f.requests).toHaveLength(mode==="hybrid"?1:0);
+ expect(result.clock.shots[1]).toMatchObject({native_audio:true,utterance_ids:["line_A"]});
+});
 
 it.each(["verified", "no-authority", "wrong-measurement"] as const)("uses only the admitted paid speech cue during episode recovery (%s)",async mode=>{
  const f=await setup(),admission=f.f.f.f.admission;
@@ -77,7 +98,7 @@ it("refuses an export rate that exceeds capacity after automatic dialogue grows 
   shot.duration_policy="auto";
   delete shot.duration_frames;
  }
- input.shots.unshift(...Array.from({length:27},(_,index)=>({...silentShot,shot_id:`intro_${index}`})));
+ input.shots.unshift(...Array.from({length:43},(_,index)=>({...silentShot,duration_frames:100,shot_id:`intro_${index}`})));
  admission.request.input=JSON.parse(JSON.stringify(input));
  admission.input_digest=productionDigest(admission.request);
  admission.identity_digest=productionDigest(creationAdmissionIdentity(admission));

@@ -270,12 +270,15 @@ it.each([false, true])("uses real video source offsets for both independent tran
   expect(result.evidence.video.frames).toBe(90);
 }, 60_000);
 
-it("cuts four local clips at 24 fps with frame-aligned original audio after a delayed source arrives", async () => {
+it.each([
+  {lengths:[313,313,481,327], frames:1434},
+  {lengths:[1435,1416,1416,1320], frames:5587},
+  {lengths:[2040,2040,2040], frames:6120},
+])("cuts four local clips or a long episode at 24 fps with frame-aligned original audio ($frames frames)", async ({lengths, frames}) => {
   const h = await harness(); roots.push(h.root);
-  const lengths = [313, 313, 481, 327];
   const raw = imagePlan([imageBytes([20,30,40])], {numerator:24,denominator:1});
   const work = raw.document;
-  work.brief.output.duration_frames = 1434;
+  work.brief.output.duration_frames = frames;
   const audio = { id:"original_audio", role:"source" as const, locked:true, clips:work.audio_tracks.flatMap(t=>t.clips) };
   work.audio_tracks = [audio];
   let start_frame = 0;
@@ -299,14 +302,14 @@ it("cuts four local clips at 24 fps with frame-aligned original audio after a de
   }
   const result = await h.executor.execute(planComposition({document:work,sources:raw.sources,output:raw.output}),context);
   if (result.kind!=="composition-artifact" || !result.evidence.audio) throw Error("Expected composition with audio");
-  expect(result.evidence.video.frames).toBe(1434);
+  expect(result.evidence.video.frames).toBe(frames);
   const bytes = h.published.get(result.artifact.digest)!;
   expect(digest(bytes)).toBe(result.artifact.digest);
   const pcm = await decodeAudio(h,bytes,"four-clips");
   // 48 kHz stereo f32. Check the tones one frame either side of each cut
   // so silence, a missing source or an off-by-one trim is detected.
-  expect(pcm.length/8).toBeGreaterThanOrEqual(59.75*48000);
-  expect(pcm.length/8).toBeLessThan(59.75*48000+1024);
+  expect(pcm.length/8).toBeGreaterThanOrEqual(frames*2000);
+  expect(pcm.length/8).toBeLessThan(frames*2000+1024);
   for (const [i,clip] of audio.clips.entries()) {
     for (const frame of [clip.start_frame,clip.start_frame+clip.duration_frames-1]) {
       let crossings=0;
@@ -316,7 +319,7 @@ it("cuts four local clips at 24 fps with frame-aligned original audio after a de
       expect(Math.abs(crossings-10*(i+1))).toBeLessThanOrEqual(1);
     }
   }
-},90_000);
+},180_000);
 
 it("preserves actual video-source audio through a visual-only replacement", async () => {
   const h = await harness(); roots.push(h.root);
@@ -358,6 +361,38 @@ async function addAudio(h: Awaited<ReturnType<typeof harness>>, raw: Composition
   raw.sources.push({ original: { id: "sound", revision: 0, digest: artifact.digest }, artifact, evidence: inspected.evidence });
   raw.document.audio_tracks = [{ id: "music", role: "music", locked: true, clips: [{ id: "music_clip", artifact: { id: "sound", revision: 0 }, start_frame: 0, source_in_frame: 0, duration_frames: frames, gain: 0.5 }] }];
 }
+
+it("validates a continuous 255 second AAC score independently of the video frame cap",async()=>{
+ const h=await harness();roots.push(h.root);
+ const raw=imagePlan([imageBytes([20,30,40])]);
+ const {bytes}=await h.run(["-f","lavfi","-i","sine=frequency=440:sample_rate=48000:duration=255","-c:a","aac"],"mp4");
+ await addAudio(h,raw,6120,bytes);
+ const evidence=raw.sources[1]!.evidence;
+ expect(evidence.kind==="audio"&&evidence.audio.samples).toBeGreaterThanOrEqual(255*48000);
+},90000);
+
+it("premixes 23 distinct audio sources and retains the first and last on one clock",async()=>{
+  const h=await harness(); roots.push(h.root);
+  const bytes=imageBytes([20,30,40]),raw=imagePlan([bytes]);
+  h.values.set(raw.sources[0]!.artifact.digest,bytes);
+  await addAudio(h,raw,1);
+  const track=raw.document.audio_tracks[0]!;
+  for(let i=1;i<23;i++){
+    const id="sound_"+i, source=structuredClone(raw.sources[1]!);
+    source.original.id=id;
+    source.artifact=artifactRefSchema.parse({...source.artifact,id:"art_"+String(i).padStart(26,"0")});
+    raw.sources.push(source);
+    const original=raw.document.artifacts[1]!;
+    if(original.kind!=="audio")throw Error("expected audio artifact");
+    raw.document.artifacts.push({...original,id,content:source.artifact});
+    track.clips.push({...track.clips[0]!,id:"music_"+i,start_frame:i,artifact:{id,revision:0}});
+  }
+  const result=await h.executor.execute(planComposition({document:raw.document,sources:raw.sources,output:raw.output}),context);
+  if(result.kind!=="composition-artifact")throw Error("expected composition");
+  const pcm=await decodeAudio(h,h.published.get(result.artifact.digest)!,"premix");
+  for(const i of [0,22])expect(rms(pcm,i*1600+150,i*1600+1450)).toBeGreaterThan(0.01);
+  expect(rms(pcm,24*1600,28*1600)).toBeLessThan(0.001);
+},90_000);
 
 it("renders finite music without narration and records rational audio sample extent", async () => {
   const h = await harness(); roots.push(h.root);

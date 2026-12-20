@@ -270,7 +270,21 @@ const agentPlanExecutionViewSchema = z.discriminatedUnion("kind", [
   }).strict(),
 ]);
 
+const count=z.number().int().safe().nonnegative();
+const episodePlanSchema=z.strictObject({
+  episode_id:z.string().optional(), frames:count, estimated_clock:z.boolean(),
+  fps:z.strictObject({numerator:count,denominator:count}),
+  sources:count,visual_inputs:count,audio_inputs:count,audio_clips:count.optional(),planes:count,speech_calls:count,
+  native_shots:z.array(z.string()).max(64),reused_shots:z.array(z.string()).max(64),
+  reasons:z.array(z.enum(["clock","sources","audio_inputs","planes","visual_inputs"])).max(5),
+  premix:z.array(count).max(128),
+  video:z.array(z.strictObject({start_frame:count,end_frame:count,clip_ids:z.array(z.string()).max(64),visual_inputs:count,planes:count})).max(128),
+  seams:z.array(z.strictObject({from:z.string(),to:z.string(),frame:count,scene_break:z.boolean()})).max(64),
+  blocked:z.literal("production_composition_capacity_unavailable").optional(),
+});
+
 export const agentPlanSummarySchema = z.object({
+  episode_plans:z.array(episodePlanSchema).max(12).optional(),
   approval_points: z.array(approvalPointSchema).max(32),
   budget: budgetPolicySchema,
   bundle_digest: sha256Schema,

@@ -25,6 +25,10 @@ Use [Library requests](references/requests.md#libraries) for the complete comman
 
 If a write is interrupted, look up the original operation before retrying. If the version changed, read it again and preserve unrelated edits. Ask the user about overlapping edits. Use the existing Settings panel for provider setup or installation of this external CLI Skill.
 
+## Long episodes
+
+Keep internal sections in one release episode. Inspect `plan.episode_plans` in the returned task details before approval. Consult [episode timing and original sound](references/requests.md#episode-timing-and-original-sound) when preserving audio, reducing paid work or resuming an episode.
+
 ## Run a task
 
 To [reference library assets in a conversation](references/requests.md#conversation-assets), search each relevant scope with `asset-list`. Copy the selected `value.items[].version` objects into `creation_authorization.assets.references` for `create` or `new-intent`. Global and current-project auto-discovery stays available.

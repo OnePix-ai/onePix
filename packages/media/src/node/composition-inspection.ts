@@ -71,12 +71,15 @@ export async function inspectCompositionMedia(io: CompositionIO, path: string, b
   });
   const video = inspection.probe.streams.find(stream => stream.codec_type === "video");
   const audioStream = inspection.probe.streams.find(stream => stream.codec_type === "audio");
-  if (inspection.probe.format.duration > 120) throw new CompositionError("LIMIT", [], "Source duration exceeds the 120 second inspection capacity");
+  const durationLimit=video?120:compositionLimits.maxDurationSeconds;
+  if (inspection.probe.format.duration > durationLimit) throw new CompositionError("LIMIT", [], `Source duration exceeds the ${durationLimit} second inspection capacity`);
   let audio: { samples: number; sample_rate: 48000; channels: 2 } | undefined; let audio_path: string | undefined;
   if (audioStream) {
+    // Audio packets are not video frames. A single AAC score may span the entire master.
+    const packetLimit=compositionLimits.maxFrames;
     const exact = inspection.timing.audioExact;
-    if (!exact?.time_base || !exact.duration_ticks || !exact.decoded_frames || BigInt(exact.decoded_frames) > BigInt(compositionLimits.maxSourceFrames)) throw new CompositionError("SOURCE_TIMING", [], "Audio lacks bounded decoded timing evidence");
-    const clock = await inspectFrameClock(io, path, "a:0");
+    if (!exact?.time_base || !exact.duration_ticks || !exact.decoded_frames || BigInt(exact.decoded_frames) > BigInt(packetLimit)) throw new CompositionError("SOURCE_TIMING", [], "Audio lacks bounded decoded timing evidence");
+    const clock = await inspectFrameClock(io, path, "a:0",packetLimit);
     if (clock.length !== Number(exact.decoded_frames) || clock.some((frame, i) => i > 0 && BigInt(frame.pts) !== BigInt(clock[i - 1]!.pts) + BigInt(clock[i - 1]!.duration))) throw new CompositionError("SOURCE_TIMING", [], "Audio has unaccounted timestamp gaps");
     if (audioStream.channels !== 1 && audioStream.channels !== 2) throw new CompositionError("SOURCE_TIMING", [], "Composition supports explicit mono duplication or stereo preservation only");
     const channels = audioStream.channels === 1 ? "pan=stereo|c0=c0|c1=c0" : "aformat=channel_layouts=stereo";

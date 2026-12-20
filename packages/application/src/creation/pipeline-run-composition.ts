@@ -1,3 +1,4 @@
+import {compositionPlanningLimits} from "./composition-capacity.js";
 import {creationProductionPhasePublicationSchema} from "./production-phase-review.js";
 import {localCompositionRepairLinkSchema} from "./local-composition-repair.js";
 import {phaseFeedbackStoryboardProofSchema} from "./phase-feedback-storyboard.js";
@@ -51,7 +52,7 @@ export const pipelineRunCompositionRecordSchema = z.object({
     resources: z.array(resourceRevisionRefSchema).max(256), models: z.array(capabilitySelectionSchema).max(64),
   }).strict(),
   checkpoint: pipelineCheckpointSchema, checkpoint_digest: sha256Schema,
-  sources: z.array(pipelineRunCompositionSourceSchema).max(48),
+  sources: z.array(pipelineRunCompositionSourceSchema).max(compositionPlanningLimits.maxSources),
   document: videoCreationDocumentSchema, document_digest: sha256Schema,
   variant: compositionExecutionVariantSchema, styles: z.array(resourceRevisionRefSchema.refine(v => v.kind === "style")).max(64),
   budget: compositionExecutionBudgetSchema,

@@ -1,11 +1,28 @@
 import {assetPreparationPlanSchema} from "@onepix/domain";
-import { parseAgentExecutionRequest, projectAgentExecutionCapabilities } from "@onepix/agent-planning";
+import { parseAgentExecutionRequest, projectAgentExecutionCapabilities, projectEpisodePlans } from "@onepix/agent-planning";
 import { describe, expect, test } from "vitest";
 
 import {productionAuthoringFixture} from "../../application/test/production-authoring-fixture.js";
 import {assetWorkFixture} from "../../domain/test/production-work-fixture.js";
 import {digest} from "../../application/test/production-snapshot-fixture.js";
 import { createAgentCreationReviewedDataset } from "./fixtures/agent-creation-cases.js";
+
+test("projects original sound and independent assembly plans for UI and CLI without dispatch",()=>{
+ const raw=productionAuthoringFixture();
+ Object.assign(raw.video,{audio_mode:"native"});
+ raw.shots.forEach(shot=>Object.assign(shot,{duration_frames:90}));
+ const request=parseAgentExecutionRequest({kind:"short-drama",input:raw});
+ expect(projectAgentExecutionCapabilities(request).some(item=>item.purpose==="speech")).toBe(false);
+ expect(projectEpisodePlans(request)).toMatchObject([{frames:270,sources:3,audio_inputs:3,speech_calls:0,
+   video:[{start_frame:0,end_frame:270}],seams:[{frame:90},{frame:180}]}]);
+ if(request.kind!=="short-drama")throw Error("expected drama");
+ const recipe=request.input;
+ const plans=projectEpisodePlans({kind:"series-production",input:{episodes:[
+   {episode_id:"A",recipe:{...recipe,shots:recipe.shots.map(shot=>({...shot,duration_frames:2500}))}},
+   {episode_id:"B",recipe}
+ ]}} as unknown as typeof request);
+ expect(plans.map(p=>[p.episode_id,p.video.length])).toEqual([["A",2],["B",1]]);
+});
 
 const exactSelection = {
   model_id: "fixture-model",

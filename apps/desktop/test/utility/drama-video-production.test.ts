@@ -25,6 +25,7 @@ const signal=new AbortController().signal;
 for(const {mode,voiceover,music} of [
  {mode:"native",voiceover:false,music:false},
  {mode:"voiceover",voiceover:true,music:false},
+ {mode:"original soundtrack",voiceover:true,music:true},
  {mode:"authored music",voiceover:false,music:true},
  {mode:"legacy-grid",voiceover:false,music:false},
 ])it(`honors frozen media ownership (${mode})`,async ()=>{
@@ -39,6 +40,15 @@ for(const {mode,voiceover,music} of [
   } }) : owner;
   const snapshots=new NativeDramaSnapshotOwner({...options,storyboards});
   if(voiceover)configureVoiceoverFixture(admission,{threeLines:true});
+  if(mode==="original soundtrack"){
+   if("kind"in admission.request)throw Error("pipeline");
+   const input=shortDramaPipelineInputSchema.parse(admission.request.input);
+   input.video.audio_mode="native";
+   for(const shot of input.shots){shot.duration_policy="explicit";shot.duration_frames=90;}
+   for(const role of input.characters)delete role.voice;
+   Object.assign(options.lease,{directVideo:()=>({native_audio:true,default_generate_audio:true})});
+   admission.request.input=JSON.parse(JSON.stringify(input));
+  }
   let authoredAudio:NativeDramaAuthoredAudio|undefined;
   if(music){
    if("kind"in admission.request||admission.document.work_kind!=="video")throw Error("expected original video");
@@ -113,6 +123,17 @@ for(const {mode,voiceover,music} of [
     return;
   }
   const result=await host.produce(admission,prepared.reference,signal,runtime as never);
+  if(mode==="original soundtrack"){
+   expect(requests[0].prompt).toContain("你终于来了。");
+   expect(result.receipts.map(row=>row.provider_audio)).toEqual(["preserve","preserve","preserve"]);
+   expect(f.requests).toHaveLength(0);
+   await host.verify(admission,prepared.reference,result.reference,signal);
+   const final=await new NativeDramaFinalSources({...options,snapshots,videos:host,plans:{read:async()=>plan},authoredAudio:authoredAudio!}).prepare(admission,prepared.reference,result.reference,signal);
+   expect(final.document.audio_tracks.map(track=>track.role).sort()).toEqual(["music","source"]);
+   expect(final.document.audio_tracks.find(track=>track.role==="source")!.clips).toHaveLength(3);
+   expect(requests).toHaveLength(3);
+   return;
+  }
   if(!music){
   expect(progress).toHaveLength(3);expect(progress.every(value=>value>0&&value<1)).toBe(true);const {NativeProductionWorkView}=await import("../../../../packages/node-engine/src/internal/utility/short-drama/work-view.js"),view=new NativeProductionWorkView({...options,admission:async()=>admission,state:async()=>f.f.f.f.state}),analysis=await view.analysisSource(admission.task_session_id,result.receipts[0]!.output,signal);expect(analysis?.proof.selection.kind).toBe("clip");expect((await view.verifyAnalysisSource(admission,analysis!,signal,"current")).source).toEqual(analysis);expect(result.receipts.map(row=>row.range.duration_frames)).toEqual(voiceover?[90,126,90]:[60,90,126]);expect(result.receipts.map(row=>row.requested_native_duration_seconds)).toEqual(voiceover?[3,5,3]:[2,3,5]);expect(result.receipts.every(row=>row.provider_audio==="discard")).toBe(true);expect(requests.map(row=>row.inputs.map((input:any)=>input.kind))).toEqual(voiceover?[["first_frame"],["first_frame"],["first_frame"]]:[["first_frame"],["first_frame","driving_audio"],["first_frame","driving_audio"]]);expect(result.receipts.map(row=>row.route)).toEqual(voiceover?["voiceover","voiceover","voiceover"]:["silent","native","native"]);
   const driving=[];for(const request of (voiceover?[]:requests.slice(1))){const ref=request.inputs.find((row:any)=>row.kind==="driving_audio").resource,measured=inspectDialogueWav((await options.resources.resolve(ref,signal)).bytes);driving.push(measured.samples);expect(measured.pcm.slice(0,14400).every(value=>value===0)).toBe(true);}expect(driving).toEqual(voiceover?[]:[144000,201600]);expect(f.requests).toHaveLength(voiceover?3:2);expect(f.f.f.submits()).toBe(10);expect(await host.produce(admission,prepared.reference,signal,runtime as never)).toEqual(result);expect(requests).toHaveLength(3);expect(await host.verify(admission,prepared.reference,result.reference,signal)).toEqual(result);expect(requests).toHaveLength(3);

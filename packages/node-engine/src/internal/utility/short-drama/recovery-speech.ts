@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { creationAdmissionAuthorization, creationAdmissionIdentity, type CreationAdmissionV2 } from "@onepix/agent-contracts";
-import { canonicalCreationValue, dialogueProductionInputSchema, shortDramaPipelineInputSchema, validateShortDramaScreenplay,
+import { originalUtterances, canonicalCreationValue, dialogueProductionInputSchema, shortDramaPipelineInputSchema, validateShortDramaScreenplay,
   type CreationStateV2, type DialogueProductionInputV1 } from "@onepix/application";
 import { artifactRefSchema, capabilitySelectionSchema, dialogueAudioBindingSchema, resourceRefSchema,
   screenplaySchema, sha256Schema, type DialogueAudioBindingV1 } from "@onepix/domain";
@@ -113,7 +113,8 @@ export class NativeSeriesRecoverySpeech {
       if (!same(script, value)) throw Error("recovery_speech_original_screenplay");
     }
     validateShortDramaScreenplay(input, retained.value);
-    const cues = retained.value.scenes.flatMap(scene => scene.utterances).map(utterance => {
+    const originals=originalUtterances(input);
+    const cues = retained.value.scenes.flatMap(scene => scene.utterances).filter(cue=>!originals.has(cue.utterance_id)).map(utterance => {
       const character = input.characters.find(row => row.role_id === utterance.role_id);
       const value = dialogueProductionInputSchema.parse({ schema_version: 1, task_id: original.task_id,
         operation_id: original.operation_id, work: input.work, utterance, character });

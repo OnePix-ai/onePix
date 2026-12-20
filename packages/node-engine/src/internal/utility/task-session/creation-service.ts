@@ -37,7 +37,7 @@ import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, crea
 import { creationAppliedResourceProof, currentCreationResourceChoices } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { canonicalCreationValue } from "@onepix/application";
+import { canonicalCreationValue, episodeCutPreviews } from "@onepix/application";
 import { canonicalJson, creationPlanningWorkSnapshot } from "@onepix/agent-planning";
 import * as ipc from "@onepix/contracts";
 import { artifactRefSchema, creationDocumentSchema, productionIdSchema, sameResourceScope, taskSessionSchema, type ArtifactRef, type TaskId, type TaskSessionId, type TaskSessionV1 } from "@onepix/domain";
@@ -3168,6 +3168,9 @@ export class CreationTaskSessionService {
       ...(historical?{creation_history:{schema_version:1,status:historical.status,resume_allowed:false,...(historical.title?{title:historical.title}:{}),...(historical.artifacts?{artifacts:historical.artifacts}:{})}}:{}),
       ...(state ? {
         creation_document: state.document,
+        ...(state.document.work_kind==="video"&&state.document.timeline.clips.length>1?{
+          creation_seams:episodeCutPreviews({fps:state.document.brief.output.fps,clips:state.document.timeline.clips}),
+        }:{}),
         ...(this.dependencies.entry.dependencies.seriesAssessments?{creation_series_assessment:await this.dependencies.entry.dependencies.seriesAssessments.current(request.task_session_id,signal??new AbortController().signal)}:{}),
         ...(creationAssessment ? {creation_assessment: creationAssessment} : {}),
         ...(this.dependencies.entry.dependencies.productionView?{creation_production:await this.dependencies.entry.dependencies.productionView.read(request.task_session_id,signal??new AbortController().signal)}:{}),

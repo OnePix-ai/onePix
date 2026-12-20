@@ -1,3 +1,4 @@
+import {usesNativeAudio} from "@onepix/application";
 import {taskOwnershipScope} from "@onepix/domain";
 import {assessNativeSeriesEpisode} from "./episode-assessment.js";
 import {assertCreationAdmissionNotCancelled} from "../task-session/creation-cancellation.js";
@@ -190,7 +191,7 @@ export class NativeSeriesHost {
    if (row.kind === "retained_export") return count;
    const recipe = input.episodes.find(episode => episode.episode_id === row.episode_id)!.recipe;
    return count + recipe.shots.length * (recipe.video.dialogue_route === "postprocess" ? 3 : 2) + row.decisions.filter(cue => cue.kind === "synthesize").length;
-  }, 0) : scriptCalls+input.shared_assets.plan.assets.reduce((n,row)=>n+row.nodes.filter(node=>node.kind==="generate").length,0)+input.episodes.reduce((n,row)=>n+row.recipe.shots.length*2+row.recipe.shots.reduce((m,shot)=>m+shot.dialogue_cues.length*(row.recipe.video.dialogue_route==="postprocess"?2:1),0),0),maximum=root.budget.max_calls;if(maximum!==null&&used+calls>maximum)throw Error("series_original_allowance_insufficient");
+  }, 0) : scriptCalls+input.shared_assets.plan.assets.reduce((n,row)=>n+row.nodes.filter(node=>node.kind==="generate").length,0)+input.episodes.reduce((n,row)=>n+row.recipe.shots.length*2+row.recipe.shots.reduce((m,shot)=>m+(usesNativeAudio(row.recipe,shot)?0:shot.dialogue_cues.length)*(row.recipe.video.dialogue_route==="postprocess"?2:1),0),0),maximum=root.budget.max_calls;if(maximum!==null&&used+calls>maximum)throw Error("series_original_allowance_insufficient");
   const manifest=await this.files(root).putJson(input.manifest,signal);await this.stages(root).retain("series_environment",environment.parse({schema_version:1,project_id:root.project_id,root_identity:project.root_identity,revision:project.revision,manifest,provider_snapshot_digest:root.provider_snapshot.digest}),signal);
  }
  async publicationOwner(admission:CreationAdmissionV2,workspace:import("@onepix/domain").TaskWorkspaceRecordV1):Promise<import("../task-session/workspace-publication-owner.js").WorkspacePublicationOwner|undefined>{

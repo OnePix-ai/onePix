@@ -1,3 +1,4 @@
+import {compositionPlanningLimits} from "./composition-capacity.js";
 import { z } from "zod";
 import { creationSourceAdoptionOriginSchema } from "./source-adoption.js";
 import {creationFileReferenceOriginSchema} from "./file-reference.js";
@@ -16,7 +17,7 @@ export const compositionRequestSchema = z.object({
   schema_version: z.literal(1), id, parent_operation_id: id, expected_parent_digest: sha256Schema, task_session_id: taskSessionIdSchema,
   work: z.discriminatedUnion("kind", [z.object({ kind: z.literal("existing"), revision }).strict(), z.object({ kind: z.literal("generated_candidate"), document: videoCreationDocumentSchema, checkpoint_digest: sha256Schema }).strict()]),
   variant: compositionVariantSchema, styles: z.array(compositionStylePinSchema).max(65),
-  origins: z.array(z.union([z.object({artifact:creationArtifactRevisionRefSchema,recovered_media:recoveredMedia}).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, producer_operation_id: id, checkpoint_digest: sha256Schema }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, research_import: researchImport }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, workspace_adoption: creationSourceAdoptionOriginSchema }).strict(), z.object({artifact:creationArtifactRevisionRefSchema,file_reference:creationFileReferenceOriginSchema}).strict(), z.object({artifact:creationArtifactRevisionRefSchema,asset_adoption:compositionAssetAdoptionOriginSchema}).strict()])).max(48),
+  origins: z.array(z.union([z.object({artifact:creationArtifactRevisionRefSchema,recovered_media:recoveredMedia}).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, producer_operation_id: id, checkpoint_digest: sha256Schema }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, research_import: researchImport }).strict(), z.object({ artifact: creationArtifactRevisionRefSchema, workspace_adoption: creationSourceAdoptionOriginSchema }).strict(), z.object({artifact:creationArtifactRevisionRefSchema,file_reference:creationFileReferenceOriginSchema}).strict(), z.object({artifact:creationArtifactRevisionRefSchema,asset_adoption:compositionAssetAdoptionOriginSchema}).strict()])).max(compositionPlanningLimits.maxSources),
 }).strict();
 const intended = z.object({ schema_version: z.literal(1), id: artifactRefSchema.shape.id, task_id: taskIdSchema, kind: z.enum(["image", "video", "audio"]), path: relativeArtifactPathSchema }).strict();
 export const compositionSourcePinSchema = z.object({
@@ -30,8 +31,8 @@ export const compositionAdmissionSchema = z.object({
   schema_version: z.literal(1), id, request: compositionRequestSchema, task_id: taskIdSchema, task_session_id: taskSessionIdSchema, scope: resourceScopeSchema,
   parent: z.object({ operation_id: id, admission_digest: sha256Schema, identity_digest: sha256Schema, input_digest: sha256Schema, document_revision: revision, run_created_at: z.iso.datetime(), pipeline_id: z.string().min(1).max(64), pipeline_version: z.string().min(1).max(32) }).strict(),
   document: videoCreationDocumentSchema, document_digest: sha256Schema, output: outputSpecSchema, variant: compositionVariantSchema, styles: z.array(compositionStylePinSchema).max(65),
-  provenance: z.array(z.object({ operation_id: id, admission_digest: sha256Schema, checkpoint_digest: sha256Schema, checkpoint: pipelineCheckpointSchema }).strict()).max(48),
-  sources: z.array(compositionSourcePinSchema).max(48), output_artifact: intended.refine(value => value.kind === "video"),
+  provenance: z.array(z.object({ operation_id: id, admission_digest: sha256Schema, checkpoint_digest: sha256Schema, checkpoint: pipelineCheckpointSchema }).strict()).max(compositionPlanningLimits.maxSources),
+  sources: z.array(compositionSourcePinSchema).max(compositionPlanningLimits.maxSources), output_artifact: intended.refine(value => value.kind === "video"),
 }).strict().superRefine((value, ctx) => {
   if (value.id !== value.request.id || value.task_session_id !== value.request.task_session_id || value.parent.operation_id !== value.request.parent_operation_id || value.parent.admission_digest !== value.request.expected_parent_digest) ctx.addIssue({ code: "custom", message: "composition_admission_identity_mismatch" });
   if (value.output_artifact.task_id !== value.task_id || value.sources.some(pin => pin.intended.task_id !== value.task_id)) ctx.addIssue({ code: "custom", message: "composition_target_task_mismatch" });

@@ -81,11 +81,11 @@ describe("composition planning", () => {
     const raw = input();
     raw.document.timeline.clips = raw.document.timeline.clips.slice(0, 1);
     raw.document.shots = raw.document.shots.slice(0, 1);
-    raw.document.shots[0]!.duration_frames = 7201;
-    raw.document.timeline.clips[0]!.duration_frames = 7201;
-    raw.document.brief.output.duration_frames = 7201;
+    raw.document.shots[0]!.duration_frames = 18001;
+    raw.document.timeline.clips[0]!.duration_frames = 18001;
+    raw.document.brief.output.duration_frames = 18001;
     expect(() => media.planComposition(raw)).toThrow(expect.objectContaining({ code: "LIMIT" }));
-    expect(raw.document.brief.output.duration_frames).toBe(7201);
+    expect(raw.document.brief.output.duration_frames).toBe(18001);
   });
 
   it("enforces the frame limit on the delivered cadence", () => {
@@ -93,10 +93,10 @@ describe("composition planning", () => {
     const document = { ...raw.document, delivery_fps: { numerator: 120, denominator: 1 } };
     document.timeline.clips = document.timeline.clips.slice(0, 1);
     document.shots = document.shots.slice(0, 1);
-    document.shots[0]!.duration_frames = 1800;
-    document.timeline.clips[0]!.duration_frames = 1800;
-    document.brief.output.duration_frames = 1800;
-    expect(media.planComposition({ ...raw, document }).output_spec.duration_frames).toBe(1800);
+    document.shots[0]!.duration_frames = 4500;
+    document.timeline.clips[0]!.duration_frames = 4500;
+    document.brief.output.duration_frames = 4500;
+    expect(media.planComposition({ ...raw, document }).output_spec.duration_frames).toBe(4500);
     document.shots[0]!.duration_frames++;
     document.timeline.clips[0]!.duration_frames++;
     document.brief.output.duration_frames++;

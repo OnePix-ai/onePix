@@ -4,7 +4,7 @@ import {creationDocumentConstraintSchema} from "@onepix/domain";
 // Only contract field names may leave a rejected input. Dictionary keys, values and messages never do.
 const fields=new Set("work asset_preparation style art brand camera layout field manifest visual_intent visual_requirement motion description schema_version kind input bgm execution authoring production_phase speech template template_params text text_selection title video_fps visual mode n_scenes narration_min_words narration_max_words split_mode selection voice_id speed reference_audio workflow_id model_id provider_id profile_id min_prompt_words max_prompt_words runninghub_concurrency music volume animation assets analysis_selection target_duration_seconds intent resource display_name parameters shots id revision locked output fps numerator denominator width height duration_frames duration_tolerance_frames narration visual_kind caption recipe bundle start_frame source_in_frame gain audio_tracks timeline clips characters voice episodes configuration regeneration assessment storyboard_proxy final_generation automatic_repair max_attempts_per_input remedies target_selector layouts instances views start_states end_states initial_states instance_id visible_instance_ids held_instance_ids variant_id axis_id axis layout_id dialogue_cues utterance_id delivery speaker_targets slot silent fallback angle".split(" "));
 const diagnostics=new WeakMap<object,CreationOutputDiagnostic>();
-for(const field of ["video","dialogue_route","speaking_role_id","utterances","route_id","postprocess","lip_sync","role_id","utterance_id","reference_artifact"])fields.add(field);
+for(const field of ["video","audio_mode","dialogue_route","speaking_role_id","utterances","route_id","postprocess","lip_sync","role_id","utterance_id","reference_artifact"])fields.add(field);
 for(const field of ["scripts","context","input_state","digest","outline","required_facts","entity_ids","rule_ids","selected_source_span_ids","max_input_bytes","scene","asset_id","shared_assets","script_slots","expected_changes"])fields.add(field);
 for(const field of ["language","locked_text"])fields.add(field);
 fields.add("video_size");
@@ -37,9 +37,11 @@ function zodDiagnostic(error:z.ZodError,prefix:readonly (string|number)[]):Creat
  })});
 }
 /** The public planning failure stays unchanged; its private finite validation fact survives host normalization. */
-export function executionInputValidationFailure(error:z.ZodError,prefix:readonly (string|number)[]):AgentPlanningFailure{
+export function executionInputValidationFailure(error:z.ZodError,prefix:readonly (string|number)[],production?:CreationOutputDiagnostic["issues"][number]["production"]):AgentPlanningFailure{
  const failure=new AgentPlanningFailure({code:"invalid_model_output",diagnostic:{reason:"model_output_schema_mismatch",schema_version:1,stage:"plan_validation"},retryable:true});
- diagnostics.set(failure,zodDiagnostic(error,prefix));return failure;
+ const fact=zodDiagnostic(error,prefix);
+ diagnostics.set(failure,production ? finiteDiagnostic({...fact,issues:[{...fact.issues[0]!,production},...fact.issues.slice(1)]}) : fact);
+ return failure;
 }
 export function executionInputValidationDiagnostic(error:unknown):CreationOutputDiagnostic|undefined{return typeof error==="object"&&error!==null?diagnostics.get(error):undefined;}
 /** Trusted pre-admission correction facts only; no rejected values, cause, stack or provider response. */

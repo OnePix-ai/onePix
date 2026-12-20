@@ -28,6 +28,18 @@ function presented(time:number):void {
   act(()=>nextFrame?.(0,{mediaTime:time,width:1920,height:1080,presentedFrames:503} as VideoFrameCallbackMetadata));
 }
 
+it("previews a seam on the original master and releases the stop point after manual seeking",()=>{
+ render(<VideoPlayer src="onepix-media://preview/master" label="Footage" seams={[{from:"S1",to:"S2",start_seconds:3,end_seconds:7,frame:120}]}/>);
+ const video=ready(),pause=vi.spyOn(video,"pause").mockImplementation(()=>{}),play=vi.spyOn(video,"play").mockResolvedValue();
+ const select=screen.getByRole("combobox",{name:"Preview a cut"});
+ fireEvent.change(select,{target:{value:"0"}});
+ expect(video.currentTime).toBe(3);expect(play).toHaveBeenCalledOnce();
+ video.currentTime=7;fireEvent.timeUpdate(video);expect(pause).toHaveBeenCalledOnce();
+ fireEvent.change(select,{target:{value:"0"}});
+ fireEvent.change(screen.getByRole("slider",{name:"Seek"}),{target:{value:"9"}});
+ fireEvent.timeUpdate(video);expect(pause).toHaveBeenCalledOnce();
+});
+
 it("localizes the player controls and applies changes to the same video", async()=>{
   const save=vi.fn(); const settings={get:async()=>({ui_language:"zh-CN"}),update:async()=>({})};
   render(<LocaleProvider settings={settings}><VideoPlayer src="onepix-media://preview/clip" label="Footage" onDownload={save}/></LocaleProvider>);

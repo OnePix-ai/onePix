@@ -12,6 +12,13 @@ export function projectDraftDialogueCaption(shot:VideoCreationDocumentV2['shots'
 /** Visual ownership at a measured handoff changes to the incoming sentence. Audio is never retimed. */
 export function captionFramesForShot(shot:DialogueClockV2['shots'][number],placements:readonly DialogueClockV2['placements'][number][]):{utterance_id:string;start_frame:number;duration_frames:number}[]{
  if(new Set(shot.utterance_ids).size!==shot.utterance_ids.length||!Number.isSafeInteger(shot.start_frame)||!Number.isSafeInteger(shot.duration_frames)||shot.start_frame<0||shot.duration_frames<1)throw Error('dialogue_caption_clock_conflict');
+ if(shot.native_audio){
+  // Authored timing, not measured speech. Keep integer boundaries local to the shot.
+  const count=shot.utterance_ids.length;
+  if(placements.length||shot.leading_samples||shot.driving_samples||shot.padding||shot.subtitle_only_utterance_id||count>shot.duration_frames)throw Error('dialogue_caption_clock_conflict');
+  const at=(i:number)=>Math.floor(i*shot.duration_frames/count);
+  return shot.utterance_ids.map((utterance_id,i)=>({utterance_id,start_frame:at(i),duration_frames:at(i+1)-at(i)}));
+ }
  if(shot.subtitle_only_utterance_id){
   if(shot.utterance_ids.length!==1||shot.utterance_ids[0]!==shot.subtitle_only_utterance_id||placements.length||shot.leading_samples||shot.driving_samples||shot.padding)throw Error('dialogue_caption_clock_conflict');
   return [{utterance_id:shot.subtitle_only_utterance_id,start_frame:0,duration_frames:shot.duration_frames}];
@@ -33,7 +40,7 @@ export async function restoreAutomaticDialogueCaption(raw:VideoCreationDocumentV
  const shot=document.shots.find(shot=>shot.id===intent.shot_id),cue=shot?.dialogue_captions?.cues.find(cue=>cue.utterance_id===intent.utterance_id);
  if(!shot?.performance||!cue)throw Error('dialogue_caption_restore_target_missing');
  if(shot.locked.caption)throw Error('dialogue_caption_restore_locked');
- const resolved=resolveShotDialogue(shot.performance,authority.screenplay,authority.characters,authority.mode),measured=await resolveMeasuredShotDialogue(resolved,shot.id,authority.clock,authority.dialogue),timing=authority.clock.shots.find(row=>row.shot_id===shot.id)!;
+ const resolved=resolveShotDialogue(shot.performance,authority.screenplay,authority.characters,authority.clock.shots.find(row=>row.shot_id===shot.id)?.native_audio?'original':authority.mode),measured=await resolveMeasuredShotDialogue(resolved,shot.id,authority.clock,authority.dialogue),timing=authority.clock.shots.find(row=>row.shot_id===shot.id)!;
  if(timing.duration_frames!==shot.duration_frames)throw Error('dialogue_caption_restore_clock_conflict');
  const frames=captionFramesForShot(timing,measured.map(row=>row.placement)),index=resolved.findIndex(row=>row.cue.utterance_id===intent.utterance_id);
  if(index<0)throw Error('dialogue_caption_restore_target_missing');

@@ -1,13 +1,13 @@
 import { inspectDecodedLuminance } from "../planning/visual-quality.js";
 import { captureVerifiedOutput, type VerifiedMediaOutputHook } from "./verified-output.js";
 import { createHash } from "node:crypto";
-import { writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { stat, statfs, writeFile } from "node:fs/promises";
+import { join, relative, sep } from "node:path";
 import { artifactRefSchema, creationDeliveryOutput, relativeArtifactPathSchema } from "@onepix/domain";
 import type { ArtifactStore } from "@onepix/application";
 import { CompositionError, compositionEvidenceSchema, compositionLimits, compositionSampleBoundary, compositionTextEvidenceSchema, type CompositionAudioMixWindow, type CompositionEvidence } from "../contracts/composition.js";
-import { planComposition, type CompositionJob } from "../planning/composition.js";
-import { compositionGraph, compositionVisualStreamSpecifier, mediaFilter, fitFilter, type CompositionInput } from "./composition-graph.js";
+import { compositionPasses, planComposition, type CompositionJob } from "../planning/composition.js";
+import { appendAudioGraph, finalAudioFilter, compositionGraph, compositionVisualStreamSpecifier, mediaFilter, fitFilter, type CompositionInput } from "./composition-graph.js";
 import { boundedCompositionBytes, compositionProcess, inspectCompositionMedia, inspectFrameClock, type CompositionIO } from "./composition-inspection.js";
 import { FfmpegProbeAdapter } from "./probe-adapter.js";
 import { inspectPng } from "./png-inspection.js";
@@ -54,6 +54,77 @@ function measureAudioMix(pcm: Buffer, job: CompositionJob): CompositionAudioMixW
     const rms = Math.min(peak, Math.sqrt(squareSum / (2 * (end_sample - start_sample))));
     return { clip_id: clip.id, start_sample, end_sample, rms, peak, longest_digital_silence_samples };
   });
+}
+
+const pcmInput=(path:string)=>["-f","f32le","-ar","48000","-ac","2","-i",path];
+async function writeGraph(io:CompositionIO,name:string,graph:string) {
+  if(Buffer.byteLength(graph)>compositionLimits.maxGraphBytes)throw new CompositionError("LIMIT",[],"Generated graph exceeds byte capacity");
+  const path=join(io.workspace.work,name+".ffgraph");
+  await writeFile(path,graph,{flag:"wx",mode:0o600});
+  return path;
+}
+
+/** Intermediate stems are unnormalised floats on the full sample clock. Apply
+ * track envelopes once, then limit exactly once after all groups have met. */
+async function mixEpisode(job:CompositionJob, io:CompositionIO, inputs:Map<string,CompositionInput>, batches:string[][]) {
+  const samples=compositionSampleBoundary(job.output_spec.duration_frames,job.output_spec.fps);
+  const encode=async(argv:string[],graph:string,id:string)=>{
+    const recipe=await writeGraph(io,id,graph);
+    const path=await compositionProcess(io,[...argv,"-filter_complex_script",recipe,"-map","[aout]","-vn","-c:a","pcm_f32le","-ar","48000","-ac","2","-f","f32le"],"f32");
+    if((await stat(path)).size!==samples*8)throw new CompositionError("OUTPUT_INVALID",job.audio.map(c=>c.id),"Controlled pre-encode PCM count differs from the authored sample interval");
+    return path;
+  };
+  const stems:string[]=[];
+  for(const [index,batch] of batches.entries()){
+    const indexes=new Map(batch.map((id,i)=>[id,i]));
+    const graph:string[]=[];
+    appendAudioGraph({...job,audio:job.audio.filter(clip=>indexes.has(clip.source_id))},indexes,graph,batches.length===1);
+    const argv=batch.flatMap(id=>{
+      const path=inputs.get(id)?.audio_path;
+      if(!path)throw new CompositionError("MISSING_CONTENT",[id],"Missing decoded audio input");
+      return pcmInput(path);
+    });
+    stems.push(await encode(argv,graph.join(";\n"),"composition-audio-"+index));
+  }
+  const path=stems.length===1?stems[0]!:await encode(stems.flatMap(pcmInput),
+    stems.map((_,i)=>"["+i+":a:0]").join("")+"amix=inputs="+stems.length+":normalize=0:dropout_transition=0,"+finalAudioFilter+",atrim=end_sample="+samples+",asetpts=PTS-STARTPTS[aout]","composition-mix");
+  const pcm=await boundedCompositionBytes(path);
+  return {path,samples,digest:hash(pcm),mixWindows:measureAudioMix(pcm,job)};
+}
+
+async function renderEpisode(job:CompositionJob,io:CompositionIO,inputs:Map<string,CompositionInput>,rasters:Map<string,string>,
+  ranges:ReturnType<typeof compositionPasses>["video"],audioPath:string|undefined,movieClock:string) {
+  const delivery=creationDeliveryOutput(job.document);
+  const clock=job.output_spec.fps;
+  const timeout=Math.max(120_000,Math.ceil(delivery.duration_frames*delivery.fps.denominator/delivery.fps.numerator*2000));
+  const codec=["-c:v","libx264","-preset","medium","-crf","18","-pix_fmt","yuv420p"];
+  const mux=["-fps_mode","passthrough","-video_track_timescale",String(delivery.fps.numerator),"-movie_timescale",movieClock,"-movflags","+faststart"];
+  const audio=audioPath?pcmInput(audioPath):[];
+  const audioMap=(index:number)=>audioPath?["-map",index+":a:0","-c:a","aac","-ar","48000","-ac","2"]:["-an"];
+  const files:string[]=[];
+  let totalBytes=0;
+  for(const [index,range] of ranges.entries()){
+    io.context.signal.throwIfAborted();
+    const built=compositionGraph({...job,audio:[]},inputs,rasters,ranges.length>1?range:undefined);
+    const graph=await writeGraph(io,"composition-"+index,built.graph);
+    const filters=["-filter_complex_script",graph,"-map","[vout]"];
+    if(ranges.length===1)return compositionProcess(io,[...built.argv,...audio,...filters,...audioMap(built.inputCount),...codec,...mux],"mp4",timeout);
+    // Disable B frames so the concat demuxer can copy every GOP with zero DTS offset.
+    const part=await compositionProcess(io,[...built.argv,...filters,"-an",...codec,"-bf","0","-fps_mode","passthrough",
+      "-video_track_timescale",String(clock.numerator),"-movie_timescale",movieTimescale(clock,job.work.id)],"mp4",timeout);
+    totalBytes+=(await stat(part)).size;
+    if(totalBytes>mediaLimits.downloadBytes)throw new CompositionError("LIMIT",range.clip_ids,"Intermediate video exceeds episode byte budget");
+    const name=relative(io.workspace.root,part).split(sep).join("/");
+    if(!/^candidate-[a-f0-9-]+\/output\.mp4$/u.test(name))throw new CompositionError("INVALID",range.clip_ids,"Unexpected render part path");
+    files.push("file "+name);
+  }
+  const manifest=join(io.workspace.root,"video.ffconcat");
+  await writeFile(manifest,files.join("\n")+"\n",{flag:"wx",mode:0o600});
+  // Convert cadence once on the full clock. Identical delivery clocks only remux.
+  const {fps,duration_frames}=delivery;
+  const output=fps.numerator*clock.denominator===clock.numerator*fps.denominator?["-c:v","copy"]:
+    ["-vf","setpts=N*"+clock.denominator+"/("+clock.numerator+"*TB),fps=fps="+fps.numerator+"/"+fps.denominator+":start_time=0:round=up:eof_action=pass,trim=end_frame="+duration_frames,...codec];
+  return compositionProcess(io,["-f","concat","-safe","1","-i",manifest,...audio,"-map","0:v:0",...audioMap(1),...output,...mux],"mp4",timeout);
 }
 
 export async function executeComposition(job: CompositionJob, io: CompositionIO, store: ArtifactStore, hook?: VerifiedMediaOutputHook) {
@@ -137,28 +208,15 @@ export async function executeComposition(job: CompositionJob, io: CompositionIO,
     motion.push({ shot_id: shot.id, clip_ids: clips.map(clip => clip.id), compared_frames: shot.duration_frames, sample_width: 64, sample_height: 64, max_mean_difference: max, threshold: 0.5, moving });
     if (!moving) throw new CompositionError("MOTION_UNFULFILLED", clips.map(clip => clip.id), "Required movement is absent in fitted decoded shot media before overlays and transitions");
   }
-  const built = compositionGraph(job, inputs, rasters);
-  if (Buffer.byteLength(built.graph) + Buffer.byteLength(built.audioGraph) > compositionLimits.maxGraphBytes) throw new CompositionError("LIMIT", job.clips.map(clip => clip.id), "Generated graph exceeds byte capacity");
-  const graphPath = join(io.workspace.work, "composition.ffgraph");
-  await writeFile(graphPath, built.graph, { flag: "wx", mode: 0o600 });
-  let controlledAudio: { path: string; samples: number; digest: string; mixWindows: CompositionAudioMixWindow[] } | undefined;
-  if (job.audio.length) {
-    const audioGraphPath = join(io.workspace.work, "composition-audio.ffgraph");
-    await writeFile(audioGraphPath, built.audioGraph, { flag: "wx", mode: 0o600 });
-    const path = await compositionProcess(io, [...built.audioArgv, "-filter_complex_script", audioGraphPath, "-map", "[aout]", "-vn", "-c:a", "pcm_f32le", "-ar", "48000", "-ac", "2", "-f", "f32le"], "f32");
-    const pcm = await boundedCompositionBytes(path);
-    const samples = compositionSampleBoundary(job.output_spec.duration_frames, job.output_spec.fps);
-    if (pcm.length !== samples * 8) throw new CompositionError("OUTPUT_INVALID", job.audio.map(clip => clip.id), "Controlled pre-encode PCM count differs from the authored sample interval");
-    controlledAudio = { path, samples, digest: hash(pcm), mixWindows: measureAudioMix(pcm, job) };
+  const plan=compositionPasses(job);
+  if(plan.video.length>1||plan.premix.length>1){
+    const space=await statfs(io.workspace.root,{bigint:true});
+    const pcm=compositionSampleBoundary(plan.frames,job.output_spec.fps)*8;
+    const needed=pcm*(plan.premix.length+2)+mediaLimits.downloadBytes*(plan.video.length>1?2:1);
+    if(space.bavail*space.bsize<BigInt(needed))throw new CompositionError("LIMIT",[job.work.id],"Insufficient disk space for episode assembly");
   }
-  // The graph already supplies the finite exact video interval. A -frames:v
-  // output limit can stop the transcode before the final AAC packet is drained.
-  const argv = [...built.argv, ...(controlledAudio ? ["-f", "f32le", "-ar", "48000", "-ac", "2", "-i", controlledAudio.path] : []), "-filter_complex_script", graphPath, "-map", "[vout]", ...(controlledAudio ? ["-map", `${built.inputCount}:a:0`, "-c:a", "aac", "-ar", "48000", "-ac", "2"] : ["-an"]),
-    "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p", "-fps_mode", "passthrough", "-video_track_timescale", String(delivery.fps.numerator), "-movie_timescale", movieClock, "-movflags", "+faststart"];
-  // The published owner still caps the whole operation. Give the final encode
-  // time proportional to this verified timeline on slower desktop machines.
-  const seconds = delivery.duration_frames * delivery.fps.denominator / delivery.fps.numerator;
-  const path = await compositionProcess(io, argv, "mp4", Math.max(120_000, Math.ceil(seconds * 2_000)));
+  const controlledAudio=job.audio.length?await mixEpisode(job,io,inputs,plan.premix):undefined;
+  const path=await renderEpisode(job,io,inputs,rasters,plan.video,controlledAudio?.path,movieClock);
   const inspection = await new FfmpegProbeAdapter(io.runner).inspect(path, { correlationId: io.context.correlationId, cwd: io.workspace.work, signal: io.context.signal, countFrames: true });
   const video = inspection.probe.streams.find(stream => stream.codec_type === "video"); const audioStreams = inspection.probe.streams.filter(stream => stream.codec_type === "audio");
   const { fps, duration_frames, width, height } = delivery;
