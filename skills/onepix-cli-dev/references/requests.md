@@ -2,6 +2,16 @@
 
 The launcher takes one JSON request file per command. `capabilities`, `projects`, `tasks`, `asset-scopes` and `production-catalog` can run without a file. `validate <command> [request.json]` checks the command envelope. Use `preflight` for installed production requirements.
 
+## Model Studio partner video
+
+Use the Beijing workspace under `dashscope` with its matching API key. Enable the model in Model Studio first. Copy the case-sensitive ID with its namespace from `production-catalog` (section `models`). For `image-to-video` v1.0.0 use input schema 2 with `images: []`, `media` in prompt order and the catalog's exact selection. Use `media: []` for prompt-only requests. Each media entry uses a supported `kind` and a task resource or a provider-readable URL. Local inputs are staged in temporary Model Studio storage. Check upload flags and preflight before submitting.
+
+- Kling 3 accepts 3–15 seconds. Turbo accepts a first frame only. For Kling Omni use `first_clip` to edit and `reference_video` for motion. Kling 3 Omni reference video limits output to 10 seconds and disallows generated audio. Kling 4 accepts 3–30 seconds and ordered `middle_frame` entries. Only Kling 4 Omni can freely mix keyframes, references and an edit clip.
+- `MiniMax/MiniMax-H3` accepts 4–15 seconds at `768P` or `2K`. Keep first/last frames separate from image, video and audio references.
+- Select PixVerse V7 by input mode (`t2v`, `it2v`, `r2v`) for 3–60 seconds. Vidu Q4 Preview takes one first frame or 1–15 reference images on separate models for 3–16 seconds.
+
+Use `parameters.negative_prompt` on Kling 3 and 3 Omni. PixVerse V7 and Vidu Q4 Preview accept `parameters.seed` from 0 through 2147483647. Set `parameters.duration` in seconds and choose `resolution` and `ratio` from the selected model schema. After acceptance, use `recover-download` for a failed download to avoid submitting another generation.
+
 ## Model Studio speech and transcription
 
 Use `production-catalog` with `section: "models"` to find available selections for the configured workspace. Direct Model Studio uses `provider_id: "dashscope"` and a regional workspace URL. Token Plan has a separate profile even when the model ID matches.

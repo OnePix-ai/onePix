@@ -833,7 +833,7 @@ export function ProviderProfileCard({
                 autoComplete="off"
                 maxLength={64}
                 onChange={(event) => updateAlias(event.currentTarget.value)}
-                value={alias}
+                value={profile.template_id === "alibaba-qwen" && alias === profile.alias ? profileLabel : alias}
               />
             </label>
             {isEdgeSpeech(profile) ? (

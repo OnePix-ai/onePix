@@ -8,6 +8,8 @@ import type {
 import {
   defaultTaskCreationDraft,
   happyWanDefaults,
+  bailianPartnerVideo,
+  validPartnerPrompt,
   isDashScopeWan3Selection,
   isHappyWanPrimeSelection,
   isValidVideoSourceCombination,
@@ -107,11 +109,12 @@ export function ImageToVideoForm({
   const wan3 = selection !== undefined && isDashScopeWan3Selection(selection);
   const entry = capabilities.find(item => selection && providerOptionKey(item.selection) === providerOptionKey(selection));
   const roles = entry?.media_roles ?? (happyWan && selection ? videoSourceRolesForSelection(selection) : []);
-  const ordered = roles.length > 0;
+  const partner = selection && bailianPartnerVideo(selection);
+  const ordered = roles.length > 0 || !!partner;
   const localVideo = entry?.local_video_upload === true;
   const localAudio = !wan3 || entry?.local_audio_upload === true;
   useEffect(() => { onLocalVideoChange?.(localVideo); return () => onLocalVideoChange?.(false); }, [localVideo,onLocalVideoChange]);
-  const legacyImages = !happyWan && !wan3 && (!ordered || selection && isValidVideoSourceCombination(selection, ["first_frame"], {}));
+  const legacyImages = !partner && !happyWan && !wan3 && (!ordered || selection && isValidVideoSourceCombination(selection, ["first_frame"], {}));
   const parameters = useMemo(() => {
     const preset = selection && initialConfiguration ? resolveTaskCreationParameters({
       configured: initialConfiguration.selection, current: selection, parameters: initialConfiguration.parameters,
@@ -122,7 +125,7 @@ export function ImageToVideoForm({
   const changeSelection = useCallback((next: CapabilitySelection | undefined) => {
     importGeneration.current += 1;
     setSelection(next);
-    if (next && (isHappyWanSelection(next) || isDashScopeWan3Selection(next) || videoSourceRolesForSelection(next).length &&
+    if (next && (bailianPartnerVideo(next) || isHappyWanSelection(next) || isDashScopeWan3Selection(next) || videoSourceRolesForSelection(next).length &&
         !isValidVideoSourceCombination(next, ["first_frame"], {}))) setImages([]);
     setSources([]);
     setMediaRole("first_frame");
@@ -300,7 +303,7 @@ export function ImageToVideoForm({
       setError("tasks.motion.error.required");
       return;
     }
-    if (!prompt.trim() && (!(happyWan || wan3) || !sources.length)) {
+    if (!prompt.trim() && !(partner && validPartnerPrompt(partner, prompt, sources.length)) && (!(happyWan || wan3) || !sources.length)) {
       setError(happyWan || wan3 ? "tasks.happywan.input" : "tasks.motion.error.prompt");
       return;
     }
@@ -408,7 +411,7 @@ export function ImageToVideoForm({
           value={selection}
         />
       </div>
-      {ordered && !images.length && parameters && selection && <MotionMediaControls key={providerOptionKey(selection)} happyWan={happyWan} wan3={wan3} localAudio={localAudio} prime={isHappyWanPrimeSelection(selection)} modelName={selection.model_id === "happywan" ? "HappyWan" : selection.model_id}
+      {ordered && !images.length && parameters && selection && <MotionMediaControls key={providerOptionKey(selection)} happyWan={happyWan} partner={partner} wan3={wan3} localAudio={localAudio} prime={isHappyWanPrimeSelection(selection)} modelName={selection.model_id === "happywan" ? "HappyWan" : selection.model_id}
         mediaRoles={roles} options={entry?.parameter_options} httpsOnly={selection.provider_id.startsWith("volcengine-")} allowOss={selection.provider_id === "dashscope" || happyWan}
         disabled={controlsDisabled || !preparedTaskId}
         sources={sources} onSources={setSources} parameters={parameters} onParameters={setParameterOverrides}

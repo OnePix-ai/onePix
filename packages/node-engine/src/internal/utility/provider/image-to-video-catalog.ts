@@ -1,4 +1,4 @@
-import { isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, videoSourceImportPolicy, videoSourceImportPurpose } from "@onepix/domain";
+import { bailianPartnerVideo, bailianPartnerInput, supportsOrderedVideoSources, isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, videoSourceImportPolicy, videoSourceImportPurpose } from "@onepix/domain";
 import {
   imageToVideoCapabilityEntrySchema,
   type ImageToVideoCapabilityEntry,
@@ -56,7 +56,7 @@ export function createImageToVideoCapabilityCatalog(
       throw error;
     }
     const expectedRoles = videoSourceRolesForSelection(selection);
-    const orderedMedia = expectedRoles.length > 0 && expectedRoles.every(role => role === "file" || role === "link" || roles.includes(role));
+    const orderedMedia = supportsOrderedVideoSources(selection) && expectedRoles.every(role => role === "file" || role === "link" || roles.includes(role));
     if (!orderedMedia && !isFirstFrameImageToVideoRoles(roles)) {
       if (!roles.includes("first_frame")) continue;
       // Mixed input roles are usable only when the provider declares a route
@@ -69,14 +69,18 @@ export function createImageToVideoCapabilityCatalog(
       )) continue;
     }
     const profile = registry.snapshot.profiles.find(item => item.profile_id === profile_id);
-    const nativeUpload = (isHappyWanSelection(selection) || isDashScopeWan3Selection(selection)) && model.provider_id === "dashscope" && profile?.endpoint.kind === "https" &&
-      supportsHappyWanLocalUpload(profile.endpoint.origin);
+    const partner = bailianPartnerVideo(selection);
+    const nativeUpload = (!!partner || isHappyWanSelection(selection) || isDashScopeWan3Selection(selection)) &&
+      model.provider_id === "dashscope" && profile?.endpoint.kind === "https" && supportsHappyWanLocalUpload(profile.endpoint.origin);
+    const localVideo = partner ? partner.videos > 0 && nativeUpload : nativeUpload || temporaryVideoHostingEnabled;
+    const purpose = videoSourceImportPurpose(selection, "video");
+    const localLimit = partner ? bailianPartnerInput(partner, "video") : purpose ? videoSourceImportPolicy(purpose, "video") : undefined;
     entries.push(parseEntry({
       ...(orderedMedia ? {
         media_roles: expectedRoles,
-        ...(isDashScopeWan3Selection(selection) ? {local_audio_upload: nativeUpload} : {}),
-        local_video_upload: nativeUpload || temporaryVideoHostingEnabled,
-        ...(nativeUpload || temporaryVideoHostingEnabled ? {local_video_max_bytes: videoSourceImportPolicy(videoSourceImportPurpose(selection, "video")!, "video")!.maxBytes} : {}),
+        ...(isDashScopeWan3Selection(selection) || partner?.audioTracks ? {local_audio_upload: nativeUpload} : {}),
+        local_video_upload: localVideo,
+        ...(localVideo && localLimit ? {local_video_max_bytes: localLimit.maxBytes} : {}),
         ...(!isHappyWanSelection(selection) ? {parameter_options: videoParameterOptions(model.parameter_schema)} : {}),
       } : {}),
       display_name: `${model.model_id} (${alias})`,

@@ -1,4 +1,4 @@
-import { videoGenerationSourceMediaSchema } from "@onepix/domain";
+import { bailianPartnerVideo, videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { generationCapabilitySelectionSchema } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -20,7 +20,7 @@ export const imageToVideoCapabilityEntrySchema = z.object({
   local_audio_upload: z.boolean().optional(),
   local_video_upload: z.boolean().optional(),
   local_video_max_bytes: z.number().int().positive().optional(),
-  media_roles: z.array(videoGenerationSourceMediaSchema.options[1].shape.kind).nonempty().optional(),
+  media_roles: z.array(videoGenerationSourceMediaSchema.options[1].shape.kind).optional(),
   parameter_options: z.object({
     duration: z.array(z.number().int()).max(90).optional(),
     ratio: z.array(z.string().max(24)).max(16).optional(),
@@ -34,6 +34,9 @@ export const imageToVideoCapabilityEntrySchema = z.object({
   selection: generationCapabilitySelectionSchema,
   source: z.enum(["direct", "workflow"]),
 }).strict().superRefine((value, context) => {
+  if (value.media_roles?.length === 0 && bailianPartnerVideo(value.selection)?.roles.length !== 0) {
+    context.addIssue({code:"custom", path:["media_roles"], message:"Expected media roles for this route"});
+  }
   const hasWorkflow = value.selection.workflow_id !== undefined;
   if ((value.source === "workflow") !== hasWorkflow) {
     context.addIssue({

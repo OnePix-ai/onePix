@@ -48,6 +48,26 @@ describe("saved built-in provider editability", () => {
       templateById: providerTemplateById,
     });
 
+  it("can save a case-sensitive partner ID and clears the default on leaving Beijing", async () => {
+    const template_id="dashscope-media";
+    const base=createProfileFromTemplate({alias:"Bailian",profile_id:PROFILE_ID,template_id});
+    const profile={...base,enabled:true,credential_ref:`credential_${"a".repeat(26)}` as const,
+      endpoint:{kind:"https" as const,origin:"https://ws-prod.cn-beijing.maas.aliyuncs.com",proxy:null}};
+    const file=createAtomicFileAdapter(root,"providers.json");
+    await file.writeAtomic(new TextEncoder().encode(JSON.stringify({schema_version:6,revision:1,defaults:{},agent_defaults:{},profiles:[profile]})));
+    const service=await open(true);
+    const template=providerTemplateById(template_id);
+    const choices=globalModelChoices([sanitizeProviderProfileForRenderer(profile,template)],[template],"video");
+    const model_id="MiniMax/MiniMax-H3";
+    expect(choices.map(row=>row.selection.model_id)).toContain(model_id);
+    const prepared=await service.prepareSetDefault({model_id,profile_id:PROFILE_ID,capability:"video"});
+    await service.commitPrepared(prepared.prepared_settings_id);
+    expect((await open(true)).current().defaults.video?.model_id).toBe(model_id);
+    const change=await service.prepareUpdate({profile_id:PROFILE_ID,endpoint:{origin:"https://ws-prod.ap-southeast-1.maas.aliyuncs.com"}});
+    await service.commitPrepared(change.prepared_settings_id);
+    expect(service.current().defaults.video).toBeUndefined();
+  });
+
   it.each([
     ["dashscope-media", "https://dashscope.aliyuncs.com", []],
     ["dashscope-media", "https://ws-test.cn-beijing.maas.aliyuncs.com", ["happywan", "happywan-prime"]],

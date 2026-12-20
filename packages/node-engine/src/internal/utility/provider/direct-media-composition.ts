@@ -298,6 +298,9 @@ function createRegistration(
       }
       return createDashScopeRegistration(profile, bindings, {
         ...videoUpload,
+        partnerMaterializer: origins => dependencies.createMaterializer({
+          ...profile, result_origins: [...new Set([...profile.result_origins, ...origins])],
+        }, policyId),
         clock: dependencies.clock,
         http: dependencies.media,
         ...(input.speech === undefined ? {} : { speech: input.speech }),

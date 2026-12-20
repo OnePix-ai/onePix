@@ -641,6 +641,95 @@ describe("Bailian workspace video generation", () => {
     return { selected, selectedBinding, selectedProfile };
   }
 
+  it.each([
+    ["kling/kling-v3-turbo-video-generation", ["first_frame"], ["first_frame"], { mode: "std" }],
+    ["kling/kling-v3-video-generation", [], [], { mode: "std", aspect_ratio: "16:9", audio: false }],
+    ["kling/kling-v3-omni-video-generation", ["first_clip","reference_image"], ["base","refer"], {mode:"std",audio:false}],
+    ["kling/kling-v4-video-generation", ["middle_frame","last_frame"], ["middle_frame","last_frame"], {mode:"std"}],
+    ["kling/kling-v4-omni-reference-video-generation", ["first_frame","reference_image","reference_video"], ["first_frame","refer","feature"], {mode:"std",aspect_ratio:"16:9"}],
+    ["MiniMax/MiniMax-H3", ["reference_image","reference_audio","reference_video"], ["image_url","driving_audio","feature"], {resolution:"768P",ratio:"16:9"}],
+    ["pixverse/pixverse-v7-t2v", [], [], {resolution:"720P",aspect_ratio:"16:9",audio:false}],
+    ["pixverse/pixverse-v7-it2v", ["first_frame"], ["image_url"], {resolution:"720P",audio:false}],
+    ["pixverse/pixverse-v7-r2v", ["reference_audio","reference_video","reference_image"], ["audio_url","video_url","image_url"], {resolution:"720P",aspect_ratio:"16:9",audio:false}],
+    ["vidu/viduq4-preview_img2video", ["first_frame"], ["image"], {resolution:"720P"}],
+    ["vidu/viduq4-preview_reference2video", ["reference_image"], ["image"], {resolution:"720P",size:"1280*720"}],
+  ] as const)("submits and polls Beijing partner model %s", async (id, roles, types, expected) => {
+    const config = workspace(id);
+    const http = new ScriptedHttp(accepted(), succeeded());
+    const { adapter } = adapterFor(config.selected, http, config);
+    const media = roles.map((kind, i) => ({ kind, url: "https://example.test/asset-" + i }));
+    await adapter.generate(request(config.selected, { ...(media.length && { source_media: media }), parameters:{} }), new AbortController().signal);
+    expect(config.selectedBinding.directVideo).toBeDefined();
+    expect(http.requests[0]).toMatchObject({origin, method:"POST", path:"/api/v1/services/aigc/video-generation/video-synthesis"});
+    expect(http.requests[0]?.json).toEqual({
+      model: id, input: {prompt:"motion", ...(types.length && {media: types.map((type,i) => ({type, url:media[i]!.url}))})},
+      parameters: {...expected, watermark:false, ...(roles.some(r=>r==="first_clip") ? {} : {duration:5})},
+    });
+    expect(http.requests[1]).toMatchObject({origin, method:"GET",path:"/api/v1/tasks/task-video-1"});
+    expect(() => adapterFor(config.selected, http, workspace(id,"https://ws-demo.ap-southeast-1.maas.aliyuncs.com"))).toThrow();
+  });
+
+  it.each([true, false])("selects the requested Kling output when watermark is %s", async watermark => {
+    const config = workspace("kling/kling-v4-video-generation");
+    const video_url = "https://v4-fdl.kechuangai.com/video.mp4";
+    const watermark_video_url = "https://v4-fdl.kechuangai.com/marked.mp4";
+    const http = new ScriptedHttp(accepted(), reply({
+      request_id: "request-video-1",
+      output: { task_id: "task-video-1", task_status: "SUCCEEDED", video_url, watermark_video_url },
+    }));
+    const { adapter, materializer } = adapterFor(config.selected, http, config);
+    await adapter.generate(request(config.selected, {parameters:{watermark}}), new AbortController().signal);
+    expect(materializer.requests[0]?.source).toEqual({kind:"url", url: watermark ? watermark_video_url : video_url});
+  });
+
+  it("forwards a zero seed to Vidu Q4", async () => {
+    const config = workspace("vidu/viduq4-preview_img2video");
+    const http = new ScriptedHttp(accepted(), succeeded());
+    const { adapter } = adapterFor(config.selected, http, config);
+    await adapter.generate(request(config.selected, {
+      source_media: [{kind:"first_frame", url:"https://example.test/start.png"}], parameters: {seed:0},
+    }), new AbortController().signal);
+    expect(http.requests[0]?.json).toMatchObject({parameters:{seed:0}});
+  });
+
+  it.each([
+    ["kling/kling-v3-turbo-video-generation", ["last_frame"], {}],
+    ["kling/kling-v3-turbo-video-generation", [], {resolution:"4K"}],
+    ["kling/kling-v3-omni-video-generation", ["reference_video"], {audio:true}],
+    ["kling/kling-v3-omni-video-generation", ["reference_video"], {duration:11}],
+    ["kling/kling-v4-omni-reference-video-generation", Array(11).fill("reference_image"), {}],
+    ["MiniMax/MiniMax-H3", ["first_frame","reference_video"], {}],
+    ["MiniMax/MiniMax-H3", [], {ratio:"adaptive"}],
+    ["MiniMax/MiniMax-H3", [], {duration:3}],
+    ["pixverse/pixverse-v7-t2v", ["first_frame"], {}],
+    ["pixverse/pixverse-v7-r2v", [], {}],
+    ["vidu/viduq4-preview_img2video", [], {}],
+    ["vidu/viduq4-preview_reference2video", Array(16).fill("reference_image"), {}],
+  ] as const)("rejects incompatible %s inputs before uploading or billing", async (id, roles, parameters) => {
+    const config = workspace(id);
+    const http = new ScriptedHttp();
+    const {adapter} = adapterFor(config.selected,http,config);
+    const media = roles.map((kind, index) => ({kind,url:"https://example.org/" + index}));
+    const invalid = { ...request(config.selected), ...(media.length && {source_media:media}), parameters };
+    await failure(adapter.generate(invalid as ReturnType<typeof request>, new AbortController().signal),"CONFIG_INVALID");
+    expect(http.requests).toHaveLength(0);
+  });
+
+  it("uploads local MiniMax inputs only to the workspace temporary store", async () => {
+    const config = workspace("MiniMax/MiniMax-H3");
+    const policy = () => reply({data:{upload_dir:"dashscope-instant/test", upload_host:"https://dashscope-file-test.oss-cn-beijing.aliyuncs.com",
+      policy:"policy", signature:"signature", oss_access_key_id:"access", max_file_size_mb:100,
+      x_oss_object_acl:"private",x_oss_forbid_overwrite:"true"}});
+    const http = new ScriptedHttp(policy(),reply({}),policy(),reply({}),policy(),reply({}),accepted(),succeeded());
+    const {adapter} = adapterFor(config.selected,http,{...config,disableTemporaryVideo:true});
+    await adapter.generate(request(config.selected,{inputs:[input("reference_image","i"),input("reference_video","v"),input("reference_audio","a")]}),new AbortController().signal);
+    expect(http.requests[0]).toMatchObject({path:"/api/v1/uploads",query:{model:"MiniMax/MiniMax-H3"}});
+    expect(http.requests[6]).toMatchObject({headers:{"x-dashscope-ossresourceresolve":"enable"},json:{input:{media:[
+      {type:"image_url",url:expect.stringMatching(/^oss:/u)}, {type:"feature",url:expect.stringMatching(/^oss:/u)},
+      {type:"driving_audio",url:expect.stringMatching(/^oss:/u)},
+    ]}}});
+  });
+
   it.each(["wan3.0-video", "wan3.0-video-prime"])("binds and executes %s on a regional workspace", async id => {
     const config = workspace(id);
     const { selected, selectedBinding } = config;

@@ -79,6 +79,40 @@ function renderBailianMotion(model_id: string, media_roles: string[]) {
   return start;
 }
 
+it("sends a Kling 4 middle frame through the ordered motion form", async () => {
+  const start = renderBailianMotion("kling/kling-v4-video-generation", ["first_frame","middle_frame","last_frame"]);
+  fireEvent.change(await screen.findByLabelText("Input role"),{target:{value:"middle_frame"}});
+  fireEvent.change(screen.getByLabelText("Media URL"),{target:{value:"https://example.org/middle.png"}});
+  fireEvent.click(screen.getByRole("button",{name:"Add URL"}));
+  fireEvent.click(screen.getByRole("button",{name:"Create"}));
+  await waitFor(()=>expect(start).toHaveBeenCalledWith("task_motion",expect.objectContaining({input:expect.objectContaining({
+    prompt:"",images:[],media:[{kind:"middle_frame",url:"https://example.org/middle.png"}],
+  })})));
+});
+
+it("offers a negative prompt on Kling 3", async () => {
+  const start = renderBailianMotion("kling/kling-v3-video-generation", ["first_frame", "last_frame"]);
+  fireEvent.change(await screen.findByRole("textbox", {name:/motion prompt/i}), {target:{value:"A sunset"}});
+  fireEvent.change(screen.getByLabelText("Negative prompt"), {target:{value:"blur"}});
+  expect(screen.queryByLabelText("Seed")).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"Create"}));
+  await waitFor(() => expect(start).toHaveBeenCalledWith("task_motion", expect.objectContaining({
+    input:expect.objectContaining({parameters:{negative_prompt:"blur"}}),
+  })));
+});
+
+it("allows prompt-only PixVerse without displaying file or URL inputs", async () => {
+  const start = renderBailianMotion("pixverse/pixverse-v7-t2v", []);
+  fireEvent.change(await screen.findByRole("textbox",{name:/motion prompt/i}),{target:{value:"A sunrise"}});
+  expect(screen.queryByLabelText("Media URL")).toBeNull();
+  expect(screen.queryByLabelText("Input role")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Seed"), {target:{value:"0"}});
+  fireEvent.click(screen.getByRole("button",{name:"Create"}));
+  await waitFor(()=>expect(start).toHaveBeenCalledWith("task_motion",expect.objectContaining({input:expect.objectContaining({
+    prompt:"A sunrise",images:[],media:[],parameters:{seed:0},
+  })})));
+});
+
 it("accepts a Wan 3 webpage without forcing a prompt or offering a local file", async () => {
   const start = renderBailianMotion("wan3.0-video", ["first_frame","link","file"]);
   fireEvent.change(await screen.findByLabelText("Input role"), {target:{value:"link"}});

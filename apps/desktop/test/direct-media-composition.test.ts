@@ -64,6 +64,29 @@ const LIMITS = {
 } as const;
 
 describe("Utility direct-media composition", () => {
+  it("scopes partner download origins to the resolved Beijing model", () => {
+    const base = createProfileFromTemplate({alias:"Bailian",profile_id:PROFILE_ID,template_id:"dashscope-media"});
+    const snapshot = providerSnapshot({...base,enabled:true,credential_ref:CREDENTIAL_REF,
+      endpoint:{kind:"https",origin:"https://ws-prod.cn-beijing.maas.aliyuncs.com",proxy:null}}, 91);
+    const profile = snapshot.profiles[0]!;
+    const observed: string[][] = [];
+    const composition = compositionFixture(undefined, p => { observed.push([...p.result_origins]); return materializer(); });
+    const http = { request: vi.fn() } as unknown as ProviderHttpTransport;
+    const concurrency = new ProviderConcurrencyRegistry(providerClock());
+    const registration = composition.createRegistration({profile,snapshot,concurrency,http});
+    for (const [id, extra] of [
+      ["kling/kling-v4-video-generation",["https://v2-fdl.kechuangai.com","https://v4-fdl.kechuangai.com"]],
+      ["pixverse/pixverse-v7-t2v",["https://media.pixverseai.cn"]],
+      ["vidu/viduq4-preview_img2video",["https://prod-ss-vidu.s3.cn-northwest-1.amazonaws.com.cn"]],
+    ] as const) {
+      registration.createVideo!(profile.models.find(row=>row.model_id===id)!,{profile,concurrency,http,snapshot_id:snapshot.snapshot_id});
+      expect(observed.at(-1)).toEqual([...profile.result_origins,...extra]);
+    }
+    expect(observed[0]).toEqual(base.result_origins);
+    expect(profile.result_origins).toEqual(base.result_origins);
+    expect(http.request).not.toHaveBeenCalled();
+  });
+
   it.each(["mixed", "audio-only"])("routes Bailian audio through %s profiles for desktop and Agent", async mode => {
     const base = createProfileFromTemplate({ alias: "Bailian", profile_id: PROFILE_ID, template_id: "dashscope-media" });
     const origin = "https://ws-audio.cn-beijing.maas.aliyuncs.com";
@@ -858,11 +881,12 @@ describe("Utility direct-media composition", () => {
 
 function compositionFixture(
   discoverForTaskSnapshot = async () => undefined,
+  createMaterializer: (profile: SafeProviderProfileV4) => DirectMediaResultMaterializer = () => materializer(),
 ) {
   return createUtilityDirectMediaComposition({
     bindings: bindingStore(),
     clock: providerClock(),
-    createMaterializer: () => materializer(),
+    createMaterializer,
     media: { async request() { throw new Error("unexpected HTTP"); } },
     observations: {
       async observeFailure() {

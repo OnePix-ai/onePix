@@ -116,6 +116,7 @@ export interface AsyncDirectMediaRequest<Result> {
 export const directMediaInputRoleSchema = z.enum([
   "reference_image",
   "first_frame",
+  "middle_frame",
   "last_frame",
   "first_clip",
   "reference_video",

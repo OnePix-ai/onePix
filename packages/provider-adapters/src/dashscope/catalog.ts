@@ -1,3 +1,5 @@
+import { bailianPartnerVideoIds } from "@onepix/domain";
+import { partnerForId } from "./partner-video.js";
 import { happyWanInputRoles } from "./happywan.js";
 import { dashScopeSpeechModels } from "./speech.js";
 import type { ModelDescriptor, VideoGenerationRequest } from "@onepix/model-ports";
@@ -15,6 +17,7 @@ const ADAPTER = Object.freeze({ id: "dashscope-media", version: "1.0.0" });
 const MANAGED_MODEL_VERSION = "provider-managed";
 
 type DashScopeVideoProtocol =
+  | "dashscope-video-partner"
   | "dashscope-video-wan3"
   | "dashscope-video-happywan"
   | "dashscope-video-edit"
@@ -66,7 +69,10 @@ export function dashScopeVideoProtocol(modelId: string): {
       protocol: "dashscope-video-edit",
       version: "2026-01-01",
     };
-    default: return undefined;
+    default: {
+      const spec = partnerForId(modelId);
+      return spec && { inputRoles: spec.roles, protocol: "dashscope-video-partner", version: MANAGED_MODEL_VERSION };
+    }
   }
 }
 
@@ -137,6 +143,14 @@ const models = Object.freeze([
   video("happywan"),
   video("happywan-prime"),
   video("happywan-prime-us"),
+  ...bailianPartnerVideoIds.map(id => {
+    const spec = partnerForId(id)!;
+    const modalities: Array<"text" | "image" | "video" | "audio"> = ["text"];
+    if (spec.roles.length) modalities.push("image");
+    if (spec.videos) modalities.push("video");
+    if (spec.audioTracks) modalities.push("audio");
+    return video(id, modalities);
+  }),
   ...dashScopeSpeechModels,
   ...dashScopeAsrModels,
 ]);

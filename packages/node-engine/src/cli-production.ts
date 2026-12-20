@@ -9,7 +9,7 @@ import {
 } from "@onepix/application";
 import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 import { readTemporaryVideoHostingEnabled } from "./internal/main/temporary-media-hosting.js";
-import { isDashScopeWan3Selection, supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, type VideoSourceImportPurpose, pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
+import { bailianPartnerInput, bailianPartnerVideo, isDashScopeWan3Selection, supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, type VideoSourceImportPurpose, pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
 import { bailianTranscriptionInput, isModelCapabilityCandidate, type CredentialRef, type ProviderRegistryLease } from "@onepix/model-ports";
 import { validateTemplateParameters } from "@onepix/resources";
 import type { createNodeCreationHost } from "./host.js";
@@ -34,16 +34,23 @@ interface ModelInput {
   readonly selection: CapabilitySelection;
   readonly speech?: SpeechSettings;
   readonly localVideo?: boolean;
-  readonly localWanAudio?: boolean;
+  readonly localBailianAudio?: boolean;
 }
 interface ResourceInput {
   readonly path: Path;
   readonly reference: ResourceRef;
   readonly mediaKind: MediaKind;
   readonly purpose?: VideoSourceImportPurpose | undefined;
+  readonly partnerPolicy?: ReturnType<typeof bailianPartnerInput> | undefined;
   readonly audioPolicy?: ReturnType<typeof bailianTranscriptionInput>;
   readonly assetVideo?: boolean;
 }
+function motionResource(path: Path, kind: MediaKind, reference: ResourceRef, selection: CapabilitySelection): ResourceInput {
+  const partner = bailianPartnerVideo(selection);
+  return { ...resource(path, kind, reference), ...(partner ? {partnerPolicy: bailianPartnerInput(partner, kind)}
+    : {purpose: videoSourceImportPurpose(selection, kind)}) };
+}
+
 interface TemplateInput {
   readonly path: Path;
   readonly reference: TemplateBundleRef;
@@ -181,12 +188,12 @@ const pipelines = {
   }),
   "image-to-video": definePipeline(imageToVideoInputSchema, input => ({
     models: [{ ...model(["selection"], "video", input.selection),
-      localWanAudio: isDashScopeWan3Selection(input.selection) && input.media?.some(item => item.kind === "reference_audio" && "resource" in item) === true,
+      localBailianAudio: (isDashScopeWan3Selection(input.selection) || !!bailianPartnerVideo(input.selection)?.audioTracks) && input.media?.some(item => item.kind === "reference_audio" && "resource" in item) === true,
       localVideo: input.media?.some(item => motionMediaKind(item.kind) === "video" && "resource" in item) === true }],
     resources: [
-      ...input.images.map((reference, index) => resource(["images", index], "image", reference)),
+      ...input.images.map((reference, index) => motionResource(["images", index], "image", reference, input.selection)),
       ...(input.media ?? []).flatMap((item,index) => "resource" in item
-        ? [{ ...resource(["media", index, "resource"], motionMediaKind(item.kind), item.resource), purpose:videoSourceImportPurpose(input.selection, motionMediaKind(item.kind)) }] : []),
+        ? [motionResource(["media", index, "resource"], motionMediaKind(item.kind), item.resource, input.selection)] : []),
     ],
   })),
   "action-transfer": definePipeline(actionTransferInputSchema, input => ({
@@ -339,7 +346,7 @@ export function createCliProductionPorts(options: CliProductionOptions) {
       const route = pipelineId === "image-to-video" ? await host.providerHost.listImageToVideoCapabilities(lease)
         : pipelineId === "action-transfer" ? await host.providerHost.listActionTransferCapabilities() : undefined;
       if (route && !route.some(row => sameSelection(row.selection, selection))) return issue("MODEL_UNAVAILABLE", path);
-      if (input.localWanAudio && !route?.some(row => sameSelection(row.selection, selection) && "local_audio_upload" in row && row.local_audio_upload === true)) {
+      if (input.localBailianAudio && !route?.some(row => sameSelection(row.selection, selection) && "local_audio_upload" in row && row.local_audio_upload === true)) {
         return issue("AUDIO_URL_REQUIRED", path);
       }
       if (input.localVideo && !route?.some(row => sameSelection(row.selection, selection) && "local_video_upload" in row && row.local_video_upload === true)) {
@@ -386,7 +393,7 @@ export function createCliProductionPorts(options: CliProductionOptions) {
         for await (const _chunk of source.chunks) signal.throwIfAborted();
         return { mediaType: source.mediaType, size: source.size };
       }, signal);
-      const policy = input.purpose ? videoSourceImportPolicy(input.purpose, input.mediaKind) : input.audioPolicy;
+      const policy = input.purpose ? videoSourceImportPolicy(input.purpose, input.mediaKind) : input.partnerPolicy ?? input.audioPolicy;
       if (!mediaType.startsWith(`${input.mediaKind}/`) || policy && (!input.assetVideo || size > MAX_TASK_RESOURCE_BYTES) && !policy.mediaTypes.some(mime => mime === mediaType)) {
         return issue("ASSET_MEDIA_TYPE", input.path);
       }

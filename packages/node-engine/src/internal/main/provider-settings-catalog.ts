@@ -1,4 +1,4 @@
-import { isDashScopeWan3Selection } from "@onepix/domain";
+import { bailianPartnerVideo, bailianPartnerVideoIds, isDashScopeWan3Selection } from "@onepix/domain";
 import {
   providerCapabilitySchema,
   isProviderModelAvailableForScope,
@@ -99,7 +99,7 @@ function templateConsistentBody(
   const obsoleteDefault = (selection: GenerationCapabilitySelection | undefined, capability: string, scope: ProviderInvocationScope): boolean => {
     if (!selection || selection.workflow_id) return false;
     const updated = capability === "vision" || (selection.provider_id === "dashscope" && (capability === "speech" || capability === "transcription")) ||
-      isDashScopeWan3Selection(selection) || (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
+      bailianPartnerVideo(selection) || isDashScopeWan3Selection(selection) || (selection.provider_id === "aliyun-token-plan" || selection.provider_id === "dashscope") && isHappyWanModelId(selection.model_id) ||
       (selection.provider_id === "aliyun-token-plan" && tokenPlanVisionModels.has(selection.model_id)) ||
       (selection.provider_id === "volcengine-agent-plan" && isArkAgentPlanVisionModel(selection.model_id));
     if (!updated) return false;
@@ -160,8 +160,10 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
     const audio = new Set(template.profile_defaults.models.filter(row =>
       row.capabilities.includes("speech") || row.capabilities.includes("transcription"),
     ).map(row => row.model_id));
-    // Each earlier factory catalog predates audio. Match the entire list in order
-    // so that adding sound models does not undo any other user selections.
+    const partner = (id: string) => bailianPartnerVideoIds.includes(id);
+    const previous = addNewPresetsToFactoryList(models, template, partner);
+    if (previous !== models) return { ...validated, models: previous };
+    // Match earlier factory catalogs exactly, without restoring curated deletions.
     for (const added of [
       () => false,
       (id: string) => newPresets.has(id),
@@ -171,7 +173,7 @@ function loadProfile(profile: SafeProviderProfileV4, template: ProviderTemplate)
       (id: string) => addedVision.has(id),
       isHappyWanModelId,
     ]) {
-      const upgraded = addNewPresetsToFactoryList(models, template, id => audio.has(id) || added(id));
+      const upgraded = addNewPresetsToFactoryList(models, template, id => partner(id) || audio.has(id) || added(id));
       if (upgraded !== models) return { ...validated, models: upgraded };
     }
     return { ...validated, models };

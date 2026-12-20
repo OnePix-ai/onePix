@@ -1,3 +1,4 @@
+import { bailianPartnerVideo, validPartnerMedia } from "./bailian-video.js";
 import { z } from "zod";
 import { isHappyWanSelection, isValidHappyWanMedia, validHappyWanOutput } from "./happywan.js";
 import { artifactRefSchema, resourceRefSchema } from "./media-ref.js";
@@ -16,7 +17,7 @@ export const videoGenerationMediaUrlSchema = z.string().min(1).max(8192).refine(
   } catch { return false; }
 }, "Expected an HTTP(S) media URL or a DashScope temporary OSS URL");
 
-const kind = z.enum(["first_frame", "last_frame", "first_clip", "reference_image", "reference_audio", "reference_video", "driving_audio"]);
+const kind = z.enum(["first_frame", "middle_frame", "last_frame", "first_clip", "reference_image", "reference_audio", "reference_video", "driving_audio"]);
 export const videoGenerationSourceMediaSchema = z.union([
   z.object({ kind, resource: z.union([artifactRefSchema, resourceRefSchema]) }).strict(),
   z.object({ kind: z.enum([...kind.options, "file", "link"]), url: videoGenerationMediaUrlSchema }).strict()
@@ -36,6 +37,11 @@ export function isDashScopeWan3Selection(selection: VideoSelection): boolean {
     (selection.model_id === "wan3.0-video" || selection.model_id === "wan3.0-video-prime");
 }
 
+/** An empty role list is meaningful for a text-only motion route. */
+export function supportsOrderedVideoSources(selection: VideoSelection): boolean {
+  return videoSourceRolesForSelection(selection).length > 0 || bailianPartnerVideo(selection) !== undefined;
+}
+
 export function videoSourceRolesForSelection(selection: VideoSelection): readonly SourceRole[] {
   if (selection.workflow_id) return [];
   if (isHappyWanSelection(selection)) return referenceRoles;
@@ -45,6 +51,8 @@ export function videoSourceRolesForSelection(selection: VideoSelection): readonl
   if (provider === "volcengine-agent-plan" && planSeedance.has(model)) return referenceRoles;
   if (provider === "volcengine-ark" && model === "doubao-seedance-2-0-260128") return ["first_frame", "reference_video"];
   if (provider === "dashscope") {
+    const partner = bailianPartnerVideo(selection);
+    if (partner) return partner.roles;
     if (model === "wan2.7-i2v" || model === "wan2.7-i2v-2026-04-25") return continuationRoles;
     if (model === "wan2.7-r2v" || model === "wan2.7-r2v-2026-06-12") return referenceWanRoles;
     if (model === "wan2.7-videoedit") return ["first_clip", "reference_image"];
@@ -54,6 +62,8 @@ export function videoSourceRolesForSelection(selection: VideoSelection): readonl
 
 /** Validate ordered media before file resolution or creation of a paid provider job. */
 export function isValidVideoSourceCombination(selection: VideoSelection, roles: readonly string[], parameters: Readonly<Record<string, unknown>>): boolean {
+  const partner = bailianPartnerVideo(selection);
+  if (partner) return validPartnerMedia(partner, roles, parameters);
   const allowed: readonly string[] = videoSourceRolesForSelection(selection);
   if (!allowed.length || roles.some(role => !allowed.includes(role))) return false;
   if (isHappyWanSelection(selection)) {

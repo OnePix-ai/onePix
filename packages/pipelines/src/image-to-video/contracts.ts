@@ -7,6 +7,7 @@ import {
 } from "@onepix/application";
 import {
   videoGenerationSourceMediaSchema,
+  supportsOrderedVideoSources,
   videoSourceRolesForSelection,
   artifactRefSchema,
   relativeArtifactPathSchema,
@@ -306,7 +307,7 @@ export const imageToVideoOutputSchema = z.object({
     });
   }
   if (value.media_roles === undefined ? (!value.first_image || value.selected_image_count > 16 || value.ignored_image_count !== value.selected_image_count - 1) :
-      ((!videoSourceRolesForSelection(value.selection).length || value.media_roles.some(role => !videoSourceRolesForSelection(value.selection).includes(role))) || value.ignored_image_count !== 0 || value.selected_image_count !== value.media_roles.filter(role => motionMediaKind(role) === "image").length)) {
+      ((!supportsOrderedVideoSources(value.selection) || value.media_roles.some(role => !videoSourceRolesForSelection(value.selection).includes(role))) || value.ignored_image_count !== 0 || value.selected_image_count !== value.media_roles.filter(role => motionMediaKind(role) === "image").length)) {
     context.addIssue({
       code: "custom",
       message: "Ignored image count must match selected image count",

@@ -1,4 +1,5 @@
-import { happyWanLocalMedia, isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, videoGenerationMediaUrlSchema } from "@onepix/domain";
+import { partnerMediaType } from "../dashscope/partner-video.js";
+import { bailianPartnerVideo, happyWanLocalMedia, isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, videoGenerationMediaUrlSchema } from "@onepix/domain";
 import { createBeaconUploader } from "./beacon-video-upload.js";
 import { consumeHappyWanPolicyUpload } from "../internal/happywan-upload-authority.js";
 import { createHash, randomBytes } from "node:crypto";
@@ -507,6 +508,8 @@ function snapshotMediaRequest(
     const arkRoute = candidate.origin === "https://ark.cn-beijing.volces.com" &&
       ((provider === "volcengine-ark" && candidate.path === "/api/v3/contents/generations/tasks") ||
        (provider === "volcengine-agent-plan" && candidate.path === "/api/plan/v3/contents/generations/tasks"));
+    const partner = bailianPartnerVideo(selection);
+    if (partner && (!hasMediaGrant || !bailianRoute || bailianWorkspaceRegion(candidate.origin) !== "cn-beijing")) throw configInvalid();
     const authorizedRoles: readonly string[] = videoSourceRolesForSelection(selection);
     let mediaControl: StrictJsonRecord | undefined;
     if (hasMediaGrant && authorizedRoles.length) {
@@ -582,8 +585,14 @@ function bailianMediaControl(
   if (!input || typeof input !== "object" || Array.isArray(input) || !("media" in input)) return undefined;
   if (!Array.isArray(input.media) || input.media.length > 70) throw configInvalid();
   const happyWan = isHappyWanSelection(selection);
+  const partner = bailianPartnerVideo(selection);
   const media = input.media.map(item => {
     const { type, url, reference_voice: voice } = snapshotExactOwnDataRecord(item, ["type", "url"], ["reference_voice"]);
+    if (partner) {
+      if (typeof type !== "string" || voice !== undefined || !partner.roles.some(role => partnerMediaType(partner, role) === type) ||
+          !videoGenerationMediaUrlSchema.safeParse(url).success) throw configInvalid();
+      return { type, url: "media" };
+    }
     const videoEdit = selection.model_id === "wan2.7-videoedit";
     if (videoEdit && type === "first_clip" || selection.model_id.startsWith("wan2.7-r2v") && type === "reference_audio") throw configInvalid();
     const role = type === "video" && videoEdit ? "first_clip" : type;

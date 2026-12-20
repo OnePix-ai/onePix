@@ -1,3 +1,4 @@
+import { partnerBody, partnerCanvasParameters, partnerForId, partnerMediaLimits } from "./partner-video.js";
 import { acceptedStatus, requireAcceptedDownload, requireReady } from "../direct-media/accepted-download.js";
 import { TemporaryVideoUploadError } from "../direct-media/temporary-video-upload-error.js";
 import { safeDirectMediaMaterializationFailureKind } from "../direct-media/materialization.js";
@@ -109,6 +110,7 @@ const MATERIALIZER_FAILURE_ALLOWLIST = new Set([
 
 type DashScopeVideoProtocol =
   | "token-plan-video-wan3"
+  | "dashscope-video-partner"
   | "dashscope-video-wan3"
   | "dashscope-video-happywan"
   | "dashscope-video-edit"
@@ -198,7 +200,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       this.#dependencies, this.#binding, this.#profile, signal,
     );
     const deadline = this.#deadlineAtMs(correlationId);
-    const poll = await this.#poll(externalTaskRef, correlationId, signal, deadline, true);
+    const poll = await this.#poll(externalTaskRef, correlationId, signal, deadline, "receipt");
     return { taskId, correlationId, poll, deadline };
   }
 
@@ -280,7 +282,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     const materialized = await executeAsyncDirectMedia<DashScopeVideoProviderResult>({
       // A local download or verification error is not a remote terminal failure.
       // Keep the original task reference so recovery can poll it without submitting again.
-      ...(happyWan || this.#protocol() === "dashscope-video-wan3"
+      ...(happyWan || this.#protocol() === "dashscope-video-partner" || this.#protocol() === "dashscope-video-wan3"
         ? { preserve_accepted_observation_failures: true as const } : {}),
       ...(recovery !== undefined && this.#dependencies.recovery_cancel_mode === "local-only" ? { local_cancel_only: true as const } : {}),
       execution: recovery === undefined ? {
@@ -363,6 +365,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
           request.correlation_id,
           operationSignal,
           deadlineAtMs,
+          parameters.watermark === true ? "watermarked" : "original",
         ),
         cancel: async (externalTaskRef, operationSignal) => this.#cancel(
           externalTaskRef,
@@ -406,7 +409,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     correlationId: string,
     signal: AbortSignal,
     deadlineAtMs: number,
-    checkingReceipt = false,
+    variant: "receipt" | "original" | "watermarked",
   ): Promise<AsyncDirectMediaPollResult<DashScopeVideoProviderResult>> {
     const response = await this.#request(
       this.#dependencies.control,
@@ -429,10 +432,24 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       switch (parsed.output.task_status) {
         case "PENDING": return { kind: "pending", status: "queued" };
         case "RUNNING": return { kind: "pending", status: "running" };
-        case "SUCCEEDED": return { kind: "succeeded", result: { url: parsed.output.video_url, ...(typeof parsed.output.last_frame_url === "string" && { last_frame_url: parsed.output.last_frame_url }), reported_model_id: readReportedModelId(parsed.output.model) ?? readReportedModelId(parsed.model) } };
+        case "SUCCEEDED": {
+          // Kling returns the marked copy separately, only when requested.
+          // A receipt-only recovery has no original request parameters.
+          const family = partnerForId(this.#model.model_id)?.family;
+          const marked = "watermark_video_url" in parsed.output ? parsed.output.watermark_video_url : undefined;
+          const useMarked = (family === "kling3" || family === "kling4") &&
+            (variant === "watermarked" || (variant === "receipt" && !!marked));
+          const url = useMarked ? marked : parsed.output.video_url;
+          if (typeof url !== "string" || !url.length || url.length > 8192) throw new TypeError();
+          return { kind: "succeeded", result: {
+            url,
+            ...(typeof parsed.output.last_frame_url === "string" && { last_frame_url: parsed.output.last_frame_url }),
+            reported_model_id: readReportedModelId(parsed.output.model) ?? readReportedModelId(parsed.model),
+          } };
+        }
         case "CANCELED": return { failure: this.#failureValue("CANCELLED", correlationId, "poll", false), kind: "failed" };
         case "UNKNOWN":
-          if (checkingReceipt) throw new TypeError();
+          if (variant === "receipt") throw new TypeError();
           return { failure: this.#failureValue("UPSTREAM_REJECTED", correlationId, "poll", false), kind: "failed" };
         case "FAILED": {
           const category = "failure_class" in parsed.output ? parsed.output.failure_class : dashScopeVideoTerminalFailureClass(parsed.output.code);
@@ -485,7 +502,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
         clock: this.#dependencies.clock,
         deadline_at_ms: deadlineAtMs,
         inputs: request.source_media ?? request.inputs,
-        ...((this.#protocol() === "dashscope-video-happywan" || this.#protocol() === "dashscope-video-wan3") &&
+        ...((this.#protocol() === "dashscope-video-partner" || this.#protocol() === "dashscope-video-happywan" || this.#protocol() === "dashscope-video-wan3") &&
           supportsHappyWanLocalUpload(this.#profile.endpoint.origin) && {
           upload: (resource, active) => uploadHappyWanResource({
             request: this.#httpRequest({ method: "GET", path: "/api/v1/uploads", operation: "read", headers: { accept: "application/json" } }, deadlineAtMs, request.correlation_id),
@@ -493,6 +510,7 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
             send: (input, operationSignal) => this.#dependencies.media.request(input, operationSignal),
           }),
         }),
+        modelId: this.#model.model_id,
         protocol: this.#protocol(),
         supportsVideoUrl: videoSourceRolesForSelection(request.selection).length > 0,
         ...(this.#dependencies.uploadTemporaryVideo && { uploadTemporaryVideo: this.#dependencies.uploadTemporaryVideo }),
@@ -713,6 +731,10 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
       return;
     }
     const media = request.source_media ?? request.inputs;
+    if (this.#protocol() === "dashscope-video-partner") {
+      if (!isValidVideoSourceCombination(request.selection, media.map(item => item.kind), parameters)) throw new TypeError();
+      return;
+    }
     if (this.#protocol() === "dashscope-video-wan3") {
       // file/link are URL-only and deliberately not local resource binding roles.
       if ((!request.prompt.trim() && !media.length) ||
@@ -747,6 +769,9 @@ export class DashScopeVideoAdapter implements VideoGenerationPort {
     switch (protocol) {
       case "dashscope-video-happywan":
         return happyWanRequestParameters(request, this.#dependencies.recovery !== undefined, this.#binding.parameters);
+      case "dashscope-video-partner":
+        parameters = partnerCanvasParameters(request);
+        break;
       case "dashscope-video-wan3": {
         const canvas = dashScopeGenerationCanvases.find(([width, height]) => request.width === width && request.height === height);
         if (canvas) parameters = {
@@ -944,6 +969,7 @@ const buildBailianVideo: DashScopeVideoBuilder = (modelId, prompt, inputs, param
 }, parameters);
 
 const builders: Readonly<Record<DashScopeVideoProtocol, DashScopeVideoBuilder>> = Object.freeze({
+  "dashscope-video-partner": partnerBody,
   "dashscope-video-happywan": buildBailianVideo,
   "dashscope-video-wan3": buildBailianVideo,
   "token-plan-video-wan3": (modelId,prompt,inputs,parameters)=>providerBody(modelId,{prompt,...(inputs.length?{media:inputs.map(({kind,url})=>({type:kind,url}))}:{})},parameters),
@@ -1109,6 +1135,7 @@ function assertOtherVideoInputs(protocol: DashScopeVideoProtocol, roles: readonl
 }
 
 interface PrepareDashScopeVideoDataUrlsInput {
+  readonly modelId: string;
   readonly build_json: (dataUrls: readonly string[]) => StrictJsonRecord;
   readonly clock: ProviderSemaphoreClock;
   readonly deadline_at_ms: number;
@@ -1140,6 +1167,8 @@ async function prepareDashScopeVideoDataUrls(
   type Resource = Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>;
   const inline: Array<{ index: number; role: PreparedVideoInput["kind"]; resource: Resource }> = [];
   const uploads: Array<{ index: number; resource: Resource; native: boolean }> = [];
+  const partner = input.protocol === "dashscope-video-partner" ? partnerForId(input.modelId) : undefined;
+  let partnerBytes = 0;
   const happyWan = input.protocol === "dashscope-video-happywan";
   const wan3 = input.protocol === "dashscope-video-wan3";
   try {
@@ -1156,13 +1185,20 @@ async function prepareDashScopeVideoDataUrls(
       if (hostedAudio && !input.upload) throw new TypeError("Wan3 reference audio requires a provider-readable URL");
       const resolve = hostedVideo
         ? input.resources.resolveVideoUpload ?? input.resources.resolveHappyWan ?? input.resources.resolve
-        : happyWan || wan3 ? input.resources.resolveHappyWan ?? input.resources.resolve : input.resources.resolve;
+        : partner || happyWan || wan3 ? input.resources.resolveHappyWan ?? input.resources.resolve : input.resources.resolve;
       const resource = await racePreparation(scope, () => resolve.call(input.resources, {
         expected_kind: expectedKind, resource: item.resource, task_id: input.task_id,
       }, scope.signal));
-      if (!validResolvedInput(input.protocol, item.kind, resource, hostedVideo)) throw new TypeError();
+      // Partner APIs require locators even for small images. Validate every grant
+      // before requesting a scoped upload policy or publishing any file.
+      const limits = partner && partnerMediaLimits(partner, expectedKind);
+      if (!validResolvedInput(input.protocol, item.kind, resource, hostedVideo, limits)) throw new TypeError();
+      if (partner) {
+        partnerBytes += resource.size;
+        if (!input.upload || (partner.family === "vidu" && partnerBytes > 50 * 1024 ** 2)) throw new TypeError();
+      }
       const dataUrlBytes = `data:${resource.content_type};base64,`.length + 4 * Math.ceil(resource.size / 3);
-      const native = input.upload !== undefined && (hostedVideo || hostedAudio || (happyWan || wan3) && (
+      const native = input.upload !== undefined && (!!partner || hostedVideo || hostedAudio || (happyWan || wan3) && (
         resource.size > 8 * 1024 * 1024 || jsonBytes + dataUrlBytes > MAX_PROVIDER_MEDIA_JSON_BODY_BYTES - 512 * 1024
       ));
       if (hostedVideo || native) {
@@ -1218,14 +1254,15 @@ function validResolvedInput(
   role: PreparedVideoInput["kind"],
   resolved: Awaited<ReturnType<DirectMediaResourceResolver["resolve"]>>,
   hostedVideo: boolean,
+  partnerLimits?: ReturnType<typeof partnerMediaLimits>,
 ): boolean {
-  const constraints = hostedVideo && protocol !== "dashscope-video-happywan"
+  const constraints = partnerLimits ?? (hostedVideo && protocol !== "dashscope-video-happywan"
     ? { maxBytes: 100 * 1024 * 1024, mimeTypes: WAN27_VIDEO_MIME_TYPES }
-    : mediaConstraints(protocol, role);
+    : mediaConstraints(protocol, role));
   if (constraints === undefined) return false;
   return Number.isSafeInteger(resolved.size) &&
     resolved.size > 0 &&
-    resolved.size <= (hostedVideo || protocol === "dashscope-video-happywan" ? constraints.maxBytes : Math.min(MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, constraints.maxBytes)) &&
+    resolved.size <= (partnerLimits || hostedVideo || protocol === "dashscope-video-happywan" ? constraints.maxBytes : Math.min(MAX_PROVIDER_MEDIA_DATA_URL_DECODED_BYTES, constraints.maxBytes)) &&
     resolved.size === resolved.grant.byte_length &&
     resolved.content_type === resolved.grant.content_type &&
     resolved.filename === resolved.grant.filename &&

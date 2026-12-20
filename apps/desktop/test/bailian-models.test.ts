@@ -18,9 +18,50 @@ const file = {kind: "file", url: "https://example.org/doc.pdf"};
 const link = {kind: "link", url: "https://example.org/news"};
 const motion = { schema_version: 2, width:1280, height:720, images: [], selection, prompt:"", media: [link] };
 describe("Bailian model settings and motion commands", () => {
+  it.each(["Alibaba Qwen", "My studio"])("renames a saved Qwen template without changing its stored alias %s", alias => {
+    const saved = { ...chat, display_name: "Alibaba Qwen", alias };
+    const catalog = loadProviderSettingsCatalog({
+      schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [saved],
+    });
+    expect(catalog.profiles[0]).toEqual({ ...saved, display_name: "阿里云百炼" });
+  });
+
+  it("rejects invalid model-specific controls during motion preflight", () => {
+    const accepts = (model_id: string, parameters: Record<string, unknown>) => imageToVideoInputSchema.safeParse({
+      ...motion, media: [], prompt: "Sunrise", selection: { ...selection, model_id }, parameters,
+    }).success;
+    const kling = "kling/kling-v3-video-generation";
+    const pixverse = "pixverse/pixverse-v7-t2v";
+    expect(accepts(kling, { negative_prompt: "blur" })).toBe(true);
+    expect(accepts(kling, { seed: 0 })).toBe(false);
+    expect(accepts(kling, { negative_prompt: "x".repeat(2501) })).toBe(false);
+    expect(accepts(pixverse, { seed: 0 })).toBe(true);
+    expect(accepts(pixverse, { seed: -1 })).toBe(false);
+    expect(accepts(pixverse, { watermark: "yes" })).toBe(false);
+    expect(accepts(pixverse, { prompt_extend: true })).toBe(false);
+  });
+
+  it("extends the previous factory list only on direct media, preserving curated profiles", () => {
+    const partner = media.models.filter(m=>m.model_id.includes("/") && m.capabilities.includes("video"));
+    expect(partner).toHaveLength(11);
+    const previous = media.models.filter(m=>!partner.includes(m));
+    const load = (models: typeof previous) => loadProviderSettingsCatalog({
+      schema_version:6,revision:1,defaults:{},agent_defaults:{},profiles:[{...media,models}],
+    }).profiles[0]!.models;
+    expect(load(previous)).toEqual(media.models);
+    expect(load(previous.slice(1))).toEqual(previous.slice(1));
+    const plan = providerTemplateById("aliyun-token-plan-personal");
+    for (const {model_id} of partner) {
+      expect(plan.profile_defaults.models.some(m=>m.model_id===model_id)).toBe(false);
+      expect(isProviderModelAvailableForScope(media,model_id,"direct")).toBe(false);
+      expect(isProviderModelAvailableForScope({...media,endpoint:{origin:workspace}},model_id,"agent-interactive")).toBe(true);
+      expect(isProviderModelAvailableForScope({...media,endpoint:{origin:workspace.replace("cn-beijing","us-east-1")}},model_id,"direct")).toBe(false);
+    }
+  });
+
   it("upgrades untouched media profiles to include direct audio without restoring removed presets", () => {
     const audio = ["qwen-audio-3.0-tts-plus", "qwen-audio-3.1-asr-flash", "qwen3-asr-flash", "fun-asr-flash-2026-06-15"];
-    const previous = media.models.filter(m => !m.capabilities.some(c => c === "speech" || c === "transcription"));
+    const previous = media.models.filter(m => !m.model_id.includes("/") && !m.capabilities.some(c => c === "speech" || c === "transcription"));
     const load = (models: typeof previous) => loadProviderSettingsCatalog({
       schema_version: 6, revision: 1, defaults: {}, agent_defaults: {}, profiles: [{...media, models}],
     }).profiles[0]!.models.map(m => m.model_id);
@@ -75,7 +116,7 @@ describe("Bailian model settings and motion commands", () => {
   });
   it("upgrades untouched preset lists, preserving manually selected models and old Prime settings", () => {
     const added = ["qwen-image-3.0","qwen-image-3.0-pro","qwen-image-2.1-pro","qwen-image-2.1-turbo","wan3.0-video","wan3.0-video-prime","qwen3.7-max-2026-06-08","glm-5.4","deepseek-v4.1-flash-1214"];
-    const old = media.models.filter(m=>!added.includes(m.model_id) && !m.capabilities.some(c=>c==="speech"||c==="transcription")).map(m=>m.model_id === "happywan-prime" ?
+    const old = media.models.filter(m=>!m.model_id.includes("/") && !added.includes(m.model_id) && !m.capabilities.some(c=>c==="speech"||c==="transcription")).map(m=>m.model_id === "happywan-prime" ?
       {...m,parameter_schema:media.models.find(m=>m.model_id==="happywan")!.parameter_schema}:m);
     const load = (models: typeof old) => loadProviderSettingsCatalog({schema_version:6,revision:1,defaults:{},agent_defaults:{},profiles:[{...media,models}]}).profiles[0]!.models;
     expect(load(old).map(m=>m.model_id)).toEqual(expect.arrayContaining(added));
