@@ -1,3 +1,4 @@
+import { partnerVideoValidator } from "./partner-video.js";
 import { dashScopeQwenVideoModelIds } from "@onepix/domain";
 import { readReportedModelId } from "../core/reported-model.js";
 import { strictJsonValueSchema, textTokenUsageSchema } from "@onepix/model-ports";
@@ -191,7 +192,7 @@ export function dashScopeVideoParameterValidator(
     case "wan2.7-t2v":
     case "wan2.7-t2v-2026-06-12": return wan27T2vAndR2vParameters;
     case "wan2.7-videoedit": return wan27VideoEditParameters;
-    default: return undefined;
+    default: return partnerVideoValidator(modelId);
   }
 }
 const usageSchema = z.object({
@@ -356,6 +357,7 @@ export const dashScopeVideoAsyncPollResponseSchema = z.object({
       code: z.union([z.null(), z.literal("")]).optional(),
       model: z.unknown().optional(),
       video_url: z.string().min(1).max(8_192),
+      watermark_video_url: z.unknown().optional(),
       last_frame_url: z.unknown().optional(),
     }),
     z.object({ task_id: videoTaskId, task_status: z.literal("FAILED"), code: z.unknown().optional() }),

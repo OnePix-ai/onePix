@@ -7,6 +7,7 @@ export const DIRECT_MEDIA_PROVIDERS_PROVIDER_SOURCE_PATHS = Object.freeze([
   "packages/provider-adapters/src/dashscope/happywan.ts",
   "packages/provider-adapters/src/dashscope/image-adapter.ts",
   "packages/provider-adapters/src/dashscope/index.ts",
+  "packages/provider-adapters/src/dashscope/partner-video.ts",
   "packages/provider-adapters/src/dashscope/production-capability.ts",
   "packages/provider-adapters/src/dashscope/registration.ts",
   "packages/provider-adapters/src/dashscope/schemas.ts",

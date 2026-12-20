@@ -4,6 +4,7 @@ interface ProviderNameDefinition {
   readonly en: string;
   readonly zh?: string;
   readonly canonical?: string;
+  readonly formerNames?: readonly string[];
   readonly provider_id?: string;
 }
 
@@ -12,7 +13,7 @@ interface ProviderNameDefinition {
 export const providerNameCatalog: Readonly<Record<string, ProviderNameDefinition>> = Object.freeze({
   aihubmix: { en: "AiHubMix" },
   aimlapi: { en: "AIMLAPI" },
-  "alibaba-qwen": { en: "Alibaba Qwen (Model Studio)", zh: "阿里云百炼 · 千问文本与视觉" },
+  "alibaba-qwen": { en: "Alibaba Cloud Model Studio", zh: "阿里云百炼", formerNames: ["Alibaba Qwen", "Alibaba Qwen (Model Studio)", "阿里云百炼 · 千问文本与视觉"] },
   "aliyun-token-plan-personal": { en: "Alibaba Cloud Model Studio Token Plan Personal", zh: "阿里云百炼 Token Plan 个人版", provider_id: "aliyun-token-plan" },
   "azure-ai-speech": { en: "Azure AI Speech" },
   "azure-openai": { en: "Azure OpenAI" },
@@ -57,7 +58,7 @@ export interface ProviderNameIdentity {
 }
 
 function knownNames(definition: ProviderNameDefinition): readonly string[] {
-  return [definition.en, definition.zh, definition.canonical].filter((name): name is string => name !== undefined);
+  return [definition.en, definition.zh, definition.canonical, ...(definition.formerNames ?? [])].filter((name): name is string => name !== undefined);
 }
 
 function definitionFor(identity: ProviderNameIdentity): ProviderNameDefinition | undefined {

@@ -203,7 +203,7 @@ const agentCapabilityCatalogEntryParsedSchema: z.ZodType<AgentCapabilityCatalogE
   direct_video: directVideoConfigurationSchema.optional(),
   local_audio_upload:z.boolean().optional(),
   local_video_upload:z.boolean().optional(),
-  video_input_roles:z.array(z.enum(["first_frame","last_frame","first_clip","reference_image","reference_video","reference_audio","driving_audio","driving_audio_left","driving_audio_right"])).max(9).refine(roles=>new Set(roles).size===roles.length,"Video input roles must be unique").optional(),
+  video_input_roles:z.array(z.enum(["first_frame","middle_frame","last_frame","first_clip","reference_image","reference_video","reference_audio","driving_audio","driving_audio_left","driving_audio_right"])).max(10).refine(roles=>new Set(roles).size===roles.length,"Video input roles must be unique").optional(),
   supports_structured_json: z.boolean().optional(),
   planning_capability: z.enum(["unknown", "supported", "unsupported"]).optional(),
   image_probe_state: modelCapabilityStateSchema.optional(),

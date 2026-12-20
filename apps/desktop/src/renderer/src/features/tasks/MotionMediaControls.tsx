@@ -1,6 +1,6 @@
 import type { ImageToVideoCapabilityEntry } from "@onepix/contracts";
 import { happyWanMediaRoles, motionMediaKind, type ImageToVideoInputV2 } from "@onepix/application";
-import { happyWanDurations, happyWanRatios, happyWanTaskTypes, happyWanResolutions, videoGenerationMediaUrlSchema } from "@onepix/domain";
+import { type BailianPartnerVideo, happyWanDurations, happyWanRatios, happyWanTaskTypes, happyWanResolutions, videoGenerationMediaUrlSchema } from "@onepix/domain";
 import { useEffect, useState } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
@@ -13,6 +13,7 @@ interface Props {
   disabled: boolean;
   localVideo: boolean;
   happyWan: boolean;
+  partner?: BailianPartnerVideo | undefined;
   wan3: boolean;
   localAudio?: boolean | undefined;
   prime?: boolean;
@@ -29,7 +30,7 @@ interface Props {
   onRole(role: Role): void;
 }
 
-export function MotionMediaControls({ disabled, localVideo, sources, parameters, onSources, onParameters, onImport, onRole, happyWan, wan3, localAudio, prime, modelName, mediaRoles, options, allowOss, httpsOnly }: Props) {
+export function MotionMediaControls({ disabled, localVideo, sources, parameters, onSources, onParameters, onImport, onRole, happyWan, partner, wan3, localAudio, prime, modelName, mediaRoles, options, allowOss, httpsOnly }: Props) {
   const { t } = useI18n();
   const [requestedRole, setRequestedRole] = useState<Role>("first_frame");
   const [url, setUrl] = useState("");
@@ -42,8 +43,8 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
   const isExtend = mode === "extend";
   const roles: readonly Role[] = !happyWan ? mediaRoles : happyWanMediaRoles.filter(role => mode === "auto" ||
     (isExtend ? role === "reference_video" : role.startsWith("reference_")));
-  const role = roles.includes(requestedRole) ? requestedRole : isEdit || isExtend ? "reference_video" : roles[0]!;
-  useEffect(() => onRole(role), [onRole, role]);
+  const role = roles.includes(requestedRole) ? requestedRole : isEdit || isExtend ? "reference_video" : roles[0];
+  useEffect(() => { if (role) onRole(role); }, [onRole, role]);
   function changeMode(value: string) {
     onParameters({ ...parameters, reference_task_type: value,
       ...(value === "edit" || value === "extend" ? { ratio: "adaptive" } : {}),
@@ -62,6 +63,7 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
     onParameters(next);
   }
   function addUrl() {
+    if (!role) return;
     const parsed = videoGenerationMediaUrlSchema.safeParse(url.trim());
     if (!parsed.success || ((!allowOss || role === "link") && parsed.data.startsWith("oss:")) || (httpsOnly && !parsed.data.startsWith("https://"))) { setUrlError(true); return; }
     setUrlError(false);
@@ -77,6 +79,7 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
   }
   return <fieldset disabled={disabled} className="happywan-controls">
     <legend>{modelName}</legend>
+    {role && <>
     <div className="happywan-fields">
       {happyWan && <label className="field-label">{t("tasks.happywan.mode")}
         <select value={String(mode)} onChange={event => changeMode(event.currentTarget.value)}>
@@ -106,8 +109,17 @@ export function MotionMediaControls({ disabled, localVideo, sources, parameters,
       <button className="secondary-button" type="button" disabled={index === sources.length - 1} onClick={() => move(index, 1)}>{t("tasks.happywan.moveDown")}</button>
       <button className="secondary-button" type="button" onClick={() => onSources(sources.filter((_, i) => i !== index))}>{t("common.delete")}</button>
     </li>)}</ol>}
-    {wan3 && <label className="field-label">{t("tasks.motion.seed")}
-      <input type="number" min={-1} max={2147483647} step={1} placeholder={t("tasks.motion.providerDefault")}
+    </>}
+    {partner?.negativePrompt && <label className="field-label">{t("tasks.motion.negativePrompt")}
+      <input value={String(parameters.negative_prompt ?? "")} onChange={event => {
+        const next = {...parameters};
+        if (event.currentTarget.value === "") delete next.negative_prompt;
+        else next.negative_prompt = event.currentTarget.value;
+        onParameters(next);
+      }} />
+    </label>}
+    {(wan3 || partner?.seed) && <label className="field-label">{t("tasks.motion.seed")}
+      <input type="number" min={wan3 ? -1 : 0} max={2147483647} step={1} placeholder={t("tasks.motion.providerDefault")}
         value={String(parameters.seed ?? "")} onChange={event => {
           const next = {...parameters};
           if (event.currentTarget.value === "") delete next.seed;

@@ -1,4 +1,4 @@
-import { isDashScopeWan3Selection, isHappyWanSelection, type ProviderInvocationScope } from "@onepix/domain";
+import { bailianPartnerVideo, isDashScopeWan3Selection, isHappyWanSelection, type ProviderInvocationScope } from "@onepix/domain";
 
 /** Bailian publishes workspace endpoints for these six regions. Token Plan has its own credential boundary. */
 export function bailianWorkspaceRegion(origin: string): string | undefined {
@@ -45,6 +45,7 @@ export function isProviderModelAvailableForScope(
     const region = bailianWorkspaceRegion(profile.endpoint.origin);
     const beijing = region === "cn-beijing";
     const singapore = region === "ap-southeast-1";
+    if (bailianPartnerVideo({ provider_id: profile.provider_id, model_id: modelId })) return beijing;
     if (modelId.startsWith("cosyvoice-")) return beijing;
     if (modelId === "qwen3-asr-flash") return beijing || singapore || region === "us-east-1";
     if (modelId === "fun-asr-flash-2026-06-15" || /^qwen-audio-3\.[01]-asr-flash$/u.test(modelId)) {

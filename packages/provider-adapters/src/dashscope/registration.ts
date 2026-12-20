@@ -1,3 +1,4 @@
+import { partnerResultOrigins } from "./partner-video.js";
 import { dashScopeDirectVideo, dashScopeProductionCapability } from "./production-capability.js";
 import { happyWanPrimeVideoParameters } from "./happywan.js";
 import { isProviderModelAvailableForScope, safeProviderProfileV4Schema, type ImageGenerationConstraints, type ModelDescriptor, type SafeProviderProfileV4 } from "@onepix/model-ports";
@@ -43,6 +44,7 @@ export type DashScopeRegistrationDependencies = Omit<DashScopeVisionAdapterDepen
     DashScopeImageAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
   >;
+  readonly partnerMaterializer?: (origins: readonly string[]) => DashScopeVideoAdapterDependencies["materializer"];
   readonly video?: Omit<
     DashScopeVideoAdapterDependencies,
     "clock" | "concurrency" | "control" | "media"
@@ -147,8 +149,10 @@ export function createDashScopeRegistration(profile: SafeProviderProfileV4, bind
       const binding = bindingFor(pinnedBindings, model, "video");
       if (binding === undefined || dependencies.video === undefined) throw invalidRegistration();
       if (context.snapshot_id !== dependencies.video.snapshot.snapshot_id) throw invalidRegistration();
+      const origins = partnerResultOrigins(model.model_id);
       return new DashScopeVideoAdapter(context.profile, model, binding, {
         ...dependencies.video,
+        ...(origins.length && dependencies.partnerMaterializer && {materializer: dependencies.partnerMaterializer(origins)}),
         clock: dependencies.clock,
         concurrency: context.concurrency,
         control: context.http,
@@ -220,7 +224,7 @@ function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bind
     const expected = dashScopeVideoProtocol(model.model_id);
     const expectedParameters = dashScopeVideoParameterValidator(model.model_id, model.parameter_schema);
     if (expected === undefined || model.version !== expected.version || binding.protocol.operation !== "dashscope-video" || binding.protocol.output_policy !== "dashscope-managed" || binding.protocol.protocol !== expected.protocol || binding.protocol.submission !== "async-task" || !binding.protocol.supports_cancel || canonicalProviderJson(binding.protocol.input_roles) !== canonicalProviderJson(expected.inputRoles)) return false;
-    const directVideo = dashScopeDirectVideo(expected.protocol, expectedParameters === happyWanPrimeVideoParameters);
+    const directVideo = dashScopeDirectVideo(expected.protocol, expectedParameters === happyWanPrimeVideoParameters, model.model_id);
     return expectedParameters !== undefined &&
       canonicalProviderJson(binding.directVideo ?? null) === canonicalProviderJson(directVideo ?? null) &&
       canonicalProviderJson(model.parameter_schema) === canonicalProviderJson(expectedParameters.parameter_schema) &&
@@ -238,7 +242,7 @@ function validModel(profile: SafeProviderProfileV4, model: ModelDescriptor, bind
 function assertOperational(profile: SafeProviderProfileV4, model: ModelDescriptor, pinned: SafeProviderProfileV4, bindings: readonly DirectMediaModelBinding[], profileJson: string, capability: DashScopeCapability): void {
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
-    if (isAudioModel(model) && !isProviderModelAvailableForScope(pinned, model.model_id, "direct")) throw invalidRegistration();
+    if (!isProviderModelAvailableForScope(pinned, model.model_id, "direct")) throw invalidRegistration();
     if (model.capabilities.length !== 1 || model.capabilities[0] !== capability || canonicalProviderJson(parsed) !== profileJson || !pinned.models.some((entry) => canonicalProviderJson(entry) === canonicalProviderJson(model)) || !validModel(parsed, model, bindings)) throw invalidRegistration();
   } catch { throw invalidRegistration(); }
 }
@@ -326,7 +330,7 @@ function createDashScopeBinding(
     const parameters = dashScopeVideoParameterValidator(model.model_id, model.parameter_schema);
     const expected = dashScopeVideoProtocol(model.model_id);
     if (parameters === undefined || expected === undefined) throw invalidCatalog();
-    const directVideo = dashScopeDirectVideo(expected.protocol, parameters === happyWanPrimeVideoParameters);
+    const directVideo = dashScopeDirectVideo(expected.protocol, parameters === happyWanPrimeVideoParameters, model.model_id);
     return createDirectMediaModelBinding({
       model,
       parameters,

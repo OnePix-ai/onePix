@@ -1,5 +1,5 @@
 export { isHappyWanSelection } from "@onepix/domain";
-import { isDashScopeWan3Selection, happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, isHappyWanSelection, isValidVideoSourceCombination, videoSourceRolesForSelection, resourceRefSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
+import { bailianPartnerVideo, validPartnerPrompt, supportsOrderedVideoSources, isDashScopeWan3Selection, happyWanRatios, happyWanResolutions, happyWanTaskTypes, happyWanFormats, happyWanDurations, isHappyWanSelection, isValidVideoSourceCombination, resourceRefSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import { capabilitySelectionSchema } from "../capability.js";
@@ -83,10 +83,14 @@ const wan3Parameters = z.object({
 
 function checkMotionInput(input: OrderedInput, context: z.RefinementCtx): void {
   const { media, images, prompt, selection } = input;
-  if (!isHappyWanSelection(selection) && [...prompt].length > 20_000) {
+  const partner = bailianPartnerVideo(selection);
+  if (partner && !validPartnerPrompt(partner, prompt, media?.length ?? images.length)) {
+    context.addIssue({code:"custom",path:["prompt"],message:"The prompt is missing or too long for this model"});
+  }
+  if (!partner && !isHappyWanSelection(selection) && [...prompt].length > 20_000) {
     context.addIssue({code:"custom",path:["prompt"],message:"Expected at most 20,000 Unicode code points"});
   }
-  if (!isHappyWanSelection(selection) && videoSourceRolesForSelection(selection).length &&
+  if (!isHappyWanSelection(selection) && supportsOrderedVideoSources(selection) &&
       (input.parameters?.reference_task_type !== undefined || input.parameters?.output_format !== undefined)) {
     context.addIssue({code:"custom",path:["parameters"],message:"This video model does not accept HappyWan mode or format controls"});
   }
@@ -98,19 +102,19 @@ function checkMotionInput(input: OrderedInput, context: z.RefinementCtx): void {
     }
   }
   if (media === undefined) {
-    if (videoSourceRolesForSelection(selection).length && !isValidVideoSourceCombination(selection, ["first_frame"], input.parameters ?? {})) {
+    if (supportsOrderedVideoSources(selection) && !isValidVideoSourceCombination(selection, ["first_frame"], input.parameters ?? {})) {
       context.addIssue({code:"custom",path:["media"],message:"Select the required source media for this video model"});
     }
     if (!images.length) context.addIssue({code:"custom", path:["images"], message:"Select a source image"});
     if (!prompt.trim()) context.addIssue({code:"custom", path:["prompt"], message:"Enter a motion prompt"});
     return;
   }
-  if (videoSourceRolesForSelection(selection).length === 0 || images.length) {
+  if (!supportsOrderedVideoSources(selection) || images.length) {
     context.addIssue({code:"custom", path:["media"], message:"Ordered media requires a supported direct model and an empty first-image list"});
     return;
   }
   if (!prompt.trim() && !media.length) context.addIssue({code:"custom",path:["prompt"],message:"Supply a prompt or media"});
-  if (!isHappyWanSelection(selection) && !isDashScopeWan3Selection(selection) && !prompt.trim()) {
+  if (!isHappyWanSelection(selection) && !isDashScopeWan3Selection(selection) && !partner && !prompt.trim()) {
     context.addIssue({code:"custom",path:["prompt"],message:"Enter a motion prompt"});
   }
   if (selection.provider_id.startsWith("volcengine-") && media.some(item => "url" in item && !item.url.startsWith("https://"))) {

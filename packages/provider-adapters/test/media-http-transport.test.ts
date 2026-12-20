@@ -202,6 +202,29 @@ describe("provider media HTTP transport", () => {
     await expect(transport.request({...request,path:"/other"},new AbortController().signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
   });
 
+  it.each([
+    ["kling/kling-v4-omni-reference-video-generation", "feature"], ["MiniMax/MiniMax-H3", "driving_audio"],
+    ["pixverse/pixverse-v7-r2v", "video_url"], ["vidu/viduq4-preview_img2video", "image"],
+  ])("keeps partner URLs in the designated %s slots and Beijing route", async (model,type) => {
+    const bodies: unknown[] = [];
+    const transport = transportFor(async (_url, options) => {
+      bodies.push(JSON.parse(new TextDecoder().decode(options!.body as Uint8Array)));
+      return emptyResponse();
+    }, {credentialResolver:resolverWithRelease("dummy", () => {})});
+    const media = [{type,url:"https://example.test/file?signature=temporary"}];
+    const request = { ...requestFor(), credential:{...bearerCredential(),purpose:{...bearerCredential().purpose,provider_id:"dashscope"}},
+      origin:"https://ws-demo.cn-beijing.maas.aliyuncs.com",path:"/api/v1/services/aigc/video-generation/video-synthesis",
+      json:{model,input:{media}} };
+    const signal = new AbortController().signal;
+    await expect(transport.request(request,signal)).resolves.toMatchObject({status:200});
+    for (const bad of [
+      {...request, origin:"https://ws-demo.ap-southeast-1.maas.aliyuncs.com"}, {...request,path:"/other"},
+      {...request, json:{model,input:{media:[{type:"reference_video",url:media[0]!.url}]}}},
+      {...request, json:{model,input:{media:[{type,url:"data:image/png;base64,AQ=="}]}}},
+    ]) await expect(transport.request(bad,signal)).rejects.toMatchObject({failure:{code:"CONFIG_INVALID"}});
+    expect(bodies).toEqual([request.json]);
+  });
+
   it.each(["wan3.0-video", "wan3.0-video-prime"])("sends signed Wan3 sources only to the %s workspace synthesis route", async model => {
     const media = [
       { type: "reference_image", url: "data:image/png;base64,AQ==" },

@@ -412,7 +412,7 @@ const llmTemplateMetadata: Readonly<Record<string, LlmTemplateMetadata>> = Objec
   aihubmix: remoteLlm("AiHubMix", "https://aihubmix.com", "bearer"),
   aimlapi: remoteLlm("AIMLAPI", "https://api.aimlapi.com", "bearer"),
   "alibaba-qwen": remoteLlm(
-    "Alibaba Qwen",
+    "阿里云百炼",
     "https://dashscope-us.aliyuncs.com",
     "bearer",
     [{

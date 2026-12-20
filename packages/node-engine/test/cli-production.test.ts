@@ -269,6 +269,20 @@ it("leaves a foreign reference unread and reports safe setup diagnostics", async
   expect(stream).not.toHaveBeenCalled();
 });
 
+it.each([
+  ["kling/kling-v4-omni-reference-video-generation",["middle_frame","reference_image","first_clip"]],
+  ["MiniMax/MiniMax-H3",["reference_video","reference_audio"]],
+  ["pixverse/pixverse-v7-t2v",[]],
+  ["vidu/viduq4-preview_reference2video",["reference_image"]],
+] as const)("preflights Bailian motion for %s without fetching signed URLs",async(model_id,media_roles)=>{
+  const target={...selection,provider_id:"dashscope",model_id};
+  const {api,options,request,stream}=fixture(target);
+  Object.assign(options.host.providerHost,{listImageToVideoCapabilities:async()=>[{selection:target,source:"direct",media_roles}]});
+  const input={...request.input.input,images:[],media:media_roles.map(kind=>({kind,url:"https://example.org/item?signature=temporary"}))};
+  expect(await api.preflight({...request,input:{...request.input,input}})).toMatchObject({status:"ready",value:{issues:[]}});
+  expect(stream).not.toHaveBeenCalled();
+});
+
 it("advertises URL-only Wan 3 sources and preflights them without reading the URL", async () => {
   const target = {...selection, provider_id:"dashscope",model_id:"wan3.0-video"};
   const {api, options, request, stream} = fixture(target);

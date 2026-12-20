@@ -1,4 +1,4 @@
-import { isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, reportedModelIdSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
+import { bailianPartnerVideo, validPartnerPrompt, isDashScopeWan3Selection, isHappyWanSelection, videoSourceRolesForSelection, reportedModelIdSchema, videoGenerationSourceMediaSchema } from "@onepix/domain";
 import { z } from "zod";
 
 import {
@@ -32,6 +32,7 @@ const videoResourceInput = <Kind extends string>(kind: Kind) => z.object({
 
 export const videoGenerationInputSchema = z.discriminatedUnion("kind", [
   videoResourceInput("first_frame"),
+  videoResourceInput("middle_frame"),
   videoResourceInput("last_frame"),
   videoResourceInput("first_clip"),
   videoResourceInput("reference_image"),
@@ -66,6 +67,7 @@ export const videoGenerationRequestSchema = z.object({
   width: dimensionSchema,
 }).strict().superRefine((request, context) => {
   const happyWan = isHappyWanSelection(request.selection);
+  const partner = bailianPartnerVideo(request.selection);
   const wan3 = isDashScopeWan3Selection(request.selection);
   const inputs = request.source_media ?? request.inputs;
   const allowedRoles: readonly string[] = videoSourceRolesForSelection(request.selection);
@@ -73,8 +75,9 @@ export const videoGenerationRequestSchema = z.object({
     context.addIssue({ code: "custom", path: ["source_media"], message: "Unsupported or ambiguous video source list" });
   }
   if ((!happyWan && inputs.length > 50) ||
+      (partner ? !validPartnerPrompt(partner, request.prompt, inputs.length) :
       (happyWan || wan3 ? Array.from(request.prompt).length : request.prompt.length) > (happyWan ? 25_000 : maxPromptCharacters) ||
-      (!request.prompt.length && (!(happyWan || wan3) || !inputs.length))) {
+      (!request.prompt.length && (!(happyWan || wan3) || !inputs.length)))) {
     context.addIssue({ code: "custom", message: "Invalid video prompt or media count" });
   }
   if (request.inputs.some(input => input.kind === "driving_audio") &&

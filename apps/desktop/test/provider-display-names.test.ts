@@ -34,6 +34,16 @@ describe("provider display names", () => {
     expect(value.alias).toBe(canonical);
   });
 
+  it("uses the Bailian name for new, historical and numbered Qwen defaults", () => {
+    const template = listProviderTemplates().find(t=>t.template_id==="alibaba-qwen")!;
+    expect(localizedProviderName(template, "zh-CN")).toBe("阿里云百炼");
+    for (const name of ["Alibaba Qwen","Alibaba Qwen (Model Studio)","阿里云百炼 · 千问文本与视觉"]) {
+      expect(providerOptionGroupLabel(entry("alibaba-qwen",name,name+" 2"),"zh-CN")).toBe("阿里云百炼 2");
+      expect(providerOptionGroupLabel(entry("alibaba-qwen",name),"en-US")).toBe("Alibaba Cloud Model Studio");
+      expect(providerOptionGroupLabel(entry("alibaba-qwen",name,"我的千问"),"zh-CN")).toBe("我的千问");
+    }
+  });
+
   it("preserves custom aliases and unknown providers in both languages", () => {
     for (const locale of ["zh-CN", "en-US"] as const) {
       expect(providerOptionGroupLabel(entry("deepseek", "DeepSeek", "我的专线"), locale)).toBe("我的专线");

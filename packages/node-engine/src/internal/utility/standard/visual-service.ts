@@ -1,4 +1,4 @@
-import { videoSourceRolesForSelection } from "@onepix/domain";
+import { bailianPartnerVideo, supportsOrderedVideoSources } from "@onepix/domain";
 import {
   capabilitySelectionSchema,
   type ArtifactStore,
@@ -212,7 +212,7 @@ export class StandardVisualService {
     options?: Parameters<StandardAssetPort["generateVideo"]>[2],
   ): Promise<StandardPublishedArtifact> {
     const retainProviderDimensions = options?.dimensions === "provider";
-    if (retainProviderDimensions && !(request.selection && videoSourceRolesForSelection(request.selection).length) && (request.inputs.length !== 1 || request.inputs[0]?.kind !== "first_frame")) throw capabilityMissing;
+    if (retainProviderDimensions && !(request.selection && supportsOrderedVideoSources(request.selection)) && (request.inputs.length !== 1 || request.inputs[0]?.kind !== "first_frame")) throw capabilityMissing;
     const registration = this.#registry.registration({
       media_kind: "video",
       registry_identity: null,
@@ -240,11 +240,15 @@ export class StandardVisualService {
       throw error;
     }
     const result = videoGenerationResultSchema.parse(providerResult);
+    // These routes return native resolution tiers (e.g. MiniMax 768P) or the
+    // input frame's aspect ratio. Standard fits the source to the final canvas.
+    const nativeSize = registration.descriptor.adapter.id === "dashscope-media" &&
+      bailianPartnerVideo(boundRequest.selection) !== undefined;
     if (
       result.adapter.id !== registration.descriptor.adapter.id ||
       result.adapter.version !== registration.descriptor.adapter.version ||
       result.task_id !== boundRequest.task_id ||
-      (!retainProviderDimensions && (result.width !== boundRequest.width || result.height !== boundRequest.height)) ||
+      (!retainProviderDimensions && !nativeSize && (result.width !== boundRequest.width || result.height !== boundRequest.height)) ||
       (boundRequest.minimum_duration_seconds !== undefined && result.duration_seconds < boundRequest.minimum_duration_seconds) ||
       result.diagnostics.length !== 0
     ) {

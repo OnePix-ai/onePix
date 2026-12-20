@@ -39,7 +39,7 @@ describe("loadProviderSettingsCatalog", () => {
 
   it("adds vision presets only to the previously shipped Bailian factory catalog", () => {
     const base = createProfileFromTemplate({alias: "Media", profile_id: PROFILE_A, template_id: "dashscope-media"});
-    const old = base.models.filter(m => !m.capabilities.some(c => c === "speech" || c === "transcription") &&
+    const old = base.models.filter(m => !m.model_id.includes("/") && !m.capabilities.some(c => c === "speech" || c === "transcription") &&
       (!m.capabilities.includes("vision") || ["qwen3.8-max", "qwen3.5-plus-2026-02-15"].includes(m.model_id)));
     const load = (models: typeof old) => loadProviderSettingsCatalog({schema_version: 6, revision: 2, defaults: {},
       agent_defaults: {}, profiles: [{...base, models}]}).profiles[0]!.models;
@@ -177,7 +177,7 @@ describe("loadProviderSettingsCatalog", () => {
 
   it("adds the three HappyWan presets to an existing full Bailian catalog and preserves curated profiles", () => {
     const base = createProfileFromTemplate({alias: "Media", profile_id: PROFILE_A, template_id: "dashscope-media"});
-    const original = base.models.filter(row => !row.model_id.startsWith("happywan") &&
+    const original = base.models.filter(row => !row.model_id.includes("/") && !row.model_id.startsWith("happywan") &&
       !row.capabilities.some(c => c === "speech" || c === "transcription"));
     const body = {schema_version: 6, revision: 5, defaults: {}, agent_defaults: {}, profiles: [{...base, models: original}]};
     const loaded = loadProviderSettingsCatalog(body);

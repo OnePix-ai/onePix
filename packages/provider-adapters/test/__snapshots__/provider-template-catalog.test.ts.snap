@@ -1413,6 +1413,105 @@ exports[`provider template catalog > pins the shipped adapter, provider, endpoin
       },
       {
         "capabilities": [
+          "video",
+        ],
+        "model_id": "kling/kling-v3-turbo-video-generation",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "kling/kling-v3-video-generation",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "kling/kling-v3-omni-video-generation",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "kling/kling-v4-video-generation",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "kling/kling-v4-omni-reference-video-generation",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "MiniMax/MiniMax-H3",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "pixverse/pixverse-v7-t2v",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "pixverse/pixverse-v7-it2v",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "pixverse/pixverse-v7-r2v",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "vidu/viduq4-preview_img2video",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
+          "video",
+        ],
+        "model_id": "vidu/viduq4-preview_reference2video",
+        "provider_id": "dashscope",
+        "verified": true,
+        "version": "provider-managed",
+      },
+      {
+        "capabilities": [
           "speech",
         ],
         "model_id": "qwen-audio-3.1-tts-plus",

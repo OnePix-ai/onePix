@@ -1954,6 +1954,25 @@ it("rejects conflicting records occupying one canonical Speech identity",async()
  await expect(fixture.taskServices.create(lease.lease).services.assets.synthesizeSpeech(speechRequest("Conflicting metadata",lease.speechSelection),new AbortController().signal)).rejects.toThrow("Artifact manifest correlation failed");
 });
 
+it("retains the measured 768P MiniMax output for Standard composition",async()=>{
+  const store = memoryArtifacts({ now: () => new Date("2026-10-27T00:00:00Z") });
+  const adapter = {id:"dashscope-media",version:"1.0.0"};
+  const selection = {model_id:"MiniMax/MiniMax-H3",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"dashscope"};
+  const visual = new StandardVisualService({artifactStore:store,artifactManifest:new StandardArtifactManifestRegistry(),
+    registry:new UtilityStandardCapabilityRegistry([{profile_id:selection.profile_id,
+      descriptor:{adapter,execution:"direct",media_kind:"video",registry_identity:null,runninghub_eligible:false,
+        selection,supports_cancel:false,input_roles:["first_frame","reference_video"]},
+      video:{async generate(request) {
+        const record=await store.put({task_id:taskId,kind:"video",path:"provider/minimax.mp4",bytes:Uint8Array.of(1,2,3)});
+        return {adapter,artifact:artifactRefSchema.parse({schema_version:1,task_id:taskId,id:`art_${"a".repeat(26)}`,digest:record.sha256,kind:"video"}),
+          diagnostics:[],task_id:request.task_id,width:1360,height:768,duration_seconds:5,mime_type:"video/mp4"};
+      }},
+    }]),
+  });
+  await expect(visual.generateVideo({correlation_id:`correlation_${"a".repeat(26)}`,task_id:taskId,width:1280,height:720,
+    prompt:"Motion", selection, parameters:{},inputs:[]},new AbortController().signal)).resolves.toMatchObject({artifact:{kind:"video"}});
+});
+
 it.each([
   [false, true, undefined], [true, true, undefined], [true, false, undefined],
   [true, true, 5], [true, true, 5.2],

@@ -1,3 +1,4 @@
+import { partnerDirectVideo, partnerForId, partnerMediaLimits } from "./partner-video.js";
 import { happyWanProductionCapability } from "./happywan-production.js";
 import { productionCapabilitySchema, type DirectVideoConfiguration } from "@onepix/model-ports";
 import { dashScopeVideoProtocol } from "./catalog.js";
@@ -12,7 +13,8 @@ export const commonVideoCanvases = [
 const wan3Sizes = commonVideoCanvases.map(([width, height]) => ({ width, height }));
 
 /** Standard can use reference media independently of the first-frame production route. */
-export function dashScopeDirectVideo(protocol: string, prime: boolean): DirectVideoConfiguration | undefined {
+export function dashScopeDirectVideo(protocol: string, prime: boolean, modelId: string): DirectVideoConfiguration | undefined {
+  if (protocol === "dashscope-video-partner") return partnerDirectVideo(partnerForId(modelId)!);
   const wan3 = protocol === "dashscope-video-wan3";
   if (!wan3 && protocol !== "dashscope-video-happywan") return undefined;
   const canvases = prime ? happyWanPrimeCanvases : happyWanVideoCanvases;
@@ -53,6 +55,21 @@ export function dashScopeProductionCapability(modelId:string,version:string){
    });
  }
  const route = dashScopeVideoProtocol(modelId);
+ const partner = partnerForId(modelId);
+ if (partner && route?.version === version && partner.roles.includes("first_frame")) {
+   const image = partnerMediaLimits(partner, "image");
+   return productionCapabilitySchema.parse({
+     schema_version: 1, mapping_version: "production-routes-1",
+     adapter: { id: "dashscope-media", version: "1.0.0" }, model_id: modelId, model_version: version,
+     capability: "video", routes: [{
+       id: "first-frame", subjects: ["human","animal","object","scene","other"],
+       inputs: [{ role:"first_frame", min:1, max:1, media_types:[...image.mimeTypes], max_bytes:image.maxBytes, streaming:false }],
+       max_total_bytes:image.maxBytes, output_sizes:partnerDirectVideo(partner).output_sizes,
+       duration_parameter:"duration", duration_seconds:Array.from({length:partner.max - partner.min + 1},(_,i)=>partner.min + i),
+       reference_derivation:false, lip_sync:"none",
+     }],
+   });
+ }
  if (route?.protocol === "dashscope-video-wan3" && route.version === version) {
    return productionCapabilitySchema.parse({
      schema_version: 1, mapping_version: "production-routes-1",

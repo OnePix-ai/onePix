@@ -189,7 +189,8 @@ describe("provider template catalog", () => {
 
     const dashScope = createDashScopeBindings(profile("dashscope-media", 1));
     expect(dashScope.filter(({protocol}) => protocol.capability === "vision")).toHaveLength(37);
-    expect(dashScope.filter(({protocol}) => protocol.capability !== "vision")).toHaveLength(20);
+    expect(dashScope.filter(({protocol}) => protocol.capability === "video")).toHaveLength(24);
+    expect(dashScope.filter(({protocol}) => protocol.capability === "image")).toHaveLength(7);
     expect(createOpenAiImageBindings(profile("openai-image", 2)).map(({ protocol }) => protocol.model_id))
       .toEqual(["gpt-image-2.6-sunburst", "gpt-image-2.6-flare"]);
     expect(createVolcengineArkBindings(profile("volcengine-ark-media", 3)))

@@ -7,6 +7,8 @@ import type {
 } from "@onepix/model-ports";
 import {
   createProviderConfigSnapshot,
+  createDashScopeBindings,
+  createProfileFromTemplate,
   type RunningHubWorkflowBundle,
 } from "@onepix/provider-adapters";
 import { describe, expect, it } from "vitest";
@@ -182,6 +184,23 @@ describe("Image-to-Video capability catalog", () => {
       });
     },
   );
+  it("exposes the reviewed Beijing partner controls to the motion form and CLI", () => {
+    const profile = createProfileFromTemplate({alias:"Bailian", template_id:"dashscope-media",profile_id:PROFILE_A});
+    const models = profile.models.filter(m=>m.capabilities.includes("video") && m.model_id.includes("/"));
+    const bindings = createDashScopeBindings({...profile,models});
+    const scoped: ProviderRegistrySnapshot = {
+      ...registry(), catalog:models.map(model=>({alias:profile.alias,model,profile_id:PROFILE_A})),
+      snapshot:{...snapshot,profiles:[{...profile,endpoint:{kind:"https",origin:"https://ws-prod.cn-beijing.maas.aliyuncs.com",proxy:null}}]},
+      videoInputRoles:selection=>bindings.find(b=>b.protocol.model_id===selection.model_id)!.protocol.input_roles,
+    };
+    const entries=createImageToVideoCapabilityCatalog(scoped);
+    expect(entries).toHaveLength(11);
+    const find=(id:string)=>entries.find(e=>e.selection.model_id===id);
+    expect(find("MiniMax/MiniMax-H3")).toMatchObject({local_video_upload:true,local_audio_upload:true,
+      parameter_options:{resolution:["768P","2K"],duration:[4,5,6,7,8,9,10,11,12,13,14,15]}});
+    expect(find("pixverse/pixverse-v7-t2v")).toMatchObject({media_roles:[],local_video_upload:false});
+    expect(find("kling/kling-v4-video-generation")?.media_roles).toContain("middle_frame");
+  });
   it("retains two same-provider aliases and profile identities", () => {
     const value = registry();
     const configured = {

@@ -89,7 +89,10 @@ export function assertProfileMatchesProviderTemplate(
   try {
     const parsed = safeProviderProfileV4Schema.parse(profile) as SafeProviderProfileV4;
     const parsedTemplate = providerTemplateSchema.parse(template);
-    const configured = materializeMissingTemplateConfigDefaults(parsed, parsedTemplate);
+    // Only the built-in Qwen label changed. Retain credentials, aliases and profile identity.
+    const named = parsed.template_id === "alibaba-qwen" && parsedTemplate.template_id === parsed.template_id &&
+      parsed.display_name === "Alibaba Qwen" ? { ...parsed, display_name: parsedTemplate.display_name } : parsed;
+    const configured = materializeMissingTemplateConfigDefaults(named, parsedTemplate);
     const normalized = { ...configured, limits: canonicalProviderTemplateLimits(configured.limits, parsedTemplate) };
     if (!matchesTemplateAuthority(normalized, parsedTemplate)) throw profileMismatch();
     return cloneAndFreeze(normalized);
