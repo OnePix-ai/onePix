@@ -1,6 +1,6 @@
 import {fitInheritedOverlayCopy,overlayTitleSchema,screenplaySchema,shotOverlayCopyLimits,videoCreationDocumentSchema,type ScreenplayV1,type VideoCreationDocumentV2} from "@onepix/domain";
-import {shortDramaPipelineInputSchema,validateShortDramaScreenplay,projectDraftDialogueCaption} from "@onepix/application";
-import { compositionInputsFit, compositionLimits} from "@onepix/media";
+import {compositionClockFits,usesNativeAudio,originalUtterances,shortDramaPipelineInputSchema,validateShortDramaScreenplay,projectDraftDialogueCaption} from "@onepix/application";
+import { compositionLimits} from "@onepix/media";
 
 /** Authoring-known minima; actual measured clocks and resolved decoration counts are checked later. */
 export function assertDramaAuthoringCapacity(document:VideoCreationDocumentV2,raw:unknown,screenplay:ScreenplayV1):void {
@@ -28,7 +28,9 @@ export function assertDramaAuthoringCapacity(document:VideoCreationDocumentV2,ra
   }).length;
  });
  const visuals=input.shots.length,authored=work.audio_tracks.filter(track=>track.role==="music"||track.role==="effect").flatMap(track=>track.clips),
- audio=lines.length+new Set(authored.map(clip=>JSON.stringify([clip.artifact.id,clip.artifact.revision]))).size,
- audioClips=lines.length+authored.length,rasters=counts.reduce((n,count)=>n+count,0),output=input.output;
- if(counts.some(count=>count+1>16)||rasters>compositionLimits.maxRasterPlanes||visuals+audio>compositionLimits.maxSources||audioClips>compositionLimits.maxAudioClips||visuals>compositionLimits.maxClips||!compositionInputsFit(visuals,audio,rasters)||output.duration_frames>compositionLimits.maxFrames||BigInt(output.duration_frames)*BigInt(output.fps.denominator)>BigInt(compositionLimits.maxDurationSeconds)*BigInt(output.fps.numerator))throw Error("drama_authoring_composition_capacity");
+ speech=lines.length-originalUtterances(input).size-(input.dialogue_recovery?.decisions.filter(row=>row.kind==='subtitle_only').length??0),
+ audio=speech+new Set(authored.map(clip=>JSON.stringify([clip.artifact.id,clip.artifact.revision]))).size,
+ audioClips=speech+input.shots.filter(shot=>usesNativeAudio(input,shot)).length+authored.length,rasters=counts.reduce((n,count)=>n+count,0),output=input.output;
+ const minimumFrames=input.shots.reduce((n,shot)=>n+(shot.duration_frames??1),0);
+ if(!compositionClockFits(minimumFrames,output.fps)||counts.some(count=>count+1>16)||rasters>compositionLimits.maxRasterPlanes||visuals+audio>compositionLimits.maxSources||audioClips>compositionLimits.maxAudioClips||visuals>compositionLimits.maxClips||output.duration_frames>compositionLimits.maxFrames||BigInt(output.duration_frames)*BigInt(output.fps.denominator)>BigInt(compositionLimits.maxDurationSeconds)*BigInt(output.fps.numerator))throw Error("drama_authoring_composition_capacity");
 }

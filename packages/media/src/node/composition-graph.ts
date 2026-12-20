@@ -45,7 +45,20 @@ export function fitFilter(job: CompositionJob, shotId: string): string {
   return filter;
 }
 
-export function compositionGraph(job: CompositionJob, inputs: Map<string, CompositionInput>, rasters: Map<string, string>) {
+export function compositionGraph(job: CompositionJob, inputs: Map<string, CompositionInput>, rasters: Map<string, string>,
+  range?: {start_frame:number;end_frame:number;clip_ids:string[]}) {
+  const first=range?.start_frame??0, last=range?.end_frame??job.output_spec.duration_frames;
+  if(range){
+    const clips=job.clips.filter(c=>range.clip_ids.includes(c.id));
+    const scenes=job.scenes.map(scene=>{
+      const visible=clips.some(c=>c.shot_id===scene.shot_id);
+      return {...scene,layers:scene.layers.filter(p=>p.kind==="raster"&&p.coordinate_space==="output"
+        ? p.start_frame<last&&p.start_frame+p.duration_frames>first : visible)};
+    });
+    const ids=new Set(scenes.flatMap(s=>s.layers.flatMap(p=>p.kind==="raster"||p.kind==="image"?[p.id]:[])));
+    rasters=new Map([...rasters].filter(([id])=>ids.has(id)));
+    job={...job,clips,scenes};
+  }
   const argv: string[] = [];
   const audioArgv: string[] = [];
   const sourceIndexes = new Map<string, number>(); const audioIndexes = new Map<string, number>(); const rasterIndexes = new Map<string, number>(); let index = 0;
@@ -111,7 +124,7 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
     sceneLabels.set(clip.id, current);
   }
   const fades = job.transitions.filter(t => t.duration_frames > 0);
-  const boundaries = [...new Set([0, duration_frames, ...job.clips.flatMap(clip => [clip.start_frame, clip.start_frame + clip.duration_frames]), ...fades.flatMap(t => [t.start_frame, t.end_frame])])].sort((a, b) => a - b);
+  const boundaries = [...new Set([first, last, ...job.clips.flatMap(clip => [clip.start_frame, clip.start_frame + clip.duration_frames]), ...fades.flatMap(t => [t.start_frame, t.end_frame])])].filter(frame=>frame>=first&&frame<=last).sort((a, b) => a - b);
   const spans = boundaries.slice(0, -1).map((start, i) => {
     const end = boundaries[i + 1]!;
     const fade = fades.find(t => start >= t.start_frame && start < t.end_frame);
@@ -142,9 +155,9 @@ export function compositionGraph(job: CompositionJob, inputs: Map<string, Compos
   let current = label(); graph.push(`${segments.map(name => `[${name}]`).join("")}concat=n=${segments.length}:v=1:a=0,settb=expr=${job.output_spec.fps.denominator}/${job.output_spec.fps.numerator},setpts=N[${current}]`);
   for (const scene of job.scenes) for (const plane of scene.layers) {
     if (plane.kind !== "raster" || plane.coordinate_space !== "output") continue;
-    const next = label(); graph.push(`[${current}][${rasterIndexes.get(plane.id)}:v:0]overlay=x=0:y=0:format=auto:enable='gte(n,${plane.start_frame})*lt(n,${plane.start_frame + plane.duration_frames})'[${next}]`); current = next;
+    const next = label(); graph.push(`[${current}][${rasterIndexes.get(plane.id)}:v:0]overlay=x=0:y=0:format=auto:enable='gte(n,${plane.start_frame-first})*lt(n,${plane.start_frame + plane.duration_frames-first})'[${next}]`); current = next;
   }
-  const delivery = job.document.delivery_fps && creationDeliveryOutput(job.document);
+  const delivery = !range && job.document.delivery_fps && creationDeliveryOutput(job.document);
   // Sample the completed visual timeline at the delivery clock after every overlay.
   const cadence = delivery ? `fps=fps=${delivery.fps.numerator}/${delivery.fps.denominator}:start_time=0:round=up:eof_action=pass,trim=end_frame=${delivery.duration_frames},` : "";
   graph.push(`[${current}]${cadence}format=yuv420p[vout]`);
@@ -161,7 +174,8 @@ function envelope(points: { frame: number; gain: number }[], clock: string): str
   }
   return result;
 }
-function appendAudioGraph(job: CompositionJob, indexes: Map<string, number>, graph: string[]) {
+export const finalAudioFilter="alimiter=limit=0.95:attack=5:release=50:level=0:latency=1";
+export function appendAudioGraph(job: CompositionJob, indexes: Map<string, number>, graph: string[], final=true) {
   const samples = compositionSampleBoundary(job.output_spec.duration_frames, job.output_spec.fps);
   const labels: string[] = [];
   for (const [i, compiled] of job.audio.entries()) {
@@ -188,5 +202,5 @@ function appendAudioGraph(job: CompositionJob, indexes: Map<string, number>, gra
     const output = `audio${i}`; labels.push(output);
     graph.push(`[${indexes.get(compiled.source_id)}:a:0]atrim=start_sample=${compiled.source_start_sample}:end_sample=${compiled.source_start_sample + compiled.source_samples},asetpts=PTS-STARTPTS${adjust},atrim=end_sample=${compiled.duration_samples},aeval=exprs='val(0)*(${gain})|val(1)*(${gain})':c=stereo,adelay=delays=${compiled.start_sample}S:all=1,apad=whole_len=${samples},atrim=end_sample=${samples}[${output}]`);
   }
-  graph.push(`${labels.map(label => `[${label}]`).join("")}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,alimiter=limit=0.95:attack=5:release=50:level=0:latency=1,atrim=end_sample=${samples},asetpts=PTS-STARTPTS[aout]`);
+  graph.push(`${labels.map(label => `[${label}]`).join("")}amix=inputs=${labels.length}:normalize=0:dropout_transition=0,${final?finalAudioFilter+",":""}atrim=end_sample=${samples},asetpts=PTS-STARTPTS[aout]`);
 }

@@ -1,7 +1,7 @@
 import {assertOwnedProductionMetadata} from "./production-custody.js";
 import {z} from "zod";
 import {screenplaySchema,type ScreenplayV1,type AssetAdoptionReceiptV1} from "@onepix/domain";
-import {resolveShotDialogue,shortDramaPipelineInputSchema,seriesProductionInputSchema,CreationAllowanceLedger,CreationOperationService,ProductionRevisionService,productionRevisionAttemptSchema,type ProductionRevisionAttemptV1} from "@onepix/application";
+import {usesNativeAudio,resolveShotDialogue,shortDramaPipelineInputSchema,seriesProductionInputSchema,CreationAllowanceLedger,CreationOperationService,ProductionRevisionService,productionRevisionAttemptSchema,type ProductionRevisionAttemptV1} from "@onepix/application";
 import {creationAdmissionAuthorization,type CreationAdmissionV2} from "@onepix/agent-contracts";
 import {FileAssetAdoptionStore} from "@onepix/persistence";
 import type {NativeShortDramaOptions} from "./services.js";
@@ -19,6 +19,7 @@ export function deriveVoiceRevisionNodes(beforeRaw:unknown,afterRaw:unknown,scre
  screenplay=screenplaySchema.parse(screenplay);const lines=screenplay.scenes.flatMap(scene=>scene.utterances),ids=after.shots.flatMap(shot=>shot.dialogue_cues.map(cue=>cue.utterance_id));
  if(!same(ids,lines.map(line=>line.utterance_id))||wording.some(id=>!ids.includes(id)))throw Error("production_revision_utterance_identity");
  return [...new Set(after.shots.flatMap(shot=>{
+  if(usesNativeAudio(after,shot))return shot.dialogue_cues.some(cue=>wording.includes(cue.utterance_id))?[`video_${shot.shot_id}`]:[];
   const affected=resolveShotDialogue(shot,screenplay,after.characters,after.video.dialogue_route).filter(row=>roles.includes(row.utterance.role_id)||wording.includes(row.cue.utterance_id));
   // Even off-screen speech can change the measured shot clock and every whole-shot driving track.
   return affected.length?[...affected.map(row=>`speech_${row.cue.utterance_id}`),`video_${shot.shot_id}`,...(after.video.dialogue_route==="postprocess"?[`lip_${shot.shot_id}`]:[])]:[];

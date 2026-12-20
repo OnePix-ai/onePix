@@ -144,6 +144,25 @@ export function AgentPlanReview({
         </p>
       </div>
 
+      {plan.episode_plans?.map((episode,index)=>(
+        <section key={episode.episode_id??index} className="agent-plan-section">
+          <h4>{episode.episode_id??t("agent.review.assembly")}</h4>
+          <p>{t(episode.estimated_clock?"agent.review.minimumFrames":"agent.review.frames",{frames:episode.frames})}
+            {" · "}{t("agent.review.sources",{sources:episode.sources,visual:episode.visual_inputs,audio:episode.audio_inputs,planes:episode.planes})}</p>
+          <p>{t("agent.review.voices",{count:episode.speech_calls})}
+            {episode.native_shots.length>0&&" · "+t("agent.review.original",{shots:episode.native_shots.join(", ")})}
+            {episode.reused_shots.length>0&&" · "+t("agent.review.reuse",{shots:episode.reused_shots.join(", ")})}</p>
+          {episode.blocked&&<p role="alert">{t("agent.review.capacity")}</p>}
+          {episode.reasons.length>0&&<p>{t("agent.review.split")} · {episode.reasons.map(reason=>t(`agent.review.split.${reason}`)).join(" · ")}</p>}
+          {episode.premix.length>1&&<p>{t("agent.review.premix")} · {episode.premix.join(" + ")}</p>}
+          <ol>{episode.video.map(part=><li key={part.start_frame}>
+            {part.start_frame}–{part.end_frame-1} · {part.clip_ids.join(", ")} · {t("agent.review.pass",{visual:part.visual_inputs,planes:part.planes})}
+          </li>)}</ol>
+          {episode.seams.length>0&&<details><summary>{t("agent.review.seams")}</summary>
+            <ul>{episode.seams.map(cut=><li key={cut.frame}>{cut.from} → {cut.to} · {cut.frame} · {t(cut.scene_break?"agent.review.scene":"agent.review.cut")}</li>)}</ul>
+          </details>}
+        </section>
+      ))}
       <p className="quiet-text">{t("settings.task.maxTools")}: {plan.budget.max_tool_calls}</p>
       <dl className="agent-plan-metrics" aria-label={t("agent.review.estimates")}>
         <div>

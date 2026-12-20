@@ -20,7 +20,23 @@ export const agentPlanningGuardSchema = z.enum([
   "unexpected_internal_failure",
 ]);
 
+// Host-computed limits and half-open offsets only. Never include prompts, IDs or provider payloads.
+const count = z.number().int().safe().nonnegative();
+export const productionConstraintSchema = z.discriminatedUnion("reason", [
+  z.object({ reason: z.literal("native_audio_unavailable") }).strict(),
+  z.object({
+    reason: z.literal("episode_capacity"), frames: count, max_frames: count,
+    sources: count, max_sources: count, planes: count, max_planes: count,
+    audio_clips: count, max_audio_clips: count,
+  }).strict(),
+  z.object({
+    reason: z.literal("shot_duration"), frames: count, max_frames: count, locked: z.boolean(),
+    proposed_cuts: z.array(z.object({ end_frame: count, cue_end: count }).strict()).max(64).optional(),
+  }).strict(),
+]);
+
 const issueSchema = z.object({
+  production: productionConstraintSchema.optional(),
   code: z.enum(["invalid_type", "too_big", "too_small", "invalid_format", "not_multiple_of", "unrecognized_keys", "invalid_union", "invalid_key", "invalid_element", "invalid_value", "custom"]),
   path: z.array(z.union([z.string().max(64).regex(/^[A-Za-z_][A-Za-z0-9_-]*$/u), z.number().int().safe().nonnegative().max(65535)])).max(16),
   expected_type: z.enum(["string", "number", "boolean", "object", "array", "null"]).optional(),

@@ -20,10 +20,10 @@ export async function buildDramaFinalDocument(raw:z.input<typeof schema>){
   !same(clock.output,prepared.brief.output)||clock.shots.length!==prepared.shots.length)throw Error("drama_final_original_clock");
  const resolved=snapshot.value.performances.flatMap((performance,index)=>{
   const timing=clock.shots[index],shot_id=performance.shot_id;
-  const rows=resolveShotDialogue(performance,input.screenplay,snapshot.value.characters,snapshot.value.dialogue_mode==="voiceover"?"voiceover":"native");
+  const rows=resolveShotDialogue(performance,input.screenplay,snapshot.value.characters,timing?.native_audio?"original":snapshot.value.dialogue_mode==="voiceover"?"voiceover":"native");
   if(timing?.shot_id!==shot_id||timing.duration_frames!==prepared.shots[index]?.duration_frames||
    !same(timing.utterance_ids,rows.map(row=>row.cue.utterance_id)))throw Error("drama_final_original_clock");
-  if(timing.subtitle_only_utterance_id){
+  if(timing.subtitle_only_utterance_id||timing.native_audio){
    captionFramesForShot(timing,clock.placements.filter(row=>row.shot_id===shot_id));
    return [];
   }
@@ -51,12 +51,17 @@ export async function buildDramaFinalDocument(raw:z.input<typeof schema>){
   const receipt=receipts.find(row=>row.shot_id===shot.id),performance=snapshot.value.performances[index],board=snapshot.value.storyboards.find(row=>row.shot_id===shot.id),clip=generated.timeline.clips[index];
   const rows=resolved.filter(row=>row.shot_id===shot.id),hasDriving=receipt?.driving.kind!=="none",voiceover=snapshot.value.dialogue_mode==="voiceover"||!rows.some(row=>row.cue.delivery==="on_screen"),routeMatches=!rows.length?receipt?.route==="silent"&&!hasDriving:voiceover?receipt?.route==="voiceover"&&!hasDriving:(receipt?.route==="native"||receipt?.route==="postprocess")&&hasDriving;
   const canonical=rows.map(row=>({utterance_id:row.cue.utterance_id,canonical_audio:snapshot.value.dialogue.find(binding=>binding.utterance_id===row.cue.utterance_id)?.canonical_audio}));
-  if(!routeMatches||!receipt||!performance||performance.shot_id!==shot.id||!clip||clip.shot_id!==shot.id||receipt.task_id!==input.task_id||receipt.output.task_id!==input.task_id||!same(receipt.snapshot,snapshot.reference)||!same(receipt.storyboard,board?.media)||!same(receipt.canonical_dialogue,canonical)||receipt.range.duration_frames!==shot.duration_frames||!same(receipt.range.fps,prepared.brief.output.fps)||!exactSourceRangeFits(receipt.timing,receipt.range)||!shot.selected_visual)throw Error("drama_final_clip_mismatch");
+  if(!routeMatches||!receipt||receipt.provider_audio!==(clock.shots[index]?.native_audio?"preserve":"discard")||!performance||performance.shot_id!==shot.id||!clip||clip.shot_id!==shot.id||receipt.task_id!==input.task_id||receipt.output.task_id!==input.task_id||!same(receipt.snapshot,snapshot.reference)||!same(receipt.storyboard,board?.media)||!same(receipt.canonical_dialogue,canonical)||receipt.range.duration_frames!==shot.duration_frames||!same(receipt.range.fps,prepared.brief.output.fps)||!exactSourceRangeFits(receipt.timing,receipt.range)||!shot.selected_visual)throw Error("drama_final_clip_mismatch");
   const ref={id:`clip_video_${(await productionValueDigest([receipt.id,receipt.output])).slice(0,40)}`,revision:0},dependencies=[shot.selected_visual,...generated.audio_tracks.flatMap(track=>track.clips.filter(audio=>audio.dialogue_binding&&performance.dialogue_cues.some(cue=>cue.utterance_id===audio.dialogue_binding?.utterance_id)).map(audio=>audio.artifact))];
   generated.artifacts.push({...ref,kind:"video",content:receipt.output,digest:receipt.output.digest,dependencies});shot.candidates=[...shot.candidates,ref];shot.selected_visual=ref;shot.visual_motion={kind:"native_video"};clip.artifact=ref;clip.source_in_frame=0;
  }
  generated.production={...(prepared.production??{schema_version:1,recipe:{id:"short-drama",version:"1.0.0"}}),snapshot:snapshot.reference};
  const result=deriveProductionDocument(prepared,videoCreationDocumentSchema.parse(generated),`final_${(await productionValueDigest(snapshot.reference)).slice(0,24)}`);
  const restored=videoCreationDocumentSchema.parse({...result,shots:result.shots.map(shot=>{const requirement=input.intent.document.shots.find(row=>row.id===shot.id)?.visual_requirement;return requirement?{...shot,visual_requirement:requirement}:shot;})});
- if(!same(restored.audio_tracks,prepared.audio_tracks))throw Error("drama_final_canonical_dialogue_changed");return restored;
+ if(!same(restored.audio_tracks,prepared.audio_tracks))throw Error("drama_final_canonical_dialogue_changed");
+ const originals=restored.timeline.clips.flatMap((clip,index)=>clock.shots[index]?.native_audio?[{
+  id:"original_"+index,artifact:clip.artifact,start_frame:clip.start_frame,source_in_frame:clip.source_in_frame,duration_frames:clip.duration_frames,gain:1,
+ }]:[]);
+ if(!originals.length)return restored;
+ return videoCreationDocumentSchema.parse({...restored,audio_tracks:[...restored.audio_tracks,{id:"drama_original_audio",role:"source",locked:true,clips:originals}]});
 }

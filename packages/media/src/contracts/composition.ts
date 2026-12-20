@@ -3,7 +3,7 @@ import { z } from "zod";
 import { artifactRefSchema, videoCreationDocumentSchema, resourceRefSchema, resourceRevisionRefSchema, sha256Schema } from "@onepix/domain";
 import { mediaLimits } from "./policy.js";
 
-export const compositionLimits = Object.freeze({ ...compositionPlanningLimits, maxClips: 64, maxRasterPlanes: 64, maxEnvelopePoints: 64, maxDuckingRanges: 64, maxSourceFrames: 4_096, maxSourceBytes: 128 * 1024 * 1024, maxAggregateInputBytes: 256 * 1024 * 1024, maxGraphBytes: 1024 * 1024 });
+export const compositionLimits = Object.freeze({ ...compositionPlanningLimits, maxEnvelopePoints: 64, maxDuckingRanges: 64, maxSourceFrames: 4_096, maxSourceBytes: 128 * 1024 * 1024, maxAggregateInputBytes: 256 * 1024 * 1024, maxGraphBytes: 1024 * 1024 });
 export { compositionInputsFit } from "@onepix/application";
 const integer = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positive = integer.min(1);

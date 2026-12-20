@@ -2236,6 +2236,25 @@ describe("inline Agent planning workspace", () => {
     }
   });
 
+  it("opens the same episode assembly ranges and source counts as CLI status",async()=>{
+    const session:AgentSessionViewV1={...AWAITING,plan:{...AWAITING.plan!,episode_plans:[{
+      episode_id:"EP-01",frames:6120,fps:{numerator:24,denominator:1},estimated_clock:false,
+      sources:3,visual_inputs:3,audio_inputs:3,planes:0,speech_calls:0,native_shots:["a","b","c"],reused_shots:["a"],
+      reasons:["clock"],premix:[3],seams:[{frame:4080,from:"b",to:"c",scene_break:true}],
+      video:[{start_frame:0,end_frame:4080,clip_ids:["a","b"],visual_inputs:2,planes:0},
+             {start_frame:4080,end_frame:6120,clip_ids:["c"],visual_inputs:1,planes:0}]
+    }]}};
+    const harness=createWorkspaceApi(session);
+    render(<TaskWorkspace agentWorkspace={{display_title:"Test",output_policy:"global"}} api={harness.api} utilityReady workflowCatalogRevision={0}/>);
+    await userEvent.setup().click(screen.getByRole("switch",{name:"Manual parameters"}));
+    await screen.findAllByRole("button",{name:"View Plan review"});
+    openPlanDetails();
+    const dialog=within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/EP-01/)).toBeDefined();
+    expect(dialog.getByText(/4080–6119/)).toBeDefined();
+    expect(dialog.getByText(/3 sources/)).toBeDefined();
+  });
+
   it("shows the frozen exact profile and blocks approval when the catalog drifts", async () => {
     const harness = createWorkspaceApi(AWAITING);
     const alternateProfileId = "provider_profile_01j00000000000000000000001";

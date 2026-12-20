@@ -1,3 +1,5 @@
+import {compositionPlanningLimits,usesNativeAudio,previewShotSplit} from "@onepix/application";
+import {projectEpisodePlans} from "./episode-plans.js";
 import { assertCreationPlanningAssetPreparation, assertCreationPlanningWorkReference, assertCreationPlanningWorkAuthoring, assertCreationPlanningWorkPipeline, assertCreationPlanningWorkNativeContinuity, assertCreationPlanningWorkNativeStyle, assertCreationPlanningWorkStandardContinuity } from "./creation-work-authoring.js";
 import { sharedResourceContextPointer } from "./shared-resource-context.js";
 import {
@@ -7,6 +9,7 @@ import {
   agentPlanCandidateV2Schema,
   agentPlanRequestV2Schema,
   preflightSafeJsonValue,
+  type CreationOutputDiagnostic,
   type AgentContextV2,
   type AgentCapabilityCatalogEntryV1,
   type AgentExecutionModelCapability,
@@ -181,6 +184,50 @@ export function assertExecutionSelectionsMatchPolicy(
   execution: AgentExecutionRequestV1,
   context: ExecutionPolicyContext,
 ): void {
+  // Feed exact field paths back to planning. Never send rejected text or a locator.
+  if (execution.kind==="series-production"||execution.kind==="short-drama") {
+    const summaries=projectEpisodePlans(execution);
+    const recipes=execution.kind==="short-drama"?[execution.input]:execution.input.episodes.map(row=>row.recipe);
+    for(const [episode,recipe] of recipes.entries()){
+      const prefix=execution.kind==="short-drama"?["input"]:["input","episodes",episode,"recipe"];
+      const reject=(path:(string|number)[],fact:NonNullable<CreationOutputDiagnostic["issues"][number]["production"]>)=>{
+        throw executionInputValidationFailure(new z.ZodError([{code:"custom",path,message:"Production route or composition capacity unavailable"}]),prefix,fact);
+      };
+      const summary=summaries[episode]!;
+      if("blocked" in summary){
+        const limits=compositionPlanningLimits, fps=recipe.output.fps;
+        reject(["shots"],{
+          reason:"episode_capacity",frames:summary.frames,
+          max_frames:Math.min(limits.maxFrames,Math.floor(limits.maxDurationSeconds*fps.numerator/fps.denominator)),
+          sources:summary.sources,max_sources:limits.maxSources,planes:summary.planes,max_planes:limits.maxRasterPlanes,
+          audio_clips:summary.audio_clips,max_audio_clips:limits.maxAudioClips,
+        });
+      }
+      for(const [index,shot] of recipe.shots.entries()){
+        const original=usesNativeAudio(recipe,shot);
+        const driven=!original&&recipe.video.dialogue_route!=="voiceover"&&shot.dialogue_cues.some(cue=>cue.delivery==="on_screen");
+        if(driven&&recipe.video.fallback)continue; // The retained route pair is validated together by the host.
+        const video=(!driven||recipe.video.dialogue_route==="postprocess")&&recipe.video.silent||recipe.video;
+        const entry=context.capability_catalog.find(item=>item.capabilities.includes("video")&&selectionMatchesCatalogEntry(video.selection,item));
+        const route=entry?.production_capabilities?.find(row=>row.capability==="video")?.routes.find(row=>row.id===video.route_id);
+        const direct=entry?.direct_video;
+        if(original&&direct&&!direct.native_audio)reject(["shots",index,"audio_mode"],{reason:"native_audio_unavailable"});
+        const ceiling=route?.duration_seconds.length&&(driven||route.lip_sync==="none")?Math.max(...route.duration_seconds):direct?.max_duration_seconds;
+        const proposal=ceiling ? previewShotSplit(shot,recipe.output.fps,ceiling) : undefined;
+        if(proposal){
+          const {frames,max_frames,locked,parts}=proposal;
+          let cue_end=0;
+          reject(["shots",index,"duration_frames"],{
+            reason:"shot_duration",frames,max_frames,locked,
+            ...(parts.length<=64 ? {proposed_cuts:parts.map(part=>{
+              cue_end+=part.utterance_ids.length;
+              return {end_frame:part.start_frame+part.duration_frames,cue_end};
+            })} : {}),
+          });
+        }
+      }
+    }
+  }
   const uses = projectAgentExecutionCapabilities(execution);
   for (const {selection,video_size} of uses) {
     if (video_size && !context.capability_catalog.some(entry =>

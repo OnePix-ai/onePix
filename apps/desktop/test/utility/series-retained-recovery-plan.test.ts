@@ -18,6 +18,13 @@ const original = {
 } as const;
 
 describe("planning a series dialogue recovery", () => {
+  it("retains original sound for hybrid shots and recovers only separately synthesized dialogue",()=>{
+    const recipe={...original,video:{audio_mode:"hybrid" as const},shots:original.shots.map((shot,index)=>({...shot,audio_mode:index===1?"voice_driven" as const:"native" as const}))};
+    const rows=[{utterance_id:"second",kind:"synthesize" as const}];
+    expect(planRecoveredDialogue(recipe,rows)).toEqual({decisions:rows,padding:[]});
+    expect(()=>planRecoveredDialogue(recipe,[...rows,{utterance_id:"first",kind:"synthesize"}])).toThrow("series_recovery_dialogue_identity");
+  });
+
   it("fits the verified 398686 samples by reducing only the affected shot's padding", () => {
     const plan = planRecoveredDialogue(original, [
       { utterance_id: "first", kind: "reuse", measurement: { samples: 98014 } },

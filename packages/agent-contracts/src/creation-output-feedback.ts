@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { creationDocumentConstraintSchema } from "@onepix/domain";
+import { productionConstraintSchema } from "./planning-feedback.js";
 
 const identifier = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
 const issue = z.object({
@@ -7,6 +8,7 @@ const issue = z.object({
   path: z.array(z.union([z.string().max(64).regex(/^[A-Za-z_][A-Za-z0-9_-]*$/u), z.number().int().safe().nonnegative()])).max(16),
   expected_type: z.enum(["string", "number", "boolean", "object", "array", "null"]).optional(),
   constraint: creationDocumentConstraintSchema.optional(),
+  production: productionConstraintSchema.optional(),
 }).strict();
 export const creationOutputDecisionTypeSchema = z.enum(["reply", "command", "revise_document", "submit_review"]);
 /** Host validation facts and a finite proposal type only; free-form rejected output is excluded. */

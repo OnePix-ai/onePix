@@ -294,7 +294,7 @@ export { systemResourceBindingSchema, systemResourceContextSchema, systemResourc
 export { resourceRevisionPublicationSchema, type ResourceRevisionPublication, type ResourceRevisionPublicationPort } from "./resources/publication.js";
 export { pipelineRunCompositionPublicationSchema, type PipelineRunCompositionPublication, pipelineRunCompositionRecordSchema, pipelineRunCompositionIdentitySchema, pipelineRunCompositionSourceSchema, type PipelineRunCompositionRecord, type PipelineRunCompositionIdentity, type PipelineRunCompositionStore } from "./creation/pipeline-run-composition.js";
 
-export { compositionPlanningLimits, compositionClockFits, compositionInputsFit, pipelineAuthoredInputsFit } from "./creation/composition-capacity.js";
+export { episodeCutPreviews, previewShotSplit, planEpisodeComposition, type EpisodeCompositionInput, type EpisodeClip, compositionPassLimits, compositionPlanningLimits, compositionClockFits, compositionInputsFit, pipelineAuthoredInputsFit } from "./creation/composition-capacity.js";
 export { pipelineRecipeAvailable, pipelineAuthoringSchema, pipelineAuthoredShotSchema, pipelineShotRecipeSchema, type PipelineAuthoring, type PipelineAuthoredShot } from "./creation/pipeline-authoring.js";
 
 export { pipelineTerminalCaptureSchema, pipelineOriginalRunIdentitySchema, pipelineTerminalRecordSchema, type PipelineTerminalCapture, type PipelineTerminalCapturePort, type PipelineTerminalRecord } from "./pipeline-terminal.js";
@@ -392,7 +392,7 @@ export {sealDialogueOutputObservation,type DialogueOutputObservationPorts} from 
 
 export {creationGeneratedAnalysisSourceSchema,creationAdoptedAssetAnalysisSourceSchema,creationProductionAnalysisSourceSchema,creationMaterializationBaseProofSchema,type CreationProductionAnalysisSource} from "./creation/asset-analysis.js";
 
-export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,validateShortDramaScreenplay,deriveShortDramaDialogueClock,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV2,type ProductionRouteSelection} from "./creation/production-input.js";
+export {productionRouteSelectionSchema,productionAuthoringLayoutSchema,assetPreparationPipelineInputSchema,shortDramaPipelineInputSchema,usesNativeAudio,originalUtterances,validateShortDramaScreenplay,deriveShortDramaDialogueClock,type AssetPreparationPipelineInputV1,type ShortDramaPipelineInputV2,type ProductionRouteSelection} from "./creation/production-input.js";
 
 export {resolveProductionAuthoringBindings,productionPackageRecordSchema,type ProductionPackageRecordV1} from "./creation/production-authoring.js";
 

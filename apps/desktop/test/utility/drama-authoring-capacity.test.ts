@@ -42,10 +42,10 @@ it("admits a locked absence of captions for a silent draft shot", () => {
  expect(f.input.shots[0]!.dialogue_cues).toEqual([]);
  expect(() => assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();
 });
-it("rejects known layer or argument capacity before any provider/media preparation",()=>{
+it("rejects excess layers and admits premixable voice batches before media preparation",()=>{
  expect(()=>{const f=fixture(16);assertDramaAuthoringCapacity(f.document,f.input,f.script);}).toThrow("drama_authoring_composition_capacity");
  const f=fixture(23);f.input.shots[1]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(0,11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));f.input.shots[2]!.dialogue_cues=f.script.scenes[0]!.utterances.slice(11).map(row=>({utterance_id:row.utterance_id,delivery:"on_screen"}));
- expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_composition_capacity");
+ expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();
 });
 it("counts distinct retained audio inputs separately from repeated clips",()=>{
  const f=fixture(),clips=Array.from({length:22},(_,index)=>{
@@ -55,7 +55,7 @@ it("counts distinct retained audio inputs separately from repeated clips",()=>{
   return{id:`effect_clip_${index}`,artifact:ref,start_frame:index,duration_frames:1,source_in_frame:0,gain:1};
  });
  f.document.audio_tracks.push({id:"effect_track",locked:false,role:"effect",clips});
- expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).toThrow("drama_authoring_composition_capacity");
+ expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();
  for(const clip of clips)clip.artifact=clips[0]!.artifact;
  expect(()=>assertDramaAuthoringCapacity(f.document,f.input,f.script)).not.toThrow();
 });

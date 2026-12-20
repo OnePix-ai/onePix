@@ -3,7 +3,7 @@ import { z } from "zod";
 import { canonicalCreationValue, snapshotResourceAccessContext, snapshotResourceOwnerInput } from "@onepix/application";
 import { artifactRecordSchema, artifactRefSchema, resourceRefSchema, resourceRevisionMetadataSchema, resourceRevisionRefSchema, sha256Schema, shotOverlaySchema, styleSourceBodySchema, resourceAttachmentRefSchema, type VideoCreationDocumentV2, type ResourceRef } from "@onepix/domain";
 import { styleRenderBudgetSchema, type StyleRenderBudget } from "@onepix/library-management";
-import { compositionInputsFit, compositionLimits, compositionSceneSchema, compositionTextEvidenceSchema, compositionTextIdentity, compositionTextRoleSchema, renderRequestSchema, type CompositionScene } from "@onepix/media";
+import { compositionLimits, compositionSceneSchema, compositionTextEvidenceSchema, compositionTextIdentity, compositionTextRoleSchema, renderRequestSchema, type CompositionScene } from "@onepix/media";
 import { type StyleImageLoader, prepareStyleScene, styleSceneInputSchema } from "@onepix/resources/node";
 import { stylePlaneCaptureSchema, StylePlaneRenderService, taskStyleFontLoader, type AuthorizedStylePlane, type StylePlaneRenderServiceOptions, type StylePlaneRenderResult } from "./style-render-service.js";
 
@@ -107,7 +107,7 @@ export class StyleSceneRenderService {
       rasters+=preparedTexts.length+prepared.layers.filter(layer=>layer.kind==="logo").length;
     }
     const visual=new Set(document.timeline.clips.map(clip=>`${clip.artifact.id}@${clip.artifact.revision}`)),audio=new Set(document.audio_tracks.flatMap(track=>track.clips.map(clip=>`${clip.artifact.id}@${clip.artifact.revision}`)));
-    if(rasters>compositionLimits.maxRasterPlanes||!compositionInputsFit(visual.size,audio.size,rasters))throw Error("Style scene aggregate exceeds finite composition capacity");
+    if(rasters>compositionLimits.maxRasterPlanes||new Set([...visual,...audio]).size>compositionLimits.maxSources)throw Error("Style scene aggregate exceeds finite composition capacity");
     signal.throwIfAborted();
   }
   async #build(rawIntent: unknown, expected: ResourceRef | undefined, signal: AbortSignal): Promise<StyleSceneRenderResult> {

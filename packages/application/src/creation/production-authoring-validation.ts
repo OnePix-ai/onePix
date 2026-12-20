@@ -26,6 +26,9 @@ export function validateProductionAuthoring(value:Authoring,assets:Assets,publis
  }
  for(const [index,shot]of value.shots.entries()){
   if(!unique(shot.dialogue_cues.map(cue=>cue.utterance_id))||shot.speaker_targets.length>2||!unique(shot.speaker_targets.map(target=>target.slot))||!unique(shot.speaker_targets.map(target=>target.instance_id))||shot.speaker_targets.some(target=>!shot.visible_instance_ids.includes(target.instance_id)||!value.characters.some(character=>character.instance_id===target.instance_id)))fail("drama_speaker_target_mismatch",["shots",index,"speaker_targets"]);
+  const mode=value.video.audio_mode??"voice_driven";
+  if(mode==="hybrid"?!shot.audio_mode:shot.audio_mode&&shot.audio_mode!==mode)fail("drama_audio_mode_conflict",["shots",index,"audio_mode"]);
+  if((mode==="native"||shot.audio_mode==="native")&&(!shot.duration_frames||shot.duration_frames<shot.dialogue_cues.length))fail("drama_original_duration_missing",["shots",index,"duration_frames"]);
   if(shot.duration_policy!=="auto"&&shot.duration_frames===undefined)fail("drama_explicit_duration_missing",["shots",index,"duration_frames"]);
   for(const [viewIndex,view]of shot.views.entries()){
    const instance=value.instances.find(row=>row.instance_id===view.instance_id),asset=instance&&assets.find(row=>row.definition.asset_id===instance.asset_id);

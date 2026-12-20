@@ -40,7 +40,7 @@ export const pipelineAuthoredShotSchema = z.object({
 export const pipelineAuthoringSchema = z.object({
   schema_version: z.literal(1), narration: z.boolean(), visual_kind: z.enum(["image", "video", "graphic"]),
   output: outputSpecSchema.optional().describe(`One master supports at most ${compositionPlanningLimits.maxDurationSeconds} seconds and ${compositionPlanningLimits.maxFrames} output frames. Both limits apply at the chosen frame rate.`),
-  shots: z.array(pipelineAuthoredShotSchema).min(1).max(64).optional().describe(`One composition supports up to ${compositionPlanningLimits.maxSources} distinct media sources and ${Math.floor(compositionPlanningLimits.maxInputArguments / 8)} distinct audio inputs including source audio, narration, and effects. Reused trims of the same source share an input.`),
+  shots: z.array(pipelineAuthoredShotSchema).min(1).max(64).optional().describe(`One composition supports up to ${compositionPlanningLimits.maxSources} distinct media sources and ${Math.floor(compositionPlanningLimits.maxInputArguments / 8)} distinct audio inputs per local premix pass. Extra inputs are premixed automatically. Count source audio, narration, and effects. Reused trims of the same source share an input.`),
   effect_tracks: z.array(effectTrackSchema).max(8).optional(),
   style: resourceRevisionRefSchema.refine(ref => ref.kind === "style").optional(), recipe: pipelineShotRecipeSchema.optional(),
   style_selection: styleSelectionSchema.optional(),

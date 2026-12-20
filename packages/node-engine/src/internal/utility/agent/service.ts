@@ -32,7 +32,7 @@ import {
   canonicalJson,
   parseAgentExecutionRequest,
   projectAgentActivityLabel,
-  projectAgentExecutionCapabilities,
+  projectAgentExecutionCapabilities,projectEpisodePlans,
   recordAgentActivity,
 } from "@onepix/agent-planning";
 import type { AgentPlanningRuntimeTraceV1 } from "@onepix/agent-runtime";
@@ -1404,6 +1404,7 @@ export function projectAgentSessionView(
       schema_version: 1, stage: "plan_validation", reason: "model_output_schema_mismatch",
     }, retryable: true };
   }
+  const episodes=execution?projectEpisodePlans(execution):[];
   const capabilitySelections = execution === undefined ? undefined : [...new Map(
     projectAgentExecutionCapabilities(execution).map(({purpose,selection}) => {
       const value = {...selection,purpose};
@@ -1430,6 +1431,7 @@ export function projectAgentSessionView(
       ? {}
       : {
           plan: {
+            ...(episodes.length?{episode_plans:episodes}:{}),
             approval_points: bundle.plan.approval_points,
             budget: bundle.plan.budget,
             bundle_digest: bundle.bundle_digest,
