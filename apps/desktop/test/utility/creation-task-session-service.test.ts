@@ -3235,7 +3235,11 @@ it.each(["adopted", "missing adoption", "current image", "historical video"] as 
     if (variant !== "adopted") {
       expect(detail.creation_intent_blocked).toBe("reconciliation_required");
       expect(detail.creation?.recoverable_status.code).toBe("execution_result_unknown");
-      await expect(service.creationNewIntent(request)).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+      // One unresolved call identifies its owner. Two calls must not point recovery at an arbitrary task.
+      const rejected = service.creationNewIntent(request);
+      await expect(rejected).rejects.toMatchObject({code:"PROVIDER_RESULT_UNRESOLVED"});
+      if (variant === "current image") await expect(rejected).rejects.not.toHaveProperty("blocking_task_id");
+      else await expect(rejected).rejects.toHaveProperty("blocking_task_id", earlierTask);
       expect(await f.entry.sessions.get(id)).toEqual(completed);
       return;
     }
