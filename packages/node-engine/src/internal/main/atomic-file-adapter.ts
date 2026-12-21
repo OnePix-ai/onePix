@@ -18,6 +18,8 @@ const MAX_ATOMIC_FILE_BYTES = 1_048_576;
 const VALID_FILE_NAME = /^[a-z0-9][a-z0-9.-]{0,63}$/u;
 
 export interface AtomicFileAdapterOptions {
+  /** Refuse a local key readable outside its owner on POSIX. */
+  readonly ownerOnly?: boolean;
   readonly previous?: {
     readonly fileName: string;
     readonly root: string;
@@ -54,7 +56,7 @@ export function createAtomicFileAdapter(
       try {
         const rootIdentity = await validateRoot(root, true);
         if (rootIdentity === undefined) return undefined;
-        const current = await readValidatedFile(target, true);
+        const current = await readValidatedFile(target, true, options.ownerOnly);
         await assertRootIdentity(root, rootIdentity);
         return current?.bytes;
       } catch (error) {
@@ -63,11 +65,13 @@ export function createAtomicFileAdapter(
       }
     },
 
-    async writeAtomic(value: Uint8Array): Promise<void> {
+    async writeAtomic(value: Uint8Array, expected?: Uint8Array): Promise<void> {
       const bytes = snapshotBytes(value);
+      const match = expected === undefined ? undefined : snapshotBytes(expected);
       try {
         const rootIdentity = await requiredRoot(root);
         const current = await readValidatedFile(target, true);
+        if (match && (!current || !Buffer.from(match).equals(current.bytes))) throw new AtomicFileError();
         if (current !== undefined && previous !== undefined) {
           const previousRoot = await requiredRoot(previous.root);
           await replaceFile(previous.root, previousRoot, previous.target, current.bytes);
@@ -166,6 +170,7 @@ async function assertRootIdentity(root: string, expected: RootIdentity): Promise
 async function readValidatedFile(
   target: string,
   absentAllowed: boolean,
+  ownerOnly = false,
 ): Promise<{ readonly bytes: Uint8Array; readonly identity: FileIdentity } | undefined> {
   let handle: FileHandle | undefined;
   try {
@@ -176,6 +181,10 @@ async function readValidatedFile(
   }
   try {
     const before = await handle.stat({ bigint: true });
+    if (ownerOnly && process.platform !== "win32" &&
+        (before.uid !== BigInt(process.getuid!()) || (before.mode & 0o077n) !== 0n)) {
+      throw new AtomicFileError();
+    }
     if (!before.isFile() || before.nlink !== 1n || before.size > BigInt(MAX_ATOMIC_FILE_BYTES)) {
       throw new AtomicFileError();
     }

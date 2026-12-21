@@ -30,6 +30,15 @@ describe("createAtomicFileAdapter", () => {
     await rm(root, { force: true, recursive: true });
   });
 
+  it("does not overwrite a credential changed while an OS decrypt was pending", async () => {
+    const store = createAtomicFileAdapter(root, "credentials.bin");
+    await store.writeAtomic(Uint8Array.of(1));
+    const original = await store.readAtomic();
+    await store.writeAtomic(Uint8Array.of(2));
+    await expect(store.writeAtomic(Uint8Array.of(3), original)).rejects.toThrow("Atomic persistence failed");
+    expect(await store.readAtomic()).toEqual(Uint8Array.of(2));
+  });
+
   it("atomically replaces an app-owned file with restrictive permissions", async () => {
     const file = createAtomicFileAdapter(root, "settings.json");
 

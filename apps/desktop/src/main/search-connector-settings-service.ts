@@ -28,6 +28,10 @@ const credentialsSchema = z.object({
 type PersistentSettings = z.infer<typeof persistentSettingsSchema>;
 type Credentials = z.infer<typeof credentialsSchema>;
 
+export function validateSearchCredentialBundle(serialized: string): void {
+  credentialsSchema.parse(JSON.parse(serialized));
+}
+
 export class SearchConnectorSettingsError extends Error {
   readonly code: string;
 

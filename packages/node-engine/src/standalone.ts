@@ -74,7 +74,7 @@ export type StandaloneRenderPort = Pick<StandaloneRenderHost, "available" | "ren
 export interface StandaloneCreationHostOptions {
   readonly startupSignal?: AbortSignal;
   readonly credentials?: EphemeralCredentials;
-  readonly desktopCredentialStorage?: (onePixRoot: string) => Promise<SafeStorageAdapter | undefined>;
+  readonly desktopCredentialStorage?: (onePixRoot: string, configRoot: string) => Promise<SafeStorageAdapter | undefined>;
   readonly createRenderHost?: (dependencies: StandaloneRenderDependencies) => Promise<StandaloneRenderPort>;
 }
 
@@ -90,7 +90,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  let fileReferences:NativeCreationFileReferences|undefined;
  let materialFiles:ReturnType<typeof createCliMaterialFiles>|undefined;
  const desktopStorage = options.credentials === undefined
-  ? await options.desktopCredentialStorage?.(layout.root)
+  ? await options.desktopCredentialStorage?.(layout.root, layout.configRoot)
   : undefined;
  startupSignal?.throwIfAborted();
  const credentials = options.credentials ?? (

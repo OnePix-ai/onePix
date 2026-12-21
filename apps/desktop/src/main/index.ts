@@ -28,7 +28,7 @@ import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 import { CliSkillService } from "./cli-skill-service.js";
 import { desktopAgentCliPaths } from "./agent-cli-paths.js";
-import { desktopSafeStorage } from "./desktop-safe-storage.js";
+import { openDesktopCredentials } from "./local-credential-storage.js";
 
 import {
   actionTransferInputSchema,
@@ -70,6 +70,7 @@ import {
   nativeImage,
   protocol,
   powerSaveBlocker,
+  safeStorage,
   session,
   shell,
   utilityProcess,
@@ -108,7 +109,6 @@ import {
 } from "./create-main-window.js";
 import { ResourceImportService } from "./resource-import-service.js";
 import { SkillArchiveTransfer } from "./skill-archive-transfer.js";
-import { CredentialService } from "./credential-service.js";
 import {
   ElectronIpcMainAdapter,
   createElectronCurrentFrameResolver,
@@ -786,12 +786,18 @@ async function bootstrap(): Promise<void> {
     },
   });
 
+  const settingsFile = createAtomicFileAdapter(layout.configRoot, "settings.json", {
+    previous: { fileName: "settings.json.previous", root: layout.backupsRoot },
+  });
+  await settingsFile.writeNewAtomic(new TextEncoder().encode("{}"));
+  const ordinarySettings = new PersistentSettingsService(settingsFile);
+  const credentialStores = await openDesktopCredentials(layout.configRoot, bytes =>
+    safeStorage.decryptString(Buffer.from(bytes)),
+  );
+  if (credentialStores.unavailable) logger.error("credential.local_store_unavailable");
   let providerRemovalControl: ProviderUtilityClient | undefined;
   const providerCredentials = new PersistentProviderCredentialService(
-    new CredentialService(
-      desktopSafeStorage,
-      createAtomicFileAdapter(layout.configRoot, "credentials.bin"),
-    ),
+    credentialStores.provider,
     () => `credential_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
     {
       protectRemovalReservation: (reservationId) => {
@@ -818,16 +824,8 @@ async function bootstrap(): Promise<void> {
       },
     },
   );
-  const settingsFile = createAtomicFileAdapter(layout.configRoot, "settings.json", {
-    previous: { fileName: "settings.json.previous", root: layout.backupsRoot },
-  });
-  await settingsFile.writeNewAtomic(new TextEncoder().encode("{}"));
-  const ordinarySettings = new PersistentSettingsService(settingsFile);
   const searchConnectors = new SearchConnectorSettingsService({
-    credentials: new CredentialService(
-      desktopSafeStorage,
-      createAtomicFileAdapter(layout.configRoot, "search-credentials.bin"),
-    ),
+    credentials: credentialStores.search,
     settingsFile: createAtomicFileAdapter(layout.configRoot, "search-connectors.json", {
       previous: {
         fileName: "search-connectors.json.previous",
