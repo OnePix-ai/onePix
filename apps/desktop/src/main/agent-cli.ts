@@ -4,7 +4,7 @@ import { app } from "electron";
 import { runNodeCreationCli } from "@onepix/node-engine/cli";
 import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
 import { desktopAgentCliPaths } from "./agent-cli-paths.js";
-import { desktopSafeStorage } from "./desktop-safe-storage.js";
+import { openCliCredentialStorage } from "./local-credential-storage.js";
 import { createDesktopCliRenderer } from "./cli-render.js";
 
 export async function runDesktopAgentCli(args: readonly string[]): Promise<void> {
@@ -29,16 +29,11 @@ export async function runDesktopAgentCli(args: readonly string[]): Promise<void>
           } : {}),
         };
       },
-      async desktopCredentialStorage(onePixRoot) {
+      async desktopCredentialStorage(onePixRoot, configRoot) {
         const home = await realpath(app.getPath("home")).catch(() => undefined);
         // A caller-selected data root is independent of the desktop's encrypted store.
         if (home === undefined || onePixRoot !== join(home, ".onepix")) return undefined;
-        await app.whenReady();
-        try {
-          return desktopSafeStorage.isEncryptionAvailable() ? desktopSafeStorage : undefined;
-        } catch {
-          return undefined;
-        }
+        return openCliCredentialStorage(configRoot);
       },
     });
     process.stdout.write(output, error => app.exit(error ? 13 : exitCode));

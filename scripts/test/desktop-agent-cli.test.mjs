@@ -326,6 +326,52 @@ function assertCredentialAvailability(result, availability) {
   });
 }
 
+test("the desktop automatically imports Electron credentials once on macOS", { skip: process.platform !== "darwin" }, async t => {
+  const temp = await mkdtemp(join(await realpath(tmpdir()), "onepix-credential-upgrade-"));
+  t.after(() => rm(temp, {recursive:true, force:true}));
+  const launch = async home => {
+    await mkdir(home, {recursive:true});
+    const app = await electron.launch({
+      executablePath: executable, cwd: temp, timeout,
+      args: ["--force-color-profile=srgb", "--use-mock-keychain", `--user-data-dir=${join(temp, "profile")}`, ...prefix],
+      env: {...process.env, CFFIXED_USER_HOME:home, HOME:home, USERPROFILE:home, ONEPIX_E2E_TEST_MODE:"1"},
+    });
+    try {
+      assert.equal(await realpath(await app.evaluate(({app}) => app.getPath("home"))), home);
+      const page = await app.firstWindow({timeout});
+      await page.locator('main[data-onepix-workbench="ready"]').waitFor({timeout});
+      return {app, page};
+    } catch (error) {
+      await app.close();
+      throw error;
+    }
+  };
+  const seed = await launch(join(temp, "fixture"));
+  let legacy;
+  try {
+    legacy = await seed.app.evaluate(({safeStorage}) => [
+      safeStorage.encryptString(JSON.stringify({ schema_version:1, records:{} })).toString("base64"),
+      safeStorage.encryptString(JSON.stringify({ exa:"local-search-fixture" })).toString("base64"),
+    ]);
+  } finally { await seed.app.close(); }
+  const home = join(temp, "upgrade");
+  const config = join(home, ".onepix", "config");
+  await mkdir(config, {recursive:true, mode:0o700});
+  const files = ["credentials.bin", "search-credentials.bin"].map(name => join(config, name));
+  await Promise.all(files.map((file, i) => writeFile(file, Buffer.from(legacy[i], "base64"), {mode:0o600})));
+  let previous;
+  for (let i = 0; i < 2; i++) {
+    const {app, page} = await launch(home);
+    try {
+      assert.equal(await page.evaluate(async () => (await window.onePix.searchConnectors.get()).connectors[0].configured), true);
+      const encrypted = await Promise.all(files.map(file => readFile(file)));
+      assert.ok(encrypted.every(bytes => bytes.subarray(0,13).equals(Buffer.from("onePix-local\0"))));
+      if (previous) assert.ok(encrypted.every((bytes, index) => bytes.equals(previous[index])));
+      previous = encrypted;
+    } finally { await app.close(); }
+  }
+});
+
 test("the compiled desktop CLI uses the desktop credential for a task's selected model", async (t) => {
   const settingsTimeout = 150_000;
   const caller = await mkdtemp(join(await realpath(tmpdir()), "onepix-desktop-cli-settings-"));
@@ -452,7 +498,10 @@ test("the compiled desktop CLI uses the desktop credential for a task's selected
   }
   const credentialFile = join(onePixRoot, "config", "credentials.bin");
   const ciphertext = await readFile(credentialFile);
-  assert.ok(ciphertext.byteLength > 0);
+  const keyFile = join(onePixRoot, "config", "credentials.key");
+  const localKey = await readFile(keyFile);
+  assert.equal(localKey.byteLength, 32);
+  assert.ok(ciphertext.subarray(0, 13).equals(Buffer.from("onePix-local\0")));
   assert.ok(!ciphertext.includes(Buffer.from(secret)));
 
   const config = join(caller, "installation.json");
@@ -504,4 +553,5 @@ test("the compiled desktop CLI uses the desktop credential for a task's selected
     "The authenticated task model's reply must be saved",
   );
   assert.deepEqual(await readFile(credentialFile), ciphertext);
+  assert.ok((await readFile(keyFile)).equals(localKey));
 });

@@ -42,7 +42,7 @@ export function createStoredProviderCredentials(
   };
 }
 
-/** Explicit ephemeral credential bindings. Never opens or rewrites Electron ciphertext. */
+/** Explicit ephemeral credential bindings. Never opens or rewrites the desktop store. */
 export class EphemeralCredentials implements CredentialResolverPort {
   #service:PersistentProviderCredentialService|undefined;
   #serialized:string|undefined;

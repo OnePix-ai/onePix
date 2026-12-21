@@ -46,6 +46,8 @@ For model setup, creation parameters, and a step-by-step short drama tutorial, s
 
 The CLI uses credentials saved locally by onePix. Agent tasks can inherit global model settings or select their own models. The Skill points users to onePix Settings when setup is missing. [Command examples and supported workflows](docs/agent-planning.md#third-party-agent-skill)
 
+On startup, the desktop app automatically converts older provider and search credentials. The OS may ask for access to decrypt old files. If access fails, onePix keeps the original and retries on the next launch. After conversion, both the app and the desktop CLI read local files. Protect `~/.onepix/config`, as anyone with both `credentials.key` and the encrypted credential files can decrypt them. Back up and restore them together and keep them private.
+
 ## Supported providers and models
 
 | Provider | Models (examples) |

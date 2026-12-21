@@ -167,6 +167,8 @@ Read `inspect` again before editing. On `REVISION_CONFLICT`, compare the current
 
 The installed and compiled desktop CLI reads the same local provider settings and encrypted credentials as onePix. Task requests carry model IDs and settings. Resolve missing authentication through **onePix → Settings → Providers**.
 
+After an upgrade, open the desktop app once to automatically convert older system-encrypted credentials. The CLI only reads the local store and cannot perform this conversion. Never request, display or share the local encryption key or credential files.
+
 The standalone Node runtime and separate development data roots support an explicitly supplied local credential envelope via an inherited descriptor. See `packages/node-engine/src/credentials.ts` in a developer checkout for the envelope contract.
 
 ## Libraries

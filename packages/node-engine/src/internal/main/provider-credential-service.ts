@@ -355,6 +355,10 @@ function emptyBundle(): ProviderCredentialBundleV1 {
   return { records: {}, schema_version: 1 };
 }
 
+export function validateProviderCredentialBundle(serialized: string): void {
+  parseBundle(JSON.parse(serialized));
+}
+
 function parseBundle(value: unknown): ProviderCredentialBundleV1 {
   if (!hasExactKeys(value, ["records", "schema_version"])) {
     throw new TypeError("Invalid bundle");
