@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { creationCliSchemas, type CreationCliRequest } from "@onepix/agent-execution";
 
-// Bundles inject only the release version. A source checkout reads its own manifest.
+// Source checkouts do not claim the provenance of a packaged build.
+declare const __ONEPIX_CLI_BUILD_INFO__: {build_commit:string|null;build_time:string};
+const buildInfo=typeof __ONEPIX_CLI_BUILD_INFO__==="object" ? __ONEPIX_CLI_BUILD_INFO__ : {build_commit:null,build_time:null};
 declare const __ONEPIX_CLI_BUILD_VERSION__: string;
 const buildVersion: string = typeof __ONEPIX_CLI_BUILD_VERSION__ === "string"
   ? __ONEPIX_CLI_BUILD_VERSION__
@@ -45,7 +47,7 @@ export function describeCliHost(mode: "packaged" | "development", desktop: boole
   source: "descriptor" | "desktop" | "unavailable") {
   return {
     runtime: desktop ? "desktop" : "node", execution_mode: mode,
-    build_version: buildVersion, configuration_source: "onepix_settings",
+    build_version: buildVersion, ...buildInfo, cli_protocol:1, engine_protocol:1, configuration_source: "onepix_settings",
     credential_source: source, credentials_available: source !== "unavailable",
     ...(source === "unavailable" ? {hint: "Run preflight through the installed desktop CLI Skill with the default data root."} : {}),
   };

@@ -9,12 +9,16 @@ const { settle, get, getForTask, initialize, close, listCloud, recover, original
   settle: vi.fn(), get: vi.fn(), getForTask: vi.fn(), initialize: vi.fn(), close: vi.fn(),
   listCloud: vi.fn(), recover: vi.fn(), originalAdmission: vi.fn(),
 }));
+const {loadRun,loadCheckpoint,withTask,resume,visit,getAdmission}=vi.hoisted(()=>({
+  loadRun:vi.fn(async()=>({pipeline_id:"standard"})),loadCheckpoint:vi.fn(),withTask:vi.fn(),resume:vi.fn(),visit:vi.fn(),getAdmission:vi.fn()
+}));
 vi.mock("../src/host.js", () => ({
   createNodeCreationHost: async () => ({
     providerHost: { applyStartupSnapshot: vi.fn(), dispose: vi.fn() },
     runtimeOptions: { agentService: { initialize, getForTask } },
-    taskStore: { loadRun: async () => ({ pipeline_id:"standard" }) },
-    creationEntry: { originalAdmission },
+    taskStore: { loadRun },
+    creationEntry: { originalAdmission, resume, journal:{visit},admissions:{get:getAdmission},
+      dependencies:{ownership:{withTask},checkpoints:{load:loadCheckpoint}} },
     cloudTasks: { list: listCloud, recover },
     taskSessionService: { initialize: vi.fn(), get },
     taskResources: { dispose: vi.fn() }, close, settleOwnedWork: settle,
@@ -134,4 +138,36 @@ it("closes an assembled host when cancellation arrives while loading retained Ag
   } finally {
     await rm(home, { recursive: true, force: true });
   }
+});
+
+it("recovers only the exact abandoned local compose and leaves a running owner and completed result alone", async()=>{
+  const home=await mkdtemp(join(await realpath(tmpdir()),"onepix-compose-resume-"));
+  const task_session_id="task_session_"+"c".repeat(26),task_id="task_"+"d".repeat(26),operation_id="task_session_operation_"+"b".repeat(26);
+  const input={schema_version:1 as const,task_id,task_session_id};
+  const admission={task_id,task_session_id,operation_id:"compose",source:{kind:"stage"},request:{pipeline_id:"creation.compose"}};
+  const getRun=()=>({task_id,pipeline_id:"creation.compose",origin:{kind:"creation",task_session_id,operation_id:"compose"},
+    status:resume.mock.calls.length?"completed":"running"});
+  loadRun.mockImplementation(async()=>getRun());
+  originalAdmission.mockResolvedValue(admission);
+  getAdmission.mockResolvedValue(admission);
+  visit.mockImplementation(async(_,callback)=>{
+    callback({payload:{type:"control.notice",text:"Creation intent grant: "+operation_id+" "+"b".repeat(64)}});
+    callback({payload:{type:"action.intent",operation_id:"compose"}});
+  });
+  loadCheckpoint.mockResolvedValue({task_id,pipeline_id:"creation.compose",completed_stage:"setup_environment",next_stage:"post_production"});
+  listCloud.mockResolvedValue([]);
+  get.mockImplementation(async()=>({task_session_id,phase:"running",runs:[{...getRun(),selected:true,artifact_available:true}]}));
+  const host=await createStandaloneCreationHost({schema_version:1,onePixRoot:join(home,".onepix"),repositoryRoot:resolve("."),
+    resourcesRoot:resolve("resources"),nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard"),
+    documentRuntimeRoot:resolve("apps/desktop/out/document-runtime"),executionMode:"development"});
+  try {
+    withTask.mockRejectedValue(Object.assign(Error(),{code:"EXECUTION_BUSY"}));
+    expect(await host.execute({command:"resume",input})).toMatchObject({value:{progress:{next_action:"wait"}}});
+    expect(resume).not.toHaveBeenCalled();
+    withTask.mockResolvedValue("free");
+    expect(await host.execute({command:"status",input:{schema_version:1,task_session_id,operation_id}}))
+      .toMatchObject({value:{task_id,operation_id,dispatch_state:"accepted",next_action:"resume",recovery_scope:"local_composition"}});
+    for(let i=0;i<2;i++)expect(await host.execute({command:"resume",input})).toMatchObject({status:"completed",value:{progress:{next_action:"export"}}});
+    expect(resume).toHaveBeenCalledExactlyOnceWith(task_id,task_session_id);
+  } finally {await host.close();await rm(home,{recursive:true,force:true});}
 });

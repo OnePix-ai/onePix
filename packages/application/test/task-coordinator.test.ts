@@ -242,10 +242,10 @@ function createHarness(options: {
 }
 
 describe("DefaultTaskCoordinator", () => {
-  test("completes the original retained publication once after a lost run write without executing a pipeline", async () => {
+  test.each(["short-drama","image-to-video"])("completes the original retained %s publication once after a lost run write without executing a pipeline", async pipeline_id => {
     const failure = pipelinePayload("pipeline.failed");
     if (failure.kind !== "pipeline" || failure.event.type !== "pipeline.failed") throw Error("failure fixture");
-    const stopped: TaskRunV1 = { schema_version: 1, task_id: TASK_ID, pipeline_id: "short-drama", pipeline_version: "1.0.0",
+    const stopped: TaskRunV1 = { schema_version: 1, task_id: TASK_ID, pipeline_id, pipeline_version: "1.0.0",
       provider_invocation_scope: "direct", origin: { kind: "creation", operation_id: "original", task_session_id: "task_session_original" },
       status: "failed", error: failure.event.error, created_at: NOW, updated_at: NOW };
     const previous = persisted(TASK_ID, failure, 0), journal = [previous];

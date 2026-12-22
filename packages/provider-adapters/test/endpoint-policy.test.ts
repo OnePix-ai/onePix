@@ -103,7 +103,7 @@ describe("provider endpoint policy", () => {
     await expect(
       empty.authorize("https://provider.example", signal),
     ).rejects.toMatchObject({
-      failure: { code: "CONFIG_INVALID" },
+      failure: { code: "NETWORK_UNAVAILABLE" },
     });
     await expect(
       mismatched.authorize("https://provider.example", signal),

@@ -36,11 +36,18 @@ export class DesktopCreationCompositionSources implements CreationCompositionSou
     return compositionPublicationSchema.parse({ schema_version: 1, admission_id: admission.id, admission_digest: compositionDigest(admission), source: { id: pin.original.id, revision: pin.original.revision }, artifact, record });
   }
   async restore(raw: CreationCompositionAdmission, value: CompositionPublication, signal: AbortSignal) {
+    await this.verifiedPublication(raw,value,signal);
+  }
+  private async verifiedPublication(raw: CreationCompositionAdmission, value: CompositionPublication, signal: AbortSignal) {
     const admission = await this.committed(raw);
     const receipt = await this.options.store.getPublication(admission.id, value.source);
     if (!receipt || compositionDigest(receipt) !== compositionDigest(value)) throw Error("composition_publication_missing");
-    await verifiedCompositionBytes(this.options.artifacts, receipt.artifact, receipt.record, signal);
+    if (receipt.artifact.task_id !== admission.task_id || !admission.sources.some(pin =>
+      pin.intended.id === receipt.artifact.id && pin.original.id === receipt.source.id &&
+      pin.original.revision === receipt.source.revision)) throw Error("composition_source_selection_mismatch");
+    const bytes=await verifiedCompositionBytes(this.options.artifacts, receipt.artifact, receipt.record, signal);
     this.options.artifactManifest?.bind(receipt.artifact, receipt.record);
+    return bytes;
   }
   async resolveBytes(admissionId: string, raw: ArtifactRef | ResourceRef, signal: AbortSignal): Promise<Uint8Array | undefined> {
     signal.throwIfAborted();
@@ -55,9 +62,14 @@ export class DesktopCreationCompositionSources implements CreationCompositionSou
     this.options.artifactManifest?.bind(publication.artifact, publication.record); return bytes;
   }
   async probe(admission: CreationCompositionAdmission, publication: CompositionPublication, signal: AbortSignal) {
-    await this.restore(admission, publication, signal);
+    // Reuse only this probe's verified snapshot, never a prior invocation's bytes.
+    const bytes=await this.verifiedPublication(admission, publication, signal);
+    const identity=compositionDigest(publication.artifact);
     const runtime = await this.options.runtimeResolver(); signal.throwIfAborted();
-    const executor = new FfmpegMediaExecutor({ artifactStore: this.options.artifacts, inputBytes: { resolve: (ref, operationSignal) => this.resolveBytes(admission.id, ref, operationSignal ?? signal) }, runtime, utilityRoot: this.options.utilityRoot });
+    const executor = new FfmpegMediaExecutor({ artifactStore: this.options.artifacts, inputBytes: { resolve: async (ref, operationSignal) => {
+      (operationSignal ?? signal).throwIfAborted();
+      return compositionDigest(ref)===identity ? bytes : undefined;
+    } }, runtime, utilityRoot: this.options.utilityRoot });
     const result = await executor.execute({ kind: "probe", operation: "collect_stable_probe", inspection: "composition", media: publication.artifact }, { taskId: admission.task_id, correlationId: `correlation_${compositionDigest([admission.id, [publication.source.id, publication.source.revision], "probe"]).slice(0, 26)}`, signal });
     if (result.kind !== "composition-source") throw Error("composition_probe_result_mismatch");
     return this.parseEvidence(result.evidence);

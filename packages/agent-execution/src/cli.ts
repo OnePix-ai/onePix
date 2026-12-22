@@ -2,7 +2,7 @@ import {taskIdSchema,taskSessionIdSchema} from "@onepix/domain";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
 import {
-  cloudDownloadRequestSchema,ipcContract,ipcChannels,taskSessionGetRequestSchema, taskSessionCreateAgentRequestSchema,
+  cloudDownloadRequestSchema,taskSessionOperationIdSchema,ipcContract,ipcChannels,taskSessionGetRequestSchema, taskSessionCreateAgentRequestSchema,
   taskSessionCreateManualRequestSchema, taskSessionUpdateRequestSchema, taskSessionGenerateRequestSchema,
   taskSessionApproveRequestSchema, taskSessionListRequestSchema, taskSessionRejectRequestSchema, taskSessionSendRequestSchema,
   taskSessionCreationContinueRequestSchema, taskSessionCreationEditRequestSchema,
@@ -26,7 +26,7 @@ export const creationCliSchemas={
   tasks:taskSessionListRequestSchema,
   start:ipcContract[ipcChannels.taskStart].request,
   inspect:z.union([taskSessionGetRequestSchema, taskSessionGetRequestSchema.omit({task_session_id:true}).extend({task_id:taskIdSchema})]),
-  status:z.union([taskSessionGetRequestSchema.pick({schema_version:true,task_session_id:true}), z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict()]),
+  status:z.union([z.object({schema_version:z.literal(1),task_session_id:taskSessionIdSchema,operation_id:taskSessionOperationIdSchema}).strict(), taskSessionGetRequestSchema.pick({schema_version:true,task_session_id:true}), z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict()]),
   "cloud-tasks":z.union([
     z.object({schema_version:z.literal(1),task_id:taskIdSchema}).strict(),
     cloudDownloadRequestSchema.options[0].omit({refresh_only:true}).extend({schema_version:z.literal(1),refresh:z.literal(true)}),

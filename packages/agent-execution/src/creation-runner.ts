@@ -1,3 +1,4 @@
+import { requiredCreationMessages } from "./creation-context-history.js";
 import { assertFocusedFeedbackRevision, feedbackFocusForState, projectProductionContinuation } from "./creation-feedback-scope.js";
 import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import {CreationExecutionInputFailure} from "@onepix/agent-planning";
@@ -564,7 +565,13 @@ export class CreationRunner {
     try{
       timing=await this.reserveTime(input,request,"model");
       invoked=true;const output=await this.#d.decisions.summarizeContext(modelInput,{signal:timing?.signal??input.signal});received=true;
-      const summary=creationContextSummarySchema.parse(output);
+      const parsedSummary=creationContextSummarySchema.safeParse(output);
+      if(!parsedSummary.success){
+        await settle();
+        await this.append(input.task_session_id,{type:"context.compaction.failure",...run,request_event_id:request.event_id,unknown:false,reason:"invalid_summary"},request);
+        return "failed";
+      }
+      const summary=parsedSummary.data;
       const latest=await this.state(input.task_session_id),latestHistory=await history(this.#d.journal,input.task_session_id,input.conversation_id);
       const currentHead=await this.#d.journal.readHead(input.task_session_id),continuation=currentHead?.continuation,lane=input.conversation_id?continuation?.conversation:continuation;
       const stable=!input.signal.aborted&&continuation?.status!=="cancelled"&&lane?.active_compaction?.event_id===request.event_id&&latestHistory.trustedSequence===retained.trustedSequence&&canonical(outputContext(latest))===canonical(outputContext(state))&&canonical(latest.session.pending_review??null)===canonical(state.session.pending_review??null)&&canonical(latest.session.confirmations)===canonical(state.session.confirmations);
@@ -591,7 +598,9 @@ export class CreationRunner {
       const known=!invoked||received||error instanceof ProviderOperationError&&["CONFIG_INVALID","CAPABILITY_UNAVAILABLE","AUTHENTICATION_FAILED","PERMISSION_DENIED","RATE_LIMITED","QUOTA_EXCEEDED","UPSTREAM_REJECTED","OUTPUT_INVALID","OUTPUT_REJECTED"].includes(error.failure.code)||error instanceof CreationSessionError;
       if(lane?.active_compaction?.event_id===request.event_id){
         if(known)await settle();
-        await this.append(input.task_session_id,{type:"context.compaction.failure",...run,request_event_id:request.event_id,unknown:!known,reason:received?"context_changed":error instanceof CreationSessionError?"budget_exhausted":"request_failed"},request);
+        await this.append(input.task_session_id,{type:"context.compaction.failure",...run,request_event_id:request.event_id,unknown:!known,reason:received?"context_changed":error instanceof CreationSessionError?"budget_exhausted":
+          error instanceof ProviderOperationError && error.failure.code==="OUTPUT_INVALID"?"invalid_summary":"request_failed",
+          ...(error instanceof ProviderOperationError && {provider_code:error.failure.code,provider_phase:error.failure.phase})},request);
       }
       return received?"changed":known?"failed":"unknown";
     }
@@ -837,7 +846,11 @@ export class CreationRunner {
         const resources = await this.#d.resources.resolve(state, cursor);
         const fresh = await this.state(id); const freshHead = await this.#d.journal.readHead(id);
         if (fresh.revision !== state.revision || freshHead?.revision !== head?.revision) continue;
-        if(retainedHistory.contextRetryPending||events.filter(e=>e.payload.type==="user.message"||e.payload.type==="control.notice").length>48){
+        // Keep every user instruction. Adjacent duplicate notices add no new state.
+        // Only the hard message limit and a real upstream rejection require
+        // compaction before measuring the current turn (reserve one preview).
+        const messageEvents = requiredCreationMessages(events);
+        if(retainedHistory.contextRetryPending||messageEvents.length>63){
           const result=await this.compactHistory(execution,state,head!,retainedHistory);
           if(result==="compacted"||result==="changed")continue;
           // With no older history to summarize, optional prompt material may
@@ -862,7 +875,6 @@ export class CreationRunner {
           const hasCurrentUserContext = currentFeedback !== undefined || latestUser?.payload.type === "user.message" &&
             activation?.user_event_id === latestUser.event_id && activation.activation_sequence === trustedSequence &&
             activation.work_id === state.document.id;
-          const messageEvents = events.filter(event => event.payload.type === "user.message" || event.payload.type === "control.notice");
           const messagesWith = (responses: readonly Event[]): CreationTurnV2["messages"] =>
             [...messageEvents, ...responses].sort((a,b) => a.sequence - b.sequence).map(event => {
               const {payload} = event;
@@ -945,7 +957,7 @@ export class CreationRunner {
             // summarize the older prefix while keeping the latest user exact.
             const result=await this.compactHistory(execution,state,head!,retainedHistory,measured.fits?8:1);
             if(result==="compacted"||result==="changed")continue;
-            if(result==="unknown"||result==="failed"){
+            if(result==="unknown"||result==="failed"&&(!measured.fits||retryingContext)){
               const reason=result==="unknown"?"context_compaction_unknown":"context_compaction_failed";
               if(!conversationId)await append(id,{type:"continuation.yield",...run,reason});
               return {status:"blocked",reason};

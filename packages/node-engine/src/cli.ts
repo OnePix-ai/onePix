@@ -8,6 +8,20 @@ interface NodeCreationCliOptions extends Omit<StandaloneCreationHostOptions, "cr
   readonly bindInstallation?: (installation: StandaloneInstallation) => StandaloneInstallation;
 }
 
+/** Never include arbitrary exception text, file names or provider responses. */
+function shutdownReason(error:unknown, depth=0):string {
+  if (depth>4) return "host_close_failed";
+  if (error instanceof AggregateError) {
+    for(const cause of error.errors) {
+      const reason=shutdownReason(cause,depth+1);
+      if(reason!=="host_close_failed") return reason;
+    }
+  }
+  if (error instanceof Error && "code" in error && error.code==="NATIVE_FS_GUARD_EXECUTION_LOST") return "execution_ownership_lost";
+  const known=["node_host_drain_failed","execution_lifetime_unresolved","renderer_close_failed","resource_close_failed","provider_close_failed"];
+  return error instanceof Error && known.includes(error.message) ? error.message : "host_close_failed";
+}
+
 async function readText(path: string, maxBytes: number): Promise<string> {
   const handle = await open(path, "r");
   try {
@@ -31,6 +45,7 @@ export async function runNodeCreationCli(
   let credentials: EphemeralCredentials | undefined;
   let direct: {command:"start"|"resume";task_id:string;task_session_id?:string} | undefined;
   let download: {task_id:string;cloud_task_key?:string} | undefined;
+  let agent: {command:string;task_session_id:string;operation_id?:string;document_revision?:number} | undefined;
   let output = "";
   let exitCode = 2;
   try {
@@ -65,6 +80,13 @@ export async function runNodeCreationCli(
         } else if(request.command==="recover-download"){
           const {task_id}=request.input;
           download="cloud_task_key" in request.input ? {task_id,cloud_task_key:request.input.cloud_task_key} : {task_id};
+        }
+        if (request.command==="new-intent" || request.command==="continue" || request.command==="feedback" ||
+            request.command==="generate" || request.command==="approve" || request.command==="create" && request.input.kind==="agent") {
+          const input=request.command==="approve" || request.command==="create" ? request.input.request : request.input;
+          if (input.task_session_id) agent={command:request.command,task_session_id:input.task_session_id,
+            ...("operation_id" in input ? {operation_id:input.operation_id} : "idempotency_key" in input ? {operation_id:input.idempotency_key} : {}),
+            ...("document_revision" in input ? {document_revision:input.document_revision} : {})};
         }
         const {
           createStandaloneCreationHost, parseStandaloneInstallation, readCredentialDescriptor,
@@ -109,14 +131,28 @@ export async function runNodeCreationCli(
   } catch {
     output = JSON.stringify({ schema_version: 1, status: "invalid", error: "INVALID_REQUEST" }) + "\n";
   } finally {
+    const result = JSON.parse(output || "{}");
+    const agentLookup = async () => {
+      if(!agent) return {};
+      const receipt=agent.operation_id ? await host?.readAgentReceipt?.(agent.task_session_id,agent.operation_id).catch(()=>undefined) : undefined;
+      return {...agent,dispatch_state:"unknown",lookup:{schema_version:1,task_session_id:agent.task_session_id},
+        ...receipt,automatic_retry:false,next_action:"status"};
+    };
     try {
       await host?.close();
-    } catch {
+      if(agent && ["OBSERVATION_INTERRUPTED","EXECUTION_FAILED"].includes(result.error)){
+        output=JSON.stringify({...result,...await agentLookup()})+"\n";
+      }
+    } catch (error) {
+      const originalExit=exitCode;
       exitCode = 13;
-      const result = JSON.parse(output || "{}");
       const session = result.value?.task_session_id ?? result.task_session_id;
       const accepted = result.admission === "accepted" || !!result.value?.task_session_id;
       output = JSON.stringify({ schema_version: 1, status: "unknown", error: "HOST_DRAIN_INCOMPLETE",
+        shutdown_error:shutdownReason(error),last_exit_code:originalExit,
+        ...(agent ? {...await agentLookup(),last_status:result.status,...(result.error ? {last_error:result.error} : {}),
+          ...(Number.isSafeInteger(result.value?.creation?.document_revision) ? {document_revision:result.value.creation.document_revision} : {}),
+        } : {}),
         ...(download ? {command:"recover-download",...download,next_action:"cloud-tasks",lookup:{schema_version:1,task_id:download.task_id}} : {}),
         ...(direct ? {...direct,task_session_id: session ?? direct.task_session_id, admission:accepted ? "accepted":"unknown",
           last_status:result.status,next_action:"status",lookup:{schema_version:1,task_id:direct.task_id}} : {}) }) + "\n";

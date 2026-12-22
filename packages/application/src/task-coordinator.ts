@@ -318,7 +318,7 @@ export class DefaultTaskCoordinator implements TaskCoordinator {
   /** Host-only terminal projection after the original project publication has been verified. */
   async completeRetainedPublication(expected: TaskRunV1, rawOutput: JsonValue, revalidate: () => Promise<void>): Promise<void> {
     const original = parseRun(expected), taskId = original.task_id, output = structuredClone(rawOutput);
-    if (original.pipeline_id !== "short-drama" || original.origin?.kind !== "creation" ||
+    if (!["short-drama", "image-to-video"].includes(original.pipeline_id) || original.origin?.kind !== "creation" ||
         !["failed", "completed"].includes(original.status) || this.#active.has(taskId)) throw inputError;
     this.#active.add(taskId);
     const check = async () => {

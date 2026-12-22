@@ -259,6 +259,7 @@ it("binds 45 inputs in order and retries only busy tasks without losing successf
     creationEntry:{originalAdmission:async()=>undefined,dependencies:{ownership:{
       withTask:async(id:string,signal:AbortSignal,stage:(signal:AbortSignal)=>Promise<unknown>)=>{
         const i=Number(id.slice(-2));tried.push(i);
+        if(i===2&&tried.filter(n=>n===i).length===1)throw Object.assign(Error("private"),{code:"EMFILE"});
         if(i%3===0&&tried.filter(n=>n===i).length===1)throw Object.assign(Error("private"),{code:"EXECUTION_BUSY"});
         return stage(signal);
       }
@@ -273,9 +274,10 @@ it("binds 45 inputs in order and retries only busy tasks without losing successf
   expect(rows.map(r=>r.key)).toEqual(items.map(item=>item.key));
   expect(rows[0]).toMatchObject({error:"EXECUTION_BUSY",busy_scope:"task",retryable:true});
   expect(rows[1]).toMatchObject({status:"ready",value:{name:"1.png"}});
-  expect(rows[44]).toMatchObject({error:"FILE_CHANGED",retryable:false});
+  expect(rows[2]).toMatchObject({error:"FILE_UNAVAILABLE",failed_stage:"acquire",retryable:true});
+  expect(rows[44]).toMatchObject({error:"FILE_CHANGED",failed_stage:"verify",retryable:false});
   const retry=items.filter((_,i)=>rows[i]!.retryable);
-  expect(retry).toHaveLength(15);
+  expect(retry).toHaveLength(16);
   expect((await execute(retry)).status).toBe("ready");
-  expect(tried).toHaveLength(60);
+  expect(tried).toHaveLength(61);
 });

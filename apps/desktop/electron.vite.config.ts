@@ -1,5 +1,5 @@
 import {documentRuntimeAssets} from "./src/build/document-runtime.js";
-import {agentCliRuntimeAssets} from "./src/build/agent-cli-runtime.js";
+import {agentCliRuntimeAssets,cliBuildInfo} from "./src/build/agent-cli-runtime.js";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -156,9 +156,11 @@ function rendererOutputLayout(): Plugin {
   };
 }
 
+const cliBuild=cliBuildInfo(repositoryRoot);
 export default defineConfig({
   main: {
     define: {
+      __ONEPIX_CLI_BUILD_INFO__: JSON.stringify(cliBuild),
       __ONEPIX_CLI_BUILD_VERSION__: JSON.stringify(JSON.parse(readFileSync(desktopPath("package.json"), "utf8")).version),
       __ONEPIX_UPDATE_SIGNATURE_POLICY__: JSON.stringify(updateSignaturePolicy),
       "process.env.WS_NO_BUFFER_UTIL": JSON.stringify("1"),
@@ -223,7 +225,7 @@ export default defineConfig({
           mainBuildInputs(),
           mainEsmShim(),
           documentRuntimeAssets(repositoryRoot, desktopPath("out/document-runtime")),
-          agentCliRuntimeAssets(repositoryRoot, desktopPath("out/agent-cli-runtime")),
+          agentCliRuntimeAssets(repositoryRoot, desktopPath("out/agent-cli-runtime"), cliBuild),
         ],
       },
     },

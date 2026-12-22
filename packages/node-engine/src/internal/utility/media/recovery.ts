@@ -155,7 +155,7 @@ export class FfmpegMediaRecoveryProbe implements MediaRecoveryProbePort {
       result = await new FfmpegProbeAdapter(runner).probe(candidate.path, {
         candidatePath: candidate.path,
         candidateRoot: candidate.root,
-        correlationId: `recovery_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
+        correlationId: `correlation_${randomUUID().replaceAll("-", "").slice(0, 26)}`,
         cwd: workspace.work,
         signal: AbortSignal.timeout(mediaLimits.renderTimeoutMs),
       });
