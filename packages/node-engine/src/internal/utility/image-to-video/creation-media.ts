@@ -1,5 +1,5 @@
 import type { CreationAdmissionV2 } from "@onepix/agent-contracts";
-import { canonicalCreationValue, motionMediaKind, type ImageToVideoInputV2 } from "@onepix/application";
+import { canonicalCreationValue, imageToVideoInputSchema, motionMediaKind, type ImageToVideoInputV2 } from "@onepix/application";
 import { videoSourceImportPurpose, type ResourceRef, type TaskId } from "@onepix/domain";
 import type { FileWorkspaceOwnerStore, TaskResourceStore } from "@onepix/persistence";
 
@@ -52,4 +52,47 @@ export function bindHappyWanCreationMedia(dependencies: Dependencies) {
     }
     return { ...input, media:bound };
   };
+}
+
+/** Replay the admission's ordered copy plan without writing anything. The pair of
+ * immutable inputs records the map. Both manifests and both bodies must still
+ * authenticate; an equal digest alone does not confer workspace access. */
+export async function verifyCreationMedia(
+  admission: CreationAdmissionV2, actual: ImageToVideoInputV2,
+  {owners, resources}: Pick<Dependencies,"owners"> & {resources: Pick<TaskResourceStore,"snapshotStream">},
+  signal: AbortSignal,
+): Promise<void> {
+  if ("kind" in admission.request || admission.request.pipeline_id !== "image-to-video") throw Error("motion_source_admission_mismatch");
+  const original = imageToVideoInputSchema.parse(admission.request.input);
+  const media = original.media;
+  const task = admission.task_id;
+  if (!media || !actual.media || actual.media.length !== media.length ||
+      canonicalCreationValue({...actual,media}) !== canonicalCreationValue(original)) throw Error("motion_source_parameters_mismatch");
+  const mapping = new Map<string,ResourceRef>();
+  for (const [index,item] of media.entries()) {
+    const local = actual.media[index]!;
+    if ("url" in item || item.resource.task_id === task) {
+      if (canonicalCreationValue(item) !== canonicalCreationValue(local)) throw Error("motion_source_reference_mismatch");
+      continue;
+    }
+    if (!("resource" in local) || local.kind !== item.kind || local.resource.task_id !== task ||
+        local.resource.digest !== item.resource.digest) throw Error("motion_source_copy_mismatch");
+    mapping.set(canonicalCreationValue(item.resource),local.resource);
+  }
+  if (!mapping.size) throw Error("motion_source_copy_missing");
+  const verify = bindHappyWanCreationMedia({
+    owners, admission:async()=>admission,
+    resources:{async copyInto(_,source,authorize) {
+      await authorize();
+      const local = mapping.get(canonicalCreationValue(source))!;
+      const from = await resources.snapshotStream(source,signal);
+      const to = await resources.snapshotStream(local,signal);
+      if (from.size !== to.size || from.mediaType !== to.mediaType || from.sha256 !== to.sha256) throw Error("motion_source_copy_mismatch");
+      // snapshotStream verifies the digest and held file identity at EOF.
+      for (const stream of [from,to]) for await (const _chunk of stream.chunks) signal.throwIfAborted();
+      await authorize();
+      return local;
+    }},
+  });
+  if (canonicalCreationValue(await verify(original,task)) !== canonicalCreationValue(actual)) throw Error("motion_source_reference_mismatch");
 }

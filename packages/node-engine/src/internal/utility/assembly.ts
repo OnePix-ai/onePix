@@ -1307,6 +1307,7 @@ const taskSessions = new FileTaskSessionStore(agentRoot);
 const workspaceAssetAnalysis=new NativeWorkspaceAssetAnalysisSources({root:agentRoot,entry:()=>creationEntry,resources:taskResourceStore,artifacts:artifactStore});
 const seriesAssessments=new NativeSeriesAssessments({entry:()=>creationEntry,current:(id,signal)=>seriesHost.currentAssessment(id,signal)});
 const creationEntry = new DesktopCreationEntry({
+  recoverVideoPublication:(task,session,signal)=>pipelineTerminalOwner.recover(task,session,signal,taskStore,recoveryProbe,coreCoordinator),
   checkpoints: checkpointStore,
   seriesIterationBaselines: new NativeSeriesIterationBaseline({host:seriesHost}),
   withSeriesIteration: (id,signal,run) => taskSessionServiceRef
@@ -1845,7 +1846,8 @@ return {
     settingsResourcePublication.abort(new Error("host_shutdown"));
     await compositionSources.settleKnowledge();
     const results=await Promise.allSettled([systemStylePreparation.close(),systemKnowledgePreparation.close(),assetSource.dispose()]);
-    if([...executionResult,...results].some(result=>result.status==="rejected")||originalResults?.some(result=>result.status==="rejected"))throw Error("node_host_drain_failed");
+    const errors=[...originalResults??[],...executionResult,...results].flatMap(row=>row.status==="rejected"?[row.reason]:[]);
+    if(errors.length)throw new AggregateError(errors,"node_host_drain_failed");
   },
 };
 

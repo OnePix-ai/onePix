@@ -37,7 +37,7 @@ For 1–100 bindings, send one `file-references` request. Each unique `key` iden
 {"schema_version":1,"items":[{"key":"shot01-start","request":{"schema_version":1,"kind":"pipeline","scope":{"kind":"global"},"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","workspace":{"output_policy":"global","display_title":"Shot 01"},"relative_path":"start.png"}}]}
 ```
 
-Keep successful `value.items` by key, including on exits 12 and 5. For `EXECUTION_BUSY`, queue the affected keys by `busy_scope`, wait at least `retry_after_ms` and retry only rows marked `retryable`, with a bounded retry count. Recheck changed files and permissions before resubmitting other failures. A binding remains a workspace reference. Use the asset commands below to register library content.
+Keep successful `value.items` by key, including on exits 12 and 5. Read `failed_stage` on each failure. For temporary file errors, wait for `retry_after_ms` and resubmit only retryable keys with the same file digest. For `EXECUTION_BUSY`, queue the affected keys by `busy_scope`, wait at least `retry_after_ms` and retry only rows marked `retryable`, with a bounded retry count. Recheck changed files and permissions before resubmitting other failures. A binding remains a workspace reference. Use the asset commands below to register library content.
 
 To register a user-selected existing project folder, run `register-root` with `{ "schema_version": 1, "path": "/absolute/project/folder", "display_name": "Project name" }`. Save `value.project_id`.
 
@@ -130,6 +130,19 @@ For a direct image-to-video run, `admission` refers to local acceptance. A dispa
 `artifacts` takes `schema_version: 1`, `task_session_id`, and an optional `document_revision`. Use the exact artifact and revision for `artifact-preview` or `export`. `artifact-preview` accepts byte `offset` and `limit` (256 KiB by default, at most 1 MiB). Decode `value.data_base64` and continue at `value.next_offset` until it is null. For a larger response, redirect the command's JSON to a local file. `export` publishes to the task workspace and returns `output_absolute_path`, `output_path`, and SHA-256.
 
 For videos, `artifacts` and `export` include `media_info` from the verified artifact. Use `video.frames`, `video.fps` (numerator and denominator), dimensions, stream duration and `audio` for editing. A null `video.variable_frame_rate` means the packet timestamps did not establish cadence. A null `audio` in measured media means no audio track. A null `media_info` means measurement was unavailable. The requested output and planning brief are not measurements.
+
+### Recover an Agent operation
+
+Save the session and operation IDs before sending `new-intent` or `continue`. After `HOST_DRAIN_INCOMPLETE` or `OBSERVATION_INTERRUPTED`, query `status` with the returned `lookup`. For an earlier instruction, query `status` with the saved pair, for example
+
+```json
+{"schema_version":1,"task_session_id":"task_session_aaaaaaaaaaaaaaaaaaaaaaaaaa","operation_id":"task_session_operation_bbbbbbbbbbbbbbbbbbbbbbbbbb"}
+```
+
+- On `dispatch_state: accepted`, track the returned task ID. This describes local admission only. If dispatch is unknown, inspect the original operation before attempting more work.
+- When `blocked_reason` is `context_compaction_failed`, check `compaction_error`, `provider_code` and `provider_phase` when present. If `next_action` is `continue`, read fresh revisions and continue the same session once. Avoid repeating the shot prompt. On an unknown model result, reconcile first.
+- On `wait`, poll with a bounded delay. On `resume`, submit the original task and session IDs to `resume`. For `recovery_scope: publication_only`, it checks the existing final file and its authorized references without dispatching another video. For `local_composition`, it resumes from the original checkpoint. Keep alternate takes separate. Inspect the recovered artifact and its digest before choosing a timeline source.
+- Include `shutdown_error`, `last_status` and the host's `build_commit`, `build_time`, `cli_protocol` and `engine_protocol` in a redacted report. Unbundled builds may return null for build metadata. Never include keys or raw provider responses.
 
 ### Recover a download
 

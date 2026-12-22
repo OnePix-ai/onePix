@@ -107,6 +107,17 @@ it.each(["read-refused", "cancelled"] as const)("settles every producer proof re
   }
 });
 
+it("uses one verified source read for a probe and never reuses bytes across probes", async()=>{
+  const env=await setup(), {service,sources,store}=env.build();
+  const admission=await service.admit(env.intent,signal());
+  const value=await store.savePublication(await sources.materialize(admission,admission.sources[0]!,signal()));
+  const reads=vi.spyOn(env.artifacts,"getVerified");
+  await sources.probe(admission,value,signal());
+  expect(reads).toHaveBeenCalledTimes(1);
+  reads.mockResolvedValueOnce(undefined);
+  await expect(sources.probe(admission,value,signal())).rejects.toThrow("composition_artifact_record_mismatch");
+});
+
 it("retains both selected revisions of one artifact across interrupted publication and restart", async () => {
   const secondBytes = imageBytes([150, 20, 60], 192, 96, true);
   const env = await setup(undefined, secondBytes); const first = env.build();

@@ -54,3 +54,35 @@ it("uses the requested video canvas and duration for the initial brief and disti
  expect(directVideoOutput("image-to-video",{...input,parameters:{}})?.duration_frames).toBeUndefined();
  expect(directVideoOutput("standard",input)).toBeUndefined();
 });
+
+import { localRunProgress, journalProgress } from "../src/cli-recovery.js";
+it("preserves a finalized shot and distinguishes a stale composition from a live worker",()=>{
+ const finalized={completed_stage:"finalize",next_stage:null};
+ expect(localRunProgress("image-to-video","failed",finalized,"free")).toMatchObject({
+  publication_status:"pending_verification",next_action:"resume",recovery_scope:"publication_only",retry_generation:false});
+ expect(localRunProgress("image-to-video","failed",{...finalized,next_stage:"generate"},"free")).toBeUndefined();
+ const compose={completed_stage:"setup_environment",next_stage:"post_production"};
+ expect(localRunProgress("creation.compose","running",compose,"free")).toMatchObject({next_action:"resume",execution_owner:"free"});
+ expect(localRunProgress("creation.compose","running",compose,"busy")).toMatchObject({next_action:"wait"});
+ expect(localRunProgress("creation.compose","running",compose,"unknown")).toMatchObject({next_action:"inspect"});
+});
+it("does not attribute an earlier shot's failure to a blocked summary",async()=>{
+ const operation_id="task_session_operation_"+"a".repeat(26);
+ const rows=[{type:"action.intent",operation_id:"previous"},{type:"user.message"},
+  {type:"control.notice",text:"Creation intent grant: "+operation_id+" "+"b".repeat(64)},
+  {type:"context.compaction.failure",reason:"invalid_summary"},{type:"continuation.yield",reason:"context_compaction_failed"}];
+ const progress=await journalProgress({visit:async(_,visit)=>{for(const [sequence,payload] of rows.entries())visit({payload,sequence} as never);}},"test");
+ expect(progress).toMatchObject({operation_id,dispatch_state:"not_dispatched",blocked_reason:"context_compaction_failed",next_action:"continue",automatic_retry:false});
+});
+
+it("finds the exact continue receipt even after a subsequent intent or user message",async()=>{
+ const operation_id="task_session_operation_"+"c".repeat(26),task_session_id="task_session_"+"a".repeat(26);
+ const rows=[{type:"action.intent",operation_id:"previous"},
+  {type:"control.notice",text:"Continue creation: "+JSON.stringify({schema_version:1,operation_id,task_session_id,document_revision:28,expected_revision:201})},
+  {type:"action.intent",operation_id:"compose"},
+  {type:"user.message",text:"new turn"},{type:"action.intent",operation_id:"other"}];
+ const progress=await journalProgress({visit:async(_,visit)=>{for(const [sequence,payload] of rows.entries())visit({payload,sequence} as never);}},task_session_id,operation_id);
+ expect(progress).toMatchObject({operation_id,action_operation_id:"compose"});
+ const {creationCliSchemas}=await import("@onepix/agent-execution");
+ expect(creationCliSchemas.status.parse({schema_version:1,task_session_id,operation_id})).toMatchObject({operation_id});
+});

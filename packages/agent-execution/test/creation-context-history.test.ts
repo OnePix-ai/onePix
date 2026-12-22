@@ -17,3 +17,11 @@ it('requires compaction rather than silently losing older user requirements',()=
  const s=fixture();for(let n=0;n<65;n++)s.add({type:'user.message',text:`Requirement ${n}`});
  expect(()=>projectCreationContextHistory(s.events)).toThrow('context_compaction_required');
 });
+it("folds only repeated adjacent notices and preserves repeated user corrections",()=>{
+ const s=fixture();
+ for(let n=0;n<65;n++)s.add({type:"control.notice",text:"No change"});
+ s.add({type:"user.message",text:"Keep the opening"});
+ s.add({type:"user.message",text:"Keep the opening"});
+ s.add({type:"control.notice",text:"No change"});
+ expect(projectCreationContextHistory(s.events).messages.map(row=>row.text)).toEqual(["No change","Keep the opening","Keep the opening","No change"]);
+});

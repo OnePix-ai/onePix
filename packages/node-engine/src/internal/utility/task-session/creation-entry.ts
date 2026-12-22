@@ -90,6 +90,7 @@ export interface DesktopCreationEntryDependencies {
   };
   productionPhase?: {verifyVoice?(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,input:Parameters<import("../task-resource-usage.js").TaskProviderAccounting["run"]>[0],signal:AbortSignal):Promise<void>;verify(admission:CreationAdmissionV2,state:import("@onepix/application").CreationStateV2,mode:"live"|"terminal"|"recovery",signal:AbortSignal):Promise<import("@onepix/application").ProductionPlan>};
   providerRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>};
+  recoverVideoPublication?:(taskId:TaskId,sessionId:string,signal:AbortSignal)=>Promise<void>;
   localProductionRecovery?: {resumeOwner(admission:CreationAdmissionV2,signal:AbortSignal):Promise<void>;isLocalOnly(admission:CreationAdmissionV2,signal:AbortSignal):Promise<boolean>};
   producerStageResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV2,signal:AbortSignal)=>Promise<void>;
   phaseResume?: (sessionId:import("@onepix/domain").TaskSessionId,state:import("@onepix/application").CreationStateV2,signal:AbortSignal)=>Promise<void>;
@@ -1614,6 +1615,27 @@ export class DesktopCreationEntry {
       if (!stopped || !["failed", "interrupted"].includes(stopped.status)) throw error;
     }
     const waiting=await this.dependencies.tasks.loadRun(taskId);
+    if (waiting?.pipeline_id==="image-to-video" && waiting.origin?.kind==="creation" &&
+        waiting.origin.operation_id===admission.operation_id && !admission.series_parent && !admission.batch_parent &&
+        !admission.batch_budget_owner && this.dependencies.recoverVideoPublication) {
+      if (waiting.status==="completed") return;
+      const checkpoint=waiting.status==="failed" && waiting.error?.code==="WORKFLOW_FAILED"
+        ? await this.dependencies.checkpoints?.load(taskId) : undefined;
+      if (checkpoint?.completed_stage==="finalize" && checkpoint.next_stage===null) {
+        const state=await this.sessions.get(admission.task_session_id);
+        const op=state?.operations.find(row=>row.id===admission.operation_id);
+        const snapshot=await this.dependencies.savedSnapshots?.loadForTask(taskId);
+        if (!op?.dispatched_at || op.cancel_requested_at || op.status!=="failed" || op.provider_receipt!==taskId ||
+            !op.provider_calls?.some(call=>call.capability==="video") ||
+            !op.provider_calls.every(call=>call.provider_task_id===taskId && call.status==="succeeded" && call.result_ref?.task_id===taskId) ||
+            !snapshot || snapshot.snapshot_id!==admission.provider_snapshot?.id || originalDigest(snapshot)!==admission.provider_snapshot.digest ||
+            await this.cancelled(admission)) throw Error("publication_admission_mismatch");
+        // Only register the original task artifact. Never replace a later edit
+        // or retroactively advance the active conversation.
+        await this.dependencies.recoverVideoPublication(taskId,admission.task_session_id,signal);
+        return;
+      }
+    }
     if (seriesScriptConfigurationFailure(waiting) && admission.source.kind === "approved_plan") {
       if (await this.resumePreparedPipeline(admission.task_session_id, taskId, signal, async () => {})) return;
       throw Error("series_retained_scripts_unavailable");

@@ -1671,13 +1671,13 @@ it("retains planning feedback across work repair and restart without granting a 
 
 it("keeps the current planning observation outside lossy conversation compaction",async()=>{
  const s=await setup([{...reply(),planning_intent:"ready"}],{schema_version:1,mode:"plan_review",approved_plan_revision:null}),journal=await contextTestJournal(s);
- for(let index=0;index<60;index++)await s.runner.message({task_session_id:id,event_id:`planning-user-${index}`,text:`Preserve the film and requirement ${index}`});
- const state=(await s.sessions.get(id))!,feedback={type:"planning.observation",operation_id:"compacted-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"planning-user-59",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"}};
+ for(let index=0;index<66;index++)await s.runner.message({task_session_id:id,event_id:`planning-user-${index}`,text:`Preserve the film and requirement ${index}`});
+ const state=(await s.sessions.get(id))!,feedback={type:"planning.observation",operation_id:"compacted-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"planning-user-65",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"}};
  await journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:"planning-failure",sequence:journal.head!.event_count,timestamp:clock.now().toISOString(),document_revision:state.document.revision,stage:state.session.current_stage,payload:feedback}),journal.head!.revision);
  Object.assign(s.dependencies.decisions,{summarizeContext:async()=>({schema_version:1,goal:"Preserve original work",requirements:[],decisions:[],open_items:[],next_steps:[]})});
  expect(await s.run()).toMatchObject({reason:"reply"});
  expect(s.turns).toHaveLength(1);expect(s.turns[0]!.context_checkpoint).toBeDefined();expect(s.turns[0]!.planning_feedback).toEqual({...feedback,document_revision:0,stage:"brief"});
- expect(s.turns[0]!.current_user_request?.event_id).toBe("planning-user-59");expect(s.turns[0]!.messages).toHaveLength(8);
+ expect(s.turns[0]!.current_user_request?.event_id).toBe("planning-user-65");expect(s.turns[0]!.messages).toHaveLength(8);
  expect(journal.events.findLast(event=>event.payload.type==="model.decision")?.payload).toMatchObject({decision:{planning_intent:"none"}});expect(s.counts().submits).toBe(0);
 });
 
@@ -1851,6 +1851,20 @@ it('keeps the maintenance context retry exhausted when the same review conversat
  expect(s.turns).toHaveLength(3);
 });
 
+it("does not spend a summary on a normal turn with 16 user messages and 34 control notices",async()=>{
+ const s=await setup([reply()]),journal=await contextTestJournal(s);
+ let summaries=0;
+ Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw Error("unexpected_summary");}});
+ for(let n=2;n<=16;n++)await s.runner.message({task_session_id:id,event_id:`low_pressure_${n}`,text:`Keep shot ${n}`});
+ for(let n=0;n<34;n++){
+  const head=(await journal.readHead(id))!;
+  await journal.append({schema_version:2,task_session_id:id,event_id:`low_pressure_notice_${n}`,sequence:head.event_count,timestamp:clock.now().toISOString(),document_revision:0,stage:'brief',payload:{type:'control.notice',text:`Host update ${n}`}},head.revision);
+ }
+ expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
+ expect(summaries).toBe(0);
+ expect(s.turns[0]!.messages.map(m=>m.text)).toContain("Keep shot 2");
+});
+
 it('pauses the main continuation when compaction fails without replaying the same failed source',async()=>{
  const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
  Object.assign(s.dependencies.decisions,{summarizeContext:async()=>{summaries++;throw new ProviderOperationError({adapter:{id:'provider',version:'1.0.0'},code:'OUTPUT_INVALID',phase:'submit',provider_id:'fixture',correlation_id:`correlation_${'a'.repeat(26)}`,retryable:false,detail:'invalid_summary'});}});
@@ -1859,6 +1873,7 @@ it('pauses the main continuation when compaction fails without replaying the sam
  expect((await journal.readHead(id))!.continuation!.status).toBe('yielded');
  expect(await s.run()).toMatchObject({status:'blocked',reason:'context_compaction_failed'});
  expect(summaries).toBe(1);expect(s.turns).toHaveLength(0);
+ expect(journal.events.find(event=>event.payload.type==="context.compaction.failure")?.payload).toMatchObject({reason:"invalid_summary",provider_code:"OUTPUT_INVALID"});
 });
 
 it('preserves the latest eight original user messages even when host notices follow them',async()=>{
@@ -1910,9 +1925,10 @@ it('sizes compaction batches to the pinned model window rather than only the byt
  const s=await setup([reply()]);const journal=await contextTestJournal(s);let summaries=0;
  let scheduled=0,delivered=0,starved=false;
  Object.assign(s.dependencies.decisions,{measureCompaction:(input:{entries:unknown[]})=>{if(scheduled!==delivered)starved=true;scheduled++;setTimeout(()=>{delivered++;},0);return {schema_version:1,input_bytes:input.entries.length*1000,input_tokens_estimate:input.entries.length*500,input_budget_tokens:8000,utilization:input.entries.length/16,fits:input.entries.length<=16,band:input.entries.length<=16?'normal':'overflow',estimation:'utf8-conservative-v1'};},summarizeContext:async(input:{entries:unknown[]})=>{summaries++;expect(input.entries.length).toBeLessThanOrEqual(16);return {schema_version:1,goal:'Incremental film history',requirements:[],decisions:[],open_items:[],next_steps:[]};}});
- for(let n=2;n<=66;n++)await s.runner.message({task_session_id:id,event_id:`window_batch_${n}`,text:`Original requirement ${n}`});
+ // With 82 messages, one 16-entry batch still leaves 66 above the hard limit.
+ for(let n=2;n<=82;n++)await s.runner.message({task_session_id:id,event_id:`window_batch_${n}`,text:`Original requirement ${n}`});
  expect(await s.run()).toMatchObject({status:'yielded',reason:'reply'});expect(summaries).toBe(2);
- expect(s.turns[0]!.context_checkpoint?.source_count).toBe(32);expect(s.turns[0]!.messages.at(-1)?.text).toBe('Original requirement 66');
+ expect(s.turns[0]!.context_checkpoint?.source_count).toBe(32);expect(s.turns[0]!.messages.at(-1)?.text).toBe('Original requirement 82');
  expect((await journal.readHead(id))!.continuation!.model_calls).toBe(3);
  expect(starved).toBe(false);
 });

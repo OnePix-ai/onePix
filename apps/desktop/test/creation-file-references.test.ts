@@ -14,7 +14,7 @@ import { ProjectFileService } from "../src/main/project-file-service.js";
 import { ProjectPreviewProtocol } from "../src/main/project-preview-protocol.js";
 import { WorkspaceAuthority } from "../src/main/workspace-authority.js";
 import { DesktopCreationEntry } from "../src/utility/task-session/creation-entry.js";
-import { bindHappyWanCreationMedia } from "../../../packages/node-engine/src/internal/utility/image-to-video/creation-media.js";
+import { bindHappyWanCreationMedia, verifyCreationMedia } from "../../../packages/node-engine/src/internal/utility/image-to-video/creation-media.js";
 import { NativeCreationFileReferences } from "../../../packages/node-engine/src/internal/main/creation-file-references.js";
 import { productEntryNativeFixture } from "../../../tests/support/product-entry-native-fixture.js";
 import { resolveCreationFileArtifact,resolveCreationPlanningFileContexts } from "../../../packages/node-engine/src/internal/utility/task-session/creation-file-references.js";
@@ -333,13 +333,20 @@ it("streams a selected HappyWan video beyond 16 MiB into a verified interactive 
  const owner = (await owners.get(id))!;
  const input = {schema_version:2 as const, images:[], media:[{kind:"reference_video" as const, resource:context.resource}], parameters:{reference_task_type:"extend"}, prompt:"",
    width:1280 as const,height:720 as const,selection:{provider_id:"dashscope",model_id:"happywan",profile_id:`provider_profile_${"1".repeat(26)}`}};
- const bind = bindHappyWanCreationMedia({owners,resources:f.resources,admission:async () => ({
+ const admission = ({
    task_id:targetId,task_session_id:id,scope:"global",workspace_output_owner:{task_id:owner.task_id,task_session_id:id,original_sha256:owner.original_sha256},
    request:{pipeline_id:"image-to-video",pipeline_version:"1.0.0",input},
- } as never)});
+ } as never);
+ const bind = bindHappyWanCreationMedia({owners,resources:f.resources,admission:async () => admission});
  await expect(bind({...input,prompt:"different approval"},targetId)).rejects.toThrow("motion_source_admission_mismatch");
  const bound = await bind(input,targetId);
  expect(bound.media).toMatchObject([{kind:"reference_video",resource:{task_id:targetId,digest:f.reference.digest}}]);
  await expect(bind(input,targetId)).resolves.toEqual(bound);
+ const verify = (proposed:typeof bound) => verifyCreationMedia(admission,proposed,{owners,resources:f.resources},new AbortController().signal);
+ await expect(verify(bound)).resolves.toBeUndefined();
+ await expect(verify({...bound,prompt:"changed"})).rejects.toThrow();
+ await expect(verify(input)).rejects.toThrow();
+ await expect(verify({...bound,media:[{kind:"reference_video",resource:{...context.resource,task_id:targetId}}]})).rejects.toThrow();
+ await expect(verify({...bound,media:[{kind:"reference_video",resource:{...context.resource,digest:"b".repeat(64),task_id:targetId}}]})).rejects.toThrow();
  await expect(f.service.materialize(id, f.reference)).resolves.toEqual(context);
 }, 60_000);

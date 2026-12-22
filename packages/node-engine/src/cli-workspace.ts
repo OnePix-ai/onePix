@@ -128,13 +128,17 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
     if (!workspace || !same(workspaceScope(workspace), sessionScope(state))) throw conflict();
   }
 
-  async function referenceFile(input: Extract<WorkspaceCommand, {command: "file-reference"}>["input"], signal: AbortSignal) {
+  async function referenceFile(input: Extract<WorkspaceCommand, {command: "file-reference"}>["input"], signal: AbortSignal,
+    progress: (step: "resolve"|"verify"|"prepare"|"capture")=>void = ()=>{}) {
     if (input.kind === "agent") {
+      progress("resolve");
       const node = await files.resolveRelativeNode(input.scope, input.relative_path);
+      progress("capture");
       return { file_reference: await fileReferences.capture({ scope: input.scope, node_id: node.node_id, task_session_id: input.task_session_id }, signal) };
     }
     if (!same(workspaceScope(input.workspace), input.scope)) throw conflict();
     const stage = async (active: AbortSignal) => {
+      progress("resolve");
       const existing = await taskWorkspaceStore.load(input.task_id);
       if (existing && !same(workspaceScope(existing), input.scope)) throw conflict();
       if (await host.taskStore.loadRun(input.task_id) || await creationEntry.originalAdmission(input.task_id)) throw conflict();
@@ -146,10 +150,13 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
       const { node, sha256 } = await files.statRelative({
         scope: input.scope, relative_path: input.relative_path, max_bytes: limit, signal: active,
       });
+      progress("verify");
       if (node.kind !== "file" || sha256 === null) throw conflict();
       if (input.expected_sha256 !== undefined && sha256 !== input.expected_sha256)
         throw Object.assign(conflict(),{reason:"FILE_CHANGED"});
+      progress("prepare");
       await prepareTaskWorkspace(input.task_id, input.workspace);
+      progress("capture");
       return files.reference({ scope: input.scope, node_id: node.node_id, task_id: input.task_id }, {
         expectedSha256: sha256,
         maxBytes: limit,
@@ -315,19 +322,22 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
           const items = [];
           for (const {key,request} of command.input.items) {
             signal.throwIfAborted();
+            let failed_stage = "acquire";
             try {
-              const value = await referenceFile(request,signal);
+              const value = await referenceFile(request,signal,step=>{failed_stage=step;});
               items.push({key,status:"ready",value,retryable:false});
             } catch (error) {
               signal.throwIfAborted();
               const code = error && typeof error==="object" && "code" in error ? error.code : undefined;
               if (code==="EXECUTION_BUSY") {
-                items.push({key,status:"conflict",error:code,retryable:true,retry_after_ms:500,
+                items.push({key,status:"conflict",error:code,failed_stage,retryable:true,retry_after_ms:500,
                   busy_scope:request.kind==="pipeline"?"task":"session"});
               } else {
                 const reason = error && typeof error==="object" && "reason" in error && error.reason==="FILE_CHANGED"
                   ? "FILE_CHANGED" : code==="REVISION_CONFLICT" ? code : code==="EACCES" || code==="EPERM" ? "SCOPE_DENIED" : "FILE_UNAVAILABLE";
-                items.push({key,status:"failed",error:reason,retryable:false});
+                const retryable = reason==="FILE_UNAVAILABLE" && typeof code==="string" &&
+                  ["EBUSY","EMFILE","ENFILE","ETIMEDOUT","EAGAIN","NATIVE_FS_GUARD_EXECUTION_LOST"].includes(code);
+                items.push({key,status:"failed",error:reason,failed_stage,retryable,...(retryable && {retry_after_ms:1000})});
               }
             }
           }

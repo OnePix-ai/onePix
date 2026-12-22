@@ -1,10 +1,24 @@
+import { execFileSync } from "node:child_process";
 import { cp, lstat, mkdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { build } from "esbuild";
 import { buildNodeRenderHost } from "../../../../scripts/build-node-render-host.mjs";
 
-export function agentCliRuntimeAssets(repositoryRoot: string, output: string) {
+export function cliBuildInfo(repositoryRoot: string) {
+  let build_commit: string | null = null;
+  try {
+    const sha = execFileSync("git", ["rev-parse","--verify","HEAD"], {
+      cwd:repositoryRoot, encoding:"utf8", stdio:["ignore","pipe","ignore"], timeout:3000,
+    }).trim();
+    if (/^[a-f0-9]{40}$/.test(sha)) build_commit = sha;
+  } catch { /* Source archives may have no Git metadata. */ }
+  const epoch = Number(process.env.SOURCE_DATE_EPOCH);
+  const timestamp = Number.isSafeInteger(epoch) && epoch >= 0 && epoch <= 8.64e12 ? epoch*1000 : Date.now();
+  return {build_commit, build_time:new Date(timestamp).toISOString()};
+}
+
+export function agentCliRuntimeAssets(repositoryRoot: string, output: string, info = cliBuildInfo(repositoryRoot)) {
   return {
     name: "onepix-agent-cli-runtime",
     async closeBundle() {
@@ -30,7 +44,7 @@ export function agentCliRuntimeAssets(repositoryRoot: string, output: string) {
         // Bundle the same CLI and defer the optional browser driver until render.
         build({
           absWorkingDir: repositoryRoot,
-          define: { __ONEPIX_CLI_BUILD_VERSION__: JSON.stringify(engineRequire(join(repositoryRoot, "package.json")).version) },
+          define: { __ONEPIX_CLI_BUILD_INFO__: JSON.stringify(info), __ONEPIX_CLI_BUILD_VERSION__: JSON.stringify(engineRequire(join(repositoryRoot, "package.json")).version) },
           entryPoints: ["scripts/onepix-agent.mjs"],
           // Keep each module within the package scanner's 4 MiB limit. Place
           // chunks beside the entry so the relative Playwright path still works.

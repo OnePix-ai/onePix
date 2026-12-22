@@ -74,6 +74,8 @@ export class ProviderEndpointPolicy {
     }
     throwIfCancelled(signal);
 
+    // No DNS records is a connection failure. Still reject malformed and non-public answers.
+    if (Array.isArray(answers) && answers.length === 0) throw networkUnavailable();
     const loopbackHost = testAuthorized
       ? "127.0.0.1"
       : role === "proxy"

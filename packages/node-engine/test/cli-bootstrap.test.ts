@@ -45,6 +45,7 @@ it("reports the actual CLI host without enrolling a workspace or disclosing path
     const { output } = await runNodeCreationCli(["--host",config,"capabilities"], new AbortController().signal);
     expect(JSON.parse(output).value.host).toMatchObject({
       runtime: "node", execution_mode:"packaged", build_version:expect.any(String),
+      cli_protocol:1, engine_protocol:1, build_commit:null, build_time:null,
       credential_source: "unavailable", credentials_available:false,
     });
     expect(output).not.toContain(dir);
@@ -86,4 +87,41 @@ it("directs an interrupted cloud download to a read-only lookup when the host fa
       next_action:"cloud-tasks",lookup:{schema_version:1,task_id}});
     expect(output).not.toMatch(/hidden|secret/);
   } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+it("retains a bounded Agent receipt when close fails after composition admission", async () => {
+  const dir=await mkdtemp(join(tmpdir(),"cli-agent-close-"));
+  const task_session_id="task_session_"+"b".repeat(26), task_id="task_"+"a".repeat(26), operation_id="task_session_operation_"+"c".repeat(26);
+  try {
+    const config=join(dir,"host.json"), req=join(dir,"request.json");
+    await writeFile(config,"{}");
+    await writeFile(req,JSON.stringify({schema_version:1,task_session_id,operation_id,expected_revision:29,document_revision:28}));
+    createHost.mockResolvedValueOnce({
+      execute:async()=>({status:"pending",value:{task_session_id,private:"hidden",creation:{document_revision:28},runs:[{task_id,selected:true,status:"running"}]}}),
+      close:async()=>{throw new AggregateError([Error("secret")],"execution_lifetime_unresolved");},
+    });
+    const {output,exitCode}=await runNodeCreationCli(["--host",config,"continue",req],new AbortController().signal);
+    expect(exitCode).toBe(13);
+    expect(JSON.parse(output)).toMatchObject({task_session_id,operation_id,document_revision:28,last_status:"pending",shutdown_error:"execution_lifetime_unresolved",next_action:"status",lookup:{schema_version:1,task_session_id}});
+    expect(output).not.toMatch(/hidden|secret/);
+  } finally { await rm(dir,{recursive:true,force:true}); }
+});
+
+it("preserves the exact accepted task when the observer loses ownership",async()=>{
+ const dir=await mkdtemp(join(tmpdir(),"cli-lost-"));
+ const task_session_id="task_session_"+"b".repeat(26),task_id="task_"+"a".repeat(26),operation_id="task_session_operation_"+"c".repeat(26);
+ try {
+   const config=join(dir,"host.json"),req=join(dir,"request.json");
+   await writeFile(config,"{}");
+   await writeFile(req,JSON.stringify({schema_version:1,task_session_id,operation_id,expected_revision:29,document_revision:28}));
+   createHost.mockResolvedValueOnce({
+     execute:async()=>{throw Object.assign(Error("private"),{code:"NATIVE_FS_GUARD_EXECUTION_LOST"});},
+     readAgentReceipt:async()=>({task_id,operation_id,dispatch_state:"accepted",lookup:{schema_version:1,task_id}}),
+     close:async()=>{},
+   });
+   const {output}=await runNodeCreationCli(["--host",config,"continue",req],new AbortController().signal);
+   expect(JSON.parse(output)).toMatchObject({task_id,task_session_id,operation_id,error:"OBSERVATION_INTERRUPTED",
+     dispatch_state:"accepted",next_action:"status",automatic_retry:false,lookup:{schema_version:1,task_id}});
+   expect(output).not.toContain("private");
+ } finally {await rm(dir,{recursive:true,force:true});}
 });

@@ -9,7 +9,7 @@ import {z} from "zod";
 import { isCliLibraryRequest, type CreationCliHost, type CreationCliRequest } from "@onepix/agent-execution";
 import { executeCliLibrary, libraryTarget } from "./cli-library.js";
 import { createCliMaterialFiles } from "./cli-library-files.js";
-import { checkDirectReplay, directVideoObservation, readCliCloudTasks } from "./cli-recovery.js";
+import { localRunObservation, agentReceipt, journalProgress, checkDirectReplay, directVideoObservation, readCliCloudTasks } from "./cli-recovery.js";
 import { measureCliVideo } from "./cli-media.js";
 import { cliCapabilities, describeCliHost } from "./cli-capabilities.js";
 import {cloudFollowUp,creationCliProgress,creationCliStatus} from "./cli-status.js";
@@ -79,7 +79,7 @@ export interface StandaloneCreationHostOptions {
 }
 
 /** Supplies platform adapters to the same current Node assembly used by Desktop. */
-export async function createStandaloneCreationHost(raw:unknown,options:StandaloneCreationHostOptions={}):Promise<CreationCliHost & {close():Promise<void>}>{
+export async function createStandaloneCreationHost(raw:unknown,options:StandaloneCreationHostOptions={}):Promise<CreationCliHost & {close():Promise<void>; readAgentReceipt?:(session:string,operation?:string)=>ReturnType<typeof agentReceipt>}>{
  const { startupSignal } = options;
  startupSignal?.throwIfAborted();
  const installation=standaloneInstallationSchema.parse(raw);
@@ -138,12 +138,12 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
   throw error;
  });
  const closeHost = async () => {
-  try { await host.close(); }
-  finally {
-   host.taskResources.dispose();
-   try { await renderer?.close(); }
-   finally { host.providerHost.dispose(); }
-  }
+  const errors:unknown[]=[];
+  try { await host.close(); } catch(error){errors.push(error);}
+  try { host.taskResources.dispose(); } catch {errors.push(Error("resource_close_failed"));}
+  try { await renderer?.close(); } catch {errors.push(Error("renderer_close_failed"));}
+  try { host.providerHost.dispose(); } catch {errors.push(Error("provider_close_failed"));}
+  if(errors.length)throw new AggregateError(errors,"node_host_drain_failed");
  };
  try {
   startupSignal?.throwIfAborted();
@@ -169,6 +169,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  const cliWorkspace = createCliWorkspace({measure:(source,record,signal)=>measureCliVideo(layout.mediaCacheRoot,host.resolveFfmpegRuntime,source,record,signal),temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host});
 
  return {
+  readAgentReceipt:(session,operation)=>agentReceipt(host,session,operation),
   async lookupAdmission(task) {
    return (await host.creationEntry.originalAdmission(task))?.task_session_id;
   },
@@ -196,6 +197,20 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
    const done = (value: TaskSessionDetailViewV1, planningUserEventId?: string) => settled(value.task_session_id, planningUserEventId);
    const observe = async (command:Extract<CreationCliRequest,{command:"inspect"|"status"}>) => {
      const {input}=command;
+     if ("operation_id" in input) {
+       const receipt=await agentReceipt(host,input.task_session_id,input.operation_id);
+       if (!receipt || !("task_id" in receipt)) {
+         const failed=receipt?.blocked_reason && receipt.dispatch_state==="not_dispatched";
+         return {status:failed?"failed" as const:"unknown" as const,value:{...input,automatic_retry:false,
+           next_action:"inspect",dispatch_state:"unknown",...receipt}};
+       }
+       const observed=await observeTask({command:"status",input:{schema_version:1,task_id:receipt.task_id}});
+       return {...observed,value:{...receipt,...observed.value,operation_id:input.operation_id}};
+     }
+     return observeTask({...command,input});
+   };
+   const observeTask = async (command:{command:"inspect"|"status";input:Exclude<Extract<CreationCliRequest,{command:"inspect"|"status"}>["input"],{operation_id:string}>}) => {
+     const {input}=command;
      const task="task_id" in input ? input.task_id : undefined;
      const lookup="task_session_id" in input ? input : await (async()=>{
        const {task_id,...page}=input;
@@ -205,19 +220,29 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      if(!lookup)return {status:"unknown" as const,value:{task_id:task,admission:"unknown",next_action:"reconcile",automatic_retry:false}};
      const {status,value}=await detailResult(await service.get(command.command==="status" ? {...lookup,conversation_page_size:1}:lookup,signal));
      const run=task ? value.runs.find(item=>item.task_id===task) : value.runs.find(item=>item.selected) ?? value.runs.at(-1);
+     const current=!task && value.creation ? await journalProgress(host.creationEntry.journal,value.task_session_id) : undefined;
+     if (current?.blocked_reason) {
+       const blocked=current.dispatch_state==="unknown"?"unknown" as const:"failed" as const;
+       const progress={...creationCliProgress(value,blocked),...current,...(run && {last_run_id:run.task_id})};
+       return {status:blocked,value:command.command==="status"?progress:{...value,progress}};
+     }
      const failure = (status === "failed" || status === "unknown") && run?.status === "failed"
       ? (await host.taskStore.loadRun(run.task_id))?.error?.code
       : undefined;
      const direct=await directVideoObservation(host,value,signal,task);
      // A missing receipt must not hide local status or change the decision to resume a run.
      const cloud_tasks=run ? await readCliCloudTasks(host,run.task_id,signal).catch(()=>undefined) : undefined;
-     const progress={...creationCliProgress(value,status,failure),...(task?{task_id:task}:{}),...direct,
+     const local=run ? await localRunObservation(host,run.task_id,value.task_session_id,signal) : undefined;
+     const completed=task && local?.publication_status==="completed";
+     const outcome=completed ? "completed" as const : status;
+     const progress={...creationCliProgress(value,outcome,failure),...current,...(task?{task_id:task}:{}),...direct,
        ...(value.creation_local_edit_available && !cloud_tasks?.length && status==="unknown" &&
           {next_action:"reconcile",cloud_receipt:"unavailable"}),
        ...(run && {task_id:run.task_id,...(cloud_tasks
-         ? {cloud_tasks,...cloudFollowUp(run.task_id,cloud_tasks,status)}
-         : {cloud_tasks_unavailable:true})})};
-     return {status,value:command.command==="status"?progress:{...value,progress}};
+         ? {cloud_tasks,...cloudFollowUp(run.task_id,cloud_tasks,outcome)}
+         : {cloud_tasks_unavailable:true})}),...local,
+       ...(completed && {reason:"completed",next_action:run?.selected && run.artifact_available?"export":"artifacts"})};
+     return {status:outcome,value:command.command==="status"?progress:{...value,progress}};
     };
    switch(command.command){
     case "capabilities": {
@@ -312,6 +337,16 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "resume": {
      const {task_id,task_session_id} = command.input;
      const admission = await host.creationEntry.originalAdmission(task_id);
+     if (admission?.task_session_id===task_session_id) {
+       const local=await localRunObservation(host,task_id,task_session_id,signal);
+       if (local) {
+         if ("recovery_scope" in local && local.next_action==="resume") {
+           await host.creationEntry.resume(task_id,task_session_id);
+           await host.settleOwnedWork();
+         }
+         return observe({command:"inspect",input:{schema_version:1,task_id}});
+       }
+     }
      if (!admission || admission.source.kind!=="direct" || "kind" in admission.request ||
          admission.request.pipeline_id!=="image-to-video" || admission.series_parent || admission.batch_parent) {
       await host.creationEntry.resume(task_id,task_session_id);

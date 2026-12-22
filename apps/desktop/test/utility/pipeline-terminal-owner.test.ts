@@ -2,13 +2,14 @@ import { DesktopPipelineRunCompositionPort } from "../../src/utility/composition
 import { imageToVideoOutputSchema } from "@onepix/pipelines";
 import { open, writeFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
-import { createImageToVideoInput, createStandardInput } from "@onepix/application";
-import { artifactRefSchema, templateBundleRefSchema, pipelineCheckpointSchema } from "@onepix/domain";
-import { FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore } from "@onepix/persistence";
+import { expect, it, vi } from "vitest";
+import { DefaultTaskCoordinator, createImageToVideoInput, createStandardInput } from "@onepix/application";
+import { artifactRefSchema, historyJsonValueSchema, templateBundleRefSchema, pipelineCheckpointSchema } from "@onepix/domain";
+import { FsEventStore, FileWorkspaceOwnerStore, FsArtifactStore, FsTaskStore, FsTaskWorkspaceStore, FsCheckpointStore, TaskResourceStore } from "@onepix/persistence";
 import { createImageToVideoDefinition, PipelineRunner, type ImageToVideoServices } from "@onepix/pipelines";
 import { harness, imageBytes, imagePlan, taskId } from "../../../../packages/media/test/composition-fixture.js";
 import { compositionDigest } from "../../src/utility/media/creation-composition-authority.js";
+import { FfmpegMediaRecoveryProbe } from "../../../../packages/node-engine/src/internal/utility/media/recovery.js";
 import { DesktopPipelineTerminalOwner } from "../../src/utility/composition/pipeline-terminal-owner.js";
 
 it("captures an actual standalone specialized runner before cleanup and reads its exact completed source without regeneration", async () => {
@@ -28,6 +29,8 @@ it("captures an actual standalone specialized runner before cleanup and reads it
     const candidate = artifactRefSchema.parse({ schema_version: 1, task_id: taskId, id: `art_${"c".repeat(26)}`, kind: "video", digest: candidateRecord.sha256 }); h.values.set(candidate.digest, clip.bytes);
     const measured = await h.executor.execute({ kind: "probe", operation: "collect_stable_probe", media: candidate }, { taskId, correlationId: `correlation_${"c".repeat(26)}`, signal: new AbortController().signal });
     if (measured.kind !== "probe") throw Error("Expected real media probe");
+    const recoveryProbe = new FfmpegMediaRecoveryProbe({resolveRuntime:async()=>h.runtime,utilityRoot:h.root});
+    expect(await recoveryProbe.probe(clip.bytes,{task_id:taskId})).toEqual(measured.probe);
     let generated = 0;
     const owner = new DesktopPipelineTerminalOwner({ root, tasksRoot, tasks, workspaces, checkpoints, artifacts });
     const services: ImageToVideoServices = {
@@ -72,5 +75,50 @@ it("captures an actual standalone specialized runner before cleanup and reads it
     expect(final.probe.streams).toEqual([expect.objectContaining({ codec_type: "video", width: 160, height: 90 })]); expect(generated).toBe(1);
     await tasks.saveRun({ ...run, status: "interrupted" });
     await expect(owner.readCompleted(output.final_video.artifact, new AbortController().signal)).rejects.toThrow(/not_completed/u);
+
+    // Reproduce a completed local copy rejected after the paid generation.
+    const session="task_session_"+"b".repeat(26),operation_id="c".repeat(32);
+    const signal=new AbortController().signal;
+    const originalImage=await resources.copyInto(targetId,image,async()=>{});
+    const selection={...input.selection,provider_id:"dashscope",model_id:"happywan"};
+    const proposed={...input,selection,images:[],media:[{kind:"reference_image" as const,resource:originalImage}]};
+    const bound={...proposed,media:[{kind:"reference_image" as const,resource:image}]};
+    const request={...source.owner.capture.request,input:proposed};
+    const stopped={...run,origin:{kind:"creation" as const,operation_id,task_session_id:session},
+      provider_invocation_scope:"agent-interactive" as const,status:"failed" as const,
+      error:{code:"WORKFLOW_FAILED" as const,message:"publication",retryable:false}};
+    const saved=source.owner.capture.checkpoint;
+    await checkpoints.save(pipelineCheckpointSchema.parse({...saved,original_request:request,request_sha256:compositionDigest(request),
+      context:{...saved.context,input:bound,resolved_capability:{selection,source:"direct"}}}));
+    const metadata=(await tasks.loadMetadata(taskId))!;
+    const copiedInput=historyJsonValueSchema.parse(bound);
+    if(!copiedInput || typeof copiedInput!=="object" || Array.isArray(copiedInput))throw Error("Expected an input object");
+    await tasks.saveMetadata(taskId,{...metadata,input:copiedInput});
+    // A distinct run store preserves the standalone fixture's immutable origin.
+    const recoveryRoot=join(h.root,"recovery");
+    const taskStore=new FsTaskStore(recoveryRoot),eventJournal=new FsEventStore(recoveryRoot);
+    await taskStore.saveRun(stopped);
+    await eventJournal.append(taskId,{kind:"pipeline",event:{schema_version:1,type:"pipeline.failed",sequence:0,
+      timestamp:clock.now().toISOString(),error:stopped.error}});
+    const coordinator=new DefaultTaskCoordinator({clock,taskStore,eventJournal,publisher:{publish:async()=>{}},
+      execution:{} as never});
+    const proof={task_session_id:session,task_id:targetId,original_sha256:"f".repeat(64)};
+    const parent={task_id:taskId,task_session_id:session,operation_id,request,workspace_output_owner:proof,scope:"global"};
+    const creationAuthority={resolveProducerOwner:async()=>({parent,run:stopped}) as never};
+    const repair=new DesktopPipelineTerminalOwner({root,tasksRoot,tasks:taskStore,workspaces,checkpoints,artifacts,creationAuthority});
+    const recover=()=>repair.recover(taskId,session,signal,tasks,recoveryProbe,coordinator);
+    const authority=vi.spyOn(FileWorkspaceOwnerStore.prototype,"get");
+    try {
+      authority.mockResolvedValue({...proof,scope:{kind:"global"},revoked:true} as never);
+      await expect(recover()).rejects.toThrow("motion_source_workspace_mismatch");
+      expect((await taskStore.loadRun(taskId))?.status).toBe("failed");
+      authority.mockResolvedValue({...proof,scope:{kind:"global"}} as never);
+      await recover();
+      await recover();
+      expect((await taskStore.loadRun(taskId))?.status).toBe("completed");
+      expect((await eventJournal.read(taskId)).map(row=>row.kind==="pipeline" && row.event.type)).toEqual(["pipeline.failed","pipeline.completed"]);
+      expect((await repair.readCompleted(output.final_video.artifact,signal)).publication).toEqual(output.final_video);
+      expect(generated).toBe(1);
+    } finally {authority.mockRestore();}
   } finally { await rm(h.root, { recursive: true, force: true }); }
 }, 120_000);
