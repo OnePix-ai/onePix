@@ -50,7 +50,7 @@ Agent 会根据任务决定是否检索资料、直接制作或停下来请你�
 
 > 用 onepix-cli 查看「城市微光」第 1 集《末班车》的制作进度。列出已经完成的镜头、可以恢复下载的片段和缺失的素材。只检查，不提交新任务。
 
-如果使用制作清单，Agent 可先用 [`episode-status`](skills/onepix-cli-dev/references/requests.md) 只读查询分集，再用 `status` 检查具体镜头。判断能否恢复时，查看每个片段的 `next_action`。
+在支持制作清单的开发版中，Agent 可先用 `episode-status` 只读查询分集，再用 `status` 检查具体镜头。判断能否恢复时，查看每个片段的 `next_action`。
 
 桌面窗口关闭时也能运行 CLI。在同一项目中点「刷新项目和任务」即可查看结果。CLI 默认读取 onePix 已保存的模型设置和凭据，密钥只填在设置里。[CLI 工程指南](docs/agent-planning.md#third-party-agent-skill) · [请求示例](skills/onepix-cli-dev/references/requests.md)
 

@@ -50,7 +50,7 @@ Open **Settings**, then find **CLI Skill** under **About onePix** in the right s
 
 > Use onepix-cli to check *Last Train*, episode one of *City Lights*. List completed shots, downloads that can be recovered and missing assets. Inspect only. Don't submit any new jobs.
 
-For a production manifest, the agent can run [`episode-status`](skills/onepix-cli-dev/references/requests.md) for a read-only overview, then check individual shots with `status`. Each take’s `next_action` tells you how to proceed.
+In development builds with production manifests, the agent can run `episode-status` for a read-only overview, then check individual shots with `status`. Each take’s `next_action` tells you how to proceed.
 
 The CLI works with the desktop window closed. Select **Refresh projects and tasks** to see the results in the same project. By default, the CLI reads your saved model settings and credentials. Enter keys only in onePix Settings. [CLI guide](docs/agent-planning.md#third-party-agent-skill) · [Request examples](skills/onepix-cli-dev/references/requests.md)
 
