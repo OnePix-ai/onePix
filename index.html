@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>onePix 一素 · 开源 AI 视频创作工作台</title>
+  <meta name="description" content="从分镜到成片，在 onePix 桌面工作台制作短片和系列短剧，或通过 CLI 让 Codex 等 Agent 接入同一个项目。下载 macOS 和 Windows 版。">
+  <meta name="theme-color" content="#0d0e10">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="onePix / 一素 · Open-source AI video studio">
+  <meta property="og:description" content="用桌面对话、手动参数或 CLI，把一个故事做成一部短剧。">
+  <meta property="og:url" content="https://onepix-ai.github.io/onePix/">
+  <meta property="og:image" content="https://onepix-ai.github.io/onePix/assets/platform.webp">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="zh-CN" href="https://onepix-ai.github.io/onePix/">
+  <link rel="alternate" hreflang="en" href="https://onepix-ai.github.io/onePix/?lang=en">
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.1.79-.25.79-.56v-2.2c-3.23.7-3.91-1.38-3.91-1.38-.53-1.34-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.2 1.78 1.2 1.04 1.77 2.72 1.26 3.39.96.1-.75.4-1.26.74-1.55-2.58-.3-5.3-1.3-5.3-5.74 0-1.27.46-2.31 1.2-3.12-.12-.29-.52-1.47.12-3.07 0 0 .98-.31 3.19 1.19a11 11 0 0 1 5.81 0c2.22-1.5 3.19-1.2 3.19-1.2.64 1.61.24 2.79.12 3.08a4.49 4.49 0 0 1 1.2 3.12c0 4.46-2.72 5.44-5.32 5.73.42.36.79 1.06.79 2.15v3.24c0 .31.21.67.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M3 9V3h6M3 15v6h6m6 0h6v-6m0-6V3h-6"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M16 5V3H3v12h2"/></symbol>
+    <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/></symbol>
+  </svg>
+  <a class="skip" href="#main" data-en="Skip to content">跳至正文</a>
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="#main"><img src="assets/icon.svg" alt="" width="32" height="32">onePix <span>一素</span></a>
+      <nav>
+        <a href="#studio" data-en="Workspace">工作台</a>
+        <a href="#agent">Agent &amp; CLI</a>
+        <a href="#download" data-en="Download">下载</a>
+      </nav>
+      <div class="tools">
+        <a class="language" href="?lang=en" hreflang="en"><svg aria-hidden="true"><use href="#globe"/></svg><span data-en="中文">EN</span></a>
+        <a class="guide" href="https://github.com/OnePix-ai/onePix/blob/main/docs/user-guide/onePix-User-Guide-ZH.md"><span data-en="Guide">使用手册</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    <section class="hero">
+      <div class="backdrop" aria-hidden="true"><img src="assets/platform.webp" width="1280" height="720" fetchpriority="high" alt=""></div>
+      <div class="wrap">
+        <div class="story">
+          <div class="overline"><i></i><span data-en="Open-source AI video studio">开源 AI 视频创作工作台</span></div>
+          <h1><span data-en="From a line">从一句话，</span><br><span data-en="to a series">到一部短剧</span><i></i></h1>
+          <p data-en="Plan shots, reuse characters and edit episodes in onePix. Work on your desktop or let your agent run the project through the CLI.">在 onePix 里写分镜、选素材、剪出完整的一集。用桌面对话创作，或让 Agent 通过 CLI 接手制作。</p>
+          <div class="actions">
+            <a class="button primary" href="#download"><svg aria-hidden="true"><use href="#down"/></svg><span data-en="Download onePix">下载 onePix</span></a>
+            <a class="button outline" href="https://github.com/OnePix-ai/onePix"><svg aria-hidden="true"><use href="#github"/></svg>GitHub</a>
+          </div>
+        </div>
+        <div class="strip">
+          <div class="stills">
+            <button aria-label="末班车" aria-pressed="true"><img src="assets/platform.webp" alt=""></button>
+            <button aria-label="海岸线" aria-pressed="false"><img src="assets/shore.webp" alt=""></button>
+            <button aria-label="画框之外" aria-pressed="false"><img src="assets/frames.webp" alt=""></button>
+          </div>
+          <div class="slate" aria-live="polite">
+            <div><span data-en="Visual reference">画面参考</span> <b>01 / 03</b></div>
+            <strong data-en="Last Train · Short drama">末班车 · 剧情短片</strong>
+          </div>
+          <button class="prompt" aria-haspopup="dialog"><span data-en="See example prompt">查看创作提示词</span><svg aria-hidden="true"><use href="#arrow"/></svg></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="studio" class="light section">
+      <div class="wrap">
+        <div class="overline"><i></i><span data-en="Workspace preview">工作台预览</span></div>
+        <div class="section-title">
+          <h2 data-en="One project, every shot.">每一镜，都在同一个项目里</h2>
+          <p data-en="Development build · Sample project">开发版实拍 · 示例项目</p>
+        </div>
+        <div class="showcase">
+          <div class="tour">
+            <button data-screen="workspace" aria-pressed="true"><span data-en="Start with a brief">快速创作</span><small data-en="Describe your idea, attach a script or dictate a draft. Ask to see the plan first or go straight to production.">写下故事，附上剧本，也可以口述成草稿。想先看方案，直接在对话里说。</small></button>
+            <button data-screen="conversation-dark" aria-pressed="false"><span data-en="Chat and trace">对话与轨迹</span><small data-en="Tell the agent which shot to revise and which audio to keep. Open Trace to inspect model and tool calls.">指出要改的镜头和想保留的原声。点开「轨迹」查看模型和工具调用。</small></button>
+            <button data-screen="assets" aria-pressed="false"><span data-en="Reuse assets">素材库</span><small data-en="Reference the same character or location across episodes and trace which version each task used.">把角色、场景和道具留给下一集。按版本引用，回看哪些任务用过这份素材。</small></button>
+            <button data-screen="styles" aria-pressed="false"><span data-en="Choose a style">渲染样式</span><small data-en="Pick a layout for the series and reuse its typography, composition and caption treatment.">选定画面布局、字体和字幕样式，让同系列的片子保持统一。</small></button>
+            <button data-screen="manual-parameters" aria-pressed="false"><span data-en="Set parameters">手动参数</span><small data-en="Already have a script or reference image? Choose a form for image-to-video, motion transfer, batch jobs and more.">已有文案或参考图时，打开表单，直接选择图生视频、动作迁移或批量制作等入口。</small></button>
+            <button data-screen="model-settings" aria-pressed="false"><span data-en="Connect models">模型设置</span><small data-en="Set defaults for planning, visuals, video and speech. Choose different models for individual tasks.">为规划、图像、视频和语音分别配置默认模型，也能在任务里按需调整。</small></button>
+          </div>
+          <figure>
+            <button class="screen" aria-haspopup="dialog"><img src="assets/zh/workspace.png" alt="快速创作" loading="lazy"><span><svg aria-hidden="true"><use href="#expand"/></svg></span></button>
+            <figcaption><span aria-live="polite">01 / 06</span><span data-en="Click the screenshot to enlarge">点击截图查看大图</span></figcaption>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="agent" class="section">
+      <div class="wrap pair">
+        <div>
+          <div class="overline"><i></i>Agent &amp; CLI</div>
+          <h2 data-en="Pick up where you left off.">让你的 Agent 接着做</h2>
+          <p data-en="DSH powers the desktop conversation and tool loop. The desktop app and CLI share onePix projects, permissions and task records. Native Canvas and FFmpeg handle local rendering and assembly.">DSH 负责桌面对话和工具调用循环。桌面端与 CLI 共用 onePix 的项目、权限和任务记录，原生 Canvas 与 FFmpeg 在本地完成画面渲染和合成。</p>
+          <p data-en="Install the CLI Skill from Settings → About onePix. With Node.js installed, a local agent such as Codex can check project progress even when the desktop window is closed.">在「设置 → 关于 onePix」安装 CLI Skill。配置好 Node.js 后，即使桌面窗口已关闭，Codex 等本机 Agent 也能查看项目进度。</p>
+          <a class="textlink" href="https://github.com/OnePix-ai/onePix/blob/main/docs/agent-planning.md#third-party-agent-skill"><span data-en="CLI integration guide">查看 CLI 接入指南</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+        </div>
+        <div class="example">
+          <div class="example-bar"><span data-en="Example request">对话示例</span><span>onepix-cli</span></div>
+          <blockquote data-en="Use onepix-cli to check episode one of City Lights. Which shots are done? Which downloads can resume? Check only. Don’t submit any new jobs.">用 onepix-cli 检查《城市微光》第一集。哪些镜头已经完成？哪些可以继续下载？只检查，不要提交新任务。</blockquote>
+          <button class="copy" data-copy="blockquote"><svg aria-hidden="true"><use href="#copy"/></svg><span data-en="Copy request">复制示例</span></button>
+        </div>
+      </div>
+    </section>
+
+    <section id="download" class="light section">
+      <div class="wrap pair">
+        <div>
+          <div class="overline"><i></i><span data-en="Public release">公开发行版</span> / v0.1.0</div>
+          <h2 data-en="Download onePix">下载 onePix</h2>
+          <p data-en="These unsigned installers predate the workspace preview above. Check the release notes and SHA-256 checksums before installing. Model providers may charge for generation.">下列未签名安装包早于上方展示的开发版界面。安装前请查看版本说明并核对 SHA-256。使用外部模型生成内容可能产生服务商费用。</p>
+          <div class="links">
+            <a class="textlink" href="https://github.com/OnePix-ai/onePix/releases">GitHub Releases <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+            <a class="textlink" href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/SHA256SUMS.txt">SHA-256 <svg aria-hidden="true"><use href="#down"/></svg></a>
+          </div>
+        </div>
+        <div class="installers">
+          <a href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/onePix-0.1.0-mac-arm64-unsigned.dmg"><span>macOS <small data-en="Apple silicon">Apple 芯片</small></span><code>ARM64 · DMG</code><svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/onePix-0.1.0-mac-x64-unsigned.dmg"><span>macOS <small>Intel</small></span><code>x64 · DMG</code><svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/onePix-0.1.0-win-x64-unsigned.exe"><span>Windows</span><code>x64 · EXE</code><svg aria-hidden="true"><use href="#down"/></svg></a>
+        </div>
+      </div>
+    </section>
+  </main>
+  <footer class="wrap">
+    <a class="brand" href="#main"><img src="assets/icon.svg" alt="" width="26" height="26">onePix <span>一素</span></a>
+    <a href="https://github.com/OnePix-ai/onePix/blob/main/LICENSE">Apache-2.0</a>
+    <a href="https://github.com/OnePix-ai/onePix">GitHub <svg aria-hidden="true"><use href="#arrow"/></svg></a>
+  </footer>
+
+  <dialog id="prompt" aria-labelledby="prompt-title">
+    <button class="close" aria-label="关闭">×</button>
+    <h3 id="prompt-title"></h3><p></p>
+    <button class="copy" data-copy="#prompt p"><svg aria-hidden="true"><use href="#copy"/></svg><span data-en="Copy prompt">复制提示词</span></button>
+  </dialog>
+  <dialog id="preview" aria-label="界面大图"><button class="close" aria-label="关闭">×</button><img alt=""></dialog>
+</body>
+</html>
