@@ -1,0 +1,195 @@
+* { box-sizing: border-box }
+:root {
+  color-scheme: dark;
+  --ink: #101113;
+  --paper: #f6f5f1;
+  --accent: #f25d46;
+  --muted: #626362;
+  --edge: clamp(24px, 6.5vw, 124px);
+  font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  background: var(--ink);
+  color: #fff;
+  scroll-behavior: smooth;
+}
+body, h1, h2, h3, p, figure, blockquote { margin: 0 }
+button, a { color: inherit; font: inherit; -webkit-tap-highlight-color: transparent }
+button { border: 0; background: none; padding: 0; cursor: pointer; text-align: inherit }
+a { text-decoration: none }
+button, a, .stills img { transition: background .18s, color .18s, border-color .18s, opacity .18s, transform .18s }
+button:focus-visible, a:focus-visible { outline: 3px solid #ef7559; outline-offset: 4px }
+img { display: block; max-width: 100% }
+svg { width: 1.25em; height: 1.25em; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none }
+.symbols { position: absolute; width: 0; height: 0; overflow: hidden }
+.wrap { width: min(100% - var(--edge) * 2, 1360px); margin-inline: auto }
+.skip { position: absolute; z-index: 5; left: -600px; padding: 10px; background: var(--ink) }
+.skip:focus { left: 0 }
+.nav { background: #0d0e10; border-bottom: 1px solid #ffffff19 }
+.nav .wrap, nav, .tools, .tools a, .brand, .actions, .button, .links, .textlink, footer, footer a,
+.overline, .strip, .stills, .prompt, .slate div, .copy, .section-title, figcaption, .example-bar, .installers a {
+  display: flex; align-items: center;
+}
+.nav .wrap { min-height: 76px; justify-content: space-between; gap: 20px }
+.brand { gap: 10px; color: #fff; font-weight: 720; font-size: 24px; line-height: 1; letter-spacing: -.045em }
+.brand img { border-radius: 7px }
+.brand span { font-size: 16px; letter-spacing: .03em; font-weight: 500; margin-left: 1px; padding-left: 10px; border-left: 1px solid #ffffff50 }
+nav, .tools { font-size: 14px; font-weight: 500; color: #ddd }
+nav { gap: clamp(24px, 3.3vw, 56px) }
+.tools { gap: 24px }
+.tools a, footer a:not(.brand) { gap: 6px }
+.tools .guide svg, footer a svg { width: 14px }
+nav a, .tools a { min-height: 44px }
+nav a { display: inline-flex; align-items: center }
+nav a:hover, .tools a:hover, footer a:hover { color: #ff8b78 }
+.hero { position: relative; isolation: isolate; background: #090b0d }
+.hero .wrap { display: flex; flex-direction: column; min-height: clamp(610px, 48vw, 810px) }
+.backdrop, .backdrop::after { position: absolute; inset: 0; z-index: -1; overflow: hidden }
+.backdrop img { position: absolute; right: 0; height: 91%; width: 71%; object-fit: cover; object-position: 40% center }
+.backdrop::after {
+  content: ""; z-index: 0;
+  background: linear-gradient(0deg,#090b0d 9%, #090b0dbe 15%,#090b0d00 32%),
+              linear-gradient(90deg,#090b0d 29%,#090b0de3 34%,#090b0d62 47%,transparent 68%);
+}
+.story { margin-block: auto; padding: clamp(52px,5.8vw,100px) 0 clamp(42px,5vw,86px); width: min(47%, 570px) }
+.overline { gap: 10px; font-size: 14px; font-weight: 550; letter-spacing: .12em }
+:lang(en) .overline { font: 600 12px/1.5 ui-monospace, Menlo, monospace; text-transform: uppercase }
+i { display: inline-block; width: .17em; aspect-ratio: 1; background: var(--accent); margin-left: .08em }
+.overline i { width: 8px; margin: 0 }
+h1 { margin: 22px 0 26px; font-weight: 740; font-size: clamp(60px, 6.2vw, 106px); letter-spacing: -.052em; line-height: 1.1 }
+:lang(en) h1 { font-size: clamp(52px, 5.8vw, 96px); line-height: 1.02; letter-spacing: -.042em }
+.story p:lang(zh-CN) { max-width: min(42vw, 26em); text-wrap: balance }
+.story p { color: #dadbdb; font-size: clamp(16px,1.2vw,20px); max-width: min(40vw, 27em); line-height: 1.85; text-wrap: pretty }
+.actions { gap: 12px; margin-top: 32px; flex-wrap: wrap }
+.button { justify-content: center; gap: 10px; padding: 0 24px; min-height: 50px; border-radius: 8px; font-size: 16px; font-weight: 600 }
+.primary { color: white; background: #cf402e }
+.primary:hover { background: #b83422 }
+.outline { background: #14151785; border: 1px solid #ffffff50 }
+.outline:hover, .copy:hover { background: #ffffff1c; border-color: #ffffffaa }
+.strip { gap: 24px; margin-bottom: 32px; padding-top: 24px; border-top: 1px solid #ffffff38 }
+.stills { gap: 9px }
+.stills button { position: relative; overflow: hidden; border-radius: 5px; background: #141516 }
+.stills img { width: clamp(76px, 6.6vw, 110px); aspect-ratio: 16/9; object-fit: cover; opacity: .56 }
+.stills button[aria-pressed=true]::after { content: ""; position: absolute; inset: 0; border-radius: inherit; border: 2px solid #fff }
+.stills button[aria-pressed=true] img, .stills button:hover img { opacity: 1 }
+.slate div { color: #c7c7c7; font-size: 12px; gap: 12px; margin-bottom: 2px }
+.slate b, code, .example-bar, figcaption span:first-child { font: 500 12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace }
+.slate b { color: #fff }
+.slate strong { font-size: 15px; font-weight: 550 }
+.prompt { margin-left: auto; gap: 8px; font-size: 14px; min-height: 44px }
+.prompt:hover { color: #ff8b78 }
+.light { color-scheme: light; color: var(--ink); background: var(--paper) }
+.light .overline { color: var(--muted) }
+.section { padding-block: clamp(76px, 7.2vw, 126px) }
+h2 { margin-top: 16px; font-size: clamp(34px, 3.4vw, 60px); font-weight: 650; line-height: 1.17; letter-spacing: -.045em; text-wrap: balance }
+.section-title { justify-content: space-between; align-items: end; flex-wrap: wrap; gap: 12px; margin-bottom: 42px }
+.section-title p, figcaption { color: var(--muted); font-size: 13px }
+.showcase, .pair { display: grid; align-items: center; gap: clamp(30px, 5vw, 90px) }
+.showcase { grid-template-columns: minmax(230px, 24%) minmax(0, 1fr) }
+.tour { counter-reset: step }
+.tour button { counter-increment: step; border-top: 1px solid #15151728; width: 100%; color: var(--muted); display: grid; grid-template-columns: 34px 1fr; text-align: left; padding: clamp(12px,1.15vw,23px) 0; font-size: clamp(17px, 1.3vw, 23px); line-height: 1.45 }
+.tour button::before { content: "0" counter(step); font: 500 12px/1.4 ui-monospace, Menlo, monospace; align-self: center }
+.tour button:last-child { border-bottom: 1px solid #15151728 }
+.tour button:hover, .tour button[aria-pressed=true] { color: var(--ink) }
+.tour button[aria-pressed=true] { border-top-color: var(--accent) }
+.tour button[aria-pressed=true]::before { color: #b33726 }
+.tour button[aria-pressed=true] span { font-weight: 650 }
+.tour small { display: none; font-size: 14px; line-height: 1.7; color: var(--muted); grid-column: 2; padding-top: 9px }
+.tour button[aria-pressed=true] small { display: block }
+.screen { width: 100%; display: block; background: #eae8e3; position: relative; border-radius: 10px; cursor: zoom-in; box-shadow: 0 1px 3px #10090018, 0 20px 45px -18px #10090040; overflow: hidden; border: 1px solid #0001 }
+.screen img { width: 100%; aspect-ratio: 16 / 10; object-fit: contain }
+.screen span, .close { display: grid; place-items: center; position: absolute; right: 12px; top: 12px; background: #151619dc; color: white; border-radius: 50%; width: 36px; height: 36px }
+.screen:hover span { background: #b33726 }
+figcaption { justify-content: space-between; margin-top: 20px }
+.pair { grid-template-columns: 1fr 1fr; gap: clamp(38px, 8vw, 140px) }
+.pair p { color: #bebfc0; line-height: 1.85; margin-top: 20px }
+.light .pair p { color: #525453 }
+.textlink { width: fit-content; gap: 6px; margin-top: 24px; font-weight: 550; font-size: 15px; border-bottom: 1px solid currentColor; padding-bottom: 2px }
+.textlink svg { width: 16px }
+.textlink:hover { color: #f6907f }
+.light .textlink:hover { color: #b33726 }
+.example { border: 1px solid #ffffff26; border-radius: 14px; background: #1a1b1e; padding: clamp(20px, 2.6vw, 48px); box-shadow: 0 24px 52px -26px #000a }
+.example-bar { justify-content: space-between; color: #c4c5c6; border-bottom: 1px solid #ffffff26; padding-bottom: 16px }
+.example-bar span:last-child { color: #ff927f }
+blockquote { font-size: clamp(19px,1.6vw,28px); line-height: 1.65; margin-block: 26px; text-wrap: pretty }
+.copy { color: #eee; font-size: 14px; gap: 8px; min-height: 40px; padding: 6px 14px; border: 1px solid #ffffff47; border-radius: 7px }
+.links { gap: 22px; flex-wrap: wrap }
+.installers a { gap: 16px; padding: 26px 0; border-top: 1px solid #19191540 }
+.installers a:last-child { border-bottom: 1px solid #19191540 }
+.installers span { font-size: clamp(22px, 1.9vw, 32px); font-weight: 630; letter-spacing: -.025em }
+.installers small { font-weight: 450; font-size: .67em; margin-left: .4em }
+.installers code { margin-left: auto; color: var(--muted) }
+.installers svg { width: 24px; height: 24px }
+.installers a:hover { color: #b33726 }
+.installers a:hover svg { transform: translateY(2px) }
+footer { gap: 30px; padding-block: 40px; font-size: 14px; color: #d0d1d2 }
+footer .brand { margin-right: auto; font-size: 20px }
+dialog { max-width: min(580px, 92vw); background: #17181a; color: white; border: 1px solid #ffffff35; border-radius: 14px; padding: 34px; margin: auto }
+dialog::backdrop { background: #030405dc }
+body:has(dialog[open]) { overflow: hidden }
+.close { font-size: 23px; line-height: 1 }
+.close:hover { background: #363739 }
+#prompt h3 { font-size: 22px; margin-right: 24px }
+#prompt p { margin: 18px 0 26px; color: #e0e0e1; line-height: 1.85 }
+#preview { max-width: 96vw; max-height: 94dvh; padding: 0; border-radius: 9px }
+#preview img { max-height: 93dvh; width: auto; max-width: 95vw; object-fit: contain }
+@media(max-width: 990px) {
+  :root { --edge: 5vw }
+  .story { width: min(60%, 485px) }
+  .story p { max-width: 43vw }
+  .backdrop img { width: 89%; object-position: 46% center; height: 100% }
+  .backdrop::after { background: linear-gradient(0deg,#090b0d 0%,#090b0dce 14%,transparent 38%),linear-gradient(90deg,#090b0d 11%,#090b0dd9 33%,#090b0d12 86%) }
+  .showcase { grid-template-columns: 1fr }
+  .tour { display: flex; gap: 10px; flex-wrap: wrap }
+  .tour button, .tour button:last-child { display: block; width: auto; font-size: 14px; border: 1px solid #0002; border-radius: 7px; padding: 9px 14px; min-height: 42px }
+  .tour button[aria-pressed=true] { background: var(--ink); color: #fff; border-color: var(--ink) }
+  .tour button::before, .tour button[aria-pressed=true] small { display: none }
+  .pair { gap: 36px }
+  .installers a { gap: 10px }
+}
+@media(max-width: 760px) {
+  .nav .wrap { min-height: 64px; gap: 14px }
+  nav { display: none }
+  .tools { gap: 16px; font-size: 13px }
+  .brand { font-size: 21px; gap: 7px }
+  .brand img { width: 27px; height: 27px }
+  .brand span { font-size: 14px; margin-left: 0; padding-left: 7px }
+  .hero .wrap { min-height: 0 }
+  .backdrop img { width: 100%; height: min(65vw,390px); object-position: center 52% }
+  .backdrop::after { background: linear-gradient(0deg,#090b0d 0%,transparent 50%); height: min(65vw + 1px,391px) }
+  .story { margin: 0; padding: min(56vw,325px) 0 32px; width: 100% }
+  h1, :lang(en) h1 { font-size: clamp(44px, 11.5vw, 64px); line-height: 1.1; margin: 14px 0 18px }
+  .story p, .story p:lang(zh-CN) { max-width: 32em; font-size: 15px }
+  .overline { font-size: 12px }
+  .button { min-height: 46px; padding: 0 18px; font-size: 15px }
+  .actions { margin-top: 22px }
+  .strip { flex-wrap: wrap; gap: 14px; justify-content: space-between; padding-top: 20px; margin-bottom: 20px }
+  .stills { width: 100%; gap: 10px }
+  .stills button { flex: 1 }
+  .stills img { width: 100% }
+  .slate strong { font-size: 14px }
+  .prompt { margin-left: 0; font-size: 13px }
+  .section { padding-block: 56px }
+  .section-title { margin-bottom: 24px }
+  h2 { font-size: 31px }
+  .pair { grid-template-columns: 1fr }
+  .tour { gap: 7px }
+  .tour button, .tour button:last-child { font-size: 13px; padding: 8px 12px }
+  .screen span { top: 5px; right: 5px; width: 30px; height: 30px; font-size: 13px }
+  figcaption { margin-top: 14px }
+  .installers a { padding: 19px 0 }
+  footer { gap: 18px; font-size: 13px; flex-wrap: wrap }
+  footer .brand span { display: none }
+  dialog { padding: 24px }
+}
+@media(max-width: 380px) {
+  .brand span { display: none }
+  .actions { gap: 8px }
+  .button { padding-inline: 12px; font-size: 14px }
+  .strip { gap: 10px }
+  .slate strong, .prompt { font-size: 12px }
+  .installers span { font-size: 19px }
+  .installers code { font-size: 11px }
+}
+@media(prefers-reduced-motion: reduce) {
+  :root { scroll-behavior: auto }
+  * { transition: none !important }
+}
