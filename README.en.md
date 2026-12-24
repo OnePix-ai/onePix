@@ -1,54 +1,72 @@
-<img align="right" src="resources/brand/onepix-icon.svg" alt="onePix app icon" width="42" height="42">
+<img align="right" src="resources/brand/onepix-icon.svg" alt="onePix app icon" width="52" height="52">
 
 # onePix / 一素
 
-> 沧海一粟，万象一素。
+[简体中文](README.md) · **English** | [Website](https://onepix-ai.github.io/onePix/?lang=en) · [Downloads](https://github.com/OnePix-ai/onePix/releases) · [User guide](docs/user-guide/onePix-User-Guide-EN.md)
 
-[简体中文](README.md) | **English**
+**onePix is an open-source AI video workspace.** Turn a story into a shot list in chat, choose which takes to keep, preview the cut and export the finished video. An external agent such as Codex can work on the same project through the CLI. Pick up the review on your desktop.
 
-onePix is a desktop video creation application built with Electron, React and TypeScript. Describe a video in conversation for an agent to plan and produce, or use forms for one-click creation. Projects, assets, creation progress and finished videos share one workspace.
+> **Version note** — The screenshots and instructions show the development build with sample data. The published v0.1.0 release predates this workspace update. Visit [GitHub Releases](https://github.com/OnePix-ai/onePix/releases) to choose an installer for macOS (Apple Silicon or Intel) or Windows x64 and check its features and signing status.
 
-onePix distributes prereleases through GitHub Releases. Some creation capabilities require configured providers, models and credentials. [Download onePix](https://github.com/OnePix-ai/onePix/releases)
+![The onePix workspace with projects on the left, Quick Create in the center and files on the right](docs/user-guide/images/en/workspace.png)
 
-## Workspace preview
+## Make a short drama in chat
 
-![onePix New task workspace with projects and tasks on the left, Quick Create in the center, and Global files on the right](docs/user-guide/images/en/workspace.png)
+1. **Choose models.** In **Settings → Models**, add a provider and verify a planning model. Save defaults under **Global model settings**. Configure image, video and speech models as needed. Providers may charge for verification and generation.
+2. **Start a task.** Select **New task** and choose a project. Use **+** in the composer to attach media, context, knowledge, skills or a style. To dictate a draft, click the microphone. The first use downloads SenseVoice, which transcribes your recording locally.
+3. **Describe the scene.** Paste this brief into **Quick Create**.
 
-In Quick Create, describe your video and choose a creation mode, or turn on Manual parameters to fill out a form.
+> Make *Last Train*, episode one of *City Lights*, as a 30-second short. Two strangers stand on opposite sides of a pillar on a subway platform at dusk. A gust from the arriving train lifts an unsent letter. She recognizes her handwriting. As the doors close, he holds up the other half of the letter behind the glass. Show me the storyboard and wait for my approval before production.
 
-## Features
+The agent decides when to research, proceed directly or ask for a review. You can specify “Let me review each stage” or “Only edit existing footage. Skip web research.” An approved plan runs within the scope you agreed to. To revise a shot, tell the agent what should stay the same. For example, “Split the caption in shot 3 across two lines. Keep the original audio and video.”
 
-- **Agent creation**: describe your goal in natural language and use project files, knowledge and skills to guide planning and production.
-- **Three execution policies**: direct completion without mandatory reviews; continuous execution after plan approval; and interactive creation with stage previews, reviews and feedback under the selected policy.
-- **Manual and batch creation**: create videos from scripts or existing assets, digital humans, image-to-video jobs, action transfers and batches, while retaining one-click creation.
-- **Short dramas and series**: use the agent to coordinate screenplays, character assets, dialogue, storyboards and finished videos; reuse shared assets and inspect progress and results by episode.
-- **Tasks and artifacts**: inspect status, creation history and run versions; preview images, audio and video; save finished videos, export task archives and resume eligible runs.
-- **Creation resources**: manage styles, assets, knowledge and skills, and reference authorized files and versioned resources in tasks.
-- **Project workspaces**: organize tasks and files by project and select project or global output locations.
-- **Models and providers**: configure text, vision, image, video and speech capabilities, along with search connectors.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/user-guide/images/en/conversation-dark.png">
+  <img src="docs/user-guide/images/en/conversation.png" alt="The Last Train storyboard in chat with the Trace button at the top right">
+</picture>
 
-## Getting started
+- **Follow progress.** Check the current work for versions and pending reviews. Open **Trace** at the top right to filter model and tool calls. Closing the dialog returns you to your place in the conversation.
+- **Set permissions.** Choose **Read only**, **Workspace**, **Auto review** or **Full access** in the composer. The default under **Settings → General** applies to new conversations. Auto review can incur extra model calls. Workspace boundaries, protected media and production approvals still apply under Full access.
+- **Manage research and plugins.** Configure web research under **Settings → Search services**. Remote models may still use the network when web research is off. **Settings → Built-in plugins** controls auto review, session search within the same workspace and voice input.
+- **Export or recover.** Use the right sidebar to inspect runs, preview and save the video, or export a task archive. If a download fails, check the original task and provider status first. Supported jobs can retrieve an existing result with its original ID.
 
-### Create your first video
+[Practice stage reviews with a second example, *A Letter on the Last Bus*](docs/user-guide/onePix-User-Guide-EN.md#make-the-short-drama-episode)
 
-1. Add the required providers in settings, choose models and configure credentials.
-2. Create a task and choose agent or manual creation. Attach a project and source assets as needed.
-3. Describe your goal or fill in the form. Agent tasks offer direct completion, plan approval or interactive creation. Manual tasks can start production immediately.
-4. Follow progress in task details, then preview and save the finished video or export a task archive from the right sidebar.
+## Reuse assets across episodes
 
-For model setup, creation parameters, and a step-by-step short drama tutorial, see the [onePix User Guide](docs/user-guide/onePix-User-Guide-EN.md).
+| What you already have | How to use it |
+| --- | --- |
+| A script, photos or video clips | Open [Manual parameters](docs/user-guide/images/en/manual-parameters.png). Choose Script, Assets, Avatar, Motion, Transfer or Batch and fill out the form. Click **Create** to start. |
+| Recurring characters, locations and visual styles | Manage media and styles in **Assets** and reference specific versions in a task. Store story notes in the knowledge library and reuse production steps as skills. |
+| A shot list and existing takes | Select **Manifest** to lock takes, check how many new video calls are needed and track each episode, shot and take. Preview transitions before assembling the full episode. |
 
-### Call onePix from a third-party Agent
+| [Assets](docs/user-guide/images/en/assets.png) | [Styles](docs/user-guide/images/en/styles.png) |
+| --- | --- |
+| ![Filter media in the project asset library](docs/user-guide/images/en/assets.png) | ![Choose layout and brand styles](docs/user-guide/images/en/styles.png) |
 
-1. Configure models and credentials in onePix Settings.
-2. Open **Settings → CLI Skill**. Install to a detected Agent that supports one-click installation, or download the ZIP for manual import. The installed app provides `onepix-cli` and the development app provides `onepix-cli-dev`. Each Skill launches its matching local CLI.
-3. Ask an Agent with local shell access to use the Skill. It can find projects, reference local media, preflight and produce videos. Its tasks appear in the same onePix project. If the desktop is open, use **Refresh projects and tasks** in the project sidebar.
+## Use onePix from Codex or another agent
 
-The CLI uses credentials saved locally by onePix. Agent tasks can inherit global model settings or select their own models. The Skill points users to onePix Settings when setup is missing. [Command examples and supported workflows](docs/agent-planning.md#third-party-agent-skill)
+Open **Settings**, then find **CLI Skill** under **About onePix** in the right sidebar. Select **Install** to choose a detected local agent, or download the ZIP for manual import. The installed app provides `onepix-cli`. Development builds provide `onepix-cli-dev`. The launcher requires Node.js and the agent needs to run local commands under the same OS account.
 
-On startup, the desktop app automatically converts older provider and search credentials. The OS may ask for access to decrypt old files. If access fails, onePix keeps the original and retries on the next launch. After conversion, both the app and the desktop CLI read local files. Protect `~/.onepix/config`, as anyone with both `credentials.key` and the encrypted credential files can decrypt them. Back up and restore them together and keep them private.
+> Use onepix-cli to check *Last Train*, episode one of *City Lights*. List completed shots, downloads that can be recovered and missing assets. Inspect only. Don't submit any new jobs.
+
+In development builds with production manifests, the agent can run `episode-status` for a read-only overview, then check individual shots with `status`. Each take’s `next_action` tells you how to proceed.
+
+The CLI works with the desktop window closed. Select **Refresh projects and tasks** to see the results in the same project. By default, the CLI reads your saved model settings and credentials. Enter keys only in onePix Settings. [CLI guide](docs/agent-planning.md#third-party-agent-skill) · [Request examples](skills/onepix-cli-dev/references/requests.md)
+
+<details>
+<summary>Local data and credentials</summary>
+
+On startup, the desktop app converts older provider and search credentials. The OS may ask for permission to decrypt them. If that fails, onePix keeps the originals and retries on the next launch. Back up `credentials.key` and the encrypted files in `~/.onepix/config` together in a secure location. Anyone with both can decrypt the credentials. Keep them private.
+
+</details>
 
 ## Supported providers and models
+
+Choose separate models for planning, text, vision, image, video, speech and transcription, or override them for one task. Availability depends on your build, service region and account permissions. [View model settings](docs/user-guide/images/en/model-settings.png)
+
+<details>
+<summary>Browse provider and model examples, including Model Studio, Volcengine Ark, OpenAI, ComfyUI and RunningHub</summary>
 
 | Provider | Models (examples) |
 | --- | --- |
@@ -75,20 +93,39 @@ On startup, the desktop app automatically converts older provider and search cre
 | OpenAI-compatible endpoints, Ollama, LiteLLM Proxy, OneAPI | Models configured on the endpoint |
 | ComfyUI, RunningHub | Models used by the workflow |
 
+</details>
+
+## Architecture
+
+```mermaid
+flowchart TB
+  desktop["Desktop workspace · Electron + React"] -->|Typed IPC| engine["Shared onePix Node engine"]
+  client["External agent"] -->|CLI Skill| engine
+  engine --> task["Project and task services · permissions, reviews, versions"]
+  task -->|Agent tasks| agent["DeepSeek Harness · conversation and tool calls"]
+  agent -->|Authorized production requests| pipeline["Deterministic media pipelines"]
+  task -->|Manual jobs and manifests| pipeline
+  pipeline --> providers["Model and workflow adapters"]
+  pipeline --> media["Native layout and FFmpeg composition"]
+  task --> store["Local task JSON and artifact references"]
+```
+
+- **Desktop and agent.** `apps/desktop` uses `packages/dsh-integration` to integrate the layout, sidebar, conversation and settings components from DeepSeek Harness (DSH). DSH coordinates model and tool calls within the granted permissions. onePix handles video previews, plan approvals and delivery. No separate DSH sign-in is required.
+- **Shared execution.** Desktop Utility and the local CLI use the same `packages/node-engine`. onePix persists project bindings, task JSON, resource versions and recovery records. The renderer requests operations through typed interfaces and has no direct access to credentials or arbitrary files.
+- **Video production.** `packages/pipelines` and `packages/media` execute authorized jobs. A native worker draws templates and transparent text layers. FFmpeg processes the media and composites the timeline. Media rendering needs no separate browser installation. [Style system](docs/style-system.md)
+
 ## Development
 
 ### Requirements for building from source
 
-Use these tools to build and run onePix from source.
-
 - Node.js `>=24 <26`.
-- pnpm `11.x`; the repository pins `pnpm@11.7.0`.
+- pnpm `11.x`. The repository pins `pnpm@11.7.0`.
 - Rust / Cargo `1.85.1`, installed through rustup, to compile the native filesystem guard.
 - An FFmpeg runtime for your target platform, provisioned with the command below.
 
 ### Run from source
 
-From the repository root:
+Run these commands from the repository root.
 
 ```bash
 pnpm install --frozen-lockfile
@@ -102,7 +139,7 @@ The example uses `darwin-arm64` for Apple Silicon. Use `darwin-x64` for Intel Ma
 
 ### Common commands
 
-The repository uses pnpm workspaces and strict TypeScript. Common commands:
+The repository uses pnpm workspaces and strict TypeScript.
 
 | Command | Purpose |
 | --- | --- |
@@ -119,26 +156,6 @@ For localized changes, run affected tests and direct regressions first. Expand v
 
 `pnpm package:current` builds a package for local development checks. For protected candidate builds and verification, see the [release candidate runbook](docs/release/release-candidate.md).
 
-## Architecture
-
-![onePix architecture. The desktop UI and third-party Agents enter the shared Node engine through separate paths. Knowledge and creation Skills inform Agent orchestration. Authorized media and styles feed the pipeline. Model adapters, isolated rendering, FFmpeg and local persistence support execution.](docs/images/onepix-cli-architecture-color.png)
-
-The desktop UI uses the React renderer, typed Preload IPC and Electron Main to reach Desktop Utility. A third-party Agent uses the CLI Skill to launch the local CLI, which can run with the desktop window closed. Both hosts share the Node engine and its project and task services for project binding, status and review.
-
-Knowledge supplies retrieved references, and onePix creation Skills provide methods and tool constraints. Authorized media can inform Agent planning or serve as a production input. Versioned styles guide supported visual generation and define layout and branding for local rendering. One-click jobs and authorized Agent requests run through the same deterministic media pipelines. [Style system](docs/style-system.md)
-
-At runtime, model adapters use locally stored credentials, an isolated window renders templates, and FFmpeg processes and composes media. The engine persists task JSON and project outputs.
-
-- `apps/desktop`: main process, preload bridge, UI and Utility host.
-- `packages/domain`, `contracts`, `agent-contracts`: domain models and versioned runtime contracts.
-- `packages/application`, `pipelines`, `media`, `model-ports`: use cases, deterministic execution, media processing and model ports.
-- `packages/agent-*`, `tools`, `skills`, `retrieval`, `research`: agent orchestration and context capabilities.
-- `packages/provider-adapters`, `persistence`, `resources`, `library-management`: service adapters, storage and resource management.
-- `packages/node-engine`: the shared execution host for desktop Utility and CLI.
-- `resources`: built-in styles, templates, skills and media; `tests`: unit, contract, integration and UI checks.
-
-All creation workflows share task, artifact and resource contracts and the deterministic media kernel. Agents cannot bypass the kernel. The renderer has no direct access to Node.js, provider credentials, FFmpeg or arbitrary filesystem paths. JSON task files are the first-release source of truth; upgrades must preserve user source files and generated media.
-
 ## Further reading
 
 - [Agent creation and resources](docs/agent-planning.md)
@@ -152,7 +169,7 @@ All creation workflows share task, artifact and resource contracts and the deter
 <details>
 <summary>Provider release verification boundaries</summary>
 
-Run `pnpm provider-verification:gate` and `pnpm provider-verification:audit` against a clean, committed candidate. Local success is `LOCAL_PASS`; missing trusted CI artifacts still mean `TRUSTED_EVIDENCE_BLOCKED`.
+Run `pnpm provider-verification:gate` and `pnpm provider-verification:audit` against a clean, committed candidate. Local success is `LOCAL_PASS`. Missing trusted CI artifacts still mean `TRUSTED_EVIDENCE_BLOCKED`.
 
 The protected release workflow requires evidence for the same candidate on `darwin-x64`, `darwin-arm64` and `win32-x64`. A separately approved paid-media check uses the repository secret `DASHSCOPE_API_KEY`. `NO_GENERATED_MEDIA_RETAINED` means generated media and other sensitive verification content are not retained. The [protected build workflow](.github/workflows/desktop-build.yml) is authoritative.
 
@@ -161,3 +178,5 @@ The protected release workflow requires evidence for the same candidate on `darw
 ## License
 
 [Apache-2.0](LICENSE)
+
+> 沧海一粟，万象一素。

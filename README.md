@@ -1,54 +1,72 @@
-<img align="right" src="resources/brand/onepix-icon.svg" alt="onePix 应用图标" width="42" height="42">
+<img align="right" src="resources/brand/onepix-icon.svg" alt="onePix 应用图标" width="52" height="52">
 
 # onePix / 一素
 
-> 沧海一粟，万象一素。
+**简体中文** · [English](README.en.md)　|　[项目主页](https://onepix-ai.github.io/onePix/) · [下载安装包](https://github.com/OnePix-ai/onePix/releases) · [使用手册](docs/user-guide/onePix-User-Guide-ZH.md)
 
-**简体中文** | [English](README.en.md)
+**onePix 是一款开源的 AI 视频创作工作台。** 你可以用对话把一个故事拆成分镜，指定哪些镜头沿用原片，预览剪辑后导出成片。也可以让 Codex 等外部 Agent 通过 CLI 操作同一个项目，回到桌面继续审阅。
 
-onePix 是基于 Electron、React 和 TypeScript 的桌面视频创作应用。你可以通过对话让智能体规划和制作视频，也可以使用表单一键创建，在同一个工作台中管理项目、素材、创作过程和成片。
+> **版本说明**　下图和操作说明展示当前开发版，使用示例数据。已发布的 v0.1.0 早于本次工作台更新。在 [GitHub Releases](https://github.com/OnePix-ai/onePix/releases) 选择适合你的 macOS（Apple 芯片或 Intel）或 Windows x64 安装包，并查看对应版本的功能与签名说明。
 
-onePix 通过 GitHub Releases 分发预发布版本。部分创作能力需要在设置中配置相应的模型、服务商和凭据。 [下载 onePix](https://github.com/OnePix-ai/onePix/releases)
+![onePix 快速创作工作台，左侧选择项目，中间输入需求，右侧浏览文件](docs/user-guide/images/zh/workspace.png)
 
-## 界面预览
+## 用对话试做一集短剧
 
-![onePix 新任务工作台，左侧为项目和任务，中间为快速创作，右侧为全局文件](docs/user-guide/images/zh/workspace.png)
+1. **选模型。** 在「设置 → 模型」添加服务商并验证 Agent 规划模型。在「全局模型设置」保存默认模型，按需配置图像、视频、语音等能力。验证和生成可能产生服务商费用。
+2. **新建任务。** 点「新任务」，选择一个项目。用输入栏的「＋」引用素材、上下文、知识、技能或渲染样式。也可以点麦克风口述，首次使用需下载 SenseVoice 模型，录音在本机转成可编辑的草稿。
+3. **写下你想看的画面。** 以下示例可以直接粘贴到「快速创作」。
 
-在快速创作中描述视频需求、选择创作方式，或打开「手动参数」填写表单。
+> 制作《城市微光》第 1 集《末班车》，时长 30 秒。黄昏的地铁站台上，两个陌生人被一根立柱隔开。列车进站，一封未寄出的信被风掀起。她认出了自己的笔迹。车门合上时，他隔着玻璃举起了另一半信纸。先给我看分镜，等我确认后再制作。
 
-## 主要功能
+Agent 会根据任务决定是否检索资料、直接制作或停下来请你审阅。你也可以明确说「每个阶段都让我确认」或「只用现有素材剪辑，不要联网查资料」。方案获批后按批准的范围执行。需要改动时，在原对话中指出要保留的内容，例如「只把第 3 镜的字幕拆成两行，保留原声和视频」。
 
-- **智能体创作**：用自然语言描述目标，结合项目文件、知识和技能完成规划与制作。
-- **三种执行策略**：直接完成无需强制审阅；计划审批在批准后连续执行；交互创作按所选策略提供阶段预览、确认和反馈修改。
-- **手动与批量创建**：支持文稿成片、素材成片、数字人、图生视频、动作迁移和批量任务，保留一键创建路径。
-- **短剧与剧集制作**：通过智能体串联剧本、角色素材、对白、分镜与成片，复用共享素材并按剧集查看制作进度和结果。
-- **任务与产物管理**：查看任务状态、创作记录和运行版本，预览图像、音频与视频，保存成片、导出任务归档，并恢复可继续的运行。
-- **创作资源**：管理样式、素材、知识和技能，在任务中引用经过授权的文件与版本化资源。
-- **项目工作区**：按项目组织任务和文件，选择项目或全局产物位置。
-- **模型与服务配置**：配置文本、视觉、图像、视频和语音等能力的服务提供方，以及搜索连接器。
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/user-guide/images/zh/conversation-dark.png">
+  <img src="docs/user-guide/images/zh/conversation.png" alt="《末班车》的分镜对话，右上角的轨迹按钮可打开调用详情">
+</picture>
 
-## 快速开始
+- **查看进度。** 在「当前作品」检查版本和待审内容。点任务右上角的「轨迹」打开弹窗，筛选模型和工具调用，关闭后回到原来的阅读位置。
+- **控制权限。** 输入栏可切换只读、工作区权限、自动审查或完全权限。「设置 → 通用设置」中的默认权限只影响新会话。自动审查可能额外调用模型。完全权限仍受工作区边界、受保护媒体和创作审批约束。
+- **管理联网与插件。** 「设置 → 搜索服务」控制网上调研。关闭调研后，已配置的远程模型仍可能联网。「设置 → 内置插件」可管理自动授权审查、同一工作区的会话搜索和语音输入。
+- **交付与恢复。** 在右栏查看生成版本，预览并保存成片，或导出任务归档。下载中断时先查原任务和云端状态，支持恢复的任务可以用原编号取回结果。
 
-### 创建第一个视频
+[用另一个示例《末班车来信》练习分阶段审阅](docs/user-guide/onePix-User-Guide-ZH.md#制作末班车来信)
 
-1. 在设置中添加所需的服务提供方，选择模型并配置凭据。
-2. 新建任务，选择智能体创作或手动创作，按需关联项目和素材。
-3. 输入创作目标或填写表单。智能体任务可选择直接完成、计划审批或交互创作，手动任务可直接开始制作。
-4. 在任务详情中查看进度，在右栏预览和保存成片，或导出任务归档。
+## 复用素材，制作系列视频
 
-模型配置、创作参数和短剧制作步骤见 [onePix 中文使用手册](docs/user-guide/onePix-User-Guide-ZH.md)。
+| 已经准备好的内容 | 推荐操作 |
+| --- | --- |
+| 文案、照片或一段视频 | 打开[手动参数](docs/user-guide/images/zh/manual-parameters.png)，选择文案、素材、数字人、图生视频、动作迁移或批量，填写参数后一键创建。 |
+| 要跨集复用的人物、场景和视觉风格 | 在「资产」里管理素材与样式，在任务中引用具体版本。用知识保存设定，用技能复用制作步骤。 |
+| 分镜表和已拍好的片段 | 在「清单」中锁定已有镜头，预检需要新增的视频调用，按集、镜号和候选版本查看进度。先预览接缝，再合成整集。 |
 
-### 从第三方 Agent 调用 onePix
+| [素材库](docs/user-guide/images/zh/assets.png) | [样式](docs/user-guide/images/zh/styles.png) |
+| --- | --- |
+| ![在素材库筛选项目素材](docs/user-guide/images/zh/assets.png) | ![选择版式和品牌样式](docs/user-guide/images/zh/styles.png) |
 
-1. 在 onePix 设置中配置模型和凭据。
-2. 打开「设置 → CLI Skill」，安装到检测到且支持一键安装的 Agent，或下载 ZIP 手动导入。安装包提供 `onepix-cli`，开发版提供 `onepix-cli-dev`，两者分别绑定本机对应的 CLI。
-3. 在能运行本机命令的 Agent 中调用该 Skill。它可以查找项目、引用本地素材、预检并生成视频。任务会出现在 onePix 的同一项目里。桌面已打开时，可点项目栏的「刷新项目和任务」查看。
+## 从 Codex 等外部 Agent 调用
 
-CLI 使用 onePix 本地保存的凭据，任务可沿用全局模型或指定自己的模型。缺少配置时，Skill 会提示用户打开 onePix 设置。[调用示例与支持范围](docs/agent-planning.md#third-party-agent-skill)
+在「设置」右栏的「关于 onePix」中找到 **CLI Skill**。点击「安装」选择检测到的本地 Agent，也可以下载 ZIP 手动导入。安装版提供 `onepix-cli`，开发版提供 `onepix-cli-dev`。启动器需要 Node.js，Agent 须能以同一系统账户在本机执行命令。
 
-桌面端首次启动时会自动转换旧版的服务商和搜索凭据。旧密文解密时系统可能要求授权，失败时原文件会保留，下一次启动再试。转换成功后，应用和桌面 CLI 直接读取本地文件。请保护好 `~/.onepix/config`，其中的 `credentials.key` 与加密的凭据文件一起即可解密。备份和还原时请将它们一起保管，不要上传或分享。
+> 用 onepix-cli 查看「城市微光」第 1 集《末班车》的制作进度。列出已经完成的镜头、可以恢复下载的片段和缺失的素材。只检查，不提交新任务。
+
+在支持制作清单的开发版中，Agent 可先用 `episode-status` 只读查询分集，再用 `status` 检查具体镜头。判断能否恢复时，查看每个片段的 `next_action`。
+
+桌面窗口关闭时也能运行 CLI。在同一项目中点「刷新项目和任务」即可查看结果。CLI 默认读取 onePix 已保存的模型设置和凭据，密钥只填在设置里。[CLI 工程指南](docs/agent-planning.md#third-party-agent-skill) · [请求示例](skills/onepix-cli-dev/references/requests.md)
+
+<details>
+<summary>本地数据与凭据</summary>
+
+桌面端启动时会自动转换旧版服务商和搜索凭据。系统可能要求授权解密。失败时原文件会保留，下次启动会重试。请将 `~/.onepix/config` 中的 `credentials.key` 与加密凭据文件一起备份到安全位置。拿到两者就能解密，请勿上传或分享。
+
+</details>
 
 ## 支持的服务商与模型
+
+可以为规划、文本、视觉、图像、视频、语音和转写分别选择模型，也可为单个任务指定模型。实际可用范围取决于版本、服务区域和账户权限。[查看模型设置](docs/user-guide/images/zh/model-settings.png)
+
+<details>
+<summary>展开服务商与模型示例，包括百炼、火山方舟、OpenAI、ComfyUI 与 RunningHub</summary>
 
 | 供应商 | 模型（示例） |
 | --- | --- |
@@ -75,20 +93,39 @@ CLI 使用 onePix 本地保存的凭据，任务可沿用全局模型或指定�
 | OpenAI 兼容端点、Ollama、LiteLLM Proxy、OneAPI | 端点已配置的模型 |
 | ComfyUI、RunningHub | 工作流使用的模型 |
 
+</details>
+
+## 架构
+
+```mermaid
+flowchart TB
+  desktop["桌面工作台 · Electron + React"] -->|类型化 IPC| engine["onePix 共享 Node 引擎"]
+  client["外部 Agent"] -->|CLI Skill| engine
+  engine --> task["项目与任务服务 · 授权、审阅、版本"]
+  task -->|智能创作| agent["DeepSeek Harness · 对话与工具调用"]
+  agent -->|获准的制作请求| pipeline["确定性媒体流水线"]
+  task -->|手动创建与制作清单| pipeline
+  pipeline --> providers["模型与工作流适配器"]
+  pipeline --> media["原生排版与 FFmpeg 合成"]
+  task --> store["本地任务 JSON 与产物引用"]
+```
+
+- **桌面与 Agent。** `apps/desktop` 通过 `packages/dsh-integration` 接入 DeepSeek Harness（DSH）的布局、侧栏、会话和设置组件。DSH 在授权范围内调度模型与工具，onePix 负责视频预览、方案审批和作品交付。无需单独登录 DSH。
+- **共享执行。** 桌面 Utility 和本地 CLI 共用 `packages/node-engine`。项目绑定、任务 JSON、资源版本和恢复记录由 onePix 保存。界面通过类型化接口请求操作，无法直接读取凭据或任意文件。
+- **视频制作。** `packages/pipelines` 和 `packages/media` 执行获准的制作请求。原生工作进程绘制模板和透明文字图层，FFmpeg 处理音视频并合成时间线。媒体渲染无需另装浏览器。[样式系统](docs/style-system.md)
+
 ## 开发
 
 ### 源码开发环境
 
-以下工具用于从源码构建和运行 onePix。
-
 - Node.js `>=24 <26`。
-- pnpm `11.x`；仓库固定使用 `pnpm@11.7.0`。
+- pnpm `11.x`，仓库固定使用 `pnpm@11.7.0`。
 - Rust / Cargo `1.85.1`，通过 rustup 安装，用于编译原生文件系统保护模块。
 - 对应目标平台的 FFmpeg 运行时，通过下方命令准备。
 
 ### 从源码启动
 
-在仓库根目录运行：
+进入仓库根目录，执行下列命令。
 
 ```bash
 pnpm install --frozen-lockfile
@@ -102,7 +139,7 @@ pnpm dev
 
 ### 常用命令
 
-项目采用 pnpm workspaces 和严格 TypeScript。常用命令：
+项目采用 pnpm workspaces 和严格 TypeScript。
 
 | 命令 | 用途 |
 | --- | --- |
@@ -115,29 +152,9 @@ pnpm dev
 | `pnpm verify:task` | 按变更范围选择开发检查 |
 | `pnpm package:current` | 生成并验证当前宿主平台的本地应用包 |
 
-局部修改优先运行受影响的测试和直接回归检查；只有跨模块风险、验证系统变更或明确需要时才扩大范围。具体规则见 [AGENTS.md](AGENTS.md) 和[开发验证说明](docs/development/verification.md)。
+局部修改优先运行受影响的测试和直接回归检查。只有跨模块风险、验证系统变更或明确需要时才扩大范围。具体规则见 [AGENTS.md](AGENTS.md) 和[开发验证说明](docs/development/verification.md)。
 
 `pnpm package:current` 用于生成本机开发验证包。受保护的候选版本构建和验证见[发布候选运行手册](docs/release/release-candidate.md)。
-
-## 架构
-
-![onePix 架构。桌面 UI 和第三方 Agent 从各自入口接入共享 Node 引擎。知识和创作技能支持 Agent 编排，授权素材和样式进入媒体流水线。下方是模型适配、隔离渲染、FFmpeg 和本地持久化。](docs/images/onepix-cli-architecture-color.png)
-
-桌面 UI 经 React Renderer、类型化 Preload IPC 和 Electron Main 连接到 Desktop Utility。第三方 Agent 通过 CLI Skill 启动本地 CLI，桌面窗口关闭时也可运行。两个宿主共用 Node 引擎，由项目与任务服务处理项目绑定、状态和审阅。
-
-知识为 Agent 提供检索参考，onePix 创作技能提供方法和工具约束。经授权引用的素材既可作为 Agent 的上下文，也可作为生产管线的输入。样式绑定到任务所选版本，为视觉生成提供适用的指导，并决定本地渲染的排版与品牌元素。一键生产请求和获准执行的 Agent 请求都使用确定性媒体流水线。[样式系统](docs/style-system.md)
-
-运行层通过模型适配器和本机凭据访问服务商，用隔离窗口渲染模板，用 FFmpeg 处理和合成媒体，并保存任务 JSON 和项目产物。
-
-- `apps/desktop`：桌面主进程、预加载桥接、界面和 Utility 宿主。
-- `packages/domain`、`contracts`、`agent-contracts`：领域模型与版本化运行时契约。
-- `packages/application`、`pipelines`、`media`、`model-ports`：应用用例、确定性执行、媒体处理和模型端口。
-- `packages/agent-*`、`tools`、`skills`、`retrieval`、`research`：智能体编排与上下文能力。
-- `packages/provider-adapters`、`persistence`、`resources`、`library-management`：服务适配、存储和资源管理。
-- `packages/node-engine`：桌面 Utility 与 CLI 共用的执行宿主。
-- `resources`：内置样式、模板、技能和媒体资源；`tests`：单元、契约、集成与界面检查。
-
-所有创作方式共享任务、产物、资源契约和确定性媒体内核。智能体不能绕过内核；渲染界面不能直接访问 Node.js、服务凭据、FFmpeg 或任意文件系统路径。JSON 任务文件是首发版本的事实来源，升级须保留用户源文件和生成媒体。
 
 ## 进一步阅读
 
@@ -152,12 +169,14 @@ pnpm dev
 <details>
 <summary>Provider 发布验证边界</summary>
 
-在干净且已提交的候选版本上运行 `pnpm provider-verification:gate` 和 `pnpm provider-verification:audit`。本地成功为 `LOCAL_PASS`；缺少可信 CI 产物时仍为 `TRUSTED_EVIDENCE_BLOCKED`。
+在干净且已提交的候选版本上运行 `pnpm provider-verification:gate` 和 `pnpm provider-verification:audit`。本地成功为 `LOCAL_PASS`。缺少可信 CI 产物时仍为 `TRUSTED_EVIDENCE_BLOCKED`。
 
-受保护的发布流程需要同一候选版本的 `darwin-x64`、`darwin-arm64` 和 `win32-x64` 证据。单独批准的付费媒体验证通过仓库 secret `DASHSCOPE_API_KEY` 获取凭据；`NO_GENERATED_MEDIA_RETAINED` 表示不保留生成媒体等敏感验证内容。以仓库中的[受保护构建工作流](.github/workflows/desktop-build.yml)为准。
+受保护的发布流程需要同一候选版本的 `darwin-x64`、`darwin-arm64` 和 `win32-x64` 证据。单独批准的付费媒体验证通过仓库 secret `DASHSCOPE_API_KEY` 获取凭据。`NO_GENERATED_MEDIA_RETAINED` 表示不保留生成媒体等敏感验证内容。以仓库中的[受保护构建工作流](.github/workflows/desktop-build.yml)为准。
 
 </details>
 
 ## 许可证
 
 [Apache-2.0](LICENSE)
+
+> 沧海一粟，万象一素。
