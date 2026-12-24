@@ -76,7 +76,7 @@ it("persists original measured text and raster identity and verifies them after 
   expect(await new StylePlaneRenderService(test.options).verify(test.intent, result.host_receipt_ref, signal())).toEqual(result);
   expect(await new StylePlaneRenderService(test.options).reconcile(test.intent, signal())).toEqual(result);
   expect(test.count()).toBe(1);
-  const forged = await test.resources.putJson(test.value.budget.task_id, { renderer_id: "onepix.render-window", bounds: measured.bounds });
+  const forged = await test.resources.putJson(test.value.budget.task_id, { renderer_id: "onepix.native-canvas", bounds: measured.bounds });
   await expect(new StylePlaneRenderService(test.options).verify(test.intent, forged, signal())).rejects.toThrow(/receipt/);
 });
 

@@ -34,3 +34,4 @@ export function createCreationCompositionDefinition():PipelineDefinition<Creatio
  }},
  ]};
 }
+export { createFrameCutDefinition, frameCutOutputSchema, type FrameCutOutput } from "./frame-cuts.js";

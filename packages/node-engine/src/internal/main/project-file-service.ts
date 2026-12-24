@@ -509,7 +509,9 @@ export class ProjectFileService {
           }
           byteLength += width;
         }
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, byteLength));
+        // Preserve every code point, including a BOM at the start of any page.
+        // The text must round-trip to the exact bytes covered by this digest.
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, byteLength));
         if (containsUnsafeTextControl(text)) throw unavailable();
         const sha256 = await hashFile(opened.handle, opened.identity.size, maxBytes, request.signal);
         await this.#assertOpenIdentity(opened, node);

@@ -277,6 +277,10 @@ async function layoutSnapshot(page: Page): Promise<{
           !ancestor.querySelector(":scope > summary")?.contains(control)) return [];
       }
       const box = control.getBoundingClientRect();
+      // The closed DSH drawer stays mounted to the left of the viewport.
+      // A partially visible or interactive control must still fail this check.
+      if (box.right <= 0 && control.closest('[inert] [data-slot="sidebar"]') &&
+        getComputedStyle(control).visibility === "hidden") return [];
       return box.left < -0.5 || box.right > document.documentElement.clientWidth + 0.5
         ? [control.getAttribute("aria-label") ?? control.textContent?.trim() ?? control.tagName]
         : [];
@@ -516,6 +520,7 @@ test("runs Digital Human product, custom, cancellation, and recovery offline", a
     await expectNonblankScreenshot(wideScreenshot, 1280, 800);
     await page.setViewportSize({ height: 844, width: 390 });
     await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport", "compact");
+    await expect(page.locator('[inert] [data-slot="sidebar"]')).toHaveCSS("visibility", "hidden");
     await expect(page.locator("details.creation-intent")).toHaveCount(0);
     const edit = page.getByRole("button", { name: "Edit and generate again", exact: true });
     await expect(edit).toHaveCount(1);

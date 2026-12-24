@@ -1,7 +1,7 @@
 import type {
   RendererProjectSummaryV1,
 } from "@onepix/contracts";
-import { Search } from "lucide-react";
+import { CatalogSearch } from "./CatalogControls.js";
 import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -83,21 +83,10 @@ export function LibraryWorkbench({
               : <p className="library-workbench-description">{description}</p>}
           </div>
         ) : <h2 id={`library-heading-${heading}`}>{heading}</h2>}
-        <div className="library-workbench-actions">{actions}</div>
+        <div className="library-workbench-actions" role="group" aria-label={heading}>{actions}</div>
       </header>
       <div className="library-workbench-controls">
-        <label className="library-search">
-          <Search aria-hidden="true" size={15} />
-          <span className="visually-hidden">{t("library.search", { heading })}</span>
-          <input
-            aria-label={t("library.search", { heading })}
-            className="library-control"
-            onChange={(event) => onSearchChange(event.currentTarget.value)}
-            placeholder={t("library.search", { heading })}
-            type="search"
-            value={search}
-          />
-        </label>
+        <CatalogSearch label={t("library.search", { heading })} value={search} onChange={onSearchChange} />
         <div className="library-filters">{filters}</div>
       </div>
       <div className="library-list-region" ref={listRegion}>

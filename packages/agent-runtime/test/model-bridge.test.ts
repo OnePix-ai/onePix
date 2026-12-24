@@ -1,7 +1,7 @@
 import type {
   ModelRequest,
   ModelResponse,
-} from "@openai/agents";
+} from "../src/model-bridge.js";
 import {
   ProviderOperationError,
   textGenerationRequestSchema,
@@ -163,11 +163,25 @@ describe("OnePix Agents model bridge", () => {
     expect(sent[0]!.task_id).toBe(sent[1]!.task_id);
   });
 
+  test("direct object generation measures and charges exactly one visible request without a second runner", async () => {
+    const { provider, textPort } = fixture();
+    const model = provider.getModel();
+    const {input, outputType, systemInstructions} = request();
+    const signal = new AbortController().signal;
+    const proposal = {input, outputType, systemInstructions, signal};
+    await expect(model.generateObject(proposal)).resolves.toEqual({
+      finalOutput:{answer:"approved"}, usage:{requests:1,inputTokens:12,outputTokens:5,totalTokens:17},
+    });
+    await expect(model.generateObject({...proposal,tools:[{name:"shell"}]})).rejects.toThrow("agent_tools_unsupported");
+    expect(textPort.calls).toHaveLength(1);
+    expect(new TextEncoder().encode(textPort.calls[0]!.prompt).length).toBe(provider.measureContext(proposal).input_bytes);
+  });
+
   test("maps bounded text and JSON requests into TextGenerationPort", async () => {
     const { provider, textPort } = fixture();
-    const sdkRequest = request();
+    const modelRequest = request();
     const model = provider.getModel("explicit-model-id");
-    const result: ModelResponse = await model.getResponse(sdkRequest);
+    const result: ModelResponse = await model.getResponse(modelRequest);
 
     expect(textPort.calls).toHaveLength(1);
     expect(textPort.calls[0]).toMatchObject({
@@ -182,7 +196,7 @@ describe("OnePix Agents model bridge", () => {
     });
     expect(textPort.calls[0]?.prompt).toContain("Return only the requested JSON object.");
     expect(textPort.calls[0]?.prompt).toContain("Create the reviewed plan.");
-    expect(textPort.signals[0]).toBe(sdkRequest.signal);
+    expect(textPort.signals[0]).toBe(modelRequest.signal);
     expect(result.output).toEqual([{
       content: [{ text: '{"answer":"approved"}', type: "output_text" }],
       role: "assistant",
@@ -198,7 +212,7 @@ describe("OnePix Agents model bridge", () => {
     expect(result.providerData).toBeUndefined();
   });
 
-  test("accepts only text message history and rejects SDK authority-bearing variants", async () => {
+  test("accepts only text message history and rejects tool and provider overrides", async () => {
     const { provider } = fixture();
     const model = provider.getModel();
     await expect(model.getResponse(request({
@@ -358,6 +372,15 @@ describe("OnePix Agents model bridge", () => {
     expect(provider.consumeManagedToolTrace()).toEqual([]);
   });
 
+  test("never dispatches when cancelled while preparing the measured request", async () => {
+    const {provider,textPort}=fixture();
+    const controller = new AbortController();
+    const pending = provider.getModel().generateObject({...request(),signal:controller.signal});
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({name:"AbortError"});
+    expect(textPort.calls).toHaveLength(0);
+  });
+
   test("honours pre-cancellation and falls back to one immediate final response", async () => {
     const { provider, textPort } = fixture();
     const model = provider.getModel();
@@ -373,7 +396,7 @@ describe("OnePix Agents model bridge", () => {
     expect(textPort.calls).toHaveLength(1);
   });
 
-  test("maps ordered model-port deltas into SDK stream events and one final response", async () => {
+  test("maps ordered model-port deltas into structured stream events and one final response", async () => {
     const result: TextGenerationResult = {
       adapter: { id: "fixture-text", version: "1.0.0" },
       diagnostics: [],

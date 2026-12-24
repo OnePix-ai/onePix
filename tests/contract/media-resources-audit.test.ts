@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
+import { reviewedBuildScripts } from "../support/workspace-builds.js";
 
 // @ts-expect-error The executable Node script intentionally has no declaration file.
 import { generateMediaResourcesAudit, MEDIA_RESOURCES_AUDIT_GATES, verifyGitHubAttestation as verifyMediaResourcesGitHubAttestation, verifyGitHubRunData } from "../../scripts/quality/media-resources/audit.mjs";
@@ -33,7 +34,7 @@ async function repositoryFixture(): Promise<string> {
   roots.push(root);
   await writeFile(
     join(root, "pnpm-workspace.yaml"),
-    "allowBuilds:\n  electron: true\n  electron-winstaller: true\n  esbuild: true\n",
+    JSON.stringify({ allowBuilds: reviewedBuildScripts }),
     "utf8",
   );
   return root;

@@ -77,7 +77,8 @@ function assertDigitalHumanFixtureGuard(source) {
 // the original production factory, definition and retained lease below.
 // Compare whole method ASTs: extra returns, aliases or routing branches fail closed.
 const canonicalLocalTaskCreateSource = `({
-    create(id, version) {
+    create(id, version, input) {
+      if (id === "creation.compose" && version === "1.0.0" && frameCutInputSchema.safeParse(input).success) return frameCuts.task;
       const composition = creationCompositionLocal.create(id, version);
       if (composition) {
         if (!productEntryAssemblyDiagnostic) return composition;

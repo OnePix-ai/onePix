@@ -1,0 +1,71 @@
+.task-session-route--agent .task-session-conversation { gap: 4px; }
+.conversation-turn-actions,
+.conversation-trace-controls,
+.conversation-metrics,
+.conversation-metrics > span,
+.conversation-turn-actions > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.conversation-trace-action {
+  display: flex;
+  justify-content: flex-end;
+}
+.conversation-trace-action > button {
+  color: var(--color-text-muted);
+  border: 1px solid var(--color-border);
+  min-height: 30px;
+  padding-inline: 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  gap: 4px;
+}
+.conversation-trace-action > button:hover {
+  color: var(--color-text);
+  background: var(--color-surface-subtle);
+}
+.conversation-metrics, .conversation-turn-actions {
+  flex-wrap: wrap;
+  color: var(--workspace-muted, var(--color-text-muted));
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.5;
+}
+.conversation-metrics {
+  flex: none;
+  justify-content: center;
+  column-gap: 18px;
+  row-gap: 2px;
+}
+.conversation-turn-actions { gap: 5px; }
+.conversation-turn-actions > span { padding-inline-start: 7px; }
+.conversation-turn-actions > button { width: 28px; color: inherit; }
+.conversation-turn-actions > button:hover { color: var(--color-text); }
+.conversation-trace-controls {
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.conversation-trace-controls input[type="search"] { flex: 1 1 240px; min-width: 0; }
+.conversation-trace-controls label { display: inline-flex; align-items: center; gap: 6px; }
+.conversation-trace p, .conversation-trace small, .conversation-trace li > div:first-child {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.conversation-trace ol { list-style: none; margin: 0; padding: 0; }
+.conversation-trace li {
+  border-block-start: 1px solid var(--color-border);
+  display: grid;
+  grid-template-columns: 106px minmax(0, 1fr);
+  gap: 10px;
+  padding-block: 12px;
+  overflow-wrap: anywhere;
+}
+.conversation-trace li[data-issue="true"] > div:first-child { color: var(--color-warning, var(--color-danger)); }
+.conversation-trace li small { display: block; }
+.conversation-trace .creation-process-card { padding: 0; border: 0; background: transparent; }
+.conversation-trace .conversation-tool-details { margin-inline-start: 22px; }
+.conversation-trace .creation-process-summary { margin: 3px 0; }
+@media(max-width: 620px) { .conversation-trace li { grid-template-columns: minmax(0, 1fr); } }

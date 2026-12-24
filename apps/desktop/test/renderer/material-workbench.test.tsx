@@ -39,6 +39,21 @@ it("retains missing and removed project scopes in the material library",async()=
  fireEvent.click(screen.getByRole("tab",{name:"样式"}));
  expect(within(scope).queryByRole("option",{name:new RegExp(removed)})).toBeNull();
 });
+it("groups asset actions above the search and keeps refresh available after a load error",async()=>{
+ let failed=true;
+ harness(async(_action,scope)=>{
+  if(failed) throw Error("catalog unavailable");
+  return {kind:"page",scope,catalog_revision:1,offset:0,items:[],total_count:0};
+ });
+ await screen.findByRole("alert");
+ const actions=within(screen.getByRole("group",{name:"素材"}));
+ expect(actions.getAllByRole("button").map(button=>button.getAttribute("aria-label")??button.textContent)).toEqual(["新建素材","导入素材","刷新"]);
+ expect(screen.getByRole("searchbox",{name:"搜索素材"}).closest(".management-search")?.querySelector("svg")).toBeTruthy();
+ expect(screen.queryByRole("table")).toBeNull();
+ failed=false;
+ fireEvent.click(actions.getByRole("button",{name:"刷新"}));
+ await screen.findByText("暂无已登记素材，可以新建或导入。");
+});
 it("defaults both asset tabs to All and labels each material by its own scope",async()=>{
  const removed=`project_${"r".repeat(26)}`;
  const global=await fixture(),project=await fixture({kind:"project",project_id:projectId},"Project guide"),
@@ -59,7 +74,7 @@ it("defaults both asset tabs to All and labels each material by its own scope",a
  expect(within(projectRow).getByRole("cell",{name:"剧集项目"})).toBeTruthy();
  expect(within(await within(table).findByRole("row",{name:/Detached guide/})).getByRole("cell",{name:new RegExp(removed)})).toBeTruthy();
  fireEvent.click(within(projectRow).getByRole("button",{name:"Project guide"}));
- await screen.findByDisplayValue("Project guide");
+ expect((await screen.findByDisplayValue("Project guide")).closest(".management-input")).toBeTruthy();
  expect(globalRow.dataset.selected).toBe("false");
  expect(projectRow.dataset.selected).toBe("true");
  expect(h.settings).toHaveBeenCalledWith({
@@ -102,7 +117,7 @@ it("loads the next project only after the global continuation in All",async()=>{
 it("switches the two connected asset tabs with the keyboard",async()=>{
  harness(async(_action,scope)=>({kind:"page",scope,catalog_revision:0,offset:0,items:[],total_count:0}));
  const group=screen.getByRole("tablist",{name:"资产分类"});
- expect(group.classList.contains("segmented-choice")).toBe(true);
+ expect(group.querySelector("span[aria-hidden]")).toBeTruthy();
  const [materials,styles]=within(group).getAllByRole("tab");
  expect(materials?.textContent).toBe("素材");
  expect(styles?.textContent).toBe("样式");
@@ -117,6 +132,10 @@ it("switches the two connected asset tabs with the keyboard",async()=>{
  expect(materials?.getAttribute("aria-selected")).toBe("true");
  expect(document.activeElement).toBe(materials);
  expect(screen.getByRole("tabpanel",{name:"素材"})).toBeTruthy();
+ fireEvent.keyDown(materials!,{key:"End"});
+ expect(document.activeElement).toBe(styles);
+ expect(styles?.getAttribute("aria-controls")).toBe(screen.getByRole("tabpanel", { name: "样式" }).id);
+ expect(await screen.findByTestId("styles-category")).toBeTruthy();
 });
 it("defaults to the scoped compact material table, keeps open controls in the right pane and preserves styles",async()=>{
  const f=await fixture(),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>action.kind==="list"?{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[f.row],total_count:1}:{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:"Original text"});const h=harness(run);

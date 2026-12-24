@@ -139,7 +139,7 @@ it("grants composition only from the real representative task, pinned source and
   const unknown = resourceRefSchema.parse({ schema_version: 1, task_id: prepared.admission.task_id, id: `res_${"f".repeat(26)}`, digest: "f".repeat(64) });
   expect(await authorized.resolveBytes(unknown, new AbortController().signal)).toBeUndefined();
   await expect(authority.resolve({ ...intent, execution_id: "foreign_execution" }, new AbortController().signal)).rejects.toThrow(/identity/);
-  const forged = await test.resources.putJson(prepared.admission.task_id, { renderer_id: "onepix.render-window", scene: rendered.scene });
+  const forged = await test.resources.putJson(prepared.admission.task_id, { renderer_id: "onepix.native-canvas", scene: rendered.scene });
   await expect(new StyleRepresentativeCompositionAuthority({ ...options, scene_manifest: forged }).resolve(intent, new AbortController().signal)).rejects.toThrow();
   const restarted = await new StyleRepresentativeCompositionAuthority(options).resolve(intent, new AbortController().signal);
   const { resolveBytes: _firstResolver, ...firstBinding } = authorized;

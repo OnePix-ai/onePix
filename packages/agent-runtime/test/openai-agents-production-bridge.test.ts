@@ -77,9 +77,9 @@ function executionRequestSchemas(): AgentPlanningExecutionSchemaCatalog {
   };
 }
 
-describe("OpenAI Agents production bridge", () => {
+describe("onePix planning model port", () => {
   test.each([{}, { model_digest: "not-a-digest" }, { model_digest: "a".repeat(64) }])(
-    "binds the planning model digest through the real Runner with provider fields %j", async (providerFields) => {
+    "binds the planning model digest through the bound model port with provider fields %j", async (providerFields) => {
     const dataset = await createAgentCreationReviewedDataset();
     const reviewed = dataset.valid_cases[0]!;
     const { model_digest: _hostDigest, ...proposal } = reviewed.candidate;
@@ -120,7 +120,7 @@ describe("OpenAI Agents production bridge", () => {
     });
   });
 
-  test("uses the exact bound namespaced model through the real planning Runner", async () => {
+  test("uses the exact bound namespaced model through the planning model port", async () => {
     const { valid_cases: [reviewed] } = await createAgentCreationReviewedDataset();
     const { model_digest, ...proposal } = reviewed!.candidate;
     const port = new CapturingTextGenerationPort({

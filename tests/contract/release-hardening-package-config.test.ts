@@ -9,6 +9,7 @@ import {
   assertPackageEnvironment,
   readExpectedDesktopPackageMetadata,
 } from "../../scripts/release/package-policy.mjs";
+import { reviewedBuildScripts } from "../support/workspace-builds.js";
 
 const repositoryRoot = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
 
@@ -142,11 +143,7 @@ describe("ReleaseHardening package configuration split", () => {
       "package:release:win:x64": "pnpm --filter @onepix/desktop package:release:win:x64",
       "release:environment": "node scripts/release/release-environment.mjs",
     });
-    expect(workspace.allowBuilds).toEqual({
-      electron: true,
-      "electron-winstaller": true,
-      esbuild: true,
-    });
+    expect(workspace.allowBuilds).toEqual(reviewedBuildScripts);
   });
 
   it("reads the expected package identity from the sealed desktop manifest", async () => {

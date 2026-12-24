@@ -479,12 +479,6 @@ describe("scoped render protocols", () => {
           readonly mediaType: string;
         }>;
       };
-      renderHost?: {
-        read(path: "host.css" | "host.js" | "index.html"): Promise<{
-          readonly bytes: Uint8Array;
-          readonly mediaType: string;
-        }>;
-      };
       scope?: RenderGrantScope;
       templateLoader?: {
         load(bundleId: string, version: string, digest: string): Promise<{
@@ -547,23 +541,6 @@ describe("scoped render protocols", () => {
             };
           },
         },
-      renderHost:
-        overrides.renderHost ??
-        {
-          async read(path) {
-            return {
-              bytes: new TextEncoder().encode(
-                path === "index.html" ? "<!doctype html>" : path,
-              ),
-              mediaType:
-                path === "index.html"
-                  ? "text/html; charset=utf-8"
-                  : path === "host.css"
-                    ? "text/css"
-                    : "text/javascript",
-            };
-          },
-        },
       templateLoader:
         overrides.templateLoader ??
         {
@@ -610,7 +587,7 @@ describe("scoped render protocols", () => {
     const render = await requestScoped(
       handlers,
       "onepix-render",
-      "onepix-render://host/index.html",
+      "onepix-render://host/render/manifest.json",
     );
     const firstTemplate = await requestScoped(
       handlers,
@@ -624,26 +601,16 @@ describe("scoped render protocols", () => {
     );
 
     expect(render.status).toBe(200);
-    expect(await render.text()).toBe("<!doctype html>");
+    expect(await render.json()).toEqual({entry:"index.html",schemaVersion:1});
     expect(await firstTemplate.text()).toBe("<main>verified</main>");
     expect(await secondTemplate.text()).toBe("<main>verified</main>");
     expect(firstTemplate.headers.get("cache-control")).toBe("no-store");
   });
 
-  it("serves exact app-owned files and delegates the same-origin grant gateway to existing scoped handlers", async () => {
+  it("serves the manifest and delegates only scoped bundle, resource and media reads", async () => {
     const current = setup();
 
     const responses = await Promise.all([
-      requestScoped(
-        current.handlers,
-        "onepix-render",
-        "onepix-render://host/host.js",
-      ),
-      requestScoped(
-        current.handlers,
-        "onepix-render",
-        "onepix-render://host/host.css",
-      ),
       requestScoped(
         current.handlers,
         "onepix-render",
@@ -671,15 +638,13 @@ describe("scoped render protocols", () => {
     );
 
     expect(bodies).toEqual([
-      "host.js",
-      "host.css",
       '{"entry":"index.html","schemaVersion":1}',
       "<main>verified</main>",
       "resource-snapshot",
       "2345",
     ]);
-    expect(responses[0]!.headers.get("content-type")).toBe("text/javascript");
-    expect(responses[5]!.status).toBe(206);
+    expect(responses[0]!.headers.get("content-type")).toBe("application/json");
+    expect(responses[3]!.status).toBe(206);
     expect(current.closes()).toBe(2);
     for (let index = 0; index < responses.length; index += 1) {
       expect(responses[index]!.headers.get("cache-control")).toBe("no-store");
@@ -690,6 +655,9 @@ describe("scoped render protocols", () => {
   });
 
   it.each([
+    "onepix-render://host/index.html",
+    "onepix-render://host/host.js",
+    "onepix-render://host/host.css",
     "onepix-render://host/render",
     "onepix-render://host/render/",
     "onepix-render://host/render/unknown",
@@ -1061,7 +1029,7 @@ describe("scoped render protocols", () => {
   });
 
   it.each(["bytes", "mediaType"] as const)(
-    "rejects a render-host %s accessor without executing its reentry",
+    "rejects a manifest %s accessor without executing its reentry",
     async (key) => {
       const reentry = vi.fn(() =>
         key === "bytes"
@@ -1077,7 +1045,7 @@ describe("scoped render protocols", () => {
         get: reentry,
       });
       const { handlers } = setup({
-        renderHost: {
+        renderBootstrap: {
           async read() {
             return returned as never;
           },
@@ -1087,7 +1055,7 @@ describe("scoped render protocols", () => {
       const response = await requestScoped(
         handlers,
         "onepix-render",
-        "onepix-render://host/index.html",
+        "onepix-render://host/render/manifest.json",
       );
 
       expect(response.status).toBe(404);
@@ -2005,7 +1973,7 @@ describe("scoped render protocols", () => {
     current.setNow(6_000);
 
     for (const [scheme, url] of [
-      ["onepix-render", "onepix-render://host/index.html"],
+      ["onepix-render", "onepix-render://host/render/manifest.json"],
       ["onepix-template", "onepix-template://bundle/index.html"],
       [
         "onepix-resource",
@@ -2019,7 +1987,7 @@ describe("scoped render protocols", () => {
     }
   });
 
-  it("rechecks an active grant after asynchronous content and render-host reads", async () => {
+  it("rechecks an active grant after asynchronous content and manifest reads", async () => {
     let releaseContent!: () => void;
     let contentStarted!: () => void;
     const contentStartedPromise = new Promise<void>((resolve) => {
@@ -2061,7 +2029,7 @@ describe("scoped render protocols", () => {
       releaseHost = resolve;
     });
     const hostState = setup({
-      renderHost: {
+      renderBootstrap: {
         async read() {
           hostStarted();
           await hostGate;
@@ -2075,7 +2043,7 @@ describe("scoped render protocols", () => {
     const hostRequest = requestScoped(
       hostState.handlers,
       "onepix-render",
-      "onepix-render://host/index.html",
+      "onepix-render://host/render/manifest.json",
     );
     await hostStartedPromise;
     hostState.registry.revoke(hostState.grant);
@@ -2249,18 +2217,14 @@ describe("privileged protocol schemes", () => {
     }
   });
 
-  it("enables Fetch only for the render host and canvas CORS only for media schemes", async () => {
+  it("does not expose native render reads via Fetch and grants canvas CORS only for media schemes", async () => {
     expect(privilegedProtocolSchemes).toEqual([
       {
         privileges: { secure: true, standard: true },
         scheme: "onepix",
       },
       {
-        privileges: {
-          secure: true,
-          standard: true,
-          supportFetchAPI: true,
-        },
+        privileges: { secure: true, standard: true },
         scheme: "onepix-render",
       },
       {
@@ -2284,12 +2248,9 @@ describe("privileged protocol schemes", () => {
       expect(entry.privileges).not.toHaveProperty("bypassCSP");
       expect(entry.privileges).not.toHaveProperty("allowServiceWorkers");
     }
-    expect(
-      privilegedProtocolSchemes.find(({ scheme }) => scheme === "onepix-render")
-        ?.privileges,
-    ).toHaveProperty("supportFetchAPI", true);
     for (const scheme of [
       "onepix",
+      "onepix-render",
       "onepix-template",
       "onepix-resource",
       "onepix-media",

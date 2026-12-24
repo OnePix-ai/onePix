@@ -320,7 +320,7 @@ describe("ProjectFileService", () => {
   });
 
   it.each([1, 2, 5])("pages Chinese and emoji losslessly with a %i-byte request", async length => {
-    const source = "中文🙂A𠮷文", bytes = Buffer.from(source);
+    const source = "\uFEFF中文🙂A𠮷\uFEFF文", bytes = Buffer.from(source);
     await writeFile(join(projectRoot, "multilingual.txt"), bytes);
     const { service } = harness(), scope = { kind: "project", project_id: PROJECT_ID } as const;
     let offset = 0, joined = "", pages = 0;

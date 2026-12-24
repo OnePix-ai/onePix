@@ -6,6 +6,16 @@ import { taskIdSchema } from "@onepix/domain";
 import { creationResearchImportSchema, type CreationResearchImportV1, creationResearchGrantSchema, creationResearchActionSchemaV1, creationResearchLedgerSchema, creationResearchOutcomeSchema, creationResearchReceiptSchema, type CreationResearchLedgerV1, type CreationResearchGrantV1, type CreationResearchActionV1, type CreationResearchOutcomeV1, type CreationResearchReservationV1 } from "@onepix/agent-contracts";
 import { canonicalAgentJson, withAgentRecordLease, writeAgentRecord } from "./agent-record-file.js";
 import { readCreationContextEvidence } from "./creation-context-evidence-file.js";
+type ResearchBudget = CreationResearchGrantV1["authorization"]["budget"];
+// Apply live ceilings under the grant lease. Keep the admitted authority, receipt bindings and accrued usage intact.
+function restrictedBudget(original:ResearchBudget,limit?:ResearchBudget):ResearchBudget {
+ if(!limit)return original;
+ const cap=(a:number|null,b:number|null)=>a===null?b:b===null?a:Math.min(a,b);
+ return {...original,
+  max_operations:cap(original.max_operations,limit.max_operations),
+  max_network_requests:cap(original.max_network_requests,limit.max_network_requests),
+  max_bytes:cap(original.max_bytes,limit.max_bytes),max_time_ms:cap(original.max_time_ms,limit.max_time_ms)};
+}
 const namespace="creation-research-v1";
 const grantId=z.string().regex(/^research_grant_[a-f0-9]{64}$/u);
 const operationId=z.string().regex(/^[a-f0-9]{64}$/u);
@@ -82,7 +92,7 @@ export class FileCreationResearchStore {
    await writeAgentRecord(this.root,namespace,`import:${value.task_id}:${value.id}`,value);return value;
   });
  }
- async reserve(rawGrant:CreationResearchGrantV1,rawAction:CreationResearchActionV1,admit:()=>Promise<void>,actionTimeoutMs=60000){
+ async reserve(rawGrant:CreationResearchGrantV1,rawAction:CreationResearchActionV1,admit:()=>Promise<void>,actionTimeoutMs=60000,limit?:ResearchBudget){
   const grant=creationResearchGrantSchema.parse(rawGrant),action=creationResearchActionSchemaV1.parse(rawAction);
   const timeout=z.number().int().min(1).max(3600000).parse(actionTimeoutMs);
   return withAgentRecordLease(this.root,namespace,grant.id,async()=>{
@@ -91,7 +101,7 @@ export class FileCreationResearchStore {
    const existing=current?.operations.find(value=>value.operation_id===action.operation_id);
    if(existing){if(!same(actionOf(existing),action))throw Error("research_operation_conflict");return {created:false,reservation:existing};}
    if(!grant.authorization.allowed_actions.includes(action.tool_id))throw Error("research_action_not_authorized");
-   const budget=grant.authorization.budget;
+   const budget=restrictedBudget(grant.authorization.budget,limit);
    const ledger=current??creationResearchLedgerSchema.parse({schema_version:1,grant,usage:{operations:0,network_requests:0,bytes:0,time_ms:0,cost_microunits:0,unknown_cost_operations:0},operations:[]});
    // A completed receipt can survive a lost accounting write. Reconcile only at
    // this next mutation admission; read-only lookup never repairs the ledger.
@@ -120,14 +130,14 @@ export class FileCreationResearchStore {
    return {created:true,reservation};
   });
  }
- async consume(rawGrant:string,rawOperation:string,rawUsage:{network_requests:number;bytes:number}){
+ async consume(rawGrant:string,rawOperation:string,rawUsage:{network_requests:number;bytes:number},limit?:ResearchBudget){
   const grant=grantId.parse(rawGrant),operation=operationId.parse(rawOperation);
   const usage=z.object({network_requests:z.number().int().nonnegative().safe(),bytes:z.number().int().nonnegative().safe()}).strict().parse(rawUsage);
   return withAgentRecordLease(this.root,namespace,grant,async()=>{
    const ledger=await this.get(grant),reservation=ledger?.operations.find(value=>value.operation_id===operation);
    if(!ledger||!reservation||reservation.status!=="reserved"||await this.#receipt(grant,operation))throw Error("research_operation_unavailable");
    if(this.clock.now().getTime()>=Date.parse(reservation.deadline))throw Error("research_deadline_exhausted");
-   const budget=ledger.grant.authorization.budget;
+   const budget=restrictedBudget(ledger.grant.authorization.budget,limit);
    if(budget.max_network_requests!==null&&ledger.usage.network_requests+usage.network_requests>budget.max_network_requests||budget.max_bytes!==null&&ledger.usage.bytes+usage.bytes>budget.max_bytes)throw Error("research_budget_exhausted");
    ledger.usage.network_requests+=usage.network_requests;ledger.usage.bytes+=usage.bytes;
    await writeAgentRecord(this.root,namespace,grant,creationResearchLedgerSchema.parse(ledger));

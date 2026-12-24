@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, readdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, realpath } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PNG } from "pngjs";
@@ -29,7 +29,9 @@ export function rasterBytes(color: [number, number, number], rect: { x: number; 
   return PNG.sync.write(png);
 }
 export async function harness(ownerTaskId = taskId) {
-  const root = await mkdtemp(join(tmpdir(), "onepix-composition-"));
+  // Mirror the canonical home used in production. macOS temporary roots can start
+  // with /var or /tmp, both symlinks that native asset storage correctly rejects.
+  const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-composition-"));
   const repositoryRoot = new URL("../../..", import.meta.url).pathname;
   const runtime = await new FfmpegRuntimeResolver().resolve({ isPackaged: false, repositoryRoot });
   const values = new Map<string, Uint8Array>(); const published = new Map<string, Uint8Array>(); const capturedPcms = new Map<string, Buffer>(); const records: ArtifactRecord[] = [];
@@ -39,7 +41,8 @@ export async function harness(ownerTaskId = taskId) {
     for (const path of await readdir(root, { recursive: true })) if (path.endsWith(".f32")) { const bytes = await readFile(join(root, path)); capturedPcms.set(digest(bytes), bytes); }
     records.push(record); published.set(record.sha256, request.bytes); return record;
   } };
-  const executor = new FfmpegMediaExecutor({ runtime, inputBytes, artifactStore, utilityRoot: root });
+  const options = { runtime, inputBytes, artifactStore, utilityRoot: root };
+  const executor = new FfmpegMediaExecutor(options);
   const workspace = await TaskMediaWorkspace.create(root, ownerTaskId);
   const runner = new MediaProcessSupervisor({ runtime, workspaceRoot: workspace.root });
   const run = async (argv: string[], extension: string) => {
@@ -48,7 +51,7 @@ export async function harness(ownerTaskId = taskId) {
     if (!result.ok) throw new Error(JSON.stringify(result.diagnostic));
     return { bytes: await readFile(candidate.path), path: candidate.path };
   };
-  return { root, runtime, values, published, capturedPcms, records, executor, workspace, runner, run };
+  return { root, runtime, values, published, capturedPcms, records, executor, workspace, runner, run, options };
 }
 export function imagePlan(bytes: Uint8Array[], fps = { numerator: 30, denominator: 1 }) {
   const work = creationFixture(); work.brief.title = "";

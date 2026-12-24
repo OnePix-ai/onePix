@@ -4,7 +4,7 @@ import {createRequire} from "node:module";
 import {join,resolve} from "node:path";
 import {promisify} from "node:util";
 import {expect,test} from "@playwright/test";
-import {build} from "vite";
+import { buildDocumentRuntime } from "../../apps/desktop/src/build/document-runtime.js";
 import {bundleElectronFixture} from "../support/electron-fixture-launch.js";
 const root=resolve("."),electron=createRequire(import.meta.url)("electron") as string,launch=promisify(execFile);
 test("real 60 second authored direct and approved media",async({},info)=>{
@@ -31,19 +31,6 @@ async function buildHarness(main: string, host: string): Promise<void> {
       entryPath: join(root, "tests/visual/fixtures/live-stage-media-main.ts"),
       outputPath: main,
     }),
-    build({
-      configFile: false, logLevel: "silent", base: "./",
-      root: join(root, "apps/desktop/src/render-window"),
-      build: {
-        outDir: host, emptyOutDir: true, assetsDir: ".", cssCodeSplit: false,
-        rollupOptions: {
-          input: join(root, "apps/desktop/src/render-window/index.html"),
-          output: {
-            entryFileNames: "host.js", chunkFileNames: "[name].js",
-            assetFileNames: (asset) => asset.names.some((name) => name.endsWith(".css")) ? "host.css" : "[name][extname]",
-          },
-        },
-      },
-    }),
+    buildDocumentRuntime(host),
   ]);
 }

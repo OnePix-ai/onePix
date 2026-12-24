@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { generationResourceRefSchema, type ProviderSnapshotId, type SafeProviderProfileV4, type TextGenerationRequest } from "@onepix/model-ports";
 import {
-  buildLlmChatRequest, createLlmRegistration, createProfileFromTemplate, createProviderConfigSnapshot,
+  buildLlmChatRequest, canProposeFunction, createLlmRegistration, createProfileFromTemplate, createProviderConfigSnapshot,
   ImmutableProviderRegistrySnapshot, LlmTextAdapter, llmProtocolBindingForProfile,
   parseLlmChatResponse, ProviderConcurrencyRegistry, resolveChatVisionModel, verifyModelJsonObjectCapability,
 } from "../src/index.js";
@@ -45,6 +45,25 @@ function nativeWire(content: unknown, finish_reason = "stop") {
 const response = (value: unknown) => ({ body: new TextEncoder().encode(JSON.stringify(value)), headers: {}, status: 200 });
 
 describe("Bailian chat", () => {
+  it("offers one explicit proposal on the Qwen compatibility route only",()=>{
+    const {binding,profile,request}=setup("qwen-plus","/compatible-mode/v1");
+    const input={...request,response_format:"json" as const,function_proposal:{name:"decide",parameters:{type:"object"}}};
+    expect(canProposeFunction(profile,"qwen-plus")).toBe(true);
+    expect(canProposeFunction(setup("qwen3.8-max","/compatible-mode/v1").profile,"qwen3.8-max")).toBe(true);
+    expect(canProposeFunction(setup("qwen4-turbo","/compatible-mode/v1").profile,"qwen4-turbo")).toBe(false);
+    expect(canProposeFunction(profile,"qwen-missing")).toBe(false);
+    const body=readBody(buildLlmChatRequest(binding,profile,input,deadline));
+    expect(body).toMatchObject({model:"qwen-plus",tools:[{function:{name:"decide"}}],tool_choice:{function:{name:"decide"}},stream:false});
+    expect(body).not.toHaveProperty("response_format");
+    const wire={choices:[{finish_reason:"tool_calls",index:0,message:{role:"assistant",content:"",tool_calls:[
+      {type:"function",id:"call_qwen1",function:{name:"decide",arguments:'{"answer":"ok"}'}}]}}]};
+    expect(parseLlmChatResponse(binding,profile,input,response(wire))).toMatchObject({
+      response:{name:"decide",tool_call_id:"call_qwen1",arguments:{answer:"ok"}},
+    });
+    const native=setup("qwen-plus");
+    expect(canProposeFunction(native.profile,"qwen-plus")).toBe(false);
+    expect(()=>buildLlmChatRequest(native.binding,native.profile,input,deadline)).toThrow();
+  });
   it("publishes selectable text and multimodal IDs without mixing in generation models", () => {
     const template = createProfileFromTemplate({ alias: "Bailian", template_id: "alibaba-qwen", profile_id: "provider_profile_01j00000000000000000000000" });
     expect(template.models.map(model => model.model_id)).toEqual(expect.arrayContaining([

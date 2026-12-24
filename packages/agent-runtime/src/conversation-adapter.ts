@@ -1,4 +1,4 @@
-import { Agent, Runner, type JsonSchemaDefinition } from "@openai/agents";
+import type { JsonSchemaDefinition } from "./model-bridge.js";
 import {
   agentCapabilityModelIdSchema,
   agentConversationDecisionSchema,
@@ -64,47 +64,26 @@ export class OpenAiAgentsConversationAdapter implements AgentConversationDecisio
     const request = agentConversationRequestSchema.safeParse(rawRequest);
     if (!request.success) throw new Error("Agent conversation request is invalid");
     try {
-      const agent = new Agent({
-        handoffs: [],
-        inputGuardrails: [],
-        instructions: buildInstructions(request.data),
-        mcpServers: [],
-        model: this.#modelProvider.getModel(this.#modelId),
-        modelSettings: {
-          parallelToolCalls: false,
-          store: false,
-          temperature: 0,
-          toolChoice: "none",
-        },
-        name: "onePix conversation decision adapter",
-        outputGuardrails: [],
-        outputType: conversationDecisionOutputSchema,
-        tools: [],
+      const model = this.#modelProvider.getModel(this.#modelId);
+      const output = model.getStreamedResponse({
+        systemInstructions:buildInstructions(request.data),
+        input:buildInput(request.data),
+        outputType:conversationDecisionOutputSchema,
+        signal:options.signal,
       });
-      const runner = new Runner({
-        modelProvider: this.#modelProvider,
-        traceIncludeSensitiveData: false,
-        tracingDisabled: true,
-      });
-      const output = await runner.run(
-        agent,
-        buildInput(request.data),
-        { maxTurns: 1, signal: options.signal, stream: true },
-      );
       const decoder = new AgentConversationJsonStreamDecoder();
       let receivedDelta = false;
+      let finalOutput:unknown;
       for await (const event of output) {
-        if (
-          event.type !== "raw_model_stream_event" ||
-          event.data.type !== "output_text_delta"
-        ) continue;
+        options.signal.throwIfAborted();
+        if (event.type === "response_done") finalOutput=event.response.finalOutput;
+        if (event.type !== "output_text_delta") continue;
         receivedDelta = true;
-        const delta = decoder.push(event.data.delta);
+        const delta = decoder.push(event.delta);
         if (delta !== undefined) await options.onAssistantDelta?.(delta);
       }
-      await output.completed;
       if (options.signal.aborted) throw abortError();
-      const decision = agentConversationDecisionSchema.safeParse(output.finalOutput);
+      const decision = agentConversationDecisionSchema.safeParse(finalOutput);
       if (
         !decision.success ||
         (request.data.planning_intent === "user_requested" &&

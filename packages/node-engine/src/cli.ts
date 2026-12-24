@@ -1,6 +1,7 @@
 import { open } from "node:fs/promises";
 import { runAgentCli } from "@onepix/agent-execution";
 import { cliCapabilities, describeCliHost } from "./cli-capabilities.js";
+import { parseStandaloneInstallation } from "./standalone-installation.js";
 import type { EphemeralCredentials } from "./credentials.js";
 import type { createStandaloneCreationHost, StandaloneCreationHostOptions, StandaloneInstallation } from "./standalone.js";
 
@@ -88,11 +89,14 @@ export async function runNodeCreationCli(
             ...("operation_id" in input ? {operation_id:input.operation_id} : "idempotency_key" in input ? {operation_id:input.idempotency_key} : {}),
             ...("document_revision" in input ? {document_revision:input.document_revision} : {})};
         }
-        const {
-          createStandaloneCreationHost, parseStandaloneInstallation, readCredentialDescriptor,
-        } = await import("./standalone.js");
         const parsed = parseStandaloneInstallation(await readText(installationPath, 65_536));
         const installation = bindInstallation?.(parsed) ?? parsed;
+        if (request.command === "voice-input") {
+          // Dictation has no provider credentials, video renderer or task admission.
+          const { cliVoiceInput } = await import("./cli-voice.js");
+          return cliVoiceInput(installation, request.input, operationSignal ?? signal, !!bindInstallation);
+        }
+        const { createStandaloneCreationHost, readCredentialDescriptor } = await import("./standalone.js");
         if (descriptor !== undefined) {
           credentials = await readCredentialDescriptor(descriptor, {
             signal: operationSignal ?? signal,
@@ -103,9 +107,7 @@ export async function runNodeCreationCli(
         // workspace or start media helpers just to describe the command set.
         if (request.command === "capabilities" && !hostOptions.createRenderHost && !hostOptions.desktopCredentialStorage) {
           (operationSignal ?? signal).throwIfAborted();
-          const render = installation.render
-            ? await (await import("./render.js")).standaloneRenderAvailable(installation.render)
-            : false;
+          const render = await (await import("./render.js")).standaloneRenderAvailable(installation.documentRuntimeRoot);
           const catalog = cliCapabilities(request.input, { render, credentials: credentials !== undefined });
           return {...catalog,value:{...catalog.value,host:describeCliHost(installation.executionMode,false,
             credentials ? "descriptor" : "unavailable")}};

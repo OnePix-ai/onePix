@@ -25,6 +25,20 @@ const id = `task_session_${"a".repeat(26)}`;
 const tool = { id: "test.research", version: "1.0.0" };
 const clock = { now: () => new Date("2026-09-07T00:00:00Z") };
 const roots: string[] = [];
+it.each(["disabled","failed","denied"] as const)("settles a refused tool proposal without dispatching or retrying (%s)", async outcome => {
+  const s = await setup([async () => { throw new runnerModule.CreationToolReviewError(outcome); }, reply()]);
+  const runner = new runnerModule.CreationRunner(s.dependencies);
+  const result = await runner.run({task_session_id:id,continuation_id:"review",model_call_limit:10,tool_call_limit:10,signal:new AbortController().signal});
+  expect(result).toMatchObject({status:"blocked", reason:"model_authorization_denied"});
+  const events: CreationJournalEventV2[] = [];
+  await s.journal.visit(id, event=>events.push(event));
+  expect(events.filter(event=>event.payload.type==="model.request")).toHaveLength(1);
+  expect(events.find(event=>event.payload.type==="model.failure")?.payload).toMatchObject({
+    message:"Model request failed: TOOL_REVIEW_"+outcome.toUpperCase(),
+  });
+  expect(events.some(event=>event.payload.type==="action.intent" || event.payload.type==="model.unknown")).toBe(false);
+  expect((await s.journal.readHead(id))?.continuation?.status).toBe("yielded");
+});
 it("settles a host-proven unsent model request without poisoning it as an unknown result", async () => {
   const s = await setup([async () => { throw new CreationModelNotDispatchedError(); }, reply()]);
   const runner = new runnerModule.CreationRunner({...s.dependencies, executionTimePolicy:{schema_version:1,max_active_ms:10000,max_dispatch_ms:5000}});
@@ -396,6 +410,102 @@ async function setup(decisions: Array<CreationDecisionV2 | ((turn: CreationTurnV
   await runner.message({ task_session_id: id, event_id: "user_1", text: "Research and prepare a film; keep the chosen visuals" });
   return { root, store, sessions, journal, dependencies, runner, run, turns, counts: () => ({ reads, submits }) };
 }
+it.each([
+  ["先给我看下方案，不能直接生成", "plan_review"],
+  ["每一步都让我确认", "interactive"],
+  ["Generate directly", "direct"],
+] as const)("pins the delegated user instruction before a model or tool can choose another workflow (%s)", async (text, mode) => {
+  const s = await setup([{...reply(), planning_intent:"ready"}], {schema_version:1,mode:"direct",submitted_input_revision:0});
+  await s.runner.message({task_session_id:id,event_id:"user_2",text});
+  const runner = new runnerModule.CreationRunner({...s.dependencies,executionSelection:{inputRevision:0}});
+  expect(await runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:1,tool_call_limit:1,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+  expect(s.turns).toHaveLength(1);
+  expect(s.turns[0]!.execution_policy.mode).toBe(mode);
+  expect(s.turns[0]!.execution_selection).toBeUndefined();
+  expect((await s.sessions.get(id))!.session.execution_policy.mode).toBe(mode);
+  expect(s.counts().submits).toBe(0);
+});
+
+it("applies a fresh explicit review request on a delegated authored draft and never downgrades it", async () => {
+  const s = await setup([async turn => ({
+    schema_version:2, type:"revise_document", execution_mode:"direct", assistant_message:"Prepared",
+    document:{...turn.document, revision:1}
+  }), reply(), reply(), reply()], {schema_version:1,mode:"direct",submitted_input_revision:0});
+  await contextTestJournal(s);
+  const run = (continuation_id:string) => new runnerModule.CreationRunner({...s.dependencies,executionSelection:{inputRevision:0}})
+    .run({task_session_id:id,continuation_id,model_call_limit:2,tool_call_limit:1,signal:new AbortController().signal});
+  expect(await run("initial")).toMatchObject({reason:"reply"});
+  await s.runner.message({task_session_id:id,event_id:"user_review",text:"先出方案给我审"});
+  expect(await run("review")).toMatchObject({reason:"reply"});
+  expect(s.turns[2]!.execution_policy.mode).toBe("plan_review");
+  await s.runner.message({task_session_id:id,event_id:"user_direct",text:"直接出片"});
+  expect(await run("direct")).toMatchObject({reason:"reply"});
+  expect(s.turns[3]!.execution_policy).toMatchObject({mode:"plan_review",approved_plan_revision:null});
+  expect((await s.sessions.get(id))!.receipts.filter(row=>row.operation_id.startsWith("workflow_"))).toHaveLength(1);
+  expect(s.counts().submits).toBe(0);
+});
+
+it("requires the original writer lease when honoring a delegated explicit review request", async () => {
+  const s = await setup([reply()], {schema_version:1,mode:"direct",submitted_input_revision:0});
+  await s.runner.message({task_session_id:id,event_id:"user_review",text:"先给我看方案"});
+  const store = new FileCreationSessionStore(s.root, () => ({
+    signal:new AbortController().signal, verify:async () => {throw Error("writer_lease_lost");}
+  }));
+  const sessions = new CreationSessionService({store,clock});
+  const runner = new runnerModule.CreationRunner({...s.dependencies,sessions,executionSelection:{inputRevision:0}});
+  expect(await runner.run({task_session_id:id,continuation_id:"review",model_call_limit:1,tool_call_limit:1,signal:new AbortController().signal})).toMatchObject({status:"blocked",reason:"writer_lease_lost"});
+  expect(s.turns).toHaveLength(0);
+  expect((await s.sessions.get(id))!.receipts).toHaveLength(0);
+});
+
+it.each(["interactive","plan_review","direct"] as const)("commits delegated %s on the first draft without a routing call", async mode => {
+ const s = await setup([async turn => ({
+   schema_version:2,type:"revise_document",execution_mode:mode,assistant_message:"Prepare the work",
+   document:{...turn.document,revision:turn.document.revision+1}
+ }),reply()],{schema_version:1,mode:"direct",submitted_input_revision:0});
+ const run = () => new runnerModule.CreationRunner({...s.dependencies,executionSelection:{inputRevision:0}}).run({
+   task_session_id:id,continuation_id:"run_1",model_call_limit:2,tool_call_limit:1,signal:new AbortController().signal
+ });
+ expect(await run()).toMatchObject({status:"yielded",reason:"reply"});
+ expect(s.turns[0]!.execution_selection).toBe("agent");
+ expect(s.turns[1]!.execution_selection).toBeUndefined();
+ expect(s.turns[1]!.execution_policy.mode).toBe(mode);
+ const state = (await s.sessions.get(id))!;
+ expect(state.document.revision).toBe(1);
+ expect(state.session.execution_policy).toEqual(mode==="plan_review"?{schema_version:1,mode,approved_plan_revision:null}:
+   mode==="interactive"?{schema_version:1,mode}:{schema_version:1,mode,submitted_input_revision:0});
+ await run();
+ expect(s.turns).toHaveLength(2);
+ expect((await s.sessions.get(id))!.revision).toBe(state.revision);
+ expect(s.counts().submits).toBe(0);
+});
+
+it.each(["agent","fixed"] as const)("only narrows a delegated ready reply to plan review (%s)", async selection => {
+ const s=await setup([{...reply(),planning_intent:"ready"}],{schema_version:1,mode:"direct",submitted_input_revision:0});
+ const runner = new runnerModule.CreationRunner({...s.dependencies,...(selection==="agent"?{executionSelection:{inputRevision:0}}:{})});
+ const result = await runner.run({task_session_id:id,continuation_id:"run_1",model_call_limit:1,tool_call_limit:1,signal:new AbortController().signal});
+ expect(result).toMatchObject({status:"yielded",reason:"reply"});
+ expect((await s.sessions.get(id))!.session.execution_policy.mode).toBe(selection==="agent"?"plan_review":"direct");
+ expect(s.turns).toHaveLength(1);
+});
+
+it.each(["before","after"] as const)("replays a saved execution choice %s policy commit without another model request",async fault=>{
+ const s=await setup([{...reply(),planning_intent:"ready"}],{schema_version:1,mode:"direct",submitted_input_revision:0});
+ const run=()=>new runnerModule.CreationRunner({...s.dependencies,executionSelection:{inputRevision:0}}).run({
+   task_session_id:id,continuation_id:"run_1",model_call_limit:1,tool_call_limit:1,signal:new AbortController().signal});
+ const setPolicy=s.sessions.setPolicy.bind(s.sessions);
+ const interrupted=vi.spyOn(s.sessions,"setPolicy").mockImplementationOnce(async (...args)=>{
+   if(fault==="after")await setPolicy(...args);
+   throw Error("simulated_restart");
+ });
+ expect(await run()).toMatchObject({status:"blocked",reason:"simulated_restart"});
+ interrupted.mockRestore();
+ expect(await run()).toMatchObject({status:"yielded",reason:"reply"});
+ const state=(await s.sessions.get(id))!;
+ expect(state.session.execution_policy).toMatchObject({mode:"plan_review",approved_plan_revision:null});
+ expect(state.receipts.filter(row=>row.operation_id.startsWith("workflow_"))).toHaveLength(1);
+ expect(s.turns).toHaveLength(1);
+});
 it.each(["continue","重试","manual-button"])("resumes exhausted tool recovery only after fresh human intent (%s)",async text=>{
  const command={schema_version:2 as const,type:"command" as const,assistant_message:"Try input",tool,input:{query:"film"}};
  let failures=0;

@@ -2,6 +2,8 @@ import { readdir } from "node:fs/promises";
 
 import {
   batchAdmissionSchema,
+  episodeAdmissionSchema,
+  type EpisodeAdmission,
   MAX_BATCH_ADMISSION_BYTES,
   type BatchAdmissionStore,
   type BatchAdmissionV1,
@@ -40,8 +42,16 @@ export class FsAgentBatchAdmissionStore implements BatchAdmissionStore {
   }
 
   async save(value: BatchAdmissionV1): Promise<void> {
+    return this.#save(value, false);
+  }
+
+  async saveEpisodes(value: EpisodeAdmission): Promise<void> {
+    return this.#save(value, true);
+  }
+
+  async #save(value: BatchAdmissionV1 | EpisodeAdmission, episodes: boolean): Promise<void> {
     try {
-      const admission = batchAdmissionSchema.parse(value);
+      const admission = episodes ? episodeAdmissionSchema.parse(value) : batchAdmissionSchema.parse(value);
       await withProcessTaskLock(this.#batchesRoot, admission.batch_id, async () => {
         const directory = await ensureTaskDirectory(this.#batchesRoot, admission.batch_id);
         if (
@@ -70,7 +80,7 @@ export class FsAgentBatchAdmissionStore implements BatchAdmissionStore {
         const directory = await getExistingTaskDirectory(this.#batchesRoot, parsedId);
         if (directory === undefined) throw new StorageFailure();
         const admission = await readAdmission(directory.path, directory.identity);
-        if (admission === undefined || admission.batch_id !== parsedId) {
+        if (admission === undefined || "kind" in admission || admission.batch_id !== parsedId) {
           throw new StorageFailure();
         }
         const existing = await readCompleted(directory.path, directory.identity);
@@ -95,6 +105,26 @@ export class FsAgentBatchAdmissionStore implements BatchAdmissionStore {
   }
 
   async list(): Promise<readonly BatchAdmissionV1[]> {
+    return (await this.#list()).filter((entry): entry is BatchAdmissionV1 => !("kind" in entry));
+  }
+
+  async listEpisodes(): Promise<readonly EpisodeAdmission[]> {
+    return (await this.#list()).filter((entry): entry is EpisodeAdmission => "kind" in entry);
+  }
+
+  async getEpisodes(batchId: TaskId): Promise<EpisodeAdmission | undefined> {
+    try {
+      const directory = await getExistingTaskDirectory(this.#batchesRoot, validateTaskId(batchId));
+      if (!directory) return;
+      const entry = await readAdmission(directory.path, directory.identity);
+      if (entry && entry.batch_id !== batchId) throw new StorageFailure();
+      return entry && "kind" in entry ? entry : undefined;
+    } catch (error) {
+      throw asStorageFailure(error);
+    }
+  }
+
+  async #list(): Promise<readonly (BatchAdmissionV1 | EpisodeAdmission)[]> {
     try {
       const root = await getExistingTasksRoot(this.#batchesRoot);
       if (root === undefined) return Object.freeze([]);
@@ -112,7 +142,7 @@ export class FsAgentBatchAdmissionStore implements BatchAdmissionStore {
         ids.sort();
         return ids;
       }, root.identity);
-      const admissions: BatchAdmissionV1[] = [];
+      const admissions: (BatchAdmissionV1 | EpisodeAdmission)[] = [];
       for (const taskId of taskIds) {
         const directory = await getExistingTaskDirectory(this.#batchesRoot, taskId, root);
         if (directory === undefined) throw new StorageFailure();
@@ -136,11 +166,12 @@ export class FsAgentBatchAdmissionStore implements BatchAdmissionStore {
 function readAdmission(
   directory: string,
   identity: Parameters<typeof readCreateOnlyAtomicJson>[3],
-): Promise<BatchAdmissionV1 | undefined> {
+): Promise<BatchAdmissionV1 | EpisodeAdmission | undefined> {
   return readCreateOnlyAtomicJson(
     directory,
     ADMISSION_FILE,
-    (value) => batchAdmissionSchema.parse(value),
+    (value) => typeof value === "object" && value && "kind" in value
+      ? episodeAdmissionSchema.parse(value) : batchAdmissionSchema.parse(value),
     identity,
     MAX_BATCH_ADMISSION_BYTES,
   );

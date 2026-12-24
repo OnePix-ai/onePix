@@ -55,13 +55,13 @@ test(`original interactive form ${scenario} across cold restart`,async({},info)=
   // User provider configuration only. No task, document, review, resource or pipeline record is seeded.
   await page!.evaluate(configureEntryTextProvider,{alias:"Product entry local text",origin:model.origin});
   if(["research","files-research"].includes(scenario))await page!.evaluate(async()=>{const api=window.onePix.searchConnectors;if(!api)throw Error("Actual search settings unavailable");await api.setCredential("tavily","synthetic-local-fixture-only");await api.setEnabled("tavily",true);await api.setPrimary("tavily");});
-  await page!.locator(".new-task-button").click();await page!.locator('.new-agent-task-composer select:has(option[value="interactive"])').selectOption("interactive");
+  await page!.locator(".new-task-button").click();
   await expect(page!.getByRole("checkbox",{name:"Understand",exact:true})).toHaveCount(0);await expect(page!.getByRole("checkbox",{name:"Allow saving global assets",exact:true})).toHaveCount(0);
-  await expect(page!.getByRole("checkbox",{name:"Explore",exact:true})).toBeChecked();
+  await expect(page!.getByRole("checkbox",{name:"Explore",exact:true})).toHaveCount(0);
   await expect(page!.getByRole("checkbox",{name:"Limit research cost",exact:true})).toHaveCount(0);
-  await page!.locator("#new-agent-task-message").fill("Create a short video. Review the script before producing any media. Keep source facts accurate.");
+  await page!.locator("#new-agent-task-message").fill("Create a short video. Review each stage. Review the script before producing any media. Keep source facts accurate.");
   await snapshot("interactive-form");
-  for(const control of [page!.locator(".new-agent-task-composer").getByRole("group",{name:"Task settings",exact:true}),page!.locator(".new-agent-task-composer").getByRole("button",{name:"Model settings",exact:true}),page!.getByRole("checkbox",{name:"Explore",exact:true})]){
+  for(const control of [page!.locator(".new-agent-task-composer").getByRole("group",{name:"Task settings",exact:true}),page!.locator(".new-agent-task-composer").getByRole("button",{name:"Model settings",exact:true}),page!.getByRole("button",{name:"Add attachments",exact:true})]){
    await expect(control).toBeVisible();
    const rects=await control.evaluateAll(elements=>elements.map(element=>element.getBoundingClientRect().toJSON()));
    expect(rects.length).toBeGreaterThan(0);expect(rects.every(rect=>rect.height>=16&&rect.width>=16)).toBe(true);

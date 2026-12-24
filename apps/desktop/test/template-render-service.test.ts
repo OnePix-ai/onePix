@@ -230,7 +230,7 @@ describe("TemplateRenderService", () => {
       expect(verified.text_measurements).toEqual([measurement]);
       expect(verified.render_receipt).toMatchObject({
         request_id: requestId, correlation_id: correlationId, task_id: taskId,
-        png_sha256: verified.digest, renderer_id: "onepix.render-window",
+        png_sha256: verified.digest, renderer_id: "onepix.native-canvas",
       });
     }
     for (const text_measurements of [undefined, [{ ...measurement, content: "Other" }]]) {

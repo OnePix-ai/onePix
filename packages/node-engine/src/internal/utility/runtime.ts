@@ -252,6 +252,7 @@ export interface UtilityPipelineExecutionDependencies {
     create(
       id: string,
       version: ContractVersion,
+      input?: unknown,
     ): UtilityLocalPipelineTask | undefined;
   } | undefined;
   readonly registry: {
@@ -522,13 +523,13 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
       return this.#failedBeforeRunner(observer, pipelineFailure);
     }
     const providerInvocationScope = parsedScope.data;
-    const selected = this.#select(request.pipeline_id, request.pipeline_version);
+    const selected = this.#select(request.pipeline_id, request.pipeline_version, request.input);
     if (!selected) return this.#missingPipeline(observer);
     return this.#execute(taskId, selected, request.input, providerInvocationScope, observer, false);
   }
 
-  #select(id: string, version: ContractVersion): SelectedUtilityTask | undefined {
-    const local = this.#dependencies.localTasks?.create(id, version);
+  #select(id: string, version: ContractVersion, input?: unknown): SelectedUtilityTask | undefined {
+    const local = this.#dependencies.localTasks?.create(id, version, input);
     if (local) return { kind: "local", task: local };
     if (this.#dependencies.providerTasks) {
       const factory = providerTaskFactory(this.#dependencies.providerTasks, id, version);
@@ -567,7 +568,7 @@ export class UtilityPipelineExecutionAdapter implements PipelineExecutionPort {
     if (!parsedScope.success) {
       return this.#failedBeforeRunner(observer, pipelineFailure);
     }
-    const selected = this.#select(run.pipeline_id, run.pipeline_version);
+    const selected = this.#select(run.pipeline_id, run.pipeline_version, originalRequest?.input);
     if (!selected) return this.#missingPipeline(observer);
     return this.#execute(taskId, selected, originalRequest?.input, parsedScope.data, observer, true, run, originalRequest);
   }

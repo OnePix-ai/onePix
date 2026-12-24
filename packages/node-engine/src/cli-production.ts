@@ -4,9 +4,10 @@ import type { CreationCliRequest } from "@onepix/agent-execution";
 import { portableJsonSchemaFromZod } from "@onepix/agent-contracts";
 import {
   actionTransferInputSchema, assetBasedInputSchema, assetBasedInputStructureSchema, audioTranscriptionInputSchema,
-  canonicalCreationValue, digitalHumanInputSchema, imageToVideoInputSchema, motionMediaKind, standardInputSchema,
+  canonicalCreationValue, digitalHumanInputSchema, frameCutInputSchema, imageToVideoInputSchema, motionMediaKind, standardInputSchema,
   type CapabilitySelection,
 } from "@onepix/application";
+import { episodeManifestSchema } from "@onepix/application/batch";
 import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 import { readTemporaryVideoHostingEnabled } from "./internal/main/temporary-media-hosting.js";
 import { bailianPartnerInput, bailianPartnerVideo, isDashScopeWan3Selection, supportsQwenVisionVideo, videoSourceImportPolicy, videoSourceImportPurpose, type VideoSourceImportPurpose, pipelineRequestSchema, type PipelineRequestV1, type ResourceRef, type TemplateBundleRef } from "@onepix/domain";
@@ -64,6 +65,7 @@ interface PipelineChecks {
 }
 
 export interface CliProductionOptions {
+  readonly isEpisodeBatch: (taskId:string) => Promise<boolean>;
   readonly host: Pick<EngineHost, "layout" | "providerHost" | "taskResourceStore" | "taskWorkspaceStore" | "taskSessions" |
     "projectRepository" | "resolveFfmpegRuntime" | "templateCatalog" | "bundleLoader" | "validateDigitalHumanVideo">;
   readonly canRender: (signal: AbortSignal) => Promise<boolean>;
@@ -85,6 +87,7 @@ export function canonicalCliStartRequest(
 }
 
 const details = {
+  IDENTITY_CONFLICT: "Choose a task ID that is not already used by an episode batch.",
   UNSUPPORTED_PIPELINE: "Select an installed direct pipeline and version from production-catalog.",
   INVALID_PIPELINE_INPUT: "Supply a valid input for this pipeline. See its production-catalog schema.",
   WORKSPACE_UNAVAILABLE: "Check the selected project, task and workspace binding in onePix.",
@@ -100,7 +103,7 @@ const details = {
   VOICE_UNAVAILABLE: "Select a compatible voice, speed and reference-audio setting in onePix.",
   TEMPLATE_UNAVAILABLE: "Select an installed template or check its layout settings in onePix.",
   INVALID_TEMPLATE_PARAMETERS: "Use parameters supported by the selected template.",
-  RENDER_UNAVAILABLE: "Check local onePix template rendering or configure ONEPIX_CHROMIUM.",
+  RENDER_UNAVAILABLE: "Check the installed onePix native style runtime and its integrity manifest.",
   FFMPEG_UNAVAILABLE: "Check the FFmpeg runtime for this onePix installation.",
 } as const;
 type IssueCode = keyof typeof details;
@@ -207,6 +210,9 @@ const pipelines = {
       ...(input.selection.provider_id === "dashscope" && { audioPolicy: bailianTranscriptionInput(input.selection.model_id) }),
     }],
   })),
+  "creation.compose": definePipeline(frameCutInputSchema, () => ({ models: [], resources: [] })),
+  "short-drama": definePipeline(episodeManifestSchema, () => ({ models: [], resources: [] })),
+  "series-production": definePipeline(episodeManifestSchema, () => ({ models: [], resources: [] })),
 };
 
 const unsafeMapFields = new Set(["parameters", "template_params"]);
@@ -430,6 +436,7 @@ export function createCliProductionPorts(options: CliProductionOptions) {
     if (!("models" in checks)) return finish(checks);
     try {
       const { project_id, output_policy } = request.workspace;
+      if (await options.isEpisodeBatch(request.task_id)) return finish([issue("IDENTITY_CONFLICT", ["task_id"])]);
       const [project, existing, session] = await Promise.all([
         project_id ? host.projectRepository.get(project_id) : undefined,
         host.taskWorkspaceStore.load(request.task_id),

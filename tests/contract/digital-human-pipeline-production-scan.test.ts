@@ -142,6 +142,9 @@ describe("Digital Human pipeline production scan", () => {
 
   it.each([
     ["forced local fixture setting", "process.env.ONEPIX_LOCAL_TASK_FIXTURES", '"1"', "local-task fixture isolation guard"],
+    ["unvalidated frame cuts", "frameCutInputSchema.safeParse(input).success", "true", "local-task fixture isolation guard"],
+    ["frame cuts routed for another pipeline", 'id==="creation.compose" && version==="1.0.0"', 'version==="1.0.0"', "local-task fixture isolation guard"],
+    ["frame cuts routed to a fixture", "return frameCuts.task;", "return fixtureDigitalHumanTask;", "local-task fixture isolation guard"],
     ["disabled local fixture bypass", "digitalHumanTaskServices: localTaskFixtures && !providerTaskFixtures && fixtureDigitalHumanTask", "digitalHumanTaskServices: true && !providerTaskFixtures && fixtureDigitalHumanTask", "provider registration guard"],
     ["provider-task fixture bypass", "digitalHumanTaskServices: localTaskFixtures && !providerTaskFixtures && fixtureDigitalHumanTask", "digitalHumanTaskServices: localTaskFixtures && true && fixtureDigitalHumanTask", "provider registration guard"],
     ["replaced retained lease", "digitalHumanTaskServices.create(lease)", 'digitalHumanTaskServices.create({...lease, pipeline_version:"2.0.0"})', "provider registration guard"],
@@ -157,7 +160,7 @@ describe("Digital Human pipeline production scan", () => {
     })).rejects.toThrow(message);
   });
 
-  it("accepts the original composition route in the actual canonical owner", async () => {
+  it("accepts both validated frame cuts and the original composition route in the canonical owner", async () => {
     const source = await readFile(resolve(
       repositoryRoot,
       "packages/node-engine/src/internal/utility/assembly.ts",

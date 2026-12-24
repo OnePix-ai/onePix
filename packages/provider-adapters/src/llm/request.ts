@@ -1,4 +1,4 @@
-import { TextGenerationImagesUnavailableError, type TextExecutionConfigV1 } from "@onepix/model-ports";
+import { isBailianChatOrigin, TextGenerationImagesUnavailableError, type TextExecutionConfigV1 } from "@onepix/model-ports";
 import { encodeProviderTextBody, MAX_MULTIMODAL_GENERATION_BODY_BYTES } from "../http/text-request-body.js";
 import { resolveTextReasoning } from "../capabilities/reasoning.js";
 import { dashScopeChatContract, dashScopeChatTarget, hasBailianWorkspace, usesDashScopeChat } from "./bailian.js";
@@ -20,7 +20,7 @@ import type {
   ProviderHttpRequestInput,
 } from "../http/contracts.js";
 import type { LlmProtocolBinding } from "./binding.js";
-import { llmProtocolBindingForProfile } from "./catalog.js";
+import { BAILIAN_CHAT_MODELS, llmProtocolBindingForProfile } from "./catalog.js";
 import { openAiCompatibleLlmBinding } from "./openai-compatible-binding.js";
 import { codecFor } from "./provider-codecs/index.js";
 import {
@@ -39,6 +39,20 @@ interface LlmRequestAuthority {
   readonly model: ModelDescriptor;
   readonly profile: SafeProviderProfileV4;
   readonly request: TextGenerationRequest;
+}
+
+/** Routing hint only. The full binding and evidence checks still run on each submission. */
+export function canProposeFunction(profile: SafeProviderProfileV4, modelId: string): boolean {
+  if (!profile.enabled || profile.endpoint.kind !== "https" ||
+      !profile.models.some(model => model.model_id === modelId && model.capabilities.includes("text"))) return false;
+  const defaultCompatiblePath = profile.template_id === "openai-compatible" && profile.config.base_path === undefined;
+  if (usesOfficialOpenAiChat(profile) && (profile.config.base_path === "/v1" || defaultCompatiblePath) &&
+      ["openai", "openai-compatible"].includes(profile.template_id)) {
+    return /^gpt-(?:4(?:\.1(?:-mini|-nano)?|o(?:-mini)?|-turbo)|5(?:\.[1-5])?(?:-mini|-nano)?)(?:-\d{4}-\d\d-\d\d)?$/u.test(modelId);
+  }
+  return profile.template_id === "alibaba-qwen" && profile.config.base_path === "/compatible-mode/v1" &&
+    isBailianChatOrigin(profile.endpoint.origin) && BAILIAN_CHAT_MODELS.includes(modelId) &&
+    /^qwen(?:3(?:\.[5-8])?|4)?-(?:plus|max|flash)(?:-\d{4}(?:-\d\d-\d\d)?)?$/u.test(modelId);
 }
 
 function chatRoute(binding: LlmProtocolBinding, profile: SafeProviderProfileV4, model: ModelDescriptor, withImages: boolean):
@@ -112,17 +126,26 @@ function buildLlmChatRequestWithMode(
     const { model, profile, request } = authority;
     const { contract, target } = chatRoute(authority.binding, profile, model, imageUrls !== undefined);
     const native = usesDashScopeChat(profile);
-    const body = encodeProviderTextBody(chatCompletionBody({
+    const proposal = request.function_proposal;
+    if (proposal && (stream || native || imageUrls !== undefined)) throw invalidChatRequest();
+    const envelope = chatCompletionBody({
       contract,
       modelId: model.model_id,
       prompt: request.prompt,
       ...(imageUrls === undefined ? {} : { imageUrls }),
-      json: request.response_format === "json",
+      json: request.response_format === "json" && !proposal,
       stream,
       reasoning: resolveTextExecutionReasoning(profile, model, request).parameters,
       maxTokens: request.max_output_tokens,
       temperature: request.temperature,
-    }), imageUrls !== undefined);
+    });
+    const submitted = proposal ? {
+      ...envelope,
+      tools: [{ type: "function", function: proposal }],
+      tool_choice: { type: "function", function: { name: proposal.name } },
+      parallel_tool_calls: false,
+    } : envelope;
+    const body = encodeProviderTextBody(submitted, imageUrls !== undefined);
     if (imageUrls !== undefined && body.byteLength > MAX_MULTIMODAL_GENERATION_BODY_BYTES) {
       throw new TextGenerationImagesUnavailableError();
     }
@@ -136,7 +159,7 @@ function buildLlmChatRequestWithMode(
       }),
       method: "POST" as const,
       operation: "non-idempotent-submit" as const,
-      ...(native || imageUrls !== undefined || authority.binding.redirect_policy === "reject"
+      ...(native || proposal || imageUrls !== undefined || authority.binding.redirect_policy === "reject"
         ? { redirectPolicy: "reject" as const }
         : {}),
       target,
@@ -207,6 +230,8 @@ export function validateLlmRequestAuthority(
     model.adapter.id !== profile.adapter.id ||
     model.adapter.version !== profile.adapter.version ||
     !model.capabilities.includes("text") ||
+    (request.function_proposal !== undefined &&
+      (request.response_format !== "json" || !canProposeFunction(profile, model.model_id))) ||
     (request.response_format === "json" &&
       !textJsonExecutionAllowed(profile, model, request))
   ) {

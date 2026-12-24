@@ -26,7 +26,6 @@ async function setup(mode: "packaged" | "development") {
     resourcesRoot: root,
     nativeFsGuardResourcesRoot: root,
     documentRuntimeRoot: root,
-    renderAssetsRoot: root,
   };
   await Promise.all([
     mkdir(join(assets, "scripts"), { recursive: true }),

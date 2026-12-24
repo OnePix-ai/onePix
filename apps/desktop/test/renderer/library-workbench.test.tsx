@@ -3,10 +3,12 @@
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { StudioFrame } from "@onepix/dsh-integration/client";
 
 import {
   LibraryWorkbench,
 } from "../../src/renderer/src/features/libraries/LibraryWorkbench.js";
+import { ConfigurationNavigation } from "../../src/renderer/src/features/projects/ConfigurationNavigation.js";
 import { ProjectSidebar } from "../../src/renderer/src/features/projects/ProjectSidebar.js";
 import { WorkspaceContextPanel } from "../../src/renderer/src/features/workspace/WorkspaceContextPanel.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
@@ -159,22 +161,33 @@ describe("LibraryWorkbench", () => {
       history: { list: vi.fn(async () => ({ items: [], page: 1, page_size: 20, schema_version: 1, stats: { cancelled: 0, completed: 0, failed: 0, interrupted: 0, pending: 0, running: 0, schema_version: 1, total: 0 }, total: 0, total_pages: 0 })) },
       project: { list: vi.fn(async () => []) },
     } as never;
+    const destination = { kind: "configuration", section: "knowledge" } as const;
+    const onNavigate = vi.fn();
     render(localized(
-      <ProjectSidebar
-        api={api}
-        destination={{ kind: "configuration", section: "knowledge" }}
-        newTaskDisabled={false}
-        onNavigate={() => undefined}
-        onNewTask={() => undefined}
-        onNewTaskForProject={() => undefined}
-        onProjectRemoved={() => undefined}
-        onProjectsChanged={() => undefined}
+      <StudioFrame
+        panel={destination.section} locale="zh-CN" title="onePix"
+        showContext={false} main={null} context={null}
+        projects={<ProjectSidebar
+          api={api}
+          destination={destination}
+          newTaskDisabled={false}
+          onNavigate={onNavigate}
+          onNewTask={() => undefined}
+          onNewTaskForProject={() => undefined}
+          onProjectRemoved={() => undefined}
+          onProjectsChanged={() => undefined}
+        />}
+        footer={<ConfigurationNavigation destination={destination} onNavigate={onNavigate} />}
       />,
     ));
 
     const navigation = await screen.findByTestId("configuration-nav");
+    expect(navigation.closest('[data-slot="sidebar.settings"]')).toBeTruthy();
     expect([...navigation.querySelectorAll("button")].map(({ textContent }) => textContent))
       .toEqual(["资产", "知识", "技能", "设置"]);
     expect(within(navigation).queryByText("配置")).toBeNull();
+    expect(within(navigation).getByRole("button", { name: "知识", current: "page" })).toBeDefined();
+    await userEvent.click(within(navigation).getByRole("button", { name: "资产" }));
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith({ kind: "configuration", section: "styles" });
   });
 });

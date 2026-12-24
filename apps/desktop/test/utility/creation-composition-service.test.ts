@@ -490,7 +490,7 @@ it("verifies original private title and caption scene receipts before actual sty
     expect(await authorized.resolveBytes(plane.artifact, signal())).toBeDefined();
     expect(await authorized.resolveBytes(plane.text!.measurement_ref, signal())).toBeDefined();
   }
-  const forged = await resources.putJson(admission.task_id, { scene: rendered.scene, renderer_id: "onepix.render-window" });
+  const forged = await resources.putJson(admission.task_id, { scene: rendered.scene, renderer_id: "onepix.native-canvas" });
   await expect(new CreationCompositionExecutionAuthority({ ...options, scene_manifests: [{ shot_id: "shot_1", ref: forged }] }).resolve(commonIntent, signal())).rejects.toThrow();
   await expect(new CreationCompositionExecutionAuthority({ ...options, scene_manifests: [] }).resolve(commonIntent, signal())).rejects.toThrow(/manifest/);
   expect(await authorized.resolveBytes(forged, signal())).toBeUndefined();

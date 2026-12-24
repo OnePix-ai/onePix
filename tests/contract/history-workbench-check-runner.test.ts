@@ -20,10 +20,22 @@ afterEach(async () => {
 });
 
 describe("History Workbench local completion check", () => {
-  it("accepts the semantic video-save fixture protocol in production Main", async () => {
+  it("accepts reviewed video save and download recovery in the History surface", async () => {
     await expect(scanHistoryWorkbenchProductionSources(repositoryRoot, {
       scanBaseline: async () => "pass",
     })).resolves.toBe("pass");
+  });
+
+  it("does not accept an additional history operation alongside recovery", async () => {
+    await expect(scanHistoryWorkbenchProductionSources(repositoryRoot, {
+      scanBaseline: async () => "pass",
+      readText: async (path: string) => {
+        const source = await readFile(path, "utf8");
+        return path.endsWith(join("preload", "api.ts"))
+          ? source.replace("      recoverDownload:", "      extraOperation: () => {},\n      recoverDownload:")
+          : source;
+      },
+    })).rejects.toThrow("History API methods changed");
   });
 
   it.each([

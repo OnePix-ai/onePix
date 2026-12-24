@@ -1,54 +1,14 @@
 import {expect,it} from "vitest";
-import {mkdtemp,readFile,rm,writeFile} from "node:fs/promises";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
-import {createStandaloneFileRenderHost} from "../src/internal/main/render-window/standalone-host-assets.js";
+import {standaloneInstallationSchema} from "../src/standalone.js";
+import {join,resolve} from "node:path";
+import {standaloneRenderAvailable} from "../src/render.js";
 
-it("builds a standalone shell accepted by the actual isolated file host",async()=>{
- const {execFile}=await import("node:child_process"),{promisify}=await import("node:util");
- await promisify(execFile)(process.execPath,[new URL("../../../scripts/build-node-render-host.mjs",import.meta.url).pathname]);
- const root=new URL("../dist/render-host/",import.meta.url).pathname.replace(/\/$/u,"");
- const original=await readFile(join(root,"index.html"));
- const rendered=await createStandaloneFileRenderHost(root).read("index.html");
- expect(new TextDecoder().decode(rendered.bytes)).toContain("script-src https://onepix-render.invalid/host.js;");
- expect(new TextDecoder().decode(rendered.bytes)).toContain('src="./host.js"');
- expect((await createStandaloneFileRenderHost(root).read("host.js")).bytes.byteLength).toBeGreaterThan(0);
- expect((await createStandaloneFileRenderHost(root).read("host.css")).bytes.byteLength).toBeGreaterThan(0);
- expect(await readFile(join(root,"index.html"))).toEqual(original);
-});
-
-it("adapts only the trusted shell's exact script CSP and base to the isolated HTTPS gateway",async()=>{
- const root=await mkdtemp(join(tmpdir(),"onepix-standalone-shell-"));
- try{
-  const original=await readFile(new URL("../../../apps/desktop/src/render-window/index.html",import.meta.url));
-  await writeFile(join(root,"index.html"),original);await writeFile(join(root,"host.js"),"trusted host script");
-  const host=createStandaloneFileRenderHost(root),rendered=await host.read("index.html"),text=new TextDecoder().decode(rendered.bytes);
-  expect(text).toContain("script-src https://onepix-render.invalid/host.js;");
-  expect(text).toContain('<base href="https://onepix-render.invalid/" />');
-  expect(text).toContain("default-src 'none'");expect(text).toContain("base-uri 'self'");
-  expect(text).not.toContain("onepix-render://");expect(text).not.toContain("script-src 'self'");
-  expect(new TextDecoder().decode((await host.read("host.js")).bytes)).toBe("trusted host script");
-  expect(await readFile(join(root,"index.html"))).toEqual(original);
- }finally{await rm(root,{recursive:true,force:true});}
-});
-it.each(["missing-csp","duplicate-csp","missing-base","duplicate-base","additional-protocol-url"])("refuses unexpected standalone shell structure: %s",async kind=>{
- const root=await mkdtemp(join(tmpdir(),"onepix-standalone-shell-"));
- try{
-  let html=await readFile(new URL("../../../apps/desktop/src/render-window/index.html",import.meta.url),"utf8");
-  const csp="script-src onepix-render://host/host.js;",base='<base href="onepix-render://host/"';
-  if(kind==="missing-csp")html=html.replace(csp,"script-src 'self';");
-  if(kind==="duplicate-csp")html+=csp;
-  if(kind==="missing-base")html=html.replace(base,'<base href="https://other.invalid/"');
-  if(kind==="duplicate-base")html+=base+" />";
-  if(kind==="additional-protocol-url")html+="<!-- onepix-render://host/extra -->";
-  await writeFile(join(root,"index.html"),html);
-  await expect(createStandaloneFileRenderHost(root).read("index.html")).rejects.toThrow("render_standalone_shell_mismatch");
- }finally{await rm(root,{recursive:true,force:true});}
-});
-it("refuses unrelated network origins and ambiguous gateway URLs before routing content",async()=>{
- const {logicalRenderUrl}=await import("../src/render.js");
- expect(logicalRenderUrl("https://onepix-render.invalid/render/manifest.json")).toBe("onepix-render://host/render/manifest.json");
- for(const url of ["https://example.com/render/manifest.json","file:///tmp/source","https://onepix-render.invalid:444/host.js","https://onepix-render.invalid/host.js?x=1","https://user@onepix-render.invalid/host.js"]){expect(()=>logicalRenderUrl(url)).toThrow("render_url_denied");}
+it("rejects executable overrides and unavailable native runtimes", async () => {
+  const root=resolve("apps/desktop/out/document-runtime");
+  const installation={schema_version:1,onePixRoot:join(root,".onepix"),resourcesRoot:root,repositoryRoot:root,
+    documentRuntimeRoot:root,nativeFsGuardResourcesRoot:root,executionMode:"development"};
+  expect(standaloneInstallationSchema.safeParse({...installation,render:{executablePath:process.execPath,assetsRoot:root}}).success).toBe(false);
+  expect(await standaloneRenderAvailable(join(root,"missing"))).toBe(false);
 });
 
 it("pairs an actual render setup rejection without claiming a page or successful capture", async () => {
@@ -59,7 +19,7 @@ it("pairs an actual render setup rejection without claiming a page or successful
  const {renderRequestedPayloadSchema}=await import("@onepix/contracts");
  const missing=join(tmpdir(),`onepix-render-missing-${randomUUID()}`);
  const events:Array<{kind:string;request_id?:string}>=[];
- const host=new StandaloneRenderHost({executablePath:join(missing,"chromium"),assetsRoot:join(missing,"assets"),
+ const host=new StandaloneRenderHost({documentRuntimeRoot:missing,
   templateLoader:{async load(){throw Error("Unavailable renderer must not read a template");}},
   content:{async read(){throw Error("Unavailable renderer must not read content");}},
   lifecycle:event=>events.push(event)});
@@ -71,13 +31,21 @@ it("pairs an actual render setup rejection without claiming a page or successful
  try{
   await expect(host.render(payload,new AbortController().signal)).rejects.toThrow("render_host_unavailable");
  }finally{await host.close();}
- expect(events).toEqual([{kind:"render_started",request_id},{kind:"render_settled",request_id},{kind:"browser_closed"}]);
+ expect(events).toEqual([{kind:"render_started",request_id},{kind:"render_settled",request_id},{kind:"renderer_closed"}]);
  // An aborted queued request never reaches the real executor and must not manufacture an execution pair.
  const preAborted=new AbortController();preAborted.abort();
  const deniedEvents:Array<{kind:string;request_id?:string}>=[];
- const denied=new StandaloneRenderHost({executablePath:join(missing,"chromium"),assetsRoot:join(missing,"assets"),
+ const denied=new StandaloneRenderHost({documentRuntimeRoot:missing,
   templateLoader:{async load(){throw Error("must not load");}},content:{async read(){throw Error("must not read");}},
   lifecycle:event=>deniedEvents.push(event)});
- try{await expect(denied.render(payload,preAborted.signal)).rejects.toThrow();}finally{await denied.close();}
- expect(deniedEvents).toEqual([{kind:"browser_closed"}]);
+ const target = "art_" + "c".repeat(26), digest = "b".repeat(64);
+ const oversized = renderRequestedPayloadSchema.parse({
+   request: {...payload.request, resource_grants: {visual:{schema_version:1,task_id,kind:"image",id:target,digest}}},
+   grant_scope: {...payload.grant_scope, media:[{target,digest,media_type:"image/png",size:33*1024*1024}]},
+ });
+ try {
+   await expect(denied.render(payload,preAborted.signal)).rejects.toThrow();
+   await expect(denied.render(oversized, new AbortController().signal)).rejects.toThrow("render_asset_size_limit");
+ } finally {await denied.close();}
+ expect(deniedEvents).toEqual([{kind:"renderer_closed"}]);
 });

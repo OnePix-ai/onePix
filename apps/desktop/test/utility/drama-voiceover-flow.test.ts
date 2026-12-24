@@ -10,9 +10,8 @@ import {productionDigest} from "../../../../packages/node-engine/src/internal/ut
 import {dramaCreationFlowFixture} from "./drama-creation-flow-fixture.js";
 
 const scenarios=[{name:"two people",category:"human" as const},{name:"cartoon animals",category:"animal" as const,look:"cartoon" as const},{name:"realistic animals",category:"animal" as const,look:"photorealistic" as const}];
-const unavailable=!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE||!process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT;
 
-it.skipIf(unavailable).each(scenarios)("completes original co-visible voiceover, captions and canonical audio: $name",async scenario=>{
+it.each(scenarios)("completes original co-visible voiceover, captions and canonical audio: $name",async scenario=>{
  const retention={retainOnClose:process.env.ONEPIX_PRESERVE_NATIVE_PILOT==="1",voiceover:{...scenario,requiredMotion:true}},f=await dramaCreationFlowFixture(undefined,retention),signal=new AbortController().signal;
  try{
   if("kind"in f.admission.request)throw Error("Original pipeline required");

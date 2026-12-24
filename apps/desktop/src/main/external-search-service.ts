@@ -1,3 +1,4 @@
+import { dispatchWebSearch } from "@onepix/node-engine/host";
 import { researchSearchConnectorPinSchema, type ResearchSearchConnectorPin } from "@onepix/research";
 import {
   searchConnectorIdSchema,
@@ -10,7 +11,6 @@ import {
 import {
   ExaSearchAdapter,
   ExternalSearchError,
-  SearchDispatcher,
   TavilySearchAdapter,
   type ExternalSearchClock,
   type ExternalSearchTransport,
@@ -67,7 +67,7 @@ export class ExternalSearchService implements WebSearchPort {
       .filter((id, index, values) => available.has(id) && values.indexOf(id) === index)
       .map((id) => this.#connector(id));
     if (connectors.length === 0) throw new Error("External search is unavailable");
-    return new SearchDispatcher(connectors).search(request, signal);
+    return dispatchWebSearch(connectors, request, signal);
   }
 
   async pinConnectors(ids: readonly SearchConnectorId[]): Promise<readonly ResearchSearchConnectorPin[]> {
@@ -88,7 +88,7 @@ export class ExternalSearchService implements WebSearchPort {
     const pins = researchSearchConnectorPinSchema.array().min(1).max(2).parse(rawPins);
     if (new Set(pins.map(pin => pin.connector_id)).size !== pins.length || !this.dependencies.settings.resolvePinnedCredential) throw Error("Original search connector is unavailable");
     // Pins preserve selection and order. Availability/defaults cannot substitute another account.
-    return new SearchDispatcher(pins.map(pin => this.#connector(pin.connector_id, pin, consume))).search(request, signal);
+    return dispatchWebSearch(pins.map(pin => this.#connector(pin.connector_id, pin, consume)), request, signal);
   }
 
   async test(rawId: SearchConnectorId): Promise<SearchConnectorTestResultV1> {

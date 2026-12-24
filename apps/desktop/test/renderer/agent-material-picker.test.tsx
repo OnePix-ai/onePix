@@ -59,6 +59,7 @@ it("selects exact global, current and other project materials in one draft, appl
   expect(dialog.closest(".agent-skill-picker__backdrop")?.parentElement).toBe(document.body);
   const pick = within(dialog);
   fireEvent.click(await pick.findByRole("checkbox",{name:/Sky/}));
+  expect(pick.getByRole("checkbox", {name:/Sky.*Version 2/})).toBeDefined();
   fireEvent.click(pick.getByRole("checkbox",{name:/Rain/}));
   expect(pick.getByRole("option",{name:/Current project.*Forest/})).toBeDefined();
   expect(pick.getByRole("option",{name:"Meadow"})).toBeDefined();

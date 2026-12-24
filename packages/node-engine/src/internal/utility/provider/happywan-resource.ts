@@ -5,9 +5,9 @@ import { happyWanLocalMedia, type ArtifactRecord } from "@onepix/domain";
 import type { GenerationResourceRef } from "@onepix/model-ports";
 import type { FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
 import { directMediaResourceResolutionRequestSchema, type DirectMediaResourceResolver } from "@onepix/provider-adapters";
-import type { DirectMediaUploadGrantIssuer } from "@onepix/provider-adapters/node/utility-media-http-boundary";
 import { generationArtifactMediaType } from "../asset-based/generation-media-store.js";
 import type { StandardArtifactManifestRegistry } from "../standard/media-service.js";
+import type { UtilityDirectMediaResourceResolverOptions } from "./direct-media-resources.js";
 
 type Snapshot = Awaited<ReturnType<TaskResourceStore["snapshotStream"]>>;
 type Capture = (ref: GenerationResourceRef, signal: AbortSignal) => Promise<Snapshot>;
@@ -20,7 +20,7 @@ const extensions: Readonly<Record<string, string>> = {
 
 export function createVerifiedMediaUploadResolver(
   capture: Capture,
-  issuer: DirectMediaUploadGrantIssuer,
+  issuer: UtilityDirectMediaResourceResolverOptions["grantIssuer"],
   purpose: "happywan" | "video-upload" = "happywan",
 ): NonNullable<DirectMediaResourceResolver["resolveHappyWan"]> {
   return async (input, signal) => {

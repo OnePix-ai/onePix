@@ -1,5 +1,11 @@
 import { productEntryNativeFixture } from "../../../../tests/support/product-entry-native-fixture.js";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { creatorResearchRequestSchema } from "@onepix/contracts";
+import { prepareOnePixUserDataLayout } from "../../src/main/onepix-user-data-bootstrap.js";
+import { openDesktopCredentials } from "../../src/main/local-credential-storage.js";
+import { SearchConnectorSettingsService } from "../../src/main/search-connector-settings-service.js";
+import { createAtomicFileAdapter } from "../../src/main/atomic-file-adapter.js";
+import { openDesktopCliSearch } from "../../src/main/agent-cli-search.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -19,14 +25,14 @@ const searchAuthorization: CreationResearchAuthorizationV1 = {
 };
 const searchInput = { schema_version: 1, query: "Public source", max_results: 2, safe_search: "strict" };
 const searchPin = { connector_id: "tavily" as const, credential_version: "00000000-0000-4000-8000-000000000001", adapter_version: "1.0.0" as const };
-async function fixture(authorized=true,tool="browser.open",requestedInput:unknown={url:"https://example.com/"},scope:{root?:string;id?:string}={}){
+async function fixture(authorized=true,tool="browser.open",requestedInput:unknown={url:"https://example.com/"},scope:{root?:string;id?:string;text?:string}={}){
  const root=scope.root??await realpath(await mkdtemp(join(tmpdir(),"main-research-authority-")));if(!scope.root)roots.push(root);const clock={now:()=>new Date("2026-09-27T00:00:00Z")},id=scope.id??`task_session_${"d".repeat(26)}`;
  const metadata=new FileTaskSessionStore(root);
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
  const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"research-work",revision:0,brief:{title:"Research",objective:"Research",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
  await entry.controller.create({operation_id:"original-research",task_session_id:id,kind:"agent",display_title:"Research",output_policy:"global",scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},...(authorized?{research_authorization:tool==="web.search"?searchAuthorization:authorization}:{})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Research",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
- await entry.controller.send({task_session_id:id,event_id:"user",text:"Research the public web"});
+ await entry.controller.send({task_session_id:id,event_id:"user",text:scope.text??"Research the public web"});
  const owner=(await entry.initializations.get(id))!;
  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,decide:async()=>{throw Error("not called");}});
  const lease=(await model.runtime.beginCreation())!;
@@ -40,6 +46,85 @@ async function fixture(authorized=true,tool="browser.open",requestedInput:unknow
  const request={schema_version:1,task_session_id:id,action_event_id:"action",command,input};
  return {root,entry,id,append,request};
 }
+
+async function searchHome() {
+ const home = await realpath(await mkdtemp(join(tmpdir(), "onepix-search-home-")));
+ roots.push(home);
+ const layout = await prepareOnePixUserDataLayout(home);
+ const paths = [layout.root, layout.configRoot, layout.agentRoot, layout.backupsRoot] as const;
+ const credentials = await openDesktopCredentials(layout.configRoot, () => { throw Error("No migration"); });
+ const settings = new SearchConnectorSettingsService({
+  credentials: credentials.search, settingsFile: createAtomicFileAdapter(layout.configRoot, "search-connectors.json"),
+ });
+ const snapshot = () => Promise.all([layout.searchConnectorsFile, layout.searchCredentialsFile].map(async path => ({
+  contents: await readFile(path), ino: (await stat(path)).ino,
+ })));
+ return { home, layout, paths, credentials, settings, snapshot };
+}
+
+it("desktop CLI search revalidates original actions, uses pinned credentials read-only and reopens receipts offline", async () => {
+ const { home, layout, paths, settings, snapshot } = await searchHome();
+ await settings.setCredential("tavily", "only-the-connector-sees-this");
+ await settings.setEnabled("tavily", true);
+ const before = await snapshot();
+ const { request } = await fixture(true, "web.search", searchInput, { root: layout.agentRoot });
+ const command = creatorResearchRequestSchema.parse(request);
+ const signal = new AbortController().signal;
+ const fetch = vi.spyOn(globalThis, "fetch").mockImplementation(async () => Response.json({
+  results: [{ title: "Source", url: "https://example.org/source", content: "Public evidence" }],
+ }));
+ try {
+  const cli = (await openDesktopCliSearch(home, ...paths))!;
+  expect(await cli.available()).toBe(true);
+  expect(await cli.creator(command, "lookup", signal)).toBeNull();
+  const preferences = createAtomicFileAdapter(layout.configRoot, "settings.json");
+  const setScope = async (scope:string) => preferences.writeAtomic(new TextEncoder().encode(JSON.stringify({research:{scope}})));
+  await setScope("off");
+  expect(await cli.available()).toBe(false);
+  await expect(cli.creator(command, "dispatch", signal)).rejects.toThrow("research_action_not_authorized");
+  await setScope("search");
+  await expect(cli.creator({ ...command, input: { ...searchInput, query: "Substituted" } }, "dispatch", signal)).rejects.toThrow();
+  await expect(cli.creator({ ...command, command: { ...command.command, id: "browser.open" } }, "dispatch", signal)).rejects.toThrow();
+  expect(fetch).not.toHaveBeenCalled();
+  const result = await cli.creator(command, "dispatch", signal);
+  expect(result).toMatchObject({ status: "succeeded", output: { provider_id: "tavily" } });
+  expect(JSON.stringify(result)).not.toContain("only-the-connector-sees-this");
+  expect(fetch.mock.calls[0]![0]).toBe("https://api.tavily.com/search");
+  expect(await snapshot()).toEqual(before);
+  await settings.setEnabled("tavily", false);
+  const reopened = (await openDesktopCliSearch(home, ...paths))!;
+  expect(await reopened.available()).toBe(false);
+  expect(await reopened.creator(command, "lookup", signal)).toEqual(result);
+  expect(await reopened.creator(command, "dispatch", signal)).toEqual(result);
+  await setScope("off");
+  expect(await reopened.creator(command, "lookup", signal)).toEqual(result);
+  expect(fetch).toHaveBeenCalledOnce();
+ } finally { fetch.mockRestore(); }
+});
+
+it("desktop CLI search does not accept alternate roots, missing authorization or unversioned search keys", async () => {
+ const { home, layout, paths, credentials, settings, snapshot } = await searchHome();
+ for (let i = 0; i < paths.length; i++) {
+  const altered: [string, string, string, string] = [...paths];
+  altered[i] = home;
+  expect(await openDesktopCliSearch(home, ...altered)).toBeUndefined();
+ }
+ await settings.setCredential("tavily", "example-key");
+ await settings.setEnabled("tavily", true);
+ const cli = (await openDesktopCliSearch(home, ...paths))!;
+ const { request } = await fixture(false, "web.search", searchInput, { root: layout.agentRoot });
+ const fetch = vi.spyOn(globalThis, "fetch").mockRejectedValue(Error("unexpected fetch"));
+ try {
+  await expect(cli.creator(creatorResearchRequestSchema.parse(request), "dispatch", new AbortController().signal)).rejects.toThrow();
+  await credentials.search.save(JSON.stringify({ tavily: "legacy-unversioned" }));
+  const before = await snapshot();
+  expect(await cli.available()).toBe(false);
+  const fresh = await fixture(true, "web.search", searchInput, { root: layout.agentRoot, id: `task_session_${"z".repeat(26)}` });
+  await expect(cli.creator(creatorResearchRequestSchema.parse(fresh.request), "dispatch", new AbortController().signal)).rejects.toThrow();
+  expect(await snapshot()).toEqual(before);
+  expect(fetch).not.toHaveBeenCalled();
+ } finally { fetch.mockRestore(); }
+});
 it("Main derives research authority from original files and rejects substituted commands and new user boundaries",async()=>{
  const f=await fixture();const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");const authority=new CreatorResearchAuthority(f.root);
  const original=await authority.resolve(f.request,"dispatch");expect(original.authorization).toEqual(authorization);expect(original.owner.kind).toBe("initialization");expect(original.work_id).toBe("research-work");
@@ -246,7 +331,12 @@ it.each(["normal", "lost outcome", "rebound root", "root changed during transfer
  const tasksRoot=join(f.root,"tasks"),globalRoot=join(f.root,"global"),leaseRoot=join(f.root,"leases");await mkdir(globalRoot);await mkdir(leaseRoot);
  const clock={now:()=>new Date("2026-09-27T00:00:00Z")},artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot),projects=new FsProjectRepository(join(f.root,"projects"));
  const files=new ProjectFileService({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects,resources,previewProtocol:new ProjectPreviewProtocol({ ...await productEntryNativeFixture(globalRoot),globalWorkspaceRoot:globalRoot,projects,clock,nextPreviewId:()=>`project_preview_${"a".repeat(26)}`}),agentDocuments:{deleteIfOwned:async()=>false,ingest:async()=>{throw Error("not a document");}},shell:{openPath:async()=>""}});
- const authority=new CreatorResearchAuthority(f.root),store=new FileCreationResearchStore(f.root,clock),workspaces=new WorkspaceAuthority({root:f.root,tasksRoot,files,now:()=>clock.now().getTime()});
+ const configRoot=join(f.root,"config");await mkdir(configRoot);
+ // A tighter live ceiling must never change the immutable identity used by the native import receipt.
+ await createAtomicFileAdapter(configRoot,"settings.json").writeAtomic(new TextEncoder().encode(JSON.stringify({
+  research:{scope:"browser",budget:{max_operations:2,max_network_requests:null,max_bytes:null,max_time_ms:null}},
+ })));
+ const authority=new CreatorResearchAuthority(f.root,configRoot),store=new FileCreationResearchStore(f.root,clock),workspaces=new WorkspaceAuthority({root:f.root,tasksRoot,files,now:()=>clock.now().getTime()});
  const imports=new CreatorResearchImportHost({root:f.root,authority,store,workspaces,files,artifacts,clock,native:new NativeWorkspaceClient({leaseRoot,resolver:testRecordLeaseResolver})});
  if(mode==="rebound root"){
   await workspaces.describe(f.id);
@@ -394,4 +484,66 @@ it.each(["browser.open", "browser.download"])("recovers only an expired closed b
  expect((await store.get(owner.grant_id))!.operations[0]!.status).toBe("reserved");
  expect(await reopened.lookup(f.request)).toEqual(recovered);
  expect(calls).toBe(1);
+});
+
+async function switchToReadOnly({root,id}:Awaited<ReturnType<typeof fixture>>){
+ const sessions=new FileTaskSessionStore(root);
+ const metadata=(await sessions.get(id))!;
+ const saved=await sessions.save({...metadata,revision:metadata.revision+1,
+  agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]},permission_mode:"read-only"},
+ },metadata.revision);
+ expect(saved).toBe(true);
+}
+
+it.each(["browser.download","browser.screenshot"])("blocks %s on a read-only workspace before dispatch and again before publication",async tool=>{
+ const observed={page_id:`page_${"a".repeat(32)}`,snapshot_epoch:1,viewport_epoch:1};
+ const f=await fixture(true,tool,{schema_version:1,observed,...(tool==="browser.download"?{element_id:"element_1"}:{})});
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
+ const {CreatorResearchHost}=await import("../../src/main/creator-research-host.js");
+ const {FileCreationResearchStore}=await import("@onepix/persistence");
+ const clock={now:()=>new Date("2026-09-27T00:00:00Z")};
+ const authority=new CreatorResearchAuthority(f.root);
+ let attempts=0,writes=0;
+ const host=new CreatorResearchHost({authority,clock,store:new FileCreationResearchStore(f.root,clock),
+  search:{pinConnectors:async()=>[],searchPinned:async()=>{throw Error("not search");}},
+  browser:{perform:async context=>{
+   attempts++;
+   await switchToReadOnly(f);
+   await context.revalidate();
+   writes++;
+   return {};
+  }},
+ });
+ const signal=new AbortController().signal;
+ const result=await host.execute(f.request,signal);
+ expect(attempts).toBe(1);
+ expect(writes).toBe(0);
+ expect(result.status).toBe("failed");
+ await expect(host.execute(f.request,signal)).rejects.toThrow("research_action_not_authorized");
+ expect(attempts).toBe(1);
+ expect(await host.lookup(f.request)).toEqual(result);
+});
+
+it("keeps an authorized browser read available in a read-only workspace",async()=>{
+ const f=await fixture();
+ await switchToReadOnly(f);
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
+ await expect(new CreatorResearchAuthority(f.root).resolve(f.request,"dispatch")).resolves.toMatchObject({authorization});
+});
+
+it("restricts dispatch by current research preferences and the last user instruction without losing receipts",async()=>{
+ const {layout}=await searchHome();
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
+ const host=new CreatorResearchAuthority(layout.agentRoot,layout.configRoot);
+ const f=await fixture(true,"browser.open",undefined,{root:layout.agentRoot});
+ const offline=await fixture(true,"browser.open",undefined,{root:layout.agentRoot,id:"task_session_"+"o".repeat(26),text:"这次不要联网"});
+ await expect(host.resolve(offline.request,"dispatch")).rejects.toThrow("research_action_not_authorized");
+ const settings=createAtomicFileAdapter(layout.configRoot,"settings.json");
+ for(const body of ['{"research":{"scope":"search"}}','{','{"research":{"scope":"other"}}']){
+  await settings.writeAtomic(new TextEncoder().encode(body));
+  await expect(host.resolve(f.request,"dispatch")).rejects.toThrow("research_action_not_authorized");
+  expect((await host.resolve(f.request,"lookup")).authorization).toEqual(authorization);
+ }
+ await settings.writeAtomic(new TextEncoder().encode(JSON.stringify({research:{scope:"browser",budget:{max_operations:1,max_network_requests:null,max_time_ms:null,max_bytes:4}}})));
+ expect(await host.resolve(f.request,"dispatch")).toMatchObject({authorization,budgetLimit:{max_operations:1,max_bytes:4,max_time_ms:300000}});
 });

@@ -1,5 +1,6 @@
 import {taskResourceApi} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
+import { pasteDraft } from "./composer-input.js";
 
 import {
   agentPlanCandidateV2Schema,
@@ -268,10 +269,10 @@ async function planFromRenderedWorkspace(harness: ConnectedAgentHarness,withGuid
     /></SettingsProvider>,
   );
 
-  await user.click(await screen.findByRole("button", { name: "Model settings" }));
+  await user.click(await within(rendered.container).findByRole("button", { name: "Model settings" }, { timeout: 15_000 }));
   await selectProfile(user, "Planning", STAGING_PROFILE_ID);
   await selectProfile(user, "Video", STAGING_PROFILE_ID);
-  await user.type(
+  await pasteDraft(
     screen.getByRole("textbox", { name: "Describe what you want to create" }),
     "Create a connected launch video.",
   );

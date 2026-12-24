@@ -1,5 +1,5 @@
 import { requireVideoCreationDocument } from "@onepix/domain";
-import { creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
+import { frameCutOutputSchema, creationCompositionOutputSchema } from "@onepix/pipelines/creation-composition";
 import { audioTranscriptionInputSchema } from "@onepix/application";
 import { canonicalJson } from "@onepix/agent-planning";
 import { createHash } from "node:crypto";
@@ -14,6 +14,11 @@ export function completedCreationVideo(pipeline: string, raw: unknown): {
   stage_preview?: true;
 } | undefined {
   if (pipeline === "creation.compose") {
+    const cuts = frameCutOutputSchema.safeParse(raw);
+    if(cuts.success) {
+      const {final_video:ref,probe,byte_count:size}=cuts.data;
+      return {ref,probe,location:{path:"media/"+ref.id+".mp4",size}};
+    }
     const result = creationCompositionOutputSchema.safeParse(raw);
     const probe = result.success ? normalizedProbeSchema.safeParse(result.data.probe) : undefined;
     return result.success && probe?.success ? {

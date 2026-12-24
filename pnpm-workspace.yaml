@@ -2,10 +2,20 @@ packages:
   - apps/*
   - packages/*
 
+# dsh-client-store publishes these imports as development dependencies only.
+packageExtensions:
+  '@deepseek-ai/dsh-client-store@0.3.0-rc.4':
+    dependencies:
+      zustand: '4.5.7'
+      immer: '10.2.0'
+
 allowBuilds:
+  '@deepseek-ai/dsh-subprocess-local': false
   electron: true
   electron-winstaller: true
   esbuild: true
+  koffi: false
+  node-pty: false
 
 minimumReleaseAgeExclude:
   - '@playwright/test@1.65.2'
@@ -34,7 +44,8 @@ overrides:
   'browserslist@4': '4.28.7'
   'cross-spawn@7': '7.1.2'
   'fast-uri@3': '3.1.9'
-  'hono@4': '4.13.16'
+  'hono@4': '4.13.26'
+  'http-cache-semantics@4': '4.3.0'
   'ip-address@10': '10.7.4'
   'js-yaml@4': '4.3.2'
   'minimatch@11>brace-expansion': '5.0.12'

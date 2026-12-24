@@ -24,7 +24,7 @@ function observerConfigFor(log,originalObservation){
  fs.mkdirSync(parent,{recursive:true});
  if(fs.realpathSync(parent)!==parent)throw Error('product_entry_default_symlink_refused');
  const root=fs.mkdtempSync(path.join(parent,'process-observation-')),config=path.join(root,'config.json'),module=path.join(__dirname,'product-entry-process-observer.cjs');
- const originalEntry=originalObservation===undefined&&isOriginalProductEntryOutput(parent,process.cwd());
+ const originalEntry=isOriginalProductEntryOutput(parent,process.cwd(),originalObservation);
  const snapshot=originalObservation!==undefined&&path.relative(owned,parent).split(path.sep)[0]==='whole-upgrade-fresh-mixed-08'?{install_executable_snapshot:{scope:'fresh-mixed-one-minute-08',paths:['ffmpeg','ffprobe'].map(file=>path.join(process.cwd(),'.cache/ffmpeg',`${process.platform}-${process.arch}`,file))}}:originalEntry?{install_executable_snapshot:{scope:'original-product-entry',paths:['ffmpeg','ffprobe'].map(file=>path.join(process.cwd(),'.cache/ffmpeg',`${process.platform}-${process.arch}`,file+(process.platform==='win32'?'.exe':'')))}}:{};
  fs.writeFileSync(config,JSON.stringify({root,deadline_at:deadline,...snapshot,...(originalObservation===undefined?{}:{original_scenario_clock:originalObservation}),limits:{native:10000,render:128,controlled:256,bytes:128*1024*1024}}),{flag:'wx'});
  defaultScope={module,config,parent,references:0};

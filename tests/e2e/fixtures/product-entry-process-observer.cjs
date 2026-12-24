@@ -47,7 +47,9 @@ function install(configPath=process.env.ONEPIX_QUALITY_OBSERVER_CONFIG){
  if(config.install_executable_snapshot!==undefined){
   const option=config.install_executable_snapshot,repo=fs.realpathSync(process.cwd());
   const scoped=path.join(repo,'.superpowers/sdd/2026-09-07-creation-resource-integration/whole-upgrade-review-fix1/executions/fresh-mixed-one-minute-08'),ui=path.join(repo,'test-results/playwright/whole-upgrade-fresh-mixed-08');
-  const originalEntry=option?.scope==='original-product-entry'&&isOriginalProductEntryOutput(path.dirname(root),repo)&&/^process-observation-[A-Za-z0-9]{6}$/u.test(path.basename(root));
+  const clock=config.original_scenario_clock;
+  const activeClock=clock===undefined||(clock?.deadline_at===config.deadline_at&&clock.scenario_started_at<=Date.now()&&clock.deadline_at>Date.now());
+  const originalEntry=option?.scope==='original-product-entry'&&activeClock&&isOriginalProductEntryOutput(path.dirname(root),repo,clock)&&/^process-observation-[A-Za-z0-9]{6}$/u.test(path.basename(root));
   const originalMixed=option?.scope==='fresh-mixed-one-minute-08'&&(root===scoped||root.startsWith(ui+path.sep));
   const expected=['ffmpeg','ffprobe'].map(name=>path.join(repo,'.cache/ffmpeg',`${process.platform}-${process.arch}`,name+(originalEntry&&process.platform==='win32'?'.exe':'')));
   if(!option||Object.keys(option).sort().join(',')!=='paths,scope'||(!originalEntry&&!originalMixed)||!Array.isArray(option.paths)||option.paths.length!==2||option.paths.some((file,index)=>file!==expected[index]))throw Error('quality_executable_snapshot_scope');
@@ -61,7 +63,8 @@ function install(configPath=process.env.ONEPIX_QUALITY_OBSERVER_CONFIG){
   }
  }
  fs.mkdirSync(root,{recursive:true});const owner=`${process.pid}-${threads.threadId}`,journal=path.join(root,`originals-${owner}.jsonl`),pending=new Set(),live=new Map(),abortController=new AbortController();let sequence=0,finished=false,disposed=false;const listenerCleanups=new Set(),utilityPatches=new Map();
- const journalWriter=createOriginalJournal(journal,{owner_pid:process.pid,thread_id:threads.threadId});
+ const journalWriter=createOriginalJournal(journal,{owner_pid:process.pid,thread_id:threads.threadId},
+  config.install_executable_snapshot?.scope==='original-product-entry');
  // One immutable empty blob per actor, only inside the fresh original entry scope.
  let sharedEmpty;
  if(config.install_executable_snapshot?.scope==='original-product-entry'){

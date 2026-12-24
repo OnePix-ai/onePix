@@ -1,4 +1,4 @@
-import { Agent, Runner, type JsonSchemaDefinition } from "@openai/agents";
+import type { JsonSchemaDefinition } from "./model-bridge.js";
 import {
   agentCapabilityModelIdSchema,
   renderStyleAgentCatalogSnapshotSchema,
@@ -251,33 +251,12 @@ export class OpenAiAgentsRenderStyleAdapter {
     }
     try {
       const model = this.#modelProvider.getModel(this.#modelId);
-      const agent = new Agent({
-        handoffs: [],
-        inputGuardrails: [],
-        instructions: instructions(snapshot.data),
-        mcpServers: [],
-        model,
-        modelSettings: {
-          parallelToolCalls: false,
-          store: false,
-          temperature: 0,
-          toolChoice: "none",
-        },
-        name: "onePix render style proposal adapter",
-        outputGuardrails: [],
+      const result = await model.generateObject({
+        systemInstructions: instructions(snapshot.data),
+        input: `[USER_INSTRUCTION]\n${request.data.instruction}\n[/USER_INSTRUCTION]`,
         outputType: proposalOutputSchema,
-        tools: [],
+        signal: options.signal,
       });
-      const runner = new Runner({
-        modelProvider: this.#modelProvider,
-        traceIncludeSensitiveData: false,
-        tracingDisabled: true,
-      });
-      const result = await runner.run(
-        agent,
-        `[USER_INSTRUCTION]\n${request.data.instruction}\n[/USER_INSTRUCTION]`,
-        { maxTurns: 1, signal: options.signal },
-      );
       if (options.signal.aborted) throw abortError();
       const proposal = normalizeProposal(result.finalOutput);
       assertTrusted(proposal, snapshot.data);

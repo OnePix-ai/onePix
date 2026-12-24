@@ -1,10 +1,11 @@
 // @vitest-environment happy-dom
+import { pasteDraft } from "./composer-input.js";
 
 import { createHash } from "node:crypto";
 import { canonicalCreationValue } from "@onepix/application/canonical-creation-value";
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { agentCurrentSessionValueSchema, agentDocumentViewSchema, agentSessionViewSchema } from "@onepix/contracts";
 import type {
@@ -18,12 +19,14 @@ import type {
 } from "@onepix/contracts";
 import {
   defaultTaskCreationDraft,
+  resourceRefSchema,
   type ResourceRef,
   type TaskId,
 } from "@onepix/domain";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
+import { useProjectFileActions } from "../../src/renderer/src/features/projects/useProjectFileActions.js";
 import {
   NewTaskWorkspace,
   scopedOnePixApi,
@@ -271,6 +274,259 @@ async function switchToManualParameters(): Promise<HTMLButtonElement> {
 
 afterEach(() => cleanup());
 
+describe("manifest workspace", () => {
+  const selection = { display_title: "首集", locked: false, project_id: PROJECT_A };
+  const file = {
+    displayName: "A.mp4", mediaType: "video/mp4",
+    resource: resourceRefSchema.parse({
+      schema_version: 1, task_id: "task_" + "a".repeat(26), id: "res_" + "a".repeat(26), digest: "a".repeat(64),
+    }),
+  };
+  const json = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "制作清单 JSON" });
+  async function openManifest() {
+    const harness = apiHarness();
+    const submit = vi.fn<NonNullable<OnePixApi["task"]["productionManifest"]>>();
+    const task_id = "task_" + "b".repeat(26);
+    const prepare = vi.fn(async () => ({ task_id }));
+    Object.assign(harness.api.task, { productionManifest: submit, prepare });
+    let target: TaskFileReferenceTarget | undefined;
+    const ui = renderWorkspace(selection, {
+      api: harness.api, projects: PROJECTS.map(project => ({ ...project, availability: "available" })),
+      initialCreationSurface: "direct",
+      onFileReferenceTargetChange: value => { target = value; },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "清单" }));
+    await waitFor(() => expect(target?.kind === "direct" && target.importPurpose?.("video/mp4")).toBe("compose"));
+    if (target?.kind !== "direct") throw Error("Missing direct receiver");
+    prepare.mockClear();
+    return { ...ui, target, currentTarget: () => target, submit, prepare, task_id };
+  }
+
+  it("checks a fresh manifest after five minutes and waits for confirmation without replacing locked sources", async () => {
+    const { target, submit, prepare, task_id, props } = await openManifest();
+    await act(async () => target.receive(file));
+    const fresh = "task_" + "c".repeat(26);
+    prepare.mockResolvedValueOnce({ task_id }).mockResolvedValueOnce({ task_id: fresh });
+    submit.mockResolvedValueOnce({ status: "ready", ready: true, task_id, render_frames: 24 })
+      .mockResolvedValueOnce({ status: "ready", ready: true, task_id: fresh, render_frames: 48 })
+      .mockRejectedValueOnce(Error("start receipt lost"));
+    const time = Date.now();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(time);
+    try {
+      const start = screen.getByRole("button", { name: "开始制作" });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "预检清单" })));
+      expect(screen.getByText("预计输出 24 帧")).toBeDefined();
+      clock.mockReturnValue(time + 5 * 60_000);
+      await act(async () => fireEvent.click(start));
+      expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ action: "preflight", task_id: fresh }));
+      expect(screen.getByText("预计输出 48 帧")).toBeDefined();
+      expect(screen.getByText(/上次预检已过期/)).toBeDefined();
+      expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+      expect(screen.getByRole("combobox", { name: "项目" })).toHaveProperty("disabled", false);
+      await act(async () => fireEvent.click(start));
+      expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({
+        action: "start", task_id: fresh, input: JSON.parse(json().value),
+      }));
+      expect(JSON.parse(json().value).clips[0].video).toEqual(file.resource);
+      expect(props.onWorkspaceLocked).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(time + 10 * 60_000);
+      await act(async () => fireEvent.click(start));
+      expect(start).toHaveProperty("disabled", true);
+      expect(submit).toHaveBeenCalledTimes(3);
+    } finally { clock.mockRestore(); }
+  });
+
+  it("uses the renewed episode digest and ID together only after the user confirms", async () => {
+    const { currentTarget, prepare, submit, task_id } = await openManifest();
+    fireEvent.change(screen.getByRole("combobox", { name: "制作方式" }), { target: { value: "short-drama" } });
+    const target = currentTarget();
+    if (target?.kind !== "direct") throw Error("Missing direct receiver");
+    await act(async () => target.receive(file));
+    const fresh = "task_" + "c".repeat(26);
+    const digest = "d".repeat(64);
+    prepare.mockResolvedValueOnce({ task_id }).mockResolvedValueOnce({ task_id: fresh });
+    submit.mockResolvedValueOnce({ status: "ready", ready: true, task_id, preflight_digest: "b".repeat(64) })
+      .mockResolvedValueOnce({ status: "ready", ready: true, task_id: fresh, preflight_digest: digest })
+      .mockResolvedValueOnce({ status: "pending", task_id: fresh });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    try {
+      const start = screen.getByRole("button", { name: "开始制作" });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "预检清单" })));
+      clock.mockReturnValue(400_000);
+      await act(async () => fireEvent.click(start));
+      expect(submit.mock.calls.map(([request]) => request.action)).toEqual(["preflight", "preflight"]);
+      await act(async () => fireEvent.click(start));
+      expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ action: "start", task_id: fresh,
+        input: expect.objectContaining({ preflight_digest: digest }),
+      }));
+    } finally { clock.mockRestore(); }
+  });
+
+  it("does not start after a one-click preflight itself exceeds the prepared lifetime", async () => {
+    const { target, submit, prepare, task_id, props } = await openManifest();
+    await act(async () => target.receive(file));
+    const fresh = "task_" + "c".repeat(26);
+    prepare.mockResolvedValueOnce({ task_id }).mockResolvedValueOnce({ task_id: fresh });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(100_000);
+    try {
+      submit.mockImplementationOnce(async () => {
+        clock.mockReturnValue(400_000);
+        return { status: "ready", ready: true, task_id };
+      }).mockResolvedValueOnce({ status: "ready", ready: true, task_id: fresh });
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "开始制作" })));
+      expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ action: "preflight", task_id: fresh }));
+      expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+    } finally { clock.mockRestore(); }
+  });
+
+  it("prepares a new import for each selected file even when the previous receipt is discarded", async () => {
+    const { target, prepare } = await openManifest();
+    const first = "task_" + "c".repeat(26);
+    prepare.mockResolvedValueOnce({ task_id: first }).mockResolvedValueOnce({ task_id: file.resource.task_id });
+    const pending = deferred<Awaited<ReturnType<OnePixApi["project"]["referenceFile"]>>>();
+    const referenceFile = vi.fn<OnePixApi["project"]["referenceFile"]>().mockReturnValueOnce(pending.promise)
+      .mockResolvedValueOnce({ display_name: file.displayName, resource: file.resource });
+    const api = { referenceFile, previewFile: vi.fn(), referenceFileForAgent: vi.fn() };
+    const scope = { kind: "project" as const, project_id: PROJECT_A };
+    const actions = renderHook((name: string) => useProjectFileActions({
+      api, referenceTarget: target, available: true, revision: "1", scope,
+      node: { node_id: name, schema_version: 1, relative_path: name, label: name, media_type: "video/mp4",
+        expandable: false, kind: "file", size: 32 },
+    }), { initialProps: "old.mp4" });
+    await act(async () => actions.result.current.reference());
+    actions.rerender(file.displayName);
+    await act(async () => actions.result.current.reference());
+    await act(async () => pending.resolve({ display_name: "old.mp4", resource: { ...file.resource, task_id: first } }));
+    expect(referenceFile).toHaveBeenNthCalledWith(1, scope, "old.mp4", first, "compose");
+    expect(referenceFile).toHaveBeenNthCalledWith(2, scope, file.displayName, file.resource.task_id, "compose");
+    expect(JSON.parse(json().value).clips.map((v: { video: ResourceRef }) => v.video)).toEqual([file.resource]);
+  });
+
+  it("drops late file references after changing the production mode or editing its draft", async () => {
+    const { target, currentTarget } = await openManifest();
+    fireEvent.change(screen.getByRole("combobox", { name: "制作方式" }), { target: { value: "short-drama" } });
+    await act(async () => target.receive(file));
+    expect(JSON.parse(json().value).episodes[0].shots).toEqual([]);
+    const forOriginal = currentTarget();
+    if (forOriginal?.kind !== "direct") throw Error("Missing direct receiver");
+    const revised = json().value.replace('"series"', '"new"');
+    fireEvent.change(json(), { target: { value: revised } });
+    await act(async () => forOriginal.receive(file));
+    expect(json().value).toBe(revised);
+    expect(screen.queryByText(file.displayName)).toBeNull();
+  });
+
+  it("restores a manifest after switching to script or Agent, without carrying its review into another draft", async () => {
+    const { target, submit, task_id, rerenderSelection } = await openManifest();
+    await act(async () => target.receive(file));
+    const edited = json().value.replace('"duration_frames": 24', '"duration_frames": 42');
+    fireEvent.change(json(), { target: { value: edited } });
+    submit.mockResolvedValueOnce({ status: "ready", ready: true, task_id, render_frames: 42 });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "预检清单" })));
+    expect(screen.getByText("预计输出 42 帧")).toBeDefined();
+    fireEvent.click(screen.getByRole("button", { name: "文案" }));
+    fireEvent.click(screen.getByRole("button", { name: "清单" }));
+    expect(json().value).toBe(edited);
+    expect(screen.getAllByText(file.displayName)).toHaveLength(1);
+    expect(screen.queryByText("预计输出 42 帧")).toBeNull();
+    const mode = screen.getByRole("switch", { name: "手动参数" });
+    await act(async () => fireEvent.click(mode));
+    expect(screen.queryByRole("textbox", { name: "制作清单 JSON" })).toBeNull();
+    await act(async () => fireEvent.click(mode));
+    expect(json().value).toBe(edited);
+    expect(screen.getAllByText(file.displayName)).toHaveLength(1);
+    submit.mockResolvedValueOnce({ status: "failed", ready: false, task_id });
+    await act(async () => fireEvent.click(screen.getByRole("button", { name: "开始制作" })));
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ action: "preflight" }));
+    rerenderSelection({ ...selection, draftRevision: 1 });
+    fireEvent.click(screen.getByRole("button", { name: "清单" }));
+    expect(JSON.parse(json().value).clips).toEqual([]);
+    expect(screen.queryByText(file.displayName)).toBeNull();
+  });
+
+  it("isolates project and global drafts and ignores a late file from the old target", async () => {
+    const { target, rerenderSelection } = await openManifest();
+    await act(async () => target.receive(file));
+    expect(JSON.parse(json().value).clips).toHaveLength(1);
+    const edited = json().value.replace('"duration_frames": 24', '"duration_frames": 42');
+    fireEvent.change(json(), { target: { value: edited } });
+    rerenderSelection({ ...selection, project_id: PROJECT_B });
+    expect(screen.queryByText(file.displayName)).toBeNull();
+    expect(JSON.parse(json().value).clips).toEqual([]);
+    await act(async () => target.receive({ ...file, displayName: "late.mp4" }));
+    expect(screen.queryByText("late.mp4")).toBeNull();
+    fireEvent.change(json(), { target: { value: "B draft" } });
+    rerenderSelection({ display_title: "首集", locked: false });
+    expect(JSON.parse(json().value).clips).toEqual([]);
+    expect(screen.queryByText(file.displayName)).toBeNull();
+    rerenderSelection(selection);
+    expect(json().value).toBe(edited);
+    expect(screen.getAllByText(file.displayName)).toHaveLength(1);
+    rerenderSelection({ ...selection, project_id: PROJECT_B });
+    expect(json().value).toBe("B draft");
+  });
+
+  it("temporarily disables selection while querying without locking a draft", async () => {
+    const { submit, props } = await openManifest();
+    const pending = deferred<{ status: "ready" }>();
+    submit.mockReturnValueOnce(pending.promise);
+    fireEvent.change(screen.getByRole("combobox", { name: "制作方式" }), { target: { value: "episode-status" } });
+    fireEvent.click(screen.getByRole("button", { name: "查询进度" }));
+    await waitFor(() => expect(props.onActiveChange).toHaveBeenLastCalledWith(true));
+    expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+    expect(screen.getByRole("combobox", { name: "项目" })).toHaveProperty("disabled", true);
+    await act(async () => pending.resolve({ status: "ready" }));
+    expect(screen.getByRole("combobox", { name: "项目" })).toHaveProperty("disabled", false);
+    expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+    expect(props.onActiveChange).toHaveBeenLastCalledWith(false);
+  });
+
+  it("locks only when a validated production is actually submitted", async () => {
+    const { submit, target, props, task_id } = await openManifest();
+    await act(async () => target.receive(file));
+    const pending = deferred<{ status: "ready"; ready: true; task_id: string }>();
+    submit.mockReturnValueOnce(pending.promise);
+    fireEvent.click(screen.getByRole("button", { name: "预检清单" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+    await act(async () => pending.resolve({ status: "ready", ready: true, task_id }));
+    expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+    submit.mockResolvedValueOnce({ status: "pending" });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "开始制作" })); });
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ action: "start", task_id }));
+    expect(props.onWorkspaceLocked).toHaveBeenCalledTimes(1);
+  });
+
+  it("rechecks a renamed workspace and discards its old preflight before sending", async () => {
+    const { submit, target, props, task_id, rerenderSelection } = await openManifest();
+    await act(async () => target.receive(file));
+    submit.mockResolvedValueOnce({ status: "ready", ready: true, task_id, render_frames: 24 });
+    fireEvent.click(screen.getByRole("button", { name: "预检清单" }));
+    await screen.findByText("预计输出 24 帧");
+    rerenderSelection({ ...selection, display_title: "首集新版" });
+    expect(screen.queryByText("预计输出 24 帧")).toBeNull();
+    submit.mockResolvedValueOnce({ status: "failed", ready: false, task_id });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "开始制作" })); });
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({
+      action: "preflight", workspace: expect.objectContaining({ display_title: "首集新版" }),
+    }));
+    expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+  });
+
+  it("does not lock a replacement draft when an authorized start resumes after navigation", async () => {
+    const { submit, target, props, task_id, rerenderSelection } = await openManifest();
+    await act(async () => target.receive(file));
+    const pending = deferred<{ status: "ready"; ready: true; task_id: string }>();
+    submit.mockReturnValueOnce(pending.promise).mockResolvedValueOnce({ status: "pending" });
+    fireEvent.click(screen.getByRole("button", { name: "开始制作" }));
+    await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+    rerenderSelection({ ...selection, draftRevision: 2 });
+    await act(async () => pending.resolve({ status: "ready", ready: true, task_id }));
+    expect(submit).toHaveBeenLastCalledWith(expect.objectContaining({ action: "start", task_id }));
+    expect(props.onWorkspaceLocked).not.toHaveBeenCalled();
+  });
+});
+
 describe("NewTaskWorkspace", () => {
   it("publishes the visible durable composer receiver and displays the captured file there",async()=>{
     const harness=apiHarness();
@@ -455,7 +711,7 @@ describe("NewTaskWorkspace", () => {
     });
     const user = userEvent.setup();
     await waitFor(() => expect(target?.kind).toBe("agent"));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
       "制作一支春季新品短片",
     );
@@ -506,7 +762,7 @@ describe("NewTaskWorkspace", () => {
     }
 
     const user = userEvent.setup();
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "按项目简报制作短片",
     );
@@ -602,7 +858,7 @@ describe("NewTaskWorkspace", () => {
     });
 
     const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
-    expect((goal as HTMLTextAreaElement).value).toBe("");
+    expect(goal.textContent).toBe("");
     expect(screen.queryByRole("button", { name: "制作一支新品发布短片" })).toBeNull();
   });
 
@@ -662,7 +918,7 @@ describe("NewTaskWorkspace", () => {
     await waitFor(() => expect((screen.getByRole("switch", {
       name: "手动参数",
     }) as HTMLButtonElement).disabled).toBe(false));
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "本草稿创建的对话",
     );
@@ -760,7 +1016,7 @@ describe("NewTaskWorkspace", () => {
     const projects = PROJECTS.filter(({ project_id }) => project_id !== PROJECT_A);
     renderWorkspace(removed.newTask, { api: harness.api, projects });
     const user = userEvent.setup();
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "描述你想创作的内容" }),
       "继续创作已移除项目中的任务",
     );
@@ -813,7 +1069,7 @@ describe("NewTaskWorkspace", () => {
       project_id: PROJECT_B,
     }, { api: harness.api });
     const user = userEvent.setup();
-    await user.type(screen.getByRole("textbox", { name: "描述你想创作的内容" }), "恢复项目后继续创作");
+    await pasteDraft(screen.getByRole("textbox", { name: "描述你想创作的内容" }), "恢复项目后继续创作");
     const plan = screen.getByRole("button", { name: "开始" });
     expect(plan).toHaveProperty("disabled", true);
     expect(screen.getByRole("combobox", { name: "项目" })).toHaveProperty("value", PROJECT_B);
@@ -876,7 +1132,7 @@ describe("NewTaskWorkspace", () => {
     });
     const user = userEvent.setup();
     const goal = await screen.findByRole("textbox", { name: "描述你想创作的内容" });
-    await user.type(goal, "制作一支春季新品短片");
+    await pasteDraft(goal, "制作一支春季新品短片");
     await waitFor(() => expect(screen.getByRole("button", { name: "开始" }))
       .not.toHaveProperty("disabled", true));
     await user.click(screen.getByRole("button", { name: "开始" }));
@@ -924,7 +1180,7 @@ describe("NewTaskWorkspace", () => {
       within(planning).getByRole("option", { name: "Alternate planning model" })
         .getAttribute("value")!,
     );
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "制作一支春季新品短片",
     );
@@ -939,7 +1195,7 @@ describe("NewTaskWorkspace", () => {
     await user.click(await screen.findByRole("button", { name: "模型设置" }));
     const freshPlanning = await screen.findByRole("combobox", { name: /规划/ });
     expect((freshPlanning as HTMLSelectElement).selectedOptions[0]?.textContent).toBe("自动");
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "描述你想创作的内容" }),
       "重新填写目标也不能复用上一草稿的模型选择",
     );

@@ -2,9 +2,10 @@ import { canonicalCreationValue } from "@onepix/application";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { ProviderOperationError } from "@onepix/model-ports";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
+  AgentPlanningFailure,
   agentContextV2Schema,
   agentPlanRequestV2Schema,
   planningResearchResultSchema,
@@ -393,6 +394,62 @@ describe("planning research composition", () => {
   });
 });
 
+
+it.each(["budget", "cancel", "caller-timeout", "provider-timeout"] as const)(
+  "only attributes the research runner's own time limit to the task budget (%s)",
+  async mode => {
+    const original = context();
+    const request = agentPlanRequestV2Schema.parse({
+      agent_session_id: original.agent_session_id,
+      budget: { max_approval_points: 0, max_cost_microunits: 0, max_time_ms: 60_000, max_tool_calls: 1 },
+      capability_requirements: ["research.web"], constraints: {}, context_scopes: [],
+      goal: "Research a public source", pipeline: { id: "standard", version: "1.0.0" },
+      prompt_version: "1.0.0", schema_version: 2, skill_set_version: "1.0.0",
+      target_artifacts: [{ kind: "video", path: "agent/output.mp4" }],
+    });
+    const caller = new AbortController();
+    const budget = new AbortController();
+    const reason = new DOMException("original reason", mode === "cancel" ? "AbortError" : "TimeoutError");
+    const records: unknown[] = [];
+    const forbidden = async (): Promise<never> => { throw Error("No external work expected"); };
+    const research = new DesktopPlanningResearchPort({
+      recordFailure: record => records.push(record),
+      browser: { open: forbidden, read: forbidden, find: forbidden, follow: forbidden, close: forbidden },
+      search: { search: forbidden },
+    });
+    const capture = research.capture(request, ["exa"], {
+      assertActive() {},
+      researchDecisions: () => ({
+        async decide(_, { signal }) {
+          if (mode === "budget") budget.abort(reason);
+          if (mode === "cancel" || mode === "caller-timeout") caller.abort(reason);
+          signal.throwIfAborted();
+          throw reason;
+        },
+      }),
+    }, { kind: "global" }, async () => undefined)!;
+    const timer = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(budget.signal);
+    try {
+      const error: unknown = await research.run({
+        context: original, expected_model_digest: digest, request, research_decisions: capture.decisions,
+        research_connectors: ["exa"], validation: { context: original, expected_model_digest: digest, request },
+      }, { signal: caller.signal }).catch((failure: unknown) => failure);
+      expect(timer).toHaveBeenCalledWith(request.budget.max_time_ms);
+      if (mode === "budget") {
+        expect(error).toBeInstanceOf(AgentPlanningFailure);
+        expect(error).toMatchObject({
+          code: "over_budget", retryable: false,
+          diagnostic: { schema_version: 1, stage: "model_planning", reason: "task_budget_exhausted" },
+        });
+        expect(records).toEqual([expect.objectContaining({ kind: "guard", guard: "task_budget_exhausted" })]);
+      } else {
+        expect(error).toBe(reason);
+      }
+    } finally {
+      timer.mockRestore();
+    }
+  },
+);
 
 it("reports finite research failures while preserving the original error and excluding rejected content", async () => {
  const jwtLikePrivateText = "private_rejected_provider_content";

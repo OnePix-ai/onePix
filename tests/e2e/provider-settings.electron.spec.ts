@@ -223,6 +223,31 @@ async function providerDiagnostics(
   });
 }
 
+test("keeps the provider disclosure beside a wrapped long name in narrow settings", async ({}, testInfo) => {
+  const { app, page } = await launch(testInfo.outputPath("provider-wrap"), 1190, 780);
+  try {
+    await page.getByTestId("configuration-nav").getByRole("button", { name: "Settings", exact: true }).click();
+    const trigger = page.locator(".provider-row__trigger").filter({ hasText: "extended-provider-label-" });
+    await expect(trigger).toBeVisible();
+    for (const width of [1190, 390]) {
+      await page.setViewportSize({width, height: 780});
+      await expect.poll(async () => trigger.evaluate(button => {
+        const title = button.querySelector("strong")!.getBoundingClientRect();
+        const name = button.querySelector("small")!.getBoundingClientRect();
+        const arrow = button.querySelector("svg")!.getBoundingClientRect();
+        return {
+          besideTitle: arrow.left >= title.right && arrow.top < title.bottom && arrow.bottom > title.top,
+          nameFits: name.right <= arrow.left && button.scrollWidth <= button.clientWidth,
+        };
+      }), {timeout: 2000, message: `Provider disclosure at ${width}px`}).toEqual({
+        besideTitle: true, nameFits: true,
+      });
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 test("keeps all provider kinds in one safe inline settings flow", async ({}, testInfo) => {
   let app: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("provider-profile");

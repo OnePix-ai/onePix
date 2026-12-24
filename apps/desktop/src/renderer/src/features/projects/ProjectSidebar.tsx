@@ -1,3 +1,4 @@
+import { WorkspaceNavigation } from "@onepix/dsh-integration/client";
 import type {
   ProjectFolderSelectionV1,
   RendererProjectSummaryV1,
@@ -7,10 +8,8 @@ import type {
 import type { ProjectId, TaskSessionId } from "@onepix/domain";
 import {
   FolderPlus,
-  Plus,
   RefreshCw,
   RotateCcw,
-  Search,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 
@@ -19,7 +18,6 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import type {
   WorkspaceDestination,
 } from "../workspace/workspace-state.js";
-import { ConfigurationNavigation } from "./ConfigurationNavigation.js";
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
 import { ProjectTree, SidebarTaskActivityIcon, SidebarTaskIcon } from "./ProjectTree.js";
 import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
@@ -31,7 +29,6 @@ interface ProjectSidebarProps {
   readonly historyRefreshRevision?: number;
   readonly newTaskDisabled: boolean;
   readonly selectedEpisodeVersionIds?: readonly TaskSessionId[];
-  readonly settingsUpdateBadge?: string | undefined;
   readonly taskActivity?: ReturnType<typeof useSidebarTaskActivity>;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onNewTask: () => void;
@@ -49,7 +46,6 @@ export function ProjectSidebar({
   historyRefreshRevision = 0,
   newTaskDisabled,
   selectedEpisodeVersionIds,
-  settingsUpdateBadge,
   taskActivity,
   onNavigate,
   onCreateSimilar,
@@ -246,26 +242,10 @@ export function ProjectSidebar({
 
   return (
     <section className="project-sidebar" data-testid="project-sidebar">
-      <button
-        className="new-task-button"
-        disabled={newTaskDisabled}
-        onClick={onNewTask}
-        type="button"
+      <WorkspaceNavigation
+        newLabel={t("workspace.newTask")} disabled={newTaskDisabled} onNew={onNewTask}
+        searchLabel={t("workspace.task.search")} search={search} onSearch={setSearch}
       >
-        <Plus aria-hidden="true" size={16} />
-        {t("workspace.newTask")}
-      </button>
-      <label className="task-search-field">
-        <span className="sr-only">{t("workspace.task.search")}</span>
-        <Search aria-hidden="true" size={15} />
-        <input
-          aria-label={t("workspace.task.search")}
-          onChange={(event) => setSearch(event.currentTarget.value)}
-          placeholder={t("workspace.task.search")}
-          type="search"
-          value={search}
-        />
-      </label>
       <div className="project-section-heading">
         <span>{t("workspace.projects")}</span>
         <div className="project-section-actions">
@@ -375,11 +355,7 @@ export function ProjectSidebar({
         />
         </div>
       </div>
-      <ConfigurationNavigation
-        destination={destination}
-        onNavigate={onNavigate}
-        settingsUpdateBadge={settingsUpdateBadge}
-      />
+      </WorkspaceNavigation>
       {createOpen ? (
         <CreateProjectDialog
           api={api.project}

@@ -6,6 +6,7 @@ import { build as buildBundle } from "esbuild";
 import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
+import { reviewedBuildScripts } from "../support/workspace-builds.js";
 import {
   buildWorkflowProviderRendererContractBundle,
   externalizeWorkflowProviderThirdPartyImports,
@@ -50,6 +51,9 @@ describe("Workflow providers production package policy", () => {
     expect(inputs).toContain("packages/model-ports/src/provider/profile-id.ts");
     expect(inputs).toContain("packages/model-ports/src/provider/snapshot-id.ts");
     expect(inputs.some((path) => path.includes("node_modules"))).toBe(false);
+    expect(inputs).toContain("packages/dsh-integration/src/client/modules.ts");
+    expect(inputs).toContain("packages/dsh-integration/src/client/frame.tsx");
+    expect(inputs).toContain("packages/dsh-integration/src/client/composer.tsx");
     const forbiddenInputs = new Set([
       "packages/agent-contracts/src/creation-output-failure.ts",
       "packages/contracts/src/index.ts",
@@ -76,9 +80,21 @@ describe("Workflow providers production package policy", () => {
       output?.imports.filter(({ external }) => external).map(({ path }) => path),
     )].sort();
     expect(externalImports).toEqual([
+      "@deepseek-ai/cordis",
+      "@deepseek-ai/dsh-client-shortcuts/client",
+      "@deepseek-ai/dsh-client-store",
+      "@deepseek-ai/dsh-client-ui-conversation/client",
+      "@deepseek-ai/dsh-client-ui-layout/client",
+      "@deepseek-ai/dsh-client-ui-primitives/client",
+      "@deepseek-ai/dsh-client-ui-renderer/client",
+      "@deepseek-ai/dsh-client-ui-settings-general/client",
+      "@deepseek-ai/dsh-client-ui-sidebar/client",
+      "@deepseek-ai/dsh-client-ui-slots/client",
+      "@deepseek-ai/dsh-client-ui-theme/client",
       "lucide-react",
       "react",
       "react-dom",
+      "react-dom/client",
       "react/jsx-runtime",
       "zod",
     ]);
@@ -91,6 +107,7 @@ describe("Workflow providers production package policy", () => {
 
   it.each([
     "node:fs",
+    "@deepseek-ai/dsh-client-ui-unreviewed/client",
     "unreviewed-renderer-alias",
   ])("does not externalize the unreviewed bare specifier %s", async (specifier) => {
     await expect(buildBundle({
@@ -648,6 +665,22 @@ describe("Workflow providers production package policy", () => {
     )).not.toThrow();
   });
 
+  it("distinguishes the static POSIX ASCII table from workflow graph material", () => {
+    const check = (source: string) => assertNoWorkflowProviderPackageMaterial(
+      "out/renderer/assets/client.js", Buffer.from(source),
+    );
+    const table = "{ graph: `!-~`, print: ` -~` }";
+    expect(() => check(`let ascii = ${table}[value];`)).not.toThrow();
+    for (const source of [
+      `const data = ${table};`,
+      `const ascii = ${table}[profile.graph];`,
+      `const ascii = ${table}[value]; profile.graph`,
+      "const ascii = { graph: data, print: ` -~` }[value]",
+      "const ascii = { graph: `!-~`, print: ` -~`, extra: 0 }[value]",
+      "const ascii = { graph: `!-~`, print: ` ${data}-~` }[value]",
+    ]) expect(() => check(source)).toThrow(/Renderer workflow material/iu);
+  });
+
   it("fails closed only when an exhausted write budget reaches a property consumer", () => {
     const writes = Array.from(
       { length: 257 },
@@ -707,8 +740,8 @@ describe("Workflow providers production package policy", () => {
       "const value=profile['credential'+'_'+'ref']",
     ],
     [
-      "render-window remote workflow property",
-      "out/renderer/render-window/host.js",
+      "renderer asset remote workflow property",
+      "out/renderer/assets/preview.js",
       "const value=bundle.remote_workflow_ref",
     ],
   ])("rejects the verified Renderer bypass: %s", (_label, path, source) => {
@@ -800,11 +833,7 @@ describe("Workflow providers production package policy", () => {
       dependencies?: Record<string, string>;
     };
 
-    expect(Object.keys(workspace.allowBuilds ?? {}).sort()).toEqual([
-      "electron",
-      "electron-winstaller",
-      "esbuild",
-    ]);
-    expect(runtime.dependencies?.["@openai/agents"]).toBe("0.13.5");
+    expect(workspace.allowBuilds).toEqual(reviewedBuildScripts);
+    expect(runtime.dependencies).not.toHaveProperty("@openai/agents");
   });
 });

@@ -12,7 +12,7 @@ const buildVersion: string = typeof __ONEPIX_CLI_BUILD_VERSION__ === "string"
 
 export function cliCapabilities(
   input: Extract<CreationCliRequest, { command: "capabilities" }>["input"],
-  ports: { render: boolean; credentials: boolean },
+  ports: { render: boolean; credentials: boolean; search?: boolean },
 ) {
   const describe = (id: string, available: boolean) => ({
     id, version: "1.0.0", availability: available ? "ready" : "unavailable",
@@ -22,7 +22,7 @@ export function cliCapabilities(
     describe("host.render", ports.render),
     describe("host.credentials", ports.credentials),
     describe("host.browser-research", false),
-    describe("host.external-search", false),
+    describe("host.external-search", ports.search === true),
   ];
   const digest = createHash("sha256").update(JSON.stringify(catalog)).digest("hex");
   let offset = 0;

@@ -146,7 +146,11 @@ export const taskSourceSelectionsSchema = z.object({
     if(!value.knowledge.some(item=>sameResourceRevision(item,ref))||value.context_attachments!.slice(0,index).some(item=>sameResourceRevision(item,ref)))context.addIssue({code:"custom",path:["context_attachments",index],message:"Context attachments must be an exact unique subset of knowledge sources"});
   });
 });
+export const sessionPermissionSchema = z.enum(["read-only", "workspace-write", "auto", "full-access"]);
+export type SessionPermission = z.infer<typeof sessionPermissionSchema>;
 export const currentTaskAgentCompositionSchema = z.object({
+  permission_mode: sessionPermissionSchema.optional(),
+  execution_selection: z.literal("agent").optional(),
   schema_version: z.literal(3),
   source_selections: taskSourceSelectionsSchema,
   file_references: z.array(taskAgentFileReferenceSchema).max(16).refine(refs=>new Set(refs.map(ref=>ref.id)).size===refs.length,"Duplicate file references").optional(),

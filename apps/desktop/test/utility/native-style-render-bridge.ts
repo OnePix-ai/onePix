@@ -1,17 +1,13 @@
-import { isAbsolute, resolve } from "node:path";
+import { nativeStyleRuntime } from "../../../../tests/support/native-style-runtime.js";
+import { resolve } from "node:path";
 import { CompositeTemplateBundleLoader } from "@onepix/resources/node";
 import { StandaloneRenderHost } from "../../../../packages/node-engine/src/render.js";
 import { createRenderContentReader, type RenderContentReaderDependencies } from "../../../../packages/node-engine/src/internal/main/render-content-reader.js";
 
 /** Fresh production captures for tests that change the selected source layout. */
 export async function nativeStyleRenderBridge(options: RenderContentReaderDependencies & { readonly managedPlaneRoot: string; readonly lifecycle?: (event:{kind:string;request_id?:string})=>void }) {
-  const executablePath = process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE;
-  const assetsRoot = process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT;
-  if (!executablePath || !assetsRoot || !isAbsolute(executablePath) || !isAbsolute(assetsRoot)) {
-    throw Error("Style integration requires an existing Chromium executable and built render host assets");
-  }
   const host = new StandaloneRenderHost({
-    executablePath, assetsRoot,
+    documentRuntimeRoot: await nativeStyleRuntime(),
     templateLoader: new CompositeTemplateBundleLoader(resolve("resources"), options.managedPlaneRoot),
     content: createRenderContentReader(options),
     ...(options.lifecycle?{lifecycle:options.lifecycle}:{}),

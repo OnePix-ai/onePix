@@ -132,10 +132,11 @@ function MaterialChoices({api, currentProject, selected, onChange}: Omit<PickerP
         onChange([...selected, version]);
       }
     };
-    return <label key={id} title={`${name} · ${location} · v${version.revision}`}>
+    const detail = `${location} · ${t("materialLibrary.version")} ${version.revision}`;
+    return <label key={id} title={`${name} · ${detail}`}>
       <input type="checkbox" checked={checked.has(id)} onChange={toggle}
         disabled={!checked.has(id) && selected.length >= MAX_CREATION_ASSET_REFERENCES}/>
-      <span><strong>{name}</strong><small>{location} · v{version.revision}</small></span>
+      <span><strong>{name}</strong><small>{detail}</small></span>
       {kind && <small>{kind}</small>}
     </label>;
   };

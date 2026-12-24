@@ -1,32 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-const sdk = vi.hoisted(() => ({
-  agentConfigs: [] as Record<string, unknown>[],
-  finalOutput: undefined as unknown,
-  runCalls: [] as { agent: unknown; input: unknown; options: unknown }[],
-  runnerConfigs: [] as Record<string, unknown>[],
-}));
-
-vi.mock("@openai/agents", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@openai/agents")>();
-  class Agent {
-    constructor(config: Record<string, unknown>) {
-      sdk.agentConfigs.push(config);
-      Object.assign(this, config);
-    }
-  }
-  class Runner {
-    constructor(config: Record<string, unknown>) {
-      sdk.runnerConfigs.push(config);
-    }
-
-    async run(agent: unknown, input: unknown, options: unknown) {
-      sdk.runCalls.push({ agent, input, options });
-      return { finalOutput: sdk.finalOutput };
-    }
-  }
-  return { ...actual, Agent, Runner };
-});
+import { captureProposals } from "./proposal-fixture.js";
+const proposals = captureProposals();
 
 import type { PlanningResearchTurnV1 } from "@onepix/agent-contracts";
 import type { TextGenerationPort } from "@onepix/model-ports";
@@ -37,7 +12,7 @@ import {
 
 class NetworkProbe implements TextGenerationPort {
   async generate(): Promise<never> {
-    throw new Error("SDK mock must not reach the model port");
+    throw new Error("proposal fixture must not reach the model port");
   }
 }
 
@@ -60,15 +35,12 @@ const turn: PlanningResearchTurnV1 = {
 };
 
 beforeEach(() => {
-  sdk.agentConfigs.length = 0;
-  sdk.runCalls.length = 0;
-  sdk.runnerConfigs.length = 0;
-  sdk.finalOutput = undefined;
+  proposals.finalOutput = undefined;
 });
 
 describe("OpenAiPlanningResearchAdapter", () => {
-  it("returns one structured decision without SDK tool authority", async () => {
-    sdk.finalOutput = {
+  it("returns one structured decision without local tool authority", async () => {
+    proposals.finalOutput = {
       artifact_ids: [],
       schema_version: 1,
       summary: "Research is complete.",
@@ -87,28 +59,20 @@ describe("OpenAiPlanningResearchAdapter", () => {
     });
     const signal = new AbortController().signal;
 
-    await expect(adapter.decide(turn, { signal })).resolves.toEqual(sdk.finalOutput);
-    expect(sdk.agentConfigs[0]).toMatchObject({
-      handoffs: [],
-      mcpServers: [],
-      name: "onePix planning research",
-      tools: [],
-    });
-    expect(sdk.agentConfigs[0]?.instructions).toContain(
+    await expect(adapter.decide(turn, { signal })).resolves.toEqual(proposals.finalOutput);
+    expect(Object.keys(proposals.calls[0]!).sort()).toEqual(["input","model","outputType","signal","systemInstructions"]);
+    expect(proposals.calls[0]?.outputType).toMatchObject({type:"json_schema"});
+    expect(proposals.calls[0]?.systemInstructions).toContain(
       "[UNTRUSTED_RESEARCH_OBSERVATIONS]",
     );
-    expect(sdk.runnerConfigs[0]).toMatchObject({
-      traceIncludeSensitiveData: false,
-      tracingDisabled: true,
-    });
-    expect(sdk.runCalls).toEqual([expect.objectContaining({
+    expect(proposals.calls).toEqual([expect.objectContaining({
       input: "[USER_GOAL]\nResearch a current fact for a video.",
-      options: { maxTurns: 1, signal },
+      signal,
     })]);
   });
 
   it("replaces the model-supplied artifact digest with a deterministic digest", async () => {
-    sdk.finalOutput = {
+    proposals.finalOutput = {
       artifact: {
         artifact_id: "research.main",
         content: { claims: [{ text: "Verified fact" }] },

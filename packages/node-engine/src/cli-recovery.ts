@@ -1,4 +1,4 @@
-import { canonicalCreationValue } from "@onepix/application";
+import { canonicalCreationValue, frameCutInputSchema } from "@onepix/application";
 import { taskSessionCreationContinueRequestSchema, cloudTaskSummarySchema, type TaskSessionDetailViewV1 } from "@onepix/contracts";
 import type { PipelineRequestV1, TaskId } from "@onepix/domain";
 import type { createNodeCreationHost } from "./host.js";
@@ -85,7 +85,7 @@ export function localRunProgress(pipeline:string,status:string,
   if (!checkpoint) return;
   const publication=pipeline==="image-to-video" && status==="failed" &&
     checkpoint.completed_stage==="finalize" && checkpoint.next_stage===null;
-  const composition=pipeline==="creation.compose" && ["running","interrupted","pending"].includes(status);
+  const composition=pipeline==="creation.compose" && ["running","interrupted","pending","failed"].includes(status);
   if (!publication && !composition) return;
   return {
     execution_owner:owner, retry_generation:false, automatic_retry:false,
@@ -111,6 +111,12 @@ export async function localRunObservation(host:Host,task:TaskId,session:string,s
   if (!admission || admission.operation_id!==run.origin.operation_id || admission.task_session_id!==session ||
       admission.series_parent || admission.batch_parent || admission.batch_budget_owner ||
       "kind" in admission.request || admission.request.pipeline_id!==run.pipeline_id) return;
+  if (run.pipeline_id==="creation.compose" && run.status==="failed") {
+    if (run.error?.code!=="WORKFLOW_FAILED" || admission.source.kind!=="direct" ||
+      !frameCutInputSchema.safeParse(admission.request.input).success || !checkpoint.original_request ||
+      canonicalCreationValue(checkpoint.original_request)!==canonicalCreationValue(admission.request) ||
+      canonicalCreationValue(checkpoint.context.input)!==canonicalCreationValue(admission.request.input)) return;
+  }
   if (run.pipeline_id==="image-to-video" &&
       (!checkpoint.original_request || canonicalCreationValue(checkpoint.original_request)!==canonicalCreationValue(admission.request) ||
        canonicalCreationValue(checkpoint.context.input)===canonicalCreationValue(admission.request.input))) return;

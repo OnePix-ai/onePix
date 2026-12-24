@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { parse as parseYaml } from "yaml";
 
+import { assertWorkspaceAllowBuilds } from "./quality/repository/workspace-builds.mjs";
 import { scanDesktopWorkflowsProductionSources } from "./run-desktop-workflows-production-scan.mjs";
 
 const expectedUpdateMethods = Object.freeze([
@@ -13,11 +14,6 @@ const expectedUpdateMethods = Object.freeze([
   "get",
   "restartAndInstall",
   "subscribe",
-]);
-const expectedAllowBuilds = Object.freeze([
-  "electron",
-  "electron-winstaller",
-  "esbuild",
 ]);
 const updaterOwner = "apps/desktop/src/main/electron-update-adapter.ts";
 
@@ -74,7 +70,7 @@ export async function scanReleaseHardeningProductionSources(repositoryRoot, opti
     { path: paths.workflow, source: workflowSource },
   ], root);
   assertNoPythonRuntime(sourceFiles, root);
-  assertAllowBuilds(workspaceSource);
+  assertWorkspaceAllowBuilds(workspaceSource, "ReleaseHardening");
   validateWorkflow(parseYaml(workflowSource));
   return "pass";
 }
@@ -144,7 +140,13 @@ function assertNoReleaseSecretsInRendererOrPreload(files, repositoryRoot) {
 function assertNoPrivateSigningMaterial(files, repositoryRoot) {
   const privateMaterial = /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----|\bfile:[^\s"'`]+\.(?:p12|pfx|key)(?=["'`\s]|$)|["'`](?:file:)?(?:[A-Za-z]:[\\/]|[./~]|[A-Za-z0-9_@+-])[A-Za-z0-9_~./\\ @+-]*\.(?:p12|pfx|key)["'`]/iu;
   for (const file of files) {
-    if (privateMaterial.test(file.source)) {
+    // The owner-only application credential store is a runtime filename. Match
+    // just that declaration in its Main owner, never other key references.
+    const path = relative(repositoryRoot, file.path).split("\\").join("/");
+    const source = path === "apps/desktop/src/main/local-credential-storage.ts"
+      ? file.source.replace(/^  const file = createAtomicFileAdapter\(root, "credentials\.key", \{ ownerOnly: true \}\);$/mu, "")
+      : file.source;
+    if (privateMaterial.test(source)) {
       throw new Error(
         `ReleaseHardening private signing material entered source or package input: ${relative(repositoryRoot, file.path)}`,
       );
@@ -313,17 +315,6 @@ function assertNoPythonRuntime(files, repositoryRoot) {
         `ReleaseHardening Python production runtime detected: ${relative(repositoryRoot, file.path)}`,
       );
     }
-  }
-}
-
-function assertAllowBuilds(source) {
-  const value = parseYaml(source);
-  const entries = Object.entries(value?.allowBuilds ?? {})
-    .filter(([, enabled]) => enabled === true)
-    .map(([name]) => name)
-    .sort();
-  if (entries.join("\n") !== expectedAllowBuilds.join("\n")) {
-    throw new Error("ReleaseHardening workspace allowBuilds expanded beyond the reviewed set");
   }
 }
 

@@ -20,11 +20,10 @@ interface EntrypointInspection {
 
 const startupCreationCalls = new Set([
   "createMainWindow",
-  "createRenderWindowExecutor",
 ]);
 const startupCreationConstructors = new Set([
   "BrowserWindow",
-  "RenderWindowPool",
+  "StandaloneRenderHost",
 ]);
 
 export function electronViteChildArguments(

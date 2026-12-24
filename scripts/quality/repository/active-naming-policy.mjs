@@ -53,6 +53,9 @@ const APPROVED_OPAQUE_MILESTONE_MATCHES = Object.freeze(new Map([
       ["bM", "8VfEQdmSMqcImWeeRbHwZjBjIFki"].join(""),
       ["yM", "4KPDFBwas08BgEob6Jw"].join(""),
       ["gM", "6FBxavitj7KaDq"].join(""),
+      ["qM", "9BbEyacZcqIkP"].join(""),
+      ["gM", "3WhchDElcfyo1x53pAeiSYzGgjzfiXiCtkuQ"].join(""),
+      ["/M", "4YEgaLQTrkUw5H5r17Qni4bUVTlz8s"].join(""),
     ])),
   ],
   [
@@ -91,6 +94,33 @@ export function isApprovedOpaqueMilestoneMatch(path, match) {
   return APPROVED_OPAQUE_MILESTONE_MATCHES.get(path)?.has(match) ?? false;
 }
 
+// Some matches in DSH and native loader digests are only four characters long.
+// Scope these exceptions to their complete pinned lockfile resolutions.
+const REVIEWED_LOCKFILE_RESOLUTIONS = new Set([
+  "7kYdkHLChibeZaMIf97emtcgcM" + "5XbSeUpk2KMRsdCBJWB0NU074gSENezczWIRQ2cYBzaNnfEUwtJGXiVnjKqQ==",
+  "XpwB8W0w/MHqNGL30BEoqzaGRA0wYiVl+F+pVcEH2EvIy2sAfe46kw66vRA/m" + "7JtYuYGtdrvXRUz91FbVJ08Xw==",
+  "4LT7Hgx42F+5ZTJwf3wHASX/W/i75ZRwpKLi22Ebs8TFqM" + "7Z7xSv/mePAWIJAffbNqQ7qsOYpcCB8rEJWhKe3A==",
+  "azSNOM5duU5c1ZiwHRr18a5i9dPMUaRbTiYnQB/kUn19uz6JjyLoKHG2gIcbzoHcE+X7gM" + "9W+/V4bzH4jYzTMA==",
+].map(digest => `    resolution: {integrity: sha512-${digest}}`));
+
+function isReviewedContext(path, text, result) {
+  if (path === "pnpm-lock.yaml") {
+    const start = text.lastIndexOf("\n", result.index) + 1;
+    const end = text.indexOf("\n", result.index);
+    return REVIEWED_LOCKFILE_RESOLUTIONS.has(text.slice(start, end < 0 ? undefined : end).replace(/\r$/u, ""));
+  }
+  const before = text.slice(0, result.index);
+  const after = text.slice(result.index + result[0].length);
+  if (result[0] === ["-M", "4"].join("")) {
+    return /(?:^|["`/])MiniMax$/u.test(before) && /^["`)]/u.test(after);
+  }
+  if (path !== "skills/onepix-cli-dev/references/requests.md") return false;
+  return (result[0] === [" M", "4A"].join("") &&
+    before.endsWith("Qwen3-ASR excludes") && after.startsWith(".")) ||
+    (result[0] === ["/M", "4A"].join("") &&
+      before.endsWith("WAV/MP3") && after.startsWith(" files"));
+}
+
 export function findActiveMilestoneReferences(entries) {
   return entries.flatMap(({ path, text }) => {
     if (isHistoricalNamingPath(path)) return [];
@@ -99,6 +129,7 @@ export function findActiveMilestoneReferences(entries) {
       for (const candidate of candidates) {
         for (const result of candidate.matchAll(new RegExp(pattern.source, `${pattern.flags}g`))) {
           const match = result[0];
+          if (candidate !== path && isReviewedContext(path, candidate, result)) continue;
           if (!isApprovedOpaqueMilestoneMatch(path, match)) return [{ path, match }];
         }
       }

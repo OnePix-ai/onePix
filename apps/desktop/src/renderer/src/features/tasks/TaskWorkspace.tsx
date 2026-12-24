@@ -18,6 +18,7 @@ import {
   FileText,
   Images,
   ListVideo,
+  ListChecks,
   SlidersHorizontal,
   UserRound,
 } from "lucide-react";
@@ -37,6 +38,7 @@ import { BatchCreateForm } from "./BatchCreateForm.js";
 import { DigitalHumanForm } from "./DigitalHumanForm.js";
 import { ImageToVideoForm } from "./ImageToVideoForm.js";
 import { QuickCreateForm } from "./QuickCreateForm.js";
+import { ProductionManifestForm } from "./ProductionManifestForm.js";
 import {
   TaskActivity,
   type ActivityWarning,
@@ -64,7 +66,8 @@ interface TaskWorkspaceProps {
   readonly initialCreationSurface?: "agent" | "direct";
   readonly initialManualDraft?: ManualTaskCreationDraftV1;
   readonly initialStyleRef?: import("@onepix/domain").StyleRevisionRef;
-  readonly onActiveChange?: (active: boolean) => void;
+  readonly onActiveChange?: (active: boolean, manifestBusy?: boolean) => void;
+  readonly onManifestStart?: () => void;
   readonly onDirectStartFailed?: () => void;
   readonly onDirectStarted?: () => void;
   readonly onFileReferenceTargetChange?: ((
@@ -111,6 +114,7 @@ export function TaskWorkspace({
   initialManualDraft,
   initialStyleRef,
   onActiveChange,
+  onManifestStart,
   onDirectStartFailed,
   onDirectStarted,
   onFileReferenceTargetChange,
@@ -153,17 +157,24 @@ export function TaskWorkspace({
     initialCreationSurface,
   );
   const [creationKind, setCreationKind] = useState<
-    "assets" | "avatar" | "batch" | "motion" | "script" | "transfer"
+    "assets" | "avatar" | "batch" | "motion" | "script" | "transfer" | "manifest"
   >(initialTaskDraft === undefined || initialTaskDraft.kind === "agent"
     ? "script"
     : initialTaskDraft.kind);
   const [localMotionVideo, setLocalMotionVideo] = useState(false);
+  const [manifestBusy, setManifestBusy] = useState(false);
+  const [manifestTarget, setManifestTarget] = useState<TaskFileReferenceTarget>();
   const [taskCreationDefaults, setTaskCreationDefaults] =
     useState<TaskCreationDefaultsV1>();
   const [prepareCycle, setPrepareCycle] = useState(0);
   const [preparedTaskId, setPreparedTaskId] = useState<TaskId>();
-  const [directFileReference, setDirectFileReference] =
-    useState<DirectFileReferenceValue>();
+  const [directFile, setDirectFile] = useState<{
+    projectId: TaskWorkspaceSelectionV1["project_id"];
+    reference: DirectFileReferenceValue;
+  }>();
+  // A newly mounted form reads its initial reference before effects clean up
+  // the previous receiver. Never offer another project's reference to it.
+  const directFileReference = directFile?.projectId === agentWorkspace.project_id ? directFile?.reference : undefined;
   const [agentDocument, setAgentDocument] = useState<AgentDocumentViewV1>();
   const activityRef = useRef<TaskActivityState | undefined>(undefined);
   const batchActivityRef = useRef<BatchActivityState | undefined>(undefined);
@@ -179,10 +190,14 @@ export function TaskWorkspace({
 
   useEffect(() => {
     setPreparedTaskId(undefined);
-    setDirectFileReference(undefined);
   }, [creationKind, creationSurface]);
 
+  useEffect(() => {
+    setDirectFile(undefined);
+  }, [creationKind, creationSurface, agentWorkspace.project_id]);
+
   const selectCreationKind = useCallback((kind: typeof creationKind): void => {
+    setDirectFile(undefined);
     setTaskCreationDefaults(undefined);
     setCreationKind(kind);
   }, []);
@@ -615,7 +630,7 @@ export function TaskWorkspace({
       "failed",
     ].includes(batchActivity.phase)
   );
-  const active = taskActive || batchActive || agentActive || durableAgentActive;
+  const active = taskActive || batchActive || agentActive || durableAgentActive || manifestBusy;
   const agentFileReferencesAvailable = durableAgentComposer === undefined;
   const agentExecutionActive = (
     ownerRef.current?.kind === "task" && activity !== undefined
@@ -657,12 +672,16 @@ export function TaskWorkspace({
       if (generation === fileTargetGeneration.current) setAgentDocument(document);
     };
     const receiveDirect = (reference: DirectFileReferenceValue): void => {
-      if (generation === fileTargetGeneration.current) setDirectFileReference(reference);
+      if (generation === fileTargetGeneration.current) {
+        setDirectFile({ projectId: agentWorkspace.project_id, reference });
+      }
     };
     const target: TaskFileReferenceTarget | undefined = active
       ? undefined
       : creationSurface === "agent"
       ? agentFileReferencesAvailable?{ kind: "agent", receive: receiveAgent, planning: { workspace: agentWorkspace } }:durableAgentFileReferenceTarget
+      : creationKind === "manifest"
+      ? manifestTarget
       : preparedTaskId === undefined
       ? undefined
       : {
@@ -692,10 +711,10 @@ export function TaskWorkspace({
         onFileReferenceTargetChange(undefined);
       }
     };
-  }, [active, assetAnalysisSelection, agentFileReferencesAvailable, durableAgentFileReferenceTarget, agentWorkspace, creationKind, creationSurface, orderedMotion, localMotionVideo, videoSelection, onFileReferenceTargetChange, preparedTaskId]);
+  }, [active, assetAnalysisSelection, agentFileReferencesAvailable, durableAgentFileReferenceTarget, agentWorkspace, creationKind, creationSurface, manifestTarget, orderedMotion, localMotionVideo, videoSelection, onFileReferenceTargetChange, preparedTaskId]);
   useEffect(() => {
-    onActiveChange?.(active);
-  }, [active, onActiveChange]);
+    onActiveChange?.(active, manifestBusy);
+  }, [active, manifestBusy, onActiveChange]);
 
   useEffect(() => {
     onActiveChangeRef.current = onActiveChange;
@@ -751,7 +770,6 @@ export function TaskWorkspace({
       <div className="band-content task-content quick-create-flow">
         <div className="task-workspace-heading">
           <div className="task-heading-copy">
-            <p className="section-kicker">{t("tasks.kicker")}</p>
             <h2 id="tasks-heading">{t("tasks.heading")}</h2>
           </div>
           <div className="task-workspace-heading-actions">
@@ -857,9 +875,27 @@ export function TaskWorkspace({
                 <ListVideo aria-hidden="true" size={15} />
                 <span>{t("tasks.source.batch")}</span>
               </button>
+              {api.task.productionManifest && <button
+                aria-label={t("tasks.source.manifest")}
+                aria-pressed={creationKind === "manifest"}
+                disabled={active}
+                onClick={() => selectCreationKind("manifest")}
+                title={t("tasks.source.manifest")}
+                type="button"
+              >
+                <ListChecks aria-hidden="true" size={15} />
+                <span>{t("tasks.source.manifest")}</span>
+              </button>}
             </div>
           </>
         ) : null}
+        {api.task.productionManifest && (
+          <ProductionManifestForm workspace={agentWorkspace}
+            visible={creationSurface === "direct" && creationKind === "manifest"}
+            prepare={api.task.prepare} submit={api.task.productionManifest} disabled={!utilityReady}
+            onReferenceTargetChange={setManifestTarget} onBusyChange={setManifestBusy}
+            onStart={() => { if (mounted.current) onManifestStart?.(); }} />
+        )}
         {creationSurface === "agent" && durableAgentComposer !== undefined
           ? durableAgentComposer
           : creationSurface === "agent" ? (
@@ -889,7 +925,7 @@ export function TaskWorkspace({
             {...(agentWorkActivity === undefined ? {} : { workActivity: agentWorkActivity })}
             workspace={agentWorkspace}
           />
-        ) : creationKind === "script" ? (
+        ) : creationKind === "manifest" ? null : creationKind === "script" ? (
           <QuickCreateForm
             active={active}
             api={api}
@@ -1019,7 +1055,7 @@ export function TaskWorkspace({
             utilityReady={utilityReady}
           />
         )}
-        {creationSurface === "direct" ? directWorkActivity : null}
+        {creationSurface === "direct" && creationKind !== "manifest" ? directWorkActivity : null}
       </div>
     </section>
   );

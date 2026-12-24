@@ -2,6 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { assertWorkspaceAllowBuilds } from "./quality/repository/workspace-builds.mjs";
 import { scanHistoryWorkbenchProductionSources } from "./run-history-workbench-production-scan.mjs";
 
 const BATCH_METHODS = Object.freeze(["cancel", "start", "subscribe"]);
@@ -66,7 +67,7 @@ export async function scanBatchCreationProductionSources(repositoryRoot, options
     ...desktopProductionSources,
     ...packageProductionSources,
   ], root);
-  assertWorkspaceAllowBuilds(workspace);
+  assertWorkspaceAllowBuilds(workspace, "Batch Creation");
 
   const readFixtureSetting = options.readFixtureSetting ??
     await loadFixtureSetting(root);
@@ -195,20 +196,6 @@ function assertNoPythonRuntime(files, repositoryRoot) {
         `Batch Creation Python runtime reached production Batch sources: ${relative(repositoryRoot, file.path)}`,
       );
     }
-  }
-}
-
-function assertWorkspaceAllowBuilds(source) {
-  const allowBuilds = source.match(/allowBuilds:\n((?: {2}[^\n]+\n?)+)/u)?.[1];
-  if (allowBuilds === undefined) {
-    throw new Error("Batch Creation workspace allowBuilds is missing");
-  }
-  const entries = [...allowBuilds.matchAll(/^ {2}([^:]+):\s*true\s*$/gmu)]
-    .map((match) => match[1])
-    .sort();
-  const expected = ["electron", "electron-winstaller", "esbuild"].sort();
-  if (entries.join("\n") !== expected.join("\n")) {
-    throw new Error("Batch Creation workspace allowBuilds changed");
   }
 }
 

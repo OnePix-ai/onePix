@@ -1,22 +1,24 @@
 import { DraftImageTray, pasteMessageImages, uploadMessageImages, type DraftMessageImage } from "./MessageImages.js";
 import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
-import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
-import { creationAssetReferenceKey, type AssetVersionRefV1, DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
+import { ComposerAddMenu } from "./ComposerPopover.js";
+import { TaskComposer } from "./TaskComposer.js";
+import { creationDirection, creationAssetReferenceKey, type AssetVersionRefV1, DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
 import {projectTaskConversation} from "./task-conversation-turns.js";
 import {automaticPlanningClaim} from "./automatic-plan-handoff.js";
-import { conversationCapabilities } from "./creation-defaults.js";
-import { TaskCreationControls } from "./TaskCreationControls.js";
+import { conversationCapabilities, localCompositionScope } from "./creation-defaults.js";
 import { taskResearchAuthorization } from "./task-research-authorization.js";
 import { useTaskConfiguration } from "../../settings/useTaskConfiguration.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
+import { conversationPreferences } from "@onepix/contracts/settings";
+import type { SessionPermission } from "@onepix/domain";
+import { PermissionChoice } from "../settings/ConversationPreferences.js";
 import {applyInitialWorkspacePermissions} from "../workspace/initial-workspace-permissions.js";
 import {appendAgentFileReference,type TaskFileReferenceTarget} from "./task-file-reference.js";
 import type {TaskAgentFileReference} from "@onepix/domain";
 import type { TaskWorkspaceSelectionV1 } from "@onepix/contracts";
 import type { CreationResearchAuthorizationV1, CreationAuthorizationV1, TaskAgentCompositionV1, TaskSessionId, TaskSourceSelections } from "@onepix/domain";
-import { Play, Square } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import {hasTaskSessionPages, loadCompleteTaskSession} from "../../hooks/useTaskSession.js";
 
@@ -83,9 +85,7 @@ export function NewAgentTaskComposer({
   const { t } = useI18n();
   const [message, setMessage] = useState("");
   const [imageDrafts,setImageDrafts]=useState<DraftMessageImage[]>([]);
-  const [researchEnabled,setResearchEnabled]=useState(true);
   const taskConfiguration=useTaskConfiguration();
-  const [mode,setMode]=useState<"plan_review"|"interactive"|"direct">("plan_review");
   const [materials, setMaterials] = useState<AssetVersionRefV1[]>([]);
   const materialItems = useMaterialAttachments(api, materials);
   const [error, setError] = useState<string>();
@@ -93,6 +93,11 @@ export function NewAgentTaskComposer({
   const [pendingAttempt, setPendingAttempt] = useState<PendingAttempt>();
   const [activeAttempt, setActiveAttempt] = useState<ActiveAttempt>();
   const activeAttemptToken = useRef<object | undefined>(undefined);
+  const visibleWorkspace = useRef<TaskWorkspaceSelectionV1 | undefined>(undefined);
+  useLayoutEffect(() => {
+    visibleWorkspace.current = workspace;
+    return () => { visibleWorkspace.current = undefined; };
+  }, [workspace]);
   const [modelOverrides, setModelOverrides] = useState<AgentModelOverrides>();
   const [sourceSelections, setSourceSelections] = useState<TaskSourceSelections>({knowledge:[],skills:[],...(initialStyleRef?{style:{schema_version:1,preset:initialStyleRef}}:{})});
   useEffect(() => { if (initialStyleRef) setSourceSelections(current => ({...current,style:{schema_version:1,preset:initialStyleRef}})); }, [initialStyleRef]);
@@ -108,7 +113,13 @@ export function NewAgentTaskComposer({
   useEffect(()=>{onActiveChange?.(busy);},[busy,onActiveChange]);
   const settingsLocked = busy || pendingAttempt !== undefined;
   const availability = agent.availability?.available === true ? agent.availability : undefined;
-  const composition = buildTaskComposition(sourceSelections, modelOverrides,fileReferences.length?fileReferences:undefined);
+  const [selectedPermission,setPermission] = useState<SessionPermission>();
+  const prefs = conversationPreferences(taskConfiguration.snapshot);
+  const permission = selectedPermission === "auto" && !prefs.autoReview ? "workspace-write" : selectedPermission ?? prefs.permission;
+  const composition = {
+    ...buildTaskComposition(sourceSelections, modelOverrides,fileReferences.length?fileReferences:undefined),
+    ...(permission !== "workspace-write" ? { permission_mode:permission } : {}),
+  };
   useEffect(()=>{
     if(!onFileReferenceTargetChange)return;
     if(settingsLocked||!utilityReady||!api.project?.captureFileForCreation){onFileReferenceTargetChange(undefined);return;}
@@ -134,11 +145,22 @@ export function NewAgentTaskComposer({
     try {
       if(!pendingAttempt && !taskConfiguration.configuration)throw Error("Invalid task configuration");
       const budget=taskConfiguration.configuration!;
-      const researchAuthorization=!pendingAttempt&&researchEnabled?await taskResearchAuthorization(api.searchConnectors):undefined;
+      const direction = creationDirection(text);
+      const mode = direction.selection === "agent" ? "direct" : direction.selection;
+      const researchAuthorization = !pendingAttempt && !direction.offline
+        ? await taskResearchAuthorization(api.searchConnectors, taskConfiguration.snapshot) : undefined;
       attempt = pendingAttempt ?? {
-      composition,
+      composition: {...composition, ...(direction.selection === "agent" ? {execution_selection:"agent" as const} : {})},
       ...(researchAuthorization ? {researchAuthorization} : {}),
-      creationAuthorization: {schema_version:1,execution_policy:{mode},assets:{publish_global:true,read_project_ids:[],...(materials.length ? {references:materials} : {})},capabilities:conversationCapabilities(),analysis:{schema_version:1,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries}},
+      creationAuthorization: {
+        schema_version:1, execution_policy:{mode},
+        ...(direction.composeOnly ? localCompositionScope(materials) : {
+          assets:{publish_global:true,read_project_ids:[],...(materials.length ? {references:materials} : {})},
+          capabilities:conversationCapabilities(),
+          analysis:{schema_version:1 as const,modes:["vision","transcription","document","video"],limits:DEFAULT_CREATION_ANALYSIS_LIMITS},
+        }),
+        budget:{max_calls:budget.max_calls,max_tool_calls:budget.max_tool_calls,max_no_progress_retries:budget.max_no_progress_retries},
+      },
       createIdempotencyKey: newTaskSessionOperationId(),
       displayTitle: workspace.display_title,
       ...(workspacePermissions?.length?{workspacePermissions:structuredClone(workspacePermissions)}:{}),
@@ -194,12 +216,20 @@ export function NewAgentTaskComposer({
     }
     setCreating(false);
     setPendingAttempt(undefined);
-    if(recovered&&created.creation_readiness?.status!=="ready"){onCreated(created.task_session_id);return;}
+    // Navigation belongs to this composer, while the original send and its
+    // authorized plan may finish after the user opens another workspace.
+    const visible = visibleWorkspace.current;
+    const open = visible && visible.project_id === attempt.projectId && visible.output_policy === attempt.outputPolicy
+      ? onCreated : undefined;
+    if (recovered && created.creation_readiness?.status !== "ready") {
+      open?.(created.task_session_id);
+      return;
+    }
     const token = {};
     activeAttemptToken.current = token;
     const current = () => activeAttemptToken.current === token;
     setActiveAttempt({ revision: created.revision, taskSessionId: created.task_session_id });
-    onCreated(created.task_session_id);
+    open?.(created.task_session_id);
     try {
       const sentPage = await api.taskSession.send({
         expected_revision: created.revision,
@@ -220,7 +250,8 @@ export function NewAgentTaskComposer({
       const reply = freshEvents.findLast(event => event.payload.type === "assistant.reply");
       const readySequence = reply?.payload.type === "assistant.reply" && reply.payload.decision === "plan" ? reply.sequence : afterSequence;
       if (freshEvents.some(operationBlocksHandoff) || freshEvents.some(({ payload, sequence }) => sequence > readySequence && (payload.type === "assistant.failure" || payload.type === "creation.stage" && payload.status === "failed" || payload.type === "system.notice" && ["process_unavailable","creation_no_progress"].includes(payload.notice)))) return;
-      if (attempt.creationAuthorization.execution_policy.mode === "plan_review" && !isCreationResourceMaintenance(attempt.message)) {
+      const delegated = "execution_selection" in attempt.composition && attempt.composition.execution_selection === "agent";
+      if ((delegated || attempt.creationAuthorization.execution_policy.mode === "plan_review") && !isCreationResourceMaintenance(attempt.message)) {
         const claim = automaticPlanningClaim(api.taskSession, sent, { expectedTaskSessionId: created.task_session_id, afterSequence });
         if (claim) await claim.start();
       }
@@ -249,26 +280,27 @@ export function NewAgentTaskComposer({
     }
   };
 
-  const sendShortcut = useComposerSendShortcut(() => { void start(); }, canStart);
-
   return (
-    <div className="agent-composer new-agent-task-composer" role="group" aria-label={t("agent.composer.label")}>
-      <div className="agent-composer__body">
+    <TaskComposer
+      className="new-agent-task-composer"
+      label={t("agent.goal.label")}
+      disabled={busy}
+      readOnly={pendingAttempt !== undefined}
+      id="new-agent-task-message"
+      onChange={setMessage}
+      onPaste={event=>{if(!settingsLocked&&api.project?.importMessageImage)pasteMessageImages(event,files=>setImageDrafts(values=>[...values,...files].slice(0,8)));}}
+      canSend={canStart}
+      actionLabel={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}
+      running={activeAttempt !== undefined}
+      onSend={() => void start()}
+      onStop={() => void cancel()}
+      placeholder={t("agent.goal.placeholder")}
+      value={message}
+      header={<>
         {contextControls}
         <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
-        <label className="field-label" htmlFor="new-agent-task-message">
-          <textarea
-            aria-label={t("agent.goal.label")}
-            disabled={settingsLocked}
-            id="new-agent-task-message"
-            onChange={(event) => setMessage(event.currentTarget.value)}
-            onPaste={event=>{if(!settingsLocked&&api.project?.importMessageImage)pasteMessageImages(event,files=>setImageDrafts(values=>[...values,...files].slice(0,8)));}}
-            {...sendShortcut}
-            placeholder={t("agent.goal.placeholder")}
-            rows={4}
-            value={message}
-          />
-        </label>
+      </>}
+      attachments={<>
         <AgentComposerAttachments items={[...attachments.items, ...materialItems]} disabled={settingsLocked || importingContext}
           onRemove={ids => {
             if (materialItems.some(item => ids.includes(item.id))) {
@@ -280,8 +312,24 @@ export function NewAgentTaskComposer({
             fileReferencesRef.current = next;
             setFileReferences(next);
           }} />
+      </>}
+      footer={<>
+        {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
+        {agent.availability?.available === false ? (
+          <p className="inline-status" role="status">{agentUnavailableLabel(agent.availability, t)}</p>
+        ) : null}
+      </>}
+    >
+      <div className="agent-composer-toolbar agent-composer-toolbar--compact">
+        <ComposerAddMenu disabled={settingsLocked}>
+          <AgentMaterialPicker api={api} currentProject={workspace.project_id} selected={materials} disabled={settingsLocked} onChange={setMaterials}/>
+          <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}
+            onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
+            fileContext={api.project?{api:api.project,scope:fileScope,permissions:workspacePermissions,references:fileReferences,onAdd:reference=>{if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");const next=appendAgentFileReference(fileReferencesRef.current,reference);fileReferencesRef.current=next;setFileReferences(next);}}:undefined}/>
+        </ComposerAddMenu>
+        <PermissionChoice disabled={settingsLocked} value={permission} onChange={setPermission}/>
         {availability === undefined ? null : (
-          <AgentModelSettings
+          <AgentModelSettings compact
             providers={api.providers}
             onPlanningVerified={agent.refreshAvailability}
             availability={availability}
@@ -290,35 +338,8 @@ export function NewAgentTaskComposer({
             {...(modelOverrides === undefined ? {} : { modelOverrides })}
           />
         )}
-        {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
-        {agent.availability?.available === false ? (
-          <p className="inline-status" role="status">{agentUnavailableLabel(agent.availability, t)}</p>
-        ) : null}
       </div>
-      <div className="agent-planning-actions">
-        <div className="agent-composer-toolbar">
-          <TaskCreationControls mode={mode} research={researchEnabled} disabled={settingsLocked} onModeChange={setMode} onResearchChange={setResearchEnabled}/>
-          <AgentMaterialPicker api={api} currentProject={workspace.project_id} selected={materials} disabled={settingsLocked} onChange={setMaterials}/>
-          <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}
-            onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
-            fileContext={api.project?{api:api.project,scope:fileScope,permissions:workspacePermissions,references:fileReferences,onAdd:reference=>{if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");const next=appendAgentFileReference(fileReferencesRef.current,reference);fileReferencesRef.current=next;setFileReferences(next);}}:undefined}/>
-        </div>
-        <button
-          aria-label={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}
-          className={`agent-run-control ${activeAttempt === undefined
-            ? "action-button"
-            : "icon-button icon-button--danger"}`}
-          disabled={activeAttempt === undefined ? !canStart : false}
-          onClick={() => void (activeAttempt === undefined ? start() : cancel())}
-          title={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}
-          type="button"
-        >
-          {activeAttempt === undefined
-            ? <Play aria-hidden="true" fill="currentColor" size={15} />
-            : <Square aria-hidden="true" size={15} />}
-        </button>
-      </div>
-    </div>
+    </TaskComposer>
   );
 }
 

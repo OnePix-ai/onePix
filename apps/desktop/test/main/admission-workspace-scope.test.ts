@@ -91,8 +91,24 @@ it("restores a missing admission workspace with its authenticated selected desti
 
 it.each(["admission", "initialization"] as const)("verifies retained project source task bytes for %s with a selected global destination", async source => {
   const f = await fixture(source);
-  await expect(verifyCreationSourceTask(f.root, f.tasksRoot, f.sourceTask, signal)).resolves.toBeUndefined();
+  await expect(verifyCreationSourceTask(f.root, f.tasksRoot, f.sourceTask, signal)).resolves.toStrictEqual({
+    mediaType: "application/json",
+    size: f.sourceTask.byte_count,
+  });
   expect((await f.workspaces.load(taskId))?.output_policy).toBe(source === "initialization" ? "project" : "global");
+  expect((await f.owners.get(sessionId))?.scope).toEqual(scope);
+  await expect(verifyCreationSourceTask(f.root, f.tasksRoot, {
+    ...f.sourceTask, byte_count: f.sourceTask.byte_count + 1,
+  }, signal)).rejects.toThrow("source_adoption_resource_mismatch");
+});
+
+it.each(["admission", "initialization"] as const)("rejects a global source claim before reading retained %s project bytes", async source => {
+  const f = await fixture(source);
+  const resolve = vi.spyOn(TaskResourceStore.prototype, "resolve");
+  await expect(verifyCreationSourceTask(f.root, f.tasksRoot, {
+    ...f.sourceTask, scope: { kind: "global" },
+  }, signal)).rejects.toThrow("source_adoption_work_access_denied");
+  expect(resolve).not.toHaveBeenCalled();
 });
 
 it.each(["destination", "metadata-project", "workspace-project", "owner-task", "original-digest", "revoked"] as const)("rejects an admission source with mismatched %s evidence", async change => {

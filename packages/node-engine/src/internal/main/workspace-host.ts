@@ -334,14 +334,28 @@ export class WorkspaceHost {
 }
 
 export function applyWorkspaceTextPatch(text: string, edits: Extract<WorkspaceCommandV1, { operation: "patch" }>["edits"]): string {
+  // Patch offsets address the original JS string, unlike workspace.read byte offsets.
+  // Keep mixed-ending files literal and preserve CRLF conventions in Windows files.
+  const crlf = text.includes("\r\n") && !/(?<!\r)\n|\r(?!\n)/u.test(text);
+  const boundary = (index: number) => Number.isSafeInteger(index) && index >= 0 && index <= text.length &&
+    !(text[index - 1] === "\r" && text[index] === "\n") &&
+    !(text.charCodeAt(index) >= 0xdc00 && text.charCodeAt(index) <= 0xdfff);
   let cursor = 0;
+  let bytes = 0;
   const parts: string[] = [];
   for (const edit of edits) {
-    if (edit.start < cursor || edit.end < edit.start || edit.end > text.length) throw Error("workspace_patch_conflict");
-    parts.push(text.slice(cursor, edit.start), edit.text); cursor = edit.end;
+    if (edit.start < cursor || edit.end < edit.start || !boundary(edit.start) || !boundary(edit.end) || !edit.text.isWellFormed()) {
+      throw Error("workspace_patch_conflict");
+    }
+    const prefix = text.slice(cursor, edit.start);
+    const replacement = crlf ? edit.text.replace(/(?<!\r)\n/gu, "\r\n") : edit.text;
+    bytes += Buffer.byteLength(prefix) + Buffer.byteLength(replacement);
+    if (bytes > 262144) throw Error("workspace_byte_budget_exhausted");
+    parts.push(prefix, replacement);
+    cursor = edit.end;
   }
-  parts.push(text.slice(cursor));
-  const result = parts.join("");
-  if (Buffer.byteLength(result) > 262144) throw Error("workspace_byte_budget_exhausted");
-  return result;
+  const suffix = text.slice(cursor);
+  if (bytes + Buffer.byteLength(suffix) > 262144) throw Error("workspace_byte_budget_exhausted");
+  parts.push(suffix);
+  return parts.join("");
 }

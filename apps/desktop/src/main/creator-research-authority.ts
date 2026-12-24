@@ -1,3 +1,6 @@
+import { readResearchSettings } from "@onepix/node-engine/host";
+import { freezeResearchAuthorization } from "@onepix/contracts/settings";
+import { creationDirection, currentTaskComposition, type CreationResearchAuthorizationV1 } from "@onepix/domain";
 import { verifyCreationConversationAction } from "@onepix/agent-execution";
 import { createHash } from "node:crypto";
 import { creatorResearchRequestSchema } from "@onepix/contracts";
@@ -9,7 +12,7 @@ export const researchDigest=(value:unknown)=>createHash("sha256").update(canonic
 const same=(left:unknown,right:unknown)=>canonicalCreationValue(left)===canonicalCreationValue(right);
 /** Main reads original user and action evidence. No renderer/utility supplied scope or grant is trusted. */
 export class CreatorResearchAuthority {
- constructor(readonly root:string){}
+ constructor(readonly root:string,readonly configRoot?:string){}
  async resolve(raw:unknown,phase:"dispatch"|"lookup"){
   const request=creatorResearchRequestSchema.parse(raw),task=request.task_session_id;
   const sessions=new FileCreationSessionStore(this.root),journal=new FileCreationJournalStore(this.root);
@@ -54,10 +57,24 @@ export class CreatorResearchAuthority {
    if(cursor?.status!=="active"||cursor.continuation_id!==actionPayload.continuation_id||cursor.active_action?.event_id!==action.event_id||cursor.active_decision?.event_id!==decision.event_id)throw Error("research_action_inactive");
    if(current.session.phase!=="working"||current.session.current_stage!==action.stage||current.document.revision!==action.document_revision)throw Error("research_original_work_changed");
   }
+  // Bind live restrictions to this dispatch, never to the immutable owner or receipt key.
+  let budgetLimit:CreationResearchAuthorizationV1["budget"]|undefined;
+  if(phase==="dispatch"){
+   // Downloads and screenshots publish files through the research import host.
+   // This check also runs on each native commit revalidation, never on receipt lookup.
+   if((request.command.id==="browser.download"||request.command.id==="browser.screenshot")&&
+      currentTaskComposition(metadata.agent_composition)?.permission_mode==="read-only")throw Error("research_action_not_authorized");
+   const latest=events.findLast(event=>event.payload.type==="user.message");
+   const settings=this.configRoot?await readResearchSettings(this.configRoot):{};
+   const effective=freezeResearchAuthorization(settings,original.research_authorization.connectors,original.research_authorization);
+   if(!effective?.allowed_actions.includes(request.command.id)||
+      (latest?.payload.type==="user.message"&&creationDirection(latest.payload.text).offline))throw Error("research_action_not_authorized");
+   if(!same(effective.budget,original.research_authorization.budget))budgetLimit=effective.budget;
+  }
   const finalHead=await journal.readHead(task),finalState=await sessions.get(task);
   if(finalHead?.revision!==head?.revision||finalState?.revision!==current.revision)throw Error("research_authority_changed");
   const owner={kind,operation_id:original.operation_id,identity_digest};
-  return Object.freeze({request,owner,authorization:original.research_authorization,
+  return Object.freeze({request,owner,authorization:original.research_authorization,...(budgetLimit?{budgetLimit}:{}),
    grant_id:`research_grant_${researchDigest({task,owner})}`,operation_id:researchDigest({task,action:action.event_id,operation:actionPayload.operation_id}),
    input_digest:researchDigest({command:request.command,input:request.input,model_digest:pin.model.model_digest}),
    task_session_id:task,work_id:original.document.id,scope:original.scope,...(original.project_id?{project_id:original.project_id}:{}),

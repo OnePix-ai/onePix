@@ -1,3 +1,4 @@
+import { ManagementAction } from "@onepix/dsh-integration/client";
 import { useEffect, useState } from "react";
 import type { SettingsResourceAction, SettingsResourceValue } from "@onepix/contracts";
 import type { ResourceScope } from "@onepix/domain";
@@ -33,7 +34,7 @@ export function PendingSettingsEffect({api,scope,action,running,effectOperationI
     <p>{heading}</p>
     {receipt||status?.task_id?<details><summary>{t("resourceSettings.effectDetails")}</summary>{status?.task_id?<p>{status.task_id}</p>:null}{receipt?<p>{t("resourceSettings.effectReceipt",{operation:receipt.operation_id,revision:receipt.state_revision??0,result:"live" in receipt.result?`${receipt.result.validation}/${receipt.result.projection}`:"saved"})}</p>:null}</details>:null}
     {error?<p>{error}</p>:null}
-    {effectKind&&effectOperationId&&status?.phase!=="completed"&&!status?.cancelled?<button className="secondary-button library-control" type="button" onClick={()=>void cancel()}>{t("common.cancel")}</button>:null}
-    {recovered?status?.cancelled?<button className="secondary-button library-control" type="button" disabled={running} onClick={onRetry}>{t("resourceSettings.startNewEffect")}</button>:null:status?.phase!=="completed"?<button className="secondary-button library-control" type="button" disabled={running||status?.cancelled} onClick={onRetry}>{t("resourceSettings.retry")}</button>:null}
+    {effectKind&&effectOperationId&&status?.phase!=="completed"&&!status?.cancelled?<ManagementAction className="library-control" type="button" onClick={()=>void cancel()}>{t("common.cancel")}</ManagementAction>:null}
+    {recovered?status?.cancelled?<ManagementAction className="library-control" type="button" disabled={running} onClick={onRetry}>{t("resourceSettings.startNewEffect")}</ManagementAction>:null:status?.phase!=="completed"?<ManagementAction className="library-control" type="button" disabled={running||status?.cancelled} onClick={onRetry}>{t("resourceSettings.retry")}</ManagementAction>:null}
   </div>;
 }

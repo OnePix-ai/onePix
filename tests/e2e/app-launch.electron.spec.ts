@@ -153,6 +153,9 @@ async function expectSecureLaunch(
   await expect(page).toHaveTitle("onePix / 一素");
   expect(page.url()).toBe(trustedAppUrl);
   await expect(page.locator('main[data-onepix-workbench="ready"]')).toBeVisible();
+  await expect.poll(() => electronApp.evaluate(({ BrowserWindow }) =>
+    BrowserWindow.getAllWindows()[0]?.getTitle(),
+  )).toBe("onePix / 一素");
   await useEnglish(page);
 
   const sandbox = await page.evaluate(() => {

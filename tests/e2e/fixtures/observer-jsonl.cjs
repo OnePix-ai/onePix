@@ -3,11 +3,55 @@ const fs=require('node:fs'),path=require('node:path'),{gzipSync,gunzipSync}=requ
 const LIMIT=32768,hash=bytes=>createHash('sha256').update(bytes).digest('hex'),empty=()=>createHash('sha256');
 const manifestPath=file=>file+'.manifest.json',chunkPath=(file,index)=>file+`.chunk-${String(index).padStart(6,'0')}.gz`;
 function atomic(file,bytes){const pending=file+'.tmp';fs.writeFileSync(pending,bytes,{flag:'wx'});fs.renameSync(pending,file);}
-function createOriginalJournal(file,identity){
+// In the instrumented desktop cases, replacing two files for every child
+// event blocks the very lease timer the test observes. Keep just the current
+// chunk and manifest open. Both are still written synchronously on every
+// event, with the same checksums. A torn pair cannot pass the reader below.
+function activeFile(){
+ let name,fd,version;
+ function close(){
+  if(fd===undefined)return;
+  const old=fd;fd=undefined;fs.closeSync(old);
+  // Windows may publish final write timestamps only after the last close.
+  // Only refresh them for the same file. verify() checks its actual bytes.
+  if(process.platform==='win32'&&version){
+   const stat=fs.lstatSync(name,{bigint:true});
+   check(stat,['dev','ino','size']);
+   version=stat;
+  }
+ }
+ function check(stat,fields=['dev','ino','size','mtimeNs','ctimeNs']){
+  if(!stat.isFile()||stat.nlink!==1n||fields.some(k=>stat[k]!==version[k]))
+   throw Error('observer_journal_active_file_changed');
+ }
+ function write(next,contents){
+  const bytes=Buffer.isBuffer(contents)?contents:Buffer.from(contents);
+  if(name!==next){
+   close();
+   name=next;
+   version=undefined;
+   fd=fs.openSync(name,'wx+',0o600);
+   version=fs.fstatSync(fd,{bigint:true});
+  }else{
+   check(fs.lstatSync(name,{bigint:true}));
+   if(fd===undefined)fd=fs.openSync(name,fs.constants.O_RDWR|(fs.constants.O_NOFOLLOW??0));
+   check(fs.fstatSync(fd,{bigint:true}));
+  }
+  if(fs.writeSync(fd,bytes,0,bytes.length,0)!==bytes.length)throw Error('observer_journal_partial_write');
+  if(version.size>BigInt(bytes.length))fs.ftruncateSync(fd,bytes.length);
+  version=fs.fstatSync(fd,{bigint:true});
+ }
+ return {write,close};
+}
+function createOriginalJournal(file,identity,reuse=false){
  if(fs.existsSync(file)||fs.existsSync(manifestPath(file)))throw Error('observer_journal_already_exists');
  let count=0,totalRaw=0,rawHash=empty(),sealedHash=empty(),sealedBytes=0,chunks=[],current=Buffer.alloc(0),failed;
  const base={schema_version:1,encoding:'gzip-jsonl-chunks-v1',chunk_limit:LIMIT,...identity};
- atomic(manifestPath(file),JSON.stringify({...base,count:0,raw_bytes:0,stored_bytes:0,raw_sha256:hash(current),stored_sha256:hash(current),chunks:[]})+'\n');
+ const tail=reuse?activeFile():undefined,manifest=reuse?activeFile():undefined;
+ const writeTail=tail?.write??atomic,writeManifest=manifest?.write??atomic;
+ function close(){try{tail?.close();}finally{manifest?.close();}}
+ try{writeManifest(manifestPath(file),JSON.stringify({...base,count:0,raw_bytes:0,stored_bytes:0,raw_sha256:hash(current),stored_sha256:hash(current),chunks:[]})+'\n');}
+ catch(error){close();throw error;}
  return {append(value){
   if(failed)throw Error('observer_journal_writer_failed');
   try{
@@ -16,13 +60,25 @@ function createOriginalJournal(file,identity){
    if(current.length&&current.length+raw.length>LIMIT){const previous=chunks.at(-1),stored=fs.readFileSync(chunkPath(file,previous.index));if(hash(stored)!==previous.stored_sha256)throw Error('observer_journal_sealed_prefix_changed');sealedHash.update(stored);sealedBytes+=stored.length;current=Buffer.alloc(0);}
    const index=current.length?chunks.length-1:chunks.length,first=current.length?chunks[index].first_sequence:count;
    current=Buffer.concat([current,raw]);const stored=gzipSync(current),nextHash=rawHash.copy().update(raw);
-   atomic(chunkPath(file,index),stored);
+   writeTail(chunkPath(file,index),stored);
    const entry={index,first_sequence:first,last_sequence:count,count:count-first+1,raw_bytes:current.length,stored_bytes:stored.length,raw_sha256:hash(current),stored_sha256:hash(stored)};
    const next=[...chunks];next[index]=entry;
-   atomic(manifestPath(file),JSON.stringify({...base,count:count+1,raw_bytes:totalRaw+raw.length,stored_bytes:sealedBytes+stored.length,raw_sha256:nextHash.copy().digest('hex'),stored_sha256:sealedHash.copy().update(stored).digest('hex'),chunks:next})+'\n');
+   writeManifest(manifestPath(file),JSON.stringify({...base,count:count+1,raw_bytes:totalRaw+raw.length,stored_bytes:sealedBytes+stored.length,raw_sha256:nextHash.copy().digest('hex'),stored_sha256:sealedHash.copy().update(stored).digest('hex'),chunks:next})+'\n');
    chunks=next;rawHash=nextHash;totalRaw+=raw.length;count++;
-  }catch(error){failed=error;throw error;}
- },verify(){if(failed)throw Error('observer_journal_writer_failed');return readOriginalJournal(file);}};
+  }catch(error){failed=error;close();throw error;}
+ },verify(){
+   close();
+   if(failed)throw Error('observer_journal_writer_failed');
+   try{
+    const result=readOriginalJournal(file),m=result.manifest;
+    // Even a complete, self-consistent earlier snapshot must not be accepted
+    // as proof that the observer retained everything it actually recorded.
+    if(result.encoding!==base.encoding||m.owner_pid!==identity.owner_pid||m.thread_id!==identity.thread_id||
+       m.count!==count||m.raw_bytes!==totalRaw||m.raw_sha256!==rawHash.copy().digest('hex')||
+       JSON.stringify(m.chunks)!==JSON.stringify(chunks))throw Error('observer_journal_writer_mismatch');
+    return result;
+   }catch(error){failed=error;throw error;}
+ }};
 }
 function validateRows(bytes,identity,start){
  const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);if(text&&!text.endsWith('\n'))throw Error('observer_journal_truncated');const rows=text?text.slice(0,-1).split('\n').map(line=>JSON.parse(line)):[];

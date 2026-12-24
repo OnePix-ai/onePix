@@ -1,3 +1,4 @@
+import { ManagementAction } from "@onepix/dsh-integration/client";
 import { Plus, Settings2, Trash2 } from "lucide-react";
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -83,8 +84,7 @@ export function ProviderModelList({
       <div className="provider-models__heading">
         <span className="provider-models__label" id={id}>{t("providers.models")}</span>
         {editable ? (
-          <button
-            className="secondary-button"
+          <ManagementAction
             disabled={disabled || !canAdd}
             onClick={() => {
               const next = { key: `${id}-model-${nextKey.current++}`, modelId: "" };
@@ -94,7 +94,7 @@ export function ProviderModelList({
             type="button"
           >
             <Plus aria-hidden="true" size={16} /> {t("providers.addModel")}
-          </button>
+          </ManagementAction>
         ) : null}
       </div>
       {rows.length === 0 ? (
@@ -311,8 +311,8 @@ function ProviderModelSettingsDialog({ choices, editable, disabled, row, rows, r
       />}
       {invalid ? <small className="error-text" role="alert">{t(!validId ? "providers.error.modelList" : "providers.error.editableField")}</small> : null}
       <div className="compact-dialog-actions">
-        <button className="secondary-button" onClick={onCancel} type="button">{t("common.cancel")}</button>
-        <button className="action-button" disabled={disabled || invalid} type="submit">{t("providers.modelSettingsApply")}</button>
+        <ManagementAction onClick={onCancel} type="button">{t("common.cancel")}</ManagementAction>
+        <ManagementAction primary disabled={disabled || invalid} type="submit">{t("providers.modelSettingsApply")}</ManagementAction>
       </div>
     </form>
   </dialog>, document.body);

@@ -3,7 +3,7 @@ import {tmpdir} from "node:os";
 import {join,resolve} from "node:path";
 import {afterEach,expect,it} from "vitest";
 import {DefaultTaskCoordinator,type TaskStore} from "@onepix/application";
-import {FsEventStore,FsTaskStore} from "@onepix/persistence";
+import {FsCheckpointStore,FsEventStore,FsTaskStore} from "@onepix/persistence";
 import type {TaskEventRecordV1,TaskRunV1} from "@onepix/domain";
 import {OwnedTaskCoordinator} from "../src/owned-task-coordinator.js";
 import {NativeExecutionOwnership} from "../src/execution-ownership.js";
@@ -19,6 +19,10 @@ it.each(["authorized","declined at commit","changed bytes"] as const)("interrupt
  const run:TaskRunV1={schema_version:1,task_id:taskId,pipeline_id:"creation.compose",pipeline_version:"1.0.0",provider_invocation_scope:"agent-interactive",
   status:"running",created_at:at,updated_at:at,origin:{kind:"creation",operation_id:"compose-original",task_session_id:`task_session_${"s".repeat(26)}`}};
  await tasks.saveRun(run);
+ const checkpoints=new FsCheckpointStore(directory);
+ await checkpoints.save({schema_version:1,task_id:taskId,pipeline_id:run.pipeline_id,pipeline_version:run.pipeline_version,
+  request_sha256:"b".repeat(64),completed_stage:"setup_environment",next_stage:"post_production",
+  context:{},external_task_refs:{},updated_at:at});
  let lease=false,checks=0;
  const unexpected=()=>{throw Error("must not dispatch or stop a worker");};
  const coordinator=new OwnedTaskCoordinator({tasks,clock:{now:()=>new Date(now)},
@@ -28,6 +32,12 @@ it.each(["authorized","declined at commit","changed bytes"] as const)("interrupt
  });
  const interrupt=coordinator.interruptAbandoned(taskId,async(original,active)=>{
   expect(lease).toBe(true);expect(active.aborted).toBe(false);expect(original).toEqual(run);
+  // The real composition admission rereads its checkpoint even inside the
+  // guarded replacement of run.json. Both stores serialize by task ID.
+  const proof = await Promise.race([checkpoints.load(taskId),new Promise<never>((_,reject)=>{
+   setTimeout(()=>reject(Error("recovery_checkpoint_deadlock")),1500).unref();
+  })]);
+  expect(proof?.next_stage).toBe("post_production");
   if(++checks===2&&mode==="changed bytes")await writeFile(join(directory,taskId,"run.json"),JSON.stringify({...run,updated_at:now}));
   return mode!=="declined at commit"||checks===1;
  },new AbortController().signal);

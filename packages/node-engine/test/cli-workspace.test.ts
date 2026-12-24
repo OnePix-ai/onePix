@@ -264,7 +264,7 @@ it("binds 45 inputs in order and retries only busy tasks without losing successf
         return stage(signal);
       }
     }}}};
-  const commands=createCliWorkspace({host,files:{statRelative:async({relative_path}:{relative_path:string})=>({node:{node_id:relative_path,kind:"file"},sha256:"a".repeat(64)}),
+  const commands=createCliWorkspace({host,isEpisodeBatch:async()=>false,files:{statRelative:async({relative_path}:{relative_path:string})=>({node:{node_id:relative_path,kind:"file"},sha256:"a".repeat(64)}),
     reference:async({node_id}:{node_id:string})=>({name:node_id})}} as unknown as CliWorkspaceDependencies);
   const items=Array.from({length:45},(_,i)=>({key:"ref-"+i,request:{schema_version:1 as const,kind:"pipeline" as const,scope:{kind:"project" as const,project_id:projectId},workspace,task_id:"task_"+String(i).padStart(26,"0"),relative_path:i===44?"changed.png":i+".png",...(i===44?{expected_sha256:"b".repeat(64)}:{})}}));
   const execute=async(batch:typeof items)=>commands.execute({command:"file-references",input:{schema_version:1,items:batch}},new AbortController().signal);

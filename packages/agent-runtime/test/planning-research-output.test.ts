@@ -13,7 +13,7 @@ class Port implements TextGenerationPort {
 }
 function adapter(port:Port){return new OpenAiPlanningResearchAdapter({model_id:"fixture-model",model_provider:createOnePixAgentsModelProvider({max_output_tokens:4096,model_id:"fixture-model",profile_id:`provider_profile_${"a".repeat(26)}`,provider_id:"fixture",text_generation:port})});}
 const options=()=>({signal:new AbortController().signal});
-it("advertises all strict research decision envelopes to the actual SDK model boundary",async()=>{
+it("advertises all strict research decision envelopes to the onePix text model boundary",async()=>{
  const port=new Port();expect(await adapter(port).decide(turn,options())).toEqual(command);
  const state=JSON.parse(port.calls[0]!.prompt.split("[TRUSTED_RESEARCH_STATE]\n")[1]!.split("\n[/TRUSTED_RESEARCH_STATE]")[0]!);
  expect(state.required_artifact_kinds).toEqual(["research-dossier"]);expect(state.task_id).toBe(taskId);

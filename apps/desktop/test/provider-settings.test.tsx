@@ -667,7 +667,7 @@ function harness(
 
 afterEach(cleanup);
 
-it("places the localized provider heading in the add-provider row", async () => {
+it("places the add-provider action in the localized provider settings group", async () => {
   const { api } = harness();
   render(
     <SettingsProvider settings={api.settings}>
@@ -682,7 +682,7 @@ it("places the localized provider heading in the add-provider row", async () => 
   expect(await screen.findByRole("heading", { name: "设置", level: 2 })).toBeTruthy();
   const heading = screen.getByRole("heading", { name: "服务商", level: 3 });
   const add = screen.getByRole("button", { name: "添加服务商" });
-  expect(heading.parentElement).toBe(add.parentElement);
+  expect(heading.closest("section")).toBe(add.closest('section[aria-labelledby]'));
   expect(screen.getAllByRole("heading", { name: /^服务商$/u })).toEqual([heading]);
 });
 
@@ -693,6 +693,7 @@ it("creates a native Bailian chat profile with a regional workspace", async () =
   await userEvent.click(await screen.findByRole("button", {name: "Add provider"}));
   const form = within(screen.getByRole("form", {name: "Add provider"}));
   const origin = form.getByLabelText("Base URL");
+  expect(origin.closest(".management-input")).toBeTruthy();
   await userEvent.clear(origin);
   await userEvent.type(origin, "https://ws-demo.cn-beijing.maas.aliyuncs.com");
   await userEvent.selectOptions(form.getByLabelText("Base path"), "/api/v1");

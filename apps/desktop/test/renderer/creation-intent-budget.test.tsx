@@ -1,5 +1,6 @@
 import {openCreationDetails,openPlanDetails,creationControl} from "../creation-detail-fixtures.js";
 // @vitest-environment happy-dom
+import { pasteDraft, replaceDraft } from "./composer-input.js";
 import { afterEach, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
@@ -35,7 +36,7 @@ function mount(detail=fixture(),configuration:unknown=DEFAULT_TASK_CONFIGURATION
  const rendered=render(view(detail));
  return {creationNewIntent,creationBudgetExpand,send,creationContinue,generate,approve,reject,cancel,rerender:(next:TaskSessionDetailViewV1,operation?:TaskSessionOperation)=>rendered.rerender(view(next,operation))};
 }
-async function start(message="调整字幕",label="开始") { fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:message}});await waitFor(()=>expect((screen.getByRole("button",{name:label}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:label}));}); }
+async function start(message="调整字幕",label="开始") { await replaceDraft(await screen.findByLabelText("对话消息"), message);await waitFor(()=>expect((screen.getByRole("button",{name:label}) as HTMLButtonElement).disabled).toBe(false));await act(async()=>{fireEvent.click(screen.getByRole("button",{name:label}));}); }
 it("keeps budgets in settings and removes redundant opt-outs from continued task controls",async()=>{
  const h=mount();
  expect(screen.queryByText("继续修改",{exact:true})).toBeNull();
@@ -43,8 +44,8 @@ it("keeps budgets in settings and removes redundant opt-outs from continued task
  expect(screen.queryByLabelText("限制生成费用")).toBeNull();
  expect(screen.queryByLabelText("理解素材")).toBeNull();
  expect(screen.queryByLabelText("允许保存全局资产")).toBeNull();
- expect(screen.getByLabelText<HTMLInputElement>("研究探索").checked).toBe(true);
- expect(screen.getByLabelText("创作方式").closest(".agent-composer-toolbar")).toBeTruthy();
+ expect(screen.queryByLabelText("研究探索")).toBeNull();
+ expect(screen.queryByLabelText("创作方式")).toBeNull();
  await start();await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message:"调整字幕",creation_authorization:{budget:{max_calls:null,max_tool_calls:null,max_no_progress_retries:2}},research_authorization:{budget:{max_operations:null,max_time_ms:null}}});
  expect(h.creationNewIntent.mock.calls[0]![0]).not.toHaveProperty("creation_authorization.budget.cost_policy");
@@ -102,7 +103,7 @@ it.each(["好，继续出图，然后将三视图资产存到全局素材中。"
 
 it("retries an uncertain submit with the original exact new-intent identity",async()=>{
  const h=mount();h.creationNewIntent.mockRejectedValueOnce(Error("connection closed"));
- await start("保留本次修改");await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("保留本次修改"));
+ await start("保留本次修改");await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("保留本次修改"));
  fireEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledTimes(2));
  expect(h.creationNewIntent.mock.calls[1]![0]).toEqual(h.creationNewIntent.mock.calls[0]![0]);
 });
@@ -147,7 +148,7 @@ it("offers an explicit fresh Continue while the host can reconcile the cancelled
  const h=mount(current);
  expect(screen.queryByText(/上一轮操作的结果尚未确认/u)).toBeNull();
  expect(screen.getByText("点击开始或继续制作，将使用当前设置开启新一轮创作。",{exact:true}).getAttribute("role")).toBe("status");
- expect(screen.getByLabelText("对话消息")).toHaveProperty("disabled",false);
+ expect(screen.getByLabelText("对话消息").hasAttribute("aria-disabled")).toBe(false);
  await start("继续制作");
  await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
  expect(h.creationNewIntent).toHaveBeenCalledWith(expect.objectContaining({document_revision:11,message:"继续制作"}));
@@ -189,7 +190,7 @@ it.each(["direct","plan_review","interactive"] as const)("preserves the selected
 
 it("rebuilds a definitely rejected conflict using the refreshed revision",async()=>{
  const current=fixture(),h=mount(current);h.creationNewIntent.mockRejectedValueOnce({code:"conflict"});
- await start("同一修改");await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("同一修改"));
+ await start("同一修改");await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("同一修改"));
  h.rerender({...current,revision:2});fireEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledTimes(2));
  expect(h.creationNewIntent.mock.calls[1]![0]).toMatchObject({expected_metadata_revision:2});
  expect((h.creationNewIntent.mock.calls[1]![0] as {operation_id:string}).operation_id).not.toBe((h.creationNewIntent.mock.calls[0]![0] as {operation_id:string}).operation_id);
@@ -197,10 +198,11 @@ it("rebuilds a definitely rejected conflict using the refreshed revision",async(
 it("retries the same intent after a subscription accepts it before its response is lost",async()=>{
  const current=fixture(),h=mount(current);let reject!:(error:unknown)=>void;
  h.creationNewIntent.mockImplementationOnce(()=>new Promise((_resolve,rejectCall)=>{reject=rejectCall;}));
- fireEvent.click(screen.getByLabelText("研究探索"));
- await start("保留原提交");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+
+ await start("不要联网，保留原提交");await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent.mock.calls[0]![0]).not.toHaveProperty("research_authorization");
  h.rerender({...current,revision:2,creation_capabilities:["creation.compose","standard"],creation:{...current.creation!,phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"}}});
- reject(Error("response lost"));await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("保留原提交"));
+ reject(Error("response lost"));await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("不要联网，保留原提交"));
  fireEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledTimes(2));
  expect(h.creationNewIntent.mock.calls[1]![0]).toEqual(h.creationNewIntent.mock.calls[0]![0]);expect(h.send).not.toHaveBeenCalled();
 });
@@ -215,7 +217,7 @@ it("rebuilds a definitely rejected budget expansion from the refreshed allowance
  const current=fixture({creation_parent_allowance:parent}),h=mount(current);
  h.creationBudgetExpand.mockRejectedValueOnce({code:"conflict"});
  await start("放宽限额后继续");
- await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("放宽限额后继续"));
+ await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("放宽限额后继续"));
  expect(h.creationNewIntent).not.toHaveBeenCalled();
  h.rerender({...current,revision:2,creation_parent_allowance:{...parent,version:3,max_calls:25},creation:{...current.creation!,aggregate_revision:3}});
  fireEvent.click(screen.getByRole("button",{name:"开始"}));
@@ -228,7 +230,7 @@ it("retains the exact expansion request after an uncertain response even if the 
  const current=fixture({creation_parent_allowance:parent}),h=mount(current);
  h.creationBudgetExpand.mockRejectedValueOnce(Error("response lost"));
  await start("沿用本次授权");
- await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("沿用本次授权"));
+ await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("沿用本次授权"));
  h.rerender({...current,revision:2,creation_parent_allowance:{...parent,version:3,max_calls:null},creation:{...current.creation!,aggregate_revision:3}});
  fireEvent.click(screen.getByRole("button",{name:"开始"}));
  await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
@@ -267,7 +269,7 @@ it.each(["可以不用从官网下载，从搜索引擎或其他图片网站获�
 it("explains unresolved prior writes and prevents replacing their authorization",async()=>{
  const h=mount(fixture({phase:"conversing",creation_intent_required:true,creation_intent_blocked:"reconciliation_required",creation:{aggregate_revision:7,document_revision:2,phase:"working",recoverable_status:{code:"ready_to_continue"}} as TaskSessionDetailViewV1["creation"]}));
  await screen.findByText("上一轮操作的结果尚未确认。请先恢复或确认原操作结果，再应用所选上下文；原操作不会重复执行。");
- fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:"继续制作"}});
+ await pasteDraft(await screen.findByLabelText("对话消息"), "继续制作");
  expect((screen.getByRole("button",{name:"开始"}) as HTMLButtonElement).disabled).toBe(true);
  expect(h.send).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
@@ -283,13 +285,13 @@ it.each(["running","awaiting_approval"] as const)("lets the Agent answer while %
  availabilityState.available=false;
  const h=mount(current);
  h.send.mockResolvedValueOnce(completedPlanningReply(unplannedReviewFixture()));
- expect(screen.getByLabelText("对话消息")).toHaveProperty("disabled",false);
+ expect(screen.getByLabelText("对话消息").hasAttribute("aria-disabled")).toBe(false);
  expect(screen.queryByText(/请先恢复或确认原操作结果/u)).toBeNull();
  expect(screen.getByText("可以继续发消息给 Agent 对话。",{exact:true}).getAttribute("role")).toBe("status");
  await start("上一轮停在哪里？","发送");
  await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
  expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:current.task_session_id,message:"上一轮停在哪里？",conversation_only:true}));
- expect(screen.getByLabelText("对话消息")).toHaveProperty("value","");
+ expect(screen.getByLabelText("对话消息").textContent).toBe("");
  expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.creationContinue).not.toHaveBeenCalled();
  expect(h.generate).not.toHaveBeenCalled();expect(h.approve).not.toHaveBeenCalled();
 });
@@ -304,9 +306,9 @@ it("offers an explicit local-only edit with the selected clip and keeps ordinary
    display_name:"clip.mp4",kind:"video",scope:{kind:"global"}});
  current.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]},file_references:[video]};
  const h=mount(current);
- const edit=screen.getByRole("button",{name:"仅用已有素材剪辑"});
+ const edit=await screen.findByRole("button",{name:"仅用已有素材剪辑"});
  expect(edit).toHaveProperty("disabled",true);
- fireEvent.change(screen.getByLabelText("对话消息"),{target:{value:"剪辑选中的片段"}});
+ await pasteDraft(await screen.findByLabelText("对话消息"), "剪辑选中的片段");
  await waitFor(()=>expect(edit).toHaveProperty("disabled",false));
  fireEvent.click(edit);
  await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
@@ -322,7 +324,7 @@ it("offers an explicit local-only edit with the selected clip and keeps ordinary
 it("keeps the composer disabled during a live send even with a stopped-work chat capability",()=>{
  const current=cancelledEarlierVersionFixture();current.creation_conversation_only_available=true;
  const h=mount(current);h.rerender(current,"sending");
- expect(screen.getByLabelText("对话消息")).toHaveProperty("disabled",true);
+ expect(screen.getByLabelText("对话消息").hasAttribute("aria-disabled")).toBe(true);
  expect(h.send).not.toHaveBeenCalled();
 });
 
@@ -335,12 +337,12 @@ it("restores a failed conversation-only draft without replaying a pending plan",
  const h=mount(current);h.send.mockRejectedValueOnce(Error("chat connection closed"));
  expect(screen.queryByText(/即可核对并恢复原操作/u)).toBeNull();
  await start("继续制作","发送");
- await waitFor(()=>expect(screen.getByLabelText("对话消息")).toHaveProperty("value","继续制作"));
+ await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("继续制作"));
  expect(h.send).toHaveBeenCalledWith(expect.objectContaining({message:"继续制作",conversation_only:true}));
  await start("帮我说明待确认的计划","发送");
  await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(2));
  expect(h.send).toHaveBeenLastCalledWith(expect.objectContaining({message:"帮我说明待确认的计划",conversation_only:true}));
- expect(screen.getByLabelText("对话消息")).toHaveProperty("value","");
+ expect(screen.getByLabelText("对话消息").textContent).toBe("");
  expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 
@@ -371,7 +373,7 @@ it("stops a chat during screenshot upload and keeps its draft available for anot
  await waitFor(()=>expect(importMessageImage).toHaveBeenCalledOnce());
  h.rerender(current,"sending");
  await act(async()=>{fireEvent.click(screen.getByRole("button",{name:"停止"}));});
- await waitFor(()=>expect(input).toHaveProperty("value","截图里的任务为什么停了？"));
+ await waitFor(()=>expect(input.textContent).toBe("截图里的任务为什么停了？"));
  expect(screen.getByRole("group",{name:"本次消息图片"}).textContent).toContain(screenshot.name);
  await act(async()=>{pendingUpload.resolve(reference);await pendingUpload.promise;});
  expect(h.send).not.toHaveBeenCalled();expect(h.cancel).not.toHaveBeenCalled();
@@ -422,6 +424,28 @@ function completedPlanningReply(current:TaskSessionDetailViewV1, decision:"conti
   {...previous,event_id:`task_session_event_${"e".repeat(26)}`,sequence:3,payload:{type:"assistant.reply" as const,decision,message:decision==="plan"?"要求已完整，正在准备审批方案。":"需要继续讨论。",rolling_summary:"角色短片",rolling_summary_revision:2}},
  ]};
 }
+it.each([
+ ["先给我看一下方案，等我确认再执行","plan_review"],
+ ["分阶段审阅，先看第一镜","interactive"]
+] as const)("tightens an existing direct task before sending %s", async (message,mode)=>{
+ const current=unplannedReviewFixture();
+ current.creation={...current.creation!,current_mode:"direct",recoverable_status:{code:"working",label:"Creation in progress"}};
+ const h=mount(current);
+ await start(message);
+ await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({message,creation_authorization:{execution_policy:{mode}}});
+ expect(h.send).not.toHaveBeenCalled();
+ expect(h.approve).not.toHaveBeenCalled();
+});
+
+it("delegates only a new direct intent, continuing an existing review cannot skip approval",async()=>{
+ const current=unplannedReviewFixture(),h=mount(current);
+ await start("直接生成");
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
+ expect(h.creationNewIntent).not.toHaveBeenCalled();
+ expect(h.approve).not.toHaveBeenCalled();
+});
+
 it("automatically hands a ready ordinary continuation to planning without adding a composer action",async()=>{
  const current=unplannedReviewFixture(),h=mount(current),result=completedPlanningReply(current);
  expect(h.generate).not.toHaveBeenCalled();
@@ -492,7 +516,7 @@ it("preserves the original planning retry when a follow-up message was not accep
  const current=unplannedReviewFixture(),h=mount(current);h.send.mockResolvedValueOnce(completedPlanningReply(current));h.generate.mockRejectedValueOnce(Error("response lost"));
  await start("继续");await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
  h.send.mockRejectedValueOnce(Error("message rejected"));await start("尚未提交的新要求");
- await waitFor(()=>expect((screen.getByLabelText("对话消息") as HTMLTextAreaElement).value).toBe("尚未提交的新要求"));
+ await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("尚未提交的新要求"));
  expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull();await start("重试");await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));
  expect(h.generate.mock.calls[1]![0]).toEqual(h.generate.mock.calls[0]![0]);
 });
@@ -622,7 +646,7 @@ it("keeps an old planning failure conversational and resumes through the ordinar
 it("restores the conversational recovery message when its ordinary send fails",async()=>{
  const h=mount(planningFailureDetail());h.send.mockRejectedValueOnce(Error("response lost"));
  await start("继续");await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
- await waitFor(()=>expect(screen.getByLabelText("对话消息")).toHaveProperty("value","继续"));
+ await waitFor(()=>expect(screen.getByLabelText("对话消息").textContent).toBe("继续"));
  expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 function planningFailureDetail():TaskSessionDetailViewV1{
@@ -708,8 +732,8 @@ it.each([
  const h=mount(current);
  expect(screen.getByText("评审已确认，可继续制作以恢复原任务。").getAttribute("role")).toBe("status");
  const composer=screen.getByLabelText("对话消息");
- expect(composer).toHaveProperty("disabled",false);
- fireEvent.change(composer,{target:{value:"修改片尾"}});
+ expect(composer.hasAttribute("aria-disabled")).toBe(false);
+ await pasteDraft(composer, "修改片尾");
  expect(screen.getByRole("button",{name:"开始"})).toHaveProperty("disabled",true);
  expect(h.creationContinue).not.toHaveBeenCalled();
  if(source==="message") {
@@ -728,14 +752,15 @@ it.each([false,true])("keeps a paused-looking or genuinely active run busy witho
  expect((within(openCreationDetails()).getByRole("button",{name:"继续制作"}) as HTMLButtonElement).disabled).toBe(true);
 });
 
-it.each(["button", "message", "still running"] as const)("resumes only the original stopped local composition (%s)", async source => {
+it.each(["button", "message", "still running", "cancel"] as const)("resumes only the original stopped local composition (%s)", async source => {
  const document = {...creationFixture(), revision:3};
  const current = fixture({
-  phase:"running", creation_composition_resume_available:true, creation_document:document,
+  phase:source==="cancel"?"conversing":"running", creation_composition_resume_available:true,
+  ...(source==="cancel"?{creation_conversation_only_available:true as const}:{}), creation_document:document,
   creation_capabilities:["creation.compose"],
   runs:[{task_id:"task_original",ordinal:1,selected:true,status:source === "still running" ? "running" : "failed",artifact_available:false,updated_at:"2026-09-02T00:00:00Z"}],
   creation:{schema_version:2,creation_id:document.id,task_session_id:`task_session_${"a".repeat(26)}`,aggregate_revision:7,
-   document_revision:3,current_stage:"final",current_mode:"plan_review",phase:"working",
+   document_revision:3,current_stage:source==="cancel"?"brief":"final",current_mode:"plan_review",phase:"working",
    recoverable_status:{code:"execution_result_unknown",label:"Execution result unknown"},
    artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}},
  });
@@ -745,7 +770,18 @@ it.each(["button", "message", "still running"] as const)("resumes only the origi
   expect(h.creationContinue).not.toHaveBeenCalled();
   return;
  }
- expect(screen.getByText("本地合成已停止，可继续制作以恢复原任务。").getAttribute("role")).toBe("status");
+ expect((await screen.findByText("本地合成已停止，可继续制作以恢复原任务。")).getAttribute("role")).toBe("status");
+ if (source === "cancel") {
+  await act(async () => fireEvent.click(screen.getByRole("button", {name:"取消任务"})));
+  expect(h.cancel).toHaveBeenCalledExactlyOnceWith({
+   task_session_id:current.task_session_id,expected_revision:current.revision,schema_version:1,
+   idempotency_key:expect.stringMatching(/^task_session_operation_/u),
+  });
+  expect(h.creationContinue).not.toHaveBeenCalled();
+  expect(h.creationNewIntent).not.toHaveBeenCalled();
+  expect(h.send).not.toHaveBeenCalled();
+  return;
+ }
  if (source === "message") await start("继续制作");
  else {
   const button = await creationControl("继续制作");

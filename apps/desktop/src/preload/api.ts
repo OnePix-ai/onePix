@@ -275,6 +275,7 @@ export interface OnePixApi {
     ): Promise<IpcSuccessValue<typeof ipcChannels.providerWorkflowRefresh>>;
   };
   task: {
+    productionManifest?(request: IpcRequest<typeof ipcChannels.productionManifest>): Promise<IpcSuccessValue<typeof ipcChannels.productionManifest>>;
     prepare(): Promise<IpcSuccessValue<typeof ipcChannels.taskPrepare>>;
     start(
       taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],
@@ -329,6 +330,7 @@ export interface OnePixApi {
     ): Promise<IpcSuccessValue<typeof ipcChannels.searchConnectorTest>>;
   };
   settings: {
+    voiceInput?(request:IpcRequest<typeof ipcChannels.voiceInput>):Promise<IpcSuccessValue<typeof ipcChannels.voiceInput>>;
     get(): Promise<IpcSuccessValue<typeof ipcChannels.settingsGet>["settings"]>;
     update(
       settings: IpcRequest<typeof ipcChannels.settingsUpdate>["settings"],
@@ -1065,6 +1067,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       }),
     }),
     settings: Object.freeze({
+      voiceInput:(request:IpcRequest<typeof ipcChannels.voiceInput>)=>invoke(ipcChannels.voiceInput, request),
       get: async () =>
         sanitizeSettingsForRenderer(
           (await invoke(ipcChannels.settingsGet, {})).settings,
@@ -1081,6 +1084,7 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       clearCache: () => invoke(ipcChannels.storageCacheClear, {}),
     }),
     task: Object.freeze({
+      productionManifest: (request: IpcRequest<typeof ipcChannels.productionManifest>) => invoke(ipcChannels.productionManifest, request),
       prepare: () => invoke(ipcChannels.taskPrepare, {}),
       start: async (
         taskId: IpcRequest<typeof ipcChannels.taskStart>["task_id"],

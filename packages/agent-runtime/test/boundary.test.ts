@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readdir, readFile } from "node:fs/promises";
 
 import { describe, expect, test } from "vitest";
 import { parse as parseYaml } from "yaml";
@@ -31,19 +31,22 @@ describe("@onepix/agent-runtime package boundary", () => {
       "@onepix/agent-contracts": "workspace:*",
       "@onepix/domain": "workspace:*",
       "@onepix/model-ports": "workspace:*",
-      "@openai/agents": "0.13.5",
       zod: "4.6.7",
     });
     expect(workspace.dependencies?.["@onepix/agent-runtime"]).toBeUndefined();
     expect(workspace.devDependencies?.["@onepix/agent-runtime"]).toBe("workspace:*");
   });
 
-  test("owns the SDK import without re-exporting SDK symbols", async () => {
-    const source = await readFile(new URL("packages/agent-runtime/src/index.ts", root), "utf8");
+  test("exposes bounded onePix model ports without an SDK import", async () => {
+    const sources = new URL("packages/agent-runtime/src/", root);
+    for (const file of await readdir(sources, {recursive:true})) {
+      if (!file.endsWith(".ts")) continue;
+      const source=await readFile(new URL(file,sources),"utf8");
+      expect(source,file).not.toMatch(/["']@openai\/agents(?:[-/][^"']*)?["']|new\s+(?:Agent|Runner)\s*\(/u);
+    }
     const publicEntry = await import("../src/index.js");
 
-    expect(source).toMatch(/from\s+["']@openai\/agents["']/u);
-    expect(source).not.toMatch(/export\s+(?:type\s+)?\{[^}]*\}\s+from\s+["']@openai\/agents["']/su);
+    expect(publicEntry.AGENT_RUNTIME_ADAPTER_IDENTITY.id).toBe("onepix-model-port");
     expect(Object.keys(publicEntry).sort()).toEqual([
       "AGENT_RUNTIME_ADAPTER_IDENTITY",
       "AgentConversationJsonStreamDecoder",
@@ -61,27 +64,16 @@ describe("@onepix/agent-runtime package boundary", () => {
     ]);
   });
 
-  test("locks the isolated importer and records the SDK in reviewed supply-chain data", async () => {
-    const [lockSource, sbomSource] = await Promise.all([
-      readFile(new URL("pnpm-lock.yaml", root), "utf8"),
-      readFile(new URL("resources/third-party/release/third-party.cdx.json", root), "utf8"),
-    ]);
+  test("locks the isolated importer to the same runtime ports as the package", async () => {
+    const lockSource = await readFile(new URL("pnpm-lock.yaml", root), "utf8");
     const lockfile = parseYaml(lockSource) as {
       importers?: Record<string, {
         dependencies?: Record<string, { specifier?: string; version?: string }>;
       }>;
     };
-    const sbom = JSON.parse(sbomSource) as {
-      components?: readonly { name?: string; version?: string }[];
-    };
-
-    const lockedSdk = lockfile.importers?.["packages/agent-runtime"]
-      ?.dependencies?.["@openai/agents"];
-    expect(lockedSdk?.specifier).toBe("0.13.5");
-    expect(lockedSdk?.version).toMatch(/^0\.13\.5(?:\(|$)/u);
-    expect(sbom.components).toContainEqual(expect.objectContaining({
-      name: "@openai/agents",
-      version: "0.13.5",
-    }));
+    const dependencies = lockfile.importers?.["packages/agent-runtime"]?.dependencies ?? {};
+    const manifest = JSON.parse(await readFile(new URL("packages/agent-runtime/package.json",root),"utf8"));
+    expect(Object.fromEntries(Object.entries(dependencies).map(([key,row]) => [key,row.specifier]))).toEqual(manifest.dependencies);
+    expect(dependencies).not.toHaveProperty("@openai/agents");
   });
 });

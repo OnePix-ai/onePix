@@ -12,7 +12,6 @@ import {
 } from "@onepix/media";
 import { describe, expect, it, vi } from "vitest";
 
-import { RenderGrantRegistry } from "../src/main/protocols/index.js";
 import {
   MainRenderBridge,
   type MainBridgeMessagePort,
@@ -149,14 +148,11 @@ function deferred<T>() {
 }
 
 function harness(
-  render: MainRenderBridgeDependencies["pool"]["render"] = async () => result(),
+  render: MainRenderBridgeDependencies["host"]["render"] = async () => result(),
 ) {
   const channels: Array<ReturnType<typeof channel>> = [];
   const transfers: Array<{ command: UtilityCommand; port: object }> = [];
-  const registry = new RenderGrantRegistry({
-    clock: { now: () => 100 },
-    randomBytes: () => new Uint8Array(32).fill(7),
-  });
+  const close = vi.fn(async () => {});
   const bridge = new MainRenderBridge({
     clock: { now: () => new Date("2026-07-18T00:00:00.000Z") },
     createChannel: () => {
@@ -164,24 +160,27 @@ function harness(
       channels.push(created);
       return created;
     },
-    pool: { render },
-    registry,
+    host: { render, close },
     supervisor: {
       transferRenderPort(command, port) {
         transfers.push({ command, port });
       },
     },
   });
-  return { bridge, channels, registry, transfers };
+  return { bridge, channels, close, transfers };
 }
 
 describe("MainRenderBridge", () => {
-  it("transfers one port, posts one copied completion, revokes, and closes", async () => {
+  it("transfers one port, delegates the exact grant scope, posts one copied completion, and closes", async () => {
     const firstResult = result();
-    const { bridge, channels, transfers } = harness(async () => firstResult);
+    const render = vi.fn<MainRenderBridgeDependencies["host"]["render"]>(async () => firstResult);
+    const { bridge, channels, transfers } = harness(render);
 
     await bridge.handle(requestedEvent());
 
+    const event = requestedEvent();
+    if (event.type !== "render.requested") throw Error("render request expected");
+    expect(render).toHaveBeenCalledWith({ request: event.request, grant_scope: event.grant_scope }, expect.any(AbortSignal));
     expect(transfers).toHaveLength(1);
     expect(transfers[0]?.command).toMatchObject({
       correlation_id: correlationId,
@@ -222,8 +221,8 @@ describe("MainRenderBridge", () => {
 
   it("aborts when Utility closes its port and emits no late terminal", async () => {
     let observedSignal: AbortSignal | undefined;
-    const render = vi.fn<MainRenderBridgeDependencies["pool"]["render"]>(
-      async (_request, _grant, signal) => {
+    const render = vi.fn<MainRenderBridgeDependencies["host"]["render"]>(
+      async (_payload, signal) => {
         observedSignal = signal;
         return new Promise<RenderResult>((_resolve, reject) => {
           signal.addEventListener("abort", () => reject(signal.reason), {
@@ -244,7 +243,7 @@ describe("MainRenderBridge", () => {
 
   it("aborts every active render on Main disposal", async () => {
     let observedSignal: AbortSignal | undefined;
-    const { bridge, channels } = harness(async (_request, _grant, signal) => {
+    const { bridge, channels, close } = harness(async (_payload, signal) => {
       observedSignal = signal;
       return new Promise<RenderResult>((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), {
@@ -254,25 +253,44 @@ describe("MainRenderBridge", () => {
     });
     const active = bridge.handle(requestedEvent());
 
-    bridge.dispose();
+    await bridge.dispose();
+    await bridge.dispose();
     await active;
+    expect(close).toHaveBeenCalledTimes(1);
 
     expect(observedSignal?.aborted).toBe(true);
     expect(channels[0]?.port2.messages).toEqual([]);
     await expect(bridge.handle(requestedEvent())).rejects.toThrow(/disposed/iu);
   });
 
+  it.each([
+    ["Missing glyph in the selected fonts. Choose another font or change the text.", "Missing glyph in the selected fonts. Choose another font or change the text."],
+    ["Missing glyph in the selected fonts. SECRET", "Template render failed"],
+  ])("only discloses an exact safe missing-glyph diagnostic for %s", async (message, expected) => {
+    const { bridge, channels } = harness(async () => { throw new TypeError(message); });
+    await bridge.handle(requestedEvent());
+    expect(channels[0]?.port2.messages[0]).toMatchObject({
+      type: "render.failed", error: { code: "RENDER_FAILED", message: expected },
+    });
+  });
+
+  it("rejects a native response bound to another request without posting its pixels", async () => {
+    const { bridge, channels } = harness(async () => ({
+      ...result(), task_id: "task_01j11111111111111111111111",
+    }));
+    await bridge.handle(requestedEvent());
+    const messages = channels[0]?.port2.messages;
+    expect(messages).toHaveLength(1);
+    expect(messages?.[0]).toMatchObject({ type: "render.failed", task_id: taskId });
+    expect(messages?.[0]).not.toHaveProperty("result");
+  });
+
   it("closes both locally-owned ports when transfer fails", async () => {
     const created = channel();
-    const registry = new RenderGrantRegistry({
-      clock: { now: () => 100 },
-      randomBytes: () => new Uint8Array(32).fill(9),
-    });
     const bridge = new MainRenderBridge({
       clock: { now: () => new Date("2026-07-18T00:00:00.000Z") },
       createChannel: () => created,
-      pool: { render: async () => result() },
-      registry,
+      host: { render: async () => result(), close: async () => {} },
       supervisor: {
         transferRenderPort() {
           throw new Error("transfer failed");

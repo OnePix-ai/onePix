@@ -26,7 +26,7 @@ const fileReference = z.discriminatedUnion("kind", [
       workspace: taskWorkspaceSelectionSchema,
       expected_sha256: sha256Schema.optional(),
       analysis_selection: capabilitySelectionSchema.optional().describe("Selected asset-analysis model for a local video. With beacon.host enabled, supported Qwen models accept MP4/MOV up to 128 MiB."),
-      purpose: z.enum(["happywan","wan-video","seedance-video"]).optional().describe("Import HappyWan media, a Wan 2.7/3.0 source clip, or a Seedance source video within its file limit."),
+      purpose: z.enum(["happywan","wan-video","seedance-video","compose"]).optional().describe("Import a local composition source, HappyWan media, a Wan 2.7/3.0 source clip, or a Seedance source video within its file limit."),
     }).strict(),
     z.object({
       ...scopedFile,

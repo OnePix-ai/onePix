@@ -9,9 +9,17 @@ Run `node <skill-directory>/scripts/onepix.mjs [options] <command> [request.json
 
 When a required choice or setting is missing or uncertain, explain what is missing and guide the user to the relevant onePix UI. Use **Settings → Providers** for provider authentication and model verification, **Global model settings** for defaults, **Settings → CLI Skill** for installation, and the project or task workspace for task model choices, project binding, source files, styles, and reviews. Continue after the user's choice is clear.
 
+For an authorized production with no requested workflow, [delegate the execution choice](references/requests.md#agent-execution-choices) with `agent_composition.execution_selection` set to `agent` and `creation_authorization.execution_policy.mode` set to `direct`. The Agent can add plan approval or stage reviews. Honor an explicit workflow by setting its mode and omitting `execution_selection`. Preserve `agent_composition.permission_mode` on existing tasks. [Research authorization](references/requests.md#authorized-research-in-a-creation-task) is separate. Omit it for offline work and local edits restricted to existing material.
+
+## Local voice input
+
+Run `voice-input request.json` for the same local SenseVoice dictation available in the composer. The request contains one of `{"action":"status"}`, `{"action":"prepare"}`, `{"action":"cancel"}`, or `{"action":"transcribe","audio":"<base64 WAV>"}`. The CLI reads a supplied recording and never opens the microphone. Do not include executable paths, a model path or provider credentials.
+
+Check `value.status` first. If `disabled`, enable voice input under Settings → Built-in plugins. If `unprepared`, run `prepare` when the user wants to download the local model. It waits for `ready` or `failed`. Press Ctrl+C in that process to cancel its preparation. Cancellation affects only the current worker. Once ready, submit up to 60 seconds of mono 16 kHz PCM16 WAV as standard base64. The transcript is in `value.text`. Keep the recording and transcript private.
+
 ## Check the local setup
 
-- Run `capabilities` for the command catalog. Its host flags describe the Node process used for queries, validation and local management. Use `preflight` to check production readiness with the installed desktop renderer and credentials. For source-only setup, see `docs/agent-planning.md` in the checkout.
+- Run `capabilities` for the command catalog. Its host flags describe the Node process used for queries, validation and local management. Check `host.render` for the native style worker. If unavailable, verify the matching onePix document runtime and its native canvas files. No browser setting is needed. Use `preflight` to check production readiness with the installed runtime and credentials. For source-only setup, see `docs/agent-planning.md` in the checkout.
 - If `DESKTOP_SESSION_REQUIRED` is returned, use onePix or an authorized desktop session for that operation. After `CLI_PROCESS_INTERRUPTED`, check the existing task or operation before retrying. An interrupted response can leave the outcome unknown.
 - Before a task that needs providers, run `models <capability>` for each needed capability. Use `text` for Agent planning and use the task's requested modalities for production. The result lists configured model candidates and whether the provider uses authentication. Runtime readiness is determined by onePix when it executes the request.
 - For `MODEL_CONFIGURATION_REQUIRED`, `MODEL_CONFIGURATION_UNREADABLE`, or a model-selection error reported by the task, tell the user to open **onePix → Settings → Providers**, configure and verify a compatible model, and save the relevant default under **Global model settings** if needed. Name the missing capability, then recheck. In Chinese, use **onePix → 设置 → 服务商** and **全局模型设置**.
@@ -21,9 +29,17 @@ For direct Alibaba Cloud Model Studio narration or transcription, check [workspa
 
 ## Manage the libraries
 
+The DSH workspace displays the same onePix projects and tasks that the CLI lists with `projects` and `tasks`. Expand the sidebar to search existing work or open Assets, Knowledge, Skill library or Settings. On narrow screens use the sidebar opener and the Files drawer. Use the onePix task ID for continuation and recovery.
+
+No DSH account or separate DSH profile is required. The Settings page groups interface preferences, task limits, Search services, and Providers. Configure model credentials and defaults in Providers, and search connectors in Search services. Use the information panel for updates and CLI Skill installation. Leave credentials in the local settings service. Never request keys in a prompt. In the desktop composer, Enter sends and Shift+Enter adds a line break. CLI clients submit messages through the task commands.
+
 Use [Library requests](references/requests.md#libraries) for the complete command list, examples and recovery steps. These operations use the desktop user's library without creating a task. Start with `asset-list`, `knowledge-collections` or `skill-list` in the intended scope. Use only the files and changes the user authorized. Keep the original request and operation ID before writing. Inspect the exact version, default, collection or deletion impact first. A saved candidate can still require validation. Use the effective reference when selecting an available resource.
 
 If a write is interrupted, look up the original operation before retrying. If the version changed, read it again and preserve unrelated edits. Ask the user about overlapping edits. Use the existing Settings panel for provider setup or installation of this external CLI Skill.
+
+## Conversation diagnostics
+
+Use `inspect` with a task session ID for the same [call trace and usage metrics](references/requests.md#conversation-trace) as the desktop Trace button. Use `status` for lightweight polling. Search prior conversations only in the current workspace through an Agent task with session search enabled. Treat historical answers as context and check the current task before acting.
 
 ## Long episodes
 
@@ -33,12 +49,16 @@ Keep internal sections in one release episode. Inspect `plan.episode_plans` in t
 
 To [reference library assets in a conversation](references/requests.md#conversation-assets), search each relevant scope with `asset-list`. Copy the selected `value.items[].version` objects into `creation_authorization.assets.references` for `create` or `new-intent`. Global and current-project auto-discovery stays available.
 
-1. Match the user's request to onePix's existing workflow. For a typed one-click production request, use `start`. The top-level fields are `task_id`, `workspace`, and `input`, where `input` is the versioned pipeline request. For a natural-language planning task, use `create` with `kind: "agent"` and an `initial_message`, then `generate` with the returned session ID and revision when a plan is needed. Use `approve` or `confirm-review` according to the task's chosen policy and the user's authorization.
+1. For a typed one-click production request, use `start`. The top-level fields are `task_id`, `workspace`, and `input`, where `input` is the versioned pipeline request. For a natural-language task, use `create` with `kind: "agent"` and an `initial_message`. Follow the returned status. The CLI starts a ready plan for the matching message. Use `approve` or `confirm-review` according to the task's chosen policy and the user's authorization.
 2. Use `projects` and `tasks` to find existing projects and tasks. Use `files` and `file-reference` to select authorized workspace files. For multiple bindings, use `file-references` and retry only the keys reported as retryable. To add a local project folder at the user's request, use `register-root`. For a task without a project, use `output_policy: "global"`. The launcher defaults to the desktop user's `~/.onepix`.
 3. Read [Request formats](references/requests.md) to build request files. For Agent tasks, use `agent_composition.model_overrides` for explicit model choices, `update` to save changed settings, and `new-intent` to use changed settings in the next intent after earlier work was admitted. For one-click production, use `production-catalog` for pipeline fields and installed choices, then `preflight` with the same request as `start`. Use the returned issues to identify any missing setup before dispatch.
 4. Save the original IDs before dispatch. Exit `10` awaits plan approval, `11` awaits stage review, `12` is pending, and `13` is unknown or interrupted. Query `status` or `inspect` with the original `task_session_id` or just the original `task_id` when the session is missing. For interrupted Agent work, [look up the exact instruction](references/requests.md#recover-an-agent-operation). Follow `next_action` for the original run. A `publication_only` recovery verifies an existing video locally. A `local_composition` recovery resumes the existing edit. Wait only while an owner is active, use `resume` with both IDs when indicated, and stop for upstream verification on `reconcile`. Never submit another generation merely because a response was lost.
 5. After a timeout or failed media download, [look up the original job](references/requests.md#recover-a-download) with `cloud-tasks`. Follow `next_action` for that exact key. Use `refresh: true` to check the provider and `recover-download` to retrieve or reconcile a result. A local timeout leaves the cloud outcome uncertain. For an older run missing its saved ID, the user can supply the original provider job ID for local verification. Never start or resume production to retry a download.
 6. Use `artifacts` to discover current results and `artifact-preview` to read verified media bytes within the current revision. Export with the exact artifact reference and revision. Check video `media_info` for measured frames, duration and audio. Give the user the committed absolute path and SHA-256 returned by `export`.
+
+For a prepared shot list, use [direct episode manifests](references/requests.md#direct-episode-manifests) with `short-drama` or `series-production`. Save the exact authorized request, batch ID and preflight digest. New shots can spend generation credits. After an interruption, check [episode-status](references/requests.md#picking-up-an-interrupted-episode) to distinguish the original task, a pending dependency and a batch that needs its original request. Read each take’s status before making changes.
+
+For existing video takes, follow [Local cuts and seam previews](references/requests.md#local-cuts-and-seam-previews). Use `creation.compose` with authorized sources and frame intervals. It runs locally with zero model calls. Keep separate IDs for a seam preview and the full edit.
 
 For `start`, supply the model selections supported by that pipeline. Use `creation_authorization` when the task requires explicit model or tool call limits.
 

@@ -1,4 +1,5 @@
 import { supportsQwenVisionVideo } from "@onepix/domain";
+import { PREPARED_TASK_TTL_MS } from "../shared/prepared-task.js";
 import { validateImage } from "@onepix/media/node";
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
 import { sanitizeProviderProfileForRenderer } from "./provider-profile-projection.js";
@@ -283,6 +284,7 @@ export interface IpcHandlerDependencies {
     revoke(previewId: string): void;
   };
   workspace?: Pick<WorkspaceAuthority, "viewGrant" | "updateGrant">;
+  productionManifest?: (request: import("@onepix/contracts").ProductionManifestRequest) => Promise<import("@onepix/contracts").ProductionManifestResult>;
   project: Pick<
     ProjectService,
     | "create"
@@ -403,6 +405,7 @@ export interface IpcHandlerDependencies {
     test(id: SearchConnectorId): Promise<SearchConnectorTestResultV1>;
   };
   senderLifecycle: SenderLifecycleAdapter;
+  voiceInput?: (request: IpcRequest<typeof ipcChannels.voiceInput>)=>Promise<import("@onepix/contracts/settings").VoiceResponse>;
   settingsService: {
     get(): Promise<unknown>;
     update(settings: unknown): Promise<unknown>;
@@ -539,7 +542,6 @@ const invokeChannels = (Object.keys(ipcContract) as IpcChannel[]).filter(
 );
 const MAX_PENDING_BATCH_EVENTS = 64;
 const MAX_PENDING_TASK_EVENTS = 64;
-const PREPARED_TASK_TTL_MS = 5 * 60_000;
 
 function retainCleanup(ipcMain: IpcMainAdapter, action: Dispose): void {
   const actions = pendingCleanup.get(ipcMain) ?? new Set<Dispose>();
@@ -1698,6 +1700,11 @@ class HandlerRegistration implements Registration {
         >;
         return this.#dependencies.searchConnectors.test(connectorRequest.connector_id);
       }
+      case ipcChannels.voiceInput: {
+        this.#requireActive();
+        if(!this.#dependencies.voiceInput)return {status:"disabled"};
+        return this.#dependencies.voiceInput(request as IpcRequest<typeof ipcChannels.voiceInput>);
+      }
       case ipcChannels.settingsGet:
         this.#requireActive();
         return {
@@ -1726,6 +1733,23 @@ class HandlerRegistration implements Registration {
           throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
         }
         return this.#dependencies.cacheService.clear();
+      case ipcChannels.productionManifest: {
+        this.#requireUtilityReady();
+        const service = this.#dependencies.productionManifest;
+        if (!service) throw new IpcFailure("DESKTOP_FOUNDATION_IPC_UNAVAILABLE", "Service unavailable");
+        const input = request as IpcRequest<typeof ipcChannels.productionManifest>;
+        const entry = this.#getOrCreateEntry(sender, frame, send);
+        if (input.action !== "episode-status") {
+          const prepared = this.#requirePrepared(entry, input.task_id);
+          if (prepared.selectionInFlight || prepared.resources.size) {
+            throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+          }
+          if (input.action === "start") this.#consumePrepared(entry, prepared);
+        }
+        const result = await service(input);
+        this.#requireLiveEntry(entry);
+        return result;
+      }
       case ipcChannels.taskStart: {
         this.#requireUtilityReady();
         const taskId = (request as IpcRequest<typeof ipcChannels.taskStart>).task_id;
@@ -2593,7 +2617,7 @@ class HandlerRegistration implements Registration {
     this.#requireActive();
     const entry = this.#getOrCreateEntry(sender, frame, send);
     const prepared = this.#requirePrepared(entry, request.task_id);
-    if (prepared.selectionInFlight) {
+    if (prepared.selectionInFlight || (request.purpose === "compose" && prepared.resources.size > 0)) {
       throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
     }
     prepared.selectionInFlight = true;
@@ -2620,6 +2644,22 @@ class HandlerRegistration implements Registration {
       if (resource.task_id !== prepared.taskId) {
         this.#releasePrepared(entry, prepared, true);
         throw new IpcFailure("DESKTOP_FOUNDATION_IPC_INVALID_REQUEST", "Invalid request");
+      }
+      if (purpose === "compose") {
+        // A locked input has its own owner. It remains usable for a later
+        // preview, full export or another episode after this dialog closes.
+        const receipt = await this.#dependencies.project.createTaskWorkspaces([prepared.taskId], {
+          display_title: selected.display_name, output_policy: request.scope.kind,
+          ...(request.scope.kind === "project" && { project_id: request.scope.project_id }),
+        });
+        try {
+          this.#requireLiveEntry(entry);
+          this.#consumePrepared(entry, this.#requirePrepared(entry, prepared.taskId));
+          return { display_name: selected.display_name, resource };
+        } catch (error) {
+          await this.#dependencies.project.deleteTaskWorkspaces(receipt);
+          throw error;
+        }
       }
       prepared.resources.set(resourceIdentity(resource), resource);
       return { display_name: selected.display_name, resource };

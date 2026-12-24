@@ -734,7 +734,7 @@ it.each(["settled", "interrupted", "foreign-owner", "in-flight"] as const)("repl
   }
 });
 
-it.each(["original", "adopts output", "abandoned running", "live owner", "running foreign checkpoint", "changed work", "newer intent", "other operation", "foreign checkpoint", "cancelled after editing"] as const)("continues only the stopped native composition under its original action (%s)", async variant => {
+it.each(["original", "adopts output", "abandoned running", "brief abandoned", "brief cancel", "stage mismatch", "live owner", "running foreign checkpoint", "changed work", "newer intent", "other operation", "foreign checkpoint", "cancelled after editing"] as const)("continues only the stopped native composition under its original action (%s)", async variant => {
   const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry;
   const id=`task_session_${"c".repeat(26)}`,operationId="original_local_composition";
   const digest=(value:unknown)=>createHash("sha256").update(canonicalCreationValue(value)).digest("hex");
@@ -758,10 +758,11 @@ it.each(["original", "adopts output", "abandoned running", "live owner", "runnin
   const request=pipelineRequestSchema.parse({schema_version:1,pipeline_id:"creation.compose",pipeline_version:"1.0.0",input:{schema_version:1,
     intent:{execution_id:`creation_composition_${"a".repeat(64)}`,owner:{kind:"creation",admission_id:`compose_${"a".repeat(40)}`}},expected_owner_digest:"b".repeat(64)}});
   const continuation_id="original_compose_turn",command={purpose:"export"};
+  const stage=variant.startsWith("brief")||variant==="stage mismatch"?"brief" as const:"final" as const;
   const append=async(payload:Parameters<typeof entry.journal.append>[0]["payload"],timestamp=f.now)=>{
     const head=await entry.journal.readHead(id),sequence=head?.event_count??0;
     return (await entry.journal.append(creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`compose_${sequence}`,sequence,timestamp,
-      stage:"final",document_revision:document.revision,payload}),head?.revision??null)).event;
+      stage,document_revision:document.revision,payload}),head?.revision??null)).event;
   };
   const originalInitialization=(await entry.initializations.get(id))!;
   const originalAuthority={operation_id:originalInitialization.operation_id,identity_digest:originalInitialization.identity_digest};
@@ -798,14 +799,14 @@ it.each(["original", "adopts output", "abandoned running", "live owner", "runnin
     intent_journal_revision:action.sequence+1,input_digest:digest(request),identity_digest:"a".repeat(64),admitted_at:f.now,source,
     ...(cancelled?{workspace_output_owner:{schema_version:1,task_session_id:id,task_id:ownerTask,original_sha256:originalInitialization.identity_digest}}:{})});
   const admission=await entry.admissions.save({...base,identity_digest:digest(creationAdmissionIdentity(base))});
-  const wasRunning = ["abandoned running", "live owner", "running foreign checkpoint"].includes(variant);
+  const wasRunning = ["abandoned running", "brief abandoned", "brief cancel", "stage mismatch", "live owner", "running foreign checkpoint"].includes(variant);
   const originalStatus = wasRunning ? "running" : "unknown";
-  const operation={id:operationId,capability:"creation.compose",stage:"final",document_revision:document.revision,input_revision:document.revision,input_digest:admission.input_digest,
+  const operation={id:operationId,capability:"creation.compose",stage:variant==="stage mismatch"?"final":stage,document_revision:document.revision,input_revision:document.revision,input_digest:admission.input_digest,
     admission_digest:admission.identity_digest,command_input_digest:source.command_input_digest,resource_versions:document.resource_bindings,estimated_cost:admission.estimated_cost,
     authorization:creationAdmissionAuthorization(admission),provider_id:"desktop_pipeline",provider_receipt:task,status:originalStatus,
     outcome:{status:originalStatus,provider_receipt:task},created_at:f.now,updated_at:f.now,dispatched_at:f.now} as const;
   const state={...initial,revision:initial.revision+1,document:variant==="changed work"?{...document,revision:document.revision+1}:document,
-    session:{...initial.session,current_stage:"final" as const,execution_policy},operations:[operation,
+    session:{...initial.session,current_stage:stage,execution_policy},operations:[operation,
       ...(variant==="other operation"?[{...operation,id:"other_operation",provider_receipt:"task_other",outcome:{status:"unknown" as const,provider_receipt:"task_other"}}]:[])]};
   expect(await entry.sessions.store.save(state,initial.revision)).toBe(true);
   await append({type:"action.observation",continuation_id,action_event_id:action.event_id,operation_id:operationId,status:"running",output:{provider_receipt:task}});
@@ -892,7 +893,7 @@ it.each(["original", "adopts output", "abandoned running", "live owner", "runnin
     return;
   }
   const control={schema_version:1 as const,task_session_id:id,operation_id:`task_session_operation_${"d".repeat(26)}`,expected_revision:state.revision,document_revision:state.document.revision};
-  const abandoned = variant === "abandoned running";
+  const abandoned = variant === "abandoned running" || variant.startsWith("brief");
   const resumable=variant==="original"||variant==="adopts output"||abandoned;
   const detail = await service.get({schema_version:1,task_session_id:id});
   expect(detail.creation_composition_resume_available).toBe(resumable?true:undefined);
@@ -902,6 +903,24 @@ it.each(["original", "adopts output", "abandoned running", "live owner", "runnin
     if (!abandoned) {
       expect(resume).not.toHaveBeenCalled();
       if (variant === "running foreign checkpoint") expect(interrupt).not.toHaveBeenCalled();
+      return;
+    }
+    expect(f.starts).toEqual([]);
+    expect(resume).not.toHaveBeenCalled();
+    if (variant === "brief cancel") {
+      const cancel = vi.fn(async (taskId: string) => {
+        const stopped = f.runs.get(taskId)!;
+        f.runs.set(taskId, {...stopped,status:"cancelled"});
+      });
+      f.dependencies.kernel.cancel = cancel;
+      const result = await service.cancel({schema_version:1,task_session_id:id,expected_revision:detail.revision,
+        idempotency_key:`task_session_operation_${"f".repeat(26)}`});
+      expect(cancel).toHaveBeenCalledExactlyOnceWith(task);
+      expect(result).toMatchObject({phase:"idle",last_outcome:"cancelled"});
+      expect(result.creation_composition_resume_available).toBeUndefined();
+      expect(resume).not.toHaveBeenCalled();
+      expect((await entry.sessions.get(id))?.document).toEqual(document);
+      expect(f.starts).toEqual([]);
       return;
     }
     expect(projectTaskSessionActivity(detail, f.now).phase).toBe("conversing");

@@ -21,6 +21,7 @@ type WorkspaceResult = Awaited<ReturnType<CreationCliHost["execute"]>>;
 type Host = Awaited<ReturnType<typeof createNodeCreationHost>>;
 
 export interface CliWorkspaceDependencies {
+  readonly isEpisodeBatch: (taskId:string) => Promise<boolean>;
   readonly measure?: (source:ProductionMediaReaderV1, record:ArtifactRecord, signal:AbortSignal) => ReturnType<typeof import("./cli-media.js").measureCliVideo>;
   readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
   readonly files: Pick<ProjectFileService, "listRelativePage" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
@@ -84,7 +85,7 @@ async function readRange(source: ProductionMediaReaderV1, offset: number, size: 
   return buffer;
 }
 
-export function createCliWorkspace({ measure, files, fileReferences, projectService, host, temporaryVideoHostingEnabled }: CliWorkspaceDependencies) {
+export function createCliWorkspace({ measure, files, fileReferences, projectService, host, temporaryVideoHostingEnabled, isEpisodeBatch }: CliWorkspaceDependencies) {
   const { artifactStore, creationEntry, taskWorkspaceStore } = host;
 
   async function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef) {
@@ -96,6 +97,9 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
   }
 
   async function prepareTaskWorkspace(taskId: TaskId, workspace: TaskWorkspaceSelectionV1): Promise<void> {
+    // File captures and starts (including episode children) hold this task's
+    // native lease here. A preflight check alone cannot close the race.
+    if (await isEpisodeBatch(taskId)) throw Object.assign(Error("episode_batch_id_reserved"),{code:"IDENTITY_CONFLICT"});
     const scope = workspaceScope(workspace);
     if ((await taskWorkspaceStore.load(taskId)) === undefined) {
       try {
@@ -334,7 +338,7 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
                   busy_scope:request.kind==="pipeline"?"task":"session"});
               } else {
                 const reason = error && typeof error==="object" && "reason" in error && error.reason==="FILE_CHANGED"
-                  ? "FILE_CHANGED" : code==="REVISION_CONFLICT" ? code : code==="EACCES" || code==="EPERM" ? "SCOPE_DENIED" : "FILE_UNAVAILABLE";
+                  ? "FILE_CHANGED" : code==="REVISION_CONFLICT" || code==="IDENTITY_CONFLICT" ? code : code==="EACCES" || code==="EPERM" ? "SCOPE_DENIED" : "FILE_UNAVAILABLE";
                 const retryable = reason==="FILE_UNAVAILABLE" && typeof code==="string" &&
                   ["EBUSY","EMFILE","ENFILE","ETIMEDOUT","EAGAIN","NATIVE_FS_GUARD_EXECUTION_LOST"].includes(code);
                 items.push({key,status:"failed",error:reason,failed_stage,retryable,...(retryable && {retry_after_ms:1000})});

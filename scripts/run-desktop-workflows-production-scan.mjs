@@ -3,6 +3,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { assertWorkspaceAllowBuilds } from "./quality/repository/workspace-builds.mjs";
 import { scanBatchCreationProductionSources } from "./run-batch-creation-production-scan.mjs";
 
 const BATCH_METHODS = Object.freeze(["cancel", "start", "subscribe"]);
@@ -11,6 +12,7 @@ const HISTORY_METHODS = Object.freeze([
   "exportTask",
   "get",
   "list",
+  "recoverDownload",
   "resourceUsage",
   "saveVideo",
 ]);
@@ -42,8 +44,10 @@ const ALLOWED_PROTOCOL_TEXT = new Set([
   "reasoning_effort / reasoning.effort",
   "enable_thinking",
   "thinking.budget_tokens",
-  "Shift+Enter",
-  "Enter",
+  "SDR",
+  "HDR",
+  "MP4",
+  "MOV",
 ]);
 
 export async function scanDesktopWorkflowsProductionSources(repositoryRoot, options = {}) {
@@ -82,7 +86,7 @@ export async function scanDesktopWorkflowsProductionSources(repositoryRoot, opti
   assertPreloadMethods(preloadSource);
   assertBrowserWindowCount(desktopSources);
   assertNoPythonRuntime([...desktopSources, ...packageSources], root);
-  assertWorkspaceAllowBuilds(workspace);
+  assertWorkspaceAllowBuilds(workspace, "Desktop Workflows");
   return "pass";
 }
 
@@ -295,8 +299,8 @@ function assertApiMethods(
 function assertBrowserWindowCount(files) {
   const count = files.reduce((total, file) =>
     total + (file.source.match(/\bnew\s+BrowserWindow\s*\(/gu) ?? []).length, 0);
-  // Main window, isolated render window, and the task-scoped visible research login window.
-  if (count !== 3) {
+  // Main and task-scoped research windows only. Rendering uses a native worker.
+  if (count !== 2) {
     throw new Error("Desktop Workflows production BrowserWindow construction changed");
   }
 }
@@ -310,20 +314,6 @@ function assertNoPythonRuntime(files, repositoryRoot) {
         `Desktop Workflows Python production runtime detected: ${relative(repositoryRoot, file.path)}`,
       );
     }
-  }
-}
-
-function assertWorkspaceAllowBuilds(source) {
-  const allowBuilds = source.match(/allowBuilds:\n((?: {2}[^\n]+\n?)+)/u)?.[1];
-  if (allowBuilds === undefined) {
-    throw new Error("Desktop Workflows workspace allowBuilds is missing");
-  }
-  const entries = [...allowBuilds.matchAll(/^ {2}([^:]+):\s*true\s*$/gmu)]
-    .map((match) => match[1])
-    .sort();
-  const expected = ["electron", "electron-winstaller", "esbuild"].sort();
-  if (entries.join("\n") !== expected.join("\n")) {
-    throw new Error("Desktop Workflows workspace allowBuilds changed");
   }
 }
 

@@ -22,7 +22,7 @@ import {
   withDirectoryGuard,
   writeAtomicJson,
 } from "./atomic-json.js";
-import { withProcessTaskLock } from "./task-lock.js";
+import { withCheckpointReadLock, withProcessTaskLock } from "./task-lock.js";
 
 const CHECKPOINT_FILE = "checkpoint.json";
 
@@ -36,7 +36,7 @@ export class FsCheckpointStore implements CheckpointStore {
   async load(taskId: TaskId): Promise<PipelineCheckpointV1 | undefined> {
     try {
       const parsedTaskId = validateTaskId(taskId);
-      return await withProcessTaskLock(this.#tasksRoot, parsedTaskId, async () => {
+      return await withCheckpointReadLock(this.#tasksRoot, parsedTaskId, async () => {
         const directory = await getExistingTaskDirectory(this.#tasksRoot, parsedTaskId);
         if (directory === undefined) {
           return undefined;

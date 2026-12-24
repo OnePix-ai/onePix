@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url";
 
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
+import { reviewedBuildScripts } from "../support/workspace-builds.js";
 
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 const sourcePathsModule = join(
@@ -138,11 +139,7 @@ describe("Speech providers runtime contract", () => {
       };
     };
 
-    expect(workspace.allowBuilds).toEqual({
-      electron: true,
-      "electron-winstaller": true,
-      esbuild: true,
-    });
+    expect(workspace.allowBuilds).toEqual(reviewedBuildScripts);
     expect(builder.extraResources).toContainEqual({
       from: "../../resources/third-party/ws",
       to: "third-party/ws",

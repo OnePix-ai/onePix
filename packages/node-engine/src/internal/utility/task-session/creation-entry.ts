@@ -1,3 +1,5 @@
+import { frameCutInputSchema, frameCutPlan } from "@onepix/application";
+import { creationCompositionInputSchema, frameCutOutputSchema } from "@onepix/pipelines/creation-composition";
 import { directVideoOutput } from "./direct-video-output.js";
 import {currentCreationIntent} from "./creation-intent.js";
 import {cancelledLocalComposition} from "./cancelled-pipeline-recovery.js";
@@ -200,6 +202,7 @@ export class DesktopCreationEntry {
           }catch{return false;}
         },
         published:async admission=>{
+          if (this.isFrameCut(admission)) return;
           if (!("kind" in admission.request) && admission.request.pipeline_id === "short-drama" &&
               shortDramaPipelineInputSchema.parse(admission.request.input).retained_export) return;
           await d.quality?.completed(admission,d.resources?.signal??new AbortController().signal);
@@ -321,6 +324,10 @@ export class DesktopCreationEntry {
     catch (error) { if (error instanceof Error && error.message === "creation_original_cancelled") throw Error("creation_cancelled_before_preparation"); throw error; }
   }
   private isLocal(admission: CreationAdmissionV2) { return !("kind" in admission.request) && isCreationCompositionPipeline(admission.request.pipeline_id, admission.request.pipeline_version); }
+  private isFrameCut(admission: CreationAdmissionV2) {
+    return this.isLocal(admission) && admission.source.kind==="direct" &&
+      !("kind" in admission.request) && frameCutInputSchema.safeParse(admission.request.input).success;
+  }
   private async cancelled(admission: CreationAdmissionV2) {
     if (this.#cancelled.has(admission.task_id)) return true;
     if (admission.source.kind === "direct" && !admission.batch_parent) {
@@ -487,7 +494,7 @@ export class DesktopCreationEntry {
   }
   private async completedVideo(admission: CreationAdmissionV2) {
     if ("kind" in admission.request) return undefined;
-    if (this.isLocal(admission)) {
+    if (this.isLocal(admission) && !this.isFrameCut(admission)) {
       const verified = await this.completedComposition(admission);
       return verified ? completedCreationVideo(admission.request.pipeline_id, verified) : undefined;
     }
@@ -495,6 +502,11 @@ export class DesktopCreationEntry {
     const completed = events?.findLast(event => event.kind === "pipeline" && event.event.type === "pipeline.completed");
     if (completed?.kind !== "pipeline" || completed.event.type !== "pipeline.completed") return undefined;
     if(admission.request.pipeline_id==="short-drama"){if(!this.dependencies.production?.verifyDrama)throw Error("creation_drama_delivery_authority_missing");await this.dependencies.production.verifyDrama(admission,completed.event.output,new AbortController().signal);}
+    if(this.isLocal(admission)){
+      const cuts=frameCutOutputSchema.safeParse(completed.event.output);
+      if(!cuts.success||cuts.data.input_digest!==admission.input_digest||cuts.data.task_id!==admission.task_id||
+        !frameCutInputSchema.safeParse(admission.request.input).success)return undefined;
+    }
     const output = completedCreationVideo(admission.request.pipeline_id, completed.event.output);
     if (!output || output.ref.task_id !== admission.task_id) return undefined;
     const record = (await this.dependencies.artifacts.list(admission.task_id)).find(value => value.sha256 === output.ref.digest && value.kind === output.ref.kind);
@@ -1747,7 +1759,7 @@ export class DesktopCreationEntry {
     }
     await this.controller.recover(admission.task_session_id, admission.operation_id, this.recoveryAdmission());
   }
-  start(taskId: TaskId, raw: PipelineRequestV1, binding?: string, options:{signal?:AbortSignal;prepare?:()=>Promise<unknown>;creation_authorization?:CreationAuthorizationV1}={}): Promise<void> {
+  start(taskId: TaskId, raw: PipelineRequestV1, binding?: string, options:{signal?:AbortSignal;prepare?:()=>Promise<unknown>;creation_authorization?:CreationAuthorizationV1;expected_snapshot_id?:string}={}): Promise<void> {
     const authorization=options.creation_authorization?creationAuthorizationSchema.parse(options.creation_authorization):undefined;
     const session=taskSessionIdSchema.parse(binding??`task_session_${hash(taskId).slice(0,26)}`);
     let phase:CreationRuntimeDirectFailureFacts["phase"]="ownership";
@@ -1755,12 +1767,14 @@ export class DesktopCreationEntry {
       options.signal?.throwIfAborted();
       phase="submission";
       const request=pipelineRequestSchema.parse(raw);
+      if (isCreationCompositionPipeline(request.pipeline_id,request.pipeline_version) &&
+        !creationCompositionInputSchema.safeParse(request.input).success) frameCutInputSchema.parse(request.input);
       const intentRevision=await this.directSubmission(session,taskId,request);
       phase="cancellation_check";
       await this.checkDirectSubmission(session,intentRevision);
       phase="preparation";
       await options.prepare?.();
-      return this.startOwned(taskId,request,binding,undefined,intentRevision,authorization,next=>{phase=next;});
+      return this.startOwned(taskId,request,binding,undefined,intentRevision,authorization,next=>{phase=next;},options.expected_snapshot_id);
     };
     const failed=(error:unknown):never=>{
       try{const observer=this.dependencies.recordFailure;if(observer){const record=creationRuntimeFailureDiagnostic(error,session,"direct",undefined,undefined,{task_id:taskId,phase});if(record)observer.call(this.dependencies,record);}}catch{/* Observation cannot alter the original failure. */}
@@ -1773,13 +1787,15 @@ export class DesktopCreationEntry {
     snapshot: ProviderConfigSnapshot | undefined;
     batch_parent?: CreationPlanInput["batch_parent"];
     batch_budget_owner?:CreationPlanInput["batch_budget_owner"];
-  }, originalIntentJournalRevision?: number | null, authorization?:CreationAuthorizationV1,directPhase?:(phase:CreationRuntimeDirectFailureFacts["phase"])=>void): Promise<void> {
+  }, originalIntentJournalRevision?: number | null, authorization?:CreationAuthorizationV1,directPhase?:(phase:CreationRuntimeDirectFailureFacts["phase"])=>void,expectedSnapshotId?:string): Promise<void> {
     directPhase?.("admission_read");
     const request = pipelineRequestSchema.parse(raw);
     const operation_id = `direct_${hash(taskId).slice(0, 40)}`;
     const previous = await this.admissions.get(operation_id);
     if (previous) {
       if (hash(previous.request) !== hash(request) || binding && previous.task_session_id !== binding) throw Error("admission_identity_conflict");
+      // Another dispatcher can win the task lease after a series preflight. Only observe its original.
+      if (expectedSnapshotId !== undefined || this.isFrameCut(previous)) return;
       directPhase?.("execution");
       if (this.isLocal(previous)) await this.resume(taskId, previous.task_session_id);
       else await this.controller.recover(previous.task_session_id, operation_id, this.recoveryAdmission());
@@ -1797,7 +1813,10 @@ export class DesktopCreationEntry {
     const allowanceRoot=firstInitialization??firstAdmission;
     const parentAllowance=existing?.parent_allowance??(allowanceRoot?{schema_version:1 as const,owner_id:allowanceRoot.identity_digest,version:0,...allowanceRoot.budget}:undefined);
 
-    const requested = directVideoOutput(request.pipeline_id, request.input);
+    const cuts = isCreationCompositionPipeline(request.pipeline_id,request.pipeline_version)
+      ? frameCutInputSchema.safeParse(request.input).data : undefined;
+    if(cuts&&existing?.operations.length)throw Error("frame_cut_requires_new_task");
+    const requested = cuts ? {...cuts,duration_frames:frameCutPlan(cuts).render_frames}:directVideoOutput(request.pipeline_id, request.input);
     let document = existing?.document ?? creationDocumentSchema.parse({
       schema_version: 2, work_kind: "video",
       id: `work_${hash(task_session_id).slice(0, 26)}`,
@@ -1810,7 +1829,7 @@ export class DesktopCreationEntry {
           schema_version: 1,
           width: requested?.width ?? 1080,
           height: requested?.height ?? 1920,
-          fps: {
+          fps: cuts?.fps ?? {
             numerator: 30,
             denominator: 1
           },
@@ -1831,8 +1850,8 @@ export class DesktopCreationEntry {
     // The native form has no typed shared-character contract; this declaration
     // preserves its existing scenes/style without claiming cast consistency.
     if(!existing&&metadata.kind==="manual"&&["standard","asset-based"].includes(request.pipeline_id))document=creationDocumentSchema.parse({...document,continuity:{schema_version:1,requirements:[],visual_pins:[],voice_pins:[]}});
-    const observed=await this.observeOriginal(metadata,request,existing?.document);
-    const resolved = observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",stage: existing?.session.current_stage ?? "brief", ...(existing ? { original: existing.session } : {}) });
+    const observed=cuts?undefined:await this.observeOriginal(metadata,request,existing?.document);
+    const resolved = cuts||observed?undefined:await this.dependencies.resources?.resolve(metadata, { purpose:"selection",stage: existing?.session.current_stage ?? "brief", ...(existing ? { original: existing.session } : {}) });
     const resources = resolved?.pages ?? [];
     if(!existing)document=creationDocumentSchema.parse({...document,resource_bindings:observed?this.observedStyles(observed):creationStyleBindings(resources,resolved?.stylePins,resolved?.styleRoot)});
     const manualGeneration = binding !== undefined && metadata.kind === "manual" && !!existing?.operations.length &&
@@ -1886,6 +1905,9 @@ export class DesktopCreationEntry {
       async release() {}
     };
     try {
+      if (expectedSnapshotId !== undefined && retained?.snapshot?.snapshot_id !== expectedSnapshotId) {
+        throw Object.assign(Error("provider_snapshot_mismatch"), {code:"REVISION_CONFLICT"});
+      }
       await retained?.activate();
       if (retained) this.#ownedPins.add(taskId);
       const models = Object.entries(retained?.snapshot?.defaults ?? {}).flatMap(([capability, selection]) => selection ? [{
@@ -1933,7 +1955,7 @@ export class DesktopCreationEntry {
         models,
         ...(parentAllowance?{parent_allowance:parentAllowance}:{}),
         budget: authorization?{...authorization.budget,max_cost_microunits:authorization.budget.cost_policy?.kind==="bounded"?authorization.budget.cost_policy.max_cost_microunits:0}:(parentAllowance?{max_calls:parentAllowance.max_calls,max_cost_microunits:parentAllowance.max_cost_microunits,...(parentAllowance.cost_policy?{cost_policy:parentAllowance.cost_policy}:{})}:{max_calls:ONE_CLICK_PROVIDER_CALL_LIMIT,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}}),
-        estimated_cost: {
+        estimated_cost: cuts ? {kind:"known",microunits:0} : {
           kind: "unknown"
         },
         request

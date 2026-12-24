@@ -1,11 +1,14 @@
+import { desktopSearchBridge, type DesktopSearchPort } from "./desktop-search.js";
+export type { DesktopSearchPort } from "./desktop-search.js";
 import { readTemporaryVideoHostingEnabled } from "./internal/main/temporary-media-hosting.js";
 import {ManagedAssetStorage} from "./internal/shared/managed-asset-storage.js";
 import {NativeCreationFileReferences} from "./internal/main/creation-file-references.js";
+import {frameCutInputSchema} from "@onepix/application";
 import {NativeSourceClient} from "./internal/native-fs-guard/source-client.js";
-import {initializeNativeGlobalWorkspace} from "@onepix/persistence";
+import {FsAgentBatchAdmissionStore, FsTaskResourceUsageStore, initializeNativeGlobalWorkspace} from "@onepix/persistence";
+import {conversationTrace} from "@onepix/domain";
 import {randomUUID} from "node:crypto";
-import {dirname,isAbsolute,normalize} from "node:path";
-import {z} from "zod";
+import {dirname} from "node:path";
 import { isCliLibraryRequest, type CreationCliHost, type CreationCliRequest } from "@onepix/agent-execution";
 import { executeCliLibrary, libraryTarget } from "./cli-library.js";
 import { createCliMaterialFiles } from "./cli-library-files.js";
@@ -14,6 +17,8 @@ import { measureCliVideo } from "./cli-media.js";
 import { cliCapabilities, describeCliHost } from "./cli-capabilities.js";
 import {cloudFollowUp,creationCliProgress,creationCliStatus} from "./cli-status.js";
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
+import {isEpisodeRequest} from "./cli-episodes.js";
+import {createEpisodeHost} from "./cli-episodes-host.js";
 import {createCliWorkspace} from "./cli-workspace.js";
 import {cloudDownloadResultSchema, type TaskSessionDetailViewV1, type TaskSessionGenerateRequestV1} from "@onepix/contracts";
 import {FileDocumentStore,FilePlanningAttachmentStore,FileTaskSessionStore,FileWorkspaceOperationStore,type DocumentCreationReceipt} from "@onepix/persistence";
@@ -21,11 +26,12 @@ import {CreationResourceSourceReader} from "@onepix/library-management";
 import {unwrapResource} from "@onepix/application";
 import {createProviderConfigSnapshot} from "@onepix/provider-adapters";
 import {createNodeCreationHost} from "./host.js";
-import {parse as parseWithoutDuplicateKeys} from "json-dup-key-validator";
+import {absolute,standaloneInstallationSchema} from "./standalone-installation.js";
+export {standaloneInstallationSchema,parseStandaloneInstallation,type StandaloneInstallation} from "./standalone-installation.js";
 export {readCredentialDescriptor} from "./credentials.js";
 import {createStoredProviderCredentials,type EphemeralCredentials} from "./credentials.js";
 import {StandaloneRenderHost} from "./render.js";
-export type {StandaloneChromiumLaunchPort} from "./render.js";
+export {StandaloneRenderHost} from "./render.js";
 import {prepareOnePixUserDataLayout} from "./internal/main/onepix-user-data-bootstrap.js";
 import {createAtomicFileAdapter} from "./internal/main/atomic-file-adapter.js";
 import type {SafeStorageAdapter} from "./internal/main/credential-service.js";
@@ -45,10 +51,6 @@ import {createRenderContentReader} from "./internal/main/render-content-reader.j
 import {AgentDocumentImportService,AgentDocumentGrantReader} from "./internal/main/agent-document-import-service.js";
 import {resolvePlanningWorkspace} from "./internal/main/planning-workspace-resolution.js";
 import type {VerifiedContentPort,VerifiedTemplateBundleLoader} from "./internal/main/protocols/index.js";
-const absolute=z.string().min(1).max(4096).refine(value=>isAbsolute(value)&&normalize(value)===value&&!value.includes("\0"));
-export const standaloneInstallationSchema=z.object({schema_version:z.literal(1),onePixRoot:absolute.refine(value=>value.endsWith("/.onepix")||value.endsWith("\\.onepix")),resourcesRoot:absolute,nativeFsGuardResourcesRoot:absolute,repositoryRoot:absolute,documentRuntimeRoot:absolute,executionMode:z.enum(["development","packaged"]),render:z.object({executablePath:absolute,assetsRoot:absolute}).strict().optional()}).strict();
-export function parseStandaloneInstallation(text:string){return standaloneInstallationSchema.parse(parseWithoutDuplicateKeys(text,false));}
-export type StandaloneInstallation=z.infer<typeof standaloneInstallationSchema>;
 
 export async function completeStandaloneCreationAction(
   readSettled: () => Promise<TaskSessionDetailViewV1>,
@@ -65,6 +67,7 @@ const id=(prefix:string)=>`${prefix}_${randomUUID().replaceAll("-","").slice(0,2
 const unavailable=()=>Object.assign(Error("host_unavailable"),{code:"HOST_UNAVAILABLE"});
 const refuse=async():Promise<never>=>{throw unavailable();};
 export interface StandaloneRenderDependencies {
+  readonly documentRuntimeRoot: string;
   readonly templateLoader: VerifiedTemplateBundleLoader;
   readonly content: VerifiedContentPort;
 }
@@ -75,6 +78,7 @@ export interface StandaloneCreationHostOptions {
   readonly startupSignal?: AbortSignal;
   readonly credentials?: EphemeralCredentials;
   readonly desktopCredentialStorage?: (onePixRoot: string, configRoot: string) => Promise<SafeStorageAdapter | undefined>;
+  readonly desktopSearch?: (onePixRoot:string, configRoot:string, agentRoot:string, backupsRoot:string) => Promise<DesktopSearchPort | undefined>;
   readonly createRenderHost?: (dependencies: StandaloneRenderDependencies) => Promise<StandaloneRenderPort>;
 }
 
@@ -98,7 +102,10 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  );
  const diagnostics=describeCliHost(installation.executionMode, !!options.desktopCredentialStorage,
    options.credentials ? "descriptor" : desktopStorage ? "desktop" : "unavailable");
- const host=await createNodeCreationHost({installation,availableResearch:false,deferPackagedKnowledge:true,events:{postMessage(){}},...(startupSignal ? { startupSignal } : {}),async adapters(context){
+ const searchPort = desktopStorage && !options.credentials
+   ? await options.desktopSearch?.(layout.root, layout.configRoot, layout.agentRoot, layout.backupsRoot)
+   : undefined;
+ const host=await createNodeCreationHost({installation,availableResearch:searchPort ? "web.search" : false,deferPackagedKnowledge:true,events:{postMessage(){}},...(startupSignal ? { startupSignal } : {}),async adapters(context){
   const {FsProjectRepository}=await import("@onepix/persistence");
   const projects=new FsProjectRepository(layout.projectsRoot),documents=new FileDocumentStore(layout.agentRoot);
   const resolver=new NativeFsGuardResolver({executionMode:installation.executionMode,platform:process.platform,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)});
@@ -123,16 +130,15 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
   const references=new NativeCreationFileReferences({root:layout.agentRoot,tasksRoot:layout.tasksRoot,files,authority,resources:context.taskResourceStore,artifacts:context.artifactStore});
   fileReferences = references;
   const workspace:WorkspaceHost=new WorkspaceHost({authenticate:(request,phase,signal)=>authority.authenticate(request,phase,signal),evidence:new FileWorkspaceOperationStore(layout.agentRoot),files,native,resources:context.taskResourceStore,now:Date.now});
-  if(installation.render || options.createRenderHost) {
+  {
    const render = {
+    documentRuntimeRoot:installation.documentRuntimeRoot,
     templateLoader:context.bundleLoader,
     content:createRenderContentReader({artifacts:context.artifactStore,resources:context.taskResourceStore}),
    };
-   renderer = installation.render
-    ? new StandaloneRenderHost({...installation.render,...render})
-    : await options.createRenderHost?.(render);
+   renderer = options.createRenderHost ? await options.createRenderHost(render) : new StandaloneRenderHost(render);
   }
-  return {render:renderer??{render:refuse},credentials:credentials??{resolve:refuse},workspace:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal),assetDirectoryAdmission:(request,signal)=>authority.assetDirectoryAdmission(request,signal),fileReference:(request,signal)=>references.materialize(request.session_id,request.reference,signal),describe:session=>authority.describe(session),skillGrant:session=>authority.skillGrant(session),execute:(request,signal)=>workspace.execute(request,signal),lookup:(request,signal)=>workspace.lookup(request,signal),sourceRefresh:(request,signal)=>authority.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)},browser:{open:refuse,read:refuse,find:refuse,follow:refuse,close:refuse,creator:refuse},search:{search:refuse,searchAdmitted:refuse,available:async()=>[]}};
+  return {render:renderer??{render:refuse},credentials:credentials??{resolve:refuse},workspace:{assetAdmission:(request,signal)=>authority.assetAdmission(request,signal),assetDirectoryAdmission:(request,signal)=>authority.assetDirectoryAdmission(request,signal),fileReference:(request,signal)=>references.materialize(request.session_id,request.reference,signal),describe:session=>authority.describe(session),skillGrant:session=>authority.skillGrant(session),execute:(request,signal)=>workspace.execute(request,signal),lookup:(request,signal)=>workspace.lookup(request,signal),sourceRefresh:(request,signal)=>authority.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>authority.sourceAdmission(request,signal)},browser:{open:refuse,read:refuse,find:refuse,follow:refuse,close:refuse,creator:searchPort ? desktopSearchBridge(searchPort).creator : refuse},search:{search:refuse,searchAdmitted:refuse,available:async()=>[]}};
  }}).catch(async error => {
   await renderer?.close();
   throw error;
@@ -163,10 +169,13 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  const importer=new AgentDocumentImportService({documents:new FileDocumentStore(layout.agentRoot),attachments:new FilePlanningAttachmentStore(layout.agentRoot),nextDocumentId:()=>`agent-document-${randomUUID().replaceAll("-","")}`,nextOwner:()=>({owner_id:`planning_${randomUUID().replaceAll("-","")}`,owner_token:`${randomUUID().replaceAll("-","")}${randomUUID().replaceAll("-","")}`}),now:()=>new Date().toISOString(),resolveWorkspace:(request,signal)=>resolvePlanningWorkspace({globalWorkspaceRoot:layout.workspaceRoot,projects:host.projectRepository,tasks:planningTaskMetadata},request,signal),reader:new AgentDocumentGrantReader({dialog:{showOpenDialog:refuse},nextGrantId:()=>`agent_grant_${randomUUID().replaceAll("-","")}`,now:Date.now})});
  const service=host.taskSessionService;
  const projectService=(path?:string)=>new ProjectService({clock:host.clock,files:files!,projects:host.projectRepository,workspaces:host.taskWorkspaceStore,mutationLease:new NativeProjectMutationLease(new NativeFsGuardClient({executionMode:installation.executionMode,leaseRoot:layout.projectLeasesRoot,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)})),nextProjectId:()=>id("project"),nextSelectionId:()=>id("project_selection"),picker:{showOpenDialog:async()=>{if(!path)throw unavailable();return{canceled:false,filePaths:[path]};}}});
+ const episodeStore = new FsAgentBatchAdmissionStore(layout.batchesRoot);
+ const isEpisodeBatch = async (id:string) => !!await episodeStore.getEpisodes(id);
  const production = () => createCliProductionPorts({
+  isEpisodeBatch,
   host, credentials, canRender: () => renderer?.available() ?? Promise.resolve(false),
  });
- const cliWorkspace = createCliWorkspace({measure:(source,record,signal)=>measureCliVideo(layout.mediaCacheRoot,host.resolveFfmpegRuntime,source,record,signal),temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host});
+ const cliWorkspace = createCliWorkspace({isEpisodeBatch,measure:(source,record,signal)=>measureCliVideo(layout.mediaCacheRoot,host.resolveFfmpegRuntime,source,record,signal),temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host});
 
  return {
   readAgentReceipt:(session,operation)=>agentReceipt(host,session,operation),
@@ -220,11 +229,17 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      if(!lookup)return {status:"unknown" as const,value:{task_id:task,admission:"unknown",next_action:"reconcile",automatic_retry:false}};
      const {status,value}=await detailResult(await service.get(command.command==="status" ? {...lookup,conversation_page_size:1}:lookup,signal));
      const run=task ? value.runs.find(item=>item.task_id===task) : value.runs.find(item=>item.selected) ?? value.runs.at(-1);
+     const usage=command.command==="inspect" && run
+       ? await new FsTaskResourceUsageStore(layout.tasksRoot).load(run.task_id).catch(()=>undefined)
+       : undefined;
+     const inspectDetails=command.command==="inspect" ? {
+       ...value,trace:conversationTrace(value,run && usage ? {task_id:run.task_id,usage}:undefined),
+     } : undefined;
      const current=!task && value.creation ? await journalProgress(host.creationEntry.journal,value.task_session_id) : undefined;
      if (current?.blocked_reason) {
        const blocked=current.dispatch_state==="unknown"?"unknown" as const:"failed" as const;
        const progress={...creationCliProgress(value,blocked),...current,...(run && {last_run_id:run.task_id})};
-       return {status:blocked,value:command.command==="status"?progress:{...value,progress}};
+       return {status:blocked,value:command.command==="status"?progress:{...inspectDetails,progress}};
      }
      const failure = (status === "failed" || status === "unknown") && run?.status === "failed"
       ? (await host.taskStore.loadRun(run.task_id))?.error?.code
@@ -242,12 +257,17 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
          ? {cloud_tasks,...cloudFollowUp(run.task_id,cloud_tasks,outcome)}
          : {cloud_tasks_unavailable:true})}),...local,
        ...(completed && {reason:"completed",next_action:run?.selected && run.artifact_available?"export":"artifacts"})};
-     return {status:outcome,value:command.command==="status"?progress:{...value,progress}};
+     return {status:outcome,value:command.command==="status"?progress:{...inspectDetails,progress}};
     };
+   const episodes = () => createEpisodeHost(host,layout.batchesRoot,cliWorkspace,production,
+     task_id=>observeTask({command:"status",input:{schema_version:1,task_id}}));
    switch(command.command){
+    case "voice-input":
+      return (await import("./cli-voice.js")).cliVoiceInput(installation, command.input, signal);
     case "capabilities": {
      const catalog = cliCapabilities(command.input, {
        render: renderer ? await renderer.available() : false, credentials: credentials !== undefined,
+       search: searchPort ? await searchPort.available().catch(() => false) : false,
      });
      return {...catalog,value:{...catalog.value,host:diagnostics}};
     }
@@ -261,13 +281,29 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "tasks": return {status:"ready",value:await service.list(command.input,signal)};
     case "production-catalog": return production().catalog(command.input,sourceSignal);
     case "preflight": {
+     if(isEpisodeRequest(command.input)){
+       const result=await episodes().preflight(command.input,sourceSignal??signal);
+       return {...result,value:{...result.value,host:diagnostics}};
+     }
      const result = await production().preflight(command.input,sourceSignal);
+     if(result.status==="ready" && command.input.input.pipeline_id==="creation.compose"){
+       const {task_id,workspace,input}=command.input;
+       const report=await host.frameCuts.preflight({task_id,workspace,input:input.input},sourceSignal??signal);
+       return {status:report.ready?"ready":"failed",value:{...result.value,...report,host:diagnostics}};
+     }
      return {...result,value:{...result.value,host:diagnostics}};
     }
     case "files": case "file-references": case "file-reference": case "artifacts": case "artifact-preview": case "export":
      return cliWorkspace.execute(command, command.command === "file-reference" || command.command === "file-references" || command.command === "export"
       ? signal : sourceSignal ?? signal);
-    case "inspect": case "status": return observe(command);
+    case "episode-status": return episodes().lookup(command.input,sourceSignal??signal);
+    case "inspect": case "status": {
+      if ("task_id" in command.input) {
+        const batch = await episodes().status(command.input.task_id,sourceSignal??signal);
+        if(batch)return batch;
+      }
+      return observe(command);
+    }
     case "cloud-tasks": {
      const {task_id}=command.input;
      if ("refresh" in command.input) {
@@ -305,11 +341,16 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "update":return done(await service.update(command.input,signal));
     case "new-intent":return done(await service.creationNewIntent(command.input,signal), command.input.operation_id);
     case "start":{
+     if(isEpisodeRequest(command.input))return episodes().start(command.input,signal);
      const {task_id,input,workspace,task_session_id,creation_authorization}=command.input;
+     if (await isEpisodeBatch(task_id)) throw Object.assign(Error("episode_batch_id_reserved"),{code:"IDENTITY_CONFLICT"});
      if(task_session_id){const session=await service.get({schema_version:1,task_session_id},signal);if(session.output_policy!==workspace.output_policy||session.project_id!==workspace.project_id)throw Object.assign(Error("workspace_conflict"),{code:"REVISION_CONFLICT"});}
      const prior=await host.creationEntry.originalAdmission(task_id);
      const request=canonicalCliStartRequest(input,prior && !("kind" in prior.request)?prior.request:undefined);
-     if(prior && request.pipeline_id==="image-to-video"){
+     if(request.pipeline_id==="creation.compose" &&
+       (request.pipeline_version!=="1.0.0" || !frameCutInputSchema.safeParse(request.input).success))
+       throw Object.assign(Error("invalid_frame_cut_request"),{code:"INVALID_INPUT"});
+     if(prior && (request.pipeline_id==="image-to-video"||request.pipeline_id==="creation.compose")){
       checkDirectReplay(prior,request,task_session_id,workspace);
       return observe({command:"inspect",input:{schema_version:1,task_id}});
      }
@@ -318,7 +359,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
       ...(creation_authorization === undefined ? {} : { creation_authorization }),
      });
      const admission=await host.creationEntry.originalAdmission(task_id);if(!admission)throw Error("creation_original_operation_unavailable");
-     if(request.pipeline_id!=="image-to-video")return settled(admission.task_session_id);
+     if(request.pipeline_id!=="image-to-video"&&request.pipeline_id!=="creation.compose")return settled(admission.task_session_id);
      await host.settleOwnedWork();
      return observe({command:"inspect",input:{schema_version:1,task_id}});
     }

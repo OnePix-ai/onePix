@@ -177,11 +177,12 @@ function enabledProfile(
           proxy: null,
         }
       : created.endpoint,
-    models: created.models.map((model) => ({
-      ...model,
+    // Each fixture configures one manual model, even when the template ships a catalog.
+    models: [{
+      ...created.models[0]!,
       model_id: fixture.model_id,
       verified: true,
-    })),
+    }],
   };
   return assertProfileMatchesTemplate(created.credential_kind === "none"
     ? candidate
@@ -298,6 +299,7 @@ async function runMatrixCase(
 ): Promise<void> {
   const fixture = await fixtureFor(binding);
   const profile = enabledProfile(binding, fixture, index);
+  expect(profile.models.map(model => model.model_id)).toEqual([fixture.model_id]);
   const response = responseFor(matrixCase, fixture);
   const http = new MatrixHttp(async () => {
     if (response instanceof ProviderOperationError) throw response;
@@ -396,6 +398,15 @@ describe("LLM provider matrix", () => {
         template_version: binding.template_version,
       });
     }
+  });
+
+  it("rejects duplicate model IDs in a Bailian profile", async () => {
+    const index = bindings.findIndex(binding => binding.provider_id === "alibaba-qwen");
+    const binding = bindings[index]!;
+    const profile = enabledProfile(binding, await fixtureFor(binding), index);
+    const model = profile.models[0]!;
+    expect(() => assertProfileMatchesTemplate({ ...profile, models: [model, { ...model }] }))
+      .toThrow("Provider profile does not match its template");
   });
 
   for (const { binding, index, matrixCase } of matrix) {

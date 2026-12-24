@@ -160,6 +160,9 @@ it("refreshes a selected global detail after paging to B without replacing its d
     display_name: "B"
   }]);
   const user = userEvent.setup();
+  // The catalog and the exact revision are separate requests. Confirm the
+  // initial automatic selection before waiting for the detail editor.
+  expect(await screen.findByRole("button", { name: "选择资料集合", current: true })).toBeTruthy();
   const content = await screen.findByLabelText("说明");
   await user.clear(content);
   await user.type(content, "Retained draft");

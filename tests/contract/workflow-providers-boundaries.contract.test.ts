@@ -149,7 +149,6 @@ describe("Workflow providers workflow provider boundaries", () => {
   it("keeps Renderer source outside Node and executable workflow material", async () => {
     const roots = [
       join(repositoryRoot, "apps", "desktop", "src", "renderer"),
-      join(repositoryRoot, "apps", "desktop", "src", "render-window"),
     ];
     const modules = (await Promise.all(roots.map(moduleSpecifiers))).flat();
     expect(modules.some((value) => value.startsWith("node:") || value === "electron")).toBe(false);

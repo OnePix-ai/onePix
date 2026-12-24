@@ -58,6 +58,7 @@ export function ThemeProvider({
 
   useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme;
+    document.body.toggleAttribute("data-ds-dark-theme", theme === "dark");
   }, [theme]);
 
   const setPreference = useCallback((next: ThemePreference) =>

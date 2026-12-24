@@ -2,6 +2,7 @@ import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { assertWorkspaceAllowBuilds } from "./quality/repository/workspace-builds.mjs";
 import { scanActionTransferPipelineProductionSources } from "./run-action-transfer-pipeline-production-scan.mjs";
 
 export async function scanHistoryStorageProductionSources(repositoryRoot, options = {}) {
@@ -22,7 +23,7 @@ export async function scanHistoryStorageProductionSources(repositoryRoot, option
   assertHistoryFixtureGuard(mainSource);
   assertRendererBoundary(preloadSource);
   assertExportAllowlist(exportSource);
-  assertWorkspaceAllowBuilds(workspace);
+  assertWorkspaceAllowBuilds(workspace, "History Storage");
 
   if (/reference\/python|python(?:3)?\s+-m|spawn\([^\n]*python/iu.test(
     `${mainSource}\n${preloadSource}\n${exportSource}`,
@@ -93,19 +94,6 @@ function assertExportAllowlist(source) {
     /addVerifiedSource\([^)]*(?:events|checkpoint|provider|credential)/iu.test(source)
   ) {
     throw new Error("History Storage export includes runtime-only or sensitive state");
-  }
-}
-
-function assertWorkspaceAllowBuilds(source) {
-  const allowBuilds = source.match(/allowBuilds:\n((?: {2}[^\n]+\n?)+)/u)?.[1];
-  if (allowBuilds === undefined) {
-    throw new Error("History Storage workspace allowBuilds is missing");
-  }
-  const entries = [...allowBuilds.matchAll(/^ {2}([^:]+):\s*true\s*$/gmu)]
-    .map((match) => match[1])
-    .sort();
-  if (entries.join("\n") !== ["electron", "electron-winstaller", "esbuild"].sort().join("\n")) {
-    throw new Error("History Storage workspace allowBuilds changed");
   }
 }
 

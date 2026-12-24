@@ -2,6 +2,9 @@ import { z } from "zod";
 
 const fieldSchema = z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/u);
 
+/** The only font diagnostic allowed to cross the render bridge. Never include authored text. */
+export const missingGlyphMessage = "Missing glyph in the selected fonts. Choose another font or change the text.";
+
 export const renderTextFieldsSchema = z.array(fieldSchema).max(8)
   .refine((fields) => new Set(fields).size === fields.length, "Measured fields must be unique");
 

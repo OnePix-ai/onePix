@@ -10,7 +10,6 @@ import {NativeDramaEvidenceReaders} from "../../../../packages/node-engine/src/i
 import {productionDigest} from "../../../../packages/node-engine/src/internal/utility/short-drama/files.js";
 import {dramaCreationFlowFixture} from "./drama-creation-flow-fixture.js";
 
-const unavailable=!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE||!process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT;
 const subjects:[string,{category:"human"|"animal";look?:"cartoon"|"photorealistic"}][]=[
  ["human",{category:"human"}],["cartoon animals",{category:"animal",look:"cartoon"}],["realistic animals",{category:"animal",look:"photorealistic"}],
 ];
@@ -19,7 +18,7 @@ const policies:[string,ExecutionPolicyV1][]=[
 ];
 const scenarios=subjects.flatMap(([subject,dialogue])=>policies.map(([mode,policy])=>[`${subject}/${mode}`,dialogue,policy] as [string,typeof dialogue,ExecutionPolicyV1]));
 
-it.skipIf(unavailable).each(scenarios)("composes continuous A/B/A and two reactions using controlled %s",async(_name,dialogue,policy)=>{
+it.each(scenarios)("composes continuous A/B/A and two reactions using controlled %s",async(_name,dialogue,policy)=>{
  const retention={dialogue,retainOnClose:false},f=await dramaCreationFlowFixture(policy,retention),signal=new AbortController().signal;
  try{
   if("kind"in f.admission.request)throw Error("Original short-drama required");

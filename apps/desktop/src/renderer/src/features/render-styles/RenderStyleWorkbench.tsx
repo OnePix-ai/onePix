@@ -1,5 +1,7 @@
 import { PinnedResourcePreview } from "../libraries/PinnedResourcePreview.js";
-import { Plus, RefreshCw } from "lucide-react";
+import { ManagementAction } from "@onepix/dsh-integration/client";
+import { Plus } from "lucide-react";
+import { CatalogRefresh, CatalogSearch } from "../libraries/CatalogControls.js";
 import { useEffect, useRef, useState } from "react";
 import { isShortDramaCaptionStyle, type ResourceDescriptor, type ResourceScope } from "@onepix/domain";
 import type { SettingsResourceAction } from "@onepix/contracts";
@@ -58,10 +60,54 @@ export function RenderStyleWorkbench({ initialReference,embedded=false,scopeFilt
   const detailIdentity = `${data.identity}:${creating ? "new" : data.selected ?? "empty"}:${selected?.descriptor.ref.digest ?? ""}:${selected?.descriptor.state_revision ?? 0}:${data.submitting}:${data.settling}:${data.pending.length}:${data.recoveredEffect?.phase ?? ""}:${data.recoveredEffect?.cancelled ?? ""}:${data.recoveryUnsafe ?? ""}`;
   useEffect(() => { onDetailChange(publishedDetail.current); }, [detailIdentity, locale, onDetailChange]);
   useEffect(() => () => onDetailChange(undefined), [onDetailChange]);
-  const extraFilters=<><label><span>{t("renderStyles.source.label")}</span><select aria-label={t("renderStyles.source.label")} value={origin} onChange={event => setOrigin(event.target.value as typeof origin)}><option value="all">{t("renderStyles.source.all")}</option><option value="system">{t("renderStyles.source.system")}</option><option value="user">{t("library.origin.human")}</option><option value="agent">{t("library.origin.agentAdded")}</option></select></label><label><span>{t("resourceSettings.lifecycle")}</span><select aria-label={t("resourceSettings.lifecycle")} value={lifecycle} onChange={event => setLifecycle(event.target.value as typeof lifecycle)}><option value="live">{t("resourceSettings.live")}</option><option value="trashed">{t("resourceSettings.trash")}</option><option value="all">{t("library.scope.all")}</option></select></label></>;
   return <section aria-label={embedded?t("materials.styles"):undefined} aria-labelledby={embedded?undefined:"render-styles-heading"} className={embedded?"render-style-workbench":"render-style-workbench workbench-band"} data-testid="render-style-workbench" id="styles"><div className={embedded?"render-style-content":"band-content render-style-content"}>
-    <header className="render-style-heading"><div>{embedded?null:<><p className="section-kicker">{t("renderStyles.kicker")}</p><h2 id="render-styles-heading">{t("renderStyles.heading")}</h2><p>{t("renderStyles.description")}</p></>}</div><button className="action-button" type="button" disabled={!selected} onClick={() => setCreating(true)}><Plus aria-hidden="true" size={16} />{t("renderStyles.create")}</button></header>
-    <div className="render-style-toolbar"><label><span>{t("renderStyles.search")}</span><input aria-label={t("renderStyles.search")} type="search" value={search} onChange={event => setSearch(event.target.value)} /></label>{scopeFilter===undefined?<label><span>{t("library.scope")}</span><select aria-label={t("library.scope")} value={scope} onChange={event => setScope(event.target.value as SettingsScopeFilter)}><option value="all">{t("library.scope.all")}</option><option value="global">{t("library.scope.global")}</option>{projects.map(project => <option key={project.project_id} value={`project:${project.project_id}`}>{project.display_name}</option>)}</select></label>:null}{extraFilters}<label><span>{t("styleAssets.filter")}</span><select aria-label={t("styleAssets.filter")} value={assetType} onChange={event=>setAssetType(event.target.value as typeof assetType)}><option value="all">{t("styleAssets.all")}</option>{(["preset","layout","brand","art","camera"] as const).map(type=><option value={type} key={type}>{t(`styleAssets.type.${type}`)}</option>)}</select></label><button type="button" className="secondary-button library-control library-toolbar-refresh" disabled={data.loading || !utilityReady} aria-label={t("resourceSettings.refresh")} onClick={data.restart}><RefreshCw aria-hidden="true" size={15} /></button></div>
+    <header className="render-style-heading">
+      {!embedded && <div>
+        <p className="section-kicker">{t("renderStyles.kicker")}</p>
+        <h2 id="render-styles-heading">{t("renderStyles.heading")}</h2>
+        <p>{t("renderStyles.description")}</p>
+      </div>}
+      <div className="library-workbench-actions" role="group" aria-label={t("materials.styles")}>
+        <ManagementAction primary className="library-control" type="button" disabled={!selected} onClick={() => setCreating(true)}>
+          <Plus aria-hidden="true" size={15} />{t("renderStyles.create")}
+        </ManagementAction>
+        <CatalogRefresh label={t("resourceSettings.refresh")} disabled={data.loading || !utilityReady} onClick={data.restart} />
+      </div>
+    </header>
+    <div className="render-style-toolbar library-workbench-controls">
+      <CatalogSearch showLabel label={t("renderStyles.search")} value={search} onChange={setSearch} />
+      <div className="library-filters">
+        {scopeFilter === undefined && <label>{t("library.scope")}
+          <select aria-label={t("library.scope")} value={scope} onChange={event => setScope(event.target.value as SettingsScopeFilter)}>
+            <option value="all">{t("library.scope.all")}</option>
+            <option value="global">{t("library.scope.global")}</option>
+            {projects.map(project => <option key={project.project_id} value={`project:${project.project_id}`}>{project.display_name}</option>)}
+          </select>
+        </label>}
+        <label>{t("renderStyles.source.label")}
+          <select aria-label={t("renderStyles.source.label")} value={origin} onChange={event => setOrigin(event.target.value as typeof origin)}>
+            <option value="all">{t("renderStyles.source.all")}</option>
+            <option value="system">{t("renderStyles.source.system")}</option>
+            <option value="user">{t("library.origin.human")}</option>
+            <option value="agent">{t("library.origin.agentAdded")}</option>
+          </select>
+        </label>
+        <label>{t("resourceSettings.lifecycle")}
+          <select aria-label={t("resourceSettings.lifecycle")} value={lifecycle} onChange={event => setLifecycle(event.target.value as typeof lifecycle)}>
+            <option value="live">{t("resourceSettings.live")}</option>
+            <option value="trashed">{t("resourceSettings.trash")}</option>
+            <option value="all">{t("library.scope.all")}</option>
+          </select>
+        </label>
+        <label>{t("styleAssets.filter")}
+          <select aria-label={t("styleAssets.filter")} value={assetType} onChange={event => setAssetType(event.target.value as typeof assetType)}>
+            <option value="all">{t("styleAssets.all")}</option>
+            {(["preset", "layout", "brand", "art", "camera"] as const).map(type =>
+              <option value={type} key={type}>{t(`styleAssets.type.${type}`)}</option>)}
+          </select>
+        </label>
+      </div>
+    </div>
     {data.error ? <p role="alert" className="render-style-state">{data.error}</p> : null}
 
     {data.loading || !utilityReady ? <p className="render-style-state" role="status">{t("common.loading")}</p> : <div className="render-style-table-scroll"><table aria-label={t("renderStyles.catalogLabel")} className="render-style-table">

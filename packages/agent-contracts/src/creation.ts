@@ -127,8 +127,14 @@ export const creationManagedResourceDirectorySchema = z.object({
     name: text(1024).min(1), summary: text(4096),
     status: z.literal("discovered"),
     ready: z.boolean(), automatic_candidate: z.boolean(),
-    candidate_reason: z.enum(["eligible", "not_ready", "not_current", "explicit_selection", "automatic_context_suppressed", "not_relevant", "stage_not_applicable"]),
-  }).strict().refine(item => item.automatic_candidate === (item.ready && item.candidate_reason === "eligible"), "Candidate readiness conflicts")).max(16),
+    candidate_reason: z.enum(["eligible", "not_ready", "not_current", "explicit_selection", "automatic_context_suppressed", "not_relevant", "stage_not_applicable", "skill_shadowed"]),
+    when_to_use: text(2048).optional(),
+  }).strict().refine(item => item.automatic_candidate === (item.ready && item.candidate_reason === "eligible"), "Candidate readiness conflicts")
+    .refine(item => {
+      const skill = item.managed_reference.kind === "resource" && item.managed_reference.ref.kind === "skill";
+      return (item.candidate_reason !== "skill_shadowed" || (skill && item.ready))
+        && (item.when_to_use === undefined || (skill && item.automatic_candidate));
+    }, "Invalid skill discovery metadata")).max(16),
   coverage: z.array(z.object({
     kind: z.enum(["media", "style", "skill", "knowledge"]),
     query: text(2048), page_size:revision.min(1).max(16), returned_count: revision.max(16),
@@ -183,6 +189,7 @@ export const creationTurnSchema = z.object({
   current_stage: creationStageSchema,
   phase: z.enum(["working", "awaiting_review", "completed"]),
   execution_policy: executionPolicySchema,
+  execution_selection: z.literal("agent").optional(),
   document: creationDocumentSchema,
   current_work_ref: productionRevisionRefSchema.extend({id:creationDocumentSchema.options[0].shape.id}).optional(),
   initial_work_kinds:z.array(z.enum(["video","asset_preparation","series"])).min(1).max(3).optional(),
@@ -258,6 +265,11 @@ export const creationTurnSchema = z.object({
   remaining_model_calls: revision.nullable(),
   remaining_tool_calls: revision.nullable(),
 }).strict().superRefine((turn, context) => {
+  if (turn.execution_selection && (turn.execution_policy.mode !== "direct" ||
+      turn.document.revision < turn.execution_policy.submitted_input_revision ||
+      turn.phase !== "working" || turn.recovery_chat || turn.review_state?.pending_review)) {
+    context.addIssue({code:"custom",path:["execution_selection"],message:"Only the delegated input revision permits execution selection"});
+  }
   if(turn.recovery_chat && (turn.tools.length > 0 || turn.remaining_tool_calls !== 0))
     context.addIssue({code:"custom",path:["tools"],message:"Recovery chat cannot dispatch tools"});
   if ((turn.scope === "project") !== (turn.project_id !== undefined)) {
@@ -305,6 +317,7 @@ export const creationDecisionSchema = z.discriminatedUnion("type", [
   z.object({
     ...decisionFields,
     type: z.literal("revise_document"),
+    execution_mode: z.enum(["direct", "plan_review", "interactive"]).optional(),
     document: creationDocumentSchema,
   }).strict(),
   z.object({

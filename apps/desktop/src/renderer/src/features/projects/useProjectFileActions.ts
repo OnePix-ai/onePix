@@ -100,6 +100,8 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
       ? referenceAllowed && api.captureFileForCreation!==undefined && JSON.stringify(referenceTarget.scope)===JSON.stringify(scope) && supportsCreationReference(node)
       : referenceTarget?.kind === "direct"
       ? node.kind==="file" && node.media_type !== undefined && referenceTarget.accepts(node.media_type)
+        && (!referenceTarget.prepareReference || (referenceTarget.scope.kind === scope.kind
+          && (scope.kind === "global" || referenceTarget.scope.kind === "project" && referenceTarget.scope.project_id === scope.project_id)))
       : referenceTarget?.kind === "agent" && acceptsAgentContextFile(node)
   );
   const reference = (): void => {
@@ -124,9 +126,14 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
       ? api.captureFileForCreation!(scope,node.relative_path===""?null:node.node_id,target.taskSessionId)
       : target.kind === "agent"
       ? api.referenceFileForAgent(scope, node.node_id, { ...target.planning, operation_id: originalOperation! })
+      : target.prepareReference
+      ? target.prepareReference().then(({ task_id }) => {
+          if (referenceGeneration.current !== generation) return;
+          return api.referenceFile(scope, node.node_id, task_id, "compose");
+        })
       : api.referenceFile(scope, node.node_id, target.taskId, ...(purpose ? [purpose] as const : []));
     void operation.then(async value => {
-      if (referenceGeneration.current !== generation) return;
+      if (referenceGeneration.current !== generation || !value) return;
       if(target.kind==="creation"){
         await target.receive(taskAgentFileReferenceSchema.parse(value));
       }else if (target.kind === "agent" && "document_id" in value) {

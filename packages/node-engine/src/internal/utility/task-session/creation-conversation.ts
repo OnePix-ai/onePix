@@ -7,6 +7,9 @@ import type { TaskConversationPage, TaskConversationPageQuery, TaskConversationS
 
 type ConversationFailure = Extract<TaskConversationEventV1["payload"], { type: "assistant.failure" }>;
 const modelFailures: Readonly<Record<string, Pick<ConversationFailure, "code" | "reason" | "retryable">>> = Object.freeze({
+  TOOL_REVIEW_DENIED: {code:"WORKFLOW_FAILED",reason:"tool_review_denied",retryable:false},
+  TOOL_REVIEW_DISABLED: {code:"WORKFLOW_FAILED",reason:"tool_review_disabled",retryable:false},
+  TOOL_REVIEW_FAILED: {code:"WORKFLOW_FAILED",reason:"tool_review_failed",retryable:false},
   AUTHORIZATION_DENIED: { code: "WORKFLOW_FAILED", reason: "creation_model_authorization_denied", retryable: false },
   CONFIG_INVALID: { code: "CONFIG_INVALID", reason: "provider_configuration_invalid", retryable: false },
   CAPABILITY_UNAVAILABLE: { code: "CONFIG_MISSING", reason: "execution_model_unavailable", retryable: false },

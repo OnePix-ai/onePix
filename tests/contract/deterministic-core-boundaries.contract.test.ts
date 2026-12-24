@@ -341,12 +341,13 @@ describe("Deterministic core import scanner", () => {
           imports.add(packageName(specifier));
         }
       }
-      if (imports.has("@openai/agents")) {
+      expect(imports.has("@openai/agents"), packagePath).toBe(false);
+      if ([...imports].some(name => name.startsWith("@deepseek-ai/"))) {
         agentFrameworkImportOwners.push(packagePath);
       }
     }
 
-    expect(agentFrameworkImportOwners.sort()).toEqual(["packages/agent-runtime"]);
+    expect(agentFrameworkImportOwners.sort()).toEqual(["packages/dsh-integration"]);
   });
 
   it("classifies process modules as browser-root forbidden imports", () => {
@@ -473,6 +474,7 @@ describe("Deterministic core import scanner", () => {
       "./provider-failure": "./src/provider/failure.ts",
       "./provider-request-timeouts": "./src/provider/request-timeouts.ts",
       "./text-output-diagnostic": "./src/generation/output-diagnostic.ts",
+      "./temporary-video-upload-failures": "./src/provider/temporary-video-upload-failures.ts",
     });
   });
 });

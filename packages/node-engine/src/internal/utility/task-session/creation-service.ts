@@ -2187,16 +2187,18 @@ export class CreationTaskSessionService {
     const admission=await entry.admissions.get(run.origin.operation_id);
     if(admission?.task_session_id!==id||admission.task_id!==task||admission.operation_id!==run.origin.operation_id)return;
     if(composition){
-      const source=admission.source,op=state.operations.at(-1),policy=state.session.execution_policy;
+      // A local edit may be dispatched directly from the brief. Its stage
+      // belongs to the authoring session, not to the post-production pipeline.
+      const source=admission.source,op=state.operations.at(-1),policy=state.session.execution_policy,stage=state.session.current_stage;
       if(source.kind!=="stage"||"kind" in admission.request||!entry.dependencies.kernel.resume||
         admission.provider_snapshot||admission.batch_parent||admission.batch_budget_owner||admission.series_parent||
         admission.request.pipeline_id!==run.pipeline_id||admission.request.pipeline_version!==run.pipeline_version||
         admission.identity_digest!==intentDigest(creationAdmissionIdentity(admission))||admission.input_digest!==intentDigest(admission.request)||
         admission.scope!==state.session.scope||admission.scope!==taskOwnershipScope(metadata).kind||admission.project_id!==state.session.project_id||admission.project_id!==metadata.project_id||
         intentDigest(admission.document)!==intentDigest(state.document)||intentDigest(source.execution_policy)!==intentDigest(policy)||
-        state.session.phase!=="working"||state.session.current_stage!=="final"||state.session.pending_review||state.pipeline_stage_review||
+        state.session.phase!=="working"||state.session.pending_review||state.pipeline_stage_review||
         metadata.kind!=="agent"||metadata.current_planning_operation_id||
-        op?.id!==admission.operation_id||op.capability!=="creation.compose"||op.stage!=="final"||op.provider_id!=="desktop_pipeline"||op.provider_receipt!==task||
+        op?.id!==admission.operation_id||op.capability!=="creation.compose"||op.stage!==stage||op.provider_id!=="desktop_pipeline"||op.provider_receipt!==task||
         !op.dispatched_at||op.cancel_requested_at||op.late_outcome||op.provider_calls?.length||!["unknown","running"].includes(op.status)||
         op.outcome?.status!==op.status||op.outcome.provider_receipt!==task||op.input_revision!==admission.input_revision||op.document_revision!==documentRevision||
         op.input_digest!==admission.input_digest||op.admission_digest!==admission.identity_digest||op.command_input_digest!==source.command_input_digest||
@@ -2211,11 +2213,11 @@ export class CreationTaskSessionService {
       const head=(await entry.journal.readHead(id))?.continuation;
       if(head?.status!=="active"||head.continuation_id!==source.continuation_id||head.conversation||head.phase_feedback||
         head.active_action?.event_id!==source.action_event_id||head.active_action.operation_id!==op.id||head.active_action.decision_event_id!==source.decision_event_id||
-        head.active_action.document_revision!==documentRevision||head.active_action.stage!=="final")return;
+        head.active_action.document_revision!==documentRevision||head.active_action.stage!==stage)return;
       const events=await this.events(id);
       const action=events.find(event=>event.event_id===source.action_event_id),decision=events.find(event=>event.event_id===source.decision_event_id);
-      if(action?.payload.type!=="action.intent"||intentDigest(action)!==source.action_digest||
-        decision?.payload.type!=="model.decision"||intentDigest(decision)!==source.decision_digest||
+      if(action?.payload.type!=="action.intent"||action.stage!==stage||action.document_revision!==documentRevision||intentDigest(action)!==source.action_digest||
+        decision?.payload.type!=="model.decision"||decision.stage!==stage||decision.document_revision!==documentRevision||intentDigest(decision)!==source.decision_digest||
         decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.compose"||decision.payload.decision.tool.version!=="1.0.0"||
         intentDigest(decision.payload.decision.input)!==source.command_input_digest||
         events.some(event=>event.sequence>action.sequence&&(event.payload.type==="user.message"||event.payload.type==="control.notice")))return;

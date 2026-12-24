@@ -1,8 +1,4 @@
-import {
-  Agent,
-  Runner,
-  type JsonSchemaDefinition,
-} from "@openai/agents";
+import type { JsonSchemaDefinition } from "./model-bridge.js";
 import {
   AgentPlanningFailure,
   agentCapabilityModelIdSchema,
@@ -49,35 +45,15 @@ export class OpenAiPlanningResearchAdapter implements PlanningResearchDecisionPo
   ): Promise<PlanningWorkerDecisionV1> {
     options.signal.throwIfAborted();
     const turn = planningResearchTurnSchema.parse(rawTurn);
-    const agent = new Agent({
-      handoffs: [],
-      inputGuardrails: [],
-      instructions: researchInstructions(turn),
-      mcpServers: [],
-      model: this.#config.model_provider.getModel(this.#config.model_id),
-      modelSettings: {
-        parallelToolCalls: false,
-        store: false,
-        temperature: 0,
-        toolChoice: "none",
-      },
-      name: "onePix planning research",
-      outputGuardrails: [],
-      outputType: decisionOutputSchema,
-      tools: [],
-    });
-    const runner = new Runner({
-      modelProvider: this.#config.model_provider,
-      traceIncludeSensitiveData: false,
-      tracingDisabled: true,
-    });
+    const model = this.#config.model_provider.getModel(this.#config.model_id);
     let result;
     try {
-      result = await runner.run(
-        agent,
-        `[USER_GOAL]\n${turn.goal}`,
-        { maxTurns: 1, signal: options.signal },
-      );
+      result = await model.generateObject({
+        systemInstructions:researchInstructions(turn),
+        input:`[USER_GOAL]\n${turn.goal}`,
+        outputType:decisionOutputSchema,
+        signal:options.signal,
+      });
     } catch (error) {
       if (error instanceof ProviderOperationError && error.failure.code === "OUTPUT_INVALID") {
         throw invalidResearchOutput("model_output_invalid_json");

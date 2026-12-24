@@ -221,6 +221,7 @@ export class LlmTextAdapter implements TextGenerationPort {
     let request: TextGenerationRequest;
     try {
       request = pinLlmTextRequest(requestValue);
+      if (request.function_proposal) throw new TypeError("Function proposals require non-streaming chat");
       this.#assertSelection(request);
     } catch (value) {
       if (value instanceof ProviderOperationError) throw value;

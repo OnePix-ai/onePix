@@ -16,7 +16,7 @@ import {
 import type {
   AgentModelOverrides,
 } from "@onepix/agent-contracts";
-import { LoaderCircle, Play, Square } from "lucide-react";
+import { LoaderCircle } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentApi } from "../../../../preload/agent-api.js";
@@ -26,6 +26,7 @@ import {
   type AgentSessionRecoveryScope,
 } from "../../hooks/useAgentSession.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { useWorkspaceClient } from "../../workspace-client.js";
 import {
   AgentConversationTimeline,
   agentErrorStatusLabel,
@@ -38,7 +39,7 @@ import {
 import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
 import {TaskSourceControls} from "./TaskSourceControls.js";
 import { agentUnavailableLabel } from "./agent-failure-format.js";
-import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
+import { TaskComposer } from "./TaskComposer.js";
 import { removeTaskSourceAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import {buildTaskComposition} from "./task-source-composition.js";
 import {
@@ -126,6 +127,7 @@ export function AgentPlanningWorkspace({
   workspace,
 }: AgentPlanningWorkspaceProps): React.JSX.Element {
   const { t } = useI18n();
+  const Chat = useWorkspaceClient().chat;
   const controller = useAgentSession(api, utilityReady, {
     planning: { workspace },
     recoverExistingSession,
@@ -152,7 +154,7 @@ export function AgentPlanningWorkspace({
   const editedSession = useRef<string | undefined>(undefined);
   const restoredSkillSession = useRef<string | undefined>(undefined);
   const localSubmissionStarted = useRef(false);
-  const goalRef = useRef<HTMLTextAreaElement>(null);
+  const goalRef = useRef<HTMLElement>(null);
   const startedTask = useRef<string | undefined>(undefined);
   const turnSequence = useRef(0);
   const goalBytes = new TextEncoder().encode(goal).byteLength;
@@ -323,13 +325,12 @@ export function AgentPlanningWorkspace({
     void plan();
   }, [controller, executionActive, onStopExecution, plan, planningCancellable, planningInProgress]);
 
-  const sendShortcut = useComposerSendShortcut(() => { void plan(); }, canCreate && !busy && !executionActive && !showReview);
-
   return (
     <div className={`agent-planning-workspace${hasConversation
       ? " agent-planning-workspace--conversation"
       : ""}`}>
-      <AgentConversationTimeline
+      {/* A revision may create another agent session within the same planning conversation. */}
+      <Chat.Shell sessionId={projectId ?? "planning"} transcript={<AgentConversationTimeline
         busy={busy}
         capabilityCatalog={controller.availability?.available === true
           ? controller.availability.capability_catalog
@@ -344,62 +345,61 @@ export function AgentPlanningWorkspace({
         {...(controller.operation === undefined ? {} : { operation: controller.operation })}
         turns={turns}
         {...(workActivity === undefined ? {} : { workActivity })}
-      />
-      <div
-        aria-label={t("agent.composer.label")}
-        className="agent-composer"
-        role="group"
-      >
-        <div className="agent-composer__body">
-          {settings}
-          {showReview && controller.errorCode !== undefined ? (
-            <p className="agent-inline-status" role="alert">
-              {actionStatusText}
-            </p>
-          ) : null}
-          <label className="field-label" htmlFor="agent-goal">
-            <textarea
-              aria-label={t("agent.goal.label")}
-              {...(goalTooLong ? { "aria-describedby": "agent-goal-error" } : {})}
-              disabled={busy || executionActive || showReview}
-              id="agent-goal"
-              onChange={(event) => setGoal(event.currentTarget.value)}
-              {...sendShortcut}
-              placeholder={t("agent.goal.placeholder")}
-              ref={goalRef}
-              rows={4}
-              value={goal}
-            />
+      />}>
+        <TaskComposer
+          label={t("agent.goal.label")}
+          {...(goalTooLong ? { describedBy: "agent-goal-error" } : {})}
+          disabled={busy || executionActive || showReview}
+          id="agent-goal"
+          onChange={setGoal}
+          canSend={canCreate && !busy && !executionActive && !showReview}
+          actionLabel={t(stopActive ? "agent.action.stop" : "agent.action.start")}
+          running={stopActive}
+          hideAction={showReview}
+          onSend={toggleExecution}
+          {...(!stopDisabled ? {onStop: toggleExecution} : {})}
+          placeholder={t("agent.goal.placeholder")}
+          editorRef={goalRef}
+          value={goal}
+          header={<>
+            {settings}
+            {showReview && controller.errorCode !== undefined ? (
+              <p className="agent-inline-status" role="alert">
+                {actionStatusText}
+              </p>
+            ) : null}
+          </>}
+          attachments={<>
             {goalTooLong ? (
               <span className="error-text" id="agent-goal-error" role="alert">
                 {t("agent.goal.tooLong")}
               </span>
             ) : null}
-          </label>
-          <AgentComposerAttachments
-            items={[...sourceAttachments, ...documentAttachments]}
-            disabled={busy || executionActive || showReview || importingSources}
-            onRemove={ids => {
-              setSourceSelections(current => removeTaskSourceAttachments(current, ids));
-              for (const document of controller.documents) {
-                if (ids.includes(`document:${document.document_id}`)) void controller.removeDocument(document.document_id);
-              }
-            }}
-          />
-          {unresolvedSources?<p role="status" className="inline-status">原技能选择已保留，请重新选择知识或技能参考。</p>:null}
-          {controller.availability?.available === true ? (
-            <AgentModelSettings
-              providers={providers}
-              onPlanningVerified={controller.refreshAvailability}
-              availability={controller.availability}
-              disabled={busy || executionActive || showReview}
-              onChange={setModelOverrides}
-              {...(modelOverrides === undefined ? {} : { modelOverrides })}
+            <AgentComposerAttachments
+              items={[...sourceAttachments, ...documentAttachments]}
+              disabled={busy || executionActive || showReview || importingSources}
+              onRemove={ids => {
+                setSourceSelections(current => removeTaskSourceAttachments(current, ids));
+                for (const document of controller.documents) {
+                  if (ids.includes(`document:${document.document_id}`)) void controller.removeDocument(document.document_id);
+                }
+              }}
             />
-          ) : null}
-        </div>
-
-        <div className="agent-planning-actions">
+          </>}
+          footer={<>
+            {unresolvedSources?<p role="status" className="inline-status">原技能选择已保留，请重新选择知识或技能参考。</p>:null}
+            {controller.availability?.available === true ? (
+              <AgentModelSettings
+                providers={providers}
+                onPlanningVerified={controller.refreshAvailability}
+                availability={controller.availability}
+                disabled={busy || executionActive || showReview}
+                onChange={setModelOverrides}
+                {...(modelOverrides === undefined ? {} : { modelOverrides })}
+              />
+            ) : null}
+          </>}
+        >
           <div className="agent-composer-toolbar">
             <TaskSourceControls
               api={resourceApi}
@@ -430,37 +430,19 @@ export function AgentPlanningWorkspace({
               </select>
             ) : null}
           </div>
-          {!showReview ? (
-            <>
-              {composerStatusText !== undefined ? (
-                <p
-                  className="agent-inline-status"
-                  role={controller.errorCode === undefined ? "status" : "alert"}
-                >
-                  {busy
-                    ? <LoaderCircle aria-hidden="true" className="spin" size={16} />
-                    : null}
-                  {composerStatusText}
-                </p>
-              ) : null}
-              <button
-                aria-label={t(stopActive ? "agent.action.stop" : "agent.action.start")}
-                className={`agent-run-control ${stopActive
-                  ? "icon-button icon-button--danger"
-                  : "action-button"}`}
-                disabled={stopActive ? stopDisabled : !canCreate}
-                onClick={toggleExecution}
-                title={t(stopActive ? "agent.action.stop" : "agent.action.start")}
-                type="button"
-              >
-                {stopActive
-                  ? <Square aria-hidden="true" size={15} />
-                  : <Play aria-hidden="true" fill="currentColor" size={15} />}
-              </button>
-            </>
+          {!showReview && composerStatusText !== undefined ? (
+            <p
+              className="agent-inline-status"
+              role={controller.errorCode === undefined ? "status" : "alert"}
+            >
+              {busy
+                ? <LoaderCircle aria-hidden="true" className="spin" size={16} />
+                : null}
+              {composerStatusText}
+            </p>
           ) : null}
-        </div>
-      </div>
+        </TaskComposer>
+      </Chat.Shell>
     </div>
   );
 }

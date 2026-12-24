@@ -459,7 +459,7 @@ export function AssetCreateForm({
           })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
-          label={`${t("tasks.assets.label")} analysis provider`}
+          label={t("tasks.assets.analysisProvider")}
           onChange={setAnalysisSelection}
           value={analysisSelection}
         />
@@ -473,7 +473,7 @@ export function AssetCreateForm({
           })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
-          label={`${t("tasks.assets.direction")} provider`}
+          label={t("tasks.assets.directionProvider")}
           onChange={setTextSelection}
           value={textSelection}
         />

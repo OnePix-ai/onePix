@@ -107,6 +107,9 @@ test("macOS RC packages use an ad-hoc app seal and preserve reviewed Mach-O reso
     "ffmpeg/ffmpeg",
     "ffmpeg/ffprobe",
     "document-runtime/canvas.node",
+    ...["darwin-arm64", "darwin-x64"].flatMap(target =>
+      ["sherpa-onnx.node", "libonnxruntime.dylib", "libsherpa-onnx-c-api.dylib", "libsherpa-onnx-cxx-api.dylib"]
+        .map(file => `voice-runtime/node_modules/sherpa-onnx-${target}/${file}`)),
     "native/onepix-fs-guard/onepix-fs-guard",
   ]) {
     assert.ok(ignored.some(pattern => pattern.test(`${resources}/${path}`)), path);
@@ -116,6 +119,10 @@ test("macOS RC packages use an ad-hoc app seal and preserve reviewed Mach-O reso
     "/tmp/onePix.app/Contents/Frameworks/Electron Framework.framework",
     `${resources}/ffmpeg/other-helper`,
     `${resources}/document-runtime/other.node`,
+    `${resources}/voice-runtime/node_modules/sherpa-onnx-darwin-x64/other.node`,
+    `${resources}/voice-runtime/node_modules/sherpa-onnx-darwin-arm64/other.dylib`,
+    `${resources}/voice-runtime/node_modules/other/sherpa-onnx.node`,
+    `${resources}/voice-runtime/node_modules/sherpa-onnx-darwin-x64/sherpa-onnx.node.bak`,
   ]) {
     assert.ok(!ignored.some(pattern => pattern.test(path)), path);
   }

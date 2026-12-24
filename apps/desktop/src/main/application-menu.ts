@@ -1,10 +1,21 @@
-import type { MenuItemConstructorOptions } from "electron";
+import type { MenuItemConstructorOptions, OpenDialogOptions } from "electron";
 
 export type DesktopLocale = "en-US" | "zh-CN";
 
 export function resolveDesktopLocale(preference: unknown, languages: readonly string[]): DesktopLocale {
   if (preference === "zh-CN" || preference === "en-US") return preference;
   return languages.some(language => /^zh(?:[-_]|$)/iu.test(language.trim())) ? "zh-CN" : "en-US";
+}
+
+export function projectDirectoryPickerOptions(locale: DesktopLocale): OpenDialogOptions {
+  const title = locale === "zh-CN" ? "选择项目文件夹" : "Choose project folder";
+  // NSOpenPanel displays message in the panel itself. Other systems use title.
+  return {
+    title,
+    message: title,
+    buttonLabel: locale === "zh-CN" ? "选择文件夹" : "Choose folder",
+    properties: ["openDirectory"],
+  };
 }
 
 interface MenuActions {

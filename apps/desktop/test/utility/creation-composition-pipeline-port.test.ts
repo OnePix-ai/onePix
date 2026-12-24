@@ -343,10 +343,14 @@ it("composes a private Chinese caption without an implicit brief title and verif
   expect(r.renders()).toBe(1); expect(f.observations).toMatchObject({ probes: 1, videos: 1, thumbnails: 1 });
 }, 60000);
 
-it.skipIf(!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE || !process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT)(
+it(
   "exports locally edited short-drama overlays through the native authoring composition", async () => {
     const f = await integrationFixture(false, true, false, false, false, true);
-    const native = await nativeStyleRenderBridge({ managedPlaneRoot: f.options.managedPlaneRoot, resources: f.resources, artifacts: f.artifacts });
+    const events: string[] = [];
+    const native = await nativeStyleRenderBridge({
+      managedPlaneRoot: f.options.managedPlaneRoot, resources: f.resources, artifacts: f.artifacts,
+      lifecycle: event => events.push(event.kind),
+    });
     try {
       await f.admitParent();
       await f.initializer().prepare({ run: (await f.tasks.loadRun(f.request.task_id))! });
@@ -383,6 +387,10 @@ it.skipIf(!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE || !process.env.ONEPI
         ["caption", [cjk]], ["opening", [artistic, cjk]], ["ending", [artistic, cjk]], ["character", [cjk]],
       ]);
     } finally { await native.close(); }
+    expect(events.filter(kind => kind === "render_ready")).toHaveLength(4);
+    expect(events.filter(kind => kind === "render_settled")).toHaveLength(4);
+    expect(events.at(-1)).toBe("renderer_closed");
+    expect(events.every(kind => ["render_started", "render_ready", "render_settled", "renderer_closed"].includes(kind))).toBe(true);
   }, 120_000,
 );
 

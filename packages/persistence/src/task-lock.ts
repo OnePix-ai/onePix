@@ -1,6 +1,24 @@
 import process from "node:process";
+import { AsyncLocalStorage } from "node:async_hooks";
 
 const processTaskQueues = new Map<string, Promise<void>>();
+const recovery = new AsyncLocalStorage<{root: string; task: string; active: boolean}>();
+
+/** Only the checkpoint read in a recovery admission can join its exact run
+ * lock. Writes and all unrelated reads retain their normal queue ordering. */
+export function withRunRecoveryLock<T>(tasksRoot: string, taskId: string, action: () => Promise<T>) {
+  return withProcessTaskLock(tasksRoot, taskId, async () => {
+    const held = {root: processTaskLockKeyRoot(tasksRoot), task: taskId, active: true};
+    try { return await recovery.run(held, action); }
+    finally { held.active = false; }
+  });
+}
+
+export function withCheckpointReadLock<T>(tasksRoot: string, taskId: string, read: () => Promise<T>) {
+  const held = recovery.getStore();
+  if (held?.active && held.task === taskId && held.root === processTaskLockKeyRoot(tasksRoot)) return read();
+  return withProcessTaskLock(tasksRoot, taskId, read);
+}
 
 export function processTaskLockKeyRoot(
   tasksRoot: string,

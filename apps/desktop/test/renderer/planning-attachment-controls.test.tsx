@@ -138,3 +138,48 @@ test("known refused import clears the original pending UI control so a new expli
   expect(port.importDocument.mock.calls[0]).not.toEqual(port.importDocument.mock.calls[1]);
   expect(hook.result.current.documents).toEqual([document]);
 });
+
+test.each(["slow read", "scope change"])("isolates planning status polls during %s", async scenario => {
+  const port = api();
+  const state = await port.current();
+  const delayed = Promise.withResolvers<typeof state>();
+  const pending = Promise.withResolvers<never>();
+  port.plan.mockImplementationOnce(() => pending.promise);
+  const hook = renderHook(({ taskId }) => useAgentSession(port, true, {
+    planning: { workspace, ...(taskId ? {task_session_id:taskId} : {}) },
+  }), {initialProps:{taskId:undefined as string | undefined}});
+  await waitFor(() => expect(hook.result.current.operation).toBeUndefined());
+  vi.useFakeTimers();
+  let plan: Promise<unknown> | undefined;
+  try {
+    await act(async () => { plan = hook.result.current.plan(originalRequest); });
+    expect(hook.result.current.operation).toBe("planning");
+    port.current.mockClear().mockImplementationOnce(() => delayed.promise);
+    await act(() => vi.advanceTimersByTimeAsync(300));
+    expect(port.current).toHaveBeenCalledOnce();
+    if (scenario === "slow read") {
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(port.current).toHaveBeenCalledOnce();
+      await act(async () => delayed.resolve(state));
+      await act(() => vi.advanceTimersByTimeAsync(3000));
+      expect(port.current.mock.calls.length).toBeGreaterThan(1);
+      expect(port.current.mock.calls.length).toBeLessThanOrEqual(5);
+    } else {
+      // A -> B -> A still invalidates the original A response.
+      await act(async () => hook.rerender({taskId:`task_session_${"a".repeat(26)}`}));
+      await act(async () => hook.rerender({taskId:undefined}));
+      const stale = agentSessionViewSchema.parse({
+        schema_version:1,agent_session_id:`agt_${"e".repeat(32)}`,owner_token:`agt_owner_${"e".repeat(64)}`,
+        revision:0,status:"idle",created_at:"2026-09-30T00:00:00Z",updated_at:"2026-09-30T00:00:00Z",
+      });
+      await act(async () => delayed.resolve({...state,session:stale}));
+      expect(hook.result.current.session).toBeUndefined();
+    }
+  } finally {
+    hook.unmount();
+    delayed.resolve(state);
+    pending.reject(Error("controlled plan cleanup"));
+    await plan;
+    vi.useRealTimers();
+  }
+});

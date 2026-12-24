@@ -1,3 +1,4 @@
+import { ManagementAction, ManagementInput } from "@onepix/dsh-integration/client";
 import { ChevronDown, KeyRound, Plus } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 
@@ -125,15 +126,13 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
     : available[0]?.id;
 
   return (
-    <section aria-labelledby="search-connector-settings-heading" className="settings-card search-connector-settings">
+    <div className="settings-card search-connector-settings">
       <div className="search-connector-settings__heading">
         <div>
-          <h3 id="search-connector-settings-heading">{t("settings.search.heading")}</h3>
           <p>{t("settings.search.description")}</p>
         </div>
-        <button
+        <ManagementAction
           aria-expanded={addOpen}
-          className="secondary-button"
           disabled={view === undefined || available.length === 0 || busy !== undefined}
           onClick={() => {
             setAddOpen((current) => !current);
@@ -143,7 +142,7 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
           type="button"
         >
           <Plus aria-hidden="true" size={17} /> {t("settings.search.add")}
-        </button>
+        </ManagementAction>
       </div>
       {error ? <p className="error-text">{t("settings.search.error")}</p> : null}
       {view === undefined ? <p className="quiet-text">{t("settings.search.loading")}</p> : (
@@ -175,33 +174,28 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
                 </label>
                 <label className="field-label provider-secret-label">
                   <span>{t("settings.search.keyLabel", { connector: connectorName(selectedAddId) })}</span>
-                  <span className="secret-field">
-                    <KeyRound aria-hidden="true" size={16} />
-                    <input
-                      autoComplete="new-password"
-                      onChange={(event) => setAddSecret(event.currentTarget.value)}
-                      placeholder={t("settings.search.keyPlaceholder")}
-                      type="password"
-                      value={addSecret}
-                    />
-                  </span>
+                  <ManagementInput className="secret-field" icon={<KeyRound aria-hidden="true" size={16} />}
+                    autoComplete="new-password"
+                    onChange={(event) => setAddSecret(event.currentTarget.value)}
+                    placeholder={t("settings.search.keyPlaceholder")}
+                    type="password"
+                    value={addSecret}
+                  />
                 </label>
               </div>
               <div className="provider-actions">
-                <button
-                  className="secondary-button"
+                <ManagementAction
                   disabled={busy !== undefined}
                   onClick={() => {
                     setAddOpen(false);
                     setAddSecret("");
                   }}
                   type="button"
-                >{t("common.cancel")}</button>
-                <button
-                  className="action-button"
+                >{t("common.cancel")}</ManagementAction>
+                <ManagementAction primary
                   disabled={busy !== undefined || addSecret.trim() === ""}
                   type="submit"
-                >{t("settings.search.add")}</button>
+                >{t("settings.search.add")}</ManagementAction>
               </div>
             </form>
           ) : null}
@@ -246,63 +240,56 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
                         <div className="search-connector-row__key">
                           <label className="field-label provider-secret-label" htmlFor={`search-key-${connector.id}`}>
                             <span>{t("settings.search.keyLabel", { connector: displayName })}</span>
-                            <span className="secret-field">
-                              <KeyRound aria-hidden="true" size={16} />
-                              <input
-                                autoComplete="new-password"
-                                id={`search-key-${connector.id}`}
-                                onChange={(event) => {
-                                  const value = event.currentTarget.value;
-                                  setSecrets((current) => ({ ...current, [connector.id]: value }));
-                                }}
-                                placeholder={CREDENTIAL_MASK}
-                                type="password"
-                                value={secrets[connector.id]}
-                              />
-                            </span>
+                            <ManagementInput className="secret-field" icon={<KeyRound aria-hidden="true" size={16} />}
+                              autoComplete="new-password"
+                              id={`search-key-${connector.id}`}
+                              onChange={(event) => {
+                                const value = event.currentTarget.value;
+                                setSecrets((current) => ({ ...current, [connector.id]: value }));
+                              }}
+                              placeholder={CREDENTIAL_MASK}
+                              type="password"
+                              value={secrets[connector.id]}
+                            />
                           </label>
-                          <button
-                            className="secondary-button"
+                          <ManagementAction
                             disabled={busy !== undefined || secrets[connector.id].trim() === ""}
                             onClick={() => void saveReplacement(connector.id)}
                             type="button"
-                          >{t("settings.search.saveKey")}</button>
+                          >{t("settings.search.saveKey")}</ManagementAction>
                         </div>
                         <div className="search-connector-row__actions provider-actions">
-                          <button
-                            className="secondary-button"
+                          <ManagementAction
                             disabled={busy !== undefined}
                             onClick={() => void test(connector.id)}
                             type="button"
-                          >{t("settings.search.test")}</button>
-                          <button
+                          >{t("settings.search.test")}</ManagementAction>
+                          <ManagementAction
                             aria-label={t(
                               connector.enabled
                                 ? "settings.search.disableNamed"
                                 : "settings.search.enableNamed",
                               { connector: displayName },
                             )}
-                            className="secondary-button"
                             disabled={busy !== undefined}
                             onClick={() => void mutate(
                               connector.id,
                               () => api.setEnabled(connector.id, !connector.enabled),
                             )}
                             type="button"
-                          >{t(connector.enabled ? "settings.search.disable" : "settings.search.enable")}</button>
-                          <button
-                            className="secondary-button"
+                          >{t(connector.enabled ? "settings.search.disable" : "settings.search.enable")}</ManagementAction>
+                          <ManagementAction
                             disabled={!connector.enabled || connector.primary || busy !== undefined}
                             onClick={() => void mutate(connector.id, () => api.setPrimary(connector.id))}
                             type="button"
-                          >{connector.primary ? t("settings.search.primary") : t("settings.search.makePrimary")}</button>
-                          <button
+                          >{connector.primary ? t("settings.search.primary") : t("settings.search.makePrimary")}</ManagementAction>
+                          <ManagementAction
                             aria-label={t("settings.search.removeNamed", { connector: displayName })}
-                            className="danger-button"
+                            className="management-danger"
                             disabled={busy !== undefined}
                             onClick={() => void remove(connector.id)}
                             type="button"
-                          >{t("settings.search.remove")}</button>
+                          >{t("settings.search.remove")}</ManagementAction>
                           {connectionStatus?.status === "connected"
                             ? <span className="success-text" role="status">{t("settings.search.connected")}</span>
                             : connectionStatus?.status === "failed"
@@ -318,6 +305,6 @@ export function SearchConnectorSettings({ api }: { readonly api: SearchApi }): R
           )}
         </>
       )}
-    </section>
+    </div>
   );
 }

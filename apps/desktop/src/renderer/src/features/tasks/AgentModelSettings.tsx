@@ -11,8 +11,9 @@ import {
 } from "@onepix/agent-contracts";
 import { usePlanningModelVerification, type PlanningVerificationApi } from "../../hooks/usePlanningModelVerification.js";
 import { PlanningVerificationStatus } from "../settings/PlanningVerificationStatus.js";
+import { ComposerPopover } from "./ComposerPopover.js";
 import { ChevronDown, SlidersHorizontal } from "lucide-react";
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
 import {
@@ -42,6 +43,7 @@ interface AgentModelSettingsProps {
   readonly onPlanningVerified?: (() => void | Promise<void>) | undefined;
   readonly disabled?: boolean;
   readonly pinned?: boolean;
+  readonly compact?: boolean;
   readonly modelOverrides?: AgentModelOverrides;
   readonly onChange: (modelOverrides: AgentModelOverrides | undefined) => void;
 }
@@ -124,10 +126,12 @@ export function AgentModelSettings({
   modelOverrides,
   onChange,
   pinned = false,
+  compact = false,
 }: AgentModelSettingsProps): React.JSX.Element {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const panelId = useId();
+  const anchor = useRef<HTMLButtonElement>(null);
   const mode = modelOverrides?.reasoning_mode ?? availability.reasoning_default ?? "auto";
   availability = { ...availability, capability_catalog: availability.capability_catalog.map(entry => ({ ...entry, ...(entry.planning_configurations?.[mode] ? { planning_capability: entry.planning_configurations[mode].state, planning_verification_key: entry.planning_configurations[mode].execution_fingerprint } : {}) })) };
   const chips = modelSelectionChips(availability, modelOverrides, t, pinned);
@@ -153,33 +157,11 @@ export function AgentModelSettings({
     bindingKey: entry?.planning_verification_key, disabled: disabled || !open, onVerified: onPlanningVerified,
   });
 
-  return (
-    <div className="agent-model-settings collapsible-settings">
-      <button
-        aria-controls={panelId}
-        aria-expanded={open}
-        aria-label={t("agent.modelSettings.label")}
-        className="agent-model-settings__summary collapsible-settings__summary"
-        onClick={() => setOpen((current) => !current)}
-        type="button"
-      >
-        <span className="agent-model-settings__heading collapsible-settings__heading">
-          <SlidersHorizontal aria-hidden="true" size={15} />
-          {t("agent.modelSettings.label")}
-        </span>
-        <span className="agent-model-settings__chips collapsible-settings__chips">
-          {chips.map((chip) => <span key={chip}>{chip}</span>)}
-        </span>
-        <ChevronDown
-          aria-hidden="true"
-          className="agent-model-settings__chevron collapsible-settings__chevron"
-          size={16}
-        />
-      </button>
+  const fields = (
       <div
         className="agent-model-settings__fields collapsible-settings__panel"
         hidden={!open}
-        id={panelId}
+        id={compact ? undefined : panelId}
       >
         <div className="field-label" role="group" aria-label={t("agent.modelSettings.planning")}>
           <AgentModelSelect
@@ -218,6 +200,47 @@ export function AgentModelSettings({
           onChange={reasoning_mode => onChange(agentModelOverridesV2Schema.parse({ ...modelOverrides, schema_version: 2, reasoning_mode }))}
         />
       </div>
+  );
+  if (compact) {
+    const title = t("agent.modelSettings.label");
+    const current = !planningSelection ? t("agent.modelSettings.automatic")
+      : entry ? optionLabel(entry) : pinned ? planningSelection.model_id : t("agent.modelSettings.unavailable");
+    return <div className="agent-model-settings composer-models">
+      <button ref={anchor} type="button" aria-expanded={open} aria-label={title} title={chips.join("\n")}
+        aria-haspopup="dialog" aria-controls={panelId} onClick={() => setOpen(!open)}>
+        <SlidersHorizontal aria-hidden size={15}/>
+        <span>{current}</span>
+        <ChevronDown aria-hidden size={14}/>
+      </button>
+      <ComposerPopover kind="models" id={panelId} anchor={anchor} label={title} open={open} onClose={setOpen}>
+        {fields}
+      </ComposerPopover>
+    </div>;
+  }
+  return (
+    <div className="agent-model-settings collapsible-settings">
+      <button
+        aria-controls={panelId}
+        aria-expanded={open}
+        aria-label={t("agent.modelSettings.label")}
+        className="agent-model-settings__summary collapsible-settings__summary"
+        onClick={() => setOpen((current) => !current)}
+        type="button"
+      >
+        <span className="agent-model-settings__heading collapsible-settings__heading">
+          <SlidersHorizontal aria-hidden="true" size={15} />
+          {t("agent.modelSettings.label")}
+        </span>
+        <span className="agent-model-settings__chips collapsible-settings__chips">
+          {chips.map((chip) => <span key={chip}>{chip}</span>)}
+        </span>
+        <ChevronDown
+          aria-hidden="true"
+          className="agent-model-settings__chevron collapsible-settings__chevron"
+          size={16}
+        />
+      </button>
+      {fields}
     </div>
   );
 }

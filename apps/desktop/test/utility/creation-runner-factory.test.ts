@@ -1,7 +1,7 @@
 import { skillManifestSchema } from "@onepix/skills";
 import { loadCurrentScriptToVideoSkill } from "../../../../tests/support/current-planning-skill.js";
 import { nativeEvidenceRoot } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
-import {createDesktopAgentPlanningDefaultTemplateResolver} from "../../src/utility/agent/planning-defaults.js";
+import type { ImmutableTemplateCatalog, ImmutableTemplateCatalogEntry } from "@onepix/resources/node";
 import { productEntryNativeFixture } from "../../../../tests/support/product-entry-native-fixture.js";
 import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema, creationAppliedResourceProof } from "@onepix/agent-contracts";
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
@@ -35,10 +35,11 @@ import { DesktopCreationEntry } from "../../src/utility/task-session/creation-en
 import * as factory from "../../src/utility/task-session/creation-runner-factory.js";
 import {createCreationComposeCommand,DesktopCreationLiveStage} from "../../src/utility/task-session/creation-live-stage.js";
 import {creationFixture} from "../../../../packages/application/test/creation-fixture.js";
-it.each(["ready","missing","storage","digest","later_metadata","stage_recipes"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
+it.each(["ready","missing","storage","digest","later_metadata","stage_recipes","stage_missing"] as const)("opens the real creator runner with the actual leased decision port and releases once: %s", async availability => {
   const root = await mkdtemp(join(tmpdir(), "desktop-creator-"));
   const stageInputs:import("@onepix/agent-contracts").CreationExecutionInputsV1[]=[],original=DesktopCreationLiveStage.prototype.approvedExecutionRequest;
-  const inspect=availability==="stage_recipes"?vi.spyOn(DesktopCreationLiveStage.prototype,"approvedExecutionRequest").mockImplementation(async function(this:DesktopCreationLiveStage,state){stageInputs.push(await this.requireExecutionInputs());return original.call(this,state);}):undefined;
+  const checkStage = availability === "stage_recipes" || availability === "stage_missing";
+  const inspect=checkStage?vi.spyOn(DesktopCreationLiveStage.prototype,"approvedExecutionRequest").mockImplementation(async function(this:DesktopCreationLiveStage,state){stageInputs.push(await this.requireExecutionInputs());return original.call(this,state);}):undefined;
   try {
     const clock = {
       now: () => new Date("2026-09-07T00:00:00Z")
@@ -158,10 +159,34 @@ it.each(["ready","missing","storage","digest","later_metadata","stage_recipes"] 
     const skill = await loadCurrentScriptToVideoSkill();
     const executionTurns: import("@onepix/agent-contracts").CreationTurnV2[]=[];
     const template=templateBundleRefSchema.parse({id:"onepix.1080x1920.image-default",version:"1.0.0",digest:"d".repeat(64)});
+    const signal = new AbortController().signal;
+    const reads: (AbortSignal | undefined)[] = [];
+    const recipes: AbortSignal[] = [];
+    const list = async (active?: AbortSignal): Promise<readonly ImmutableTemplateCatalogEntry[]> => {
+      reads.push(active);
+      if (availability === "storage") throw Error("original_storage_failure");
+      if (availability === "missing" || (availability === "stage_missing" && reads.length > 1)) return [];
+      return [{
+        ...template, category: "image", displayName: "Image", hidden: false, parameters: {},
+        canvas: { dpr: 1, width: 1080, height: 1920 },
+        agentMetadata: { compatibleInputs: ["image"], summary: "Image", tags: [], visualTraits: [] },
+        ...(availability === "digest" ? { digest: "invalid" } : {}),
+      }];
+    };
     let calls = 0;
     let releases = 0;
     const composed = new factory.DesktopCreationRunnerFactory({catalogChanges:async (scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),
-      entry, authoringRecipes:async()=>[{schema_version:1,policy:"caption-recipe-v1",bundle:{...template,id:"onepix.1080x1920.video-default"},layout:"video-caption",parameters:{title:{type:"string",default:"Title"},text:{type:"string",default:"Caption"}}}], standardTemplate:createDesktopAgentPlanningDefaultTemplateResolver({list:async()=>{if(availability==="storage")throw Error("original_storage_failure");return availability==="missing"?[]:[{...template,category:"image",...(availability==="digest"?{digest:"invalid"}:{})}];}}).bind(undefined,"standard"),
+      entry,
+      templates: {
+        catalog: { list },
+        recipes: { async describe(catalog: Pick<ImmutableTemplateCatalog, "list">, active: AbortSignal) {
+          recipes.push(active);
+          const rows = await catalog.list(active);
+          expect(rows.map(row => row.id)).toEqual(availability === "missing" ? [] : [template.id]);
+          return [{ schema_version: 1, policy: "caption-recipe-v1", bundle: { ...template, id: "onepix.1080x1920.video-default" },
+            layout: "video-caption", parameters: { title: { type: "string", default: "Title" }, text: { type: "string", default: "Caption" } } }];
+        } },
+      },
       runtime: creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,async decide(turn){executionTurns.push(turn);calls++;return {schema_version:2,type:"reply",assistant_message:"What style?",rolling_summary:"Film style is unspecified"};}},()=>{releases++;}).runtime,
       async commands() {
         return [createPipelineCommandDefinition({
@@ -190,10 +215,13 @@ it.each(["ready","missing","storage","digest","later_metadata","stage_recipes"] 
       continuation_id: "run",
       model_call_limit: 2,
       tool_call_limit: 2,
-      signal: new AbortController().signal
+      signal
     });
     expect(releases).toBe(1);
-    if(availability==="storage"||availability==="digest"){expect(result.status).toBe("blocked");expect(calls).toBe(0);return;}
+    expect(reads).toHaveLength(checkStage ? 2 : 1);
+    expect(recipes).toHaveLength(availability === "storage" || availability === "digest" ? 0 : availability === "stage_recipes" ? 2 : 1);
+    for (const active of [...reads, ...recipes]) expect(active).toBe(signal);
+    if(availability==="storage"||availability==="digest"||availability==="stage_missing"){expect(result.status).toBe("blocked");expect(calls).toBe(0);return;}
     expect(result.status).toBe("yielded");
     expect(calls).toBe(1);
     expect(executionTurns[0]?.execution_inputs).toMatchObject({schema_version:1,...(["ready","later_metadata","stage_recipes"].includes(availability)?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"}),capability_defaults:{}});
@@ -216,18 +244,19 @@ it.each(["ready","missing","storage","digest","later_metadata","stage_recipes"] 
 
 // The only substituted boundary is external model transport; controller, journals,
 // command adapter, toolkit and resource mutations below use their real implementations.
-async function localFixture(options: { context?: Pick<import("@onepix/agent-contracts").CreationDecisionPort,"measureContext"|"summarizeContext">; root?: string; media?: boolean; parentCalls?: number|null; resources?:ReturnType<typeof creationAppliedResourceProof>[]; research?: boolean|"search"; researchUnrestricted?:boolean; policy?: import("@onepix/agent-contracts").CreationLocalToolPolicy; mode?: "interactive" | "direct" | "plan_review"; project_id?: string } = {}) {
+async function localFixture(options: { researchScope?:"off"|"search"; delegated?:boolean; context?: Pick<import("@onepix/agent-contracts").CreationDecisionPort,"measureContext"|"summarizeContext">; root?: string; media?: boolean; parentCalls?: number|null; resources?:ReturnType<typeof creationAppliedResourceProof>[]; research?: boolean|"search"; researchUnrestricted?:boolean; policy?: import("@onepix/agent-contracts").CreationLocalToolPolicy; mode?: "interactive" | "direct" | "plan_review"; project_id?: string } = {}) {
  const root=options.root ?? await mkdtemp(join(tmpdir(),"creator-local-policy-")),clock={now:()=>new Date("2026-09-09T04:00:00Z")};
  const metadata=new FileTaskSessionStore(root),id=`task_session_${"b".repeat(26)}`;
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
  const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"local-work",revision:0,brief:{title:"Film",objective:"Film",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
- await entry.controller.create({operation_id:"original-local-authority",task_session_id:id,kind:"agent",display_title:"Film",output_policy:options.project_id?"project":"global",scope:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),document,execution_policy:options.mode==="direct"?{schema_version:1,mode:"direct",submitted_input_revision:0}:options.mode==="plan_review"?{schema_version:1,mode:"plan_review",approved_plan_revision:null}:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:options.resources??[],models:[],budget:{max_calls:options.parentCalls===undefined?null:options.parentCalls,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},...(options.policy?{local_tool_policy:options.policy}:{}),...(options.media?{creation_authorization:{schema_version:1,execution_policy:{mode:"interactive"},capabilities:["standard"],budget:{max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:0}}}}:{}),...(options.research?{research_authorization:{schema_version:1,allowed_actions:options.research==="search"?["web.search"]:["browser.open"],connectors:options.research==="search"?["tavily"]:[],network_policy:"public_only",budget:{max_operations:options.researchUnrestricted?null:32,max_network_requests:options.researchUnrestricted?null:128,max_bytes:options.researchUnrestricted?null:16777216,max_time_ms:options.researchUnrestricted?null:300000,cost_policy:options.research==="search"?{kind:"unknown_allowed"}:{kind:"bounded",max_cost_microunits:0}}}}:{})});
- await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),agent_session_ids:[],run_task_ids:[]}),null);
+ const selection = options.delegated ? {agent_composition:{schema_version:3 as const,execution_selection:"agent" as const,source_selections:{knowledge:[],skills:[]}}} : {};
+ await entry.controller.create({operation_id:"original-local-authority",task_session_id:id,kind:"agent",...selection,display_title:"Film",output_policy:options.project_id?"project":"global",scope:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),document,execution_policy:options.mode==="direct"?{schema_version:1,mode:"direct",submitted_input_revision:0}:options.mode==="plan_review"?{schema_version:1,mode:"plan_review",approved_plan_revision:null}:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:options.resources??[],models:[],budget:{max_calls:options.parentCalls===undefined?null:options.parentCalls,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},...(options.policy?{local_tool_policy:options.policy}:{}),...(options.media||options.delegated?{creation_authorization:{schema_version:1,execution_policy:{mode:options.delegated?"direct":"interactive"},capabilities:["standard"],budget:{max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:0}}}}:{}),...(options.research?{research_authorization:{schema_version:1,allowed_actions:options.research==="search"?["web.search"]:["browser.open"],connectors:options.research==="search"?["tavily"]:[],network_policy:"public_only",budget:{max_operations:options.researchUnrestricted?null:32,max_network_requests:options.researchUnrestricted?null:128,max_bytes:options.researchUnrestricted?null:16777216,max_time_ms:options.researchUnrestricted?null:300000,cost_policy:options.research==="search"?{kind:"unknown_allowed"}:{kind:"bounded",max_cost_microunits:0}}}}:{})});
+ await metadata.save(taskSessionSchema.parse({...selection,schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),agent_session_ids:[],run_task_ids:[]}),null);
  const skill=await loadCurrentScriptToVideoSkill();
  const turns: import("@onepix/agent-contracts").CreationTurnV2[]=[];
  const state:{binding?:factory.CreationResourceExecutionBinding;skill:typeof skill;commands:import("@onepix/agent-execution").AgentCommandDefinition<unknown,unknown>[];decide:(turn:import("@onepix/agent-contracts").CreationTurnV2)=>Promise<import("@onepix/agent-contracts").CreationDecisionV2>}={skill,commands:[],decide:async()=>({schema_version:2,type:"reply",assistant_message:"Done",rolling_summary:"Done"})};
  const model=creationModelFixture({capabilities:{structured_json:true,native_tool_calls:false,vision:false},fitsContext:()=>true,...options.context,decide:async turn=>{turns.push(turn);return state.decide(turn);}});
- const open=()=>new factory.DesktopCreationRunnerFactory({catalogChanges:async (scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),entry,runtime:model.runtime,commands:async(_state,binding)=>{state.binding=binding;return state.commands;},skills:{resolve:()=>state.skill},verifyArtifact:async()=>{throw Error("unexpected artifact");}});
+ const open=()=>new factory.DesktopCreationRunnerFactory({...(options.researchScope?{researchSettings:async()=>({research:{scope:options.researchScope}})}:{}),catalogChanges:async (scope,after)=>unwrapResource(await new FileResourceCatalog({root,describe:describeResource}).changes({actor:"agent",task_scope:scope,allow_global:true},{scope,after_revision:after,limit:64})),entry,runtime:model.runtime,commands:async(_state,binding)=>{state.binding=binding;return state.commands;},skills:{resolve:()=>state.skill},verifyArtifact:async()=>{throw Error("unexpected artifact");}});
  entry.controller.dependencies.runners=open();
  const run=async(continuation="local-turn",tools=8,models=8,signal=new AbortController().signal,originalText="Maintain my local resources")=>{await entry.controller.send({task_session_id:id,event_id:`message-${continuation}`,text:originalText});return entry.controller.continue({task_session_id:id,continuation_id:continuation,model_call_limit:models,tool_call_limit:tools,signal});};
  return {root,clock,id,entry,metadata,skill,turns,state,model,open,run,close:()=>rm(root,{recursive:true,force:true})};
@@ -379,6 +408,24 @@ const claimTrialCommand=(decision:ReturnType<typeof command>,trial:{trial_id:str
  const expected=trial.cases.find(item=>item.example_id===example_id&&item.check_id===check_id);if(!expected)throw Error("fixture original controlled case missing");
  return {...decision,skill_trial:{schema_version:1 as const,trial_id:trial.trial_id,example_id,check_id,input_digest:expected.input_digest}};
 };
+it.each([
+ {scope:"off" as const,text:"Find references",pipeline:true},
+ {scope:"search" as const,text:"这次不要联网",pipeline:true},
+ {scope:"search" as const,text:"只用现有素材重新剪辑",pipeline:false},
+])("restricts the model catalog using current research preferences and user instructions ($text)",async({scope,text,pipeline})=>{
+ const f=await localFixture({media:true,research:"search",researchScope:scope});
+ try{
+  const {createCreatorResearchCommands}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-research-commands.js");
+  f.state.commands=[...createCreatorResearchCommands({} as factory.CreationResourceExecutionBinding,{creator:async()=>{throw Error("Unexpected research");}}),
+    ...["creation.compose","pipeline.execute","creation.asset.analyze"].map(id=>({id,version:"1.0.0",description:id,sideEffect:"local-read" as const,approval:"never" as const,idempotency:"safe" as const,inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("Unexpected media");}}))];
+  expect((await f.run("filtered",8,8,new AbortController().signal,text)).status).toBe("yielded");
+  const ids=f.turns[0]!.tools.map(x=>x.tool.id);
+  expect(ids).not.toContain("web.search");
+  expect(ids).toContain("creation.compose");
+  expect(ids.includes("pipeline.execute")).toBe(pipeline);
+  expect(ids.includes("creation.asset.analyze")).toBe(pipeline);
+ }finally{await f.close();}
+});
 it("starts the first model request with admitted host and research commands plus scoped context discovery",async()=>{
  const f=await localFixture({research:"search"});try{
   const {createCreatorResearchCommands}=await import("../../../../packages/node-engine/src/internal/utility/task-session/creation-research-commands.js");
@@ -425,6 +472,88 @@ it.each([0,300001])("starts unrestricted research after six idle minutes and enf
   expect(f.turns.at(-1)?.observations.at(-1)?.status).toBe(elapsed===0?"succeeded":"failed");
  }finally{await f.close();}
 });
+it.each(["initial","prepared","intent","metadata only","later"] as const)("takes execution selection only from the original grant (%s)",async source=>{
+ const f = await localFixture({mode:"direct",delegated:source!=="intent"&&source!=="metadata only"});
+ try {
+  const {creationIntentGrantSchema} = await import("@onepix/agent-contracts");
+  const {FileCreationIntentStore} = await import("@onepix/persistence");
+  const {intentDigest,intentNotice} = await import("../../src/utility/task-session/creation-intent.js");
+  const initial=(await f.entry.initializations.get(f.id))!;
+  const metadata=(await f.metadata.get(f.id))!;
+  const agent_composition={schema_version:3 as const,execution_selection:"agent" as const,source_selections:{knowledge:[],skills:[]}};
+  // An explicit plan request would pin plan review before the model can choose.
+  const message="Prepare the video";
+  if(source==="intent"||source==="metadata only")await f.metadata.save({...metadata,revision:metadata.revision+1,agent_composition},metadata.revision);
+  if(source==="prepared"||source==="later"){
+   const state=(await f.entry.sessions.get(f.id))!;
+   const document=videoCreationDocumentSchema.parse({...creationFixture(),id:state.document.id,revision:1,resource_bindings:[]});
+   const operation_id=source==="prepared"?"readiness_bind_"+intentDigest(f.id).slice(0,40):"editor_revision";
+   await f.entry.sessions.reviseDocument({task_session_id:f.id,operation_id,expected_revision:state.revision,document});
+  }
+  if(source==="intent"){
+   const {schema_version:_schema,identity_digest:_identity,created_at:_created,...original}=initial;
+   const state=(await f.entry.sessions.get(f.id))!;
+   const document=videoCreationDocumentSchema.parse({...creationFixture(),id:state.document.id,revision:1,resource_bindings:[]});
+   await f.entry.sessions.reviseDocument({task_session_id:f.id,operation_id:"existing_draft",expected_revision:state.revision,document});
+   const execution_policy={schema_version:1 as const,mode:"direct" as const,submitted_input_revision:1};
+   await f.entry.sessions.reviseDocument({task_session_id:f.id,operation_id:"intent_work_"+intentDigest("select_intent").slice(0,40),
+     expected_revision:(await f.entry.sessions.get(f.id))!.revision,document:{...document,revision:2}});
+   await f.entry.sessions.setPolicy({task_session_id:f.id,operation_id:"new_input",expected_revision:(await f.entry.sessions.get(f.id))!.revision,execution_policy});
+   const proof={...original,document,execution_policy,agent_composition,
+     operation_id:"select_intent",user_event_id:"select_intent",request_digest:intentDigest("select"),initial_message:message,original_metadata:metadata,
+     original_owner:{source:"initialization",operation_id:initial.operation_id,identity_digest:initial.identity_digest},
+     creation_authorization:{schema_version:1,execution_policy:{mode:"direct"},capabilities:["standard"],budget:{max_calls:1,cost_policy:{kind:"unknown_allowed"}}}};
+   const grant=await new FileCreationIntentStore(f.root).save(creationIntentGrantSchema.parse({...proof,schema_version:2,created_at:f.clock.now().toISOString(),identity_digest:intentDigest(proof)}));
+   await f.entry.controller.send({task_session_id:f.id,event_id:grant.user_event_id,text:message});
+   await f.entry.controller.recordIntent({task_session_id:f.id,operation_id:"activate_select_intent",text:intentNotice(grant)});
+  }else await f.entry.controller.send({task_session_id:f.id,event_id:"initial_message",text:message});
+  f.state.commands=[{id:"resources.local-read",version:"1.0.0",description:"Read local state",sideEffect:"local-read",approval:"never",
+    idempotency:"safe",inputSchema:z.object({}),outputSchema:z.object({}),execute:async()=>{throw Error("unexpected tool");}}];
+  f.state.decide=async()=>({...reply(),planning_intent:"ready"});
+  const result=await f.entry.controller.continue({task_session_id:f.id,continuation_id:"select_workflow",model_call_limit:1,tool_call_limit:2,signal:AbortSignal.timeout(80_000)});
+  expect(result).toMatchObject({status:"yielded",reason:"reply"});
+  expect(f.turns).toHaveLength(1);
+  const delegated=source!=="metadata only"&&source!=="later";
+  expect(f.turns[0]!.execution_selection).toBe(delegated?"agent":undefined);
+  expect((await f.entry.sessions.get(f.id))!.session.execution_policy.mode).toBe(delegated?"plan_review":"direct");
+ } finally {await f.close();}
+},90_000);
+
+it.each(["allow","deny","disabled","budget"] as const)("gates a scoped tool through the pinned automatic reviewer (%s)",async mode=>{
+ const f=await localFixture({parentCalls:mode==="budget"?1:4});
+ try {
+  const metadata=(await f.metadata.get(f.id))!;
+  expect(await f.metadata.save({...metadata,revision:metadata.revision+1,
+   agent_composition:{schema_version:3,permission_mode:"auto",source_selections:{skills:[],knowledge:[]}},
+  },metadata.revision)).toBe(true);
+  const trace:string[]=[];
+  const factory=f.open();
+  const reviewer:import("@onepix/model-ports").TextGenerationPort={async generate(request) {
+    expect(request.prompt).toContain("REVIEW_POLICY");
+    expect(request.prompt).toContain("alternate-take");
+    trace.push("review");
+    return {response_format:"text",response:JSON.stringify({decision:mode,risk:"medium"})} as never;
+  }};
+  const runtime=f.model.runtime;
+  const begin=runtime.beginCreation.bind(runtime), restore=runtime.restoreCreation.bind(runtime);
+  vi.spyOn(runtime,"beginCreation").mockImplementation(async (...args)=>{
+    const lease=await begin(...args);
+    return lease?{...lease,reviewText:reviewer}:undefined;
+  });
+  vi.spyOn(runtime,"restoreCreation").mockImplementation(async (...args)=>({...await restore(...args),reviewText:reviewer}));
+  factory.dependencies.autoReviewEnabled=async()=>mode!=="disabled";
+  f.entry.controller.dependencies.runners=factory;
+  f.state.commands=[{id:"resources.local-read",version:"1.0.0",description:"Read local state",sideEffect:"local-read",approval:"never",
+    idempotency:"safe",inputSchema:z.object({take:z.string()}).strict(),outputSchema:z.object({}),execute:async()=>{trace.push("read");return{};}}];
+  f.state.decide=async turn=>turn.observations.length?reply():command("resources.local-read",{take:"alternate-take"});
+  const result=await f.run();
+  expect(trace).toEqual(mode==="allow"?["review","read"]:mode==="deny"?["review"]:[]);
+  expect(result).toMatchObject(mode==="allow"?{status:"yielded"}:{status:"blocked",reason:mode==="budget"?"model_budget":"model_authorization_denied"});
+  const state=await f.entry.sessions.get(f.id);
+  expect(state?.model_calls?.filter(row=>row.kind==="auxiliary")).toHaveLength(trace.length?1:0);
+ } finally {await f.close();}
+},90_000);
+
 it("shares a two-call task ceiling between the main model and an auxiliary service call",async()=>{
  const f=await localFixture({parentCalls:2});try{
   let mainCalls=0;
@@ -1882,7 +2011,8 @@ it("runs original authorized research through the real creator without local-too
 
 it("restores research receipts with the original creator model and resource proof after defaults change",async()=>{
  const originalPage=sourcePage("Original source preference","knowledge"),originalProof=creationAppliedResourceProof(originalPage);
- const f=await localFixture({research:true,resources:[originalProof]});try{
+ const source:{research:true;resources:typeof originalProof[];researchScope?:"off"}={research:true,resources:[originalProof]};
+ const f=await localFixture(source);try{
   const {CreatorResearchAuthority,researchDigest}=await import("../../src/main/creator-research-authority.js"),{CreatorResearchHost}=await import("../../src/main/creator-research-host.js"),{FileCreationResearchStore}=await import("@onepix/persistence"),{createCreatorResearchCommands}=await import("../../src/utility/task-session/creation-research-commands.js");
   let currentPage=originalPage;f.entry.dependencies.resources={resolve:async()=>({pages:[currentPage],diagnostics:[]})};
   const authority=new CreatorResearchAuthority(f.root),store=new FileCreationResearchStore(f.root,f.clock);let performed=0;const frames:Awaited<ReturnType<typeof authority.resolve>>[]=[],requests:unknown[]=[];
@@ -1897,9 +2027,11 @@ it("restores research receipts with the original creator model and resource proo
   expect(frame.resource_digest).toBe(researchDigest([originalProof]));expect(frame.model_digest).toBe(pin.model.model_digest);
   // Simulates a late durable owner receipt, not a new page dispatch.
   await store.finish(frame.grant_id,frame.operation_id,{status:"succeeded",output:{text:"Original completed observation"}});
+  source.researchScope="off";
   f.model.changeModel();currentPage={...sourcePage("Replacement current preference","knowledge"),ref:{...originalPage.ref,revision:1,digest:"c".repeat(64)}};
   f.clock.now=()=>new Date("2026-09-09T04:06:00Z");main=new CreatorResearchHost({...options,authority:new CreatorResearchAuthority(f.root),store:new FileCreationResearchStore(f.root,f.clock)});f.entry.controller.dependencies.runners=f.open();
   expect((await f.entry.controller.continue({task_session_id:f.id,continuation_id:"research-restart",model_call_limit:8,tool_call_limit:8,signal:new AbortController().signal})).status).toBe("yielded");
+  expect(f.turns.at(-1)?.tools.map(tool=>tool.tool.id)).not.toContain("browser.open");
   expect(performed).toBe(1);expect(frames.at(-1)).toEqual(frame);expect(requests.at(-1)).toEqual(requests[0]);expect(f.model.state.retains).toBe(1);expect(f.model.state.restored).toHaveLength(1);expect(f.model.state.restored[0]).toMatchObject({snapshot:pin.model.provider_snapshot});
   expect((await store.get(frame.grant_id))!.grant.resource_digest).toBe(researchDigest([originalProof]));expect(f.turns.at(-1)?.observations[0]?.output).toEqual({text:"Original completed observation"});
  }finally{await f.close();}

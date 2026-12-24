@@ -44,6 +44,17 @@ export function videoCoverage(source: CompositionSourceBinding): { duration_tick
   return { duration_ticks: String(end - start), time_base };
 }
 
+/** Some MP4 edit lists truncate the original sound at the last whole millisecond.
+ * Allow silence for that exact remainder only when the picture ends there too. */
+export function originalSoundEndsAtCut(source: CompositionSourceBinding, endFrame: number, fps: { numerator: number; denominator: number }): boolean {
+  if (source.evidence.kind !== "video" || !source.evidence.audio) return false;
+  const end = BigInt(endFrame) * BigInt(fps.denominator);
+  const rate = BigInt(fps.numerator);
+  const { duration_ticks, time_base } = videoCoverage(source);
+  return BigInt(duration_ticks) * BigInt(time_base.numerator) * rate === end * BigInt(time_base.denominator)
+    && BigInt(source.evidence.audio.samples) === (end * 1000n / rate) * 48n;
+}
+
 /** Host-only compiler facts, absent from portable/model inputs. Historical title
  * fallback requires a committed original policy and never authorizes dispatch;
  * explicit titles come from the separately authenticated fixed-sample owner. */
@@ -117,8 +128,12 @@ export function planComposition(raw: unknown, options?:{readonly historicalTitle
       const numerator = BigInt(evidence.samples) * BigInt(fps.numerator), denominator = 48_000n * BigInt(fps.denominator);
       const wholeSourceFrames = Number((numerator + denominator - 1n) / denominator);
       const padding = duration_samples - evidence.samples;
-      if (!(track.role === "narration" && clip.narration_binding || track.role === "dialogue" && clip.dialogue_binding) || source.evidence.kind !== "audio" || clip.source_in_frame !== 0 || clip.duration_frames !== wholeSourceFrames || padding < 0 || padding > compositionSampleBoundary(1, fps)) fail("SOURCE_RANGE", [clip.id], "Selected audio source cannot supply its full finite source range");
-      source_samples = evidence.samples;
+      const completeSpeech = (track.role === "narration" && clip.narration_binding || track.role === "dialogue" && clip.dialogue_binding)
+        && source.evidence.kind === "audio" && clip.source_in_frame === 0 && clip.duration_frames === wholeSourceFrames
+        && padding >= 0 && padding <= compositionSampleBoundary(1, fps);
+      const roundedSound = track.role === "source" && originalSoundEndsAtCut(source, clip.source_in_frame + clip.duration_frames, fps);
+      if (!completeSpeech && !roundedSound) fail("SOURCE_RANGE", [clip.id], "Selected audio source cannot supply its full finite source range");
+      source_samples = evidence.samples - source_start_sample;
     }
     return { id: clip.id, track_id: track.id, source_id: key(clip.artifact), start_sample, duration_samples, source_start_sample, source_samples, terminal_adjustment_samples: duration_samples - source_samples };
   }));

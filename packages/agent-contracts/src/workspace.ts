@@ -24,14 +24,18 @@ export const workspaceOperationSchema = z.enum(["list", "stat", "search", "read"
 const base = { schema_version: z.literal(1), root_id: opaque };
 const path = { ...base, path: workspaceRelativePathSchema };
 const sourceKind = z.enum(["file", "directory"]).default("file");
-const text = z.string().max(262144).refine(value => new TextEncoder().encode(value).byteLength <= 262144);
+const text = z.string().max(262144).refine(value => value.isWellFormed() && new TextEncoder().encode(value).byteLength <= 262144);
+const patchIndex = z.number().int().min(0).max(262144);
+const patchEdits = z.array(z.object({ start: patchIndex, end: patchIndex, text }).strict()).min(1).max(128)
+  .refine(edits => edits.every((edit, index) => edit.end >= edit.start && (!index || edit.start >= edits[index - 1]!.end)),
+    "Patch edits must be ordered non-overlapping UTF-16 ranges in the original text");
 export const workspaceCommandSchema = z.discriminatedUnion("operation", [
   z.object({ ...base, operation: z.literal("list"), path: prefix, cursor: z.string().max(128).nullable() }).strict(),
   z.object({ ...path, operation: z.literal("stat") }).strict(),
   z.object({ ...base, operation: z.literal("search"), path: prefix, query: z.string().max(256), max_entries: z.number().int().min(1).max(5000), max_results: z.number().int().min(1).max(200) }).strict(),
   z.object({ ...path, operation: z.literal("read"), offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), length: z.number().int().min(1).max(262144) }).strict(),
   z.object({ ...path, operation: z.literal("write"), text, expected_sha256: digest.nullable() }).strict(),
-  z.object({ ...path, operation: z.literal("patch"), expected_sha256: digest, edits: z.array(z.object({ start: z.number().int().min(0).max(262144), end: z.number().int().min(0).max(262144), text }).strict()).min(1).max(128) }).strict(),
+  z.object({ ...path, operation: z.literal("patch"), expected_sha256: digest, edits: patchEdits }).strict(),
   z.object({ ...path, operation: z.literal("mkdir") }).strict(),
   z.object({ ...path, operation: z.literal("copy"), source_kind: sourceKind, destination: workspaceRelativePathSchema, expected_sha256: digest }).strict(),
   z.object({ ...path, operation: z.literal("move"), source_kind: sourceKind, destination: workspaceRelativePathSchema, expected_sha256: digest }).strict(),
@@ -79,10 +83,19 @@ function isWorkspaceManagedMediaAncestor(path: string): boolean {
 }
 
 /** Ordinary output paths are writable by default and can have explicit path rules. */
-export function workspaceGrantPathPolicy(owner: { readonly output_prefix: string; readonly writable_prefixes: readonly string[]; readonly source_read_revoked?: boolean | undefined; readonly path_permissions?: readonly WorkspacePathPermissionV1[] | undefined }) {
-  return { readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes: [...new Set([workspaceOutputDirectory, owner.output_prefix, ...owner.writable_prefixes])],
+export function workspaceGrantPathPolicy(owner: { readonly output_prefix: string; readonly writable_prefixes: readonly string[]; readonly source_read_revoked?: boolean | undefined; readonly path_permissions?: readonly WorkspacePathPermissionV1[] | undefined }, mode?: import("@onepix/domain").SessionPermission) {
+  const readOnly = mode === "read-only";
+  // Presets never widen the root, reverse a per-path denial or unlock managed media.
+  // Auto review is an additional gate, independent of the original workspace grant.
+  const writable_prefixes = readOnly ? [] : mode === "full-access" ? [""] :
+    [...new Set([workspaceOutputDirectory, owner.output_prefix, ...owner.writable_prefixes])];
+  const policy = { readable_prefixes: owner.source_read_revoked ? [] : [""], writable_prefixes,
     protected_prefixes: [],
     ...(owner.path_permissions ? { path_permissions: owner.path_permissions.map(rule => ({ ...rule })) } : {}) };
+  if (readOnly) {
+    for (const rule of policy.path_permissions ?? []) if (rule.write) rule.write = false;
+  }
+  return policy;
 }
 /** A rule overrides defaults and ancestors only for the dimension it declares. */
 export function workspacePathAllows(policy: WorkspacePathPolicy, path: string, dimension: "read" | "write"): boolean {

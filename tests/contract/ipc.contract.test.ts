@@ -157,14 +157,18 @@ describe("desktop IPC contract exports", () => {
       | "workflowCatalog"
     >();
     expectTypeOf<keyof OnePixApi["task"]>().toEqualTypeOf<
-      "cancel" | "prepare" | "resume" | "start" | "subscribe"
+      "cancel" | "prepare" | "productionManifest" | "resume" | "start" | "subscribe"
     >();
+    expectTypeOf<Parameters<NonNullable<OnePixApi["task"]["productionManifest"]>>[0]>()
+      .toEqualTypeOf<IpcRequest<typeof ipcChannels.productionManifest>>();
     expectTypeOf<keyof OnePixApi["resource"]>().toEqualTypeOf<
       "select" | "selectAssets" | "selectImages"
     >();
     expectTypeOf<Parameters<OnePixApi["resource"]["select"]>[1]>()
       .toEqualTypeOf<"audio" | "image" | "video">();
-    expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update">();
+    expectTypeOf<keyof OnePixApi["settings"]>().toEqualTypeOf<"get" | "update" | "voiceInput">();
+    expectTypeOf<Parameters<NonNullable<OnePixApi["settings"]["voiceInput"]>>[0]>()
+      .toEqualTypeOf<IpcRequest<typeof ipcChannels.voiceInput>>();
     expectTypeOf<keyof OnePixApi["templates"]>().toEqualTypeOf<"list" | "preview">();
     expectTypeOf<keyof OnePixApi["updates"]>().toEqualTypeOf<
       "check" | "dismissReminder" | "download" | "get" | "restartAndInstall" | "subscribe"

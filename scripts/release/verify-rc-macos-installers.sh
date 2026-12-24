@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# != 3 || ! "$2" =~ ^darwin-(arm64|x64)$ || ! "$3" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]]; then
-  printf 'Usage: %s <unpacked-app> <darwin-target> <rc-version>\n' "$0" >&2
+if [[ $# != 3 || ! "$2" =~ ^darwin-(arm64|x64)$ || ! "$3" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+  printf 'Usage: %s <unpacked-app> <darwin-target> <version>\n' "$0" >&2
   exit 1
 fi
 

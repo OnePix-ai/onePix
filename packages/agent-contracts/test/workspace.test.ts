@@ -171,3 +171,27 @@ describe("inherited workspace path permissions", () => {
     expect(workspace.workspacePathAllows(owner, "private/allowed", "read")).toBe(false);
   });
 });
+
+it("limits editable paths by session mode and preserves explicit denials and managed files", () => {
+  const original = {output_prefix:"onepix-output/task_a",writable_prefixes:[],path_permissions:[
+    {schema_version:1 as const,path:"blocked",write:false,read:false},
+    {schema_version:1 as const,path:"old",write:true},
+  ]};
+  const policy = (mode: "read-only"|"workspace-write"|"auto"|"full-access") => workspace.workspaceGrantPathPolicy(original, mode);
+  const write = (mode: Parameters<typeof policy>[0], path:string) => workspace.workspacePathAllows(policy(mode),path,"write");
+  expect(write("read-only", "onepix-output/new.txt")).toBe(false);
+  expect(write("read-only", "old/new.txt")).toBe(false);
+  expect(write("workspace-write", "new.txt")).toBe(false);
+  expect(write("workspace-write","onepix-output/new.txt")).toBe(true);
+  expect(write("full-access", "new.txt")).toBe(true);
+  expect(write("full-access", "blocked/new.txt")).toBe(false);
+  expect(workspace.workspacePathAllows(policy("full-access"),"blocked/new.txt","read")).toBe(false);
+  expect(write("auto", "new.txt")).toBe(false);
+});
+
+it("fits the session root into a full grant even when the owner already has 32 write paths",()=>{
+  const owner = { output_prefix:"onepix-output/task_a",writable_prefixes:Array.from({length:32},(_,i)=>"project-"+i) };
+  const policy=workspace.workspaceGrantPathPolicy(owner,"full-access");
+  expect(workspace.workspaceDirectoryGrantSchema.shape.writable_prefixes.safeParse(policy.writable_prefixes).success).toBe(true);
+  expect(workspace.workspacePathAllows(policy,"new/document.md","write")).toBe(true);
+});

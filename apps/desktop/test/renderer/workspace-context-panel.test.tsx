@@ -184,34 +184,22 @@ it("discards a late native file capture when its durable task receiver changes",
   expect(oldReceive).not.toHaveBeenCalled();expect(nextReceive).not.toHaveBeenCalled();
 });
 
-it("edits row permissions independently and resets inherited child overrides before lazy expansion", async () => {
+it("keeps inherited read denials on lazy children without editing the Agent grant", async () => {
   const folder = { ...node("d", "素材"), kind: "directory" as const, expandable: true, relative_path: "素材" };
   const child = node("f", "说明.txt");
-  const initial = { schema_version: 1 as const, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [] as string[], revoked: false, revision: 0,
-    path_permissions: [{ schema_version: 1 as const, path: child.relative_path, read: true, write: true }] };
-  let current: import("@onepix/contracts").WorkspaceGrantViewV1 = initial;
-  const api = { ...apiHarness().project, getWorkspaceGrant: async () => current,
-    updateWorkspaceGrant: vi.fn<NonNullable<OnePixApi["project"]["updateWorkspaceGrant"]>>(async (_id, revision, writable_prefixes, revoked, source_read_revoked, path_permissions) => {
-      current = { ...current, revision: revision + 1, writable_prefixes, revoked, ...(source_read_revoked === undefined ? {} : { source_read_revoked }), ...(path_permissions === undefined ? {} : { path_permissions }) }; return current;
-    }) };
+  const api = { ...apiHarness().project, captureFileForCreation: vi.fn(), updateWorkspaceGrant: vi.fn(),
+    getWorkspaceGrant: async () => ({ schema_version: 1 as const, root_id: "root_project", task_id: TASK_ID,
+      output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [], revoked: false, revision: 0,
+      path_permissions: [{ schema_version: 1 as const, path: "素材", read: false }] }),
+  };
   vi.mocked(api.listFiles).mockImplementation(async (_scope, parent) => ({ schema_version: 1, scope: SCOPE, scope_revision: 7, cursor: null, items: parent === null ? [folder] : [child] }));
-  render(localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={SCOPE} taskSessionId="task_session_acl" />));
-  const read = await screen.findByRole("checkbox", { name: "读取 素材" });
-  expect(read).toHaveProperty("checked", true);
-  expect(screen.getByRole("checkbox", { name: "写入 素材" })).toHaveProperty("checked", false);
-  await userEvent.click(read);
-  await waitFor(() => expect(read).toHaveProperty("checked", false));
-  expect(current.path_permissions).toEqual([{ schema_version: 1, path: "素材", read: false }, { schema_version: 1, path: "素材/说明.txt", write: true }]);
-  expect(screen.getByRole("button", { name: "素材" }).getAttribute("aria-expanded")).toBe("false");
-  await userEvent.click(screen.getByRole("button", { name: "素材" }));
-  expect(await screen.findByRole("checkbox", { name: "读取 素材/说明.txt" })).toHaveProperty("checked", false);
-  expect(screen.getByRole("checkbox", { name: "写入 素材/说明.txt" })).toHaveProperty("checked", true);
-  await userEvent.click(screen.getByRole("checkbox", { name: "读取 素材/说明.txt" }));
-  await waitFor(() => expect(screen.getByRole("checkbox", { name: "读取 素材/说明.txt" })).toHaveProperty("checked", true));
-  expect(read).toHaveProperty("checked", false);
-  expect(screen.queryByText("允许 Agent 读取工作区来源")).toBeNull();
-  expect(screen.queryByRole("button", { name: "允许 Agent 修改所选文件或目录" })).toBeNull();
-  expect(screen.queryByRole("button", { name: "撤销额外文件授权" })).toBeNull();
+  render(localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={SCOPE} taskSessionId="task_session_acl"
+    referenceTarget={{ kind: "creation", scope: SCOPE, receive: vi.fn() }} />));
+  await userEvent.click(await screen.findByRole("button", { name: "素材" }));
+  await userEvent.click(await screen.findByRole("button", { name: "说明.txt" }));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(screen.getByRole("button", { name: "引用到当前任务" })).toHaveProperty("disabled", true);
+  expect(api.updateWorkspaceGrant).not.toHaveBeenCalled();
 });
 
 describe("WorkspaceContextPanel", () => {
@@ -671,85 +659,49 @@ describe("WorkspaceContextPanel", () => {
   });
 });
 
-it.each([{ scope: SCOPE, label: "test1" }, { scope: { kind: "global" } as const, label: "全局空间" }])("grants inherited root permissions for $label without a duplicate selection block", async ({scope, label}) => {
-  const selected = {...node("t", "剧本.md"), relative_path:"剧本.md"};
-  let view: import("@onepix/contracts").WorkspaceGrantViewV1 = {schema_version:1,root_id:"root_current",task_id:TASK_ID,output_prefix:`onepix-output/${TASK_ID}`,writable_prefixes:[],revoked:false,revision:0,path_permissions:[{schema_version:1,path:"剧本.md",write:false}]};
-  const updateWorkspaceGrant = vi.fn(async (_id, revision, _prefixes, _revoked, _source, rules) => view = {...view,revision:revision+1,path_permissions:rules});
-  const api = {...apiHarness().project,getWorkspaceGrant:async()=>view,updateWorkspaceGrant};
-  vi.mocked(api.listFiles).mockResolvedValue({schema_version:1,scope,scope_revision:7,cursor:null,items:[selected]});
-  const {container} = render(localized(<WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={()=>undefined} scope={scope} rootLabel={label} taskSessionId="task_session_original"/>));
-  const rootWrite = await screen.findByRole("checkbox",{name:`写入 ${label}`});
-  expect(rootWrite).toHaveProperty("checked",false);
-  expect(container.querySelector(".project-file-preview-heading")).toBeNull();
-  await userEvent.click(rootWrite);
-  await waitFor(()=>expect(screen.getByRole("checkbox",{name:"写入 剧本.md"})).toHaveProperty("checked",true));
-  expect(updateWorkspaceGrant).toHaveBeenLastCalledWith("task_session_original",0,[],false,undefined,[{schema_version:1,path:"",write:true}]);
-  await userEvent.click(screen.getByRole("button",{name:label}));
-  expect(screen.getByRole("button",{name:"文件预览"})).toHaveProperty("disabled",true);
-  await userEvent.click(screen.getByRole("button",{name:label}));
-  await userEvent.click(screen.getByRole("checkbox",{name:`读取 ${label}`}));
-  await waitFor(()=>expect(screen.getByRole("checkbox",{name:"读取 剧本.md"})).toHaveProperty("checked",false));
-});
-
-it("edits new-task draft root permissions before a durable session exists", async () => {
-  const selected = {...node("t", "剧本.md"),relative_path:"剧本.md"};
-  const api=apiHarness().project;
-  vi.mocked(api.listFiles).mockResolvedValue({schema_version:1,scope:SCOPE,scope_revision:7,cursor:null,items:[selected]});
-  const onChange=vi.fn();
-  const panel=(rules: import("@onepix/agent-contracts").WorkspacePathPermissionV1[])=>localized(<WorkspaceContextPanel api={api} available onCollapse={()=>undefined} scope={SCOPE} rootLabel="test1" draftPermissions={{rules,onChange}}/>);
-  const rendered=render(panel([]));
-  await userEvent.click(await screen.findByRole("checkbox",{name:"写入 test1"}));
-  expect(onChange).toHaveBeenCalledWith([{schema_version:1,path:"",write:true}]);
-  rendered.rerender(panel([{schema_version:1,path:"",write:true}]));
-  expect(await screen.findByRole("checkbox",{name:"写入 剧本.md"})).toHaveProperty("checked",true);
+it.each([
+  { scope: SCOPE, label: "test1" },
+  { scope: { kind: "global" } as const, label: "全局空间" },
+])("refreshes $label while preserving the search control and closing stale selection", async ({ scope, label }) => {
+  const selected = { ...node("t", "剧本.md"), relative_path: "剧本.md" };
+  const api = apiHarness().project;
+  vi.mocked(api.listFiles).mockResolvedValue({ schema_version: 1, scope, scope_revision: 7, cursor: null, items: [selected] });
+  render(localized(<WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={() => undefined}
+    scope={scope} rootLabel={label} />));
+  const file = await screen.findByRole("button", { name: "剧本.md" });
+  expect(file.querySelector(".project-file-icon svg")).not.toBeNull();
+  await userEvent.click(file);
+  expect(screen.getByRole("button", { name: "文件预览" })).toHaveProperty("disabled", false);
+  const search = screen.getByRole("searchbox");
+  await userEvent.click(screen.getByRole("button", { name: "刷新文件" }));
+  await waitFor(() => expect(api.listFiles).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("searchbox")).toBe(search);
+  expect(screen.getByRole("button", { name: "文件预览" })).toHaveProperty("disabled", true);
+  await userEvent.click(screen.getByRole("button", { name: label }));
+  expect(screen.queryByRole("button", { name: "剧本.md" })).toBeNull();
 });
 
 it.each([
   { scope: SCOPE, mode: "draft" }, { scope: SCOPE, mode: "task" },
   { scope: { kind: "global" } as const, mode: "draft" }, { scope: { kind: "global" } as const, mode: "task" },
-])("defaults output rows to read and write, with inherited user opt-outs in $scope.kind $mode", async ({ scope, mode }) => {
+])("keeps output branches browsable under unified permissions in $scope.kind $mode", async ({ scope, mode }) => {
   const output = { ...node("o", "onepix-output"), kind: "directory" as const, expandable: true, relative_path: "onepix-output" };
   const directory = { ...node("d", "task_previous"), kind: "directory" as const, expandable: true, relative_path: "onepix-output/task_previous" };
   const child = { ...node("m", "video.mp4"), relative_path: "onepix-output/task_previous/media/video.mp4" };
-  const source = { ...node("s", "source.txt"), relative_path: "source.txt" };
-  let rules: import("@onepix/agent-contracts").WorkspacePathPermissionV1[] = [];
-  let view: import("@onepix/contracts").WorkspaceGrantViewV1 = { schema_version: 1, root_id: "root_current", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [], revoked: false, revision: 0 };
-  const api = { ...apiHarness().project, getWorkspaceGrant: async () => view,
-    updateWorkspaceGrant: async (_id: string, revision: number, _prefixes: string[], _revoked: boolean, _source?: boolean, path_permissions?: import("@onepix/agent-contracts").WorkspacePathPermissionV1[]) => {
-      view = { ...view, revision: revision + 1, path_permissions }; return view;
-    } };
+  const onChange = vi.fn();
+  const api = { ...apiHarness().project, updateWorkspaceGrant: vi.fn(),
+    getWorkspaceGrant: async () => ({ schema_version: 1 as const, root_id: "root_current", task_id: TASK_ID,
+      output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [], revoked: false, revision: 0 }) };
   vi.mocked(api.listFiles).mockImplementation(async (_scope, parent) => ({ schema_version: 1, scope, scope_revision: 7, cursor: null,
-    items: parent === null ? [output, source] : parent === output.node_id ? [directory] : [child] }));
-  const panel = () => localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope}
-    {...(mode === "task" ? { taskSessionId: "task_session_output_defaults" } : { draftPermissions: { rules, onChange: next => { rules = next; rendered.rerender(panel()); } } })} />);
-  const rendered = render(panel());
-  expect(await screen.findByRole("checkbox", { name: "读取 onepix-output" })).toHaveProperty("checked", true);
-  expect(screen.getByRole("checkbox", { name: "写入 onepix-output" })).toHaveProperty("checked", true);
-  expect(screen.getByRole("checkbox", { name: "写入 source.txt" })).toHaveProperty("checked", false);
-  await userEvent.click(screen.getByRole("button", { name: "onepix-output" }));
-  expect(await screen.findByRole("checkbox", { name: "写入 onepix-output/task_previous" })).toHaveProperty("checked", true);
-  await userEvent.click(screen.getByRole("checkbox", { name: "写入 onepix-output" }));
-  await userEvent.click(screen.getByRole("checkbox", { name: "读取 onepix-output" }));
-  await userEvent.click(screen.getByRole("button", { name: "task_previous" }));
-  expect(await screen.findByRole("checkbox", { name: "写入 onepix-output/task_previous/media/video.mp4" })).toHaveProperty("checked", false);
-  expect(screen.getByRole("checkbox", { name: "读取 onepix-output/task_previous/media/video.mp4" })).toHaveProperty("checked", false);
-  expect(mode === "task" ? view.path_permissions : rules).toEqual([{ schema_version: 1, path: "onepix-output", read: false, write: false }]);
-});
-
-it("lets the user grant and revoke writes on the exact file row", async () => {
-  const sessionId = "task_session_01k00000000000000000000000", selected = node("t", "说明.txt");
-  let view: import("@onepix/contracts").WorkspaceGrantViewV1 = { schema_version: 1, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [], revoked: false, revision: 0 };
-  const updateWorkspaceGrant = vi.fn<NonNullable<OnePixApi["project"]["updateWorkspaceGrant"]>>(async (_id, revision, _prefixes, _revoked, _source, path_permissions) => { view = { ...view, revision: revision + 1, path_permissions }; return view; });
-  const api = { ...apiHarness().project, getWorkspaceGrant: async () => view, updateWorkspaceGrant };
-  vi.mocked(api.listFiles).mockResolvedValue({ schema_version: 1, scope: SCOPE, scope_revision: 7, cursor: null, items: [selected] });
-  render(localized(<WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={() => undefined} scope={SCOPE} taskSessionId={sessionId} />));
-  const write = await screen.findByRole("checkbox", { name: "写入 素材/说明.txt" });
-  await userEvent.click(write);
-  await waitFor(() => expect(write).toHaveProperty("checked", true));
-  expect(updateWorkspaceGrant).toHaveBeenCalledWith(sessionId, 0, [], false, undefined, [{ schema_version: 1, path: selected.relative_path, write: true }]);
-  await userEvent.click(write);
-  await waitFor(() => expect(write).toHaveProperty("checked", false));
-  expect(updateWorkspaceGrant).toHaveBeenLastCalledWith(sessionId, 1, [], false, undefined, [{ schema_version: 1, path: selected.relative_path, write: false }]);
+    items: parent === null ? [output] : parent === output.node_id ? [directory] : [child] }));
+  render(localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope}
+    {...(mode === "task" ? { taskSessionId: "task_session_output_defaults" } : { draftPermissions: { rules: [], onChange } })} />));
+  await userEvent.click(await screen.findByRole("button", { name: "onepix-output" }));
+  await userEvent.click(await screen.findByRole("button", { name: "task_previous" }));
+  await userEvent.click(await screen.findByRole("button", { name: "video.mp4" }));
+  expect(screen.queryByRole("checkbox")).toBeNull();
+  expect(api.updateWorkspaceGrant).not.toHaveBeenCalled();
+  expect(onChange).not.toHaveBeenCalled();
 });
 
 it("refreshes the same file tree when the controlled host reports a scope change", async () => {
@@ -760,19 +712,6 @@ it("refreshes the same file tree when the controlled host reports a scope change
   expect(changed).toBeTypeOf("function");
   await act(async () => changed!());
   await waitFor(() => expect(api.listFiles).toHaveBeenCalledTimes(2));
-});
-
-it("authorizes a directory checkbox without requiring or changing the prior selection", async () => {
-  const selected = node("t", "old.txt"), folder = { ...node("d", "Folder"), kind: "directory" as const, expandable: true, relative_path: "Folder" };
-  const view = { schema_version: 1 as const, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: [] as string[], revoked: false, revision: 0 };
-  const updateWorkspaceGrant = vi.fn(async () => ({ ...view, revision: 1 }));
-  const api = { ...apiHarness().project, getWorkspaceGrant: async () => view, updateWorkspaceGrant };
-  vi.mocked(api.listFiles).mockImplementation(async (_scope, parent) => ({ schema_version: 1, scope: SCOPE, scope_revision: 7, cursor: null, items: parent === null ? [folder, selected] : [] }));
-  render(localized(<WorkspaceContextPanel api={api} available initialSelection={selected} onCollapse={() => undefined} scope={SCOPE} taskSessionId="task_session_original" />));
-  await userEvent.click(await screen.findByRole("checkbox", { name: "写入 Folder" }));
-  expect(updateWorkspaceGrant).toHaveBeenCalledWith("task_session_original", 0, [], false, undefined, [{ schema_version: 1, path: "Folder", write: true }]);
-  expect(screen.getByRole("button", { name: "Folder" }).getAttribute("aria-expanded")).toBe("false");
-  expect(screen.getByRole("button", { name: "old.txt" }).getAttribute("aria-current")).toBe("true");
 });
 
 it("keeps two real paginated branches usable while Main creates the first owner output folder", async () => {
@@ -803,68 +742,51 @@ it("keeps two real paginated branches usable while Main creates the first owner 
       return request;
     }, onFilesChanged: (_scope: WorkspaceFileScopeV1, listener: (paths?: readonly string[]) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; } };
     render(localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope} />));
-    for (const folder of ["A", "B", "onepix-output"]) await userEvent.click(await screen.findByRole("button", { name: folder }));
+    await settleListings();
+    // Match exact paths instead of recomputing the entire accessibility tree
+    // for each of the 402 entries every time a native page settles.
+    for (const folder of ["A", "B", "onepix-output"]) await userEvent.click(await screen.findByTitle(folder));
     // Native reads have their own deadline; inspect the DOM after those exact requests settle.
     await settleListings();
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "加载更多" })).toHaveLength(2));
+    const pageButtons = () => screen.getAllByText("加载更多", { selector: "button" });
+    await waitFor(() => expect(pageButtons()).toHaveLength(2));
     const before = await files.statRelative({ scope, relative_path: "onepix-output" });
     await act(async () => { await host.execute({ session_id: "creation_tree", action_id: "change_a", command: { schema_version: 1, root_id: "root_global", operation: "write", path: "A/000.txt", text: "changed", expected_sha256: hash("text") } }, new AbortController().signal); });
     await settleListings();
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "加载更多" })).toHaveLength(2));
-    await userEvent.click(screen.getAllByRole("button", { name: "加载更多" })[1]!);
+    await waitFor(() => expect(pageButtons()).toHaveLength(2));
+    await userEvent.click(pageButtons()[1]!);
     await settleListings();
-    expect(await screen.findByRole("button", { name: "200.txt" })).toBeDefined();
+    expect(await screen.findByTitle("B/200.txt")).toHaveProperty("tagName", "BUTTON");
     await act(async () => { await host.execute({ session_id: "creation_tree", action_id: "first_owner", command: { schema_version: 1, root_id: "root_global", operation: "write", path: `onepix-output/${ownerId}/notes.txt`, text: "notes", expected_sha256: null } }, new AbortController().signal); });
     await settleListings();
     expect((await files.statRelative({ scope, relative_path: "onepix-output" })).node.node_id).toBe(before.node.node_id);
-    await userEvent.click(await screen.findByRole("button", { name: ownerId }));
+    await userEvent.click(await screen.findByTitle(`onepix-output/${ownerId}`));
     await settleListings();
-    expect(await screen.findByRole("button", { name: "notes.txt" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "B" }).getAttribute("aria-expanded")).toBe("true");
+    expect(await screen.findByTitle(`onepix-output/${ownerId}/notes.txt`)).toHaveProperty("tagName", "BUTTON");
+    expect(screen.getByTitle("B").getAttribute("aria-expanded")).toBe("true");
   } finally { cleanup(); await rm(root, { recursive: true, force: true }); }
 }, 60000);
 
-it("preserves whole-work revocation and default prefixes when a human changes one row", async () => {
-  const sessionId = "task_session_original", selected = node("t", "说明.txt");
-  const view: import("@onepix/contracts").WorkspaceGrantViewV1 = { schema_version: 1, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: ["kept"], revoked: true, source_read_revoked: false, revision: 7 };
-  const pending = deferred<typeof view>(), updateWorkspaceGrant = vi.fn(() => pending.promise);
-  const api = { ...apiHarness().project, getWorkspaceGrant: async () => view, updateWorkspaceGrant };
+it.each(["resolved", "rejected"] as const)("ignores a stale %s grant after switching sessions", async outcome => {
+  const selected = node("t", "说明.txt");
+  const view: import("@onepix/contracts").WorkspaceGrantViewV1 = {
+    schema_version: 1, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`,
+    writable_prefixes: ["kept"], revoked: true, source_read_revoked: false, revision: 7,
+  };
+  let finish!: () => void;
+  const old = new Promise<typeof view>((resolve, reject) => {
+    finish = () => outcome === "resolved" ? resolve({ ...view, revoked: false }) : reject(Error("old scope"));
+  });
+  const getWorkspaceGrant = vi.fn(async (id: string) => id === "task_session_old" ? old : view);
+  const api = { ...apiHarness().project, captureFileForCreation: vi.fn(), getWorkspaceGrant };
   vi.mocked(api.listFiles).mockResolvedValue({ schema_version: 1, scope: SCOPE, scope_revision: 7, cursor: null, items: [selected] });
-  render(localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={SCOPE} taskSessionId={sessionId} />));
-  const control = await screen.findByRole("checkbox", { name: "读取 素材/说明.txt" });
-  await userEvent.click(control);
-  expect(updateWorkspaceGrant).toHaveBeenCalledWith(sessionId, 7, ["kept"], true, false, [{ schema_version: 1, path: selected.relative_path, read: false }]);
-  expect(control).toHaveProperty("disabled", true);
-  await act(async () => pending.resolve({ ...view, path_permissions: [{ schema_version: 1, path: selected.relative_path, read: false }], revision: 8 }));
-  expect(control).toHaveProperty("checked", false); expect(control).toHaveProperty("disabled", false);
-});
-
-it.each(["resolved", "rejected"] as const)("ignores an old row grant %s after the panel changes scope", async outcome => {
-  const oldId = "task_session_old", nextId = "task_session_next", selected = node("t", "说明.txt");
-  const oldView: import("@onepix/contracts").WorkspaceGrantViewV1 = { schema_version: 1, root_id: "root_project", task_id: TASK_ID, output_prefix: `onepix-output/${TASK_ID}`, writable_prefixes: ["old"], revoked: true, source_read_revoked: false, revision: 7 };
-  const nextView = { ...oldView, root_id: "root_global", writable_prefixes: ["next"], revoked: false, revision: 19 };
-  let resolveOld!: (value: typeof oldView) => void, rejectOld!: (error: Error) => void;
-  const oldPending = new Promise<typeof oldView>((resolve, reject) => { resolveOld = resolve; rejectOld = reject; });
-  const nextPending = deferred<typeof nextView>();
-  const getWorkspaceGrant = vi.fn(async (id: string) => id === oldId ? oldView : nextView);
-  const updateWorkspaceGrant = vi.fn((id: string) => id === oldId ? oldPending : nextPending.promise);
-  const api = { ...apiHarness().project, getWorkspaceGrant, updateWorkspaceGrant };
-  vi.mocked(api.listFiles).mockImplementation(async scope => ({ schema_version: 1, scope, scope_revision: 7, cursor: null, items: [selected] }));
-  const panel = (taskSessionId: string, scope: WorkspaceFileScopeV1) => localized(<WorkspaceContextPanel api={api} available onCollapse={() => undefined} scope={scope} taskSessionId={taskSessionId} />);
-  const rendered = render(panel(oldId, SCOPE));
-  await userEvent.click(await screen.findByRole("checkbox", { name: "读取 素材/说明.txt" }));
-  rendered.rerender(panel(nextId, { kind: "global" }));
-  const current = await screen.findByRole("checkbox", { name: "读取 素材/说明.txt" });
-  expect(current).toHaveProperty("disabled", false);
-  await userEvent.click(current);
-  const path_permissions = [{ schema_version: 1 as const, path: selected.relative_path, read: false }];
-  expect(updateWorkspaceGrant).toHaveBeenLastCalledWith(nextId, 19, ["next"], false, false, path_permissions);
-  await act(async () => { if (outcome === "resolved") resolveOld({ ...oldView, path_permissions, revision: 8 }); else rejectOld(Error("old CAS conflict")); });
-  expect(current).toHaveProperty("checked", true); expect(current).toHaveProperty("disabled", true);
-  expect(getWorkspaceGrant).toHaveBeenCalledTimes(2); expect(screen.queryByRole("alert")).toBeNull();
-  await act(async () => nextPending.resolve({ ...nextView, path_permissions, revision: 20 }));
-  expect(current).toHaveProperty("checked", false); expect(current).toHaveProperty("disabled", false);
-  await userEvent.click(current);
-  expect(updateWorkspaceGrant).toHaveBeenLastCalledWith(nextId, 20, ["next"], false, false, [{ schema_version: 1, path: selected.relative_path, read: true }]);
-  expect(updateWorkspaceGrant).toHaveBeenNthCalledWith(1, oldId, 7, ["old"], true, false, path_permissions);
+  const panel = (id: string) => localized(<WorkspaceContextPanel api={api} available initialSelection={selected}
+    onCollapse={() => undefined} scope={SCOPE} taskSessionId={id} referenceTarget={{ kind: "creation", scope: SCOPE, receive: vi.fn() }} />);
+  const rendered = render(panel("task_session_old"));
+  rendered.rerender(panel("task_session_next"));
+  await act(async () => finish());
+  expect(getWorkspaceGrant).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "引用到当前任务" })).toHaveProperty("disabled", true);
+  expect(api.captureFileForCreation).not.toHaveBeenCalled();
 });

@@ -340,7 +340,19 @@ it("uses a fresh guarded exact-record read for composition and checks cancellati
   } finally { await rm(h.root, { recursive: true, force: true }); }
 });
 
-it.each([{shots:33,audio:0,late:false},{shots:27,audio:23,late:false},{shots:2,audio:0,late:true}])('resolves every caption and logo layout before aggregate overflow effects: $shots shots, $audio audio sources',async({shots,audio,late})=>{
+it.each([
+  // Limits for one FFmpeg pass (64 planes or 22 audio inputs) can trigger
+  // multiple passes without exceeding the episode budget.
+  { shots: 33, audio: 0, expected: "multiple-passes" },
+  { shots: 27, audio: 23, expected: "multiple-passes" },
+  // 16 logos and 112 captions fit exactly. Only the final extra cue tips it over.
+  { shots: 16, audio: 0, expected: "exact-limit" },
+  { shots: 16, audio: 0, expected: "plane-overflow" },
+  { shots: 5, audio: 128, expected: "source-overflow" }, // plus the one visual
+  { shots: 2, audio: 0, expected: "layer-overflow" },
+] as const)('resolves every caption and logo layout before aggregate overflow effects: $shots shots, $audio audio sources ($expected)',async({shots,audio,expected})=>{
+ const late = expected === "layer-overflow";
+ const allowed = expected === "multiple-passes" || expected === "exact-limit";
  const h=await harness();try{
   const {defaultStyleBrand,defaultStyleLayout,shotPerformanceSchema}=await import('@onepix/domain'),{resourceContentDigest}=await import('@onepix/persistence'),clock={now:()=>new Date('2026-09-12T00:00:00Z')},tasksRoot=join(h.root,'tasks'),artifacts=new FsArtifactStore(tasksRoot,clock),resources=new TaskResourceStore(tasksRoot),bytes=imageBytes([10,20,30]),plan=imagePlan([bytes]);
   const file={schema_version:1 as const,owner:{id:'brand_logo',kind:'style' as const,scope:{kind:'global' as const}},id:`resource_file_${'a'.repeat(64)}`,manifest_digest:'a'.repeat(64),digest:compositionDigest('unused'),byte_length:bytes.length,media_type:'image/png' as const};
@@ -352,14 +364,45 @@ it.each([{shots:33,audio:0,late:false},{shots:27,audio:23,late:false},{shots:2,a
    const presetBody={schema_version:2 as const,style_type:'preset' as const,description:'Late layers',spec:{schema_version:1 as const,layout:{...layout.metadata.ref,kind:'style' as const},brand:{...brand.metadata.ref,kind:'style' as const},art:null,camera:null}},presetMetadata={...metadata,ref:{...metadata.ref,id:'preset'}};profile={metadata:{...presetMetadata,ref:{...presetMetadata.ref,digest:resourceContentDigest({metadata:presetMetadata,body:presetBody})}},body:presetBody};profiles.push(layout,profile);
   }
   plan.document.shots=Array.from({length:shots},(_,i)=>({...structuredClone(plan.document.shots[0]!),id:`shot_${i}`,caption:'caption'}));plan.document.timeline.clips=plan.document.shots.map((shot,i)=>({...structuredClone(plan.document.timeline.clips[0]!),id:`clip_${i}`,shot_id:shot.id,start_frame:i*30}));plan.document.brief.output.duration_frames=shots*30;plan.document.resource_bindings=[{ref:profile.metadata.ref}];
-  if(late){const shot=plan.document.shots.at(-1)!,ids=Array.from({length:8},(_,i)=>`u_${i}`);delete shot.caption;shot.performance=shotPerformanceSchema.parse({schema_version:2,shot_id:shot.id,layout:{id:'room',revision:0,digest:'a'.repeat(64)},visible_instance_ids:[],dialogue_cues:ids.map(utterance_id=>({utterance_id,delivery:'off_screen'})),speaker_targets:[],views:[],start_states:[],end_states:[],action:'',gaze:'',axis_id:'axis'});shot.dialogue_captions={schema_version:1,cues:ids.map((utterance_id,i)=>({utterance_id,text:'caption',start_frame:i*3,duration_frames:3,text_source:'screenplay',timing_source:'clock'}))};}
-  plan.document.audio_tracks=[{id:'audio',role:'source',locked:false,clips:Array.from({length:audio},(_,i)=>({id:`a_${i}`,artifact:{id:`audio_${i}`,revision:0},start_frame:0,duration_frames:1,source_in_frame:0,gain:1}))}];
+  for (const [index, shot] of plan.document.shots.entries()) {
+    const last = index === shots - 1;
+    if (!(late && last) && expected !== "exact-limit" && expected !== "plane-overflow") continue;
+    const count = last && expected !== "exact-limit" ? 8 : 7;
+    const ids = Array.from({ length: count }, (_, i) => `u_${index}_${i}`);
+    delete shot.caption;
+    shot.performance = shotPerformanceSchema.parse({
+      schema_version: 2, shot_id: shot.id, layout: { id: "room", revision: 0, digest: "a".repeat(64) },
+      visible_instance_ids: [], dialogue_cues: ids.map(utterance_id => ({ utterance_id, delivery: "off_screen" })),
+      speaker_targets: [], views: [], start_states: [], end_states: [], action: "", gaze: "", axis_id: "axis",
+    });
+    shot.dialogue_captions = { schema_version: 1, cues: ids.map((utterance_id, i) => ({
+      utterance_id, text: "caption", start_frame: i * 3, duration_frames: 3, text_source: "screenplay", timing_source: "clock",
+    })) };
+  }
+  plan.document.audio_tracks=[{id:'audio',role:'source',locked:false,clips:Array.from({length:audio},(_,i)=>({id:`a_${i}`,artifact:{id:`audio_${i}`,revision:0},start_frame:i,duration_frames:1,source_in_frame:0,gain:1}))}];
   const audioSources:unknown[]=[];
   if(audio){const wav=await h.run(['-f','lavfi','-i','anullsrc=r=48000:cl=stereo','-t','0.1','-c:a','pcm_s16le'],'wav'),audioRecord=await artifacts.put({task_id:taskId,kind:'audio',path:'audio.wav',bytes:wav.bytes}),audioArtifact=(await import("@onepix/domain")).artifactRefSchema.parse({schema_version:1,id:`art_${audioRecord.sha256.slice(0,26)}`,task_id:taskId,kind:"audio",digest:audioRecord.sha256});for(let i=0;i<audio;i++){const original={id:`audio_${i}`,revision:0,digest:audioRecord.sha256};plan.document.artifacts.push({...original,kind:'audio',content:audioArtifact,dependencies:[]});audioSources.push({original,artifact:audioArtifact,record:audioRecord,evidence:{kind:'audio',audio:{samples:4800,sample_rate:48000,channels:2}}});}}
   const record=await artifacts.put({task_id:taskId,kind:'image',path:'source.png',bytes}),managedPath=join(h.root,'managed');await mkdir(managedPath);const managed=await realpath(managedPath);const dispatch=vi.fn(async()=>{throw Error('Unexpected renderer effect');}),put=vi.spyOn(artifacts,'put'),putJson=vi.spyOn(resources,'putJson');
   const owner={schema_version:1,id:'original_owner',run:{task_id:taskId,created_at:clock.now().toISOString()},scope:{kind:'global'},document:plan.document,document_digest:compositionDigest(plan.document),sources:[{...plan.sources[0]!,record},...audioSources],request:{input:{}}};
-  const scenes=new PipelineRunStyleScenes({styles:{readRevision:async(_context:unknown,ref:{id:string})=>({status:'ok',value:profiles.find(value=>value.metadata.ref.id===ref.id)})} as never,artifacts,resources,images:{load:async()=>({bytes})} as never,attempts:new FileStyleRenderAttemptStore(h.root),publisher:new StylePlanePublisher(managed),fonts:new StyleFontLoader({packagedRoot:new URL('../../../../resources',import.meta.url).pathname,files:new FileResourceAttachmentStore({root:h.root,isSystemId:()=>false})}),render:{execute:dispatch} as never});
+  // On allowed inputs stop immediately after preflight, before publishing the first logo.
+  const accepted = Error("preflight accepted");
+  const loadLogo = vi.fn(async () => {
+    if (allowed) throw accepted;
+    return { bytes };
+  });
+  const scenes=new PipelineRunStyleScenes({styles:{readRevision:async(_context:unknown,ref:{id:string})=>({status:'ok',value:profiles.find(value=>value.metadata.ref.id===ref.id)})} as never,artifacts,resources,images:{load:loadLogo} as never,attempts:new FileStyleRenderAttemptStore(h.root),publisher:new StylePlanePublisher(managed),fonts:new StyleFontLoader({packagedRoot:new URL('../../../../resources',import.meta.url).pathname,files:new FileResourceAttachmentStore({root:h.root,isSystemId:()=>false})}),render:{execute:dispatch} as never});
   let failure:unknown;try{await scenes.prepare(owner as never,async()=>{},new AbortController().signal);}catch(error){failure=error;}
-  expect(put).not.toHaveBeenCalled();expect(putJson).not.toHaveBeenCalled();expect(dispatch).not.toHaveBeenCalled();expect(String(failure)).toMatch(/capacity/);
+  expect(put).not.toHaveBeenCalled();expect(putJson).not.toHaveBeenCalled();expect(dispatch).not.toHaveBeenCalled();
+  if (allowed) {
+    expect(loadLogo).toHaveBeenCalledTimes(1);
+    expect(failure).toBe(accepted);
+  } else {
+    expect(loadLogo).not.toHaveBeenCalled();
+    expect(String(failure)).toContain({
+      "plane-overflow": "Style scene aggregate exceeds finite composition capacity",
+      "source-overflow": "Creation scene exceeds finite composition capacity",
+      "layer-overflow": "Style scene exceeds finite layer or render budget capacity",
+    }[expected]);
+  }
  }finally{vi.restoreAllMocks();await rm(h.root,{recursive:true,force:true});}
 });

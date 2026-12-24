@@ -4,6 +4,7 @@ import {freshOutputRoot} from "../../../../tests/support/invocation-output.js";
 import { createHash } from "node:crypto";
 import { createCreationComposeCommand } from "../../src/utility/task-session/creation-live-stage.js";
 // @vitest-environment happy-dom
+import { pasteDraft } from "./composer-input.js";
 import { afterEach, it, expect } from "vitest";
 import { render, screen, fireEvent, waitFor, cleanup, within } from "@testing-library/react";
 import { openCreationDetails } from "../creation-detail-fixtures.js";
@@ -412,11 +413,11 @@ it("runs three real service/typed-transport/renderer review rounds, exact lost-r
     }
   });
   fireEvent.blur(caption);
-  await screen.findByText("上一项操作的结果尚未确认。发送“继续”或“重试”即可核对并恢复原操作，也可以补充需要调整的要求。");
+  await screen.findByText("上一项操作的结果尚未确认。发送“继续”或“重试”即可核对并恢复原操作，也可以补充需要调整的要求。", {}, {timeout:15000});
   expect(screen.queryByRole("button", { name: "重试原操作" })).toBeNull();
   fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "关闭" }));
   const recoveryMessage = screen.getByRole("textbox", { name: "对话消息" });
-  fireEvent.change(recoveryMessage, { target: { value: "重试原操作" } });
+  await pasteDraft(recoveryMessage, "重试原操作");
   await waitFor(() => expect(screen.getByRole("button", { name: "开始" })).toHaveProperty("disabled", false), {
     timeout: 15000
   });

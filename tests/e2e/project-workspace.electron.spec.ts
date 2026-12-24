@@ -19,6 +19,7 @@ import { taskSessionPageViewSchema,taskSessionDetailViewSchema,type TaskSessionD
 import {projectIdSchema,taskAgentFileReferenceSchema,type TaskAgentFileReference} from "@onepix/domain";
 import react from "@vitejs/plugin-react";
 import { createServer, type ViteDevServer } from "vite";
+import { dragWorkspacePanel, openWorkspaceProjects, workspaceColumns } from "../support/workspace-frame.js";
 
 const require = createRequire(import.meta.url);
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -270,78 +271,33 @@ test("creates, restores, and browses an opaque folder-backed project through rea
   }
 });
 
-test("persists clamped wide separator widths after a real Electron restart", async () => {
+test("persists panel drags across restart and constrains both columns to the available width", async () => {
   const profile = await mkdtemp(join(tmpdir(), "onepix-project-layout-"));
   let application: ElectronApplication | undefined;
   try {
     application = await launchWorkspaceFixture(profile);
     const page = await application.firstWindow({ timeout: 20_000 });
-    const sidebar = page.getByRole("separator", { name: "Resize project sidebar" });
-    const context = page.getByRole("separator", { name: "Resize context panel" });
-    await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
-    await expect(context).toHaveAttribute("aria-valuenow", "260");
-    const sidebarBox = await sidebar.boundingBox();
-    if (sidebarBox === null) throw new Error("Sidebar separator has no pointer hit target");
-    await page.mouse.move(sidebarBox.x + 2, sidebarBox.y + 10);
-    await page.mouse.down();
-    await page.mouse.move(sidebarBox.x + 34, sidebarBox.y + 10);
-    await page.mouse.up();
-    await expect(sidebar).toHaveAttribute("aria-valuenow", "252");
-    await sidebar.dblclick();
-    await expect(sidebar).toHaveAttribute("aria-valuenow", "220");
-    await sidebar.focus();
-    await sidebar.press("Shift+ArrowRight");
-    await context.focus();
-    await context.press("Shift+ArrowLeft");
-    await expect(sidebar).toHaveAttribute("aria-valuenow", "252");
-    await expect(context).toHaveAttribute("aria-valuenow", "292");
-    await expect.poll(() => page.evaluate(() => ({
-      center: document.querySelector("main")?.getBoundingClientRect().width,
-      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-    }))).toEqual({ center: 736, overflow: false });
+    await expect.poll(() => workspaceColumns(page))
+      .toEqual({ sidebar: 280, center: 672, rightbar: 328, overflow: false });
 
-    await context.focus();
-    await context.press("End");
-    await sidebar.focus();
-    await sidebar.press("End");
-    await context.focus();
-    await context.press("Home");
-    await expect(sidebar).toHaveAttribute("aria-valuenow", "360");
-    await expect(context).toHaveAttribute("aria-valuenow", "278");
-    await expect.poll(() => page.evaluate(() => {
-      const sidebarWidth = Number(document.querySelector(
-        "[aria-label='Resize project sidebar']",
-      )?.getAttribute("aria-valuenow"));
-      const contextWidth = Number(document.querySelector(
-        "[aria-label='Resize context panel']",
-      )?.getAttribute("aria-valuenow"));
-      return {
-        centralBudget: innerWidth - sidebarWidth - contextWidth - 2,
-        centerAtLeastMinimum: (document.querySelector("main")?.getBoundingClientRect().width ?? 0) >= 640,
-        overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-      };
-    })).toEqual({ centralBudget: 640, centerAtLeastMinimum: true, overflow: false });
+    await dragWorkspacePanel(page, "rightbar", -152);
+    await dragWorkspacePanel(page, "sidebar", 32);
+    const resized = { sidebar: 312, center: 488, rightbar: 480, overflow: false };
+    await expect.poll(() => workspaceColumns(page)).toEqual(resized);
 
     await application.close();
     application = await launchWorkspaceFixture(profile);
     const restarted = await application.firstWindow({ timeout: 20_000 });
-    await expect(restarted.getByRole("separator", { name: "Resize project sidebar" }))
-      .toHaveAttribute("aria-valuenow", "360");
-    await expect(restarted.getByRole("separator", { name: "Resize context panel" }))
-      .toHaveAttribute("aria-valuenow", "278");
+    await expect.poll(() => workspaceColumns(restarted)).toEqual(resized);
 
     await application.close();
-    application = await launchWorkspaceFixture(profile, 1_100, 800);
-    const reclamped = await application.firstWindow({ timeout: 20_000 });
-    await expect(reclamped.getByRole("separator", { name: "Resize project sidebar" }))
-      .toHaveAttribute("aria-valuenow", "238");
-    await expect(reclamped.getByRole("separator", { name: "Resize context panel" }))
-      .toHaveAttribute("aria-valuenow", "220");
-    expect(await reclamped.evaluate(() => ({
-      centralBudget: innerWidth - 238 - 220 - 2,
-      centerAtLeastMinimum: (document.querySelector("main")?.getBoundingClientRect().width ?? 0) >= 640,
-      overflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-    }))).toEqual({ centralBudget: 640, centerAtLeastMinimum: true, overflow: false });
+    application = await launchWorkspaceFixture(profile, 1_120, 800);
+    const narrow = await application.firstWindow({ timeout: 20_000 });
+    await expect.poll(() => workspaceColumns(narrow))
+      .toEqual({ sidebar: 312, center: 400, rightbar: 408, overflow: false });
+    // Conceding width to the task must not overwrite the preferred file width.
+    await narrow.setViewportSize({ width: 1_280, height: 800 });
+    await expect.poll(() => workspaceColumns(narrow)).toEqual(resized);
 
   } finally {
     await application?.close().catch(() => undefined);
@@ -545,6 +501,7 @@ for(const existing of [false,true])test(`selects directory context in ${existing
   const page=await application.firstWindow({timeout:20_000});await createNamedProject(page,"Spring launch");
   if(existing){await page.getByRole("button",{exact:true,name:"Expand Spring launch"}).click();await page.getByRole("button",{exact:true,name:"Directory task"}).click();}
   else{await page.getByRole("button",{exact:true,name:"New task"}).click();await openTaskSettings(page);await page.getByRole("combobox",{exact:true,name:"Project"}).selectOption({label:"Spring launch"});}
+  await page.getByRole("button",{exact:true,name:"Add attachments"}).click();
   await page.getByRole("button",{exact:true,name:"Add context"}).click();
   const picker=page.getByRole("dialog",{exact:true,name:"Files and directories"});
   await picker.getByRole("button",{exact:true,name:"Source"}).click();
@@ -646,7 +603,13 @@ async function openHistoryTaskFromResult(page: import("@playwright/test").Page, 
 test("projects live and restored project/global usage without counting paused wait time", async () => {
   test.setTimeout(60_000);
   const profile = await mkdtemp(join(tmpdir(), "onepix-project-metrics-"));
-  const historyViewport = { width: 820, height: 800 };
+  const openHistoryProjects = async (page: import("@playwright/test").Page) => {
+    await page.setViewportSize({ width: 820, height: 800 });
+    // Wait for the resize to collapse the DSH rail before trying to open it.
+    await expect(page.locator('[data-sidebar-collapsed="true"]')).toBeVisible();
+    await openWorkspaceProjects(page);
+    await expect(page.getByRole("navigation", { name: "Project navigation" })).toBeVisible();
+  };
   let application: ElectronApplication | undefined;
   try {
     application = await launchWorkspaceFixture(profile);
@@ -660,7 +623,7 @@ test("projects live and restored project/global usage without counting paused wa
     await startBatchTask(page, "Unavailable metrics");
 
     // The narrow result view links back to the group's history, including running tasks.
-    await page.setViewportSize(historyViewport);
+    await openHistoryProjects(page);
     await page.getByRole("button", { exact: true, name: "Expand Spring launch" }).click();
     await openCurrentResult(page, "Completed project metrics");
     await expect(page.locator(".history-detail .history-status")).toHaveText("Completed");
@@ -721,7 +684,8 @@ test("projects live and restored project/global usage without counting paused wa
     await application.close();
     application = await launchWorkspaceFixture(profile);
     const restarted = await application.firstWindow({ timeout: 20_000 });
-    await restarted.setViewportSize(historyViewport);
+    await restarted.waitForLoadState("domcontentloaded");
+    await openHistoryProjects(restarted);
     await openCurrentResult(restarted, "Completed global metrics");
     await openHistoryTaskFromResult(restarted, "Running global metrics");
     await expect(restarted.getByText("Running global metrics", { exact: true }).first())
@@ -740,8 +704,9 @@ test("uses a Files drawer without separators at 900px and returns focus", async 
   try {
     application = await launchWorkspaceFixture(profile, 900, 800);
     const medium = await application.firstWindow({ timeout: 20_000 });
-    await expect(medium.locator("main")).toHaveAttribute("data-layout", "medium");
-    await expect(medium.getByRole("separator")).toHaveCount(0);
+    await medium.waitForLoadState("domcontentloaded");
+    await expect(medium.getByRole("main", { name: "onePix workbench", exact: true })).toHaveAttribute("data-layout", "medium");
+    await expect(medium.locator('[data-side="sidebar"], [data-side="rightbar"]')).toHaveCount(0);
     await medium.getByRole("button", { exact: true, name: "Open files" }).click();
     await expect(medium.getByRole("dialog", { name: "Global files" })).toBeVisible();
     await medium.getByRole("dialog", { name: "Global files" }).press("Escape");
@@ -759,10 +724,12 @@ test("uses a Projects drawer without horizontal overflow at 390px", async () => 
   try {
     application = await launchWorkspaceFixture(profile, 390, 844);
     const compact = await application.firstWindow({ timeout: 20_000 });
-    await expect(compact.locator("main")).toHaveAttribute("data-layout", "compact");
-    await compact.getByRole("button", { exact: true, name: "Open projects" }).click();
-    await expect(compact.getByRole("dialog", { name: "Project navigation" }))
-      .toBeVisible();
+    await compact.waitForLoadState("domcontentloaded");
+    await expect(compact.getByRole("main", { name: "onePix workbench", exact: true })).toHaveAttribute("data-layout", "compact");
+    await openWorkspaceProjects(compact);
+    const projects = compact.getByRole("dialog", { name: "Navigation" });
+    await expect(projects).toHaveAttribute("aria-modal", "true");
+    await expect(projects.getByRole("navigation", { name: "Project navigation" })).toBeVisible();
     expect(await compact.evaluate(() =>
       document.documentElement.scrollWidth === document.documentElement.clientWidth,
     )).toBe(true);

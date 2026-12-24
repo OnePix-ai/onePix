@@ -1,5 +1,7 @@
+import { voiceRuntimeAssets } from "./src/build/voice-runtime.js";
 import {documentRuntimeAssets} from "./src/build/document-runtime.js";
 import {agentCliRuntimeAssets,cliBuildInfo} from "./src/build/agent-cli-runtime.js";
+import { hostAttributionEntry, hostPackageMetadata } from "../../packages/dsh-integration/packaging.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -14,6 +16,7 @@ function desktopPath(relativePath: string): string {
 }
 
 const repositoryRoot = resolve(desktopPath("../../"));
+const attributionEntry = hostAttributionEntry(repositoryRoot).replaceAll("\\", "/");
 const typeOnlyMainBuildInputs = Object.freeze([
   "packages/provider-adapters/src/tts/http.ts",
 ]);
@@ -114,28 +117,6 @@ function rendererOutputLayout(): Plugin {
   return {
     enforce: "post",
     generateBundle(_options, bundle) {
-      const renderWindow = bundle["render-window/index.html"];
-      if (renderWindow === undefined || renderWindow.type !== "asset") {
-        this.error("Missing isolated RenderWindow HTML output");
-      }
-      let renderWindowSource =
-        typeof renderWindow.source === "string"
-          ? renderWindow.source
-          : Buffer.from(renderWindow.source).toString("utf8");
-      for (const [generatedPath, hostPath] of [
-        ["../render-window/host.js", "./host.js"],
-        ["../render-window/host.css", "./host.css"],
-      ] as const) {
-        if (!renderWindowSource.includes(generatedPath)) {
-          this.error(`Missing isolated RenderWindow asset ${generatedPath}`);
-        }
-        renderWindowSource = renderWindowSource.replaceAll(
-          generatedPath,
-          hostPath,
-        );
-      }
-      renderWindow.source = renderWindowSource;
-
       const nested = bundle["renderer/index.html"];
       if (nested === undefined || nested.type !== "asset") {
         this.error("Missing trusted Renderer HTML output");
@@ -169,10 +150,6 @@ export default defineConfig({
     resolve: {
       alias: [
         {
-          find: /^playwright-core$/u,
-          replacement: desktopPath("src/main/agent-cli-chromium.ts"),
-        },
-        {
           find: /^bufferutil$/u,
           replacement: desktopPath("src/build/ws-optional-peer-shim.ts"),
         },
@@ -192,6 +169,7 @@ export default defineConfig({
           "@onepix/application",
           "@onepix/contracts",
           "@onepix/domain",
+          "@onepix/dsh-integration",
           "@onepix/library-management",
           "@onepix/media",
           "@onepix/model-ports",
@@ -216,14 +194,39 @@ export default defineConfig({
       },
       outDir: desktopPath("out/main"),
       rollupOptions: {
+        output: {
+          // Keep each runtime below the package scanner's byte and AST limits.
+          // Group the core and its transitive dependencies together so CommonJS
+          // helpers don't create a cycle with a separate vendor chunk.
+          manualChunks: {
+            "production-core": [
+              "@onepix/application", "@onepix/contracts", "@onepix/agent-execution",
+              "@onepix/provider-adapters", "@onepix/media", "@onepix/pipelines",
+            ],
+            // Keep the attribution reader near its manifest without relocating
+            // the search bridge's lazy media imports into a nested directory.
+            "model-adapter": [attributionEntry],
+          },
+          chunkFileNames(chunk) {
+            return chunk.moduleIds.some(id => id.replaceAll("\\", "/") === attributionEntry)
+              ? "chunks/harness/lib/host.js" : "chunks/[name]-[hash].js";
+          },
+        },
         input: {
           index: desktopPath("src/main/index.ts"),
           utility: desktopPath("src/utility/index.ts"),
-          "agent-cli-chromium": desktopPath("src/main/agent-cli-chromium.ts"),
         },
         plugins: [
+          {
+            name: "onepix-harness-attribution",
+            generateBundle(_, output) {
+              if (!output["chunks/harness/lib/host.js"]) this.error("Missing bundled harness attribution");
+              this.emitFile({ type: "asset", fileName: "chunks/harness/package.json", source: hostPackageMetadata(repositoryRoot) });
+            },
+          },
           mainBuildInputs(),
           mainEsmShim(),
+          voiceRuntimeAssets(repositoryRoot, desktopPath("out/voice-runtime")),
           documentRuntimeAssets(repositoryRoot, desktopPath("out/document-runtime")),
           agentCliRuntimeAssets(repositoryRoot, desktopPath("out/agent-cli-runtime"), cliBuild),
         ],
@@ -264,25 +267,17 @@ export default defineConfig({
       rollupOptions: {
         input: {
           index: desktopPath("src/renderer/index.html"),
-          "render-window": desktopPath("src/render-window/index.html"),
         },
         output: {
-          assetFileNames(assetInfo) {
-            return assetInfo.names.some(
-              (name) =>
-                name === "host.css" || name === "render-window.css",
-            )
-              ? "render-window/host.css"
-              : "assets/[name]-[hash][extname]";
+          // Keep the synchronous DSH registration window in one chunk. Move only
+          // shared dependencies out so each asset fits the package scanner.
+          manualChunks: {
+            "ui-runtime": ["react", "react/jsx-runtime", "react-dom", "react-dom/client", "zod"],
+            "workspace-ui": ["@onepix/dsh-integration/client"],
           },
+          assetFileNames: "assets/[name]-[hash][extname]",
           chunkFileNames: "assets/[name]-[hash].js",
-          entryFileNames(chunkInfo) {
-            return chunkInfo.facadeModuleId?.includes(
-              "/src/render-window/",
-            )
-              ? "render-window/host.js"
-              : "assets/[name]-[hash].js";
-          },
+          entryFileNames: "assets/[name]-[hash].js",
         },
       },
     },

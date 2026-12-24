@@ -1,0 +1,323 @@
+/* DSH owns the settings headings, cards and row dividers. */
+.settings-content :is(.theme-preference, .language-preference, .provider-settings, .search-connector-settings, .task-configuration-settings) {
+  padding-block: 12px;
+  margin: 0;
+  min-width: 0;
+  border-top: 0;
+}
+
+.settings-content :is(.language-preference__label, .theme-preference__label) {
+  font-weight: 500;
+  color: var(--workspace-ink);
+}
+
+.settings-content :is(.language-preference,.theme-preference) {
+  grid-template-columns:minmax(0,1fr) auto;
+}
+
+.settings-content :is(.language-preference__error,.language-preference > [role]) {
+  grid-column:1/-1;
+}
+
+.settings-content .language-preference__control {justify-self:end}
+
+.settings-content .provider-settings__toolbar {
+  justify-content: flex-end;
+}
+
+.settings-content .task-configuration-settings {
+  display: grid;
+  gap: 12px;
+}
+
+.settings-content .task-configuration-settings p {
+  margin: 0;
+}
+
+.research-preferences {
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--color-border);
+}
+.research-preferences .quiet-text { margin: 4px 0; line-height: 1.55; }
+.research-preferences__limits {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  align-items:end;
+  margin: 14px 0 8px;
+}
+.research-preferences__limits .field-label { min-width: 0; display: grid; gap: 6px; align-content: start; }
+
+.management-theme {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.management-theme > button {
+  min-height: 36px;
+  padding-inline: 14px;
+}
+
+.management-theme > button[aria-pressed="true"] {
+  font-weight: 600;
+}
+
+/* Only the DSH Input wrapper paints a field. Existing labels, constraints
+ * and validation stay attached to the native control inside it. */
+:is(.field-label, .library-detail-form, .material-detail, .task-limit-value) .management-input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 38px;
+  font-weight: 400;
+}
+
+:is(.field-label, .library-detail-form, .material-detail, .task-limit-value) span.management-input > input {
+  border: none;
+  background: transparent;
+  padding: 0;
+  min-width: 0;
+  width: 100%;
+  font-size: 14px;
+}
+
+.library-detail-form label:has(> span > input[type="checkbox"]) {
+  align-items: center;
+  display: inline-flex;
+  font-weight: 400;
+}
+
+.management-input:has(input:disabled) {
+  opacity: .6;
+}
+
+.management-input:has(input[aria-invalid="true"]) {
+  border-color: var(--color-danger);
+}
+
+body :is(.settings-content, .provider-model-dialog, .library-filters, .library-detail-form, .material-library-filters, .material-detail) :is(select, textarea) {
+  background-color: var(--workspace-surface);
+  color: var(--workspace-ink);
+  border-radius: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.provider-actions button.management-danger,
+.material-detail-actions button.material-delete-button {
+  color: var(--color-danger);
+}
+
+.library-workbench-controls .management-search {
+  min-width: min(160px, 100%);
+  max-width: 100%;
+  box-sizing: border-box;
+  flex: 1 1 220px;
+  height: 38px;
+}
+
+:is(.library-workbench, .library-detail-form) button.library-control,
+.provider-actions button {
+  min-height: 38px;
+}
+
+.library-workbench .library-workbench-actions .library-toolbar-refresh {
+  padding: 0;
+}
+
+.settings-band.settings-surface {
+  display:grid;
+  grid-template-columns:clamp(146px,19%,186px) minmax(0,1fr);
+  gap:16px clamp(16px,2%,24px);
+  padding:16px 16px 32px;
+  align-items:start;
+  align-content:start;
+  container:settings / inline-size;
+}
+.settings-band .settings-content {
+  container:settings-body / inline-size;
+  min-width:0;
+  width:100%;
+  padding:0;
+  max-width:960px;
+  justify-self:center;
+  overflow-wrap:anywhere;
+}
+/* Keep the upstream section heading available to assistive technology.
+ * The workspace header already names this route. Scope to DSH's page,
+ * never to headings inside onePix contributions. */
+.settings-content div:has(> h2 + section[aria-labelledby]) {gap:22px;padding-block:4px}
+.settings-content h2:has(+ section[aria-labelledby]) {
+  position:absolute;
+  width:1px;
+  height:1px;
+  padding:0;
+  margin:-1px;
+  overflow:hidden;
+  clip-path:inset(50%);
+  white-space:nowrap;
+}
+.settings-content section[aria-labelledby] > h3:first-child {
+  font-size:14px;
+  font-weight:600;
+  line-height:22px;
+}
+.settings-navigation {
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  position:sticky;
+  top:12px;
+  max-height:calc(100dvh - 96px);
+  overflow-y:auto;
+  min-width:0;
+}
+.settings-navigation button {
+  color:var(--workspace-ink);
+  background:none;
+  border:0;
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-width:0;
+  min-height:38px;
+  padding:8px 10px;
+  overflow-wrap:anywhere;
+  text-align:start;
+  font:inherit;
+  border-radius:10px;
+  cursor:pointer;
+}
+.settings-navigation button svg {flex:none}
+.settings-navigation button:focus-visible {outline-offset:-2px}
+.settings-navigation button:is(:hover,[aria-current]) {background:var(--color-surface-subtle)}
+.settings-navigation button[aria-current] {font-weight:600}
+.settings-content section {scroll-margin-block-start:18px}
+.conversation-preference {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  align-items:center;
+  gap:8px 16px;
+  padding:12px 0;
+  color:var(--workspace-ink);
+}
+.settings-content label.conversation-preference {cursor:pointer}
+.settings-content label.conversation-preference:has(:disabled) {cursor:default}
+.conversation-preference + .conversation-preference {border-top:1px solid var(--color-border)}
+.conversation-preference strong {font-weight:500}
+.conversation-preference :is(p,.preference-copy > span) {
+  display:block;
+  margin:3px 0 0;
+  font-size:13px;
+  line-height:1.5;
+  color:var(--color-text-muted);
+}
+.settings-content :is(.conversation-preference select,.language-preference__control) {
+  width:164px;
+  height:36px;
+  padding:0 10px;
+  border:1px solid var(--color-border);
+  font:inherit;
+}
+.settings-content .research-preferences select {width:auto;min-width:164px}
+.settings-content .conversation-preference input[type=radio] {
+  margin:0 8px;
+  width:18px;
+  height:18px;
+  accent-color:var(--workspace-ink);
+}
+.conversation-preference input.conversation-switch {
+  appearance:none;
+  border:0;
+  width:36px;
+  height:21px;
+  border-radius:20px;
+  background:color-mix(in srgb,currentColor 25%,transparent);
+  margin:0;
+  padding:3px;
+  flex:none;
+  cursor:pointer;
+}
+.conversation-switch::after {content:"";display:block;width:15px;height:15px;border-radius:50%;background:var(--workspace-surface)}
+.conversation-preference input.conversation-switch:checked {background:var(--workspace-ink)}
+.conversation-switch:checked::after {transform:translateX(15px)}
+.conversation-switch:focus-visible {outline:2px solid var(--color-accent);outline-offset:2px}
+.settings-content .global-model-settings {
+  border:0;
+  border-bottom:1px solid var(--color-border);
+  border-radius:0;
+  padding:0 0 16px;
+  gap:16px;
+}
+.settings-content .global-model-settings__grid {gap:14px 16px}
+.settings-content .global-model-settings__heading {gap:10px 16px}
+.settings-content .provider-add-form {border-color:var(--color-border)}
+.settings-content :is(.provider-editor__fields,.provider-models ul) {gap:12px 16px}
+.settings-content :is(.global-model-settings__heading,.search-connector-settings__heading,
+    .provider-settings__toolbar,.provider-actions,.search-connector-row__key) button {
+  max-width:100%;
+  min-height:38px;
+  height:auto;
+  white-space:normal;
+  overflow-wrap:anywhere;
+}
+.settings-content .provider-models__row-actions .icon-button {
+  height:32px;
+  width:32px;
+}
+.settings-content :is(.provider-models__heading,.provider-models__row-actions) {flex-wrap:wrap}
+.settings-content .task-configuration-settings__limits > div {max-width:100%}
+.settings-content .task-configuration-settings__limits label {min-width:0;white-space:normal}
+.settings-content .search-connector-settings__heading {align-items:center;gap:10px 16px}
+.settings-content .search-connector-settings__heading > div {flex:1 1 240px;min-width:0}
+.settings-content .search-connector-settings__heading p {margin:0}
+.settings-content .search-connector-row__key {align-items:end}
+.settings-content .search-connector-row__actions {margin-top:0}
+@container settings (max-width:680px) {
+  .settings-navigation,.settings-band .settings-content {grid-column:1/-1}
+  .settings-navigation {
+    display:grid;
+    position:static;
+    grid-template-columns:repeat(3,minmax(0,1fr));
+    max-height:none;
+    overflow:visible;
+  }
+  .settings-navigation button {gap:6px;padding:7px 8px;min-height:36px}
+}
+@container settings (max-width:330px) {
+  .settings-navigation {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container settings-body (max-width:665px) {
+  .research-preferences__limits {grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@container settings-body (max-width:560px) {
+  .settings-content :is(.provider-editor__fields,.provider-models ul,.global-model-settings__grid) {
+    grid-template-columns:minmax(0,1fr);
+  }
+  .settings-content .provider-row__trigger {
+    display:grid;
+    grid-template-columns:minmax(0,1fr) auto;
+    align-items:start;
+    gap:4px 10px;
+  }
+  .settings-content .provider-row__trigger > svg {grid-column:2;grid-row:1}
+  .settings-content .provider-row__summary {grid-column:1/-1;text-align:start}
+  .settings-content .global-model-settings__heading {align-items:stretch;flex-direction:column}
+  .settings-content .global-model-settings__heading button {align-self:flex-end}
+  .settings-content .provider-status {flex-basis:100%}
+}
+@container settings-body (max-width:440px) {
+  .settings-content :is(.language-preference,.theme-preference,div.conversation-preference) {
+    grid-template-columns:minmax(0,1fr);
+    gap:8px;
+  }
+  .settings-content :is(.language-preference__control,.conversation-preference select) {width:100%}
+  .settings-content .management-theme > button {flex:1 1 auto; padding-inline:10px}
+  .settings-content .provider-editor {padding-inline:6px}
+  .settings-content .provider-actions {gap:6px}
+  .settings-content .task-configuration-settings__limits > div {width:100%; justify-content:space-between}
+}
+@container settings-body (max-width:310px) {
+  .research-preferences__limits {grid-template-columns:minmax(0,1fr)}
+}

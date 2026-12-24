@@ -6,8 +6,8 @@ import { expect, it, vi } from "vitest";
 import { runNodeCreationCli } from "../src/cli.js";
 
 const { createHost } = vi.hoisted(() => ({ createHost: vi.fn() }));
+vi.mock("../src/standalone-installation.js", () => ({ parseStandaloneInstallation: JSON.parse }));
 vi.mock("../src/standalone.js", () => ({
-  parseStandaloneInstallation: JSON.parse,
   createStandaloneCreationHost: createHost,
   readCredentialDescriptor: vi.fn(),
 }));

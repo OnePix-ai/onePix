@@ -17,7 +17,7 @@ import {
   type ArtifactRecord,
   type PreviewRef,
 } from "@onepix/domain";
-import type { RenderRequest, RenderResult } from "@onepix/media";
+import { missingGlyphMessage, type RenderRequest, type RenderResult } from "@onepix/media";
 
 import {
   TemplateRenderService,
@@ -245,7 +245,8 @@ export class UtilityRenderBridgeClient implements UtilityRenderBridgePort {
         this.#settle(
           requestId,
           undefined,
-          new Error("Render bridge failed"),
+          new Error(terminal.error.code === "RENDER_FAILED" && terminal.error.message === missingGlyphMessage
+            ? missingGlyphMessage : "Render bridge failed"),
         );
       }
       return;

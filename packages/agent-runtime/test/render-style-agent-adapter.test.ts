@@ -1,30 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 
-const sdk = vi.hoisted(() => ({
-  agentConfigs: [] as unknown[],
-  finalOutput: undefined as unknown,
-  runCalls: [] as unknown[],
-}));
-
-vi.mock("@openai/agents", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@openai/agents")>();
-  class Agent {
-    constructor(config: unknown) {
-      sdk.agentConfigs.push(config);
-      Object.assign(this, config);
-    }
-  }
-  class Runner {
-    async run(agent: unknown, input: unknown, options: unknown) {
-      sdk.runCalls.push({ agent, input, options });
-      return {
-        finalOutput: sdk.finalOutput,
-        state: { usage: { inputTokens: 1, outputTokens: 1, requests: 1, totalTokens: 2 } },
-      };
-    }
-  }
-  return { ...actual, Agent, Runner };
-});
+import { captureProposals } from "./proposal-fixture.js";
+const proposals = captureProposals();
 
 import type { TextGenerationPort } from "@onepix/model-ports";
 import {
@@ -76,15 +53,13 @@ const snapshot = renderStyleAgentCatalogSnapshotSchema.parse({
 });
 
 beforeEach(() => {
-  sdk.agentConfigs.length = 0;
-  sdk.runCalls.length = 0;
-  sdk.finalOutput = undefined;
+  proposals.finalOutput = undefined;
 });
 
 function adapter(): OpenAiAgentsRenderStyleAdapter {
   const text: TextGenerationPort = {
     async generate() {
-      throw new Error("SDK mock should intercept generation");
+      throw new Error("proposal fixture should intercept generation");
     },
   };
   return new OpenAiAgentsRenderStyleAdapter({
@@ -112,7 +87,7 @@ describe("OpenAiAgentsRenderStyleAdapter", () => {
         typography: { ...defaultRenderStyleSpec.typography, title_size_px: 90 },
       },
     };
-    sdk.finalOutput = {
+    proposals.finalOutput = {
       explanation: "增大暖阳标题",
       input: updateInput,
       kind: "update",
@@ -128,10 +103,8 @@ describe("OpenAiAgentsRenderStyleAdapter", () => {
       snapshot,
       { signal: new AbortController().signal },
     )).resolves.toEqual(expected);
-    expect(sdk.agentConfigs[0]).toMatchObject({
-      handoffs: [],
-      mcpServers: [],
-      name: "onePix render style proposal adapter",
+    expect(Object.keys(proposals.calls[0]!).sort()).toEqual(["input","model","outputType","signal","systemInstructions"]);
+    expect(proposals.calls[0]).toMatchObject({
       outputType: {
         schema: {
           additionalProperties: false,
@@ -155,13 +128,12 @@ describe("OpenAiAgentsRenderStyleAdapter", () => {
         strict: true,
         type: "json_schema",
       },
-      tools: [],
     });
-    expect(sdk.runCalls).toHaveLength(1);
+    expect(proposals.calls).toHaveLength(1);
   });
 
   it("rejects invented or stale managed targets", async () => {
-    sdk.finalOutput = {
+    proposals.finalOutput = {
       explanation: "删除",
       input: { expected_revision: 1, render_style_id: styleId },
       kind: "remove",
@@ -179,7 +151,7 @@ describe("OpenAiAgentsRenderStyleAdapter", () => {
       { bundle, kind: "system" as const },
       { kind: "custom" as const, render_style_id: styleId },
     ];
-    sdk.finalOutput = {
+    proposals.finalOutput = {
       explanation: "匹配系统和自定义样式",
       input: null,
       kind: "query",
@@ -195,7 +167,7 @@ describe("OpenAiAgentsRenderStyleAdapter", () => {
       matches,
     });
 
-    sdk.finalOutput = {
+    proposals.finalOutput = {
       explanation: "伪造系统样式",
       input: null,
       kind: "query",
@@ -209,7 +181,7 @@ describe("OpenAiAgentsRenderStyleAdapter", () => {
   });
 
   it("rejects a strict envelope whose unused payload is populated", async () => {
-    sdk.finalOutput = {
+    proposals.finalOutput = {
       explanation: "查询",
       input: {
         base_bundle: bundle,
@@ -236,7 +208,7 @@ describe("OpenAiAgentsRenderStyleAdapter", () => {
       snapshot,
       { signal: controller.signal },
     )).rejects.toMatchObject({ name: "AbortError" });
-    sdk.finalOutput = { kind: "query", matches: [{ kind: "custom", render_style_id: "invented" }] };
+    proposals.finalOutput = { kind: "query", matches: [{ kind: "custom", render_style_id: "invented" }] };
     await expect(adapter().propose(
       { instruction: "查询" },
       snapshot,

@@ -555,6 +555,44 @@ describe("runtime manifest", () => {
 });
 
 describe("verifyFfmpegRuntime", () => {
+  it.each(["inspection", "capability"])("joins pending %s probes before rejecting verification", async stage => {
+    const gate = Promise.withResolvers<void>();
+    const started = Promise.withResolvers<void>();
+    const defaults = probeHarness("darwin-x64");
+    const harness = probeHarness("darwin-x64", stage === "inspection" ? {
+      digest: async () => { throw Error("digest probe failed"); },
+      readArchitecture: async path => {
+        started.resolve();
+        await gate.promise;
+        return defaults.probes.readArchitecture(path);
+      },
+    } : {
+      run: async request => {
+        if (request.argv.includes("-encoders")) throw Error("encoder probe failed");
+        if (request.argv.includes("-filters")) {
+          started.resolve();
+          await gate.promise;
+        }
+        return defaults.probes.run(request);
+      },
+    });
+    let settled = false;
+    const result = verifyFfmpegRuntime(verificationInput(), harness.probes)
+      .catch((error: unknown) => error).finally(() => { settled = true; });
+    try {
+      await Promise.race([started.promise, result]);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toBe(false);
+    } finally {
+      gate.resolve();
+      await result;
+    }
+    expect(await result).toMatchObject({
+      code: stage === "inspection" ? "FFMPEG_RUNTIME_FILE_INVALID" : "FFMPEG_RUNTIME_PROCESS_FAILED",
+    });
+    expect(harness.removed).toEqual([]);
+  });
+
   it.each<RuntimeTarget>(["darwin-x64", "darwin-arm64", "win32-x64"])(
     "verifies target architecture and all runtime capabilities for %s",
     async (target) => {

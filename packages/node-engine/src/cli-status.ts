@@ -1,9 +1,15 @@
 import type {TaskSessionDetailViewV1} from "@onepix/contracts";
 import type {CreationCliStatus} from "@onepix/agent-execution";
 import type { OnePixErrorRecord } from "@onepix/domain";
+function stoppedComposition(detail:TaskSessionDetailViewV1) {
+ if (!detail.creation_composition_resume_available || detail.creation_history ||
+     detail.runs.some(run=>run.status==="running" || run.status==="queued")) return;
+ return detail.runs.find(run=>run.selected && run.status==="failed");
+}
 /** Projection of actual selected work and its retained planning outcome; no new authority. */
 export function creationCliStatus(detail:TaskSessionDetailViewV1,planning?:{status:string}):CreationCliStatus{
  const code=detail.creation?.recoverable_status.code;
+ if(stoppedComposition(detail))return "ready";
  if(code==="execution_result_unknown"||code==="model_result_unknown")return "unknown";
  if(code==="awaiting_stage_review")return "awaiting_review";
  if(code==="completed")return "completed";
@@ -31,6 +37,7 @@ export function creationCliProgress(
   runFailure?: OnePixErrorRecord["code"],
 ) {
   const work = detail.creation;
+  const stopped = state === "ready" ? stoppedComposition(detail) : undefined;
   const canContinue = detail.creation_resume_available || detail.creation_model_retry_available;
   const planReady = state === "ready" && Boolean(detail.creation_planning_ready);
   const action = state === "unknown" ? (canContinue ? "continue" : "inspect")
@@ -46,6 +53,10 @@ export function creationCliProgress(
     reason: (planReady ? "planning_ready" : undefined) ??
       work?.recoverable_status.code ?? detail.planning_status ?? failureCode ?? detail.phase,
     next_action: action,
+    ...(stopped && {
+      reason: "local_composition_stopped", next_action: "resume", task_id: stopped.task_id,
+      recovery_scope: "local_composition", retry_generation: false, automatic_retry: false,
+    }),
     ...(detail.creation_local_edit_available && {creation_local_edit_available:true,retry_generation:false}),
     revision: detail.revision,
     updated_at: detail.updated_at,

@@ -1,3 +1,4 @@
+import { ManagementAction } from "@onepix/dsh-integration/client";
 import type { ProviderProfileId } from "@onepix/model-ports";
 import { Plus } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -148,8 +149,7 @@ export function ProviderSettings({
   };
 
   return (
-    <section
-      aria-labelledby="provider-settings-title"
+    <div
       className="provider-settings provider-settings--responsive"
       data-provider-settings
     >
@@ -167,10 +167,8 @@ export function ProviderSettings({
         />
       ) : null}
       <div className="section-heading provider-settings__toolbar">
-        <h3 id="provider-settings-title">{t("providers.profileHeading")}</h3>
-        <button
+        <ManagementAction
           aria-expanded={addOpen}
-          className="secondary-button"
           disabled={loading || templates.length === 0}
           onClick={() => {
             setAddOpen((current) => !current);
@@ -179,7 +177,7 @@ export function ProviderSettings({
           type="button"
         >
           <Plus aria-hidden="true" size={17} /> {t("providers.add")}
-        </button>
+        </ManagementAction>
       </div>
       {addOpen ? (
         <ProviderAddForm
@@ -254,6 +252,6 @@ export function ProviderSettings({
           ))}
         </ul>
       ) : null}
-    </section>
+    </div>
   );
 }

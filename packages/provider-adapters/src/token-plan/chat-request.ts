@@ -52,6 +52,7 @@ export function validateTokenPlanTextAuthority(
     const model = models[0];
     if (
       !profile.enabled ||
+      request.function_proposal !== undefined ||
       profile.credential_ref === undefined ||
       profile.credential_kind !== "bearer" ||
       request.selection.profile_id !== profile.profile_id ||

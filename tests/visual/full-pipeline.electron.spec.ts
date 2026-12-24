@@ -6,7 +6,7 @@ import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { expect, test } from "@playwright/test";
-import { build } from "vite";
+import { buildDocumentRuntime } from "../../apps/desktop/src/build/document-runtime.js";
 import { bundleElectronFixture } from "../support/electron-fixture-launch.js";
 import { fullPipelineVisualTimeouts } from "../support/full-pipeline-visual-timeouts.js";
 import { visualFixtureTimeouts } from "../support/visual-fixture-timeouts.js";
@@ -63,20 +63,7 @@ async function buildHarness(main: string, host: string): Promise<void> {
       entryPath: join(root, "tests/visual/fixtures/template-visual-electron-main.ts"),
       outputPath: main,
     }),
-    build({
-      configFile: false, logLevel: "silent", base: "./",
-      root: join(root, "apps/desktop/src/render-window"),
-      build: {
-        outDir: host, emptyOutDir: true, assetsDir: ".", cssCodeSplit: false,
-        rollupOptions: {
-          input: join(root, "apps/desktop/src/render-window/index.html"),
-          output: {
-            entryFileNames: "host.js", chunkFileNames: "[name].js",
-            assetFileNames: (asset) => asset.names.some((name) => name.endsWith(".css")) ? "host.css" : "[name][extname]",
-          },
-        },
-      },
-    }),
+    buildDocumentRuntime(host),
   ]);
 }
 

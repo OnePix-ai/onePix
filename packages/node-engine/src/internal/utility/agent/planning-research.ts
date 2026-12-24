@@ -2,9 +2,11 @@ import { planningResearchFailureDiagnostic, type PlanningResearchFailureDiagnost
 import { createHash } from "node:crypto";
 
 import {
+  AgentPlanningFailure,
   agentContextV2Schema,
   agentPlanRequestV2Schema,
   MAX_AGENT_CONTEXT_BYTES,
+  type AgentManagedToolsV1,
   type AgentPlanRequestV2,
   type AgentContextV2,
   type PlanningResearchResultV1,
@@ -23,10 +25,33 @@ import {
   type AgentPlanningResearchDecisionPort,
 } from "@onepix/agent-planning";
 import type { BrowserResearchPort, WebSearchPort } from "@onepix/research";
-import { sameResourceScope, creationResearchActionSchema, resourceScopeSchema, type ResourceScope } from "@onepix/domain";
+import { freezeResearchAuthorization } from "@onepix/contracts/settings";
+import { creationDirection, type CreationResearchAuthorizationV1, sameResourceScope, creationResearchActionSchema, resourceScopeSchema, type ResourceScope } from "@onepix/domain";
 import { canonicalCreationValue, type ResourceAccessContext } from "@onepix/application";
 import type { SkillRuntimeGrants } from "@onepix/library-management";
 import { ToolRegistry } from "@onepix/tools";
+
+type Connectors = CreationResearchAuthorizationV1["connectors"];
+export type PlanningResearchScope = (taskId:string) => Promise<Connectors>;
+
+/** The separate planner has no creation ledger. Scoped or metered requests must use the
+ * creator’s journaled research tools, whose observations are already available to planning. */
+export function planningResearchConnectors(original:CreationResearchAuthorizationV1|undefined,
+  settings:Readonly<Record<string,unknown>>, message:string):Connectors {
+  if (!original || creationDirection(message).offline) return [];
+  const grant = freezeResearchAuthorization(settings, original.connectors, original);
+  if (!grant || !creationResearchActionSchema.options.every(id=>grant.allowed_actions.includes(id))) return [];
+  const budget=grant.budget;
+  if (budget.max_operations!==null || budget.max_time_ms!==null || budget.max_network_requests!==null ||
+      budget.max_bytes!==null || budget.cost_policy?.kind==="bounded") return [];
+  return grant.connectors;
+}
+
+export function restrictPlanningTools(configured:AgentManagedToolsV1|undefined, scope:Connectors|undefined) {
+  if (!configured || scope===undefined || scope.length) return configured;
+  const tools=configured.tools.filter(id=>id==="code_interpreter");
+  return tools.length ? {...configured,tools} : undefined;
+}
 
 export interface PlanningResearchLease {
   assertActive(): void;
@@ -237,10 +262,8 @@ export class DesktopPlanningResearchPort implements AgentPlanningResearchPort {
       commands,
       decisions: prepared.research_decisions,
     });
-    const boundedSignal = AbortSignal.any([
-      options.signal,
-      AbortSignal.timeout(prepared.request.budget.max_time_ms),
-    ]);
+    const budgetSignal = AbortSignal.timeout(prepared.request.budget.max_time_ms);
+    const boundedSignal = AbortSignal.any([options.signal, budgetSignal]);
     const result = await runner.run({
       approval: {
         approval_id: `research-${sessionDigest.slice(0, 24)}`,
@@ -266,7 +289,18 @@ export class DesktopPlanningResearchPort implements AgentPlanningResearchPort {
         skill: { id: "web-research", version: prepared.request.skill_set_version },
         worker_role: "web-research-worker",
       },
-    }, { signal: boundedSignal });
+    }, { signal: boundedSignal }, (await import("./research-driver.js")).researchConversation).catch((error: unknown) => {
+      // A caller or provider timeout can have the same name. Only classify the
+      // exact abort reason that won the race and was returned by this runner.
+      if (budgetSignal.aborted && boundedSignal.reason === budgetSignal.reason && error === budgetSignal.reason) {
+        throw new AgentPlanningFailure({
+          code: "over_budget",
+          diagnostic: { schema_version: 1, stage: "model_planning", reason: "task_budget_exhausted" },
+          retryable: false,
+        });
+      }
+      throw error;
+    });
     const context = await appendPlanningResearchContext(prepared.context, result);
     await capture.recheck();
     return {

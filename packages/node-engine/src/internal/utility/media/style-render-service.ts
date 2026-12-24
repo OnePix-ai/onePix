@@ -17,7 +17,7 @@ const presentationSchema = z.object({ overlay: shotOverlaySchema, content: z.str
 const profileSchema = z.object({ metadata: resourceRevisionMetadataSchema, body: styleSourceBodySchema }).strict();
 const hostReceiptSchema = z.object({
   request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema,
-  png_sha256: sha256Schema, renderer_id: z.literal("onepix.render-window"), renderer_version: z.literal("1"),
+  png_sha256: sha256Schema, renderer_id: z.enum(["onepix.native-canvas", "onepix.render-window"]), renderer_version: z.literal("1"),
 }).strict();
 const captureSchema = z.object({
   schema_version: z.literal(1), binding_digest: sha256Schema, request_ref: resourceRefSchema,

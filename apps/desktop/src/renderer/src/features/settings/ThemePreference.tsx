@@ -1,4 +1,5 @@
 import { SunMoon } from "lucide-react";
+import { ManagementChoice } from "@onepix/dsh-integration/client";
 
 import type {
   ThemePreference as ThemePreferenceValue,
@@ -20,9 +21,9 @@ export function ThemePreference(): React.JSX.Element {
         <SunMoon aria-hidden="true" size={17} />
         <span>{t("settings.theme")}</span>
       </div>
-      <div aria-label={t("settings.themeGroup")} className="segmented-choice theme-preference__control" role="group">
+      <div aria-label={t("settings.themeGroup")} className="management-theme" role="group">
         {PREFERENCES.map((candidate) => (
-          <button
+          <ManagementChoice
             aria-pressed={preference === candidate}
             data-height="32"
             disabled={settings.saving || settings.state === "loading"}
@@ -31,7 +32,7 @@ export function ThemePreference(): React.JSX.Element {
             type="button"
           >
             {t(`settings.theme.${candidate}`)}
-          </button>
+          </ManagementChoice>
         ))}
       </div>
     </div>

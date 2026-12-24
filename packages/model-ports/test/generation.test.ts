@@ -421,6 +421,36 @@ describe("provider-neutral generation contracts", () => {
     }).usage).toEqual({ input_tokens: 4, output_tokens: 3, total_tokens: 7 });
   });
 
+  it("accepts one explicit data-only function proposal on plain text generation", () => {
+    const proposal={name:"decide",parameters:{type:"object",properties:{answer:{type:"string"}}}};
+    const request={...validTextRequest,response_format:"json",function_proposal:proposal};
+    expect(textGenerationRequestSchema.parse(request)).toEqual(request);
+    for (const invalid of [[proposal],{...proposal,name:"run tool"},{...proposal,name:"constructor"},
+      {...proposal,parameters:{type:"array"}},{...proposal,parameters:{type:"object",$ref:"https://example.test/schema"}},
+      {...proposal,execute:true},{...proposal,description:"x".repeat(1025)}]) {
+      expect(textGenerationRequestSchema.safeParse({...request,function_proposal:invalid}).success).toBe(false);
+    }
+    expect(managedTextGenerationRequestSchema.safeParse({...request,managed_tools:["web_search"],managed_tool_budget:{max_calls:1}}).success).toBe(false);
+    expect(textGenerationImageRequestSchema.safeParse({...request,images:[resource()]}).success).toBe(false);
+  });
+
+  it("bounds proposal schemas and admits local definitions without resolving remote references", () => {
+    const accepts = (parameters: unknown) => textGenerationRequestSchema.safeParse({
+      ...validTextRequest, response_format: "json", function_proposal: { name: "onepix_propose", parameters },
+    }).success;
+    expect(accepts({ type: "object", properties: { proposal: { $ref: "#/$defs/decision" } },
+      $defs: { decision: { type: "object" } } })).toBe(true);
+    expect(accepts({ type: "object", properties: { proposal: { $dynamicRef: "file://nested" } } })).toBe(false);
+    expect(accepts({ type: "object", description: "界".repeat(100_000) })).toBe(false);
+    let nested: object = {};
+    for (let i = 0; i < 65; i++) nested = { item: nested };
+    expect(accepts({ type: "object", properties: nested })).toBe(false);
+    const cyclic: Record<string, unknown> = { type: "object" };
+    cyclic.properties = cyclic;
+    expect(accepts(cyclic)).toBe(false);
+    expect(accepts({ type: "object", get properties() { throw Error("Accessors are unsafe"); } })).toBe(false);
+  });
+
   it("rejects provider SDK fields from strict generation requests", () => {
     expect(textGenerationRequestSchema.parse(validTextRequest)).toEqual(validTextRequest);
     expect(() => textGenerationRequestSchema.parse({

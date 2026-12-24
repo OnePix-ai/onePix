@@ -31,19 +31,13 @@ const arrayBufferByteLengthGetter = Object.getOwnPropertyDescriptor(
 )?.get;
 const setBytes = Uint8Array.prototype.set;
 
-export interface RenderHostContent {
+interface RenderManifest {
   readonly bytes: Uint8Array;
   readonly mediaType: string;
 }
 
-export type RenderHostPath = "host.css" | "host.js" | "index.html";
-
-export interface RenderHostPort {
-  read(path: RenderHostPath): Promise<RenderHostContent>;
-}
-
 export interface RenderBootstrapPort {
-  read(): Promise<RenderHostContent>;
+  read(): Promise<RenderManifest>;
 }
 
 interface RenderGatewayDelegates {
@@ -57,14 +51,7 @@ interface RenderProtocolDependencies {
   readonly grant: ActiveRenderGrant;
   readonly registry: RenderGrantRegistry;
   readonly renderBootstrap?: RenderBootstrapPort;
-  readonly renderHost?: RenderHostPort;
 }
-
-const renderHostPaths = new Set<RenderHostPath>([
-  "host.css",
-  "host.js",
-  "index.html",
-]);
 
 export function createRenderProtocolHandler(
   dependencies: RenderProtocolDependencies,
@@ -85,25 +72,13 @@ export function createRenderProtocolHandler(
       return protocolResponse(404);
     }
 
-    const staticPath = staticRenderHostPath(parsed.segments);
-    if (staticPath !== undefined && dependencies.renderHost !== undefined) {
-      return serveRenderHostContent(
-        dependencies,
-        () => dependencies.renderHost!.read(staticPath),
-        request,
-      );
-    }
     if (
       parsed.segments.length === 2 &&
       parsed.segments[0] === "render" &&
       parsed.segments[1] === "manifest.json" &&
       dependencies.renderBootstrap !== undefined
     ) {
-      return serveRenderHostContent(
-        dependencies,
-        () => dependencies.renderBootstrap!.read(),
-        request,
-      );
+      return serveRenderManifest(dependencies, dependencies.renderBootstrap, request);
     }
     if (
       parsed.segments[0] !== "render" ||
@@ -139,23 +114,13 @@ export function createRenderProtocolHandler(
   };
 }
 
-function staticRenderHostPath(
-  segments: readonly string[],
-): RenderHostPath | undefined {
-  const candidate = segments.length === 1 ? segments[0] : undefined;
-  return candidate !== undefined &&
-    renderHostPaths.has(candidate as RenderHostPath)
-    ? (candidate as RenderHostPath)
-    : undefined;
-}
-
-async function serveRenderHostContent(
+async function serveRenderManifest(
   dependencies: RenderProtocolDependencies,
-  read: () => Promise<RenderHostContent>,
+  bootstrap: RenderBootstrapPort,
   request: ProtocolRequest,
 ): Promise<Response> {
   try {
-    const content = snapshotRenderHostContent(await read());
+    const content = snapshotRenderManifest(await bootstrap.read());
     const bytes = copySnapshot(content.bytes);
     if (dependencies.registry.bundleFor(dependencies.grant) === undefined) {
       return protocolResponse(404);
@@ -181,7 +146,7 @@ function delegatedRequest(
   };
 }
 
-function snapshotRenderHostContent(value: unknown): RenderHostContent {
+function snapshotRenderManifest(value: unknown): RenderManifest {
   if (
     value === null ||
     typeof value !== "object" ||
@@ -189,7 +154,7 @@ function snapshotRenderHostContent(value: unknown): RenderHostContent {
     isProxy(value) ||
     Object.getPrototypeOf(value) !== Object.prototype
   ) {
-    throw new TypeError("Render host content unavailable");
+    throw new TypeError("Render manifest unavailable");
   }
   const descriptors = Object.getOwnPropertyDescriptors(value);
   const expectedKeys = ["bytes", "mediaType"] as const;
@@ -206,12 +171,12 @@ function snapshotRenderHostContent(value: unknown): RenderHostContent {
       return descriptor === undefined || !("value" in descriptor);
     })
   ) {
-    throw new TypeError("Render host content unavailable");
+    throw new TypeError("Render manifest unavailable");
   }
   const bytes = descriptors.bytes!.value;
   const mediaType = descriptors.mediaType!.value;
   if (typeof mediaType !== "string") {
-    throw new TypeError("Render host content unavailable");
+    throw new TypeError("Render manifest unavailable");
   }
   return { bytes, mediaType };
 }

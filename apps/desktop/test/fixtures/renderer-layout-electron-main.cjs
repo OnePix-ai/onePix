@@ -74,6 +74,17 @@ ipcMain.handle(taskResourceFixtureChannel, (_event, { operation, request }) => {
   resourceSettingsActions.push(action.kind);
   let value;
   switch (action.kind) {
+    case "material": {
+      if (action.action.kind !== "list") throw new Error("The layout catalog is read-only");
+      const items = [{
+        version: { scope, asset_id: "reference", revision: 1, digest: "a".repeat(64) },
+        name: "城市公园 · 夜景参考", description: "石桥、灌木与远处的灯光",
+        kind: "image", source: "manual", reference_count: 2, updated_at: null,
+      }];
+      value = { kind: "material", value: { kind: "page", scope, catalog_revision: 0,
+        offset: 0, items, total_count: items.length } };
+      break;
+    }
     case "list": value = { kind: "list", page: listPage(action.resource_kind) }; break;
     case "pending": value = { kind: "pending", action: null, running: false }; break;
     case "get": {

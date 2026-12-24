@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 
 import { expect, test } from "@playwright/test";
 import { PNG } from "pngjs";
-import { build } from "vite";
+import { buildDocumentRuntime } from "../../apps/desktop/src/build/document-runtime.js";
 import type { RenderTextMeasurement } from "@onepix/media";
 import { bundleElectronFixture } from "../support/electron-fixture-launch.js";
 import { FileResourceAttachmentStore } from "../../packages/persistence/src/resource-attachment-store.js";
@@ -94,12 +94,11 @@ test("renders newly compiled transparent style planes with the actual title at i
     expect(measured.font.family).toContain("onePixStyle0");
     expect(rendered.diagnostics).toMatchObject({ network: [], protocol: [] });
     let opaqueInside = 0, opaqueOutside = 0;
-    // The real Retina capture is downsampled by the kernel; interpolation adds a one-pixel edge fringe.
-    const fringe = rendered.diagnostics.captures.some(capture => capture.width > png.width && capture.height > png.height) ? 1 : 0;
+    expect(rendered.diagnostics.captures).toEqual([{ width: png.width, height: png.height }]);
     for (let y = 0; y < png.height; y++) for (let x = 0; x < png.width; x++) {
       if (png.data[(y * png.width + x) * 4 + 3] === 0) continue;
       const rect = plane.region;
-      if (x >= rect.x - fringe && x < rect.x + rect.width + fringe && y >= rect.y - fringe && y < rect.y + rect.height + fringe) opaqueInside++;
+      if (x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height) opaqueInside++;
       else opaqueOutside++;
     }
     expect(opaqueInside).toBeGreaterThan(0);
@@ -242,19 +241,6 @@ async function buildHarness(main: string, host: string): Promise<void> {
       entryPath: join(root, "tests/visual/fixtures/template-visual-electron-main.ts"),
       outputPath: main,
     }),
-    build({
-      configFile: false, logLevel: "silent", base: "./",
-      root: join(root, "apps/desktop/src/render-window"),
-      build: {
-        outDir: host, emptyOutDir: true, assetsDir: ".", cssCodeSplit: false,
-        rollupOptions: {
-          input: join(root, "apps/desktop/src/render-window/index.html"),
-          output: {
-            entryFileNames: "host.js", chunkFileNames: "[name].js",
-            assetFileNames: (asset) => asset.names.some((name) => name.endsWith(".css")) ? "host.css" : "[name][extname]",
-          },
-        },
-      },
-    }),
+    buildDocumentRuntime(host),
   ]);
 }

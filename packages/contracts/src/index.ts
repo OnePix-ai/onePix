@@ -403,3 +403,4 @@ export {productionContentSchema,seriesWorkViewSchema} from "./production-work.js
 
 export * from "./materials.js";
 export type { CliSkillAgentId, CliSkillStatus } from "./cli-skill.js";
+export { productionManifestRequestSchema, productionManifestResultSchema, type ProductionManifestRequest, type ProductionManifestResult } from "./production-manifest.js";

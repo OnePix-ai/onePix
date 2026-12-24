@@ -77,7 +77,7 @@ import {
 import {
   type AgentRecoveryResult,
 } from "./recovery.js";
-import { appendPlanningResearchContextItems, planningResearchRequested, type DesktopPlanningResearchPort } from "./planning-research.js";
+import { appendPlanningResearchContextItems, planningResearchRequested, restrictPlanningTools, type PlanningResearchScope, type DesktopPlanningResearchPort } from "./planning-research.js";
 import { ToolRegistry } from "@onepix/tools";
 import { canonicalCreationValue, type ResourceAccessContext } from "@onepix/application";
 import type { SkillRuntimeGrants } from "@onepix/library-management";
@@ -96,6 +96,7 @@ export interface AgentUtilitySessionRepository {
 }
 
 export interface AgentUtilityServiceDependencies {
+  readonly planningResearchScope?: PlanningResearchScope;
   readonly sourceGuidance?:Pick<DesktopPlanningGuidance,"bind"|"claim"|"verifyGenerateOrigin"|"recoverGenerate"|"lookupSelection">;
   readonly creationApproval?:{approve(decision:AgentApprovalDecisionV1):Promise<AgentSessionV1>;hasApproval?(agentSessionId:string):Promise<boolean>};
   readonly activities?: {
@@ -524,6 +525,7 @@ export interface DesktopAgentPlanningPreparerDependencies {
   };
   readonly runtime: Pick<AgentRuntimeFactory, "selection"> &
     Partial<Pick<AgentRuntimeFactory, "beginPlanning">>;
+  readonly planningResearchScope?: PlanningResearchScope;
   readonly searchConnectors?: {
     available(): Promise<readonly SearchConnectorId[]>;
   } | undefined;
@@ -596,8 +598,11 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
       ) {
         throw invalidPlanningInputFailure();
       }
+      const taskId = goal.source_guidance_context?.task_session_id;
       try {
-        admittedSearchConnectors = await this.#dependencies.searchConnectors?.available() ?? [];
+        const scope = taskId ? await this.#dependencies.planningResearchScope?.(taskId) : undefined;
+        const enabled = await this.#dependencies.searchConnectors?.available() ?? [];
+        admittedSearchConnectors = scope ? enabled.filter(id=>scope.includes(id)) : enabled;
       } catch {
         admittedSearchConnectors = [];
       }
@@ -799,7 +804,12 @@ export class DesktopAgentPlanningPreparer implements AgentPlanningPreparerPort, 
         ? this.#dependencies.research?.capture(
             request, admittedSearchConnectors,
             { assertActive: planningAttempt.assertActive, researchDecisions: planningAttempt.researchDecisions },
-            goal.source_guidance_context.scope, originalCurrent,
+            goal.source_guidance_context.scope, async () => {
+              await originalCurrent();
+              const taskId = goal.source_guidance_context?.task_session_id;
+              const scope = taskId ? await this.#dependencies.planningResearchScope?.(taskId) : undefined;
+              if (scope && admittedSearchConnectors.some(id=>!scope.includes(id))) throw Error("planning_research_authority_changed");
+            },
           )
         : undefined;
       const textTools = new ToolRegistry();
@@ -1006,9 +1016,10 @@ export class AgentUtilityService {
       managed_tools: _rendererManagedTools,
       ...rendererGoal
     } = request.request;
-    const managedTools = await this.#dependencies.runtime.managedToolDefaults?.(rendererGoal.model_overrides);
+    const defaults = await this.#dependencies.runtime.managedToolDefaults?.(rendererGoal.model_overrides);
     if (origin) await guidance.verifyGenerateOrigin(request, origin);
     const binding = await this.#dependencies.sourceGuidance?.bind(request);
+    const managedTools = restrictPlanningTools(defaults,binding?.task_session_id ? await this.#dependencies.planningResearchScope?.(binding.task_session_id) : undefined);
     const authoritativeGoal = agentGoalRequestSchema.parse({
       ...rendererGoal,
       ...(binding ? {

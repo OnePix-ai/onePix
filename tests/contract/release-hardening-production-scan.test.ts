@@ -17,6 +17,24 @@ describe("Release Hardening production scan", () => {
 
   it.each([
     {
+      error: /private signing material/iu,
+      file: "apps/desktop/src/main/local-credential-storage.ts",
+      mutate: (source: string) => source.replace("{ ownerOnly: true }", "{ ownerOnly: false }"),
+      name: "credential file opened without owner-only protection",
+    },
+    {
+      error: /private signing material/iu,
+      file: "apps/desktop/src/main/local-credential-storage.ts",
+      mutate: (source: string) => source + '\nconst additionalFile = "credentials.key";\n',
+      name: "a second key reference in local credential storage",
+    },
+    {
+      error: /private signing material/iu,
+      file: "apps/desktop/src/preload/api.ts",
+      mutate: (source: string) => source + '\nconst file = createAtomicFileAdapter(root, "credentials.key", { ownerOnly: true });\n',
+      name: "credential file access outside Main",
+    },
+    {
       error: /updater import/iu,
       file: "apps/desktop/src/renderer/src/App.tsx",
       mutate: (source: string) => `${source}\nimport "electron-updater";\n`,
@@ -126,6 +144,24 @@ describe("Release Hardening production scan", () => {
       file: "pnpm-workspace.yaml",
       mutate: (source: string) => source.replace("allowBuilds:\n", "allowBuilds:\n  sharp: true\n"),
       name: "allowBuilds expansion",
+    },
+    {
+      error: /allowBuilds/iu,
+      file: "pnpm-workspace.yaml",
+      mutate: (source: string) => source.replace("allowBuilds:\n", "allowBuilds:\n  sharp: false\n"),
+      name: "allowBuilds with an unreviewed disabled package",
+    },
+    {
+      error: /allowBuilds/iu,
+      file: "pnpm-workspace.yaml",
+      mutate: (source: string) => source.replace("  koffi: false\n", ""),
+      name: "allowBuilds without an explicit build decision",
+    },
+    {
+      error: /allowBuilds/iu,
+      file: "pnpm-workspace.yaml",
+      mutate: (source: string) => source.replace("node-pty: false", "node-pty: true"),
+      name: "allowBuilds enabling a terminal helper",
     },
     {
       error: /protected.*sign|unsigned/iu,

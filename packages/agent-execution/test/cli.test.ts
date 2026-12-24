@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { taskSessionCreateAgentRequestSchema, taskSessionCreationNewIntentRequestSchema } from "@onepix/contracts";
 import { runAgentCli } from "../src/index.js";
@@ -11,6 +12,7 @@ const model = {
 };
 const taskModels = {
   schema_version: 3,
+  permission_mode: "read-only",
   source_selections: { knowledge: [], skills: [] },
   model_overrides: { schema_version: 2, planning: model, execution: { text: model, video: null } },
 };
@@ -132,13 +134,58 @@ it("requires the exact reviewed plan identity and digest for approval",async()=>
  expect(creationCliSchemas.approve.safeParse(request).success).toBe(false);
 });
 
+describe("delegated execution in the installed CLI Skill", () => {
+  const guide = readFileSync(new URL("../../../skills/onepix-cli-dev/references/requests.md", import.meta.url), "utf8");
+  function example(heading: string) {
+    const section = guide.split("## " + heading + "\n")[1]?.split("\n## ")[0];
+    const json = section?.match(/\x60{3}json\n([\s\S]*?)\n\x60{3}/u)?.[1];
+    if (!json) throw Error("Missing example for " + heading);
+    return JSON.parse(json);
+  }
+  it("uses the desktop request for automatic execution without implicitly granting research", async () => {
+    const input = example("Agent execution choices");
+    const desktop = taskSessionCreateAgentRequestSchema.parse(input.request);
+    expect(desktop.agent_composition).toMatchObject({ schema_version: 3, execution_selection: "agent" });
+    expect(desktop.creation_authorization?.execution_policy).toEqual({ mode: "direct" });
+    expect(desktop.research_authorization).toBeUndefined();
+    const dispatched: unknown[] = [];
+    expect(await runAgentCli(["create", "request.json"], harness(JSON.stringify(input)).io, {
+      execute: async parsed => { dispatched.push(parsed); return { status: "ready", value: null }; },
+    })).toBe(0);
+    expect(dispatched).toEqual([{ command: "create", input: { kind: "agent", request: desktop } }]);
+  });
+
+  it("keeps the task permissions and the explicitly bounded web search grant on a new intent", async () => {
+    const input = {
+      ...request, operation_id: operation, expected_revision: 3, expected_metadata_revision: 2, document_revision: 1,
+      message: "Use a public source if needed.", agent_composition: { ...taskModels, execution_selection: "agent" },
+      creation_authorization: { schema_version: 1, execution_policy: { mode: "direct" }, capabilities: ["standard"], budget: { max_calls: 8 } },
+      research_authorization: example("Authorized research in a creation task"),
+    };
+    const desktop = taskSessionCreationNewIntentRequestSchema.parse(input);
+    const dispatched: unknown[] = [];
+    expect(await runAgentCli(["new-intent", "request.json"], harness(JSON.stringify(input)).io, {
+      execute: async parsed => { dispatched.push(parsed); return { status: "ready", value: null }; },
+    })).toBe(0);
+    expect(dispatched).toEqual([{ command: "new-intent", input: desktop }]);
+    expect(desktop).toEqual(input);
+    expect(desktop.research_authorization).toMatchObject({ allowed_actions: ["web.search"], connectors: ["exa"], budget: { max_operations: 3 } });
+  });
+
+  it("rejects invented automatic authorization modes before dispatch", async () => {
+    const input = { ...request, expected_revision: 2, idempotency_key: operation,
+      agent_composition: { ...taskModels, execution_selection: "full-access" } };
+    expect(await runAgentCli(["validate", "update", "request.json"], harness(JSON.stringify(input)).io)).toBe(2);
+  });
+});
+
 it.each([
   ["create", {
     kind: "agent",
     request: { ...request, idempotency_key: operation, display_title: "Task model", output_policy: "global", agent_composition: taskModels },
   }],
   ["update", {
-    ...request, idempotency_key: operation, expected_revision: 2, agent_composition: taskModels,
+    ...request, idempotency_key: operation, expected_revision: 2, agent_composition: { ...taskModels, execution_selection: "agent" },
   }],
   ["new-intent", {
     ...request,
@@ -155,7 +202,7 @@ it.each([
       budget: { max_calls: 8, cost_policy: { kind: "unknown_allowed" } },
     },
   }],
-] as const)("forwards the task's model overrides through %s", async (command, input) => {
+] as const)("forwards the task's permission mode and model overrides through %s", async (command, input) => {
   const h = harness(JSON.stringify(input));
   const dispatched: unknown[] = [];
   expect(await runAgentCli([command, "request.json"], h.io, {

@@ -5472,6 +5472,42 @@ describe("registerIpcHandlers", () => {
     expect(harness.effects.projectCalls).toEqual([{ method: "list", values: [] }]);
   });
 
+  it("keeps compose imports in their selected workspace and consumes a separate production lease once", async () => {
+    const h = createHarness({ ready: true });
+    const calls: unknown[] = [];
+    h.dependencies.productionManifest = async request => {
+      calls.push(request);
+      return { status: "ready", ready: true };
+    };
+    let next = 0;
+    h.dependencies.nextTaskId = () => "task_" + (++next);
+    registerIpcHandlers(h.dependencies);
+    const prepare = handlerFor(h, ipcChannels.taskPrepare);
+    const reference = handlerFor(h, ipcChannels.projectFileReference);
+    const run = handlerFor(h, ipcChannels.productionManifest);
+    const scope = { kind: "project", project_id: PROJECT_ID };
+    const file = { node_id: PROJECT_NODE_ID, task_id: "task_1", scope, purpose: "compose" };
+    await prepare(h.event, {});
+    await expect(reference(h.event, file)).resolves.toMatchObject({ ok: true, value: { resource: PREPARED_VIDEO_RESOURCE } });
+    expect(h.effects.projectCalls).toContainEqual({ method: "createTaskWorkspaces", values: [
+      ["task_1"], expect.objectContaining({ output_policy: "project", project_id: PROJECT_ID }),
+    ] });
+    await expect(reference(h.event, file)).resolves.toMatchObject({ ok: false });
+    const request = {
+      action: "preflight", pipeline_id: "creation.compose", task_id: "task_2",
+      workspace: { output_policy: "project", project_id: PROJECT_ID, display_title: "Episode" },
+      input: { width: 854, height: 480, fps: { numerator: 24, denominator: 1 },
+        clips: [{ shot_id: "14", video: PREPARED_VIDEO_RESOURCE, source_start_frame: 0, duration_frames: 264 }] },
+    };
+    await expect(run(h.event, request)).resolves.toMatchObject({ ok: false });
+    await prepare(h.event, {});
+    await expect(run(h.event, request)).resolves.toMatchObject({ ok: true });
+    const start = { ...request, action: "start" };
+    await expect(run(h.event, start)).resolves.toMatchObject({ ok: true });
+    await expect(run(h.event, start)).resolves.toMatchObject({ ok: false });
+    expect(calls).toEqual([request, start]);
+  });
+
   it("binds project file references to the current prepared-task lease", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);

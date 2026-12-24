@@ -339,17 +339,22 @@ describe("Renderer task localization", () => {
     await waitFor(() => expect(document.documentElement.lang).toBe("zh-CN"));
     expect(tasks.getByRole("group", { name: "创作来源" })).toBeDefined();
     expect(tasks.getByRole("button", { name: "文案" })).toBeDefined();
+    expect(tasks.getByRole("combobox", { name: "文案生成服务商" })).toBeDefined();
     expect(tasks.getByText("没有进行中的任务")).toBeDefined();
     expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "素材" }));
     expect(await tasks.findByText("选择素材")).toBeDefined();
     expect(tasks.getByText("时长（秒）")).toBeDefined();
+    expect(tasks.getByRole("combobox", { name: "素材分析服务商" })).toBeDefined();
+    expect(tasks.getByRole("combobox", { name: "创作方向服务商" })).toBeDefined();
     expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "数字人" }));
     expect(await tasks.findByRole("group", { name: "数字人模式" })).toBeDefined();
     expect(tasks.getByText("口播文案")).toBeDefined();
+    expect(tasks.getByRole("combobox", { name: "口播文案服务商" })).toBeDefined();
+    expect(tasks.getByRole("combobox", { name: "人物生成服务商" })).toBeDefined();
     expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
 
     await userEvent.click(tasks.getByRole("button", { name: "图生视频" }));
@@ -364,6 +369,7 @@ describe("Renderer task localization", () => {
 
     await userEvent.click(tasks.getByRole("button", { name: "批量" }));
     expect(await tasks.findByText("主题列表")).toBeDefined();
+    expect(tasks.getByRole("combobox", { name: "批量文案服务商" })).toBeDefined();
     expect(tasks.getByRole("button", { name: "创建" })).toBeDefined();
     expect(tasks.getByText("没有进行中的批量任务")).toBeDefined();
     const primaryActionLabels = [...taskBand.querySelectorAll("button.action-button")]

@@ -1,3 +1,6 @@
+import { ManagementAction } from "@onepix/dsh-integration/client";
+import { Plus, Upload } from "lucide-react";
+import { CatalogRefresh, CatalogSearch } from "./CatalogControls.js";
 import { useState } from "react";
 import type { AssetVersionRefV1, ProjectId, ResourceScope } from "@onepix/domain";
 import type { MaterialQueryV1 } from "@onepix/contracts";
@@ -29,19 +32,25 @@ export function MaterialTable({ api, scopes, projectNames, refresh, selected, on
   const selectedKey = selected && materialKey(selected);
 
   return <section className="material-library">
-    <div className="material-library-toolbar">
-      <button className="action-button" onClick={onCreate} disabled={!available}>{t("materialLibrary.create")}</button>
-      <button className="secondary-button" onClick={onImport} disabled={!available}>{t("materialLibrary.import")}</button>
-      <button className="secondary-button" onClick={reload} disabled={!available}>{t("common.refresh")}</button>
+    <div className="library-workbench-actions" role="group" aria-label={t("materials.files")}>
+      <ManagementAction primary className="library-control" onClick={onCreate} disabled={!available}>
+        <Plus aria-hidden="true" size={15} />{t("materialLibrary.create")}
+      </ManagementAction>
+      <ManagementAction className="library-control" onClick={onImport} disabled={!available}>
+        <Upload aria-hidden="true" size={15} />{t("materialLibrary.import")}
+      </ManagementAction>
+      <CatalogRefresh label={t("common.refresh")} onClick={reload} disabled={!available} />
     </div>
-    <div className="material-library-filters">
-      <label>{t("materialLibrary.search")}<input type="search" value={query} maxLength={256} onChange={event => setQuery(event.target.value)} /></label>
-      <label>{t("materialLibrary.type")}<select value={kind} onChange={event => setKind(event.target.value as MaterialQueryV1["kind"])}>{(["all", "image", "audio", "video", "document", "subject"] as const).map(value => <option key={value} value={value}>{t(`materialLibrary.kind.${value}`)}</option>)}</select></label>
-      <label>{t("materialLibrary.source")}<select value={source} onChange={event => setSource(event.target.value as MaterialQueryV1["source"])}>{(["all", "manual", "imported", "task"] as const).map(value => <option key={value} value={value}>{t(`materialLibrary.source.${value}`)}</option>)}</select></label>
+    <div className="material-library-filters library-workbench-controls">
+      <CatalogSearch showLabel label={t("materialLibrary.search")} value={query} maxLength={256} onChange={setQuery} />
+      <div className="library-filters">
+        <label>{t("materialLibrary.type")}<select value={kind} onChange={event => setKind(event.target.value as MaterialQueryV1["kind"])}>{(["all", "image", "audio", "video", "document", "subject"] as const).map(value => <option key={value} value={value}>{t(`materialLibrary.kind.${value}`)}</option>)}</select></label>
+        <label>{t("materialLibrary.source")}<select value={source} onChange={event => setSource(event.target.value as MaterialQueryV1["source"])}>{(["all", "manual", "imported", "task"] as const).map(value => <option key={value} value={value}>{t(`materialLibrary.source.${value}`)}</option>)}</select></label>
+      </div>
     </div>
-    {loading ? <p role="status">{t("common.loading")}</p> : failed ? <p role="alert">{t("materialLibrary.loadFailed")} <button className="secondary-button" onClick={reload}>{t("common.retry")}</button></p> : null}
+    {loading ? <p role="status">{t("common.loading")}</p> : failed ? <p role="alert">{t("materialLibrary.loadFailed")} <ManagementAction onClick={reload}>{t("common.retry")}</ManagementAction></p> : null}
     {result?.pendingDeletes ? <p role="status">{t("materialLibrary.pendingDeletes", { count: result.pendingDeletes })}</p> : null}
-    <div className="material-table-scroll" aria-busy={loading || loadingMore}>
+    {failed && !result?.items.length ? null : <div className="material-table-scroll" aria-busy={loading || loadingMore}>
       <table className="material-table">
         <thead><tr>{(["name", "type", "source", "scope", "version", "references", "updated"] as const).map(key => <th key={key} scope="col">{t(key === "scope" ? "library.scope" : `materialLibrary.${key}`)}</th>)}</tr></thead>
         <tbody>{result?.items.map(row => {
@@ -61,7 +70,7 @@ export function MaterialTable({ api, scopes, projectNames, refresh, selected, on
           </tr>;
         })}</tbody>
       </table>
-    </div>
+    </div>}
     {!loading && !failed && result?.items.length === 0 ? <p className="material-empty" role="status">{t(query || kind !== "all" || source !== "all" ? "materialLibrary.noMatches" : "materialLibrary.empty")}</p> : null}
     <ResourceLoadMore loadMore={loadMore} loading={loadingMore} disabled={loading || failed || !available} error={appendFailed ? "load_failed" : undefined} />
   </section>;

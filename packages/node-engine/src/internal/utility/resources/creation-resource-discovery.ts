@@ -1,4 +1,5 @@
 import { creationManagedResourceDirectorySchema, type CreationManagedResourceDirectory } from "@onepix/agent-contracts";
+import type { SkillDiscoveryEntry } from "@onepix/dsh-integration";
 import {unwrapResource,canonicalCreationValue,requireOwnerScope,snapshotResourceAccessContext,assetCatalogPageSchema,type AssetCatalogPageV1,type ResourceAccessContext} from "@onepix/application";
 import {ResourceSelectionResolver,readSkillGuidance,SkillResourceOwner} from "@onepix/library-management";
 import {creationDocumentSchema,currentTaskComposition,sameResourceRevision,styleComponentSelection,styleSelectionReferences,type CreationDocumentV2,type TaskSessionV1,type ResourceRevisionRef,type ResourceCatalogCursor,type TaskSourceSelections,type CreationStage,type AssetCatalogQueryV1,type ResourceScope,sameResourceScope} from "@onepix/domain";
@@ -65,6 +66,7 @@ export async function readCreationManagedResourceDirectory(sources:Sources,rawAc
   if(page.items.length>limit)throw Error("creation_discovery_page_exceeded");
   const observed=unwrapResource(await resolver.observe(access,{kind:"default",resource_kind:kind,purpose:"creation"}));
   const explicitRefs=kind==="knowledge"?options.selections?.knowledge:kind==="skill"?options.selections?.skills:undefined;
+  const skills: (SkillDiscoveryEntry & { itemIndex: number })[] = [];
   for(const item of page.items){
    requireOwnerScope(access,item.ref.scope);
    const ready=item.status.lifecycle==="live"&&item.status.requested_enabled&&Boolean(item.status.effective_ref&&sameResourceRevision(item.status.effective_ref,item.ref))&&item.status.validation.state==="passed"&&["ready","not_required"].includes(item.status.projection.state);
@@ -74,11 +76,37 @@ export async function readCreationManagedResourceDirectory(sources:Sources,rawAc
    const preferred=Boolean(explicitRefs?.length||kind==="style"&&style||observed.selection&&sameResourceRevision(observed.selection.ref,item.ref));
    const reason=!ready?"not_ready":!selected?"explicit_selection":observed.automatic_context_suppressed&&!explicitRefs?.length&&!(kind==="style"&&style)?"automatic_context_suppressed":item.applicability.stages.length&&(!options.stage||!item.applicability.stages.includes(options.stage))?"stage_not_applicable":query&&!actualQuery&&!preferred?"not_relevant":"eligible";
    directory.items.push({managed_reference:{kind:"resource",ref:item.ref},name:item.name,summary:item.summary,status:"discovered",ready,automatic_candidate:reason==="eligible",candidate_reason:reason});
+   if(kind==="skill" && reason==="eligible") {
+    skills.push({
+     itemIndex: directory.items.length - 1, id: item.ref.id,
+     priority: explicitRefs?.length ? "explicit" : preferred ? "default" : item.ref.scope.kind,
+     description: item.summary || item.name, whenToUse: item.applicability.condition,
+    });
+   }
+  }
+  if(skills.length) {
+   const { discoverSkills } = await import("@onepix/dsh-integration");
+   const recommended = await discoverSkills(skills, signal);
+   for(const [position, skill] of skills.entries()) {
+    const item = directory.items[skill.itemIndex]!;
+    const match = recommended.get(position);
+    if(!match) {
+     item.automatic_candidate = false;
+     item.candidate_reason = "skill_shadowed";
+    } else if(match.whenToUse) item.when_to_use = match.whenToUse;
+   }
   }
   unwrapResource(await resolver.recheck(access,observed));
   directory.coverage.push({kind,query:actualQuery,page_size:limit,returned_count:page.items.length,total_count:page.total_count,availability:"available",...(page.next_cursor?{next_cursor:page.next_cursor}:{})});
  }
- signal.throwIfAborted();return creationManagedResourceDirectorySchema.parse(directory);
+ signal.throwIfAborted();
+ // Optional skill routing hints must never displace exact refs or cursors.
+ if(directory.items.some(item => item.when_to_use)) {
+  const withHints = creationManagedResourceDirectorySchema.safeParse(directory);
+  if(withHints.success)return withHints.data;
+  for(const item of directory.items) delete item.when_to_use;
+ }
+ return creationManagedResourceDirectorySchema.parse(directory);
 }
 /** Rechecked by the existing original mutation admission, including immediately before CAS. */
 export async function validateCreationResourceBindings(host:Sources,task:TaskSessionV1,from:CreationDocumentV2,raw:CreationDocumentV2,signal:AbortSignal){

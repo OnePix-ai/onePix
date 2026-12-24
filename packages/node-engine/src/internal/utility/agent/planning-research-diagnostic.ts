@@ -1,4 +1,5 @@
 import { closeSync, constants, fstatSync, openSync, writeSync } from "node:fs";
+import { AgentPlanningFailure } from "@onepix/agent-contracts";
 import { ProviderOperationError, type ProviderFailureCode, type ProviderFailurePhase } from "@onepix/model-ports";
 import { z } from "zod";
 
@@ -23,6 +24,9 @@ const errorTypes = new Set(["Error", "TypeError", "RangeError", "ModelBehaviorEr
 export function planningResearchFailureDiagnostic(error: unknown, agentSessionId: string): PlanningResearchFailureDiagnostic | undefined {
   if (!/^agt_[a-f0-9]{32}$/u.test(agentSessionId)) return undefined;
   const base = { schema_version: 1 as const, agent_session_id: agentSessionId };
+  if (error instanceof AgentPlanningFailure && error.diagnostic.reason === "task_budget_exhausted") {
+    return { ...base, kind: "guard", guard: "task_budget_exhausted" };
+  }
   if (error instanceof ProviderOperationError) return { ...base, kind: "provider", code: error.failure.code, phase: error.failure.phase, retryable: error.failure.retryable, ...(details.has(error.failure.detail) ? { detail: error.failure.detail } : {}) };
   if (error instanceof z.ZodError) return { ...base, kind: "validation", issues: error.issues.slice(0, 8).map(issue => ({ code: issue.code, path: issue.path.slice(0, 8).map(part => typeof part === "number" && Number.isSafeInteger(part) && part >= 0 && part <= 65535 ? part : typeof part === "string" && fields.has(part) ? part : "field") })) };
   if (error instanceof Error && guards.has(error.message)) return { ...base, kind: "guard", guard: error.message };

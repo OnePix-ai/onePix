@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { createStoredProviderCredentials } from "../../../packages/node-engine/src/credentials.js";
 import { prepareOnePixUserDataLayout } from "../src/main/onepix-user-data-bootstrap.js";
-import { openDesktopCredentials, openCliCredentialStorage } from "../src/main/local-credential-storage.js";
+import { openDesktopCredentials, openCliCredentialStorage, openCliSearchCredentials } from "../src/main/local-credential-storage.js";
 
 const ref = "credential_" + "a".repeat(26);
 const profile = "provider_profile_" + "b".repeat(26);
@@ -37,6 +37,22 @@ async function seedLegacy() {
   await writeFile(layout.credentialsFile, legacyProvider);
   await writeFile(layout.searchCredentialsFile, legacySearch);
 }
+
+it("keeps desktop CLI search credentials read-only and never initializes or migrates them", async () => {
+  await expect(openCliSearchCredentials(layout.configRoot)).rejects.toThrow();
+  await expect(stat(keyPath)).rejects.toMatchObject({ code: "ENOENT" });
+  const original = await openStore();
+  await original.search.save(search);
+  const encrypted = await readFile(layout.searchCredentialsFile);
+  const cli = await openCliSearchCredentials(layout.configRoot);
+  expect(await cli.loadStrict()).toEqual(search);
+  await expect(cli.save("{}")).rejects.toThrow();
+  expect(await readFile(layout.searchCredentialsFile)).toEqual(encrypted);
+  await writeFile(layout.searchCredentialsFile, legacySearch);
+  await expect(cli.loadStrict()).rejects.toThrow();
+  expect(await readFile(layout.searchCredentialsFile)).toEqual(legacySearch);
+  expect(decrypt).not.toHaveBeenCalled();
+});
 
 it("reopens both encrypted stores after an upgrade without calling Electron and shares provider leases with Desktop CLI",async () => {
   expect(await openCliCredentialStorage(layout.configRoot)).toBeUndefined();

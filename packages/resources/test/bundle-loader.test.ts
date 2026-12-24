@@ -1720,6 +1720,69 @@ describe("immutable template bundle loading", () => {
     expect(Object.isFrozen(catalog)).toBe(true);
   });
 
+  it("loads the catalog in bounded batches and preserves locator order even if the first read is last", async () => {
+    const ids = Array.from({ length: 7 }, (_, index) => `onepix.1080x1920.entry-${index}`);
+    for (const id of [...ids].reverse()) await writeCatalogBundle(root, { id });
+    let active = 0, peak = 0;
+    const original = ImmutableTemplateBundleLoader.prototype.load;
+    const load = vi.spyOn(ImmutableTemplateBundleLoader.prototype, "load")
+      .mockImplementation(async function(this: ImmutableTemplateBundleLoader, ...args) {
+        peak = Math.max(peak, ++active);
+        try {
+          const bundle = await original.apply(this, args);
+          if (args[0] === ids[0]) await new Promise<void>(resolve => setImmediate(resolve));
+          return bundle;
+        } finally { active--; }
+      });
+    try {
+      const entries = await new ImmutableTemplateCatalog(root).list();
+      expect(entries.map(entry => entry.id)).toEqual(ids);
+      expect(load).toHaveBeenCalledTimes(ids.length);
+      expect(peak).toBeGreaterThanOrEqual(3);
+      expect(peak).toBeLessThanOrEqual(4);
+      expect(active).toBe(0);
+      expectAllOpenedHandlesClosed();
+    } finally { load.mockRestore(); }
+  });
+
+  it.each(["error", "abort"])("joins the current catalog batch after %s without starting a later batch", async mode => {
+    for (let i = 0; i < 7; i++) await writeCatalogBundle(root, { id: `onepix.1080x1920.entry-${i}` });
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const failed = Error("template verification failed");
+    let started = 0, active = 0, settled = false;
+    const load = vi.spyOn(ImmutableTemplateBundleLoader.prototype, "load").mockImplementation(async () => {
+      const first = ++started === 1;
+      active++;
+      try {
+        if (first) {
+          await Promise.resolve();
+          entered.resolve();
+          if (mode === "abort") controller.abort();
+          throw mode === "abort" ? controller.signal.reason : failed;
+        }
+        await release.promise;
+        throw Error("later failure");
+      } finally { active--; }
+    });
+    const outcome = new ImmutableTemplateCatalog(root).list(controller.signal)
+      .catch((error: unknown) => error).finally(() => { settled = true; });
+    try {
+      await entered.promise;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(settled).toBe(false);
+      expect(active).toBeGreaterThan(0);
+    } finally {
+      release.resolve();
+      await outcome;
+      load.mockRestore();
+    }
+    expect(await outcome).toBe(mode === "abort" ? controller.signal.reason : failed);
+    expect(active).toBe(0);
+    expect(started).toBeLessThanOrEqual(4);
+  });
+
   it("lists verified manifest summaries in deterministic identity order without storage details", async () => {
     const second = await writeCatalogBundle(root, {
       displayName: "Landscape image default",

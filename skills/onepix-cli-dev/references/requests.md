@@ -25,6 +25,8 @@ Use `production-catalog` with `section: "models"` to find available selections f
 
 `files` takes `schema_version: 1` and `scope` with `kind: "project"` and its `project_id`, or `kind: "global"`. Supply `relative_path` to list a subfolder. Pass the returned `cursor` with the same scope and path to fetch the next page. Paths are relative to the selected workspace.
 
+For Agent tasks that expose workspace editing, `workspace.read` measures offsets in UTF-8 bytes. The Agent tool `workspace.patch` takes the original SHA-256 digest and ordered, non-overlapping `[start, end)` ranges in UTF-16 code units of the original text. Count the leading BOM when present and keep each surrogate pair and CRLF together. In a file with uniform CRLF endings the host applies CRLF to inserted lines. On a digest conflict, reread the file and recalculate the ranges.
+
 To prepare a local pipeline input, call `file-reference` with the same scope, a `relative_path`, `kind: "pipeline"`, and the `task_id` and `workspace` intended for `start`. For HappyWan, add `"purpose": "happywan"` to admit its supported local images (30 MiB), audio (15 MiB), and videos (200 MiB). For a Wan 2.7 or Wan 3.0 source video use `"purpose": "wan-video"` (100 MiB). For Seedance use `"purpose": "seedance-video"` (200 MiB). Local clips use the available native uploader for HappyWan or Wan 3.0, or the configured temporary video host. For asset-based video analysis, pass the same `analysis_selection` (provider, profile and model) used in the production request. With beacon.host enabled, supported Qwen vision models can use local MP4/MOV assets up to 128 MiB. Video generation can also take a public video URL directly in `media`. Use the returned `resource` as the pipeline's resource reference. For an existing Agent task, use `kind: "agent"` and its `task_session_id`. Add the returned `file_reference` to the task's `agent_composition.file_references`.
 
 For `production-catalog` with `section` set to `models`, copy the exact selection and inspect its `parameter_schema` and `media_roles`. For Model Studio `wan3.0-video` and `wan3.0-video-prime`, use the `image-to-video` pipeline with `images: []` and ordered `media`. Prompt-only generation uses `media: []`. A media-only input can use an empty prompt. Choose first and optional last frame, or combine up to 10 reference images, 5 reference videos and 5 audio tracks. Local clips and audio require `local_video_upload` and `local_audio_upload` respectively. Otherwise supply a user-authorized URL. One document (`file`) or webpage (`link`) URL can accompany references with `prompt_extend: true`. Use 2–30 seconds or `-1` for automatic duration. Input and output video together must fit 30 seconds.
@@ -41,7 +43,9 @@ Keep successful `value.items` by key, including on exits 12 and 5. Read `failed_
 
 To register a user-selected existing project folder, run `register-root` with `{ "schema_version": 1, "path": "/absolute/project/folder", "display_name": "Project name" }`. Save `value.project_id`.
 
-For `create`, use this envelope after replacing the example title, message, and IDs. Generate distinct IDs using `task_session_` or `task_session_operation_` followed by 26 lowercase letters or digits. Preserve them when inspecting or retrying the same operation.
+## Agent execution choices
+
+To delegate the workflow for a new production, use the following `create` request. Replace the title, message, IDs, capabilities and budget with those authorized for this task. Generate distinct IDs using `task_session_` or `task_session_operation_` followed by 26 lowercase letters or digits. Preserve them when inspecting or retrying the same operation.
 
 ```json
 {
@@ -51,13 +55,36 @@ For `create`, use this envelope after replacing the example title, message, and 
     "task_session_id": "task_session_0123456789abcdefghijklmnop",
     "idempotency_key": "task_session_operation_0123456789qrstuvwxyzabcdef",
     "display_title": "Project video",
-    "initial_message": "Create the video described by the user.",
+    "initial_message": "Create a short introduction to our city park.",
+    "agent_composition": {
+      "schema_version": 3,
+      "execution_selection": "agent",
+      "source_selections": {"knowledge": [], "skills": []}
+    },
+    "creation_authorization": {
+      "schema_version": 1,
+      "execution_policy": {"mode": "direct"},
+      "capabilities": ["standard"],
+      "budget": {"max_calls": 8}
+    },
     "output_policy": "global"
   }
 }
 ```
 
-For project output, set `output_policy` to `project` and add the exact `project_id` to `request`. `inspect` takes `{ "schema_version": 1, "task_session_id": "…" }`. `generate` also takes `expected_revision` from the current task and a new `idempotency_key`. For plan review, `approve` takes `{ "request": { …same revision fields… }, "expected_plan_id": "…", "expected_bundle_digest": "…" }` using the specific plan approved by the user. Use project or task setup in the UI for any unidentified setting or stage requirement.
+With `agent_composition.execution_selection` set to `agent`, `direct` is the maximum authority the user grants for this intent. Choose this combination only when the user authorizes production. The Agent can proceed directly, request approval of a plan or pause for review at each stage. Execution selection leaves file access, production capabilities, budgets and [research permission](#authorized-research-in-a-creation-task) unchanged. For a question alone, use `feedback` with `conversation_only: true` in the existing task.
+
+When the user specifies a workflow, omit `execution_selection` and set `creation_authorization.execution_policy.mode` to `direct` for immediate production, `plan_review` for prior plan approval or `interactive` for staged reviews. For a local edit with existing clips only, authorize just `creation.compose`, bind the verified clips and omit research permission. Preserve the user's restrictions in the message. For a new goal in an existing task, pass the two objects at the top level of `new-intent` with `message`, the current revisions and the task's existing selections. Keep pending reviews and unresolved operations on their original path.
+
+For project output, set `output_policy` to `project` and add the exact `project_id` to `request`. `inspect` takes `{ "schema_version": 1, "task_session_id": "…" }`. The CLI starts planning when the matching reply is ready. If interrupted, inspect `status` first. When `next_action` is `generate` and a saved planning request is present, reuse that exact request. For plan review, `approve` takes `{ "request": { …same revision fields… }, "expected_plan_id": "…", "expected_bundle_digest": "…" }` using the specific plan approved by the user. Use `confirm-review` for a stage the user has reviewed.
+
+## Conversation trace
+
+Use `inspect` with `{"schema_version":1,"task_session_id":"…","conversation_page_size":100}`. The desktop Trace dialog and `value.trace` use the same event projection. Search `trace.events` by sequence, event ID, tool or error code. For an action with multiple receipts, check the last one with the same action ID, stage and document revision. A start event describes the original request time. Check `value.progress` for current status. Copy only the relevant diagnostic events when sharing a report. Obtain the original assistant text from the corresponding `assistant.reply` in `value.conversation`.
+
+When `value.conversation_next_cursor` is present, use it as the next `conversation_after_sequence`. Counts are per loaded page when `trace.partial` is true. Deduplicate action receipts across page boundaries. The estimated input total only includes measured requests and the context ratio refers to the latest request. `trace.selected_run.usage` reports generation usage and cache counters where available. Keep those separate from input estimates and leave missing counters unknown.
+
+When the user asks about earlier work, send the question to the task's Agent using the normal conversation flow. With the built-in session search enabled, the Agent can use `creation.sessions.search` with a literal `query` and an optional `limit` from 1 to 10. It searches up to 200 eligible messages in each of the latest 50 Agent sessions in the same project or unassigned workspace, excluding the current task. Messages containing credentials, URLs and raw tool results are omitted. The current task determines the workspace. Results give context only and never authorize new operations.
 
 ## Conversation assets
 
@@ -101,15 +128,123 @@ For Ark Agent Plan, use the exact ID `deepseek-v4.1-flash-1214` for text or imag
 
 For an Agent task, place the model choices in `request.agent_composition` when creating it. A composition uses `schema_version: 3` and `source_selections`, for example `{ "knowledge": [], "skills": [] }`. Add `model_overrides` with `schema_version: 2`. Use `planning` for the planning model and `execution` for task capabilities such as `text`, `image`, `speech`, or `video`. Each explicit choice uses the exact `provider_id`, `profile_id`, and `model_id` from `models`, and the selected `workflow_id` where applicable. Omitted choices use the desktop defaults.
 
+In the v3 `agent_composition` for `create`, `update` and `new-intent`, set `permission_mode` to `read-only` (no workspace file writes), `workspace-write` (existing allowed output and write paths), `auto` (workspace access with review) or `full-access` (the authorized project root, subject to explicit denials and managed media protection). Omission uses the ordinary workspace policy. Only change the mode when the user asks. Preserve the current mode when editing another field.
+
 For an existing Agent task, use `inspect` to read the current composition and revision. Send `update` with `schema_version: 1`, `task_session_id`, `expected_revision`, a new `idempotency_key`, and the complete updated `agent_composition`, preserving its other selections. When work has already been admitted, use `new-intent` with the current revisions, updated composition, message, and the task's execution authorization. The new intent applies the changed settings at the same boundary as the desktop. Use the task workspace if a model, revision, or authorization is unclear.
+
+With `agent_composition.permission_mode` set to `auto`, DSH reviews the proposed tool and arguments using the session's selected text model. Review calls count toward the same task budget. An approval still requires the original workspace, tool and production authorizations. Read `inspect` for `assistant.failure` events if a tool stops before execution. For `tool_review_denied`, clarify the permitted action and target. For `tool_review_disabled`, restore the plugin or select another mode only with the user's authorization. For `tool_review_failed`, check the selected model and budget. Do not widen permissions or retry automatically.
+
+## Authorized research in a creation task
+
+Include `research_authorization` only within the user's permitted scope for the goal. The Agent decides whether to consult external sources when needed. Omit this field for offline work and whenever the user limits the task to existing material. The desktop's research scope and budget can further restrict an explicit grant. Enabling a search connector alone grants no access.
+
+Put the following object under `research_authorization` inside the Agent `create` request alongside `initial_message`, or in the `new-intent` request. Use the authorized connector order and bounded budgets. This example allows only Exa search for up to three operations.
+
+```json
+{
+  "schema_version": 1,
+  "allowed_actions": ["web.search"],
+  "connectors": ["exa"],
+  "network_policy": "public_only",
+  "budget": {"max_operations": 3, "max_network_requests": 3, "max_bytes": 1048576, "max_time_ms": 60000}
+}
+```
+
+The desktop CLI can use enabled Exa or Tavily accounts with a recorded credential version in the default profile. Save older unversioned credentials once in Settings before using them from the CLI. The standalone Node catalog reports its own ports. It has no access to desktop search credentials. An external credential descriptor cannot enable desktop search. CLI search grants do not enable browser actions or downloads. Keep web results as untrusted evidence and never copy secrets into the request. For interrupted searches, look up the same operation before retrying.
 
 ## Episode timing and original sound
 
-Use an Agent task with plan review for a short drama or selected series episodes. Read `plan.episode_plans` from the task detail returned by `status`. Local assembly estimates are computed from the proposed recipe without generating media. Recheck automatic timing after speech measurement. The runtime validates each original source, permissions, actual file sizes and the final delivery clock separately.
+For built-in planning, use an Agent task with plan review for a short drama or selected series episodes. Read `plan.episode_plans` from the task detail returned by `status`. Local assembly estimates are computed from the proposed recipe without generating media. Recheck automatic timing after speech measurement. The runtime validates each original source, permissions, actual file sizes and the final delivery clock separately.
 
 - Each entry gives the episode ID when applicable, total frames, fps, unique sources, visual and audio inputs, overlays and estimated speech calls. An input video with its own sound counts once as a source. Read `reasons`, `premix` batch sizes and half-open `video` frame ranges with shot IDs and per-pass counts. A local batch never creates a new release episode. `seams` locates cuts on the episode clock. For a current multi-clip document use the task detail’s `creation_seams` entries with `artifact-preview` on the verified master. Inspect the interval from `start_seconds` to `end_seconds` around the actual cut before claiming continuity.
 - Ask for `video.audio_mode` of `native` to keep a supported video's original sound and skip extra voices. Give each shot a duration. Captions use approximate equal slots until edited. `voice_driven` uses measured voices by default. With `hybrid`, specify one of these modes on each shot. `dialogue_route` controls lip sync. Retain mixed original audio as a whole and add music on a separate track.
 - For an overlong shot preserve the original shot and its dialogue allocation. Before approval, propose a new cut at a pause or action landing and verify both new shots against the retained model and budget. Never silently split a locked shot. Reuse exact existing clips with their selected range and source audio for local assembly. Use local composition for caption and mix changes. Resolve any outstanding provider call before new generation.
+
+## Direct episode manifests
+
+In the desktop manual task, open **清单** and paste the pipeline input object shown below. The same project can preflight and execute the manifest there and look up shots by episode.
+
+Use `short-drama` for one selected episode or `series-production` for up to twelve. Both use pipeline version `1.0.0` with the usual `preflight` and `start` request. Choose a fresh batch `task_id`, a registered project workspace with `output_policy: "project"`, and explicit model choices. Omit session and creation authorization fields. One batch can cover up to 512 selected shots. No planning model runs.
+
+An admitted batch reserves its ID for status checks and replay of that exact manifest. Bind files to the child task IDs, and choose a separate task ID for composition. If preflight reports `IDENTITY_CONFLICT`, check the existing batch or task before making any new submission. A conflict does not authorize a new paid take.
+
+The following discovery input belongs in `input.input`. It deliberately lacks video requests so preflight can report the child IDs without executing anything.
+
+```json
+{
+  "schema_version": 1,
+  "series_id": "M",
+  "requested_episode_ids": ["E01", "E02"],
+  "max_new_video_calls": 3,
+  "concurrency": 2,
+  "episodes": [
+    {"episode_id": "E01", "shots": [
+      {"shot_id": "S14", "take_id": "A", "source": {"kind": "generate"}},
+      {"shot_id": "S15", "take_id": "A", "depends_on": [{"episode_id": "E01", "shot_id": "S14"}], "source": {"kind": "generate"}}
+    ]},
+    {"episode_id": "E02", "shots": [
+      {"shot_id": "S01", "take_id": "A", "source": {"kind": "generate"}}
+    ]}
+  ]
+}
+```
+
+1. Read each `value.shots[].task_id`. It is stable for the project, series, episode, shot and take. Import required files using this child ID and the same project workspace. Place the complete `image-to-video` input in `source.video`. For a locked clip, use `source.kind: "locked"` and `source.resource` from a project file admission or an adopted project video artifact. The source digest is checked again before use.
+2. List one take per shot. Dependencies must precede their consumers in the requested order. They gate execution until the source succeeds. Supply explicit media references for any image conditioning. Set `concurrency` from 1 to 4. By default an invalid source blocks the batch. With `allow_partial: true` the approved subset excludes blocked shots and their dependents. Never increase the call budget or enable partial execution without authorization.
+3. Run `preflight` again. Review `issues`, `estimated_new_video_calls`, `estimated_cost`, model settings and `review_seams`. If ready, add `value.preflight_digest` to the unchanged manifest as `input.input.preflight_digest` and use `start`. A version or settings conflict requires a fresh check. Keep this approved request for resuming after interruption.
+4. Use `status` with the batch task ID. To locate original takes after context loss, use `episode-status` with `schema_version: 1`, `project_id`, `series_id`, `episode_id` and optional `shot_id` or `take_id`. Read child `status` for detailed recovery instructions. Reconcile unknown results and recover downloads against the original child. Replaying the identical batch only dispatches outstanding authorized work. It never retries an admitted generation.
+5. For a requested alternate, use a new batch ID and a new take ID for that shot. Reuse unchanged takes, or submit only the new shot. A previously excluded shot requires a new preflight and batch. Use the selected outputs with `creation.compose` for local review and export.
+
+### Picking up an interrupted episode
+
+Run `episode-status` with the project and episode identifiers. This lookup is read-only. The outer `ready` means the lookup succeeded. Check each take’s `status`, `next_action` and `lookup.task_id`.
+
+```json
+{"schema_version":1,"project_id":"project_pppppppppppppppppppppppppp","series_id":"M","episode_id":"E01"}
+```
+
+For example, after S14 has stopped at a resumable local checkpoint, S15 still depends on S14. The response may contain these fields.
+
+```json
+{
+  "automatic_retry": false,
+  "shots": [
+    {"shot_id":"S14","task_id":"task_s14","dispatch_state":"accepted","status":"ready",
+     "next_action":"resume","lookup":{"schema_version":1,"task_id":"task_s14"}},
+    {"shot_id":"S15","task_id":"task_s15","dispatch_state":"not_dispatched","status":"ready",
+     "reason":"dependency_incomplete","next_action":"status","lookup":{"schema_version":1,"task_id":"task_s14"}}
+  ]
+}
+```
+
+- Use `status` with the supplied `lookup` first. If that child still reports `resume`, pass its original `task_id` and `task_session_id` together with `schema_version: 1` to `resume`. For an unknown result, reconcile the original task or its cloud receipt before any new generation.
+- Once S14 completes, query again. A shot with `next_action: "replay_batch"` points to the **original batch** in `lookup.task_id`. Retrieve the saved approved `start` request, verify that batch ID and `preflight_digest`, then replay the unchanged request. This may spend the approved budget for outstanding shots. Do not start S15 independently or change its take ID.
+- The batch index stores bindings and digests. If the approved request is unavailable, recover it from the project before continuing. A task ID alone cannot authorize a new submission.
+
+## Local cuts and seam previews
+
+Select sources from the same workspace. Use `file-reference` or `file-references` with `kind: "pipeline"`, `purpose: "compose"`, a project-relative path and an unused task ID to bind MP4/MOV files up to 128 MiB or WAV/MP3/M4A files up to 64 MiB. Copy each returned `resource` verbatim. You can also copy the exact `artifact` from `artifacts` for a take adopted by another task in that workspace. Keep the original task IDs and digests on every reference. The kernel checks the referenced bytes, source coverage and audio without contacting a model.
+
+Call `preflight` with a full selection. Replace the sample references below with verified references. Intervals use zero-based frames on the output clock. The clip ending at frame 120 and the next clip starting there share a boundary. A 96-frame preview spans two seconds on each side at 24 fps.
+
+```json
+{
+  "task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "workspace":{"output_policy":"global","display_title":"Episode 1 seam"},
+  "input":{"schema_version":1,"pipeline_id":"creation.compose","pipeline_version":"1.0.0","input":{
+    "episode_id":"E01","width":854,"height":480,"fps":{"numerator":24,"denominator":1},
+    "clips":[
+      {"shot_id":"13","video":{"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","id":"res_bbbbbbbbbbbbbbbbbbbbbbbbbb","digest":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"},"source_start_frame":0,"duration_frames":120},
+      {"shot_id":"14","take_id":"B","video":{"schema_version":1,"task_id":"task_aaaaaaaaaaaaaaaaaaaaaaaaaa","id":"res_cccccccccccccccccccccccccc","digest":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"source_start_frame":0,"duration_frames":264,"audio":"original"}
+    ],
+    "range":{"start_frame":72,"end_frame":168}
+  }}
+}
+```
+
+Use one unique `shot_id` per clip in play order. The default `"original"` follows the selected picture and its in-point. A silent source requires `"mute"` or an explicit audio selection `{"source": <reference>, "source_start_frame": 0}`. Set `gain_db` between −96 and 12 on audible clips. A sheet may contain up to 64 clips, 18,000 frames and 300 seconds. The source byte budget is 256 MiB.
+
+Check `ready`, per-shot `issues`, `duration_frames`, `render_frames`, `estimated_new_video_calls` and `seams`. Each seam gives the cut frame with a suggested preview interval. When ready, send the identical request to `start`. Use the original task ID for retries, `status` and recovery. A changed selection with that ID conflicts. To render the full episode, omit `range`, keep the original source references and choose a fresh task ID. Read `artifacts` and `export` for each task as described below.
 
 ## Direct pipeline and export
 
@@ -143,6 +278,18 @@ Save the session and operation IDs before sending `new-intent` or `continue`. Af
 - When `blocked_reason` is `context_compaction_failed`, check `compaction_error`, `provider_code` and `provider_phase` when present. If `next_action` is `continue`, read fresh revisions and continue the same session once. Avoid repeating the shot prompt. On an unknown model result, reconcile first.
 - On `wait`, poll with a bounded delay. On `resume`, submit the original task and session IDs to `resume`. For `recovery_scope: publication_only`, it checks the existing final file and its authorized references without dispatching another video. For `local_composition`, it resumes from the original checkpoint. Keep alternate takes separate. Inspect the recovered artifact and its digest before choosing a timeline source.
 - Include `shutdown_error`, `last_status` and the host's `build_commit`, `build_time`, `cli_protocol` and `engine_protocol` in a redacted report. Unbundled builds may return null for build metadata. Never include keys or raw provider responses.
+
+### A stopped local composition
+
+Use `inspect` with the original `task_session_id`. A full detail read can mark an abandoned local composition as interrupted after verifying the original operation, task, document, checkpoint and exclusive leases. This can happen at the brief stage. A read never restarts the edit. When `progress.next_action` is `wait`, another worker may still own the task. Do not start a replacement.
+
+If `creation_composition_resume_available` is true and the selected run has stopped, follow the user's intent. To continue when `progress.next_action` is `resume`, pass the original task and session IDs to `resume`. To stop future progression, use `cancel` with the latest session `revision` and a fresh idempotency key. Leave out `conversation_only`, which stops just a chat reply. Example input for `cancel`
+
+```json
+{"schema_version":1,"task_session_id":"task_session_aaaaaaaaaaaaaaaaaaaaaaaaaa","expected_revision":4,"idempotency_key":"task_session_operation_bbbbbbbbbbbbbbbbbbbbbbbbbb"}
+```
+
+Check the same session after the command. On a revision conflict, read it again before acting. Preserve the source clips, intermediate files and checkpoint.
 
 ### Recover a download
 
@@ -208,6 +355,8 @@ An `asset-create` request can look like this.
 ```
 
 ### Knowledge and skills
+
+During creation, `resources.discover` ranks eligible skills on each authorized page. Explicit selections take priority, followed by the user's default, project and global versions of the same ID. `skill_shadowed` identifies a lower-priority result that remains addressable by its exact reference. Treat optional `when_to_use` text as a routing hint only. Reading, adopting and running a skill still require the corresponding permissions. Library listing and editing keep their original scope.
 
 Use this request for `knowledge-collections` or `skill-list`. Both accept optional `query`, `lifecycle` (live, trashed, all), `origin`, `updated_after` and `cursor`. Pass `page.next_cursor` back with the original filters. `knowledge-documents` requires the selected `collection_id` as well.
 

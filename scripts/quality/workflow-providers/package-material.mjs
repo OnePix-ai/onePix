@@ -971,6 +971,21 @@ function sensitivePropertyApiCall(node, scope) {
   return staticValuesAreSensitive(staticPropertyValues(argument, scope));
 }
 
+// The conversation UI's regexp converter indexes this literal to translate
+// POSIX [:graph:] and [:print:]. Only skip the two immutable ASCII ranges;
+// the lookup expression and the rest of the module must still be scanned.
+function isPosixAsciiTable(node, parent) {
+  if (node.type !== "ObjectExpression" || node.properties.length !== 2 ||
+      parent?.type !== "MemberExpression" || parent.object !== node ||
+      !parent.computed || parent.property.type !== "Identifier") return false;
+  return node.properties.every((property, index) =>
+    property.type === "ObjectProperty" && !property.computed && !property.shorthand &&
+    property.key.type === "Identifier" && property.key.name === (index === 0 ? "graph" : "print") &&
+    property.value.type === "TemplateLiteral" && property.value.expressions.length === 0 &&
+    property.value.quasis[0].value.raw === (index === 0 ? "!-~" : " -~")
+  );
+}
+
 function rendererContainsWorkflowMaterial(source) {
   const tree = parseJavaScript(source, {
     plugins: ["typescript", "jsx"],
@@ -981,6 +996,7 @@ function rendererContainsWorkflowMaterial(source) {
   while (pending.length > 0) {
     const { node, parent } = pending.pop();
     if (node === null || typeof node !== "object") continue;
+    if (isPosixAsciiTable(node, parent)) continue;
     const scope = nodeScopes.get(node) ?? programScope;
     if (
       node.type === "Identifier" &&

@@ -258,20 +258,29 @@ it.each(["missing", "foreign-task", "foreign-model", "foreign-prompt", "foreign-
   } finally { f.host.dispose(); }
 });
 
-it.each([false, true, "wavespeed"] as const)("downloads one original output via the host without running the pipeline (%s)", async provider => {
+it.each(([false, true, "wavespeed"] as const).flatMap(provider =>
+  [false, true].map(downloadFailed => ({provider, downloadFailed})),
+))("downloads one original output via the host without running the pipeline (provider=$provider, failed=$downloadFailed)", async ({provider, downloadFailed}) => {
   const f = await fixture(provider);
   try {
     const signal = new AbortController().signal;
-    const polling = await f.bindings.transition({identity: f.binding.identity, expected_state:"submitted", next_state:"polling"});
-    await expect(f.host.downloadAcceptedMedia(f.snapshot, polling, signal)).rejects.toThrow();
+    await expect(f.host.downloadAcceptedMedia(f.snapshot, f.binding, signal)).rejects.toMatchObject({code:"CONFIG_INVALID"});
     expect(f.methods).toEqual([]);
-    await f.bindings.markDownloadFailed(polling);
-    const failed = await f.bindings.require(polling.identity);
-    const output = await f.host.downloadAcceptedMedia(f.snapshot, failed, signal);
+    const polling = await f.bindings.transition({identity: f.binding.identity, expected_state:"submitted", next_state:"polling"});
+    // A timed-out local waiter can leave a successful remote job in polling
+    // before any transfer was attempted. Use only the current receipt.
+    if (downloadFailed) {
+      await f.bindings.markDownloadFailed(polling);
+      await expect(f.host.downloadAcceptedMedia(f.snapshot, polling, signal)).rejects.toMatchObject({code:"CONFIG_INVALID"});
+      expect(f.methods).toEqual([]);
+    }
+    const current = await f.bindings.require(polling.identity);
+    expect(current.download_failed).toBe(downloadFailed ? true : undefined);
+    const output = await f.host.downloadAcceptedMedia(f.snapshot, current, signal);
     expect(output.artifact).toMatchObject({kind:"video", task_id:f.request.task_id});
     expect(f.methods).toEqual(["GET"]);
     f.clear();
-    await expect(f.host.downloadAcceptedMedia(f.snapshot, failed, signal)).rejects.toThrow();
+    await expect(f.host.downloadAcceptedMedia(f.snapshot, current, signal)).rejects.toMatchObject({code:"CONFIG_INVALID"});
     expect(f.methods).toEqual(["GET"]);
   } finally { f.host.dispose(); }
 });

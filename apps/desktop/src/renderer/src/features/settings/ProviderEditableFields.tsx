@@ -1,3 +1,4 @@
+import { ManagementInput, ManagementCheckbox } from "@onepix/dsh-integration/client";
 import { useId } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -51,14 +52,12 @@ export function ProviderEditableFields({
         const value = values[field.name];
         if (field.kind === "boolean") {
           return (
-            <label className="provider-checkbox" key={field.name}>
-              <input
-                checked={value === true}
-                onChange={(event) => onChange(field.name, event.currentTarget.checked)}
-                type="checkbox"
-              />
-              <span>{fieldLabel(field.name)}</span>
-            </label>
+            <ManagementCheckbox
+              key={field.name}
+              checked={value === true}
+              label={fieldLabel(field.name)}
+              onChange={checked => onChange(field.name, checked)}
+            />
           );
         }
         const selectOptions = field.kind === "enum" ? field.options
@@ -98,7 +97,7 @@ export function ProviderEditableFields({
         return (
           <label className="field-label" key={field.name}>
             <span id={labelId}>{fieldLabel(field.name)}</span>
-            <input
+            <ManagementInput
               aria-describedby={invalidInteger ? errorId : workspaceHint ? hintId : undefined}
               aria-invalid={invalidInteger || undefined}
               aria-labelledby={labelId}

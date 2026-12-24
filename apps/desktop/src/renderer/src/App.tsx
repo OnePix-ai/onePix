@@ -1,3 +1,4 @@
+import { ConfigurationNavigation } from "./features/projects/ConfigurationNavigation.js";
 import type { DraftMessageImage } from "./features/tasks/MessageImages.js";
 import { observeWorkspaceViewport } from "./features/workspace/observe-workspace-viewport.js";
 import type { ManagedReference, TaskId, TaskSessionId } from "@onepix/domain";
@@ -39,17 +40,14 @@ import { WorkspaceShell } from "./features/workspace/WorkspaceShell.js";
 import { WorkspaceTaskContextPanel } from
   "./features/workspace/WorkspaceTaskContextPanel.js";
 import {
-  clampWorkspacePanelWidths,
   initialWorkspaceState,
   reduceWorkspaceState,
-  WORKSPACE_PANEL_DEFAULTS,
-  workspacePanelWidthsFromSettings,
   type WorkspaceDestination,
-  type WorkspacePanel,
 } from "./features/workspace/workspace-state.js";
 import { LocaleProvider, useI18n } from "./localization/LocaleProvider.js";
+import { conversationPreferences } from "@onepix/contracts/settings";
 import { SettingsProvider, useSettings } from "./settings/SettingsProvider.js";
-import { ThemeProvider } from "./theme/ThemeProvider.js";
+import { ThemeProvider, useTheme } from "./theme/ThemeProvider.js";
 
 function Workbench(): React.JSX.Element {
   const api = window.onePix;
@@ -68,10 +66,10 @@ function Workbench(): React.JSX.Element {
     typeof taskSessionApi.subscribe === "function" &&
     typeof taskSessionApi.update === "function";
   const { t } = useI18n();
-  const settings = useSettings();
+  const { theme } = useTheme();
+  const chatFontSize = conversationPreferences(useSettings().snapshot).fontSize;
   const updates = useUpdateStatus(api.updates);
   const [health, setHealth] = useState<HealthState>("loading");
-  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
   const [workspace, dispatchWorkspace] = useReducer(
     reduceWorkspaceState,
     { viewportWidth: window.innerWidth },
@@ -142,52 +140,12 @@ function Workbench(): React.JSX.Element {
 
   useEffect(() => {
     return observeWorkspaceViewport((width) => {
-      setViewportWidth(width);
       dispatchWorkspace({
         type: "panels.viewport-resized",
         viewport_width: width,
       });
     });
   }, []);
-
-  useEffect(() => {
-    if (settings.state !== "ready") return;
-    dispatchWorkspace({
-      type: "panels.preferences-restored",
-      values: workspacePanelWidthsFromSettings(settings.snapshot),
-      viewport_width: viewportWidth,
-    });
-  }, [
-    settings.snapshot.workspace_context_width,
-    settings.snapshot.workspace_sidebar_width,
-    settings.state,
-    viewportWidth,
-  ]);
-
-  const persistPanelResize = useCallback((
-    panel: WorkspacePanel,
-    value: number,
-  ): void => {
-    const next = clampWorkspacePanelWidths(
-      { ...workspace.panelWidths, [panel]: value },
-      viewportWidth,
-      panel,
-    );
-    dispatchWorkspace({ panel, type: "panels.resize", value, viewport_width: viewportWidth });
-    void settings.patch({
-      workspace_context_width: next.context,
-      workspace_sidebar_width: next.sidebar,
-    });
-  }, [settings.patch, viewportWidth, workspace.panelWidths]);
-
-  const resetPanelWidths = useCallback((): void => {
-    const next = clampWorkspacePanelWidths(WORKSPACE_PANEL_DEFAULTS, viewportWidth);
-    dispatchWorkspace({ type: "panels.reset", viewport_width: viewportWidth });
-    void settings.patch({
-      workspace_context_width: next.context,
-      workspace_sidebar_width: next.sidebar,
-    });
-  }, [settings.patch, viewportWidth]);
 
   const workflowCatalogChanged = useCallback(() => {
     setWorkflowCatalogRevision((revision) => revision + 1);
@@ -343,7 +301,6 @@ function Workbench(): React.JSX.Element {
         type: "project.removed",
       })}
       onProjectsChanged={setProjects}
-      settingsUpdateBadge={settingsUpdateBadge}
       taskActivity={taskActivity}
     />
   );
@@ -441,7 +398,7 @@ function Workbench(): React.JSX.Element {
     if (workspace.viewport !== "wide") {
       dispatchWorkspace({ type: "drawer.open", drawer: "files" });
     } else if (workspace.contextCollapsed) {
-      dispatchWorkspace({ type: "context.expand", viewport_width: viewportWidth });
+      dispatchWorkspace({ type: "context.expand" });
     }
   };
 
@@ -677,43 +634,36 @@ function Workbench(): React.JSX.Element {
     ? t("workspace.context.openNamed", { name: contextLabel })
     : t("workspace.files.open");
 
-  const shell = (
+  return (
     <WorkspaceShell
       appLabel={t("app.label")}
       context={currentContext}
       contextCollapsed={workspace.contextCollapsed}
       contextLabel={contextLabel}
+      chatFontSize={chatFontSize}
+      headerLabel={workspace.destination.kind === "configuration" ? configurationLabel(workspace.destination.section,t) :
+        workspace.destination.kind === "task" ? selectedHistoryDetail?.summary.title ?? contextLabel :
+        activeTaskSessionDetail?.display_title ?? workspace.newTask.display_title ?? t("workspace.newTask")}
       contextOpenLabel={contextOpenLabel}
       drawer={workspace.drawer}
       main={currentSurfaces}
       onContextExpand={() => dispatchWorkspace({
         type: "context.expand",
-        viewport_width: viewportWidth,
       })}
       onDrawerClose={closeContext}
       onOpenContext={() => dispatchWorkspace({ drawer: "files", type: "drawer.open" })}
-      onOpenProjects={() => dispatchWorkspace({ drawer: "projects", type: "drawer.open" })}
-      onPanelReset={resetPanelWidths}
-      onPanelResize={(panel, value) => dispatchWorkspace({
-        panel,
-        type: "panels.resize",
-        value,
-        viewport_width: viewportWidth,
-      })}
-      onPanelResizeCommit={persistPanelResize}
-      panelResizeDisabled={settings.state !== "ready"}
-      panelWidths={workspace.panelWidths}
+      panel={workspace.destination.kind === "configuration" ? workspace.destination.section
+        : workspace.destination.kind === "task-session" || workspace.destination.kind === "new-task"
+        ? "conversation" : "history"}
+      navigationTarget={workspace.destination}
+      navigationFooter={<ConfigurationNavigation destination={workspace.destination}
+        onNavigate={navigate} settingsUpdateBadge={settingsUpdateBadge} />}
+      theme={theme}
+      overlay={<UpdateReminder updates={updates} />}
       sidebar={navigation}
       taskStatus={taskStatus}
       viewport={workspace.viewport}
-      viewportWidth={viewportWidth}
     />
-  );
-  return (
-    <>
-      {shell}
-      <UpdateReminder updates={updates} />
-    </>
   );
 }
 

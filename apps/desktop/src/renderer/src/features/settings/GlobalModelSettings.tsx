@@ -1,3 +1,4 @@
+import { ManagementAction, ManagementCheckbox } from "@onepix/dsh-integration/client";
 import { textOutputTokenAllowance } from "@onepix/model-ports";
 import { ReasoningModeSelect } from "./ReasoningModeSelect.js";
 import { usePlanningModelVerification } from "../../hooks/usePlanningModelVerification.js";
@@ -253,15 +254,14 @@ export function GlobalModelSettings({
           <p className="quiet-text">{t("providers.planningAutoVerifyNotice")}</p>
           <PlanningVerificationStatus status={verification.status} onRetry={verification.retry} disabled={saving} />
         </div>
-        <button
-          className="action-button"
+        <ManagementAction primary
           disabled={saving || profiles.length === 0}
           onClick={() => void save()}
           type="button"
         >
           <Save aria-hidden="true" size={17} />
           {t(saving ? "providers.globalModels.saving" : "providers.globalModels.save")}
-        </button>
+        </ManagementAction>
       </div>
       <div className="global-model-settings__grid">
         <ModelSelect
@@ -300,14 +300,12 @@ export function GlobalModelSettings({
           <p className="quiet-text">{t("agent.managedTools.notice")}</p>
           <div className="provider-managed-tools__choices">
             {availableManagedTools.map((tool) => (
-              <label key={tool}>
-                <input
-                  checked={selectedManagedTools.includes(tool)}
-                  onChange={() => toggleManagedTool(tool)}
-                  type="checkbox"
-                />
-                <span>{t(`agent.managedTools.${tool}`)}</span>
-              </label>
+              <ManagementCheckbox
+                key={tool}
+                checked={selectedManagedTools.includes(tool)}
+                onChange={() => toggleManagedTool(tool)}
+                label={t(`agent.managedTools.${tool}`)}
+              />
             ))}
           </div>
           <label className="field-label">

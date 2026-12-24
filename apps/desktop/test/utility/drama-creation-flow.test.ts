@@ -6,7 +6,7 @@ import {expect,it} from "vitest";
 import {PipelineRunner} from "@onepix/pipelines";
 import {FfmpegMediaExecutor} from "@onepix/media/node";
 import {dramaCreationFlowFixture} from "./drama-creation-flow-fixture.js";
-it.skipIf(!process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE||!process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT)("runs the real native single-episode recipe through original phase, composition and terminal stores",async()=>{
+it("runs the real native single-episode recipe through original phase, composition and terminal stores",async()=>{
  const retention={retainOnClose:false},f=await dramaCreationFlowFixture(undefined,retention);try{
   const runner=new PipelineRunner({terminalCapture:new DesktopPipelineTerminalOwner({root:f.root,tasksRoot:f.tasksRoot,tasks:f.tasks,workspaces:f.workspaces,checkpoints:f.checkpoints,artifacts:f.artifacts,creationAuthority:f.authority}),clock:f.clock,checkpointStore:f.checkpoints,requestHasher:{hash:async(value)=> (await import("../../../../packages/node-engine/src/internal/utility/short-drama/files.js")).productionDigest(value)},pipelineEventSink:{emit:async event=>{f.events.push({kind:"pipeline",event});}},traceSink:{emit:async()=>{}},sleeper:{sleep:async()=>{throw Error("No hidden retry");}}});
   const trace=resolve(f.h.root,"task-9-native-flow-boundaries.log"),drama=Object.fromEntries(Object.entries(f.created.services.drama).map(([name,method])=>[name,async(...args:unknown[])=>{await appendFile(trace,`${new Date().toISOString()} ${name} enter\n`);try{return await (method as (...values:unknown[])=>Promise<unknown>)(...args);}finally{await appendFile(trace,`${new Date().toISOString()} ${name} leave\n`);}}])) as unknown as ShortDramaPipelineServices["drama"];

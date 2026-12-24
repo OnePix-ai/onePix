@@ -141,40 +141,26 @@ describe("ReleaseHardening deterministic release inventory", () => {
     )).toBe(true);
   });
 
-  it("inventories the shipped Playwright bundle's dependencies with their bundle provenance", async () => {
-    const { sbom, notices_bytes } = await generateSupplyChainArtifacts(repositoryRoot);
-    const bundledIn = {
-      name: "onepix:bundled-in",
-      value: "pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js",
-    };
-    const vendors = sbom.components.filter((component) =>
-      Array.isArray(component.properties) && component.properties.some(({ name, value }) =>
-        name === bundledIn.name && value === bundledIn.value
-      )
-    );
-    expect(vendors).toHaveLength(80);
-    expect(vendors.filter(({ name }) => name === "cross-spawn").map(({ version }) => version))
-      .toEqual(["7.1.2"]);
-    expect(vendors).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        "bom-ref": "pkg:npm/%40modelcontextprotocol/sdk@1.32.0",
-        hashes: [],
-      }),
-    ]));
-    const websocketComponents = sbom.components.filter(({ name }) => name === "ws");
-    expect(websocketComponents).toHaveLength(2);
-    expect(websocketComponents).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        "bom-ref": "pkg:npm/ws@8.21.0",
-        hashes: [],
-        properties: [{ name: "onepix:kind", value: "npm-vendored" }, bundledIn],
-      }),
-      expect.objectContaining({
-        "bom-ref": "pkg:npm/ws@8.23.1",
-        properties: [{ name: "onepix:kind", value: "npm" }],
-      }),
-    ]));
-    expect(notices_bytes).toContain(`- Bundled in: ${bundledIn.value}`);
+  it("pins the DSH optional native packages across host platforms and includes their license notices", async () => {
+    const { components, notices_bytes } = await generateSupplyChainArtifacts(repositoryRoot);
+    for (const name of [
+      "sherpa-onnx-win-x64", "sherpa-onnx-darwin-arm64", "sherpa-onnx-darwin-x64",
+      "@koromix/koffi-win32-x64", "node-addon-require-builtin-darwin-arm64",
+    ]) {
+      expect(components.find(component => component.name === name)).toMatchObject({
+        integrity: expect.stringMatching(/^sha512-/),
+        metadata_origin: "reviewed-source-manifest",
+      });
+    }
+    expect(notices_bytes).toContain("Copyright (c) 2026 DeepSeek");
+    expect(notices_bytes).toContain("Copyright (c) 2021-present Shigma");
+  });
+
+  it("ships the native rasterizer and excludes browser automation dependencies", async () => {
+    const { sbom } = await generateSupplyChainArtifacts(repositoryRoot);
+    const ids = sbom.components.map(component => component["bom-ref"]);
+    expect(ids.some(id => /playwright(?:-core)?@/.test(id))).toBe(false);
+    expect(ids.some(id => /napi-rs\/canvas@/.test(id))).toBe(true);
   });
 
   it("excludes workspaces outside the desktop production dependency closure", async () => {
@@ -190,6 +176,8 @@ describe("ReleaseHardening deterministic release inventory", () => {
       withFileTypes: true,
     })).filter((entry) => entry.isDirectory());
     for (const directory of packageDirectories) {
+      const contents = await readdir(join(repositoryRoot, "packages", directory.name));
+      if (contents.every(name => name === "node_modules")) continue;
       const manifest = JSON.parse(await readFile(
         join(repositoryRoot, "packages", directory.name, "package.json"),
         "utf8",

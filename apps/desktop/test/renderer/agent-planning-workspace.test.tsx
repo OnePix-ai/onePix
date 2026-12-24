@@ -4,6 +4,7 @@ import { canonicalCreationValue } from "@onepix/application/canonical-creation-v
 import { schemaPlanningSelectionFixture } from "../../../../tests/support/configuration-cleanup-planning-fixtures.js";
 import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
+import { pasteDraft } from "./composer-input.js";
 
 import {
   agentActivitySnapshotViewSchema,
@@ -707,7 +708,7 @@ describe("Agent process disclosure", () => {
     render(<AgentProcessDisclosure snapshot={running} />);
 
     const toggle = screen.getByRole("button", { name: "Working · Plan generation" });
-    expect(toggle).toBeDefined();
+    expect(toggle.querySelector("[data-state=ongoing]")).not.toBeNull();
     expect(screen.getByRole("status").textContent).toContain("Working · Plan generation");
   });
 
@@ -885,6 +886,7 @@ describe("inline Agent planning workspace", () => {
     const common = { busy: false, capabilityCatalog: CAPABILITY_CATALOG, onApprove: vi.fn(), onReject: vi.fn(), onRevise: vi.fn() };
     const { container, rerender } = render(<AgentConversationTimeline {...common} turns={turns} />);
     const userMessage = screen.getByRole("article", { name: "You" });
+    expect(userMessage.closest("[data-row-key]")?.getAttribute("data-row-key")).toBe("timed-turn");
     const sentTime = userMessage.querySelector("time");
     expect(sentTime?.dateTime).toBe(NOW);
     expect(userMessage.lastElementChild).toBe(sentTime);
@@ -924,18 +926,17 @@ describe("inline Agent planning workspace", () => {
     expect(screen.getByRole("timer").textContent).toBe("Worked for 4s");
   });
 
-  it("plans through the saved send shortcut without an inline selector", async () => {
+  it("plans on Enter without an inline selector", async () => {
     const harness = createWorkspaceApi();
-    const settings = { ...settingsPort, get: async () => ({ chat_send_shortcut: "enter" }) };
-    renderUi(<SettingsProvider settings={settings}>
+    renderUi(<SettingsProvider settings={settingsPort}>
       <AgentPlanningWorkspace api={harness.api.agent} resourceApi={harness.api.taskResources} onExecutionStarted={() => undefined} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />
     </SettingsProvider>);
     const user = userEvent.setup();
     const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
     expect(screen.queryByText("Describe what you want to create")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Send shortcut" })).toBeNull();
-    expect(input.getAttribute("placeholder")).toBeTruthy();
-    await user.type(input, "Create a launch video.");
+    expect(input.getAttribute("aria-placeholder")).toBeTruthy();
+    await pasteDraft(input, "Create a launch video.");
     await user.keyboard("{Enter}");
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledOnce());
     expect(harness.agent.plan.mock.calls[0]![0].request.goal).toBe("Create a launch video.");
@@ -1300,7 +1301,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
@@ -1333,7 +1334,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
@@ -1479,7 +1480,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a process-visible video.",
     );
@@ -1517,7 +1518,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a fresh process-visible video.",
     );
@@ -1566,7 +1567,7 @@ describe("inline Agent planning workspace", () => {
       />,
     );
 
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
@@ -1609,7 +1610,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a launch video.",
     );
@@ -1664,7 +1665,7 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     expect(screen.queryByRole("button", { name: "Approve and run" })).toBeNull();
-    await user.type(goal, "Create a genuinely new video.");
+    await pasteDraft(goal, "Create a genuinely new video.");
     await user.click(screen.getByRole("button", { name: "Start" }));
 
     const conversation = await screen.findByRole("log", { name: "Agent conversation" });
@@ -1673,7 +1674,7 @@ describe("inline Agent planning workspace", () => {
     expect(conversation.textContent).not.toContain("Generate the script.");
   });
 
-  it("keeps context, Skills, and the compact Start control in one footer row", async () => {
+  it("keeps context, Skills, and the DSH primary action together in the composer", async () => {
     const harness = createWorkspaceApi();
     const user = userEvent.setup();
     render(
@@ -1701,8 +1702,9 @@ describe("inline Agent planning workspace", () => {
       .not.toBe(0);
     expect(addContext.closest(".agent-composer-toolbar"))
       .toBe(addSkill.closest(".agent-composer-toolbar"));
-    expect(addContext.closest(".agent-planning-actions"))
-      .toBe(start.closest(".agent-planning-actions"));
+    expect(addContext.closest(".agent-planning-actions")).not.toBeNull();
+    expect(start.closest("[data-composer-card]")).toBe(goal.closest("[data-composer-card]"));
+    expect(start.closest(".agent-composer")).toBe(addContext.closest(".agent-composer"));
     expect(start.textContent).toBe("");
     expect(screen.queryByRole("button", { name: "Create" })).toBeNull();
     expect(screen.queryByLabelText("Prompt suggestions")).toBeNull();
@@ -1751,7 +1753,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     const goal = await screen.findByRole("textbox", { name: "Describe what you want to create" });
-    await user.type(goal, "Create a concise launch video.");
+    await pasteDraft(goal, "Create a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Attach file" }));
     const removeAttachment = await screen.findByRole("button", { name: "Remove brief.md" });
     const modelSettings = screen.getByRole("button", { name: "Model settings" });
@@ -1781,7 +1783,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
@@ -1806,7 +1808,7 @@ describe("inline Agent planning workspace", () => {
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     expect(await screen.findByText("原技能选择已保留，请重新选择知识或技能参考。"))
       .toBeDefined();
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
@@ -1868,7 +1870,7 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     await waitFor(() => expect(manual.getAttribute("aria-checked")).toBe("false"));
-    await user.type(goal, "Plan a concise launch video.");
+    await pasteDraft(goal, "Plan a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
@@ -1920,7 +1922,7 @@ describe("inline Agent planning workspace", () => {
     const goal = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
-    await user.type(goal, "Plan without stale form preferences.");
+    await pasteDraft(goal, "Plan without stale form preferences.");
     await user.click(screen.getByRole("button", { name: "Start" }));
 
     await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledWith(
@@ -1957,7 +1959,7 @@ describe("inline Agent planning workspace", () => {
       const goal = await screen.findByRole("textbox", {
         name: "Describe what you want to create",
       });
-      await user.type(goal, `Plan from ${source} defaults.`);
+      await pasteDraft(goal, `Plan from ${source} defaults.`);
       await waitFor(() => expect(screen.getByRole("button", { name: "Start" }))
         .not.toHaveProperty("disabled", true));
       await user.click(screen.getByRole("button", { name: "Start" }));
@@ -1996,7 +1998,7 @@ describe("inline Agent planning workspace", () => {
     const goal = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
-    await user.type(goal, "Create a concise launch video.");
+    await pasteDraft(goal, "Create a concise launch video.");
     await user.click(screen.getByRole("button", { name: "Add context" }));
     const attachments = await screen.findByRole("group", { name: "Added context" });
     expect(within(attachments).getByText("brief.md")).toBeDefined();
@@ -2088,7 +2090,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a deterministic launch series.",
     );
@@ -2119,7 +2121,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create two batch videos.",
     );
@@ -2447,7 +2449,7 @@ describe("inline Agent planning workspace", () => {
     expect(screen.queryByRole("group", {
       name: "Provider-managed Harness tools",
     })).toBeNull();
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Research and plan a concise launch video.",
     );
@@ -2496,7 +2498,7 @@ describe("inline Agent planning workspace", () => {
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
     await user.click(await screen.findByRole("button", { name: "Model settings" }));
     const planning = screen.getByRole("combobox", { name: /Planning/ });
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
@@ -2584,7 +2586,7 @@ describe("inline Agent planning workspace", () => {
     const speech = screen.getByRole("combobox", { name: "Speech" });
     const speechOption = within(speech).getByRole("option", { name: "Speech model" });
     await user.selectOptions(speech, speechOption.getAttribute("value")!);
-    await user.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a concise launch video.",
     );
@@ -2634,7 +2636,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",
     );
@@ -2668,7 +2670,7 @@ describe("inline Agent planning workspace", () => {
     );
 
     await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
-    await user.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a short product video.",
     );
@@ -2701,9 +2703,9 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     const exactGoal = "你".repeat(Math.floor(MAX_AGENT_GOAL_BYTES / 3)) + "a";
-    fireEvent.change(goal, { target: { value: exactGoal } });
+    await pasteDraft(goal, exactGoal);
 
-    expect((goal as HTMLTextAreaElement).value).toBe(exactGoal);
+    expect(goal.textContent).toBe(exactGoal);
     expect(goal.getAttribute("aria-describedby")).toBeNull();
     expect(screen.queryByText(/bytes$/iu)).toBeNull();
     expect(screen.queryByText("Goal is too long")).toBeNull();
@@ -2726,9 +2728,9 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     const oversizedGoal = "你".repeat(Math.floor(MAX_AGENT_GOAL_BYTES / 3)) + "ab";
-    fireEvent.change(goal, { target: { value: oversizedGoal } });
+    await pasteDraft(goal, oversizedGoal);
 
-    expect((goal as HTMLTextAreaElement).value).toBe(oversizedGoal);
+    expect(goal.textContent).toBe(oversizedGoal);
     expect(screen.getByText("Goal is too long").getAttribute("role")).toBe("alert");
     expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
   });
@@ -2749,9 +2751,9 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     const whitespaceOverflow = `${" ".repeat(MAX_AGENT_GOAL_BYTES)}goal`;
-    fireEvent.change(goal, { target: { value: whitespaceOverflow } });
+    await pasteDraft(goal, whitespaceOverflow);
 
-    expect((goal as HTMLTextAreaElement).value).toBe(whitespaceOverflow);
+    expect(goal.textContent).toBe(whitespaceOverflow);
     expect(screen.getByText("Goal is too long")).toBeDefined();
     expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", true);
   });
@@ -2773,7 +2775,7 @@ describe("inline Agent planning workspace", () => {
       name: "Describe what you want to create",
     });
     const rawGoal = "  Create a concise launch video.  ";
-    fireEvent.change(goal, { target: { value: rawGoal } });
+    await pasteDraft(goal, rawGoal);
     await user.click(screen.getByRole("button", { name: "Start" }));
 
     expect(harness.agent.plan).toHaveBeenCalledWith(expect.objectContaining({
@@ -2814,15 +2816,14 @@ it("known original provider refusal reveals the existing Start action for an exp
   const user = userEvent.setup();
   await user.click(screen.getByRole("switch", { name: "Manual parameters" }));
   const goal = await screen.findByRole("textbox", { name: "Describe what you want to create" });
-  await user.type(goal, "Create the original film.");
+  await pasteDraft(goal, "Create the original film.");
   await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
   await user.click(screen.getByRole("button", { name: "Start" }));
   await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledTimes(1));
   await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
   expect(screen.queryByRole("button", { name: "Stop" })).toBeNull();
   // Corrected settings are represented by current readonly availability; retry submits the same goal under a new ID.
-  await user.clear(goal);
-  await user.type(goal, "Create the original film.");
+  expect(goal.textContent).toBe("Create the original film.");
   await user.click(screen.getByRole("button", { name: "Start" }));
   await waitFor(() => expect(harness.agent.plan).toHaveBeenCalledTimes(2));
   expect(harness.agent.plan.mock.calls[0]![0].planning?.plan_operation_id)

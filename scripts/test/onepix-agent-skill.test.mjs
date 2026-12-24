@@ -113,7 +113,7 @@ test("uses the onePix source installation from a separately installed skill", as
   await cp(skillDirectory, installed, { recursive: true });
   const result = run(["--repo", repo, "capabilities"], {
     entry: join(installed, "scripts", "onepix.mjs"),
-    env: { ONEPIX_CHROMIUM: process.execPath },
+    env: { ONEPIX_CHROMIUM: "/this/browser/does/not/exist" },
   });
 
   assert.equal(result.status, 0, result.stderr);
@@ -126,7 +126,6 @@ test("uses the onePix source installation from a separately installed skill", as
     repositoryRoot: repo,
     documentRuntimeRoot: join(repo, "apps", "desktop", "out", "document-runtime"),
     executionMode: "development",
-    render: { executablePath: process.execPath, assetsRoot: join(repo, "packages", "node-engine", "dist", "render-host") },
   });
 });
 
@@ -149,19 +148,19 @@ test("source queries stay in Node even when a compiled desktop is available", { 
   ]);
 
   const args = ["--repo", repo, "capabilities"];
-  const options = { env: { ONEPIX_CHROMIUM: process.execPath } };
+  const options = { env: { ONEPIX_CHROMIUM: "/this/browser/does/not/exist" } };
   const result = run(args, options);
   assert.equal(result.status, 0, result.stderr || result.stdout);
   const { value } = JSON.parse(result.stdout);
   assert.equal(value.host.onePixRoot, dataRoot);
   assert.equal(value.host.documentRuntimeRoot, join(appRoot, "out", "document-runtime"));
-  assert.equal(value.host.render.assetsRoot, join(repo, "packages", "node-engine", "dist", "render-host"));
+  assert.equal(value.host.render, undefined);
   assert.equal(value.credentialsReceived, false);
 
   await rm(executable);
   const fallback = run(args, options);
   assert.equal(fallback.status, 0, fallback.stderr || fallback.stdout);
-  assert.equal(JSON.parse(fallback.stdout).value.host.render.assetsRoot, join(repo, "packages", "node-engine", "dist", "render-host"));
+  assert.equal(JSON.parse(fallback.stdout).value.host.render, undefined);
 });
 
 test("defaults to the same home data root as Desktop", async (t) => {
@@ -207,7 +206,7 @@ for (const mode of ["development", "packaged"]) {
     await writeFile(join(installed, "runtime.json"), JSON.stringify({
       schema_version: 1, mode, executable, arguments: flags,
       onePixRoot: dataRoot,
-      repositoryRoot: repo, resourcesRoot: repo, nativeFsGuardResourcesRoot: repo, documentRuntimeRoot: repo, renderAssetsRoot: join(runtime, "render-host"),
+      repositoryRoot: repo, resourcesRoot: repo, nativeFsGuardResourcesRoot: repo, documentRuntimeRoot: join(repo, "document-runtime"),
     }));
     const entry = join(installed, "scripts", "onepix.mjs");
     const options = { entry, env: { CODEX_SANDBOX: "seatbelt" } };

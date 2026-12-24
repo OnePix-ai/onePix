@@ -4,7 +4,7 @@ import {createRequire} from "node:module";
 import {mkdir,readFile,writeFile} from "node:fs/promises";
 import {join,resolve} from "node:path";
 import {test,expect} from "@playwright/test";
-import {build} from "vite";
+import { buildDocumentRuntime } from "../../apps/desktop/src/build/document-runtime.js";
 import {PNG} from "pngjs";
 import {FfmpegRuntimeResolver} from "@onepix/media/node";
 import {bundleElectronFixture} from "../support/electron-fixture-launch.js";
@@ -15,7 +15,7 @@ test("renders constant-content admitted creation frames with two exact packaged 
  const main=info.outputPath("main.cjs"),host=info.outputPath("host"),managed=info.outputPath("managed"),output=info.outputPath("output");
  await mkdir(managed,{recursive:true});await mkdir(output,{recursive:true});
  await bundleElectronFixture({entryPath:join(root,"tests/visual/fixtures/template-visual-electron-main.ts"),outputPath:main});
- await build({configFile:false,logLevel:"silent",base:"./",root:join(root,"apps/desktop/src/render-window"),build:{outDir:host,emptyOutDir:true,assetsDir:".",cssCodeSplit:false,rollupOptions:{input:join(root,"apps/desktop/src/render-window/index.html"),output:{entryFileNames:"host.js",chunkFileNames:"[name].js",assetFileNames:asset=>asset.names.some(name=>name.endsWith(".css"))?"host.css":"[name][extname]"}}}});
+ await buildDocumentRuntime(host);
  const resultFile=join(output,"result.json"),electron=createRequire(import.meta.url)("electron") as string;
  const argv=["--force-color-profile=srgb",main,resultFile,host,join(root,"resources"),output];
  await writeFile(info.outputPath("original-launch.json"),JSON.stringify({executable:electron,argv,timeout_ms:240000},null,2));

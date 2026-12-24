@@ -15,6 +15,7 @@ import { defaultRenderStyleIntent, defaultRenderStyleSpec, defaultTaskCreationDr
 import { describeResource, skillResourceBodySchema } from "@onepix/library-management";
 import { resourceDescriptor } from "./task-resource-fixtures.js";
 import { agentCurrentSessionValueSchema, taskResourceResultSchema, taskSessionDetailViewSchema, taskSessionPageViewSchema } from "@onepix/contracts";
+import { dragWorkspacePanel, openWorkspaceProjects, workspaceColumns } from "../../../tests/support/workspace-frame.js";
 import { createTranslate } from "../src/renderer/src/localization/core.js";
 
 const projectRequire = createRequire(import.meta.url);
@@ -60,7 +61,7 @@ const historyFinalVideoPath = "/__onepix-test/history-final.mp4";
 const longProviderModelId = `model_${"x".repeat(120)}`;
 const viewports = [
   { height: 844, layout: "compact", width: 390 },
-  { height: 900, layout: "compact", width: 759 },
+  { height: 900, layout: "compact", width: 767 },
   { height: 800, layout: "medium", width: 900 },
   { height: 800, layout: "wide", width: 1280 },
 ] as const;
@@ -385,13 +386,8 @@ async function navigateCentralSurface(
   newTaskLabel = "New task",
 ): Promise<void> {
   const { page } = runtime;
-  const compact = width < 760;
-  if (compact) {
-    await page.setViewportSize({ height, width: 800 });
-    await page.evaluate(() => window.dispatchEvent(new Event("resize")));
-    await expect.poll(() => page.locator("main").getAttribute("data-layout"))
-      .toBe("medium");
-  }
+  const compact = width < 768;
+  await openWorkspaceProjects(page);
   if (target === "History task") {
     await page.getByRole("button", { name: "More actions for Current launch reel" }).click();
     await page.getByRole("menuitem", { exact: true, name: "View result" }).click();
@@ -500,6 +496,7 @@ async function localizedLayoutGeometry(
 }> {
   return page.evaluate((width) => {
     const visible = (element: HTMLElement): boolean => {
+      if (element.closest("[inert], [hidden]")) return false;
       const style = getComputedStyle(element);
       const rect = element.getBoundingClientRect();
       return style.display !== "none" && style.visibility !== "hidden" &&
@@ -638,14 +635,16 @@ describe("onePix renderer Electron layout fixture", () => {
         const composer = document.querySelector<HTMLElement>(
           ".new-task-workspace .agent-composer",
         )!;
-        const content = composer.closest<HTMLElement>(".band-content")!;
+        // The embedded conversation reserves space for its own scrollbar.
+        // Measure the writable column rather than the outer workbench.
+        const content = composer.closest<HTMLElement>("[data-conversation-scroll]")!;
         const composerBox = composer.getBoundingClientRect();
-        const contentBox = content.getBoundingClientRect();
+        const left = content.getBoundingClientRect().left + content.clientLeft;
         return {
           documentOverflows:
             document.documentElement.scrollWidth > document.documentElement.clientWidth,
-          leftInset: composerBox.left - contentBox.left,
-          rightInset: contentBox.right - composerBox.right,
+          leftInset: composerBox.left - left,
+          rightInset: left + content.clientWidth - composerBox.right,
           width: composerBox.width,
         };
       });
@@ -665,19 +664,23 @@ describe("onePix renderer Electron layout fixture", () => {
       runtime = await launchRuntime(900, 600, true, conversationLayoutDetail(), true);
       const { page } = runtime;
       if (surface === "new task") await navigateCentralSurface(runtime, "New task", 900, 600);
-      else await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
-      const textarea = page.locator(".agent-composer textarea");
+      else {
+        await openWorkspaceProjects(page);
+        await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
+      }
+      const textarea = page.locator(".agent-composer .conversation-draft-editor");
       await textarea.scrollIntoViewIfNeeded();
-      for (const [theme, color] of [["light", "rgb(216, 223, 220)"], ["dark", "rgb(53, 64, 61)"]] as const) {
+      for (const [theme, color] of [["light", "rgba(0, 0, 0, 0.12)"], ["dark", "rgba(255, 255, 255, 0.16)"]] as const) {
         await page.emulateMedia({ colorScheme: theme });
         await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
         const border = await textarea.evaluate(input => {
           const style = getComputedStyle(input);
+          const frame = getComputedStyle(input.closest(".agent-composer")!);
           return {
             focused: document.activeElement === input,
-            width: style.borderTopWidth,
-            style: style.borderTopStyle,
-            color: style.borderTopColor,
+            width: frame.borderTopWidth,
+            style: frame.borderTopStyle,
+            color: frame.borderTopColor,
             height: input.getBoundingClientRect().height,
             writingHeight: input.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom),
             lineHeight: parseFloat(style.lineHeight),
@@ -726,6 +729,7 @@ describe("onePix renderer Electron layout fixture", () => {
         const { page } = runtime;
         page.setDefaultTimeout(5_000);
         await page.emulateMedia({ colorScheme: theme });
+        await openWorkspaceProjects(page);
         await page.getByRole("button", { exact: true, name: detail.display_title }).click();
         await page.setViewportSize({ width, height });
         await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
@@ -742,7 +746,7 @@ describe("onePix renderer Electron layout fixture", () => {
         const geometry = await tray.evaluate(element => {
           const composer = element.closest(".agent-composer")!;
           const trayRect = element.getBoundingClientRect();
-          const inputRect = composer.querySelector("textarea")!.getBoundingClientRect();
+          const inputRect = composer.querySelector(".conversation-draft-editor")!.getBoundingClientRect();
           const modelRect = composer.querySelector(".agent-model-settings")!.getBoundingClientRect();
           const samples = new Map<string | undefined, HTMLElement>();
           for (const chip of element.querySelectorAll<HTMLElement>(".agent-composer-attachment")) {
@@ -815,10 +819,11 @@ describe("onePix renderer Electron layout fixture", () => {
       const detail = { ...conversationLayoutDetail(), kind: "manual", phase: "idle", manual_draft: defaultTaskCreationDraft("script") };
       runtime = await launchRuntime(900, 600, true, detail, true);
       const { page } = runtime;
+      await openWorkspaceProjects(page);
       await page.getByRole("button", { exact: true, name: detail.display_title }).click();
       await page.getByRole("button", { exact: true, name: "Edit and generate again" }).click();
       await page.getByRole("switch", { exact: true, name: "Manual parameters" }).click();
-      const textarea = page.locator(".new-task-workspace .task-session-composer textarea");
+      const textarea = page.locator(".new-task-workspace .task-session-composer .conversation-draft-editor");
       await textarea.waitFor();
       expect(await textarea.evaluate(input => input.getBoundingClientRect().height)).toBe(64);
     } finally {
@@ -846,6 +851,7 @@ describe("onePix renderer Electron layout fixture", () => {
       runtime = await launchRuntime(1280, 800, true, detail, true);
       const { page } = runtime;
       if (existing) {
+        await openWorkspaceProjects(page);
         await page.getByRole("button", {exact: true, name: detail.display_title}).click();
         if (manual) await page.getByRole("button", {exact: true, name: "Edit and generate again"}).click();
       } else {
@@ -914,68 +920,37 @@ describe("onePix renderer Electron layout fixture", () => {
       const { page } = runtime;
       if (surface === "new task") await navigateCentralSurface(runtime, "New task", width, 500);
       else {
+        await openWorkspaceProjects(page);
         await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
         await page.setViewportSize({ width, height: 500 });
       }
       await page.getByRole("button", { exact: true, name: "Model settings" }).click();
       const lastModel = page.getByRole("combobox", { exact: true, name: "Transcription" });
-      // Verification feedback can make the summary taller than the composer
-      // viewport. Scroll an actual model field into view before targeting it.
-      const pointer = await page.locator(".agent-composer__body").evaluate(body => {
-        const model = body.querySelector<HTMLElement>(".agent-model-settings")!;
-        const fields = model.querySelector<HTMLElement>(".agent-model-settings__fields")!;
-        fields.scrollTop = 0;
-        body.scrollTop += fields.getBoundingClientRect().top - body.getBoundingClientRect().top;
-        const panel = fields.getBoundingClientRect();
-        const viewport = body.getBoundingClientRect();
-        const top = Math.max(viewport.top, panel.top), bottom = Math.min(viewport.bottom, panel.bottom);
-        const x = panel.left + panel.width / 2, y = Math.min(top + 8, (top + bottom) / 2);
-        return {x, y, scrollTop: body.scrollTop + fields.scrollTop,
-          fieldsVisible: bottom > top, wheelHitsFields: fields.contains(document.elementFromPoint(x, y))};
-      });
-      expect(pointer.fieldsVisible).toBe(true);
-      expect(pointer.wheelHitsFields).toBe(true);
-      await page.mouse.move(pointer.x, pointer.y);
-      await page.mouse.wheel(0, 10_000);
-      await expect.poll(() => page.locator(".agent-composer__body").evaluate(body => {
-        const fields = body.querySelector<HTMLElement>(".agent-model-settings__fields")!;
-        return body.scrollTop + fields.scrollTop;
-      })).toBeGreaterThan(pointer.scrollTop);
-      const geometry = await page.evaluate(() => {
-        const composer = document.querySelector<HTMLElement>(".agent-composer")!;
-        const body = composer.querySelector<HTMLElement>(".agent-composer__body")!;
-        const fields = composer.querySelector<HTMLElement>(".agent-model-settings__fields")!;
-        const model = composer.querySelector<HTMLElement>(".agent-model-settings")!;
-        const last = fields.querySelector<HTMLElement>("label:last-child select")!;
-        const footer = composer.querySelector<HTMLElement>(".agent-planning-actions")!;
-        const atCenter = (element: HTMLElement) => {
-          const rect = element.getBoundingClientRect();
-          return element.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2));
-        };
+      const dialog = page.getByRole("dialog", { name: "Model settings" });
+      await dialog.waitFor();
+      const footer = page.locator(".agent-planning-actions");
+      const geometry = await dialog.evaluate(panel => {
+        const box = panel.getBoundingClientRect();
         return {
-          ancestors: [composer, body, model, fields].map(element => ({ className: element.className, height: element.clientHeight, scrollHeight: element.scrollHeight, scrollTop: element.scrollTop, top: element.getBoundingClientRect().top, bottom: element.getBoundingClientRect().bottom })),
-          lastModelHeight: last.getBoundingClientRect().height,
-          lastModelReachable: atCenter(last) && [composer, body, model, fields].every(element => {
-            const outer = element.getBoundingClientRect();
-            const inner = last.getBoundingClientRect();
-            return inner.top >= outer.top && inner.bottom <= outer.bottom;
-          }),
-          footerReachable: atCenter(footer),
-          footerInViewport: footer.getBoundingClientRect().bottom <= innerHeight,
-          modelFieldsOverflow: fields.scrollWidth > fields.clientWidth,
-          composerOverflow: composer.scrollWidth > composer.clientWidth,
-          documentOverflow: document.documentElement.scrollWidth > document.documentElement.clientWidth,
+          inViewport: box.left >= 0 && box.right <= innerWidth && box.top >= 0 && box.bottom <= innerHeight,
+          scrolls: panel.scrollHeight > panel.clientHeight,
+          overflows: panel.scrollWidth > panel.clientWidth + 1,
+          nested: panel.closest(".agent-composer__body") !== null,
         };
       });
-      expect(geometry.lastModelReachable, JSON.stringify(geometry)).toBe(true);
-      expect(geometry.lastModelHeight).toBe(38);
-      expect(geometry.footerReachable).toBe(true);
-      expect(geometry.footerInViewport).toBe(true);
-      expect(geometry.modelFieldsOverflow).toBe(false);
-      expect(geometry.composerOverflow).toBe(false);
-      expect(geometry.documentOverflow).toBe(false);
+      expect(geometry).toMatchObject({ inViewport:true, overflows:false, nested:false });
+      if(width===390)expect(geometry.scrolls).toBe(true);
+      await lastModel.scrollIntoViewIfNeeded();
+      expect(await lastModel.evaluate(model => {
+        const box = model.getBoundingClientRect();
+        return model.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+      })).toBe(true);
+      expect(await footer.evaluate(item => item.getBoundingClientRect().bottom <= innerHeight)).toBe(true);
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await lastModel.focus();
       expect(await lastModel.evaluate(model => document.activeElement === model)).toBe(true);
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({state:"hidden"});
     } finally {
       await closeRuntime(runtime);
     }
@@ -998,38 +973,22 @@ describe("onePix renderer Electron layout fixture", () => {
       }
       const t = createTranslate(locale);
       await navigateCentralSurface(runtime, "New task", width, 900, t("workspace.newTask"));
-      const research = page.getByRole("checkbox", { name: t("research.allow") });
-      await expect.poll(() => research.isVisible()).toBe(true);
-      expect(await research.isChecked()).toBe(true);
-      const researchBox = (await research.boundingBox())!;
-      expect(researchBox.width).toBeLessThanOrEqual(18);
-      if (width === 1_920) {
-        const mode = (await page.getByRole("combobox", { name: t("creation.mode") }).boundingBox())!;
-        const toolbar=page.locator(".agent-composer-toolbar");
-        expect(await toolbar.getByRole("combobox",{name:t("creation.mode")}).count()).toBe(1);
-        const context=(await toolbar.getByRole("button",{name:t("agent.action.addContext")}).boundingBox())!;
-        const toolbarBox=(await toolbar.boundingBox())!,researchChoice=(await research.locator("..").boundingBox())!;
-        expect(mode.x).toBeGreaterThanOrEqual(toolbarBox.x);
-        expect(mode.x+mode.width).toBeLessThanOrEqual(toolbarBox.x+toolbarBox.width);
-        expect(mode.x+mode.width).toBeLessThanOrEqual(researchChoice.x);
-        expect(researchChoice.x+researchChoice.width).toBeLessThanOrEqual(context.x);
-        expect(Math.abs(mode.y-researchChoice.y)).toBeLessThanOrEqual(1);
-        expect(Math.abs(mode.y-context.y)).toBeLessThanOrEqual(1);
-        expect(mode.height).toBe(38);
-        expect((await research.locator("..").boundingBox())!.height).toBe(38);
-        expect(researchBox.x).toBeLessThan(context.x);
-
-      }
+      const tools = page.locator(".agent-composer-toolbar--compact");
+      await tools.waitFor();
+      expect(await tools.getByRole("combobox",{name:t("creation.mode")}).count()).toBe(0);
+      expect(await page.getByRole("checkbox",{name:t("research.allow")}).count()).toBe(0);
+      const plus = tools.getByRole("button",{name:t("agent.action.addAttachments")});
+      const permission = tools.getByRole("combobox",{name:t("conversation.current")});
+      const plusBox = (await plus.boundingBox())!, permissionBox = (await permission.boundingBox())!;
+      expect(plusBox.x + plusBox.width).toBeLessThanOrEqual(permissionBox.x);
+      expect(Math.abs(plusBox.y - permissionBox.y)).toBeLessThanOrEqual(2);
       if (process.env.ONEPIX_LAYOUT_SCREENSHOTS === "true") {
         await page.locator("main").screenshot({ path: join(tmpdir(), `onepix-creation-${locale}-${width}.png`) });
       }
       const composer = page.locator(".new-agent-task-composer");
       expect(await composer.getByRole("spinbutton").count()).toBe(0);
-      expect(await composer.getByRole("checkbox").count()).toBe(1);
-      await research.uncheck();
-      await research.check();
-      expect(await composer.getByRole("spinbutton").count()).toBe(0);
-      expect(await overlappingRects(page, [".new-agent-task-composer .field-label", ".creation-checkbox"])).toEqual([]);
+      expect(await composer.getByRole("checkbox").count()).toBe(0);
+      expect(await overlappingRects(page, [".new-agent-task-composer .conversation-draft-editor", ".composer-add-button", ".conversation-submit"])).toEqual([]);
       expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth)).toBe(false);
 
       await page.getByRole("switch", { name: t("agent.mode.manualToggle") }).click();
@@ -1193,7 +1152,7 @@ describe("onePix renderer Electron layout fixture", () => {
           name: "OpenAI-compatible Text",
         }).click();
         expect(await page.locator("[data-provider-settings]").count()).toBe(1);
-        expect(await page.locator("[role=dialog]").count()).toBe(0);
+        expect(await page.getByRole("dialog").count()).toBe(0);
         expect(
           await page.evaluate(() =>
             document.documentElement.scrollWidth === document.documentElement.clientWidth
@@ -1225,19 +1184,23 @@ describe("onePix renderer Electron layout fixture", () => {
         const agentComposerGeometry = await page.evaluate(() => {
           const footer = document.querySelector<HTMLElement>(".agent-planning-actions");
           const toolbar = document.querySelector<HTMLElement>(".agent-composer-toolbar");
+          // This fixture intentionally omits taskSession. The desktop session
+          // toolbar and its popover are exercised in the durable cases below.
           const context = document.querySelector<HTMLElement>(
             '.agent-attachment-button[title="Add context"]',
           );
           const skill = document.querySelector<HTMLElement>(
             '.agent-attachment-button[title="Add skill"]',
           );
-          const run = document.querySelector<HTMLElement>(".agent-run-control");
+          const run = document.querySelector<HTMLElement>(".agent-composer .conversation-submit");
           const runRect = run?.getBoundingClientRect();
           return {
             controlsShareFooter: footer !== null && toolbar !== null &&
               context !== null && skill !== null && run !== null &&
               footer.contains(toolbar) && toolbar.contains(context) &&
-              toolbar.contains(skill) && footer.contains(run),
+              toolbar.contains(skill) && footer.closest(".agent-composer")?.contains(run) === true &&
+              Math.abs(footer.getBoundingClientRect().bottom - run.getBoundingClientRect().bottom) <= 1 &&
+              (footer.closest(".agent-composer")?.getBoundingClientRect().right ?? 0) - run.getBoundingClientRect().right >= 10,
             documentOverflow:
               document.documentElement.scrollWidth >
                 document.documentElement.clientWidth,
@@ -1490,7 +1453,7 @@ describe("onePix renderer Electron layout fixture", () => {
             ...document.querySelectorAll("button, input, select, textarea"),
           ];
           const zeroGeometry = required
-            .filter((element) => element?.closest("details:not([open])") === null)
+            .filter((element) => element?.closest("details:not([open]), [inert], [hidden]") === null)
             .map((element) => ({ box: box(element), name: element?.getAttribute("aria-label") ?? element?.textContent?.trim() ?? "missing" }))
             .filter(({ box: value }) => value === undefined || value.width <= 0 || value.height <= 0)
             .map(({ name }) => name);
@@ -1516,12 +1479,13 @@ describe("onePix renderer Electron layout fixture", () => {
             apiKeys: Object.keys(window.onePix).sort(),
             bodyWidth: document.body.clientWidth,
             bodyText: document.body.innerText,
+            mainText: main?.innerText,
             clipped,
             columns: {
               center: box(document.querySelector(".workspace-center")),
               context: box(document.querySelector(".workspace-context")),
-              layout: box(document.querySelector(".workspace-layout")),
-              sidebar: box(document.querySelector(".workspace-sidebar")),
+              layout: box(document.querySelector(".workspace-root")),
+              sidebar: box(document.querySelector('[data-slot="sidebar"] > :first-child')),
               taskStatus: box(document.querySelector(".workspace-task-status")),
             },
             contentWidth: contentBox?.width ?? 0,
@@ -1593,9 +1557,9 @@ describe("onePix renderer Electron layout fixture", () => {
         if (layout === "compact") {
           expect(geometry.main?.width).toBe(geometry.bodyWidth);
         } else if (layout === "medium") {
-          expect(geometry.main?.width).toBe(geometry.bodyWidth - 220);
+          expect(geometry.main?.width).toBe(geometry.bodyWidth - 280);
         } else {
-          expect(geometry.main?.width).toBe(geometry.bodyWidth - 480);
+          expect(geometry.main?.width).toBe(geometry.bodyWidth - 280 - 328);
         }
         expect(geometry.main?.width).toBeLessThanOrEqual(
           geometry.viewportWidth,
@@ -1650,7 +1614,9 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(geometry.clipped).toEqual([]);
         expect(geometry.outOfViewport).toEqual([]);
         expect(geometry.overlapNames).toEqual([]);
-        expect(geometry.bodyText).not.toContain("onePix / 一素");
+        // The frame owns the brand. Don't duplicate its header in the editor.
+        expect(geometry.bodyText.split("onePix / 一素")).toHaveLength(2);
+        expect(geometry.mainText).not.toContain("onePix / 一素");
         expect(geometry.bodyText).not.toMatch(/\/canonical|provider-secret/);
         expect(taskGeometry.bodyText).toContain(longAction);
         expect(taskGeometry.documentOverflow).toBe(false);
@@ -1705,7 +1671,7 @@ describe("onePix renderer Electron layout fixture", () => {
     45_000,
   );
 
-  it("keeps project rename inside one 184px sidebar row", async () => {
+  it("keeps project rename inside one row at the minimum sidebar width", async () => {
     let runtime: LayoutRuntime | undefined;
     try {
       runtime = await launchRuntime(1280, 800);
@@ -1716,12 +1682,8 @@ describe("onePix renderer Electron layout fixture", () => {
       await createDialog.getByRole("button", { name: "Create and open" }).click();
       await page.getByRole("button", { name: "More actions for Spring launch" }).waitFor();
 
-      const sidebarResize = page.getByRole("separator", {
-        name: "Resize project sidebar",
-      });
-      await sidebarResize.focus();
-      await sidebarResize.press("Home");
-      expect(await sidebarResize.getAttribute("aria-valuenow")).toBe("184");
+      await dragWorkspacePanel(page, "sidebar", -100);
+      await expect.poll(async () => (await workspaceColumns(page)).sidebar).toBe(264);
       const baseRowHeight = await page.locator("[data-project-id] > .project-row")
         .evaluate((row) =>
         row.getBoundingClientRect().height
@@ -1749,7 +1711,8 @@ describe("onePix renderer Electron layout fixture", () => {
         };
       });
 
-      expect(geometry.sidebarWidth).toBeCloseTo(184, 0);
+      expect(geometry.sidebarWidth).toBeGreaterThan(0);
+      expect(geometry.sidebarWidth).toBeLessThanOrEqual(264);
       expect(baseRowHeight).toBeLessThanOrEqual(34);
       expect(geometry.rowHeight).toBeLessThanOrEqual(34);
       expect(geometry.inputWidth).toBeGreaterThan(0);
@@ -1765,10 +1728,11 @@ describe("onePix renderer Electron layout fixture", () => {
     try {
       runtime = await launchRuntime(390, 844);
       const { page } = runtime;
-      await page.getByRole("button", { name: "Open projects" }).click();
+      await openWorkspaceProjects(page);
       await page.getByRole("button", { name: "Create folder project" }).click();
       await page.getByRole("dialog", { name: "Create folder project" }).waitFor();
       await page.getByRole("textbox", { name: "Project name" }).waitFor();
+      await page.screenshot({path:join(tmpdir(),"onepix-project-dialog.png")});
 
       const geometry = await page.evaluate(() => {
         const dialog = document.querySelector<HTMLDialogElement>(".compact-dialog")!;
@@ -1834,12 +1798,12 @@ describe("onePix renderer Electron layout fixture", () => {
     try {
       runtime = await launchRuntime(390, 844);
       const { page } = runtime;
-      await page.getByRole("button", { name: "Open projects" }).click();
+      await openWorkspaceProjects(page);
       await page.getByRole("button", { name: "Create folder project" }).click();
       await page.getByRole("dialog", { name: "Create folder project" })
         .getByRole("button", { name: "Create and open" }).click();
 
-      await page.getByRole("button", { name: "Open projects" }).click();
+      await openWorkspaceProjects(page);
       await page.getByRole("button", { exact: true, name: "Knowledge" }).click();
       await page.locator("[data-testid=library-workbench]").waitFor();
       const libraryGeometry = await page.locator("[data-testid=library-workbench]")
@@ -1879,7 +1843,7 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(libraryGeometry.ordinaryControlHeights.every(height => Math.abs(height - 38) < 0.5)).toBe(true);
       expect(libraryGeometry.paginationButtonsCompact).toBe(true);
 
-      await page.getByRole("button", { name: "Open projects" }).click();
+      await openWorkspaceProjects(page);
       await page.getByRole("button", { exact: true, name: "Skill library" }).click();
       await page.getByRole("heading", { exact: true, name: "Skill library" }).waitFor();
       await page.getByRole("button", { name: "Select brand-tone" }).click();
@@ -1908,7 +1872,7 @@ describe("onePix renderer Electron layout fixture", () => {
     try {
       runtime = await launchRuntime(390, 844);
       const { page } = runtime;
-      await page.getByRole("button", { name: "Open projects" }).click();
+      await openWorkspaceProjects(page);
       await page.getByRole("button", { exact: true, name: "Assets" }).click();
       await page.getByRole("tab", { exact: true, name: "Styles" }).click();
       const workbench = page.getByTestId("render-style-workbench");
@@ -1916,17 +1880,27 @@ describe("onePix renderer Electron layout fixture", () => {
       await workbench.getByRole("table", { name: "Style catalog" }).waitFor();
       await workbench.getByRole("button", { name: "Select Editorial" }).waitFor();
 
-      const tabs = await page.getByRole("tablist", { name: "Asset categories" }).evaluate((group) =>
+      const categories = page.getByRole("tablist", { name: "Asset categories" });
+      const tabs = await categories.evaluate((group) =>
         [...group.querySelectorAll<HTMLButtonElement>('[role="tab"]')].map(tab => {
           const { left, right, width, height } = tab.getBoundingClientRect();
-          return { left, right, width, height, selectedOutline: getComputedStyle(tab).boxShadow !== "none" };
+          return { left, right, width, height, selected: tab.getAttribute("aria-selected") };
         })
       );
       expect(tabs).toHaveLength(2);
-      expect(tabs.map(tab => tab.height)).toEqual([32, 32]);
+      expect(tabs.map(tab => tab.height)).toEqual([30, 30]);
       expect(tabs[0]!.width).toBe(tabs[1]!.width);
       expect(tabs[0]!.right).toBe(tabs[1]!.left);
-      expect(tabs.map(tab => tab.selectedOutline)).toEqual([false, true]);
+      expect(tabs.map(tab => tab.selected)).toEqual(["false", "true"]);
+      // The shared control slides one marker under the active tab.
+      await expect.poll(() => categories.evaluate(group => {
+        const marker = group.querySelector<HTMLElement>(':scope > [aria-hidden="true"]');
+        const tab = group.querySelector('[role="tab"][aria-selected="true"]');
+        if (!marker || !tab) return false;
+        const rect = marker.getBoundingClientRect(), target = tab.getBoundingClientRect();
+        return rect.height > 0 && getComputedStyle(marker).backgroundColor !== "rgba(0, 0, 0, 0)" &&
+          Math.abs(rect.left - target.left) < 1 && Math.abs(rect.right - target.right) < 1;
+      })).toBe(true);
 
       const workbenchGeometry = await workbench.evaluate((surface) => {
         const owner = surface.getBoundingClientRect();
@@ -1954,7 +1928,7 @@ describe("onePix renderer Electron layout fixture", () => {
           tableCanScroll: scroll.scrollWidth>scroll.clientWidth,
           lastActionReachable,
           centerDetails: surface.querySelectorAll(".typed-resource-editor").length,
-          toolbarControlHeights: [...surface.querySelectorAll<HTMLElement>(".render-style-toolbar input, .render-style-toolbar select, .render-style-toolbar button")].map(control => control.getBoundingClientRect().height),
+          toolbarControlHeights: [...surface.querySelectorAll<HTMLElement>(".render-style-toolbar .management-search, .render-style-toolbar select, .render-style-heading button")].map(control => control.getBoundingClientRect().height),
           paginationButtonsCompact: [...surface.querySelectorAll<HTMLElement>(".library-pagination button")].every(control => control.getBoundingClientRect().width < owner.width / 2),
         };
       });
@@ -1966,7 +1940,7 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(workbenchGeometry.lastActionReachable).toBe(true);
       expect(workbenchGeometry.centerDetails).toBe(0);
       expect(await workbench.getByRole("combobox", {name:"Asset type"}).inputValue()).toBe("all");
-      expect(workbenchGeometry.toolbarControlHeights).toHaveLength(5);
+      expect(workbenchGeometry.toolbarControlHeights).toHaveLength(6);
       expect(workbenchGeometry.toolbarControlHeights.every(height => Math.abs(height - 38) < 0.5)).toBe(true);
       expect(await page.locator(".material-scope-filter select").evaluate(control => control.getBoundingClientRect().height)).toBe(38);
       expect(await page.getByRole("combobox", { name: "Scope", exact: true }).inputValue()).toBe("all");
@@ -2134,6 +2108,7 @@ describe("onePix renderer Electron layout fixture", () => {
       page.setDefaultTimeout(5_000);
       await navigateCentralSurface(runtime,"New task",width,800);
       if(width===1280)await page.getByRole("searchbox",{name:"Search files and folders"}).waitFor();
+      await page.getByRole("button",{name:"Add attachments",exact:true}).click();
       await page.getByRole("button",{name:"Add context",exact:true}).click();
       const popup=page.getByRole("dialog",{name:"Files and directories"});
       await popup.getByRole("searchbox",{name:"Search files and folders"}).waitFor();
@@ -2171,6 +2146,7 @@ describe("onePix renderer Electron layout fixture", () => {
       runtime = await launchRuntime(1280, 1100, withOutput, detail);
       const { page } = runtime;
       if (withOutput) {
+        await openWorkspaceProjects(page);
         await page.getByRole("button", { exact: true, name: "Conversation layout fixture" }).click();
         await page.getByRole("separator", { name: "Resize files and generated output" }).waitFor();
       }
@@ -2222,114 +2198,380 @@ describe("onePix renderer Electron layout fixture", () => {
     }
   }, 20_000);
 
-  it("keeps both wide workspace separators keyboard-operable without consuming the 640px center", async () => {
+  it("fits Chinese workspace pages between both rails and inside a phone-width drawer", async () => {
+    const runtime = await launchRuntime(1550, 940, true, undefined, true);
+    const { page } = runtime;
+    const wide = {width: 1550, height: 940};
+    const capture = async (surface: string, settingsSection?: string) => {
+      for (const size of [wide, {width: 1190, height: 780}, {width: 390, height: 790}]) {
+        await page.setViewportSize(size);
+        if (settingsSection) {
+          await page.locator(`.settings-navigation [aria-controls="settings-${settingsSection}"]`).click();
+          await expect.poll(async () => {
+            const bounds = await page.locator("#settings-"+settingsSection).boundingBox();
+            return bounds !== null && bounds.y >= 0 && bounds.y <= size.height-40;
+          }).toBe(true);
+        }
+        await page.waitForTimeout(360);
+        const main = page.locator(".workspace-main");
+        await main.waitFor();
+        await page.screenshot({path:join(tmpdir(),`onepix-audit-${surface}-${size.width}.png`)});
+        const overrun = await main.evaluate(element => element.scrollWidth - element.clientWidth);
+        expect.soft(overrun, `${surface} at ${size.width}`).toBeLessThanOrEqual(1);
+        if (surface === "create" || surface === "manual") {
+          const title = await main.locator("#tasks-heading").boundingBox();
+          const toggle = await main.locator(".creation-mode-switch").boundingBox();
+          expect.soft(Math.abs(title!.y + title!.height/2 - toggle!.y - toggle!.height/2)).toBeLessThan(3);
+          expect.soft(toggle!.height).toBeGreaterThanOrEqual(34);
+        }
+        if (surface === "materials") {
+          expect.soft(await main.getByRole("alert").count()).toBe(0);
+          expect.soft(await main.locator(".material-table tbody tr").count()).toBeGreaterThan(0);
+        }
+        const list = surface === "skills" ? ".library-list-region"
+          : surface === "styles" ? ".render-style-table-scroll"
+          : surface === "materials" ? ".material-table-scroll" : null;
+        if (list && size.width >= 1190) {
+          const area = main.locator(list);
+          expect.soft(await area.evaluate(node=>node.scrollWidth-node.clientWidth), surface).toBeLessThanOrEqual(1);
+          expect.soft(await area.locator("th").evaluateAll(headers=>headers.every(node=>node.scrollWidth <= node.clientWidth + 1)), surface).toBe(true);
+          if (surface === "styles") {
+            expect.soft(await area.locator("td:last-child button").first().evaluate(node=>
+              node.getBoundingClientRect().right <= node.parentElement!.getBoundingClientRect().right)).toBe(true);
+          }
+        }
+      }
+      await page.setViewportSize(wide);
+      await page.waitForTimeout(360);
+    };
+    const navigate = async (name: string) => {
+      await openWorkspaceProjects(page);
+      await page.getByTestId("configuration-nav").getByRole("button", {name, exact:true}).click();
+    };
+    try {
+      await page.evaluate(() => {document.documentElement.dataset.platform = "darwin";});
+      await navigate("Settings");
+      await page.getByRole("combobox", { name: "Interface language" }).selectOption("zh-CN");
+      await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
+      await capture("settings");
+      for (const section of ["models","plugins","presets","taskLimits","search"]) {
+        await capture("settings-" + section, section);
+      }
+      await navigate("资产");
+      await page.getByRole("tab", {name:"素材",exact:true}).waitFor();
+      await capture("materials");
+      await page.getByRole("tab", {name:"样式",exact:true}).click();
+      await capture("styles");
+      await navigate("知识");
+      await capture("knowledge");
+      await navigate("技能");
+      await capture("skills");
+      await navigateCentralSurface(runtime, "New task", wide.width, wide.height, "新任务");
+      await page.locator(".new-agent-task-composer").waitFor();
+      await capture("create");
+      await page.locator(".creation-mode-switch").click();
+      await capture("manual");
+      const modes = page.locator(".source-type-control button");
+      const surfaces = ["script","assets","avatar","motion","transfer","batch","manifest"];
+      for (let i = 1; i < await modes.count(); i++) {
+        await modes.nth(i).click();
+        await capture("manual-" + surfaces[i]);
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 120_000);
+
+  it("keeps permission, dictation and file controls reachable in the Chinese composer", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1560, 940, true, undefined, true);
+      const { page } = runtime;
+      await page.evaluate(() => { document.documentElement.dataset.platform = "darwin"; });
+      await page.setViewportSize({ width: 1550, height: 940 });
+      await navigateCentralSurface(runtime, "Settings", 1550, 940);
+      await page.getByRole("combobox", { name: "Interface language" }).selectOption("zh-CN");
+      await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
+      const t = createTranslate("zh-CN");
+      await navigateCentralSurface(runtime, "New task", 1550, 940, t("workspace.newTask"));
+      const composer = page.locator(".new-agent-task-composer");
+      const permission = composer.getByRole("combobox", { name: t("conversation.current") });
+      const mic = composer.getByRole("button", { name: t("conversation.voiceInput") });
+      const plus = composer.getByRole("button", { name: t("agent.action.addAttachments") });
+      const models = composer.getByRole("button", { name: t("agent.modelSettings.label") });
+      await permission.waitFor();
+      await mic.waitFor();
+      await expect.poll(() => permission.isEnabled()).toBe(true);
+      expect(await mic.isEnabled()).toBe(true);
+      await permission.selectOption("auto");
+      for (const width of [1550, 900, 390]) {
+        await page.setViewportSize({ width, height: width < 900 ? 810 : 940 });
+        await expect.poll(async () => (await composer.boundingBox())!.width).toBeLessThan(width);
+        await page.screenshot({path:join(tmpdir(),`onepix-frame-composer-zh-${width}.png`)});
+        const panel = (await composer.boundingBox())!;
+        let edge=panel.x;
+        const mid=(await permission.boundingBox())!;
+        for (const item of [plus, permission, models, mic, composer.locator(".conversation-submit")]) {
+          const box = (await item.boundingBox())!;
+          expect(box.x).toBeGreaterThanOrEqual(edge);
+          edge = box.x + box.width;
+          expect(Math.abs(box.y + box.height / 2 - mid.y - mid.height / 2)).toBeLessThan(2);
+          expect(box.x + box.width).toBeLessThanOrEqual(panel.x + panel.width + 1);
+        }
+        expect(await permission.inputValue()).toBe("auto");
+        for (const [key, trigger] of [["attachments",plus],["models",models]] as const) {
+          await trigger.click();
+          const popup=page.locator(".composer-popover--"+key);
+          await popup.waitFor();
+          const rect=(await popup.boundingBox())!;
+          expect(rect.x).toBeGreaterThanOrEqual(0);
+          expect(rect.y).toBeGreaterThanOrEqual(0);
+          expect(rect.x+rect.width).toBeLessThanOrEqual(width);
+          expect(await popup.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
+          if(key==="attachments")expect(await popup.getByRole("button").count()).toBe(5);
+          await page.screenshot({path:join(tmpdir(), "onepix-frame-"+key+"-zh-"+width+".png")});
+          await page.keyboard.press("Escape");
+          await popup.waitFor({state:"hidden"});
+        }
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 45_000);
+
+  it("keeps settings groups, skill columns and native macOS controls reachable on resize", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1560, 960);
+      const { page } = runtime;
+      // This standalone fixture uses its own preload. Simulate hiddenInset's
+      // platform marker before resizing the frame, without changing OS settings.
+      await page.evaluate(() => { document.documentElement.dataset.platform = "darwin"; });
+      await page.setViewportSize({ width: 1550, height: 940 });
+      await expect.poll(async () =>
+        (await page.locator("[data-window-drag] [data-sidebar-toggle]").first().boundingBox())?.y ?? Infinity,
+      ).toBeLessThan(24);
+      await page.screenshot({path:join(tmpdir(),"onepix-frame-desktop.png")});
+      await page.getByTestId("configuration-nav").getByRole("button", { exact: true, name: "Skill library" }).click();
+      const table = page.getByRole("table", { name: "Skill list" });
+      await table.getByRole("button", {name: /brand-tone/}).waitFor();
+      expect(await table.getByRole("columnheader").count()).toBe(6);
+      await page.screenshot({path:join(tmpdir(),"onepix-frame-skills.png")});
+      await navigateCentralSurface(runtime, "Settings", 1550, 940);
+      const controls = page.locator(".settings-navigation");
+      const general = page.locator('[data-preference="general"]');
+      const expectVisibleGroup = async (id: string) => {
+        // Scroll uses a smooth transition. Check the destination rather than
+        // capturing the active nav highlight before its controls are visible.
+        const group = page.locator('[data-preference="' + id + '"]');
+        await expect.poll(async () => {
+          const bounds = await group.boundingBox();
+          return bounds !== null && bounds.y >= 46 && bounds.y < 230;
+        }).toBe(true);
+      };
+      await general.waitFor();
+      await page.screenshot({path:join(tmpdir(),"onepix-frame-settings.png")});
+      const list = (await controls.boundingBox())!;
+      expect(list.x + list.width).toBeLessThanOrEqual((await general.boundingBox())!.x);
+      await page.getByRole("button", {name: "Collapse sidebar"}).click();
+      const opener = page.locator("[data-sidebar-opener]");
+      await opener.waitFor();
+      await expect.poll(async () => (await workspaceColumns(page)).sidebar).toBe(0);
+      const box = (await opener.boundingBox())!;
+      expect(box.x).toBeGreaterThan(70);
+      expect(box.x + box.width).toBeLessThanOrEqual((await page.locator(".workspace-titlebar__title").boundingBox())!.x);
+      for (const width of [900, 390]) {
+        await page.setViewportSize({ width, height: 780 });
+        await controls.getByRole("button").first().click();
+        await expectVisibleGroup("general");
+        await page.screenshot({path:join(tmpdir(),`onepix-frame-settings-${width}.png`)});
+        const body = (await general.boundingBox())!;
+        expect(body.x).toBeGreaterThanOrEqual(0);
+        expect(body.x + body.width).toBeLessThanOrEqual(width);
+        expect(await page.locator(".workspace-main").evaluate(e => e.scrollWidth <= e.clientWidth + 1)).toBe(true);
+        await controls.getByRole("button").nth(2).click();
+        await expect.poll(() => controls.getByRole("button").nth(2).getAttribute("aria-current")).toBe("location");
+        await expectVisibleGroup("plugins");
+        await page.screenshot({path:join(tmpdir(),`onepix-frame-plugins-${width}.png`)});
+      }
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 45_000);
+
+  it("keeps file controls off the work surface and centers the collapsed settings menu", async () => {
     let runtime: LayoutRuntime | undefined;
     try {
       runtime = await launchRuntime(1280, 800);
-      await runtime.page.getByRole("button", { name: "Collapse file panel" }).click();
-      expect(await runtime.page.evaluate(() => ({
-        contextPresent: document.querySelector(".workspace-context") !== null,
-        contextWidth: document.querySelector(".workspace-context-rail")
-          ?.getBoundingClientRect().width,
-        layoutWidth: getComputedStyle(
-          document.querySelector<HTMLElement>(".workspace-layout")!,
-        ).getPropertyValue("--workspace-context-column-width").trim(),
-        separatorCount: document.querySelectorAll('[role="separator"]').length,
-      }))).toEqual({
-        contextPresent: false,
-        contextWidth: 40,
-        layoutWidth: "40px",
-        separatorCount: 1,
-      });
-      await runtime.page.getByRole("button", { name: "Expand context panel" }).click();
-      expect(await runtime.page.evaluate(() => {
-        const layout = document.querySelector<HTMLElement>(".workspace-layout")!;
-        const sidebarBox = document.querySelector(".workspace-sidebar")!.getBoundingClientRect();
-        const centerBox = document.querySelector(".workspace-center")!.getBoundingClientRect();
-        const contextBox = document.querySelector(".workspace-context")!.getBoundingClientRect();
-        const layoutBox = layout.getBoundingClientRect();
-        return {
-          contextWidth: contextBox.width,
-          fullHeight: [sidebarBox, centerBox, contextBox].every((box) =>
-            box.top === layoutBox.top && box.bottom === layoutBox.bottom
-          ),
-          layoutWidth: getComputedStyle(layout)
-            .getPropertyValue("--workspace-context-column-width").trim(),
-          separatorCount: document.querySelectorAll('[role="separator"]').length,
-        };
-      })).toEqual({
-        contextWidth: 260,
-        fullHeight: true,
-        layoutWidth: "260px",
-        separatorCount: 2,
-      });
-      const sidebar = runtime.page.getByRole("separator", {
-        name: "Resize project sidebar",
-      });
-      const context = runtime.page.getByRole("separator", {
-        name: "Resize context panel",
-      });
-      await sidebar.focus();
-      await sidebar.press("Shift+ArrowRight");
-      await context.focus();
-      await context.press("Shift+ArrowLeft");
-      expect(await sidebar.getAttribute("aria-valuenow")).toBe("252");
-      expect(await context.getAttribute("aria-valuenow")).toBe("292");
-      expect(await runtime.page.evaluate(() => ({
-        center: document.querySelector("main")?.getBoundingClientRect().width ?? 0,
-        overflows: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-      }))).toEqual({ center: 736, overflows: false });
-      await context.focus();
-      await context.press("End");
-      await sidebar.focus();
-      await sidebar.press("End");
-      await context.focus();
-      await context.press("Home");
-      expect(await sidebar.getAttribute("aria-valuenow")).toBe("360");
-      expect(await context.getAttribute("aria-valuenow")).toBe("278");
-      expect(await runtime.page.evaluate(() => {
-        const sidebarWidth = Number(document.querySelector(
-          "[aria-label='Resize project sidebar']",
-        )?.getAttribute("aria-valuenow"));
-        const contextWidth = Number(document.querySelector(
-          "[aria-label='Resize context panel']",
-        )?.getAttribute("aria-valuenow"));
-        return {
-          centralBudget: innerWidth - sidebarWidth - contextWidth - 2,
-          centerAtLeastMinimum:
-            (document.querySelector("main")?.getBoundingClientRect().width ?? 0) >= 640,
-          overflows: document.documentElement.scrollWidth > document.documentElement.clientWidth,
-        };
-      })).toEqual({ centralBudget: 640, centerAtLeastMinimum: true, overflows: false });
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Collapse file panel" }).click();
+      const open = page.getByRole("button", { name: "Expand context panel" });
+      const box = (await open.boundingBox())!;
+      expect(box.y + box.height).toBeLessThanOrEqual((await page.locator(".workspace-main").boundingBox())!.y);
+      await page.getByRole("button", { name: "Collapse sidebar" }).click();
+      if (await page.evaluate(() => document.documentElement.dataset.platform === "darwin")) {
+        // DSH hides the rail on macOS. The reopen control must clear the traffic lights.
+        const opener = (await page.locator("[data-sidebar-opener]").boundingBox())!;
+        expect(opener.x).toBeGreaterThan(70);
+        expect(opener.x + opener.width).toBeLessThanOrEqual((await page.locator(".workspace-titlebar__title").boundingBox())!.x);
+      } else {
+        const rail = page.locator('.studio-navigation[data-collapsed="true"]');
+        await rail.locator(".configuration-toggle").click();
+        await rail.locator(".configuration-more").click();
+        const menu = rail.getByRole("menu");
+        const settings = menu.getByRole("menuitem", { name: "Settings" });
+        await settings.focus();
+        const bounds = (await menu.boundingBox())!;
+        const icon = (await settings.locator("svg").boundingBox())!;
+        expect(Math.abs(icon.x + icon.width / 2 - bounds.x - bounds.width / 2)).toBeLessThan(1);
+        expect((await settings.boundingBox())!.width).toBeLessThan(bounds.width);
+      }
     } finally {
       await closeRuntime(runtime);
     }
   }, 20_000);
 
-  it.each([{width:390,height:500},{width:390,height:600},{width:900,height:800},{width:1280,height:800}])("keeps the real task conversation compact and anchored at $width x $height",async({width,height})=>{
+  it("collapses and restores the file panel and bounds both drags to preserve the task area", async () => {
+    let runtime: LayoutRuntime | undefined;
+    try {
+      runtime = await launchRuntime(1280, 800);
+      const { page } = runtime;
+      await page.getByRole("button", { name: "Collapse file panel" }).click();
+      await expect.poll(() => workspaceColumns(page))
+        .toEqual({ sidebar: 280, center: 1000, rightbar: 0, overflow: false });
+      expect(await page.locator('.workspace-context, [data-side="rightbar"]').count()).toBe(0);
+      await page.getByRole("button", { name: "Expand context panel" }).click();
+      await expect.poll(() => workspaceColumns(page))
+        .toEqual({ sidebar: 280, center: 672, rightbar: 328, overflow: false });
+      expect(await page.evaluate(() => {
+        const root = document.querySelector(".workspace-root")!.getBoundingClientRect();
+        return ['[data-slot="sidebar"] > :first-child', ".workspace-center", ".workspace-context"]
+          .every(selector => {
+            const box = document.querySelector(selector)!.getBoundingClientRect();
+            return box.top === root.top && box.bottom === root.bottom;
+          });
+      })).toBe(true);
+
+      await dragWorkspacePanel(page, "rightbar", 100);
+      await dragWorkspacePanel(page, "sidebar", 200);
+      await expect.poll(() => workspaceColumns(page))
+        .toEqual({ sidebar: 420, center: 560, rightbar: 300, overflow: false });
+      await dragWorkspacePanel(page, "rightbar", -400);
+      await expect.poll(() => workspaceColumns(page))
+        .toEqual({ sidebar: 420, center: 400, rightbar: 460, overflow: false });
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it("opens the task trace in the header without leaving the current conversation position", async () => {
+    const detail = {
+      ...conversationLayoutDetail(),
+      display_title: "城市探险记 · 五集版 · 第01集完整版 · 480p",
+      output_owner_task_id: "task_0123456789abcdef01234567",
+    };
+    const runtime = await launchRuntime(1550, 900, true, detail, true);
+    try {
+      const { page } = runtime;
+      page.setDefaultTimeout(5_000);
+      await page.emulateMedia({ colorScheme: "dark" });
+      await navigateCentralSurface(runtime, "Settings", 1550, 900);
+      await page.getByRole("combobox", { name: "Interface language" }).selectOption("zh-CN");
+      await expect.poll(() => page.evaluate(() => document.documentElement.lang)).toBe("zh-CN");
+      await openWorkspaceProjects(page);
+      await page.getByRole("button", { name: detail.display_title, exact: true }).click();
+      const header = page.locator(".task-session-header");
+      const trace = header.getByRole("button", { name: "轨迹", exact: true });
+      const log = page.getByRole("log");
+      await log.getByText("Reply 39", { exact: true }).waitFor();
+      await header.screenshot({ path: join(tmpdir(), "onepix-conversation-header-zh.png") });
+      const position = await log.evaluate(node => {
+        node.scrollTop = (node.scrollHeight - node.clientHeight) / 2;
+        return node.scrollTop;
+      });
+      expect(position).toBeGreaterThan(0);
+      await trace.click();
+      const dialog = page.getByRole("dialog", { name: "调用轨迹" });
+      await dialog.waitFor();
+      await page.keyboard.press("Escape");
+      await dialog.waitFor({ state: "detached" });
+      expect(await trace.evaluate(node => node === document.activeElement)).toBe(true);
+      expect(await log.evaluate(node => node.scrollTop)).toBe(position);
+    } finally {
+      await closeRuntime(runtime);
+    }
+  }, 20_000);
+
+  it.each([
+    {width:390,height:500,withOutput:true}, {width:390,height:600,withOutput:false},
+    {width:900,height:800,withOutput:false}, {width:1280,height:800,withOutput:true},
+  ])("keeps the real task conversation compact and anchored at $width x $height",async({width,height,withOutput})=>{
     let runtime:LayoutRuntime|undefined;
     const id=`task_session_${"c".repeat(26)}`;
     const conversation=Array.from({length:40},(_,sequence)=>({schema_version:1,task_session_id:id,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,sequence,timestamp:"2026-09-02T00:00:00Z",payload:sequence%2===0?{type:"user.message",message:`Feedback ${sequence}`}:{type:"assistant.reply",message:`Reply ${sequence}`,decision:"continue",rolling_summary:"Summary",rolling_summary_revision:sequence}}));
     const detail={schema_version:1,task_session_id:id,display_title:"Conversation layout fixture",kind:"agent",phase:"conversing",revision:1,output_policy:"global",created_at:"2026-09-02T00:00:00Z",updated_at:"2026-09-02T00:00:00Z",agent_attempt_ids:[],conversation,runs:[],agent_composition:{schema_version:2,source_selections:{knowledge:[],skills:[]}},creation:{schema_version:2,task_session_id:id,creation_id:"layout_work",aggregate_revision:1,document_revision:1,current_stage:"brief",current_mode:"interactive",phase:"working",recoverable_status:{code:"ready_to_continue",label:"Ready to continue"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}}};
     try {
-      runtime=await launchRuntime(Math.max(800,width),height,true,detail);
+      const task = withOutput ? { ...detail, output_owner_task_id: "task_0123456789abcdef01234567" } : detail;
+      runtime=await launchRuntime(Math.max(800,width),height,true,task,true);
       const {page}=runtime;
+      await openWorkspaceProjects(page);
       await page.getByRole("button",{exact:true,name:"Conversation layout fixture"}).click();
       await page.locator(".task-session-route--agent").waitFor();
       await page.setViewportSize({width,height});
+      if (width < 768) {
+        // The workspace and DSH react to resize independently. Measure only
+        // after the expanded project rail has given the full width to chat.
+        await expect.poll(() => page.locator("main").getAttribute("data-layout")).toBe("compact");
+        await expect.poll(() => workspaceColumns(page))
+          .toEqual({ sidebar: 0, center: width, rightbar: 0, overflow: false });
+        const opener = await page.locator("[data-sidebar-opener]").boundingBox();
+        const caption = await page.locator(".system-band .section-kicker").boundingBox();
+        expect(opener).not.toBeNull();
+        expect(caption).not.toBeNull();
+        expect(caption!.y).toBeGreaterThanOrEqual(opener!.y + opener!.height);
+      }
       const geometry=()=>page.evaluate(()=>{
         const route=document.querySelector<HTMLElement>(".task-session-route--agent")!;
         const composer=route.querySelector<HTMLElement>(".task-session-composer")!;
         const timeline=route.querySelector<HTMLElement>(".task-session-timeline")!;
-        const input=composer.querySelector("textarea")!;
+        const input=composer.querySelector(".conversation-draft-editor")!;
         const main=route.closest("main")!;
-        return {mainHeight:main.clientHeight,mainScrollHeight:main.scrollHeight,mainPadding:getComputedStyle(main).padding,routeHeight:route.getBoundingClientRect().height,routeTop:route.getBoundingClientRect().top,mainTop:main.getBoundingClientRect().top,children:[...main.children].map(child=>({class:child.className,height:child.getBoundingClientRect().height,top:child.getBoundingClientRect().top})),mainGap:main.getBoundingClientRect().bottom-composer.getBoundingClientRect().bottom,bottomGap:route.getBoundingClientRect().bottom-composer.getBoundingClientRect().bottom,composerHeight:composer.getBoundingClientRect().height,timelineHeight:timeline.clientHeight,timelineScrolls:timeline.scrollHeight>timeline.clientHeight,mainScrolls:main.scrollHeight>main.clientHeight+1,inputHeight:input.getBoundingClientRect().height,inputFont:getComputedStyle(input).fontSize,bodyFont:getComputedStyle(document.body).fontSize,titleFont:getComputedStyle(route.querySelector("h2")!).fontSize,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth,bodyScrolls:composer.querySelector(".agent-composer__body")!.scrollHeight>composer.querySelector(".agent-composer__body")!.clientHeight};
+        const metrics=route.querySelector<HTMLElement>(".conversation-metrics")!.getBoundingClientRect();
+        return {mainHeight:main.clientHeight,mainScrollHeight:main.scrollHeight,mainPadding:getComputedStyle(main).padding,routeHeight:route.getBoundingClientRect().height,routeTop:route.getBoundingClientRect().top,mainTop:main.getBoundingClientRect().top,children:[...main.children].map(child=>({class:child.className,height:child.getBoundingClientRect().height,top:child.getBoundingClientRect().top})),mainGap:main.getBoundingClientRect().bottom-metrics.bottom,bottomGap:route.getBoundingClientRect().bottom-metrics.bottom,metricsGap:metrics.top-composer.getBoundingClientRect().bottom,metricsHeight:metrics.height,composerHeight:composer.getBoundingClientRect().height,timelineHeight:timeline.clientHeight,timelineScrolls:timeline.scrollHeight>timeline.clientHeight,mainScrolls:main.scrollHeight>main.clientHeight+1,inputHeight:input.getBoundingClientRect().height,inputFont:getComputedStyle(input).fontSize,bodyFont:getComputedStyle(document.body).fontSize,titleFont:getComputedStyle(route.querySelector("h2")!).fontSize,overflow:document.documentElement.scrollWidth>document.documentElement.clientWidth,bodyScrolls:composer.querySelector(".agent-composer__body")!.scrollHeight>composer.querySelector(".agent-composer__body")!.clientHeight};
       });
       const compact=await geometry();
+      const lastActions = await page.locator(".conversation-turn-actions").last().boundingBox();
+      const inputBox = await page.locator(".task-session-composer").boundingBox();
+      expect(inputBox!.y - lastActions!.y - lastActions!.height).toBeGreaterThanOrEqual(6);
+      expect(await page.locator(".conversation-metrics").evaluate(node=>getComputedStyle(node).display)).toBe("flex");
+      const header = page.locator(".task-session-header");
+      const trace = header.getByRole("button", { name: "Trace", exact: true });
+      const phaseBox = (await header.locator(".task-session-phase").boundingBox())!;
+      const traceBox = (await trace.boundingBox())!;
+      expect(traceBox.height).toBeGreaterThanOrEqual(30);
+      expect(traceBox.y).toBeGreaterThanOrEqual(phaseBox.y + phaseBox.height);
+      expect(traceBox.x + traceBox.width).toBeCloseTo(phaseBox.x + phaseBox.width, 0);
+      if (withOutput) {
+        const idBox = await header.locator(".copyable-task-id").boundingBox();
+        expect(idBox!.x + idBox!.width).toBeLessThan(traceBox.x);
+        expect(idBox!.y + idBox!.height / 2).toBeCloseTo(traceBox.y + traceBox.height / 2, 0);
+      }
       console.log("conversation geometry",width,height,compact);
-      expect(compact.bottomGap).toBe(12);expect(compact.mainGap).toBe(12);expect(compact.inputHeight).toBe(64);expect(compact.composerHeight).toBeLessThan(320);expect(compact.timelineHeight).toBeGreaterThanOrEqual(120);expect(compact.timelineScrolls).toBe(true);expect(compact.mainScrolls).toBe(false);expect(compact.overflow).toBe(false);expect(compact.inputFont).toBe("13px");expect(compact.bodyFont).toBe("13px");expect(compact.titleFont).toBe("15px");
+      expect(compact.metricsGap).toBe(6);
+      expect(compact.metricsHeight).toBeGreaterThanOrEqual(18);
+      expect(compact.bottomGap).toBe(12);
+      expect(compact.mainGap).toBe(12);
+      expect(compact.inputHeight).toBe(64);
+      expect(compact.composerHeight).toBeLessThan(320);
+      expect(compact.timelineHeight).toBeGreaterThanOrEqual(120);
+      expect(compact.timelineScrolls).toBe(true);
+      expect(compact.mainScrolls).toBe(false);
+      expect(compact.overflow).toBe(false);
+      expect(compact.inputFont).toBe("15px");
+      expect(compact.bodyFont).toBe("13px");
+      expect(compact.titleFont).toBe("15px");
       expect(await page.locator(".task-settings-disclosure").count()).toBe(0);
-      const messageLayout=await page.locator(".task-session-turn").last().evaluate(turn=>{
+      const messageLayout=await page.locator("[data-conversation-content] .task-session-turn[data-row-key]").last().evaluate(turn=>{
         const assistant=turn.querySelector<HTMLElement>(".agent-message--assistant")!;
         const bubble=assistant.querySelector<HTMLElement>(".agent-message-bubble")!;
         const user=turn.querySelector<HTMLElement>(".agent-message--user")!;
@@ -2343,8 +2585,10 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(messageLayout).toEqual({avatarCount:0,replyUsesFullRow:true,replyHasNoGutter:true,timeBelowMessage:true,timerCount:1});
       await page.locator("main").screenshot({path:join(tmpdir(),`onepix-conversation-meta-${width}x${height}.png`)});
       const footer=page.locator(".agent-planning-actions");
-      expect(await footer.getByRole("combobox",{name:"Creation mode"}).isVisible()).toBe(true);
-      expect(await footer.getByRole("checkbox",{name:"Explore"}).isVisible()).toBe(true);
+      expect(await footer.getByRole("combobox",{name:"Creation mode"}).count()).toBe(0);
+      expect(await footer.getByRole("checkbox",{name:"Explore"}).count()).toBe(0);
+      expect(await footer.getByRole("button",{name:"Add attachments"}).isVisible()).toBe(true);
+      expect(await footer.getByRole("button",{name:"Model settings"}).isVisible()).toBe(true);
       expect(await footer.getByRole("button",{name:"Start",exact:true}).isVisible()).toBe(true);
     } finally {await closeRuntime(runtime);}
   },20000);
@@ -2371,12 +2615,13 @@ describe("onePix renderer Electron layout fixture", () => {
     try {
       runtime = await launchRuntime(Math.max(800, width), 800, true, detail);
       const { page } = runtime;
+      await openWorkspaceProjects(page);
       await page.getByRole("button", { exact: true, name: "Rich reply layout fixture" }).click();
       await page.locator(".task-session-route--agent").waitFor();
       await page.setViewportSize({ width, height: 800 });
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
       expect(await page.getByRole("heading", { name: "Creation plan" }).count()).toBe(1);
-      expect(await page.locator(".assistant-markdown ol > li").count()).toBe(2);
+      expect(await page.locator(".assistant-markdown [data-text-interaction-source] ol > li").count()).toBe(2);
       const geometry = await page.locator(".assistant-markdown").evaluate(element => {
         const reply = element as HTMLElement;
         const pre = reply.querySelector("pre")!;
@@ -2391,6 +2636,7 @@ describe("onePix renderer Electron layout fixture", () => {
           tableScrolls: tableViewport.scrollWidth > tableViewport.clientWidth && tableViewport.scrollLeft > 0,
           tableEndReachable: table.querySelector("td:last-child")!.getBoundingClientRect().right <= tableViewport.getBoundingClientRect().right + 1,
           bodyFont: getComputedStyle(document.body).fontSize,
+          conversationFont: getComputedStyle(reply).getPropertyValue("--onepix-chat-font-size").trim(),
           replyFont: getComputedStyle(reply).fontSize,
           headingFont: Number.parseFloat(getComputedStyle(reply.querySelector("h2")!).fontSize),
         };
@@ -2400,7 +2646,9 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(geometry.preScrolls).toBe(true);
       expect(geometry.tableScrolls).toBe(true);
       expect(geometry.tableEndReachable).toBe(true);
-      expect(geometry.replyFont).toBe(geometry.bodyFont);
+      expect(geometry.bodyFont).toBe("13px");
+      expect(geometry.conversationFont).toBe("14px");
+      expect(geometry.replyFont).toBe(geometry.conversationFont);
       expect(geometry.headingFont).toBeLessThanOrEqual(16);
     } finally {
       await closeRuntime(runtime);
@@ -2418,13 +2666,11 @@ describe("onePix renderer Electron layout fixture", () => {
       await runtime.page.getByRole("button", { exact: true, name: "Add skill" }).click();
       await runtime.page.getByRole("dialog", { exact: true, name: "Skill picker" }).waitFor();
 
-      const initialValue = await runtime.page.getByRole("separator", {
-        name: "Resize project sidebar",
-      }).getAttribute("aria-valuenow");
+      const initialValue = (await workspaceColumns(runtime.page)).sidebar;
       const layering = await runtime.page.evaluate(() => {
         const dialog = document.querySelector<HTMLElement>(".agent-skill-picker__popup")!;
         const separator = document.querySelector<HTMLElement>(
-          ".workspace-resize-handle--sidebar",
+          '[data-side="sidebar"]',
         )!;
         const dialogBox = dialog.getBoundingClientRect();
         const separatorBox = separator.getBoundingClientRect();
@@ -2445,9 +2691,7 @@ describe("onePix renderer Electron layout fixture", () => {
       expect(layering.background).not.toMatch(/rgba\([^)]*,\s*(?:0|0?\.\d+)\s*\)$/u);
       expect(layering.background).not.toBe("transparent");
 
-      const separatorBox = await runtime.page.getByRole("separator", {
-        name: "Resize project sidebar",
-      }).boundingBox();
+      const separatorBox = await runtime.page.locator('[data-side="sidebar"]').boundingBox();
       expect(separatorBox).not.toBeNull();
       await runtime.page.mouse.move(
         separatorBox!.x + (separatorBox!.width / 2),
@@ -2456,9 +2700,7 @@ describe("onePix renderer Electron layout fixture", () => {
       await runtime.page.mouse.down();
       await runtime.page.mouse.move(separatorBox!.x + 80, 100);
       await runtime.page.mouse.up();
-      expect(await runtime.page.getByRole("separator", {
-        name: "Resize project sidebar",
-      }).getAttribute("aria-valuenow")).toBe(initialValue);
+      expect((await workspaceColumns(runtime.page)).sidebar).toBe(initialValue);
     } finally {
       await closeRuntime(runtime);
     }
@@ -2473,8 +2715,11 @@ describe("onePix renderer Electron layout fixture", () => {
       page.on("pageerror", error => errors.push(error.message));
       await navigateCentralSurface(runtime, "History task", 1512, 800);
       await page.locator(".history-detail").waitFor();
+      await page.locator(".video-player").first().waitFor();
+      await page.screenshot({path:join(tmpdir(),"onepix-history-preview.png")});
       expect(await page.locator(".history-toolbar, .history-list-pane").count()).toBe(0);
-      await page.getByRole("separator", { name: "Resize context panel" }).press("Home");
+      await dragWorkspacePanel(page, "rightbar", -600);
+      await expect.poll(async () => (await workspaceColumns(page)).center).toBe(400);
       for (const label of ["Frame 1 preview", "Frame 2 preview"]) {
         const video = page.getByLabel(label, { exact: true });
         const player = page.locator(".video-player").filter({ has: video });
