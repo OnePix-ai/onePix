@@ -2709,19 +2709,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/scheduler/-/scheduler-0.27.0.tgz
 - SHA-512: 78dbfe5ab55b2aed5fdef6d8253ff1b62179b320391cf20cb5ff48818fe72a0d2c5aacc0504bea63fc66ece71973fa9a7cbc7f88ef4580e99e480a78bf9b62fd
 
-## semver 7.7.4
+## semver 7.8.6
 
 - License: ISC
-- Identity: pkg:npm/semver@7.7.4
-- Source: https://registry.npmjs.org/semver/-/semver-7.7.4.tgz
-- SHA-512: bc5282d8812d427561a53efc875629f30cf0adff0233e33328c1c62597c1b738593727111675ec1e4e84e53c4892432c80d4bb99d5f700607bc7640cd9d8b894
-
-## semver 7.8.5
-
-- License: ISC
-- Identity: pkg:npm/semver@7.8.5
-- Source: https://registry.npmjs.org/semver/-/semver-7.8.5.tgz
-- SHA-512: 63bfca0ec6fc2e3a28669c1aa86cae94ee8342592c8029dc7211c693eb19218e1206f52870c044147e54af57c8e1d57e26f974c3a723bee71a222e34a6e462a0
+- Identity: pkg:npm/semver@7.8.6
+- Source: https://registry.npmjs.org/semver/-/semver-7.8.6.tgz
+- SHA-512: f65a52494e0c972de6aedaeec0bb3578b2bafa0cdbcea78117044d8c88c4fbd2ee0e959d61cb6b4254377a3d489608bb8249e9b134673e82cff03a421ea1c827
 
 ## setimmediate 1.0.5
 
