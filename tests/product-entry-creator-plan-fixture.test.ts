@@ -14,8 +14,9 @@ it("requests native planning only for a ready plan-review creation while retaini
   const root = await mkdtemp(join(parent, "creator-plan-fixture-")), options = { failCreation: false };
   const model = await listenProductEntryPipelineModel(join(root, "model.jsonl"), options);
   const envelope = (mode: string, message = "Create a silent video from the original request.") => ({
-    capabilities: {}, conversation: [{ role: "user", text: message }], current_document: document,
-    trusted_state: { execution_policy: { mode, approved_plan_revision: null }, current_stage: "brief" },
+    capabilities: {}, current_user_request: { event_id: "entry-request", sequence: 0, text: message },
+    conversation: [{ role: "user", text_ref: "current_user_request.text" }], current_document: document,
+    trusted_state: { execution_policy: mode === "direct" ? { mode, submitted_input_revision: 0 } : { mode, approved_plan_revision: null }, current_stage: "brief" },
     evidence: { observations: [] as { tool: { id: string }; status: string }[] }, available_tools: [] as { tool: { id: string; version: string }; description: string }[],
   });
   const request = (value: ReturnType<typeof envelope>) => fetch(`${model.origin}/v1/chat/completions`, { method: "POST",
@@ -26,7 +27,14 @@ it("requests native planning only for a ready plan-review creation while retaini
     return parseCreationDecision(JSON.parse(wire.choices[0]!.message.content));
   };
   try {
+    const goal = "Create a deterministic launch video.";
+    const delegated = envelope("direct", goal);
+    const selected = { ...delegated, trusted_state: { ...delegated.trusted_state, execution_selection: "agent" } };
+    const proposed = await decision(selected);
+    expect(proposed).toMatchObject({ type: "revise_document", execution_mode: "plan_review",
+      document: { shots: [{ id: "brand_source", intent: goal }] } });
     const drafted = await decision(envelope("plan_review"));
+    expect(drafted).not.toHaveProperty("execution_mode");
     expect(drafted).toMatchObject({ type: "revise_document", document: { id: document.id, revision: document.revision + 1,
       shots: [{ id: "brand_source", duration_frames: 90, candidates: [] }] } });
     if (drafted.type !== "revise_document" || drafted.document.work_kind !== "video") throw Error("Original video draft required");
@@ -49,6 +57,6 @@ it("requests native planning only for a ready plan-review creation while retaini
 
     options.failCreation = true;
     const failure = await request(envelope("plan_review")); expect(failure.status).toBe(400); await failure.arrayBuffer();
-    expect(model.calls.map(call => call.operation)).toEqual(["PLAN_DRAFT", "PLAN_CONVERSATION", "AGENT_DIRECT_CONVERSATION", "INTERACTIVE_CONVERSATION", "ROUGH_CUT_MAINTENANCE"]);
+    expect(model.calls.map(call => call.operation)).toEqual(["PLAN_DRAFT", "PLAN_DRAFT", "PLAN_CONVERSATION", "AGENT_DIRECT_CONVERSATION", "INTERACTIVE_CONVERSATION", "ROUGH_CUT_MAINTENANCE"]);
   } finally { await model.close(); }
 });

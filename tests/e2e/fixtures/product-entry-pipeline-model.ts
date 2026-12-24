@@ -106,7 +106,10 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
       throw Error("controlled_original_creation_model_failure");
     }
     const start=prompt.indexOf('{"capabilities"'),end=prompt.indexOf("\n\n[OUTPUT_JSON_SCHEMA]",start),envelope=JSON.parse(prompt.slice(start,end<0?undefined:end));
-    const user=envelope.conversation.findLast((message:{role:string})=>message.role==="user")?.text??"";
+    // The latest user message may only contain a text_ref in conversation.
+    const user=envelope.current_user_request?.text??envelope.conversation.findLast((message:{role:string})=>message.role==="user")?.text??"";
+    // On delegated launches this controlled model selects plan review in its first draft.
+    const delegated=envelope.trusted_state.execution_selection==="agent";
     if(user.includes("Exercise the original file lifecycle")){operation="COMPLETED_FILE_CONVERSATION";content=JSON.stringify(files.decide(envelope));}
     else if(user.includes("Maintain the source resource and file during this rough-cut")){operation="ROUGH_CUT_MAINTENANCE";content=JSON.stringify(roughcut.decide(envelope));}
     else if(user.includes("Research the original dynamic library source")){if(!research)throw Error("Original research fixture unavailable");operation="ROUGH_CUT_RESEARCH";content=JSON.stringify(research.decide(envelope));}
@@ -117,7 +120,7 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
      }else if(["brief","research","script"].includes(stage))content=JSON.stringify({schema_version:2,type:"submit_review",assistant_message:`Review the original ${stage}`,stage,document_revision:document.revision,artifacts:document.artifacts.map(row=>({id:row.id,revision:row.revision})),summary:`Current ${stage} version`});
      else content=JSON.stringify(originalAgentPipelineProposal(envelope,"A silent portrait source-preserving video with two distinct scenes. Use the discovered caption recipe on the source scene and automatic Style layout for the next step.",true));
     }
-    else if(envelope.trusted_state.execution_policy.mode==="direct"){
+    else if(envelope.trusted_state.execution_policy.mode==="direct"&&!delegated){
      operation="AGENT_DIRECT_CONVERSATION";
      if(envelope.evidence.observations.some((row:{tool:{id:string}})=>row.tool.id==="pipeline.execute"))content=JSON.stringify({schema_version:2,type:"reply",assistant_message:"The original pipeline result is recorded.",rolling_summary:"Retain the original pipeline operation and media."});
      else content=JSON.stringify(originalAgentPipelineProposal(envelope,user));
@@ -126,7 +129,7 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
      if(!document.shots.length){
       operation="PLAN_DRAFT";document.revision++;document.brief.output.duration_frames=90;document.brief.output.duration_tolerance_frames=0;
       document.shots=[{id:"brand_source",intent:user,duration_frames:90,candidates:[],locked:{visual:false,duration:false,caption:false}}];
-      content=JSON.stringify({schema_version:2,type:"revise_document",assistant_message:"Draft the original single-scene launch video before its exact plan review.",document});
+      content=JSON.stringify({schema_version:2,type:"revise_document",...(delegated?{execution_mode:"plan_review"}:{}),assistant_message:"Draft the original single-scene launch video before its exact plan review.",document});
      }else{operation="PLAN_CONVERSATION";content=JSON.stringify({schema_version:2,type:"reply",planning_intent:"ready",assistant_message:"The creation request is recorded for the exact plan review.",rolling_summary:"Prepare a plan from this concrete request."});}
     }
    }else{
