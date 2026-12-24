@@ -5,8 +5,15 @@ import { chromium } from "@playwright/test";
 const root = new URL("../dist/pages/", import.meta.url);
 const index = new URL("index.html", root);
 const repo = "https://github.com/OnePix-ai/onePix";
-assert.match(await readFile(index, "utf8"), /<html lang="zh-CN"/);
-assert.deepEqual((await readdir(root)).sort(), [".nojekyll", "assets", "index.html", "site.css", "site.js"]);
+const html = await readFile(index, "utf8");
+assert.match(html, /<html lang="zh-CN"/);
+assert.doesNotMatch(html, /\{\{/);
+const version = html.match(/<meta name="onepix-release" content="(v\d+\.\d+\.\d+)"/)?.[1];
+assert.ok(version);
+const checksums = "SHA256SUMS-" + version + ".txt";
+const files = [".nojekyll", "assets", "index.html", "site.css", "site.js"];
+if (html.includes('href="' + checksums + '"')) files.push(checksums);
+assert.deepEqual((await readdir(root)).sort(), files.sort());
 const browser = await chromium.launch(process.env.BROWSER_BIN ? {executablePath: process.env.BROWSER_BIN} : {});
 try {
   for (const width of [1440, 1024, 768, 390, 320]) {
@@ -26,12 +33,17 @@ try {
       assert.equal(await page.locator('a[href="' + repo + '"]').count() > 0, true);
       assert.equal(await page.locator('a[href="' + repo + '/releases"]').count() > 0, true);
       const links = await page.locator(".installers a").evaluateAll(nodes => nodes.map(el => el.href));
-      const version = (await page.locator("#download .overline").textContent()).match(/v[\d.]+/)?.[0];
-      assert.ok(version);
+      assert.ok((await page.locator("#download .overline").textContent()).endsWith(version));
       const release = repo + "/releases/download/" + version + "/";
-      assert.deepEqual(links, ["mac-arm64-unsigned.dmg", "mac-x64-unsigned.dmg", "win-x64-unsigned.exe"]
-        .map(file => release + "onePix-" + version.slice(1) + "-" + file));
-      assert.equal(await page.locator('a[href="' + release + 'SHA256SUMS.txt"]').count(), 1);
+      assert.equal(links.length, 3);
+      ["mac-arm64", "mac-x64", "win-x64"].forEach((target, i) => {
+        const stem = release + "onePix-" + version.slice(1) + "-" + target;
+        const extension = i === 2 ? ".exe" : ".dmg";
+        assert.ok([stem + extension, stem + "-unsigned" + extension].includes(links[i]));
+      });
+      const manifest = files.includes(checksums) ? checksums : release + "SHA256SUMS.txt";
+      assert.equal(await page.locator('a[href="' + manifest + '"]').count(), 1);
+      assert.equal(await page.locator('a[href="' + repo + '/releases/tag/' + version + '"]').count(), 1);
       assert.equal(await page.evaluate(() => Array.from(document.links).every(link =>
         !link.hash || link.origin !== location.origin || document.getElementById(link.hash.slice(1)))), true);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);

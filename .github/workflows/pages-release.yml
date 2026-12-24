@@ -1,0 +1,32 @@
+name: Check onePix release downloads
+
+# This event runs on a release tag. Leave deployment permissions exclusively on main.
+on:
+  release:
+    types: [published, released, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: >-
+      github.repository == 'OnePix-ai/onePix' &&
+      !github.event.release.draft && !github.event.release.prerelease &&
+      startsWith(github.event.release.tag_name, 'v') && !contains(github.event.release.tag_name, '-')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: site
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - name: Check public installer metadata and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        run: node site/build.mjs --check-release

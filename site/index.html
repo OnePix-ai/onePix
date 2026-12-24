@@ -5,6 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>onePix 一素 · 开源 AI 视频创作工作台</title>
   <meta name="description" content="从分镜到成片，在 onePix 桌面工作台制作短片和系列短剧，或通过 CLI 让 Codex 等 Agent 接入同一个项目。下载 macOS 和 Windows 版。">
+  <meta name="onepix-release" content="{{tag}}">
+  <meta name="onepix-assets" content="{{fingerprint}}">
   <meta name="theme-color" content="#0d0e10">
   <meta property="og:type" content="website">
   <meta property="og:title" content="onePix / 一素 · Open-source AI video studio">
@@ -113,18 +115,19 @@
     <section id="download" class="light section">
       <div class="wrap pair">
         <div>
-          <div class="overline"><i></i><span data-en="Public release">公开发行版</span> / v0.1.0</div>
+          <div class="overline"><i></i><span data-en="Public release">公开发行版</span> / {{tag}}</div>
           <h2 data-en="Download onePix">下载 onePix</h2>
-          <p data-en="These unsigned installers predate the workspace preview above. Check the release notes and SHA-256 checksums before installing. Model providers may charge for generation.">下列未签名安装包早于上方展示的开发版界面。安装前请查看版本说明并核对 SHA-256。使用外部模型生成内容可能产生服务商费用。</p>
+          <p data-en="{{noticeEN}} The development preview may differ from this release. Verify SHA-256 before installing. Model providers may charge for generation.">{{notice}}开发版预览与此版本可能有差异。安装前请核对 SHA-256。使用外部模型生成内容可能产生服务商费用。</p>
           <div class="links">
             <a class="textlink" href="https://github.com/OnePix-ai/onePix/releases">GitHub Releases <svg aria-hidden="true"><use href="#arrow"/></svg></a>
-            <a class="textlink" href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/SHA256SUMS.txt">SHA-256 <svg aria-hidden="true"><use href="#down"/></svg></a>
+            <a class="textlink" href="{{notes}}"><span data-en="Release notes">发行说明</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+            <a class="textlink" href="{{checksumURL}}">SHA-256 <svg aria-hidden="true"><use href="#down"/></svg></a>
           </div>
         </div>
         <div class="installers">
-          <a href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/onePix-0.1.0-mac-arm64-unsigned.dmg"><span>macOS <small data-en="Apple silicon">Apple 芯片</small></span><code>ARM64 · DMG</code><svg aria-hidden="true"><use href="#down"/></svg></a>
-          <a href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/onePix-0.1.0-mac-x64-unsigned.dmg"><span>macOS <small>Intel</small></span><code>x64 · DMG</code><svg aria-hidden="true"><use href="#down"/></svg></a>
-          <a href="https://github.com/OnePix-ai/onePix/releases/download/v0.1.0/onePix-0.1.0-win-x64-unsigned.exe"><span>Windows</span><code>x64 · EXE</code><svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="{{mac-arm64}}"><span>macOS <small data-en="Apple silicon">Apple 芯片</small></span><code>ARM64 · DMG</code><svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="{{mac-x64}}"><span>macOS <small>Intel</small></span><code>x64 · DMG</code><svg aria-hidden="true"><use href="#down"/></svg></a>
+          <a href="{{win-x64}}"><span>Windows</span><code>x64 · EXE</code><svg aria-hidden="true"><use href="#down"/></svg></a>
         </div>
       </div>
     </section>

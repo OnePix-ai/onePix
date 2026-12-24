@@ -87,6 +87,44 @@
         {
           "count": 1,
           "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+        }
+      ],
+      "path": ".github/workflows/pages-release.yml",
+      "setupCount": 0,
+      "sha256": "38b98998d6e234967b6cfb0f64242c834986a364dcee322ffeeb69e91b245b5a"
+    },
+    {
+      "actions": [
+        {
+          "count": 1,
+          "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+        },
+        {
+          "count": 1,
+          "uses": "actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346"
+        },
+        {
+          "count": 1,
+          "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
+        },
+        {
+          "count": 1,
+          "uses": "actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf"
+        }
+      ],
+      "path": ".github/workflows/pages.yml",
+      "setupCount": 0,
+      "sha256": "f5e485e80501714faaf0f6cf65ad66eaa29afab95b484e270e28dbbb18b0d0f7"
+    },
+    {
+      "actions": [
+        {
+          "count": 1,
+          "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+        },
+        {
+          "count": 1,
+          "uses": "actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020"
         },
         {
           "count": 1,
