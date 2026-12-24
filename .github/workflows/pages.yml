@@ -1,0 +1,79 @@
+name: Publish onePix Pages
+
+on:
+  workflow_dispatch:
+  workflow_run:
+    # The protected desktop build publishes via GITHUB_TOKEN, which can suppress release events.
+    workflows: ["Check onePix release downloads", "Desktop package evidence"]
+    types: [completed]
+  schedule:
+    - cron: "23 3 * * *"
+  push:
+    branches: [main]
+    paths:
+      - "site/**"
+      - "docs/user-guide/images/**"
+      - "resources/brand/onepix-icon.svg"
+      - "resources/template-sources/images/**"
+      - ".github/workflows/pages*.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: onepix-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: >-
+      github.repository == 'OnePix-ai/onePix' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' &&
+         github.event.workflow_run.head_repository.full_name == github.repository &&
+         (github.event.workflow_run.event == 'release' ||
+          (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      ready: ${{ steps.site.outputs.ready }}
+    steps:
+      # Never check out the event's tag or consume artifacts from the triggering workflow.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+          sparse-checkout: |
+            site
+            docs/user-guide/images
+            resources/brand
+            resources/template-sources/images
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: "24"
+      - run: node --test site/releases.test.mjs
+      - name: Verify downloads and render the site
+        id: site
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node site/build.mjs --deploy
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf
+        if: steps.site.outputs.ready == 'true'
+        with:
+          path: dist/pages
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.ready == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy verified pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346
