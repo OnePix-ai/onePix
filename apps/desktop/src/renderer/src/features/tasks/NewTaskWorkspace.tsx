@@ -275,6 +275,7 @@ function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpene
     {error}
     <AgentTaskConversation onFileReferenceTargetChange={onFileReferenceTargetChange} onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} workflowCatalogRevision={workflowCatalogRevision} run={run}
       {...(state.operation === undefined ? {} : {operation: state.operation})}
+      progress={state.progress}
       {...(state.streamingReply === undefined ? {} : {streamingReply: state.streamingReply})}/>
   </>;
 }

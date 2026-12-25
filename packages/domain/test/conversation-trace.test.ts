@@ -39,3 +39,52 @@ it("does not mistake retries, missing measurements or unknown labels for observe
   expect(trace.events.at(-1)).toMatchObject({code:"invalid"});
   expect(JSON.stringify(trace)).not.toContain("private");
 });
+
+it("preserves turn boundaries and request numbers without retaining message bodies or attachment references", () => {
+  const first = event(0, {type:"user.message",message:"private user message"}, "start");
+  const next = event(4, {type:"user.message",message:"private second message"}, "second");
+  const reply = event(6, {type:"assistant.reply",message:"private reply",rolling_summary:"private summary",
+    rolling_summary_revision:1,decision:"continue"}, "reply");
+  const model = {type:"creation.stage",status:"running",label:"Model request started",review:false} as const;
+  const tool: TaskConversationEventV1["payload"] = {type:"creation.stage",status:"running",label:"Action started",review:false,
+    summary:{operation:"command",tool:"creation.compose",facts:[]}};
+  const trace = conversationTrace({task_session_id:session,conversation:[
+    next,first,first,event(1,model),event(2,tool,"read"),event(3,model),event(5,model),
+    {...reply,creation:{...reply.creation!,reply_to_event_id:first.creation!.event_id}},
+  ]});
+  expect(trace.boundaries.map(item => [item.type,item.turn,item.sequence])).toEqual([
+    ["user.message",1,0],["user.message",2,4],["assistant.reply",1,6],
+  ]);
+  expect(trace.events.map(item => [item.turn,item.request_number])).toEqual([[1,1],[1,1],[1,2],[2,3]]);
+  expect(trace).toMatchObject({turns:2,model_requests:3,tools:1});
+  expect(JSON.stringify(trace)).not.toContain("private");
+});
+
+it("does not attach a previous turn's request or infer a start time when earlier records are absent", () => {
+  const trace=conversationTrace({task_session_id:session,conversation:[
+    event(7,{type:"creation.stage",status:"completed",label:"Action completed",review:false},"earlier"),
+    event(8,{type:"creation.stage",status:"running",label:"Model request started",review:false}),
+    event(9,{type:"user.message",message:"private"}),
+    event(10,{type:"system.notice",notice:"task_cancelled"}),
+  ]});
+  expect(trace.events.map(item=>[item.turn,item.request_number])).toEqual([[0,undefined],[0,1],[1,undefined]]);
+  expect(trace.partial).toBe(true);
+});
+
+it("pairs model and compaction receipts by their public request identities without counting an outcome twice", () => {
+  const stage = (sequence:number,label:string,id:string) => {
+    const value=event(sequence,{type:"creation.stage",status:label.endsWith("started")?"running":"completed",label,review:false},"sample");
+    return {...value,creation:{...value.creation!,request_event_id:id}};
+  };
+  const trace = conversationTrace({task_session_id:session,conversation:[
+    stage(0,"Model request started","req.1"),stage(1,"Context compaction started","pack.2"),
+    stage(2,"Context compaction completed","pack.2"),stage(3,"Model response received","req.1"),
+    stage(4,"Context compaction failed","/private/file.html"),
+  ]});
+  expect(trace.events.map(item=>item.request_event_id)).toEqual(["req.1","pack.2","pack.2","req.1",undefined]);
+  expect(trace.events.map(item=>item.type==="creation.stage" && item.label)).toEqual([
+    "Model request started","Context compaction started","Context compaction completed","Model response received","Context compaction failed",
+  ]);
+  expect(trace.model_requests).toBe(1);
+  expect(JSON.stringify(trace)).not.toContain("private");
+});

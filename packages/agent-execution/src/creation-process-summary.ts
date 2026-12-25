@@ -54,6 +54,18 @@ export function summarizeCreationProcess(event:Event,events:ReadonlyMap<string,E
   }
   return {operation:selected.type,...(tool?{tool}:{}),...(disposition?{disposition}:{}),facts:facts.slice(0,3)};
  }
+ if(payload.type==="context.compaction.request")return {operation:"compaction",facts:numeric("items",payload.source_count)};
+ if(payload.type==="context.compaction.completed"||payload.type==="context.compaction.failure"){
+  const prior=original(payload.request_event_id,event,events);
+  return {operation:"compaction",facts:prior?.payload.type==="context.compaction.request"?elapsed(prior):[]};
+ }
+ if(payload.type==="model.decision"){
+  const prior=original(payload.request_event_id,event,events);
+  const facts=prior?.payload.type==="model.request"?elapsed(prior):[];
+  return payload.decision.type==="submit_review"
+    ? {operation:"submit_review",facts:[{kind:"items",value:payload.decision.artifacts.length},...facts]}
+    : {operation:"model",facts};
+ }
  if(payload.type==="model.request"||payload.type==="model.failure"||payload.type==="model.unknown"||payload.type==="model.retry"||payload.type.startsWith("phase.feedback.")){
   const prior="request_event_id"in payload?original(payload.request_event_id,event,events):undefined;
   const request=payload.type==="model.request"||payload.type==="phase.feedback.request"?payload:prior?.payload.type==="model.request"||prior?.payload.type==="phase.feedback.request"?prior.payload:undefined;
@@ -68,6 +80,5 @@ export function summarizeCreationProcess(event:Event,events:ReadonlyMap<string,E
   const facts=[...numeric("model_limit",payload.model_call_limit),...numeric("tool_limit",payload.tool_call_limit)];
   return facts.length?{operation:"continuation",facts}:undefined;
  }
- if(payload.type==="model.decision"&&payload.decision.type==="submit_review")return {operation:"submit_review",facts:[{kind:"items",value:payload.decision.artifacts.length}]};
  return undefined;
 }

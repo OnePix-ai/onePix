@@ -33,6 +33,7 @@ export interface TaskConversationUser extends Omit<UserPayload, "type"> {
 }
 
 export interface TaskConversationTurn {
+  readonly opening?: TaskConversationEventV1;
   readonly continued: boolean;
   readonly items: readonly TaskConversationEventV1[];
   readonly activities: readonly TaskConversationActivity[];
@@ -45,6 +46,7 @@ export interface TaskConversationTurn {
 }
 
 interface MutableTurn {
+  opening?: TaskConversationEventV1;
   continued: boolean;
   items: TaskConversationEventV1[];
   activities: TaskConversationActivity[];
@@ -99,6 +101,7 @@ export function projectTaskConversation(
     const { payload } = event;
     if (payload.type === "user.message") {
       current = {
+        opening: event,
         continued: false,
         items: [],
         activities: [],

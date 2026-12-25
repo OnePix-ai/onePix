@@ -2,7 +2,7 @@ import type {
   TaskSessionDetailViewV1,
   TaskSessionSubscriptionEventV1,
 } from "@onepix/contracts";
-import { artifactRefSchema, type TaskSessionId } from "@onepix/domain";
+import { artifactRefSchema, type TaskConversationEventV1, type TaskSessionId } from "@onepix/domain";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import type { TaskSessionApi } from "../../../preload/task-session-api.js";
@@ -29,6 +29,8 @@ export interface TaskSessionState {
     invoke: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
   ) => Promise<TaskSessionDetailViewV1 | undefined>;
   readonly streamingReply: TaskSessionStreamingReply | undefined;
+  /** Display-only events since the last complete detail snapshot. */
+  readonly progress: readonly TaskConversationEventV1[];
 }
 
 export interface TaskSessionStreamingReply {
@@ -51,6 +53,7 @@ export function useTaskSession(
   const [loadingDetail, setLoadingDetail] = useState<TaskSessionDetailViewV1 | undefined>(undefined);
   const [error, setError] = useState<TaskSessionState["error"]>(undefined);
   const [operation, setOperation] = useState<TaskSessionOperation | undefined>(undefined);
+  const [progress, setProgress] = useState<readonly TaskConversationEventV1[]>([]);
   const [streamingReply, setStreamingReply] = useState<
     TaskSessionStreamingReplyState | undefined
   >(
@@ -71,10 +74,18 @@ export function useTaskSession(
     setStreamingReply(next);
   }, []);
 
-  const accept = useCallback((next: TaskSessionDetailViewV1): void => {
+  const accept = useCallback((next: TaskSessionDetailViewV1, previous?: { atStart: TaskSessionDetailViewV1 | undefined }): void => {
     if (next.task_session_id !== taskSessionId) return;
     const current = detailRef.current;
+    // The send acknowledgement and the subsequent running publication can
+    // share a revision and a last message. An older in-flight read or ACK
+    // must not clear the live phase. A fresh terminal publication still wins.
+    const lateIdle = previous && previous.atStart !== current &&
+      (current?.phase === "running" || current?.phase === "planning") && next.phase === "conversing" &&
+      current.revision === next.revision && current.creation?.aggregate_revision === next.creation?.aggregate_revision &&
+      lastConversationSequence(current) === lastConversationSequence(next);
     if (current !== undefined && (
+      lateIdle ||
       next.revision < current.revision ||
       current.creation && next.creation && next.creation.aggregate_revision < current.creation.aggregate_revision ||
       next.revision === current.revision && lastConversationSequence(next) < lastConversationSequence(current)
@@ -93,6 +104,14 @@ export function useTaskSession(
     refreshRequiredRef.current = false;
     setRefreshRequired(false);
     detailRef.current = accepted;
+    // The authoritative snapshot may already include some or all of a live
+    // burst. A stale read cannot roll the live display back during a run.
+    setProgress(rows => {
+      if (!rows.length) return rows;
+      if (accepted.phase !== "running" && accepted.phase !== "planning") return [];
+      const last = lastConversationSequence(accepted);
+      return rows.filter(row => row.sequence > last);
+    });
     setLoadingDetail(undefined);
     setDetail(accepted);
     setError(undefined);
@@ -121,6 +140,7 @@ export function useTaskSession(
       try {
         do {
           entry.dirty = false;
+          const atStart = detailRef.current;
           const next = await loadCompleteTaskSession(
             api,
             taskSessionId,
@@ -130,7 +150,7 @@ export function useTaskSession(
             },
           );
           if (generation.current !== lifecycle) return;
-          if (!entry.dirty) accept(next);
+          if (!entry.dirty) accept(next, {atStart});
         } while (entry.dirty);
       } finally {
         if (fullLoad.current === entry) fullLoad.current = undefined;
@@ -140,6 +160,18 @@ export function useTaskSession(
   }, [accept, api, taskSessionId, utilityReady]);
 
   const acceptSubscription = useCallback((event: TaskSessionSubscriptionEventV1): void => {
+    if (event.task_session_id !== taskSessionId) return;
+    if ("progress" in event) {
+      const row = event.progress, current = detailRef.current;
+      if (row.task_session_id !== taskSessionId ||
+          (row.payload.type !== "creation.stage" && row.payload.type !== "assistant.reply") ||
+          (current && row.sequence <= lastConversationSequence(current))) return;
+      setProgress(rows => {
+        if (rows.some(prior => prior.event_id === row.event_id || prior.sequence === row.sequence)) return rows;
+        return [...rows, row].sort((a,b) => a.sequence - b.sequence).slice(-500);
+      });
+      return;
+    }
     if ("detail" in event) {
       if (hasTaskSessionPages(event.detail)) {
         const lifecycle = generation.current;
@@ -185,7 +217,7 @@ export function useTaskSession(
       deltaSequence: event.delta_sequence,
       text: `${current.text}${event.text}`,
     });
-  }, [accept, refreshComplete, updateStreamingReply]);
+  }, [accept, refreshComplete, taskSessionId, updateStreamingReply]);
 
   const refresh = useCallback(async (): Promise<void> => {
     if (!utilityReady) {
@@ -215,6 +247,7 @@ export function useTaskSession(
     setDetail(undefined);
     setLoadingDetail(undefined);
     setStreamingReply(undefined);
+    setProgress([]);
     const lifecycle = ++generation.current;
     let dispose = (): void => undefined;
     if (utilityReady) {
@@ -311,7 +344,7 @@ export function useTaskSession(
           }
           return undefined;
         }
-      } else accept(next);
+      } else accept(next, {atStart:current});
       if (generation.current !== lifecycle || operationGeneration.current !== request) return undefined;
       return detailRef.current;
     } catch (candidate) {
@@ -327,7 +360,7 @@ export function useTaskSession(
     }
   }, [accept, operation, refreshComplete, updateStreamingReply]);
 
-  return { detail, loadingDetail, error, operation: operation ?? (refreshRequired ? "loading" : undefined), refresh, run, streamingReply };
+  return { detail, loadingDetail, error, operation: operation ?? (refreshRequired ? "loading" : undefined), refresh, run, streamingReply, progress };
 }
 
 export function hasTaskSessionPages(detail: TaskSessionDetailViewV1): boolean {

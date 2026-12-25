@@ -34,6 +34,33 @@ function partial(value: TaskSessionDetailViewV1) {
  return { ...value, conversation: value.conversation.slice(0, 50), conversation_next_cursor: 49 };
 }
 
+it.each(["load","send"])("does not let a late %s hide a running subscription with the same revision", async (origin) => {
+ const outstanding=deferred<TaskSessionDetailViewV1>();
+ let receive!: (event:TaskSessionSubscriptionEventV1)=>void;
+ const get=vi.fn<TaskSessionApi["get"]>().mockImplementation(()=>origin==="load"?outstanding.promise:Promise.resolve(detail()));
+ const api={get, subscribe:(_id:string,callback:typeof receive)=>{receive=callback;return()=>undefined;}} as unknown as TaskSessionApi;
+ const {result}=renderHook(()=>useTaskSession(api,ID,true));
+ await waitFor(()=>expect(get).toHaveBeenCalledOnce());
+ let send:Promise<unknown>|undefined;
+ if(origin==="send"){
+   await waitFor(()=>expect(result.current.detail).toBeDefined());
+   await act(async()=>{send=result.current.run("sending",()=>outstanding.promise);});
+ }
+ const base={schema_version:1 as const,task_session_id:ID,timestamp:detail().updated_at};
+ const progress={...base,event_id:"model1",sequence:101,creation:{event_id:"req",request_event_id:"req",stage:"script" as const,document_revision:1},
+   payload:{type:"creation.stage" as const,label:"Model request started",status:"running" as const,review:false}};
+ await act(async()=>{
+   receive({...base,sequence:1,detail:{...detail(),phase:"running"}});
+   receive({...base,sequence:2,progress});
+ });
+ await act(async()=>{outstanding.resolve(detail());await send;});
+ expect(result.current.detail?.phase).toBe("running");
+ expect(result.current.progress).toEqual([progress]);
+ await act(async()=>receive({...base,sequence:3,detail:detail()}));
+ expect(result.current.detail?.phase).toBe("conversing");
+ expect(result.current.progress).toHaveLength(0);
+});
+
 it("keeps a notified series creative version when an earlier read completes at the same parent revision", async () => {
  const outstanding = deferred<TaskSessionDetailViewV1>();
  const version = (document_revision:number):TaskSessionDetailViewV1=>({ ...detail(), series_iteration:{episodes:[{

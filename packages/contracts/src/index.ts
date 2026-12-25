@@ -267,6 +267,7 @@ export {
 } from "./history-utility.js";
 export {
   historyProjectGroupSchema,
+  MAX_HTML_PREVIEW_BYTES,
   projectFileNodeSchema,
   projectFilePageSchema,
   projectFilePreviewSchema,

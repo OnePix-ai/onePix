@@ -21,6 +21,22 @@ function harness(source=JSON.stringify(request)) {
  return {stdout,stderr,io:{async readText(){return source;},stdout:(s:string)=>{stdout.push(s);},stderr:(s:string)=>{stderr.push(s);}}};
 }
 describe("delivered creation CLI boundary",()=>{
+ it("accepts scoped HTML and Markdown file previews and restricts source view to Markdown", async () => {
+  const global = {schema_version:1, scope:{kind:"global"}, relative_path:"审片/第一集.html"};
+  const project = {...global, scope:{kind:"project",project_id:`project_${"a".repeat(26)}`},relative_path:"story.HTM"};
+  for (const input of [global,project,{...global,relative_path:"审片/剧本.md"},{...project,relative_path:"review.MARKDOWN",view:"source"}]) {
+   const h=harness(JSON.stringify(input));
+   expect(await runAgentCli(["validate","file-preview","request.json"],h.io)).toBe(0);
+  }
+  for (const input of [
+   {...global,view:"source"}, {...project,relative_path:"notes.md",view:"execute"}, {...global,relative_path:"../notes.md"},
+   {...global,scope:{kind:"project"}}, {...global,node_id:"untrusted"}, {...global,schema_version:2},
+   ...["/outside.html","../outside.htm","one/../../outside.htm","file:///hidden.html","clip.mp4","page.html.txt",".secret.html"].map(relative_path=>({...global,relative_path})),
+  ]) {
+   const h=harness(JSON.stringify(input));
+   expect(await runAgentCli(["validate","file-preview","request.json"],h.io)).toBe(2);
+  }
+ });
  it("reports the blocking provider receipt separately from stale revisions without echoing private diagnostics", async()=>{
   const input={...request,operation_id:operation,expected_revision:14,expected_metadata_revision:2,document_revision:3,
     message:"Use selected clips",agent_composition:taskModels,

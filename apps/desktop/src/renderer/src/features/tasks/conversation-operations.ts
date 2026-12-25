@@ -7,14 +7,16 @@ interface Operation {
 }
 
 /** Only events the host bound to the same original action can replace each other's visible status. */
-export function conversationOperations(events: readonly TaskConversationEventV1[]) {
+export function conversationOperations(events: readonly TaskConversationEventV1[], includeRequests = false) {
   const originals = new Map<string, Operation>();
   const byEvent = new Map<string, Operation>();
   for (const event of [...events].sort((left, right) => left.sequence - right.sequence)) {
     const source = event.creation;
-    if (!source?.action_event_id || byEvent.has(event.event_id) ||
+    const request = includeRequests && event.payload.type === "creation.stage" && !event.payload.review
+      ? source?.request_event_id : undefined;
+    if (!source || (!source.action_event_id && !request) || byEvent.has(event.event_id) ||
         event.payload.type !== "creation.stage" && event.payload.type !== "resource.activity") continue;
-    const key = JSON.stringify([event.task_session_id, source.action_event_id, source.stage, source.document_revision]);
+    const key = JSON.stringify([event.task_session_id, source.action_event_id, request, source.stage, source.document_revision]);
     const group: Operation = originals.get(key) ?? { first: event, current: event, events: [] };
     group.events.push(event);
     group.current = event;

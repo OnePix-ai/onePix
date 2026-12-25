@@ -188,7 +188,45 @@ describe("TaskSessionRoute", () => {
     expect(screen.getByRole("log")).toBe(log);
     expect(process.getAttribute("aria-expanded")).toBe("true");
     await userEvent.click(screen.getByRole("button",{name:"查看本轮轨迹"}));
-    expect(screen.getByRole("dialog",{name:"本轮轨迹"})).toBeDefined();
+    const turnDialog=screen.getByRole("dialog",{name:"本轮轨迹"});
+    expect(turnDialog.textContent).toContain("用户消息");
+    expect(turnDialog.textContent).not.toMatch(/兔子视频|画风偏卡通/u);
+  });
+  it("updates the trace ledger live, lets the user inspect timing and searches inside folded turns", async () => {
+    const task = detail();
+    const action = {
+      ...task.conversation[1]!, creation:{event_id:"start", action_event_id:"compose.1",stage:"brief" as const,document_revision:2},
+      payload:{type:"creation.stage" as const, status:"running" as const, review:false,label:"Action started",
+        summary:{operation:"command" as const,tool:"creation.compose",facts:[]}},
+    };
+    const initial = {...task, conversation:[task.conversation[0]!,action]};
+    const {api} = renderRoute(undefined,initial);
+    await userEvent.click(await screen.findByRole("button",{name:"轨迹"}));
+    const dialog = await screen.findByRole("dialog",{name:"调用轨迹"});
+    const view = within(dialog);
+    expect(view.getByRole("group",{name:"时间轴"})).toBeDefined();
+    expect(view.getByRole("button",{name:/第 1 轮/}).getAttribute("aria-expanded")).toBe("true");
+    const details = view.getByRole("region",{name:"记录详情"});
+    expect(details.textContent).toContain("creation.compose");
+    expect(details.textContent).not.toContain("耗时");
+    const failed = {...task.conversation[2]!,creation:{...action.creation,event_id:"failed"},payload:{...action.payload,
+      status:"failed" as const,label:"Action failed",summary:{...action.payload.summary,
+        facts:[{kind:"elapsed_ms" as const,value:1000},{kind:"error" as const,value:"scope_denied" as const}]}}};
+    const listener = vi.mocked(api.taskSession.subscribe).mock.calls[0]![1];
+    await act(async()=>listener(subscriptionDetail({...initial,conversation:[...initial.conversation,failed]},1)));
+    expect(details.textContent).toContain("权限不足");
+    expect(details.textContent).toContain("1,000 ms");
+    expect(dialog.textContent).not.toContain("做一条兔子视频");
+    await userEvent.click(view.getByRole("button",{name:/第 1 轮/}));
+    expect(view.getByRole("button",{name:/第 1 轮/}).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.change(view.getByRole("searchbox"),{target:{value:"权限不足"}});
+    expect(view.getByRole("button",{name:/第 1 轮/}).getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(view.getByRole("button",{name:"复制轨迹"}));
+    const copied=JSON.parse(await navigator.clipboard.readText()) as {events:{type:string}[]};
+    expect(copied.events).toMatchObject([{sequence:2,status:"failed"}]);
+    fireEvent.change(view.getByRole("searchbox"),{target:{value:""}});
+    await userEvent.click(view.getByRole("checkbox",{name:"仅看异常"}));
+    expect(view.getByRole("region",{name:"记录详情"}).textContent).toContain("compose.1");
   });
   it("copies the workspace folder ID from the task header before a run exists", async () => {
     const user = userEvent.setup();

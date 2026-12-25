@@ -215,7 +215,10 @@ it("binds a later-page search reconciliation to its original operation and repor
  const settled=event(5,{type:"action.reconciliation",...binding,decision_event_id:decision.event_id,status:"failed",output:{reason:"research_search_result_unavailable",message:"PRIVATE_DIAGNOSTICS"}});
  const rows=[decision,intent,pending,event(4,{type:"continuation.cancel",continuation_id:"run",reason:"user_cancelled"}),settled];
  const reader=new CreationConversationReader({visit:async(_id,visit)=>rows.forEach(visit)});
- const first=await reader.page(task,{limit:2});
+ const response=await reader.page(task,{limit:1});
+ expect(response.items[0]?.payload).toMatchObject({label:"Model response received",status:"completed"});
+ expect(response.next_cursor).toBe(decision.sequence);
+ const first=await reader.page(task,{limit:2,after_sequence:response.next_cursor!});
  expect(first.items.map(row=>row.creation?.action_event_id)).toEqual([intent.event_id,intent.event_id]);
  expect(first.items[1]?.payload).toMatchObject({status:"unknown",summary:{disposition:"check_original"}});
  const last=await reader.page(task,{after_sequence:4});

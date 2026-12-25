@@ -19,6 +19,73 @@ const taskId = id("task");
 const projectId = id("project");
 const workspace = { display_title: "Production", output_policy: "project", project_id: projectId } as const;
 
+it("uses a scoped Markdown preview by default and returns the same text verbatim for source", async () => {
+  const signal = new AbortController().signal;
+  const node = { node_id: id("project_node"), label:"剧本.MD", kind:"file", relative_path:"审片/剧本.MD" };
+  const text = "# 审片\n\n**木木**\n\n`foo`\n";
+  const files = {
+    resolveRelativeNode: vi.fn().mockResolvedValue(node),
+    preview: vi.fn().mockResolvedValue({schema_version:1, label:node.label, node_id:node.node_id,kind:"text",text}),
+  };
+  const commands = createCliWorkspace({files,host:{}} as unknown as CliWorkspaceDependencies);
+  for(const scope of [{kind:"global"},{kind:"project",project_id:projectId}] as const){
+    const base = {schema_version:1,scope,relative_path:node.relative_path} as const;
+    for(const input of [base,{...base,view:"source" as const}]) {
+      const result=await commands.execute({command:"file-preview",input},signal);
+      expect(result).toMatchObject({status:"ready",value:"view" in input
+        ? {kind:"text",view:"source",text}
+        : {kind:"markdown",view:"preview",markdown:text}});
+      expect(files.preview).toHaveBeenLastCalledWith({scope,node_id:node.node_id});
+    }
+  }
+});
+
+it("resolves HTML through the file panel's scoped node grants and returns its static preview", async () => {
+  const signal = new AbortController().signal;
+  const relative_path = "审片/片头.HTM";
+  const node = { node_id: id("project_node"), label: "片头.HTM", kind: "file", relative_path };
+  const files = {
+    resolveRelativeNode: vi.fn().mockResolvedValue(node),
+    preview: vi.fn(),
+  };
+  const commands = createCliWorkspace({ files, host: {} } as unknown as CliWorkspaceDependencies);
+  const rendered = { schema_version: 1, label: node.label, kind: "html", node_id: node.node_id, html: "<h1>审片</h1>" };
+  for (const scope of [{kind: "global"}, {kind: "project", project_id: projectId}] as const) {
+    const input = { schema_version: 1, scope, relative_path } as const;
+    const read = () => commands.execute({ command: "file-preview", input }, signal);
+    files.preview.mockResolvedValueOnce(rendered);
+    await expect(read()).resolves.toEqual({ status: "ready", value: rendered });
+    expect(files.resolveRelativeNode).toHaveBeenLastCalledWith(scope, relative_path);
+    expect(files.preview).toHaveBeenLastCalledWith({ scope, node_id: node.node_id });
+    const unsupported = { schema_version: 1, label: node.label, kind: "unsupported", node_id: node.node_id };
+    files.preview.mockResolvedValueOnce(unsupported);
+    await expect(read()).resolves.toEqual({ status: "ready", value: unsupported });
+    files.preview.mockResolvedValueOnce({ ...rendered, node_id: id("project_node", "b") });
+    await expect(read()).rejects.toMatchObject({ code: "HOST_UNAVAILABLE" });
+    files.preview.mockRejectedValueOnce(new Error("scope_changed"));
+    await expect(read()).rejects.toThrow("scope_changed");
+  }
+});
+
+it("does not preview unexpected files or publish the result after cancellation", async () => {
+  const controller = new AbortController();
+  const files = {
+    resolveRelativeNode: vi.fn(),
+    preview: vi.fn(() => { controller.abort(); return { kind: "html", html: "<h1>Hidden</h1>" }; }),
+  };
+  const commands = createCliWorkspace({ files, host: {} } as unknown as CliWorkspaceDependencies);
+  const input = { schema_version: 1, scope: { kind: "global" }, relative_path: "preview.html" } as const;
+  const read = () => commands.execute({ command: "file-preview", input }, controller.signal);
+  const node = { node_id: id("project_node"), label: "preview.html", kind: "file", relative_path: input.relative_path };
+  for (const invalid of [{...node, kind: "directory"}, {...node, label: "secret.txt"}]) {
+    files.resolveRelativeNode.mockResolvedValueOnce(invalid);
+    await expect(read()).rejects.toThrow();
+  }
+  expect(files.preview).not.toHaveBeenCalled();
+  files.resolveRelativeNode.mockResolvedValueOnce(node);
+  await expect(read()).rejects.toMatchObject({ name: "AbortError" });
+});
+
 it("continues an unchanged file listing in a fresh host and rejects a changed listing", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-file-page-"));
   try {

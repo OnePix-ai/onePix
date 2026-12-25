@@ -515,6 +515,47 @@ it("orders an independently approved media result and Agent replies by the origi
   await append({type: "continuation.yield", ...run, reason: "reply"}, repliedAt);
   await expectOrder(4, false);
 });
+it("streams only committed public model and tool steps before a reply, without replaying commands or publishing full snapshots", async () => {
+  const f = await desktopFixture(), service = f.service(), id = `task_session_${"q".repeat(26)}`;
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"r".repeat(26)}`,display_title:"Steps",output_policy:"global"});
+  const stream: import("@onepix/contracts").TaskSessionSubscriptionEventV1[] = [];
+  const stop = service.subscribe(event => stream.push(event));
+  let sequence = 0;
+  async function commit(payload:unknown) {
+    const row = creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`step:${sequence}`,sequence,
+      timestamp:new Date(Date.parse(f.now)+sequence*350).toISOString(),document_revision:0,stage:"brief",payload});
+    await service.dependencies.entry.journal.append(row,sequence||null);
+    sequence++;
+    return row;
+  }
+  const lane={continuation_id:"run"};
+  await commit({type:"user.message",text:"PRIVATE_PROMPT"});
+  await commit({type:"continuation.start",...lane,model_call_limit:4,tool_call_limit:3});
+  const request=await commit({type:"model.request",...lane,resource_catalog:catalogFixture(0),applied_resources:[]});
+  expect(stream.at(-1)).toMatchObject({progress:{sequence:2,payload:{label:"Model request started",status:"running"}}});
+  const n=stream.length;
+  await service.dependencies.entry.journal.append(request,2);
+  expect(stream).toHaveLength(n);
+  await commit({type:"model.decision",...lane,request_event_id:request.event_id,decision:{schema_version:2,type:"command",
+    tool:{id:"assets.query",version:"1.0.0"},input:{query:"PRIVATE_INPUT"},assistant_message:"PRIVATE_PROPOSAL"}});
+  expect(stream.at(-1)).toMatchObject({progress:{creation:{request_event_id:"step:2"},payload:{label:"Model response received",
+    status:"completed",summary:{facts:expect.arrayContaining([{kind:"elapsed_ms",value:350}])}}}});
+  await commit({type:"action.intent",...lane,operation_id:"op",decision_event_id:"step:3"});
+  expect(stream.at(-1)).toMatchObject({progress:{payload:{status:"running",summary:{tool:"assets.query"}}}});
+  await commit({type:"action.observation",...lane,operation_id:"op",action_event_id:"step:4",status:"succeeded",output:{items:["PRIVATE_RESULT"]}});
+  expect(stream.at(-1)).toMatchObject({progress:{payload:{status:"completed",summary:{tool:"assets.query"}}}});
+  expect(stream.every((value,index)=>"progress" in value && value.task_session_id===id && value.sequence===stream[0]!.sequence+index)).toBe(true);
+  expect(JSON.stringify(stream)).not.toContain("PRIVATE_");
+  await commit({type:"assistant.response",...lane,decision_event_id:"step:3",text:"Done",verified_previews:[]});
+  expect(stream.at(-1)).toMatchObject({progress:{payload:{type:"assistant.reply",message:"Done",rolling_summary:"Done"}}});
+  expect(JSON.stringify(stream)).not.toContain("PRIVATE_");
+  const count=stream.length;
+  stop();
+  await commit({type:"continuation.yield",...lane,reason:"reply"});
+  expect(stream).toHaveLength(count);
+  const saved=await service.get({schema_version:1,task_session_id:id});
+  expect(stream.slice(0,-1).map(row=>"progress" in row && row.progress)).toEqual(saved.conversation.filter(row=>row.sequence>=1 && row.sequence<=5));
+});
 it.each(["direct", "interactive", "plan_review"] as const)("acknowledges durable creation messages at the workflow boundary (%s)", async mode => {
   const f = await desktopFixture(), service = f.service();
   const id = `task_session_${"w".repeat(26)}`;

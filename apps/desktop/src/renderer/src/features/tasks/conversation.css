@@ -104,6 +104,16 @@
   color: var(--color-text-muted);
 }
 
+.conversation-rows .conversation-work-steps .creation-process-card {
+  margin-inline-start: 7px;
+  border-inline-start: 1px solid var(--color-border);
+  padding: 4px 0 4px 14px;
+  border-radius: 0;
+}
+.conversation-rows .conversation-work-steps .conversation-tool-details:empty {
+  display: none;
+}
+
 .conversation-rows .creation-process-card .creation-process-summary {
   margin: 2px 0;
   white-space: normal;

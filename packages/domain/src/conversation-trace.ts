@@ -11,6 +11,7 @@ type Page = {
 const labels = new Set([
   "Action started", "Action completed", "Action failed", "Action result unknown", "Action running",
   "Model request started", "Model request failed", "Model result unknown", "Model request retried",
+  "Model response received", "Context compaction started", "Context compaction completed", "Context compaction failed",
   "Creation continued", "Creation cancelled", "Creation paused", "Creation failed", "Creation finished",
   "Review submitted", "Automatic recovery paused after no progress",
   "Creation paused: repeated successful operations made no work progress",
@@ -19,11 +20,12 @@ const labels = new Set([
 
 /** Only the bounded public receipt is suitable for a diagnostic copy. Never
  * include message bodies, summaries of conversation text, files or tool I/O. */
-function receipt(event: Event) {
+function receipt(event: Event, turn: number, requestNumber: number | undefined) {
   const {event_id, sequence, timestamp, payload, creation} = event;
-  const base = {event_id, sequence, timestamp, ...(creation && {
+  const base = {event_id, sequence, timestamp, turn, ...(requestNumber && {request_number:requestNumber}), ...(creation && {
     stage:creation.stage, document_revision:creation.document_revision,
     ...(creation.action_event_id && /^[\w.:-]{1,128}$/u.test(creation.action_event_id) && {action_event_id:creation.action_event_id}),
+    ...(creation.request_event_id && /^[\w.:-]{1,128}$/u.test(creation.request_event_id) && {request_event_id:creation.request_event_id}),
   })};
   switch (payload.type) {
     case "creation.stage":
@@ -55,6 +57,13 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
   const seen = new Set<string>();
   const actions = new Set<string>();
   const events: ConversationReceipt[] = [];
+  // Keep message boundaries separate from the existing diagnostic receipts.
+  // In particular the tool payload, text and file references never enter a copy.
+  const boundaries: {type:"user.message"|"assistant.reply"; event_id:string; sequence:number;
+    timestamp:string; turn:number; attachments:number}[] = [];
+  const userTurns = new Map<string,number>();
+  const requests = new Map<string,{turn:number;number:number}>();
+  let requestNumber: number | undefined;
   let turns = 0, model_requests = 0, activities = 0, measured = 0, tokens = 0;
   let context: {input_tokens:number; input_budget_tokens:number; source:"declared"|"fallback"} | undefined;
   let first: number | undefined;
@@ -62,8 +71,25 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
     if (event.task_session_id !== page.task_session_id || seen.has(event.event_id)) continue;
     seen.add(event.event_id);
     first ??= event.sequence;
-    if (event.payload.type === "user.message") turns++;
-    const row = receipt(event);
+    const {payload,creation,event_id,sequence,timestamp} = event;
+    if (payload.type === "user.message") {
+      turns++;
+      requestNumber = undefined;
+      if (creation) userTurns.set(creation.event_id, turns);
+      boundaries.push({type:payload.type,event_id,sequence,timestamp,turn:turns,attachments:payload.images?.length ?? 0});
+      continue;
+    }
+    if (payload.type === "assistant.reply") {
+      const turn = creation?.reply_to_event_id ? userTurns.get(creation.reply_to_event_id) ?? 0 : turns;
+      boundaries.push({type:payload.type,event_id,sequence,timestamp,turn,attachments:payload.previews?.length ?? 0});
+      continue;
+    }
+    if (payload.type === "creation.stage" && payload.label === "Model request started") {
+      requestNumber = ++model_requests;
+      if (creation?.request_event_id) requests.set(creation.request_event_id,{turn:turns,number:requestNumber});
+    }
+    const owner = creation?.request_event_id ? requests.get(creation.request_event_id) : undefined;
+    const row = receipt(event,owner?.turn ?? turns,creation?.request_event_id ? owner?.number : requestNumber);
     if (!row) continue;
     events.push(row);
     if (row.type === "process.activity") activities++;
@@ -72,7 +98,6 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
       actions.add(row.action_event_id ? JSON.stringify([row.action_event_id,row.stage,row.document_revision]) : row.event_id);
     }
     if (row.type !== "creation.stage" || row.label !== "Model request started") continue;
-    model_requests++;
     context = undefined;
     const input = row.summary?.facts.find(item=>item.kind === "input_tokens")?.value;
     if (typeof input !== "number") continue;
@@ -88,6 +113,6 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
     ...(measured && Number.isSafeInteger(tokens) ? {estimated_input_tokens:tokens, measured_requests:measured} : {}),
     ...(context ? {context} : {}),
     ...(selectedRun && {selected_run:selectedRun}),
-    events,
+    events, boundaries,
   };
 }

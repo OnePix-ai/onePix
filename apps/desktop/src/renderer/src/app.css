@@ -761,6 +761,55 @@ html[data-platform="darwin"] [data-window-drag] button {
   max-height: none;
 }
 
+.project-file-preview-dialog-content:has(.project-markdown-modes) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+}
+
+.project-markdown-modes {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.project-markdown-document,
+.project-markdown-source {
+  min-height: 0;
+  overflow: auto;
+  padding: 12px 16px;
+  user-select: text;
+}
+
+.project-markdown-document {
+  font-size: 14px;
+  line-height: 1.7;
+}
+
+.project-markdown-document .assistant-markdown h1 { font-size: 1.65em; }
+.project-markdown-document .assistant-markdown h2 { font-size: 1.35em; }
+.project-markdown-document .assistant-markdown h3 { font-size: 1.15em; }
+.project-markdown-source { font-size: 13px; }
+
+.project-file-preview-dialog:has(.project-html-preview) {
+  width: min(94vw, 1440px);
+}
+
+.project-html-preview-note {
+  color: var(--color-text-muted);
+  font-size: 12px;
+  margin: 0;
+}
+
+.project-html-preview {
+  background: white;
+  border: 1px solid var(--color-border);
+  border-radius: 6px;
+  box-sizing: border-box;
+  color-scheme: light;
+  display: block;
+  height: calc(88dvh - 130px);
+  min-width: 0;
+  width: 100%;
+}
+
 .project-file-preview-dialog img,
 .project-file-preview-dialog video {
   background: #111719;

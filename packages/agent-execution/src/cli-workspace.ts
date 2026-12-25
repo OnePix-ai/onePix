@@ -42,6 +42,12 @@ export const creationCliWorkspaceSchemas = {
     cursor: z.string().regex(/^[a-f0-9]{64}:[1-9][0-9]{0,3}$/u).nullable().optional(),
     limit: z.number().int().min(1).max(200).optional(),
   }).strict(),
+  "file-preview": z.object({
+    ...scopedFile,
+    relative_path: workspaceRelativePathSchema.regex(/\.(?:html?|md|markdown)$/iu)
+      .describe("Relative .html, .htm, .md or .markdown file for a scoped workspace preview."),
+    view: z.enum(["preview","source"]).optional().describe("Defaults to preview. Source is available for Markdown only."),
+  }).strict().refine(input=>input.view!=="source" || /\.(?:md|markdown)$/iu.test(input.relative_path), "Source view requires a Markdown file"),
   "file-reference": fileReference,
   "file-references": z.object({
     schema_version: version,

@@ -451,8 +451,15 @@ function projectJournalEvent(
       return processCard(event, "Model result unknown", "unknown");
     case "model.retry":
       return processCard(event, "Model request retried", "running");
+    case "context.compaction.request":
+      return processCard(event, "Context compaction started", "running");
+    case "context.compaction.completed":
+      return processCard(event, "Context compaction completed", "completed");
+    case "context.compaction.failure":
+      return processCard(event, "Context compaction failed", payload.unknown ? "unknown" :
+        payload.reason === "cancelled" ? "cancelled" : "failed");
     case "model.decision":
-      if (payload.decision.type !== "submit_review") return undefined;
+      if (payload.decision.type !== "submit_review") return processCard(event, "Model response received", "completed");
       return {
         ...processCard(event, "Review submitted", "completed"),
         review: {

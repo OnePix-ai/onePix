@@ -15,7 +15,7 @@ import { creationPreviewMediaType } from "./internal/utility/task-session/creati
 import { readCliCloudTasks } from "./cli-recovery.js";
 
 type WorkspaceCommand = Extract<CreationCliRequest, {
-  command: "files" | "file-references" | "file-reference" | "artifacts" | "artifact-preview" | "export";
+  command: "files" | "file-preview" | "file-references" | "file-reference" | "artifacts" | "artifact-preview" | "export";
 }>;
 type WorkspaceResult = Awaited<ReturnType<CreationCliHost["execute"]>>;
 type Host = Awaited<ReturnType<typeof createNodeCreationHost>>;
@@ -24,7 +24,7 @@ export interface CliWorkspaceDependencies {
   readonly isEpisodeBatch: (taskId:string) => Promise<boolean>;
   readonly measure?: (source:ProductionMediaReaderV1, record:ArtifactRecord, signal:AbortSignal) => ReturnType<typeof import("./cli-media.js").measureCliVideo>;
   readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
-  readonly files: Pick<ProjectFileService, "listRelativePage" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
+  readonly files: Pick<ProjectFileService, "listRelativePage" | "preview" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
   readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
   readonly projectService: () => Pick<ProjectService, "createTaskWorkspaces">;
   readonly host: Pick<Host, "artifactStore" | "creationEntry" | "cloudTasks" | "projectOutputIntentStore" | "publishOutput" | "taskStore" | "taskWorkspaceStore">;
@@ -320,6 +320,24 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
       signal.throwIfAborted();
       switch (command.command) {
         case "files": return { status: "ready", value: await files.listRelativePage(command.input) };
+        case "file-preview": {
+          const { scope, relative_path } = command.input;
+          const node = await files.resolveRelativeNode(scope, relative_path);
+          signal.throwIfAborted();
+          const markdown = /\.(?:md|markdown)$/iu.test(node.label);
+          if (node.kind !== "file" || (!markdown && (!/\.html?$/iu.test(node.label) || command.input.view==="source"))) throw unavailable();
+          const value = await files.preview({ scope, node_id: node.node_id });
+          signal.throwIfAborted();
+          if (value.node_id !== node.node_id || value.label !== node.label ||
+              (value.kind !== (markdown ? "text" : "html") && value.kind !== "unsupported")) throw unavailable();
+          if (value.kind==="text") {
+            const {text,...metadata}=value;
+            return { status:"ready",value:command.input.view==="source"
+              ? {...metadata,view:"source",text}
+              : {...metadata,kind:"markdown",view:"preview",markdown:text} };
+          }
+          return { status: "ready", value };
+        }
         case "file-reference": return { status: "ready", value: await referenceFile(command.input, signal) };
         case "file-references": {
           // One host, one admission per item. Never replay earlier successful captures.

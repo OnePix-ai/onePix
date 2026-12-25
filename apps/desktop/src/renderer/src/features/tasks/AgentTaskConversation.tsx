@@ -76,6 +76,7 @@ export function AgentTaskConversation({
   operation,
   run,
   streamingReply,
+  progress,
   utilityReady,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
   incomingVideoFeedback,onVideoFeedbackAccepted,
@@ -90,6 +91,7 @@ export function AgentTaskConversation({
     invoke: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
   ) => Promise<TaskSessionDetailViewV1 | undefined>;
   readonly streamingReply?: TaskSessionStreamingReply;
+  readonly progress?: readonly TaskConversationEventV1[];
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision?: number;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
@@ -178,21 +180,28 @@ export function AgentTaskConversation({
     availabilityRevision: workflowCatalogRevision,
     recoverExistingSession: false,
   });
-  const operations = useMemo(() => conversationOperations(detail.conversation), [detail.conversation]);
+  // Keep transient rows out of revision checks, automatic handoff and mutations.
+  const transcript = useMemo(() => {
+    if (!progress?.length || (detail.phase !== "running" && detail.phase !== "planning")) return detail;
+    const last = detail.conversation.at(-1)?.sequence ?? -1;
+    const extra = progress.filter(row=>row.task_session_id === detail.task_session_id && row.sequence > last);
+    return extra.length ? {...detail,conversation:[...detail.conversation,...extra]} : detail;
+  },[detail,progress]);
+  const operations = useMemo(() => conversationOperations(transcript.conversation,true), [transcript.conversation]);
   const client = useWorkspaceClient();
   const Chat = client.chat;
-  const trace = useConversationTrace(detail, api.history);
+  const trace = useConversationTrace(transcript, api.history);
   const turns = useMemo(() => {
     try {
-      const events = client.messages(detail.conversation.map(event => ({
+      const events = client.messages(transcript.conversation.map(event => ({
         id: event.event_id, index: event.sequence, event,
       }))).map(row => row.event);
       return projectTaskConversation(events, detail.recovery_messages);
     } catch {
       // Recovery controls must remain visible if a plugin cannot project a page.
-      return projectTaskConversation(detail.conversation, detail.recovery_messages);
+      return projectTaskConversation(transcript.conversation, detail.recovery_messages);
     }
-  }, [client, detail.conversation, detail.recovery_messages]);
+  }, [client, transcript.conversation, detail.recovery_messages]);
   const seriesQueue = detail.creation_series_queue ?? [];
   const queueByEvent = new Map(seriesQueue.map(message => [message.user_event_id, message]));
   const displayedUserEvents = new Set(turns.map(turn => turn.user.eventId));
@@ -635,6 +644,9 @@ export function AgentTaskConversation({
             const group = operations.get(item.event_id);
             return !group || group.first.event_id === item.event_id;
           });
+          const tail = turn.items.at(-1);
+          const activeStep = latest && active && tail?.payload.type === "creation.stage" && tail.payload.status === "running"
+            ? tail.event_id : undefined;
           const showAssistant = visibleItems.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
             turn.failure !== undefined || otherNotices.length > 0 || transientReply !== undefined ||
             (latest && active);
@@ -650,15 +662,24 @@ export function AgentTaskConversation({
                   <div className="agent-message-bubble task-session-assistant-bubble">
                     <TurnElapsed turn={turn} active={latest&&active} complete={detail.conversation_next_cursor===undefined}/>
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
-                    {historyRows(visibleItems, operations, latest && active).map(first=>{
-                      if (Array.isArray(first)) return (
-                        <Chat.Disclosure key={first[0]!.event_id} className="conversation-work-steps" state="idle"
-                          title={t("taskSession.process.summary",{count:first.length})}>
-                          {first.map(item=>item.payload.type==="creation.stage" ?
-                            <CreationStageCard key={item.event_id} payload={item.payload} stage={item.creation?.stage}
-                              revision={item.creation?.document_revision} historical/> : null)}
+                    {historyRows(visibleItems, operations).map(first=>{
+                      if (Array.isArray(first)) {
+                        const following = latest && active && first.at(-1) === visibleItems.at(-1);
+                        return (
+                        <Chat.Disclosure key={first[0]!.event_id} className="conversation-work-steps" state={following ? "ongoing" : "idle"}
+                          running={following}
+                          title={first.length===1 ? t("taskSession.process.single") : t("taskSession.process.summary",{count:first.length})}>
+                          {first.map(original=>{
+                            const group = operations.get(original.event_id), item = group?.current ?? original;
+                            if (item.payload.type!=="creation.stage") return null;
+                            const live = activeStep === item.event_id;
+                            return <CreationStageCard key={original.event_id} payload={item.payload} stage={item.creation?.stage}
+                              revision={item.creation?.document_revision} attempts={group?.events}
+                              historical={!live} liveStep={live} compact/>;
+                          })}
                         </Chat.Disclosure>
-                      );
+                        );
+                      }
                       const group=operations.get(first.event_id),item=group?.current??first;
                       const payload=item.payload;
                       if(payload.type==="resource.activity")return <div key={first.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}<OperationAttempts events={group?.events}/></div>;
@@ -666,7 +687,7 @@ export function AgentTaskConversation({
                       if(payload.type==="creation.stage") {
                         // The host confirmed that this exact composition stopped after its last journal checkpoint.
                         const interrupted = payload.status === "running" && item.event_id === interruptedCompositionStage?.event_id;
-                        return <CreationStageCard key={first.event_id} attempts={group?.events} payload={interrupted ? {...payload, status:"yielded", label:"Creation paused"} : payload} stage={item.creation?.stage} revision={item.creation?.document_revision} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
+                        return <CreationStageCard key={first.event_id} attempts={group?.events} payload={interrupted ? {...payload, status:"yielded", label:"Creation paused"} : payload} stage={item.creation?.stage} revision={item.creation?.document_revision} historical={activeStep!==item.event_id} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
                       }
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
@@ -688,7 +709,7 @@ export function AgentTaskConversation({
                         {notice.code === undefined ? null : <> (<code>{notice.code}</code>)</>}
                       </p>
                     ))}
-                    {latest && active ? (
+                    {latest && active && (!activeStep || operation === "cancelling") ? (
                       <p className="task-session-operation" role="status">
                         <Chat.Indicator state="ongoing" size={16} />
                         {t(`taskSession.operation.${operationStatus}`)}
@@ -828,19 +849,19 @@ export function AgentTaskConversation({
   );
 }
 
-/** Collapse only contiguous routine steps of a settled answer. Do not move
+/** Group only contiguous routine steps. Do not move
  * previews, replies, planning decisions, unresolved work or error receipts. */
-function historyRows(items: TaskConversationEventV1[], operations: ReturnType<typeof conversationOperations>, live:boolean) {
+function historyRows(items: TaskConversationEventV1[], operations: ReturnType<typeof conversationOperations>) {
   const rows:(TaskConversationEventV1 | TaskConversationEventV1[])[]=[];
   for (const first of items) {
     const current=operations.get(first.event_id)?.current ?? first;
     const {payload}=current;
-    if (!live && payload.type==="creation.stage" && !payload.review && !payload.summary?.disposition &&
-        (payload.label==="Model request started" && payload.status==="running" ||
-          payload.label==="Action completed" && payload.status==="completed" && !operations.has(first.event_id))) {
+    if (payload.type==="creation.stage" && !payload.review && !payload.summary?.disposition &&
+        (payload.status==="running" || payload.status==="completed") &&
+        /^(?:Model |Action |Context compaction )/u.test(payload.label)) {
       const prior=rows.at(-1);
-      if (Array.isArray(prior)) prior.push(current);
-      else rows.push([current]);
+      if (Array.isArray(prior)) prior.push(first);
+      else rows.push([first]);
     } else rows.push(first);
   }
   return rows;
@@ -874,7 +895,7 @@ function TurnProcessDisclosure({
   const { Disclosure } = useWorkspaceClient().chat;
   if (activities.length === 0) return null;
   return (
-    <Disclosure className="task-session-process" running={live} title={t("taskSession.process.summary", { count: activities.length })}
+    <Disclosure className="task-session-process" running={live} title={activities.length===1?t("taskSession.process.single"):t("taskSession.process.summary", { count: activities.length })}
       state={activities.some(activity => activity.status === "failed") ? "error" : live ? "ongoing" : "done"}>
       <ul>
         {activities.map((activity) => (

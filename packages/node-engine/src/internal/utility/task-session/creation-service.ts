@@ -47,7 +47,7 @@ import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJour
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
-import { CreationConversationReader, currentCreationPlanningReply } from "./creation-conversation.js";
+import { CreationConversationReader, createConversationProjection, currentCreationPlanningReply } from "./creation-conversation.js";
 import { seriesIterationPlanningFacts } from "../series/iteration-baseline.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "../project-output-publisher.js";
 import { taskIdSchema } from "@onepix/domain";
@@ -283,6 +283,7 @@ export interface CreationTaskSessionServiceDependencies {
 /** Existing desktop task channels are projections and typed intents for the shared work owner. */
 export class CreationTaskSessionService {
   readonly #listeners = new Set<(event: ipc.TaskSessionSubscriptionEventV1) => void>();
+  #stopProgress: (() => void) | undefined;
   readonly #sequences = new Map<string, number>();
   readonly #publishedCompletions = new Map<string, string>();
   readonly #continuations = new Map<TaskSessionId, Promise<unknown>>();
@@ -312,7 +313,48 @@ export class CreationTaskSessionService {
   stopAutomaticRecovery():void {this.#automaticRecovery.abort(Error("host_shutdown"));}
   subscribe(listener: (event: ipc.TaskSessionSubscriptionEventV1) => void) {
     this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    if (!this.#stopProgress) {
+      const projections = new Map<string,ReturnType<typeof createConversationProjection>>();
+      this.#stopProgress = this.dependencies.entry.journal.subscribeCommitted?.(event => {
+        const id = event.task_session_id, type = event.payload.type;
+        // Keep tool arguments and model bodies inside the utility process.
+        // Only committed public cards and published replies leave this process.
+        if (!type.startsWith("model.") && !type.startsWith("action.") &&
+            !type.startsWith("phase.feedback.") && !type.startsWith("context.compaction.") &&
+            !type.startsWith("continuation.") && type !== "assistant.response") return;
+        const project = projections.get(id) ?? createConversationProjection("live");
+        projections.delete(id);
+        if (type !== "continuation.finish" && type !== "continuation.cancel" && type !== "continuation.yield") {
+          projections.set(id,project);
+          if (projections.size > 64) projections.delete(projections.keys().next().value!);
+        }
+        const row = project(event,true);
+        if (!row) return;
+        const {payload}=row;
+        if (payload.type !== "creation.stage" && payload.type !== "assistant.reply") return;
+        // Planning authority, previews and real rolling summaries belong to
+        // the full snapshot. Only display text can arrive between tool calls.
+        const progress = payload.type === "assistant.reply" ? {...row,payload:{
+          type:"assistant.reply",decision:"continue",message:payload.message,
+          rolling_summary:payload.message,rolling_summary_revision:payload.rolling_summary_revision,
+        }} : row;
+        const sequence = (this.#sequences.get(id) ?? -1) + 1;
+        const change = ipc.taskSessionSubscriptionEventSchema.parse({
+          schema_version:1,task_session_id:id,timestamp:event.timestamp,sequence,progress,
+        });
+        this.#sequences.set(id,sequence);
+        for (const observe of this.#listeners) {
+          try { observe(change); } catch { /* A closed window cannot interrupt production. */ }
+        }
+      });
+    }
+    return () => {
+      this.#listeners.delete(listener);
+      if (!this.#listeners.size) {
+        this.#stopProgress?.();
+        this.#stopProgress = undefined;
+      }
+    };
   }
   private async required(id: TaskSessionId) {
     const result = await this.dependencies.metadata.get(id);

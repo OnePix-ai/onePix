@@ -293,7 +293,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      }
      return {...result,value:{...result.value,host:diagnostics}};
     }
-    case "files": case "file-references": case "file-reference": case "artifacts": case "artifact-preview": case "export":
+    case "files": case "file-preview": case "file-references": case "file-reference": case "artifacts": case "artifact-preview": case "export":
      return cliWorkspace.execute(command, command.command === "file-reference" || command.command === "file-references" || command.command === "export"
       ? signal : sourceSignal ?? signal);
     case "episode-status": return episodes().lookup(command.input,sourceSignal??signal);

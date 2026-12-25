@@ -19,6 +19,17 @@ it("shows only estimated context size and integrated resource count for model ca
  assert(card?.kind==="process");
  expect(card.summary).toEqual({operation:"model",facts:[{kind:"resources",value:0},{kind:"input_tokens",value:1200}]});
 });
+it("links response and compaction durations without copying prompts, summaries or history digests",()=>{
+ const start=event(2,{type:"context.compaction.request",continuation_id:"run",through_sequence:1,history_digest:"f".repeat(64),source_count:2});
+ const failed=event(3,{type:"context.compaction.failure",continuation_id:"run",request_event_id:start.event_id,unknown:false,reason:"invalid_summary"});
+ const page=projectCreationJournalPage(task,{items:[request,decision,start,failed]});
+ expect(page.items.slice(1)).toMatchObject([
+  {label:"Model response received",status:"completed",summary:{operation:"model",facts:[{kind:"elapsed_ms",value:1000}]}},
+  {label:"Context compaction started",status:"running",summary:{operation:"compaction",facts:[{kind:"items",value:2}]}},
+  {label:"Context compaction failed",status:"failed",summary:{operation:"compaction",facts:[{kind:"elapsed_ms",value:1000}]}},
+ ]);
+ expect(JSON.stringify(page)).not.toMatch(/PRIVATE_|Private model|f{64}/u);
+});
 it("projects the recorded model context budget onto its request and matching failure",()=>{
  const model=event(0,{...request.payload,context_budget:{source:"declared",input_budget_tokens:8000}});
  const failure=event(1,{type:"model.failure",continuation_id:"run",request_event_id:model.event_id,message:"PRIVATE_FAILURE"});

@@ -9,6 +9,7 @@ import {
   TaskSessionIpcHandlers,
   type TaskSessionIpcClient,
 } from "../../src/main/task-session-ipc-handlers.js";
+import { TaskSessionUtilityClientError } from "../../src/main/task-session-utility-client.js";
 import type {
   IpcSender,
   SenderLifecycleAdapter,
@@ -75,6 +76,64 @@ function harness(onTitleSaved = vi.fn()) {
 }
 
 describe("task session Main IPC handlers", () => {
+  const subscribeRequest = { schema_version: 1, task_session_id: taskSessionId } as const;
+
+  it.each(["conflict", "storage_error", "unavailable"] as const)(
+    "keeps a single live subscription during an initial %s snapshot failure",
+    async code => {
+      const { client, handlers, rawFrame, sender } = harness();
+      const route = handlers.routes.get(taskSessionIpcChannels.subscribe)!;
+      vi.mocked(client.get).mockRejectedValueOnce(new TaskSessionUtilityClientError(code, true));
+      const pending = route({ sender, senderFrame: rawFrame }, subscribeRequest);
+      const event = { ...subscribeRequest, sequence: 1, timestamp: detail.updated_at, detail };
+      vi.mocked(client.subscribe).mock.calls[0]![1](event);
+      await expect(pending).resolves.toEqual({ ok: true, value: detail });
+      expect(client.get).toHaveBeenCalledTimes(2);
+      expect(client.subscribe).toHaveBeenCalledOnce();
+      expect(sender.send).toHaveBeenCalledWith(taskSessionIpcChannels.subscribe, event);
+      handlers.dispose();
+      vi.mocked(client.subscribe).mock.calls[0]![1](event);
+      expect(sender.send).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each(["denied", "cancelled", "not_found", "untrusted_sender", "conflict"] as const)(
+    "closes the subscription without retrying a %s snapshot",
+    async code => {
+      const { client, handlers, rawFrame, sender } = harness();
+      const route = handlers.routes.get(taskSessionIpcChannels.subscribe)!;
+      vi.mocked(client.get).mockRejectedValueOnce(new TaskSessionUtilityClientError(code, code === "cancelled"));
+      await expect(route({ sender, senderFrame: rawFrame }, subscribeRequest))
+        .resolves.toMatchObject({ ok: false, error: { code } });
+      expect(client.get).toHaveBeenCalledOnce();
+      expect(handlers.activeSubscriptions()).toBe(0);
+    },
+  );
+
+  it("stops after one retry and reports a persistent snapshot failure", async () => {
+    const { client, handlers, rawFrame, sender } = harness();
+    vi.mocked(client.get).mockRejectedValue(new TaskSessionUtilityClientError("unavailable", true));
+    const route = handlers.routes.get(taskSessionIpcChannels.subscribe)!;
+    await expect(route({ sender, senderFrame: rawFrame }, subscribeRequest))
+      .resolves.toEqual({ ok: false, error: { code: "unavailable", retryable: true } });
+    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(handlers.activeSubscriptions()).toBe(0);
+  });
+
+  it("never retries or clears a replacement subscription on a late snapshot failure", async () => {
+    const { client, handlers, rawFrame, sender } = harness();
+    const route = handlers.routes.get(taskSessionIpcChannels.subscribe)!;
+    const request = { sender, senderFrame: rawFrame };
+    const first = Promise.withResolvers<typeof detail>();
+    vi.mocked(client.get).mockReturnValueOnce(first.promise);
+    const pending = route(request, subscribeRequest);
+    await expect(route(request, subscribeRequest)).resolves.toEqual({ ok: true, value: detail });
+    first.reject(new TaskSessionUtilityClientError("conflict", true));
+    await expect(pending).resolves.toMatchObject({ ok: false });
+    expect(client.get).toHaveBeenCalledTimes(2);
+    expect(handlers.activeSubscriptions()).toBe(1);
+  });
+
   it("validates trusted senders and dispatches a task-scoped request", async () => {
     const { client, handlers, rawFrame, sender } = harness();
     const route = handlers.routes.get(taskSessionIpcChannels.get)!;

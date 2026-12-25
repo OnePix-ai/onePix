@@ -1,12 +1,12 @@
 import { conversationTrace, type ConversationReceipt, type ConversationTrace, type TaskResourceUsageV1 } from "@onepix/domain";
 import type { TaskSessionDetailViewV1 } from "@onepix/contracts";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { useWorkspaceClient } from "../../workspace-client.js";
 import { DetailDialog } from "./ConversationDetails.js";
-import { CreationStageCard } from "./CreationStageCard.js";
+import { creationStageLabels } from "./CreationStageCard.js";
 import type { TaskConversationTurn } from "./task-conversation-turns.js";
 import "./conversation-trace.css";
 
@@ -76,53 +76,358 @@ export function ConversationMetrics({trace}: {trace:ConversationTrace}) {
   </div>;
 }
 
-function isIssue(event: ConversationReceipt) {
+function isIssue(event: Entry) {
   return event.type === "assistant.failure" || event.type === "system.notice" ||
     ("status" in event && ["unknown","failed","cancelled","yielded"].includes(event.status)) ||
     (event.type === "creation.stage" && !!event.summary?.disposition);
 }
 
-function Receipt({event}: {event: ConversationReceipt}) {
-  const {t} = useI18n();
+type Boundary = ConversationTrace["boundaries"][number];
+type Entry = Boundary | ConversationReceipt;
+type Category = "all" | "model" | "tool" | "messages";
+type T = ReturnType<typeof useI18n>["t"];
+
+function describe(event: Entry,t:T) {
   switch (event.type) {
-    case "creation.stage":
-      return <CreationStageCard payload={{type:event.type,status:event.status,label:event.label ?? t("conversation.trace.event"),
-        review:false,summary:event.summary}} stage={event.stage} revision={event.document_revision} historical/>;
-    case "process.activity":
-      return <>{t(`taskSession.process.${event.kind}`)} · {t(`taskSession.process.status.${event.status}`)} · {event.item_count}</>;
-    case "resource.activity": return <>{t("conversation.trace.resources")} · {event.actions.join(", ")}</>;
-    case "run.linked": return <>{t("conversation.trace.run")} · <code>{event.task_id}</code></>;
-    case "plan.linked": return <>{t("conversation.trace.plan")} · #{event.request_sequence}</>;
-    case "assistant.failure": return <>{event.failure_stage} · <code>{event.code}</code></>;
-    case "system.notice": return <>{t(`taskSession.notice.${event.notice}`)} {event.code && <code>{event.code}</code>}</>;
+    case "user.message": return t("conversation.trace.user");
+    case "assistant.reply": return t("conversation.trace.assistant");
+    case "creation.stage": {
+      const label=event.label && creationStageLabels[event.label];
+      return label ? t(label) : t("conversation.trace.event");
+    }
+    case "process.activity": return t(`taskSession.process.${event.kind}`);
+    case "resource.activity": return t("conversation.trace.resources");
+    case "run.linked": return t("conversation.trace.run");
+    case "plan.linked": return t("conversation.trace.plan");
+    case "assistant.failure": return event.code;
+    case "system.notice": return t(`taskSession.notice.${event.notice}`);
   }
 }
 
+function category(event:Entry):Category|undefined {
+  switch(event.type) {
+    case "user.message": case "assistant.reply": return "messages";
+    case "creation.stage":
+      if (event.label?.startsWith("Model ") || event.label?.startsWith("Context compaction ") || event.summary?.operation==="model") return "model";
+      if (event.label?.startsWith("Action ") || event.summary?.operation==="command" || event.summary?.operation==="revise_document") return "tool";
+      return undefined;
+    case "resource.activity": case "process.activity": return "tool";
+    default:return undefined;
+  }
+}
+
+function reference(event:Entry) {
+  if ("action_event_id" in event && event.action_event_id)
+    return JSON.stringify(["action",event.stage,event.document_revision,event.action_event_id]);
+  if ("request_event_id" in event && event.request_event_id)
+    return JSON.stringify(["request",event.request_event_id]);
+  return undefined;
+}
+
+function details(event:Entry,t:T,format:(n:number)=>string):string[] {
+  switch(event.type) {
+    case "user.message": case "assistant.reply":
+      return event.attachments ? [t("conversation.trace.attachments",{value:event.attachments})] : [];
+    case "creation.stage": {
+      const summary=event.summary;
+      if (!summary) return [];
+      const items:string[]=[];
+      if (summary.disposition) items.push(t(`creation.process.disposition.${summary.disposition}`));
+      if (summary.operation==="revise_document") items.push(t("creation.process.editDocument"));
+      for (const fact of summary.facts) {
+        if (fact.kind==="error") items.push(t(`creation.process.error.${fact.value}`));
+        else if (fact.kind==="outcome") items.push(t(`creation.process.outcome.${fact.value}`));
+        else if (fact.kind!=="elapsed_ms") items.push(t(`creation.process.${fact.kind}`,{value:format(fact.value)}));
+      }
+      if (summary.context_budget) items.push(t("creation.process.contextBudget",{
+        budget:format(summary.context_budget.input_budget_tokens),source:t(`contextBudget.source.${summary.context_budget.source}`),
+      }));
+      return items;
+    }
+    case "assistant.failure": return [event.failure_stage];
+    case "system.notice": return event.code ? [event.code] : [];
+    case "process.activity": return [t(`taskSession.process.status.${event.status}`),t("creation.process.items",{value:format(event.item_count)})];
+    case "resource.activity": return event.actions;
+    case "run.linked": return [event.task_id];
+    case "plan.linked": return ["#"+event.request_sequence];
+  }
+}
+
+/** Chart spans come only from a measured elapsed_ms receipt. A pending call is a point. */
+function projectRows(trace:ConversationTrace,t:T,locale:string) {
+  const clock=new Intl.DateTimeFormat(locale,{hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+  const format=new Intl.NumberFormat(locale).format;
+  return [...trace.events,...trace.boundaries].sort((a,b)=>a.sequence-b.sequence).map(event=>{
+    const at=Date.parse(event.timestamp);
+    const elapsed=event.type==="creation.stage" ? event.summary?.facts.find(fact=>fact.kind==="elapsed_ms")?.value : undefined;
+    const duration=typeof elapsed==="number" ? format(elapsed)+" ms" : undefined;
+    const title=describe(event,t);
+    const tool=event.type==="creation.stage" ? event.summary?.tool : undefined;
+    const note=details(event,t,format).join(" · ");
+    const issue=isIssue(event);
+    const kind=category(event);
+    const start=typeof elapsed==="number" ? at-elapsed : at;
+    const time=clock.format(at);
+    return {event,title,tool,note,issue,kind,start,at,time,duration,reference:reference(event)};
+  });
+}
+type Row = ReturnType<typeof projectRows>[number];
+type Range = readonly [number,number];
+
+function Overview({rows,selected,onSelect,range,onRange}:{
+  rows:readonly Row[];selected:Row|undefined;onSelect:(row:Row)=>void;
+  range:Range|undefined;onRange:(range:Range|undefined)=>void;
+}) {
+  const {locale,t}=useI18n();
+  const [drag,setDrag]=useState<Range>();
+  const pressed=useRef<string|undefined>(undefined);
+  const [first,last]=useMemo(()=>rows.reduce(([min,max],r)=>[Math.min(min,r.start),Math.max(max,r.at)],
+    [Number.POSITIVE_INFINITY,Number.NEGATIVE_INFINITY] as [number,number]),[rows]);
+  if(!rows.length)return null;
+  const x=(at:number)=>last===first ? 50 : 1+98*(at-first)/(last-first);
+  const selection=drag??range;
+  function value(node:SVGSVGElement,clientX:number) {
+    const bounds=node.getBoundingClientRect();
+    const ratio=(clientX-bounds.left)/Math.max(1,bounds.width);
+    return first+(last-first)*Math.min(1,Math.max(0,(ratio-.01)/.98));
+  }
+  return <div className="trace-overview" role="group" aria-label={t("conversation.trace.timeline")}>
+    <div className="trace-ruler"><span>{rows[0]!.time}</span>
+      {(["model","tool"] as const).map(k=><span className="trace-legend" key={k}>
+        <span className="trace-dot" data-type={k}/>{t(`conversation.trace.${k}`)}
+      </span>)}
+      {range ? <button type="button" onClick={()=>onRange(undefined)}>{t("conversation.trace.range")}</button>
+      : <span>{t("conversation.trace.elapsed",{value:((last-first)/1000).toLocaleString(locale,{maximumFractionDigits:2})+" s"})}</span>}
+      <span>{rows.at(-1)!.time}</span></div>
+    <svg aria-hidden="true" height="40" width="100%" onPointerDown={e=>{
+      if (e.button!==0) return;
+      // The trailing receipt can cover the request's start marker. Preserve
+      // which element was hit before pointer capture moves the target to the SVG.
+      pressed.current=e.target instanceof Element ? e.target.closest("[data-marker]")?.getAttribute("data-marker")??undefined:undefined;
+      const time=value(e.currentTarget,e.clientX);
+      e.currentTarget.setPointerCapture(e.pointerId);
+      setDrag([time,time]);
+    }} onPointerMove={e=>{if(drag)setDrag([drag[0],value(e.currentTarget,e.clientX)]);}}
+      onPointerCancel={()=>setDrag(undefined)} onPointerUp={e=>{
+        if (!drag) return;
+        const a=drag[0],b=value(e.currentTarget,e.clientX);
+        setDrag(undefined);
+        if (Math.abs(x(a)-x(b))>0.65) {onRange([Math.min(a,b),Math.max(a,b)]);return;}
+        const distance=(r:Row)=>Math.max(0,r.start-a,a-r.at);
+        onSelect(rows.find(row=>row.event.event_id===pressed.current) ??
+          rows.reduce((best,row)=>distance(row)<distance(best) ? row : best));
+      }}>
+      <title>{t("conversation.trace.rangeHint")}</title>
+      {[6,19,32].map(y=><line key={y} x1="0%" x2="100%" y1={y} y2={y} stroke="currentColor" opacity=".13"/>)}
+      {rows.map(row=>{
+        const y=row.kind==="model"?2:row.kind==="tool"?15:28;
+        return <rect key={row.event.event_id} data-marker={row.event.event_id} data-type={row.issue ? "issue":row.kind}
+          x={x(row.start)+"%"} y={y} width={row.start===row.at ? 4 : Math.max(.45,x(row.at)-x(row.start))+"%"} height={9} rx={2}>
+          <title>{[row.time,row.title,row.tool,row.duration].filter(Boolean).join(" · ")}</title></rect>;
+      })}
+      {selection && <rect pointerEvents="none" x={x(Math.min(...selection))+"%"} width={Math.abs(x(selection[1])-x(selection[0]))+"%"} height="100%" fill="currentColor" opacity=".12"/>}
+      {selected && <line pointerEvents="none" x1={x(selected.at)+"%"} x2={x(selected.at)+"%"} y1={0} y2="100%" stroke="currentColor" strokeWidth={2}/>}
+    </svg>
+  </div>;
+}
+
+function Inspector({row,related,select}:{row:Row;related:Row[];select:(row:Row)=>void}) {
+  const {t,locale}=useI18n();
+  const {event,tool,title,duration,note}=row;
+  const stamp=(ms:number)=>new Date(ms).toLocaleString(locale,{hourCycle:"h23"});
+  return <section aria-label={t("conversation.trace.selected")} className="trace-inspector">
+    <div className="trace-inspector-heading">
+      <strong>{title}</strong>
+      <Copy text={JSON.stringify(event,null,2)} label={t("conversation.trace.copyEvent")}/>
+    </div>
+    <dl className="trace-attributes">
+      {event.type==="creation.stage" && <><dt>{t("conversation.trace.status")}</dt>
+        <dd>{t(`creation.process.status.${event.status}`)}</dd></>}
+      {tool && <><dt>{t("conversation.trace.toolsCalled")}</dt><dd><code>{tool}</code></dd></>}
+      {"stage" in event && event.stage && <><dt>{t("conversation.trace.stage")}</dt>
+        <dd>{t(`skill.stage.${event.stage}`)} · {t("creation.process.revision",{value:event.document_revision!})}</dd></>}
+      {"request_number" in event && event.request_number && <><dt>{t("conversation.trace.model")}</dt>
+        <dd>{t("conversation.trace.request",{value:event.request_number})}</dd></>}
+      {duration && <><dt>{t("conversation.trace.started")}</dt><dd>{stamp(row.start)}</dd></>}
+      <dt>{t("conversation.trace.eventTime")}</dt><dd><time dateTime={event.timestamp}>{stamp(row.at)}</time></dd>
+      {duration && <><dt>{t("conversation.trace.duration")}</dt><dd>{duration}</dd></>}
+      {note && <><dt>{t("conversation.trace.details")}</dt><dd>{note}</dd></>}
+      <dt>{t("conversation.trace.eventID")}</dt><dd><code>{event.event_id}</code></dd>
+      {"action_event_id" in event && event.action_event_id && <><dt>{t("conversation.trace.actionID")}</dt><dd><code>{event.action_event_id}</code></dd></>}
+      {"request_event_id" in event && event.request_event_id && <><dt>{t("conversation.trace.requestID")}</dt><dd><code>{event.request_event_id}</code></dd></>}
+    </dl>
+    {related.length>0 && <div className="trace-related">
+      <strong>{t("conversation.trace.paired")}</strong>
+      {related.map(other=><button key={other.event.event_id} type="button" onClick={()=>select(other)}>
+        #{other.event.sequence} · {other.title} · {other.time}</button>)}
+    </div>}
+    <details><summary>{t("conversation.trace.raw")}</summary><pre>{JSON.stringify(event,null,2)}</pre></details>
+  </section>;
+}
+
+function RunUsage({run}:{run:NonNullable<ConversationTrace["selected_run"]>}) {
+  const {t,locale}=useI18n();
+  const {usage}=run;
+  const ms=(n:number)=>n.toLocaleString(locale)+" ms";
+  return <details className="trace-run">
+    <summary>{t("conversation.trace.version")} · {t("conversation.trace.versionHint")}</summary>
+    <dl className="trace-attributes">
+      <dt>{t("conversation.trace.runID")}</dt><dd><code>{run.task_id}</code></dd>
+      <dt>{t("workspace.resource.requests")}</dt><dd>{usage.generation_requests}</dd>
+      <dt>{t("workspace.resource.activeDuration")}</dt><dd>{ms(usage.active_execution_ms)}</dd>
+      {usage.first_response_ms!==null && <><dt>{t("workspace.resource.firstResponse")}</dt><dd>{ms(usage.first_response_ms)}</dd></>}
+      {usage.input_tokens!==null && usage.output_tokens!==null && <>
+        <dt>{t("workspace.resource.inputTokens")}</dt><dd>{usage.input_tokens.toLocaleString(locale)}</dd>
+        <dt>{t("workspace.resource.outputTokens")}</dt><dd>{usage.output_tokens.toLocaleString(locale)}</dd></>}
+      {usage.cache_hits!==null && !!usage.cache_eligible_lookups && <>
+        <dt>{t("workspace.resource.cacheRate")}</dt><dd>{Math.round(usage.cache_hits*100/usage.cache_eligible_lookups)}%</dd></>}
+    </dl>
+    {usage.token_reporting==="partial" && <p>{t("workspace.resource.partial")}</p>}
+    {usage.planning_measurements==="unavailable" && <p>{t("workspace.resource.planningUnavailable")}</p>}
+  </details>;
+}
+
+const ledgerPage = 120;
 function TraceDialog({trace, turn=false, close}: {trace:ConversationTrace; turn?:boolean; close:()=>void}) {
   const {t,locale} = useI18n();
   const [filter,setFilter] = useState("");
   const [issues,setIssues] = useState(false);
-  const query = filter.trim().toLowerCase();
-  const events = trace.events.filter(item => (!issues || isIssue(item)) &&
-    (!query || JSON.stringify(item).toLowerCase().includes(query)));
-  const clock = new Intl.DateTimeFormat(locale, {hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"});
+  const [kind,setKind] = useState<Category>("all");
+  const [range,setRange] = useState<Range>();
+  const [selected,setSelected] = useState<string>();
+  const [collapsed,setCollapsed] = useState(new Set<number>());
+  // Keep the oldest loaded sequence stable while inspecting an earlier call.
+  // New records append below it rather than moving the reader's viewport.
+  const [anchor,setAnchor] = useState<number>();
+  const ledger=useRef<HTMLDivElement>(null);
+  const [following,setFollowing]=useState(true);
+  const query=filter.trim().toLowerCase();
+  const rows=useMemo(()=>projectRows(trace,t,locale),[trace,t,locale]);
+  const matches=useMemo(()=>rows.filter(row=>(!issues || row.issue) && (kind==="all" || row.kind===kind) &&
+    (!query || [row.title,row.note,row.time,JSON.stringify(row.event)].join(" ").toLowerCase().includes(query))),[rows,query,issues,kind]);
+  const visible=useMemo(()=>range ? matches.filter(row=>row.at>=range[0] && row.start<=range[1]) : matches,[range,matches]);
+  const offset=anchor===undefined ? Math.max(0,visible.length-ledgerPage) :
+    Math.max(0,Math.min(visible.length-ledgerPage,visible.findIndex(r=>r.event.sequence>=anchor)));
+  const displayed=visible.slice(offset);
+  const index=selected===undefined ? displayed.length-1 : displayed.findIndex(r=>r.event.event_id===selected);
+  const current=displayed[index]??displayed.at(-1);
+  const groups:{turn:number;rows:Row[]}[]=[];
+  for(const row of displayed) {
+    const prior=groups.at(-1);
+    if(prior?.turn===row.event.turn)prior.rows.push(row);
+    else groups.push({turn:row.event.turn,rows:[row]});
+  }
+  const filtering=!!(query || issues || range || kind!=="all");
+  const allCollapsed=groups.length>0 && groups.every(g=>collapsed.has(g.turn));
+  const copy=useMemo(()=>{
+    const ids=new Set(visible.map(row=>row.event.event_id));
+    return JSON.stringify({...trace,events:trace.events.filter(e=>ids.has(e.event_id)),
+      boundaries:trace.boundaries.filter(e=>ids.has(e.event_id))},null,2);
+  },[trace,visible]);
+  const [focusRow,setFocusRow]=useState<string>();
+  function select(row:Row) {
+    const id=row.event.event_id;
+    if (range && (row.at<range[0]||row.start>range[1]))setRange(undefined);
+    setAnchor(Math.min(row.event.sequence,displayed[0]?.event.sequence??row.event.sequence));
+    setSelected(id);
+    setFollowing(false);
+    setCollapsed(old=>{const next=new Set(old);next.delete(row.event.turn);return next;});
+    setFocusRow(id);
+  }
+  useLayoutEffect(()=>{
+    if(!ledger.current)return;
+    if (focusRow) {
+      ledger.current.querySelector('[aria-current="true"]')?.scrollIntoView?.({block:"nearest"});
+      setFocusRow(undefined);
+    } else if (following) ledger.current.scrollTop=ledger.current.scrollHeight;
+  },[focusRow,following,current?.event.event_id]);
+  const toggle=(id:number)=>setCollapsed(old=>{
+    const next=new Set(old);
+    if(next.has(id))next.delete(id);else next.add(id);
+    return next;
+  });
+  const move=(by:number)=>{
+    if(!current)return;
+    const target=visible[visible.indexOf(current)+by];
+    if(target)select(target);
+  };
   return <DetailDialog title={t(turn ? "conversation.trace.turnTitle" : "conversation.trace.title")} onClose={close}>
     <div className="conversation-trace">
       <div className="conversation-trace-controls">
         <input type="search" aria-label={t("conversation.trace.search")} placeholder={t("conversation.trace.search")}
           value={filter} onChange={event=>setFilter(event.target.value)}/>
+        <select aria-label={t("conversation.trace.category")} value={kind} onChange={e=>setKind(e.target.value as Category)}>
+          {(["all","model","tool","messages"] as const).map(k=><option key={k} value={k}>{t(`conversation.trace.${k}`)}</option>)}
+        </select>
         <label><input type="checkbox" checked={issues} onChange={event=>setIssues(event.target.checked)}/>{t("conversation.trace.filter")}</label>
-        <Copy showLabel text={JSON.stringify({...trace,events},null,2)} label={t("conversation.trace.copy")}/>
+        <Copy showLabel text={copy} label={t("conversation.trace.copy")}/>
       </div>
-      <p>{trace.partial && !turn && t("conversation.trace.partial")} {t("conversation.trace.diagnostic")}</p>
-      <p>{t("conversation.trace.calls",{models:trace.model_requests,tools:trace.tools})}</p>
-      {events.length === 0 && <p>{t("conversation.trace.empty")}</p>}
-      <ol>{events.map(item=><li key={item.event_id} data-issue={isIssue(item)}>
-        <div><span>#{item.sequence}</span> <time dateTime={item.timestamp} title={item.timestamp}>{clock.format(new Date(item.timestamp))}</time></div>
-        <div><Receipt event={item}/>
-          <small>{item.event_id}{item.action_event_id && " · " + item.action_event_id}</small>
+      <div className="trace-stats">
+        {trace.partial && !turn && <span>{t("conversation.trace.partial")}</span>}
+        <span>{t("conversation.trace.calls",{models:trace.model_requests,tools:trace.tools})}</span>
+        <InputUsage trace={trace}/>
+        {trace.context && <span>{t("conversation.trace.context",{
+          used:trace.context.input_tokens.toLocaleString(locale),max:trace.context.input_budget_tokens.toLocaleString(locale)})}</span>}
+      </div>
+      <Overview rows={matches} selected={current} onSelect={select} range={range} onRange={setRange}/>
+      <div className="trace-panes">
+        <div className="trace-stream">
+          <div className="trace-toolbar">
+            <span>{t("conversation.trace.total",{value:visible.length})}</span>
+            {!turn && !filtering && groups.length>0 && <button type="button" onClick={()=>setCollapsed(
+              allCollapsed ? new Set() : new Set(groups.map(g=>g.turn)))}>{t(allCollapsed?"conversation.trace.expand":"conversation.trace.collapse")}</button>}
+            <button type="button" aria-pressed={following} onClick={()=>{
+              if(!following) {setSelected(undefined);setCollapsed(new Set());setAnchor(undefined);}
+              else {setSelected(current?.event.event_id);setAnchor(displayed[0]?.event.sequence);}
+              setFollowing(!following);
+            }}>{t("conversation.trace.follow")}</button>
+            <button type="button" aria-label={t("conversation.trace.prev")} disabled={!current || current===visible[0]} onClick={()=>move(-1)}>↑</button>
+            <button type="button" aria-label={t("conversation.trace.next")} disabled={!current || current===visible.at(-1)} onClick={()=>move(1)}>↓</button>
+          </div>
+          <div className="trace-ledger" ref={ledger} role="region" aria-label={t("conversation.trace.ledger")} onScroll={e=>{
+            const node=e.currentTarget;
+            if(following && node.scrollHeight-node.scrollTop-node.clientHeight>32) {
+              setFollowing(false);setSelected(current?.event.event_id);setAnchor(displayed[0]?.event.sequence);
+            }
+          }}>
+            {offset>0 && <button type="button" className="trace-earlier" onClick={()=>{setFollowing(false);
+              setAnchor(visible[Math.max(0,offset-ledgerPage)]?.event.sequence);}}>
+              {t("conversation.trace.earlier")}</button>}
+            {groups.map(group=>{
+              const open=turn||filtering||!collapsed.has(group.turn);
+              return <div key={group.rows[0]!.event.event_id} className="trace-turn">
+                {!turn && <button className="trace-turn-head" type="button" aria-expanded={open}
+                  disabled={filtering} onClick={()=>toggle(group.turn)}>
+                  <span aria-hidden="true">{open?"▾":"▸"}</span>
+                  {group.turn ? t("conversation.trace.turn",{value:group.turn}):t("conversation.trace.previous")}
+                  <small>{t("conversation.trace.total",{value:group.rows.length})}</small>
+                </button>}
+                {open && group.rows.map(row=>{
+                  const {event}=row;
+                  return <button key={event.event_id} type="button" className="trace-row" data-issue={row.issue}
+                    aria-label={[t("conversation.trace.inspect",{value:event.sequence}),row.title,row.tool,row.time].filter(Boolean).join(" · ")}
+                    aria-current={current===row} onClick={()=>select(row)} title={[row.time,row.title,row.tool,row.note,row.duration].filter(Boolean).join(" · ")}>
+                    <span className="trace-sequence">#{event.sequence}</span>
+                    <span className="trace-dot" data-type={row.issue?"issue":row.kind}/>
+                    <span className="trace-label">
+                      <strong>{row.tool??row.title}</strong>
+                      <small>{[row.tool && row.title,"request_number" in event && event.request_number &&
+                        t("conversation.trace.request",{value:event.request_number}),row.note].filter(Boolean).join(" · ")}</small>
+                    </span>
+                    <span className="trace-time"><time dateTime={event.timestamp}>{row.time}</time>{row.duration && <small>{row.duration}</small>}</span>
+                  </button>;
+                })}
+              </div>;
+            })}
+            {!current && <p>{t("conversation.trace.empty")}</p>}
+          </div>
         </div>
-      </li>)}</ol>
+        <div className="trace-detail">
+          {current && <Inspector row={current} related={current.reference ? matches.filter(r=>r!==current && r.reference===current.reference):[]} select={select}/>}
+          {trace.selected_run && <RunUsage run={trace.selected_run}/>}
+          <p>{t("conversation.trace.diagnostic")}</p>
+        </div>
+      </div>
     </div>
   </DetailDialog>;
 }
@@ -149,7 +454,8 @@ export function TurnActions({turn,session}: {turn:TaskConversationTurn; session:
   const {t,locale} = useI18n();
   const Chat = useWorkspaceClient().chat;
   const [open,setOpen] = useState(false);
-  const trace = useMemo(()=>conversationTrace({task_session_id:session,conversation:turn.items}),[session,turn.items]);
+  const trace = useMemo(()=>conversationTrace({task_session_id:session,
+    conversation:turn.opening ? [turn.opening,...turn.items] : turn.items}),[session,turn.opening,turn.items]);
   const messages = turn.items.flatMap(({payload})=>payload.type==="assistant.reply" ? [payload.message] : []);
   const sent = turn.items.findLast(item=>item.payload.type==="assistant.reply")?.timestamp;
   const inspect = t("conversation.trace.openTurn");

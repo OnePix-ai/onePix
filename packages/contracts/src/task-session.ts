@@ -559,9 +559,25 @@ export const taskSessionReplyDeltaSubscriptionEventSchema = z.object({
   type: z.literal("reply.delta"),
 }).strict();
 
+// Display-only progress. This event never replaces a task revision or grants
+// permission to start the next operation.
+const taskSessionProgressSchema = z.object({
+  schema_version: z.literal(1),
+  sequence: z.number().int().safe().nonnegative(),
+  task_session_id: taskSessionIdSchema,
+  timestamp: isoDateTimeSchema,
+  progress: taskConversationEventSchema,
+}).strict().refine(({progress,task_session_id}) =>
+  progress.task_session_id === task_session_id && !!progress.creation &&
+  (progress.payload.type === "creation.stage" ||
+    (progress.payload.type === "assistant.reply" && progress.payload.decision === "continue" &&
+      progress.payload.rolling_summary === progress.payload.message && progress.payload.previews === undefined)),
+  "Expected a process receipt owned by this task session");
+
 export const taskSessionSubscriptionEventSchema = z.union([
   taskSessionDetailSubscriptionEventSchema,
   taskSessionReplyDeltaSubscriptionEventSchema,
+  taskSessionProgressSchema,
 ]);
 
 export const taskSessionActivityEventSchema = z.object({

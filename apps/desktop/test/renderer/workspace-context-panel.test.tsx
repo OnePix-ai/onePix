@@ -11,7 +11,7 @@ import type {
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
 import type { ResourceRef, TaskId } from "@onepix/domain";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
 import type { TaskFileReferenceTarget } from
@@ -213,6 +213,8 @@ describe("WorkspaceContextPanel", () => {
     { ...node("l", "大图.png", "image/png"), size: 21 * 1024 * 1024 },
     { ...node("l", "大视频.mp4", "video/mp4"), size: 129 * 1024 * 1024 },
     { ...node("l", "长文.txt"), size: 65_537 },
+    { ...node("l", "过大.html"), size: 1_000_001 },
+    { ...node("l", "过大.Markdown"), size: 65_537 },
   ])("does not probe unsupported tree selections: $label", async (selected) => {
     const target: TaskFileReferenceTarget = { accepts: () => true, kind: "direct", receive: vi.fn(), taskId: TASK_ID };
     const { api } = renderPanel({ selected, target });
@@ -226,6 +228,69 @@ describe("WorkspaceContextPanel", () => {
     if (selected.kind === "directory") {
       expect(screen.getByRole("button", { name: "引用到当前任务" })).toHaveProperty("disabled", true);
     }
+  });
+
+  it.each([
+    { label: "原型.html", scope: SCOPE },
+    { label: "审片.HTM", scope: { kind: "global" } as const },
+  ])("opens static HTML only on explicit preview in a sandboxed dialog: $label", async ({ label, scope }) => {
+    // Happy DOM disables even blank frame documents by default.
+    const settings = (window as unknown as import("happy-dom").Window).happyDOM.settings;
+    const previous = settings.enableIframePageLoading;
+    settings.enableIframePageLoading = true;
+    onTestFinished(() => { settings.enableIframePageLoading = previous; });
+    const selected = { ...node("h", label), size: 100_000 };
+    const api = apiHarness({ kind: "html", label, node_id: selected.node_id, schema_version: 1, html: "<h1>木木</h1>" }).project;
+    renderPanel({ selected, api, scope });
+    const trigger = screen.getByRole("button", { name: "文件预览" });
+    expect(trigger).toHaveProperty("disabled", false);
+    expect(api.previewFile).not.toHaveBeenCalled();
+    await userEvent.click(trigger);
+    expect(api.previewFile).toHaveBeenCalledWith(scope, selected.node_id);
+    const dialog = screen.getByRole("dialog", { name: label });
+    const frame = dialog.querySelector("iframe")!;
+    expect(frame.title).toBe(label);
+    expect(frame.getAttribute("sandbox")).toBe("allow-same-origin");
+    expect(frame.getAttribute("src")).toBeNull();
+    expect(frame.getAttribute("srcdoc")).toBeNull();
+    expect(frame.contentDocument?.querySelector("h1")?.textContent).toBe("木木");
+    expect(frame.contentDocument?.querySelector("meta")?.content).toContain("default-src 'none'");
+    expect(document.querySelector("h1")?.textContent).not.toBe("木木");
+    await userEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("renders safe Markdown by default and toggles the original source without refetching across both extensions", async () => {
+    const first = node("a", "剧本.MD"), second = node("b", "分镜.MarkDown");
+    const text = "# 木木\n\n| 集 | 剧情 |\n| --- | --- |\n| 1 | **救援** |\n\n[链接](https://example.invalid) ![远程图](https://example.invalid/image)\n\n<script>unsafe()</script>\n";
+    const api = apiHarness({ kind: "text", label: first.label, node_id: first.node_id, schema_version: 1, text }).project;
+    const panel = renderPanel({ selected: first, api });
+    const open = screen.getByRole("button", { name: "文件预览" });
+    await userEvent.click(open);
+    const dialog = screen.getByRole("dialog", { name: first.label });
+    const preview = within(dialog).getByRole("button", { name: "预览" });
+    const source = within(dialog).getByRole("button", { name: "源码" });
+    expect(preview.getAttribute("aria-pressed")).toBe("true");
+    expect(within(dialog).getByRole("heading", { name: "木木" })).toBeDefined();
+    expect(within(dialog).getByRole("table").querySelector("strong")?.textContent).toBe("救援");
+    expect(dialog.querySelector("a,img,iframe,script,pre")).toBeNull();
+    await userEvent.click(source);
+    expect(source.getAttribute("aria-pressed")).toBe("true");
+    expect(dialog.querySelector("pre")?.textContent).toBe(text);
+    expect(dialog.querySelector("table,script")).toBeNull();
+    await userEvent.click(preview);
+    expect(dialog.querySelector("table")).not.toBeNull();
+    await userEvent.click(source);
+    expect(api.previewFile).toHaveBeenCalledTimes(1);
+    await userEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    vi.mocked(api.previewFile).mockResolvedValueOnce({ kind: "text", label: second.label, node_id: second.node_id, schema_version: 1, text: "# 新文件" });
+    panel.rerender(localized(<WorkspaceContextPanel api={api} available initialSelection={second}
+      onCollapse={() => undefined} scope={SCOPE} scopeRevision={7} />));
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    expect(await screen.findByRole("heading", { name: "新文件" })).toBeDefined();
+    expect(screen.getByRole("button", { name: "预览" }).getAttribute("aria-pressed")).toBe("true");
+    expect(api.previewFile).toHaveBeenCalledTimes(2);
   });
 
   it("closes pending previews without reopening on late completion, and restores toolbar focus", async () => {

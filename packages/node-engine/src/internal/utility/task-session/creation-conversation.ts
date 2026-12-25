@@ -44,7 +44,7 @@ export function isCreationConversationEvent(event: CreationJournalEventV2): bool
     p.type === "recovery.chat.message" || p.type === "recovery.chat.reply" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
     ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.resume","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","action.reconciliation","application.receipt"].includes(p.type) ||
-    p.type === "model.decision" && p.decision.type === "submit_review";
+    p.type === "model.decision" || p.type.startsWith("context.compaction.");
 }
 
 function originalPlanningReadiness(response: CreationJournalEventV2, decision: CreationJournalEventV2 | undefined): boolean {
@@ -90,13 +90,57 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
     : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,...(card.summary?{summary:card.summary}:{})}
     : undefined);
   if (!visible) return undefined;
+  const requestId = payload.type === "model.request" || payload.type === "context.compaction.request" || payload.type === "phase.feedback.request"
+    ? event.event_id : "request_event_id" in payload ? payload.request_event_id : undefined;
   return taskConversationEventSchema.parse({
     schema_version: 1, task_session_id: event.task_session_id,
     creation:{event_id:event.event_id,...(card?.kind==="process"&&card.action_event_id?{action_event_id:card.action_event_id}:{}),
+      ...(requestId && card?.kind === "process" ? {request_event_id:requestId} : {}),
       ...(payload.type==="recovery.chat.reply"?{reply_to_event_id:payload.message_event_id}:{}),document_revision:event.document_revision,stage:event.stage},
     event_id: `task_session_event_${createHash("sha256").update(JSON.stringify(event.event_id)).digest("hex").slice(0, 26)}`,
     sequence: event.sequence, timestamp: event.timestamp, payload: visible,
   });
+}
+
+/** Shared incremental links for live display and paged replay. No journal reads
+ * or asynchronous work are needed for a newly committed step. */
+export function createConversationProjection(mode: "history" | "live" = "history") {
+  const decisions = new Map<string, CreationJournalEventV2>(), requests = new Map<string, CreationJournalEventV2>();
+  // The journal permits one outstanding action in each lane. Pin its original
+  // decision even if many nested requests arrive before its receipt.
+  const actions = new Map<"outer" | "nested", { action: CreationJournalEventV2; decision: CreationJournalEventV2 | undefined }>();
+  return (event: CreationJournalEventV2, visible: boolean, hasRoom?: () => boolean): TaskConversationEventV1 | undefined => {
+    // A new continuation cannot settle actions owned by its predecessor.
+    if (event.payload.type === "continuation.start") {
+      actions.clear(); decisions.clear(); requests.clear();
+    }
+    const p = event.payload;
+    const lane = "conversation_id" in p && p.conversation_id !== undefined ? "nested" : "outer";
+    if (p.type === "model.decision") decisions.set(event.event_id, event);
+    if (p.type === "action.intent") actions.set(lane,{action:event,decision:decisions.get(p.decision_event_id)});
+    if(p.type==="model.request"||p.type==="phase.feedback.request"||p.type==="context.compaction.request")requests.set(event.event_id,event);
+    const pending = actions.get(lane);
+    const action = "action_event_id" in p && pending?.action.event_id === p.action_event_id ? pending.action : undefined;
+    const decision = p.type === "action.intent" || action ? pending?.decision : undefined;
+    const request="request_event_id"in event.payload?requests.get(event.payload.request_event_id):undefined;
+    const replyDecision = event.payload.type === "assistant.response" ? decisions.get(event.payload.decision_event_id) : undefined;
+    if (event.payload.type === "assistant.response") decisions.delete(event.payload.decision_event_id);
+    if ((event.payload.type === "action.observation" || event.payload.type === "action.reconciliation") && ["succeeded", "failed"].includes(event.payload.status) && action?.payload.type === "action.intent") {
+      actions.delete(lane); decisions.delete(action.payload.decision_event_id);
+    }
+    // Retain only in-flight links, including when reading a later conversation page.
+    for (const index of [decisions, requests]) if (index.size > 128) index.delete(index.keys().next().value!);
+    if (!visible || !isCreationConversationEvent(event)) return;
+    if (event.payload.type === "application.receipt" && (decision?.payload.type !== "model.decision" || decision.payload.decision.type !== "revise_document" || !decision.payload.decision.document.resource_bindings.length)) return;
+    // Look ahead for a visible row without decoding the next page's payload.
+    if (hasRoom && !hasRoom()) return;
+    // While running, a tool gets a bounded outcome. Resource controls and
+    // version references are supplied by the authoritative detail only.
+    const activity = mode === "live" ? undefined :
+      projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
+    return projectCreationConversationEvent(event, activity, replyDecision,
+      [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined));
+  };
 }
 
 /** Reads the original guarded creator journal without copying it into another conversation store. */
@@ -108,41 +152,17 @@ export class CreationConversationReader implements Pick<TaskConversationStore, "
     if (!Number.isSafeInteger(after) || after < -1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("creation_conversation_invalid_query");
     const items: TaskConversationEventV1[] = [];
     let previous = -1, more = false;
-    const decisions = new Map<string, CreationJournalEventV2>(), requests = new Map<string, CreationJournalEventV2>();
-    // The journal permits one outstanding action in each lane. Pin its original
-    // decision even if many nested requests arrive before its receipt.
-    const actions = new Map<"outer" | "nested", { action: CreationJournalEventV2; decision: CreationJournalEventV2 | undefined }>();
+    const project = createConversationProjection();
     await this.#journal.visit(task, raw => {
       const event = creationJournalEventSchema.parse(raw);
       if (event.task_session_id !== task || event.sequence <= previous) throw new Error("creation_conversation_invalid_source");
       previous = event.sequence;
-      // A new continuation cannot settle actions owned by its predecessor.
-      if (event.payload.type === "continuation.start") {
-        actions.clear(); decisions.clear(); requests.clear();
-      }
-      const p = event.payload;
-      const lane = "conversation_id" in p && p.conversation_id !== undefined ? "nested" : "outer";
-      if (p.type === "model.decision") decisions.set(event.event_id, event);
-      if (p.type === "action.intent") actions.set(lane,{action:event,decision:decisions.get(p.decision_event_id)});
-      if(event.payload.type==="model.request"||event.payload.type==="phase.feedback.request")requests.set(event.event_id,event);
-      const pending = actions.get(lane);
-      const action = "action_event_id" in p && pending?.action.event_id === p.action_event_id ? pending.action : undefined;
-      const decision = p.type === "action.intent" || action ? pending?.decision : undefined;
-      const request="request_event_id"in event.payload?requests.get(event.payload.request_event_id):undefined;
-      const replyDecision = event.payload.type === "assistant.response" ? decisions.get(event.payload.decision_event_id) : undefined;
-      if (event.payload.type === "assistant.response") decisions.delete(event.payload.decision_event_id);
-      if ((event.payload.type === "action.observation" || event.payload.type === "action.reconciliation") && ["succeeded", "failed"].includes(event.payload.status) && action?.payload.type === "action.intent") {
-        actions.delete(lane); decisions.delete(action.payload.decision_event_id);
-      }
-      // Retain only in-flight links, including when reading a later conversation page.
-      for (const index of [decisions, requests]) if (index.size > 128) index.delete(index.keys().next().value!);
-      if (event.sequence <= after || !isCreationConversationEvent(event)) return;
-      if (event.payload.type === "application.receipt" && (decision?.payload.type !== "model.decision" || decision.payload.decision.type !== "revise_document" || !decision.payload.decision.document.resource_bindings.length)) return;
-      if (items.length < limit) {
-        const activity = projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
-        const projected = projectCreationConversationEvent(event, activity, replyDecision,[decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined));
-        if (projected) items.push(projected);
-      } else more = true;
+      if (more) return;
+      const row = project(event,event.sequence > after,() => {
+        more = items.length >= limit;
+        return !more;
+      });
+      if (row) items.push(row);
     });
     return { items, ...(more ? { next_cursor: items.at(-1)!.sequence } : {}) };
   }

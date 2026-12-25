@@ -112,10 +112,10 @@ export function createElectronCurrentFrameResolver(
 
 interface ElectronSender extends IpcSender {
   isDestroyed(): boolean;
-  on(event: "did-frame-navigate", listener: () => void): unknown;
+  on(event: "did-navigate", listener: () => void): unknown;
   once(event: "destroyed", listener: () => void): unknown;
   removeListener(
-    event: "destroyed" | "did-frame-navigate",
+    event: "destroyed" | "did-navigate",
     listener: () => void,
   ): unknown;
 }
@@ -136,15 +136,17 @@ export function createElectronSenderLifecycleAdapter(): SenderLifecycleAdapter {
     },
     onNavigated(sender, listener): () => void {
       const webContents = sender as ElectronSender;
-      webContents.on("did-frame-navigate", listener);
-      return idempotentListenerDisposer(webContents, "did-frame-navigate", listener);
+      // Only navigation of the trusted main document ends its IPC subscriptions.
+      // A sandboxed HTML preview emits did-frame-navigate for its blank subframe.
+      webContents.on("did-navigate", listener);
+      return idempotentListenerDisposer(webContents, "did-navigate", listener);
     },
   };
 }
 
 function idempotentListenerDisposer(
   sender: ElectronSender,
-  event: "destroyed" | "did-frame-navigate",
+  event: "destroyed" | "did-navigate",
   listener: () => void,
 ): () => void {
   let active = true;

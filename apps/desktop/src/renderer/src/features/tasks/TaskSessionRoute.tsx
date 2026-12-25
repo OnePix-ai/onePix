@@ -184,6 +184,7 @@ export function TaskSessionRoute({
       {showConversation ? (
         <AgentTaskConversation
           traceHost={traceHost}
+          progress={state.progress}
           incomingVideoFeedback={incomingVideoFeedback}
           onVideoFeedbackAccepted={onVideoFeedbackAccepted}
           onOpenResource={onOpenResource}

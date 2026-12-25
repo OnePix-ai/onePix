@@ -146,7 +146,7 @@ describe("Electron Main sender adapters", () => {
     expect(resolver.resolveCurrent(eventFrame)).toBe(current);
   });
 
-  it("uses exact Electron lifecycle events with idempotent disposal", () => {
+  it("invalidates subscriptions on main document navigation only, not an HTML preview frame", () => {
     const adapter = createElectronSenderLifecycleAdapter();
     const sender = new FakeSender();
     const destroyed = (): void => undefined;
@@ -155,7 +155,8 @@ describe("Electron Main sender adapters", () => {
     const disposeDestroyed = adapter.onDestroyed(sender, destroyed);
     const disposeNavigated = adapter.onNavigated(sender, navigated);
     expect(sender.listeners.get("destroyed")).toEqual(new Set([destroyed]));
-    expect(sender.listeners.get("did-frame-navigate")).toEqual(new Set([navigated]));
+    expect(sender.listeners.has("did-frame-navigate")).toBe(false);
+    expect(sender.listeners.get("did-navigate")).toEqual(new Set([navigated]));
 
     disposeDestroyed();
     disposeDestroyed();
@@ -163,7 +164,7 @@ describe("Electron Main sender adapters", () => {
     disposeNavigated();
     expect(sender.removed).toEqual([
       { event: "destroyed", listener: destroyed },
-      { event: "did-frame-navigate", listener: navigated },
+      { event: "did-navigate", listener: navigated },
     ]);
 
     sender.throwOnDestroyed = true;

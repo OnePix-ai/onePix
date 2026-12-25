@@ -52,6 +52,22 @@ it("inspects the requested page once and projects the retained planning status",
     expect(result.value).toMatchObject({trace:{partial:true,turns:1,steps:1,events:[{sequence:51,type:"process.activity",status:"completed"}]}});
     expect(get).toHaveBeenCalledExactlyOnceWith(input, expect.any(AbortSignal));
     expect(getForTask).toHaveBeenCalledExactlyOnceWith("attempt");
+    const rows = ["Model request started","Model response received","Action started","Action completed"].map((label,i)=>({
+      task_session_id:task, sequence:i+1, event_id:"task_session_event_"+String(i+1).padStart(26,"0"), timestamp:"2026-12-01T00:00:00Z",
+      creation:{stage:"brief",document_revision:0,...(i<2?{request_event_id:"req1"}:{action_event_id:"call1"})},
+      payload:{type:"creation.stage",status:i%2?"completed":"running",label,
+        summary:i<2?{operation:"model",facts:[]}:{operation:"command",tool:"assets.query",facts:[]}}
+    }));
+    const user = {task_session_id:task,sequence:0,event_id:"task_session_event_"+"z".repeat(26),timestamp:"2026-12-01T00:00:00Z",payload:{type:"user.message",message:"private prompt"}};
+    for(const count of [3,4]){
+      get.mockResolvedValueOnce({task_session_id:task,phase:"running", agent_attempt_ids:[],runs:[],conversation:[user,...rows.slice(0,count)]});
+      const snapshot = await host.execute({command:"inspect", input:{schema_version:1,task_session_id:task}});
+      expect(snapshot.value).toMatchObject({trace:{turns:1,tools:1,model_requests:1,steps:2,events:expect.arrayContaining([
+        expect.objectContaining({request_number:1,request_event_id:"req1",status:"completed"}),
+        expect.objectContaining({sequence:count,action_event_id:"call1",status:count===3?"running":"completed",summary:{operation:"command",tool:"assets.query",facts:[]}}),
+      ])}});
+      expect(JSON.stringify((snapshot.value as {trace:unknown}).trace)).not.toContain("private prompt");
+    }
     expect(settle).not.toHaveBeenCalled();
   } finally {
     await host?.close();

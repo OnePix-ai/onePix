@@ -22,6 +22,20 @@ import {
 const taskSessionId = `task_session_${"a".repeat(26)}`;
 
 describe("task session desktop contracts", () => {
+  it("limits progress subscriptions to public process receipts for the same task", () => {
+    const base = {schema_version:1, task_session_id:taskSessionId, sequence:5, timestamp:"2026-12-01T00:00:00.000Z"};
+    const progress = {...base, event_id:`task_session_event_${"b".repeat(26)}`,
+      creation:{event_id:"req1", request_event_id:"req1", stage:"brief", document_revision:0},
+      payload:{type:"creation.stage", status:"running", label:"Model request started", review:false, summary:{operation:"model",facts:[]}}};
+    expect(taskSessionSubscriptionEventSchema.parse({...base, progress})).toEqual({...base, progress});
+    const reply = {type:"assistant.reply", message:"Found the clip", decision:"continue", rolling_summary:"Found the clip", rolling_summary_revision:6};
+    expect(taskSessionSubscriptionEventSchema.safeParse({...base, progress:{...progress,payload:reply}}).success).toBe(true);
+    for (const patch of [{task_session_id:`task_session_${"c".repeat(26)}`}, {creation:undefined},
+      {payload:{...reply,decision:"plan"}},{payload:{...reply,rolling_summary:"private"}},
+      {payload:{type:"user.message",message:"private"}}, {payload:{...progress.payload,summary:{...progress.payload.summary,prompt:"private"}}}]) {
+      expect(taskSessionSubscriptionEventSchema.safeParse({...base, progress:{...progress,...patch}}).success).toBe(false);
+    }
+  });
   it("carries explicit task configuration into manual one-click creation", () => {
     expect(taskSessionCreateManualRequestSchema.parse({schema_version:1,task_session_id:taskSessionId,
       display_title:"Manual",output_policy:"global",idempotency_key:`task_session_operation_${"b".repeat(26)}`,

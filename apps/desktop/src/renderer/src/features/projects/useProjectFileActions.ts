@@ -1,4 +1,4 @@
-import type { ProjectFileNodeV1, ProjectFilePreviewV1, WorkspaceFileScopeV1 } from "@onepix/contracts";
+import { MAX_HTML_PREVIEW_BYTES, type ProjectFileNodeV1, type ProjectFilePreviewV1, type WorkspaceFileScopeV1 } from "@onepix/contracts";
 import {taskAgentFileReferenceSchema} from "@onepix/domain";
 import { useLayoutEffect, useRef, useState } from "react";
 
@@ -34,7 +34,8 @@ export function workspaceRootFileSelection(label:string):ProjectFileNodeV1{retur
 function supportsPreview(node: ProjectFileNodeV1 | undefined): boolean {
   if (node?.kind !== "file" || node.size === undefined) return false;
   const extension = fileExtension(node.label);
-  if ([".json", ".md", ".txt", ".yaml", ".yml"].includes(extension)) {
+  if (extension === ".html" || extension === ".htm") return node.size <= MAX_HTML_PREVIEW_BYTES;
+  if ([".json", ".md", ".markdown", ".txt", ".yaml", ".yml"].includes(extension)) {
     const manifest = node.label === "asset-manifest.v1.json" || node.label === "asset-transfer.v1.json";
     return node.size <= (manifest ? 1_000_000 : 65_536);
   }

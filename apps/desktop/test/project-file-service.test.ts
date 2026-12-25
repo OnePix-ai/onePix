@@ -939,6 +939,60 @@ describe("ProjectFileService", () => {
       .toMatchObject({kind:"media",media_type:"video/quicktime",url:expect.stringMatching(/\.mov$/)});
   });
 
+  it("returns Markdown source unchanged for both extensions under the normal text limit", async () => {
+    const { service } = harness();
+    const scope = { kind: "global" } as const;
+    const text = "# 木木\r\n\r\n**第一集**\n";
+    for (const label of ["分镜.Md", "剧本.MarkDown", "太大.markdown"]) {
+      await writeFile(join(globalRoot, label), label.startsWith("太大") ? "a".repeat(65_537) : text);
+      const file = (await list(service, scope)).items.find(item => item.label === label)!;
+      await expect(service.preview({ node_id: file.node_id, scope })).resolves.toMatchObject(
+        label.startsWith("太大") ? { kind: "unsupported" } : { kind: "text", text },
+      );
+    }
+  });
+
+  it("previews HTML through verified file grants and keeps only static, local content", async () => {
+    const { service } = harness();
+    const logo = "data:image/png;base64," + Buffer.from(PNG).toString("base64");
+    const html = `<!doctype html><html><head><meta http-equiv=refresh content="0;url=https://invalid.test/">
+      <base href="file:///"><link rel=stylesheet href="https://invalid.test/test.css">
+      <style>@import "https://invalid.test"; h1{color:tomato; background:url(https://invalid.test)}</style>
+      </head><body onload="bad()"><h1 style="color:blue">审片</h1><a href="file:///etc">内容</a>
+      <script>bad()</script><iframe srcdoc="bad"></iframe><form action="https://invalid.test"><input autofocus></form>
+      <svg onload="bad()"><script>bad()</script></svg><img src="${logo}" onerror="bad()">
+      <img src="https://invalid.test"><img src="data:image/svg+xml;base64,bad"><div style="cursor:url(file:///x)">${"x".repeat(66_000)}</div></body></html>`;
+    for (const [root, label, scope] of [
+      [projectRoot, "原型.html", { kind: "project", project_id: PROJECT_ID }],
+      [globalRoot, "审片.HTM", { kind: "global" }],
+    ] as const) {
+      await writeFile(join(root, label), html);
+      const file = (await list(service, scope)).items.find(item => item.label === label)!;
+      const view = await service.preview({ node_id: file.node_id, scope });
+      expect(view).toMatchObject({ kind: "html", label, node_id: file.node_id });
+      if (view.kind !== "html") throw Error("Expected static HTML");
+      expect(view.html).toContain("审片");
+      expect(view.html).toContain("内容");
+      expect(view.html).toContain("tomato");
+      expect(view.html).toContain(logo);
+      expect(view.html).not.toMatch(/script|svg|iframe|href|onload|onerror|invalid\.test|file:\/\/|<form|<input|url\(/iu);
+      await rename(join(root, label), join(root, label + ".original"));
+      await writeFile(join(root, label), "<p>new file</p>");
+      await expect(service.preview({ node_id: file.node_id, scope })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    }
+  });
+
+  it("rejects oversized, malformed UTF-8, binary and deeply nested HTML previews", async () => {
+    const { service } = harness();
+    const scope = { kind: "global" } as const;
+    for (const [index, bytes] of ["a".repeat(1_000_001), Buffer.from([255, 255]), "x\0y", "<div>".repeat(512)].entries()) {
+      const label = `bad${index}.html`;
+      await writeFile(join(globalRoot, label), bytes);
+      const file = (await list(service, scope)).items.find(item => item.label === label)!;
+      await expect(service.preview({ node_id: file.node_id, scope })).resolves.toMatchObject({ kind: "unsupported" });
+    }
+  });
+
   it("returns bounded text, unsupported large text, and an expiring media URL without paths", async () => {
     await writeFile(join(projectRoot, "large.md"), "x".repeat(65_537));
     const { service } = harness();

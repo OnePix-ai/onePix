@@ -34,7 +34,7 @@ export function controlledInteractiveScriptRevision(raw: unknown) {
 }
 
 /** Controlled external responses; keep the same endpoint and actual request ledger across App restarts. */
-export async function listenProductEntryPipelineModel(log:string, options: {failCreation?: boolean} = {}){
+export async function listenProductEntryPipelineModel(log:string, options: {failCreation?: boolean; holdPlanDraft?: Promise<void>} = {}){
  return withProductEntryObserver(log,undefined,async observer=>{
  const calls:{operation:string;prompt:string;content:string}[]=[];const files=entryFiles(),roughcut=roughCutMaintenance(),research=process.env.ONEPIX_PIPELINE_ENTRY==="interactive"?entryResearch():undefined;
  const interactive=process.env.ONEPIX_PIPELINE_ENTRY==="interactive";
@@ -137,6 +137,7 @@ export async function listenProductEntryPipelineModel(log:string, options: {fail
     content=operation==="DIGITAL_HUMAN_PRODUCT_SCRIPT_V1"?"onePix source camera keeps the original record clear. Verify the source before sharing your next story.":operation==="STANDARD_NARRATIONS_V1"?JSON.stringify(["A clear source fact leads to a useful next step.",...(interactive?["Compare the preserved original date before sharing the source."]:[])]):operation==="STANDARD_TITLE_V1"?"Source facts in onePix":JSON.stringify(controlledVisualPrompts(interactive));
    }
    calls.push({operation,prompt,content});appendJsonl(log,{at:new Date().toISOString(),url:request.url,...calls.at(-1)});
+   if(operation==="PLAN_DRAFT" && options.holdPlanDraft) await options.holdPlanDraft;
    response.writeHead(200,{"content-type":"application/json"});response.end(JSON.stringify({choices:[{finish_reason:"stop",index:0,message:{role:"assistant",content}}],model:"entry-model",usage:{prompt_tokens:10,completion_tokens:10,total_tokens:20}}));
   }catch(error){response.writeHead(400,{"content-type":"application/json"});response.end(JSON.stringify({error:{message:String(error)}}));appendJsonl(log,{at:new Date().toISOString(),request_id:requestId,method:request.method,url:request.url,response_status:response.statusCode,error:String(error)});}
  });
