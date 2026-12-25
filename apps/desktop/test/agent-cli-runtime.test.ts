@@ -41,6 +41,15 @@ it("ships a standalone Node CLI that validates requests outside the checkout wit
     ].join("\n"));
     const conversation = await run(process.execPath, ["conversation.mjs"], { cwd: root, timeout: 20_000 });
     expect(conversation.stdout.trim()).toBe("completed");
+    // Exercise the actual published host chunks without the checkout or a model key.
+    await writeFile(join(root, "delegation.mjs"), [
+      'import {delegateReviews} from "./agent-cli-runtime/harness/lib/host.js";',
+      'const tasks = ["editor","sound"].map(role=>({role,prompt:"Review "+role}));',
+      'const reports = await delegateReviews("cli",tasks,new AbortController().signal,async role=>role);',
+      'console.log(JSON.stringify(reports));',
+    ].join("\n"));
+    const delegated = await run(process.execPath, ["delegation.mjs"], {cwd:root, timeout:20_000});
+    expect(JSON.parse(delegated.stdout)).toEqual(["editor","sound"]);
     await writeFile(join(root, "request.json"), JSON.stringify({
       schema_version: 1, task_session_id: `task_session_${"a".repeat(26)}`,
     }));

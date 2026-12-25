@@ -1,6 +1,6 @@
 import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import type { TaskSessionDetailViewV1, TaskSessionGenerateRequestV1 } from "@onepix/contracts";
-import { isCreationResourceMaintenance } from "@onepix/domain";
+import { isCollaborationAddress, isCreationResourceMaintenance } from "@onepix/domain";
 import type { TaskSessionApi } from "../../../../preload/task-session-api.js";
 import { hasTaskSessionPages } from "../../hooks/useTaskSession.js";
 import { projectTaskConversation } from "./task-conversation-turns.js";
@@ -62,6 +62,8 @@ export function automaticPlanningClaim(api: TaskSessionApi, detail: TaskSessionD
     !["conversing", "idle", "draft"].includes(detail.phase) ||
     ["model_result_unknown", "execution_result_unknown", "cancelled"].includes(detail.creation.recoverable_status.code) ||
     detail.conversation.some(event => event.task_session_id !== detail.task_session_id)) return undefined;
+  const latestUser=detail.conversation.findLast(event=>event.payload.type==="user.message")?.payload;
+  if (latestUser?.type==="user.message" && isCollaborationAddress(latestUser.message)) return undefined;
   const retry = detail.creation_planning_retry;
   if (retry !== undefined) {
     const { sequence, request } = retry;

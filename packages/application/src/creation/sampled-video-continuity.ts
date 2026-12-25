@@ -9,7 +9,14 @@ export const sampledVideoContinuitySchema=z.object({policy_version:z.literal("sa
 const transitionFields={cut_frame:z.number().int().positive(),status:z.enum(["consistent","concern","unavailable"]),explanation:z.string().min(1).max(2048)};
 export const sampledVideoTransitionSchema=z.object({...transitionFields,left_shot_id:z.string().min(1).max(128),right_shot_id:z.string().min(1).max(128),left_sample:index,right_sample:index}).strict();
 const modelContinuityRows=z.array(z.unknown()).max(128);
+export const sampledVideoComparisonSchema = z.object({
+ comparison_index:z.number().int().min(0).max(2),
+ status:z.enum(["prefer-primary","prefer-candidate","tie","unavailable"]),
+ primary_indices:indices,candidate_indices:indices,
+ explanation:z.string().min(1).max(1024),
+}).strict();
 export const sampledVideoJointObservationSchema=z.object({
+ comparisons:z.array(sampledVideoComparisonSchema).max(3).optional(),
  frames:z.array(z.object({sample_index:z.number().int().min(0).max(15),description:z.string().min(1).max(1024)}).strict()).min(1).max(16),
  continuity:modelContinuityRows.default([]),
  transitions:z.array(z.object(transitionFields).strict()).max(6).optional(),

@@ -328,3 +328,73 @@ it("names the exact dialogue caption in quality feedback without exposing intern
 });
 
 function ChineseWork(props:Parameters<typeof CreationWork>[0]){return <LocaleProvider settings={{get:async()=>({ui_language:"zh-CN"}),update:async next=>next}} systemLanguages={["zh-CN"]}><CreationWork {...props}/></LocaleProvider>;}
+
+it.each([
+  ["roll_visual_cut",{left_clip_id:"clip_1",right_clip_id:"clip_2"},"200 → 204"],
+  ["slide_visual_clip",{left_clip_id:"clip_1",clip_id:"clip_2",right_clip_id:"clip_3"},"200–400 → 204–404"],
+  ["slip_visual_clip",{clip_id:"clip_3"},"0 → 4"],
+  ["roll_audio_cut",{track_id:"sync",left_clip_id:"a",right_clip_id:"b"},"400 → 404"],
+] as const)("previews and submits %s by frame using the same revision and clip IDs as CLI edit", async (kind, ids, frames) => {
+  const detail=completedPolicyDetail(),work=creationFixture();
+  work.revision=3;
+  work.audio_tracks=[{id:"sync",role:"source",locked:false,clips:["a","b"].map((id,i)=>({
+    id,artifact:{id:"local_video",revision:0},start_frame:200+200*i,duration_frames:200,source_in_frame:0,gain:1,
+  }))}];
+  detail.creation_document=work;
+  const creationEdit=vi.fn(async (req: Parameters<TaskSessionApi["creationEdit"]>[0]) => ({
+    ...detail,creation_document:applyCreationEdit(work,req.edit),
+  }));
+  render(<ChineseWork api={{creationEdit} as unknown as TaskSessionApi} detail={detail} busy={false}
+    apply={async action=>{await action();}} onFeedback={vi.fn()}/>);
+  openCreationDetails();
+  fireEvent.click(screen.getByText("精确剪辑"));
+  fireEvent.change(screen.getByLabelText("剪辑方式"),{target:{value:kind}});
+  fireEvent.change(screen.getByLabelText("偏移帧数"),{target:{value:"4"}});
+  expect(screen.getByText(frames,{exact:false})).toBeTruthy();
+  expect(creationEdit).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button",{name:"应用剪辑"}));
+  await waitFor(()=>expect(creationEdit).toHaveBeenCalledOnce());
+  expect(creationEdit.mock.calls[0]![0]).toMatchObject({schema_version:1,task_session_id:detail.task_session_id,
+    expected_revision:17,document_revision:3,edit:{...ids,type:kind,expected_revision:3,delta_frames:4}});
+  expect(work.revision).toBe(3);
+});
+
+it("requires a valid cut, honours locks and confirms affected transition parameters before precision edits", () => {
+  const detail=completedPolicyDetail(),work=creationFixture();
+  work.shots[2]!.locked.duration=true;
+  work.timeline.transitions=[{id:"fade",kind:"crossfade",duration_frames:12,left_clip_id:"clip_1",right_clip_id:"clip_2"}];
+  detail.creation_document=work;
+  const apply=vi.fn();
+  render(<ChineseWork api={{} as TaskSessionApi} detail={detail} busy={false} apply={apply} onFeedback={vi.fn()}/>);
+  openCreationDetails();
+  fireEvent.click(screen.getByText("精确剪辑"));
+  const submit=()=>screen.getByRole("button",{name:"应用剪辑"}) as HTMLButtonElement;
+  fireEvent.change(screen.getByLabelText("偏移帧数"),{target:{value:"200"}});
+  expect(submit().disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("偏移帧数"),{target:{value:"1"}});
+  expect(submit().disabled).toBe(true);
+  fireEvent.click(screen.getByLabelText(/保留现有转场参数/u));
+  expect(submit().disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("目标片段或切点"),{target:{value:"1"}});
+  expect(submit().disabled).toBe(true);
+  expect(screen.getByText(/已锁定/u)).toBeTruthy();
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it("exposes source cuts between independently authored tracks", async () => {
+  const detail=completedPolicyDetail(),work=creationFixture();
+  work.audio_tracks=["a","b"].map((id,i)=>({id,role:"source",locked:false,clips:[{
+    id:"sound_"+id,artifact:{id:"local_video",revision:0},start_frame:200+200*i,duration_frames:200,source_in_frame:i*8,gain:1,
+  }]}));
+  detail.creation_document=work;
+  const creationEdit=vi.fn(async (_: Parameters<TaskSessionApi["creationEdit"]>[0])=>detail);
+  render(<ChineseWork api={{creationEdit} as unknown as TaskSessionApi} detail={detail} busy={false}
+    apply={async action=>{await action();}} onFeedback={vi.fn()}/>);
+  openCreationDetails();
+  fireEvent.click(screen.getByText("精确剪辑"));
+  fireEvent.change(screen.getByLabelText("剪辑方式"),{target:{value:"roll_audio_cut"}});
+  fireEvent.change(screen.getByLabelText("偏移帧数"),{target:{value:"-2"}});
+  fireEvent.click(screen.getByRole("button",{name:"应用剪辑"}));
+  expect(creationEdit.mock.calls[0]?.[0].edit).toEqual({type:"roll_audio_cut",track_id:"a",right_track_id:"b",
+    left_clip_id:"sound_a",right_clip_id:"sound_b",expected_revision:0,delta_frames:-2});
+});

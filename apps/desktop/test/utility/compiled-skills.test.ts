@@ -18,6 +18,33 @@ afterEach(async context => {
 });
 
 describe("compiled built-in Agent Skills", () => {
+  it("ships directing, cinematography and screenwriting as separately selectable text methods with practice cases", async () => {
+    const root = join(process.cwd(), "resources");
+    const { loadPackagedResourceExamples } = await import("@onepix/resources/node");
+    const [loaded, examples] = await Promise.all([loadCompiledAgentSkills(root), loadPackagedResourceExamples(root)]);
+    for (const [id, role, outputs] of [
+      ["film-directing", "导演", ["blocking", "eyeline", "cut cue"]],
+      ["cinematography", "摄影", ["screen direction", "key light", "depth of field"]],
+      ["screenwriting", "编剧", ["subtext", "source span", "measured audio"]],
+    ] as const) {
+      const bundle = loaded.bundles.find(candidate => candidate.manifest.id === id);
+      expect(bundle?.manifest).toMatchObject({
+        version:"1.0.0", description:expect.stringContaining(role), capabilities:["text"],
+        dependencies:{commands:[], skills:[]}, execution:{completion_artifact_kinds:["text"]},
+        permissions:{browser:false, scripts:false, credential_slots:[], network_hosts:[], workspace_prefixes:[]},
+      });
+      expect(bundle?.manifest.effect_requirements).toBeUndefined();
+      expect(loaded.manifests.some(manifest => manifest.id === id)).toBe(false);
+      const instructions = bundle?.files.find(file => file.path === "SKILL.md")?.content.toLowerCase();
+      for (const term of outputs) expect(instructions).toContain(term);
+      const cases = examples.body.skills[id]!;
+      expect(cases.length).toBeGreaterThanOrEqual(2);
+      for (const example of cases) {
+        expect(example.execution).toEqual({kind:"text"});
+        expect(example.criteria.length).toBeGreaterThan(1);
+      }
+    }
+  });
   it("ships motion planning guidance for scoped HappyWan multi-input generation", async () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
     const motion = loaded.bundles.find(bundle => bundle.manifest.id === "image-to-video");
@@ -70,7 +97,7 @@ describe("compiled built-in Agent Skills", () => {
     const loaded = await loadCompiledAgentSkills(join(process.cwd(), "resources"));
 
     expect(loaded.manifests).toHaveLength(10);
-    expect(loaded.bundles).toHaveLength(19);
+    expect(loaded.bundles).toHaveLength(22);
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "web-research"))
       .toMatchObject({ manifest: { schema_version: 2, version: "1.0.0" } });
     expect(loaded.bundles.find(({ manifest }) => manifest.id === "browser-research"))

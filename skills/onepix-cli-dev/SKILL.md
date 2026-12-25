@@ -41,6 +41,14 @@ If a write is interrupted, look up the original operation before retrying. If th
 
 Use `inspect` with a task session ID for the same [call trace and usage metrics](references/requests.md#conversation-trace) as the desktop Trace button. Use `status` for lightweight polling. Search prior conversations only in the current workspace through an Agent task with session search enabled. Treat historical answers as context and check the current task before acting.
 
+## Project decisions and production review
+
+For scene design, camera choices or dialogue, select the exact [creative skill revisions](references/requests.md#creative-skills). For concept-based material discovery use `asset-list` with `filter.match` set to `semantic`. Treat matches as candidates and verify each version. For roll, slide, slip and independent source sound cuts use [frame edits on an existing video](references/requests.md#frame-edits-on-an-existing-video).
+
+Use [production assistance](references/requests.md#production-assistance-inside-agent-tasks) for reusable project decisions, isolated calculations and comparing takes. Ask the main Agent to [assign read-only specialists](references/requests.md#agent-collaboration) for research, planning, editing or troubleshooting. Each role uses one shared text call per round. Optional peer review adds a second round. Keep room for the main Agent's reply.
+
+Find the session with `tasks`, then use `inspect` for `value.trace.collaborations` and the corresponding `value.conversation` entries. Send `feedback` with `@director#<action_event_id> What motivated this cut?` to follow up on a successful director review in that task. Replace the role and action ID with the recorded values. Omit the address to give the main Agent feedback. Keep the task's existing permissions. Specialist advice grants no authority to change the work.
+
 ## Long episodes
 
 Keep internal sections in one release episode. Inspect `plan.episode_plans` in the returned task details before approval. Consult [episode timing and original sound](references/requests.md#episode-timing-and-original-sound) when preserving audio, reducing paid work or resuming an episode.

@@ -105,7 +105,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
  const searchPort = desktopStorage && !options.credentials
    ? await options.desktopSearch?.(layout.root, layout.configRoot, layout.agentRoot, layout.backupsRoot)
    : undefined;
- const host=await createNodeCreationHost({installation,availableResearch:searchPort ? "web.search" : false,deferPackagedKnowledge:true,events:{postMessage(){}},...(startupSignal ? { startupSignal } : {}),async adapters(context){
+ const host=await createNodeCreationHost({installation,availableResearch:searchPort ? "web" : false,deferPackagedKnowledge:true,events:{postMessage(){}},...(startupSignal ? { startupSignal } : {}),async adapters(context){
   const {FsProjectRepository}=await import("@onepix/persistence");
   const projects=new FsProjectRepository(layout.projectsRoot),documents=new FileDocumentStore(layout.agentRoot);
   const resolver=new NativeFsGuardResolver({executionMode:installation.executionMode,platform:process.platform,resourcesRoot:installation.nativeFsGuardResourcesRoot,target:nativeFsGuardTarget(process.platform,process.arch)});
@@ -268,6 +268,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      const catalog = cliCapabilities(command.input, {
        render: renderer ? await renderer.available() : false, credentials: credentials !== undefined,
        search: searchPort ? await searchPort.available().catch(() => false) : false,
+       fetch: searchPort ? await searchPort.fetchAvailable().catch(() => false) : false,
      });
      return {...catalog,value:{...catalog.value,host:diagnostics}};
     }
@@ -318,7 +319,8 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     }
     case "recover-download": {
      const {schema_version:_,...request}=command.input;
-     const value=cloudDownloadResultSchema.parse(await host.cloudTasks.recover(request,signal));
+     const active="follow_until_ready" in request ? sourceSignal ?? signal : signal;
+     const value=cloudDownloadResultSchema.parse(await host.cloudTasks.recover(request,active));
      if(value.task_id!==request.task_id || ("cloud_task_key" in request && value.cloud_task_key!==request.cloud_task_key)) {
        throw Error("cloud_download_mismatch");
      }
@@ -341,7 +343,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "update":return done(await service.update(command.input,signal));
     case "new-intent":return done(await service.creationNewIntent(command.input,signal), command.input.operation_id);
     case "start":{
-     if(isEpisodeRequest(command.input))return episodes().start(command.input,signal);
+     if(isEpisodeRequest(command.input))return episodes().start(command.input,signal,sourceSignal);
      const {task_id,input,workspace,task_session_id,creation_authorization}=command.input;
      if (await isEpisodeBatch(task_id)) throw Object.assign(Error("episode_batch_id_reserved"),{code:"IDENTITY_CONFLICT"});
      if(task_session_id){const session=await service.get({schema_version:1,task_session_id},signal);if(session.output_policy!==workspace.output_policy||session.project_id!==workspace.project_id)throw Object.assign(Error("workspace_conflict"),{code:"REVISION_CONFLICT"});}

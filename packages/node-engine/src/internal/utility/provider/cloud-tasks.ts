@@ -2,6 +2,7 @@ import type { TaskResourceStore } from "@onepix/persistence";
 import type { CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { reconcileCloudStage } from "./cloud-reconciliation.js";
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import { creationAdmissionIdentity } from "@onepix/agent-contracts";
 import { canonicalCreationValue } from "@onepix/application";
 import {
@@ -23,6 +24,7 @@ import type { UtilityProviderHost } from "./host.js";
 import { restoreCloudBinding } from "./legacy-cloud-download.js";
 
 interface Dependencies {
+  pause?(delay:number,signal:AbortSignal):Promise<void>;
   resources: Pick<TaskResourceStore,"putJson">;
   entry: DesktopCreationEntry;
   providers: Pick<UtilityProviderHost, "downloadAcceptedMedia" | "inspectAcceptedMedia">;
@@ -179,16 +181,44 @@ export function createCloudTaskService(deps: Dependencies) {
 
   async function recover(value: CloudDownloadRequestV1, signal: AbortSignal): Promise<CloudDownloadResultV1> {
     signal.throwIfAborted();
-    const key = digest(cloudDownloadRequestSchema.parse(value));
+    const input = cloudDownloadRequestSchema.parse(value);
+    const key = digest(input);
     const pending = inflight.get(key);
     if (pending) {
       const result = await pending;
       signal.throwIfAborted();
       return result;
     }
-    const work = recoverOwned(value, signal);
+    const work = "follow_until_ready" in input ? followAccepted(input, signal) : recoverOwned(input, signal);
     inflight.set(key,work);
     try { return await work; } finally { inflight.delete(key); }
+  }
+
+  // A follow has no submission route. Each probe takes the ordinary receipt
+  // and session leases afresh, so sleep never holds a task or session lock.
+  async function followAccepted(
+    {task_id,cloud_task_key}: Extract<CloudDownloadRequestV1,{follow_until_ready:true}>,
+    signal: AbortSignal,
+  ): Promise<CloudDownloadResultV1> {
+    const bound = {task_id,cloud_task_key};
+    const deadline = now().getTime() + 300_000;
+    const pause = deps.pause ?? ((ms:number,active:AbortSignal) => sleep(ms,undefined,{signal:active}));
+    for (let attempt = 0; ; attempt++) {
+      const checked = await recover({...bound,refresh_only:true},signal);
+      signal.throwIfAborted();
+      const row = checked.cloud_task;
+      if (!row || row.issue || !row.can_recover || row.retry_generation !== false) return checked;
+      if (row.remote_status === "succeeded" && row.next_action === "recover-download") {
+        return recover(bound,signal);
+      }
+      if (row.next_action !== "wait" || !row.retry_after_ms ||
+          (row.remote_status !== "running" && row.remote_status !== "queued")) return checked;
+      const remaining = deadline - now().getTime();
+      if (remaining <= 0) return checked;
+      await pause(Math.min(remaining,row.retry_after_ms),signal);
+      signal.throwIfAborted();
+      if (attempt >= 59 || now().getTime() >= deadline) return checked;
+    }
   }
 
   async function recoverOwned(value: CloudDownloadRequestV1, signal: AbortSignal): Promise<CloudDownloadResultV1> {

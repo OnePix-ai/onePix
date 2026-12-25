@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { conversationTrace, type TaskConversationEventV1 } from "../src/index.js";
+import { isCollaborationAddress, collaborationIndex, conversationTrace, taskConversationEventSchema, type CollaborationProgress, type TaskConversationEventV1 } from "../src/index.js";
 
 const session = "task_session_" + "s".repeat(26);
 function event(sequence: number, payload: TaskConversationEventV1["payload"], action?: string): TaskConversationEventV1 {
@@ -9,6 +9,80 @@ function event(sequence: number, payload: TaskConversationEventV1["payload"], ac
     ...(action ? {creation:{event_id:"event" + sequence, stage:"brief", document_revision:2, action_event_id:action}} : {}),
   };
 }
+
+const review: CollaborationProgress = {
+  role:"director", round:1, status:"queued", task:"private assignment", tools:[], skill:"director",
+};
+const child = (sequence:number, progress:CollaborationProgress) => event(sequence, {
+  type:"creation.stage", label:"Collaboration progress", review:false,
+  status:progress.status === "succeeded" ? "completed" : progress.status === "failed" ? "failed" : "running",
+  collaboration:progress,
+}, "delegation");
+
+it("retains bounded collaboration details for the conversation, excluding raw tool payloads", () => {
+  expect(taskConversationEventSchema.parse(child(0, review)).payload).toMatchObject({collaboration:review});
+  for (const invalid of [
+    {role:"owner"}, {round:3}, {task:"a".repeat(1025)}, {advice:"a".repeat(4097)},
+    {tools:["private path"]}, {tools:Array(13).fill("read")}, {sources:["a".repeat(129)]}, {raw_output:{}},
+  ]) expect(taskConversationEventSchema.safeParse(child(0,{...review,...invalid} as CollaborationProgress)).success).toBe(false);
+});
+
+it("groups dispatched child calls by action, role and round without copying private text or counting queued work", () => {
+  const running:CollaborationProgress = {...review,status:"running",tools:["creation.read"]};
+  const done:CollaborationProgress = {...running,status:"succeeded",advice:"private advice",sources:["private location"],
+    elapsed_ms:72,input_tokens:260,output_tokens:75};
+  const second:CollaborationProgress = {...review, round:2, peers:["editor"], tools:["creation.read"]};
+  const stage = (seq:number, label:string) => event(seq, {type:"creation.stage",label,review:false,
+    status:label==="Action completed" ? "completed" : "running"}, "delegation");
+  const trace = conversationTrace({task_session_id:session,conversation:[
+    stage(0,"Model request started"),stage(1,"Action started"),child(2,review),
+    child(3,running), child(3,running), child(4,{...review,role:"editor",status:"failed"}),
+    child(5,done), child(6,second), child(7,{...second,status:"running"}),
+    child(8,{...second,status:"succeeded"}), stage(9,"Action completed"),
+  ]});
+  expect(trace).toMatchObject({model_requests:3,child_model_requests:2,child_tools:1,tools:1});
+  expect(trace.events.map(item=>item.request_number)).toEqual([1,1,undefined,2,undefined,2,undefined,3,3,1]);
+  expect(trace.events[5]).toMatchObject({action_event_id:"delegation",collaboration:{
+    role:"director",round:1,status:"succeeded",tools:["creation.read"],skill:"director",input_tokens:260,output_tokens:75,
+  }});
+  expect(JSON.stringify(trace)).not.toMatch(/private|sources|advice/u);
+  expect(trace.estimated_input_tokens).toBeUndefined();
+});
+
+it("indexes the latest report per role and round, refusing ambiguous cross-revision history links", () => {
+  const first = child(0,review);
+  const revised = child(4,review);
+  revised.creation!.document_revision++;
+  const {panels,byAction} = collaborationIndex([revised,child(2,{...review,status:"succeeded"}),first,
+    child(1,{...review,role:"editor"}),child(3,{...review,round:2})]);
+  expect(panels.size).toBe(2);
+  expect(panels.get(first.event_id)?.reports.map(p=>[p.role,p.round,p.status])).toEqual([
+    ["director",1,"succeeded"],["editor",1,"queued"],["director",2,"queued"],
+  ]);
+  expect(byAction.has("delegation")).toBe(false);
+});
+
+it("resolves unfinished child statuses after cancellation or a stopped parent without rewriting original dispatch events", () => {
+  const running = child(1,{...review,status:"running"});
+  const trace = conversationTrace({task_session_id:session,conversation:[child(0,review),running,
+    event(2,{type:"creation.stage",label:"Action failed",status:"failed",review:false},"delegation")]});
+  expect(trace.collaborations).toMatchObject([{action_event_id:"delegation",reports:[{status:"interrupted"}]}]);
+  expect(trace.events[1]).toMatchObject({collaboration:{status:"running"}});
+  expect(JSON.stringify(trace.collaborations)).not.toContain("private");
+  const cancelled=conversationTrace({task_session_id:session,conversation:[running,
+    event(2,{type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false})]});
+  expect(cancelled.collaborations[0]?.reports[0]?.status).toBe("cancelled");
+  const partial=conversationTrace({task_session_id:session,conversation:[running],phase:"idle",conversation_next_cursor:1});
+  expect(partial.collaborations[0]?.reports[0]?.status).toBe("running");
+});
+
+it("does not turn a text-filtered child into the parent outcome or count borrowed reads on a later page", () => {
+  const report = child(8,{...review,status:"running",round:2,tools:["work.read"]});
+  const hidden = event(9,{type:"creation.stage",label:"Collaboration progress",review:false,status:"failed"},"delegation");
+  const trace = conversationTrace({task_session_id:session,conversation:[report,hidden]});
+  expect(trace.collaborations[0]?.reports[0]?.status).toBe("running");
+  expect(trace).toMatchObject({partial:true,tools:0,child_tools:0,child_model_requests:1});
+});
 
 it("summarizes only the visible ordered task receipts, counting a request or tool once across outcomes", () => {
   const request = event(1, {type:"creation.stage",status:"running",label:"Model request started",review:false,
@@ -87,4 +161,10 @@ it("pairs model and compaction receipts by their public request identities witho
   ]);
   expect(trace.model_requests).toBe(1);
   expect(JSON.stringify(trace)).not.toContain("private");
+});
+
+it("reserves even malformed specialist addresses for read-only follow-up",()=>{
+ expect(isCollaborationAddress(" @director#act 修改镜头 ")).toBe(true);
+ expect(isCollaborationAddress("@unknown#")).toBe(true);
+ expect(isCollaborationAddress("the @director#act note")).toBe(false);
 });

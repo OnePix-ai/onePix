@@ -868,6 +868,13 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/@deepseek-ai/dsh-brand/-/dsh-brand-0.3.0-rc.4.tgz
 - SHA-512: 4cfcd04571a87dd51d2ad7f7516a66b2a33d05b13269c65ca8890ff8a2a4379926b47d1187f8d846d86d2122c8c93dac052250b125428a09e309fcd80e17e2bf
 
+## @deepseek-ai/dsh-chunked-list 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-chunked-list@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-chunked-list/-/dsh-chunked-list-0.3.0-rc.4.tgz
+- SHA-512: 199885c9d3d5322d2581f5cfe767e86f61730075cea0cbc954e9669a1b757c4e267863e7ebba3347297aa66593e04272086b1d7e94937dfaec8eb93fae0dac14
+
 ## @deepseek-ai/dsh-client-shortcuts 0.3.0-rc.4
 
 - License: MIT
@@ -1231,6 +1238,20 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/%40deepseek-ai/dsh-storage@0.3.0-rc.4
 - Source: https://registry.npmjs.org/@deepseek-ai/dsh-storage/-/dsh-storage-0.3.0-rc.4.tgz
 - SHA-512: fc87780961353a7a74e5a20ac263909c282db80a95e3fa1cb885622b331840c5c2d805d318aa03a5733acb0704495d71ea492e01bd7464f24b4b52925ab09d0e
+
+## @deepseek-ai/dsh-subagent-spawn-in-process 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-subagent-spawn-in-process@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-subagent-spawn-in-process/-/dsh-subagent-spawn-in-process-0.3.0-rc.4.tgz
+- SHA-512: 01ec24b00fc7b0d7a66c38d67016bae87d38732ff24f38e4a4a8b37eaa0fca11ffef6d9762292ac63e4b78a43cb8d5b5277b6bf1fd24a649e30b8ea9bcec67bf
+
+## @deepseek-ai/dsh-subagent 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-subagent@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-subagent/-/dsh-subagent-0.3.0-rc.4.tgz
+- SHA-512: 56f0e864c4c7e2d454afc8b54d7cf2bdc2f0b73fac857ad3b8338f94e74292facf61104c7c76a4eb274243a0c8ae0c57375e05ab83fc0ad3931de05e59495203
 
 ## @deepseek-ai/dsh-subprocess-local 0.3.0-rc.4
 

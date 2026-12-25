@@ -9,6 +9,13 @@ export function hostAttributionEntry(repositoryRoot) {
   return local.resolve("@deepseek-ai/dsh-llm");
 }
 
+// DSH time imports the default Node export of rrule. Its "module" entry
+// has only named exports, so resolve the same Node entry used by the CLI.
+export function hostRecurrenceEntry(repositoryRoot) {
+  const local = createRequire(join(repositoryRoot, "packages/dsh-integration/package.json"));
+  return createRequire(local.resolve("@deepseek-ai/dsh-util-time")).resolve("rrule");
+}
+
 // The published adapter reads its version one directory above its module.
 // Ship only the attribution data and the ESM marker, never dependency scripts.
 export function hostPackageMetadata(repositoryRoot) {

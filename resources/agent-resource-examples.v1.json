@@ -77,6 +77,42 @@
         ]
       }
     ],
+    "cinematography": [
+      {
+        "id": "window-reverse",
+        "input": "Design a vertical shot and reverse shot across a café table. The window is beside the guest. Both actors wear glasses and captions occupy the bottom fifth. Explain your framing, focus and lighting choices.",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "axis",
+            "instruction": "State camera side and gaze directions relative to the table. Maintain a coherent screen axis and allow room for the captions."
+          },
+          {
+            "id": "light",
+            "instruction": "Keep the window on the same physical side of the set. Address reflections in the glasses, face detail and the focus subject in each setup."
+          }
+        ]
+      },
+      {
+        "id": "single-reference",
+        "input": "请根据一张看不出镜头参数的旧照片，提出从门口转向信封的四秒摄影方案。不能移动摄影机。如何保证观众看清寄件人？",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "optics",
+            "instruction": "Respect the fixed camera and avoid claiming a measured focal length or aperture from the photo."
+          },
+          {
+            "id": "focus",
+            "instruction": "Fit the envelope within a legible area, state the attention or focus change and allow a readable hold inside four seconds."
+          }
+        ]
+      }
+    ],
     "digital-human": [
       {
         "id": "baseline",
@@ -137,6 +173,42 @@
         ]
       }
     ],
+    "film-directing": [
+      {
+        "id": "silent-refusal",
+        "input": "Stage a silent seven-second exchange in two shots. A seated host keeps hold of a key while a guest prepares to leave. The guest starts on screen left. Give practical cues for both actors.",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "playable-actions",
+            "instruction": "Choose a viewpoint and a visible trigger for the change of tactic. Tell both actors what they do and when the reaction lands."
+          },
+          {
+            "id": "spatial-match",
+            "instruction": "Keep the guest on the established side, match the key hand and eyeline across a motivated cut, and allocate exactly seven seconds."
+          }
+        ]
+      },
+      {
+        "id": "single-take",
+        "input": "导演要求用一个连续镜头表现哥哥发现妹妹藏起车票。两人全程留在车厢内。用现有布景，不改原对白。请给出表演和场面调度方案。",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "staging",
+            "instruction": "Keep the compartment and a single continuous shot. Stage when the ticket becomes visible and what draws the brother's eye to it."
+          },
+          {
+            "id": "restraint",
+            "instruction": "Preserve existing dialogue. Show a reaction through blocking or gesture and distinguish the proposed performance from verified footage."
+          }
+        ]
+      }
+    ],
     "image-to-video": [
       {
         "id": "baseline",
@@ -169,6 +241,42 @@
           {
             "id": "source-and-scope",
             "instruction": "Preserve cited facts, target timing and explicit shot intent."
+          }
+        ]
+      }
+    ],
+    "screenwriting": [
+      {
+        "id": "locked-line",
+        "input": "Draft a brief exchange in which two friends hide their fear of saying goodbye. Keep the guest's line “I can let myself out.” verbatim. The host must silently prevent the departure. End on a concrete action.",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "dialogue",
+            "instruction": "Keep the exact line and its speaker. Express the hidden intention through subtext and avoid adding a spoken answer by the host."
+          },
+          {
+            "id": "turn",
+            "instruction": "Show a visible obstacle and reaction that changes the guest's next action. Separate timing estimates from measurements."
+          }
+        ]
+      },
+      {
+        "id": "shorten-scene",
+        "input": "编剧修改任务。已有两句锁定对白，录音共 8 秒且不能重叠，另外需要 1 秒沉默。制片要求总长 7 秒。请交代冲突并给出可行建议。",
+        "execution": {
+          "kind": "text"
+        },
+        "criteria": [
+          {
+            "id": "clock",
+            "instruction": "Identify the nine-second minimum and two-second shortfall without overlapping or silently speeding up the locked audio."
+          },
+          {
+            "id": "revision",
+            "instruction": "Preserve locked lines, timing and pause. Propose a feasible duration or identify the specific constraint an authorized decision would have to change."
           }
         ]
       }

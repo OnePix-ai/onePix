@@ -138,3 +138,22 @@ it("uses the bound action stage for actual discovery commands and their continue
   expect([first.items[0]!.managed_reference, next.items[0]!.managed_reference]).toEqual(refs.map(ref => ({ kind: "resource", ref })));
   expect(() => registry.validateInput(ref, { schema_version: 1, kind: "knowledge", stage: "assets" })).toThrow();
 },90_000);
+
+it("uses the same semantic search and safe match evidence for automatic media and continuation pages",async()=>{
+ const f=await fixture();
+ const version={asset_id:"seascape",scope,revision:2,digest:"d".repeat(64)};
+ const item={version,name:"B roll",kind:"media" as const,view_ids:[],publication_operation_id:"asset_publish_b",
+   media:[{kind:"video" as const,media_type:"video/mp4",byte_count:10}],selected:true,availability:"available" as const,
+   exists:true,views_complete:true,adoptable:true,consumer_support:"unknown" as const,assessment:"unassessed" as const,
+   match:{score:0.88,terms:["海边","黄昏"]}};
+ const assets=async(request:import("@onepix/domain").AssetCatalogQueryV1)=>{
+   expect(request).toMatchObject({name:"sunset coast",match:"semantic"});
+   return {schema_version:1 as const,items:[item],cursor:request.cursor?null:"next"};
+ };
+ for(const options of [{},{kinds:["media" as const],cursor:"next"}]){
+   const result=await discovery.readCreationManagedResourceDirectory(f.host,access,signal(),{...options,query:"sunset coast",assets});
+   expect(result.items.find(row=>row.managed_reference.kind==="asset")).toMatchObject({
+     automatic_candidate:true,summary:expect.stringContaining("黄昏"),managed_reference:{kind:"asset",ref:version},
+   });
+ }
+},90_000);

@@ -58,3 +58,30 @@ export async function searchWeb<T extends Evidence>(
     return original;
   } finally { await context.fiber.dispose(); }
 }
+
+// The stock DSH HTTP provider allows local addresses and owns DNS resolution.
+// Pin the onePix provider to the admitted URL, public IP and transfer ledger.
+export async function fetchWeb(
+  url: string,
+  send: (signal: AbortSignal) => Promise<import("@deepseek-ai/dsh-web").WebFetchResult>,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const context = new Context();
+  const id = "onepix-public";
+  try {
+    await context.plugin(WebRuntime, { fetchProvider: id });
+    context.web.registerFetchProvider({
+      id, available: () => !signal.aborted,
+      async fetch(request, cancellation) {
+        signal.throwIfAborted();
+        if (request.url !== url) throw Error("web_provider_mismatch");
+        return send(cancellation ?? signal);
+      },
+    });
+    const result = await context.web.fetch({ url }, signal);
+    signal.throwIfAborted();
+    if (result.url !== url) throw Error("web_evidence_mismatch");
+    return result;
+  } finally { await context.fiber.dispose(); }
+}

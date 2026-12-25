@@ -120,6 +120,11 @@ export function CloudTaskList({ detail, downloads, disabled }: {
                     row.next_action === "reconcile" ? "history.reconcile" : "history.recoverDownload")}
                 </button>
               ) : null}
+              {downloads && check && !saved && !row.issue && (row.can_recover || row.next_action === "refresh_cloud_status") &&
+                <button className="secondary-button" type="button" disabled={disabled || downloads.busy}
+                  onClick={() => void downloads.start({task_id,cloud_task_key,follow_until_ready:true})}>
+                  {t("history.followDownload")}
+                </button>}
               {!saved && phase === "failed" ? <span role="alert">{t("history.downloadFailed")}</span> : null}
               {saved ? <span role="status">{t("history.downloadSaved")}</span> : null}
               {media && (row.capability === "video" ? (

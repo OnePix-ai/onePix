@@ -1,0 +1,28 @@
+{
+  "capabilities": [
+    "text"
+  ],
+  "dependencies": {
+    "commands": [],
+    "skills": []
+  },
+  "description": "编剧。故事结构、戏剧冲突、人物弧光、潜台词和对白修改。Use for screenwriting, scene structure, character arcs, subtext and dialogue revision.",
+  "execution": {
+    "completion_artifact_kinds": [
+      "text"
+    ],
+    "max_retries": 1,
+    "max_turns": 8,
+    "worker_role": "screenwriting-worker"
+  },
+  "id": "screenwriting",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": []
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

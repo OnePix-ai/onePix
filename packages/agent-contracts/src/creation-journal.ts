@@ -7,12 +7,12 @@ import { creationAppliedResourceProofsSchema, creationResourceContextIssuesSchem
 import { creationAuxiliaryModelCallSchema } from "./creation-auxiliary-model.js";
 import { resourceChangesPageSchema, artifactRefSchema, creationProcessSummarySchema, creationStageSchema, taskIdSchema, taskSessionIdSchema } from "@onepix/domain";
 import { z } from "zod";
-import { taskMessageImagesSchema } from "@onepix/domain";
+import { collaborationProgressSchema, taskMessageImagesSchema } from "@onepix/domain";
 import { providerFailureCodeSchema, providerFailurePhaseSchema } from "@onepix/model-ports/provider-failure";
 import { providerLocalConfigurationIssueSchema } from "@onepix/domain";
 import {productionAssessmentSchema} from "@onepix/domain";
 import { creationDecisionSchema, creationPlanningObservationSchema, creationPlanningPreflightSchema } from "./creation.js";
-import { preflightJsonValue, type JsonValue } from "./safety.js";
+import { isSecretBearingString, preflightJsonValue, type JsonValue } from "./safety.js";
 
 /** Leaves ample room for the guarded JSON record and its digest envelope. */
 export const MAX_CREATION_JOURNAL_EVENT_BYTES = 1_000_000;
@@ -21,7 +21,7 @@ const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/u);
 const text = z.string().max(256 * 1024);
 const run = { continuation_id: id };
 const conversational = { ...run, conversation_id: id.optional() };
-const conversationBinding = z.object({outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),tool_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["working","awaiting_review","completed"])}).strict();
+const conversationBinding = z.object({collaboration_followup:z.literal(true).optional(),outer_action:z.object({event_id:id,operation_id:id,digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().optional(),message_event_id:id,message_sequence:integer,message_digest:z.string().regex(/^[a-f0-9]{64}$/u),state_revision:integer,model_call_count:integer.optional(),tool_call_count:integer.optional(),work_digest:z.string().regex(/^[a-f0-9]{64}$/u),scope_digest:z.string().regex(/^[a-f0-9]{64}$/u),review_digest:z.string().regex(/^[a-f0-9]{64}$/u),policy_digest:z.string().regex(/^[a-f0-9]{64}$/u),model_digest:z.string().regex(/^[a-f0-9]{64}$/u),phase:z.enum(["working","awaiting_review","completed"])}).strict();
 const eventBinding = { document_revision: integer, stage: creationStageSchema };
 const json = z.unknown().transform((value, context): JsonValue => {
   const result = preflightJsonValue(value, {
@@ -69,9 +69,15 @@ const payload = z.discriminatedUnion("type", [
   z.object({ type:z.literal("context.compaction.completed"), ...conversational, request_event_id:id, checkpoint:creationContextCheckpointSchema }).strict(),
   z.object({ type:z.literal("context.compaction.failure"), ...conversational, request_event_id:id, unknown:z.boolean(), reason:z.enum(["request_failed","context_changed","cancelled","invalid_summary","budget_exhausted"]),
     provider_code: providerFailureCodeSchema.optional(), provider_phase: providerFailurePhaseSchema.optional() }).strict(),
-  z.object({ type: z.literal("model.request"), ...conversational, output_repair_for:id.optional(),context_measurement:contextMeasurementSchema.optional(),context_budget:creationProcessSummarySchema.shape.context_budget, resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
+  z.object({ type: z.literal("model.request"), ...conversational, host_decision:z.literal(true).optional(), output_repair_for:id.optional(),context_measurement:contextMeasurementSchema.optional(),context_budget:creationProcessSummarySchema.shape.context_budget, resource_catalog: resourceChangesPageSchema, resource_context_issues: creationResourceContextIssuesSchema.default([]), applied_resources: creationAppliedResourceProofsSchema(32) }).strict(),
   z.object({ type:z.literal("auxiliary.model.reserve"), ...conversational, action_event_id:id, operation_id:id, call:creationAuxiliaryModelCallSchema }).strict(),
-  z.object({ type: z.literal("model.decision"), ...conversational, request_event_id: id, decision: creationDecisionSchema }).strict(),
+  z.object({
+    type:z.literal("collaboration.progress"), ...conversational, action_event_id:id, operation_id:id,
+    progress:collaborationProgressSchema.refine(p =>
+      ![p.task, p.advice, p.skill, p.reply_to, ...p.tools, ...(p.sources ?? [])].some(value => value && isSecretBearingString(value)),
+    "Unsafe collaboration text"),
+  }).strict(),
+  z.object({ type: z.literal("model.decision"), ...conversational, host_decision:z.literal(true).optional(), request_event_id: id, decision: creationDecisionSchema }).strict(),
   z.object({ type: z.literal("model.failure"), ...conversational, request_event_id: id, message: text,
     provider_phase: providerFailurePhaseSchema.optional(),
     configuration_issue: providerLocalConfigurationIssueSchema.optional(),
@@ -243,6 +249,7 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
     const nested = "conversation_id" in p && p.conversation_id !== undefined;
     if(nested && p.type !== "conversation.start") requireTransition(c.conversation?.conversation_id === p.conversation_id);
     const lane = nested && p.type !== "conversation.start" ? c.conversation! : c;
+    const followup = nested && c.conversation?.binding.collaboration_followup === true;
     const idle = !lane.active_request && !lane.active_decision && !lane.active_action && !lane.active_compaction;
     switch (p.type) {
       case "action.reconciliation":
@@ -332,12 +339,16 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         requireTransition(slot&&slot.request_event_id===p.request_event_id&&slot.decision?.event_id===p.decision_event_id&&(slot.decision.type==="reply"&&slot.status==="decided"||["applied","failed"].includes(slot.status))&&event.document_revision===(slot.result_document_revision??slot.binding.work.revision));
         c.consumed_phase_feedback=[...(c.consumed_phase_feedback??[]),slot.binding.feedback.event_id];delete c.phase_feedback;break;
       }
+      case "collaboration.progress":
       case "auxiliary.model.reserve": {
         const action=lane.active_action;
         requireTransition((!c.conversation||nested)&&action !== undefined && lane.active_decision?.type === "command" &&
           action.event_id === p.action_event_id && action.operation_id === p.operation_id &&
-          action.document_revision === event.document_revision && action.stage === event.stage &&
-          (c.model_call_limit === null || c.model_calls < c.model_call_limit));
+          action.document_revision === event.document_revision && action.stage === event.stage);
+        // Progress describes an existing command. Its dispatch budget belongs
+        // exclusively to the reservation. The store verifies the original delegation.
+        if (p.type === "collaboration.progress") break;
+        requireTransition(c.model_call_limit === null || c.model_calls < c.model_call_limit);
         c.model_calls++;
         break;
       }
@@ -365,8 +376,9 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         break;
       }
       case "model.request":
-        requireTransition(idle && (!c.conversation || nested) && (c.model_call_limit === null || c.model_calls < c.model_call_limit));
-        c.model_calls++;
+        requireTransition(idle && (!c.conversation || nested) && !!p.host_decision === followup &&
+          (followup || c.model_call_limit === null || c.model_calls < c.model_call_limit));
+        if (!followup) c.model_calls++;
         if(nested)delete c.conversation!.response;
         lane.active_request = { event_id: event.event_id, status: "unknown", document_revision: event.document_revision, stage: event.stage };
         break;
@@ -376,6 +388,11 @@ export function reduceCreationJournal(previous: CreationJournalHeadV2 | undefine
         if (p.type === "model.retry" && p.output_repair) requireTransition(p.output_repair.feedback.failed_request_event_id === request.event_id && event.document_revision === request.document_revision && event.stage === request.stage);
         if (p.type === "model.decision") {
           requireTransition(event.document_revision === request.document_revision && event.stage === request.stage);
+          requireTransition(!!p.host_decision === followup);
+          if (followup) requireTransition(
+            p.decision.type==="reply" && p.decision.planning_intent!=="ready" ||
+            p.decision.type==="command" && p.decision.tool.id==="creation.review.delegate",
+          );
           lane.active_decision = { event_id: event.event_id, action_status: "pending", type: p.decision.type, document_revision: event.document_revision, stage: event.stage };
         }
         if(p.type==="model.unknown"){const reservation=c.execution_time?.reservations.find(item=>item.call_event_id===p.request_event_id);if(reservation)reservation.retained=true;}

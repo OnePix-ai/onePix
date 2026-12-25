@@ -53,3 +53,12 @@ it("ships all library commands in the installed CLI Skill request reference", ()
   const reference = readFileSync(new URL("../../../skills/onepix-cli-dev/references/requests.md", import.meta.url), "utf8");
   for (const name of Object.keys(creationCliLibrarySchemas)) expect(reference).toContain("`" + name + "`");
 });
+
+it("sends the same semantic asset request and cursor through the desktop and asset-list",()=>{
+ const scope={kind:"global"};
+ const filter={match:"semantic",query:"落日",kind:"video",source:"task",page_size:8,
+   cursor:{catalog_revision:5,query_digest:"d".repeat(64),offset:8}};
+ const action=materialActionSchema.parse({kind:"list",filter});
+ expect(creationCliLibrarySchemas["asset-list"].parse({schema_version:1,scope,filter})).toEqual({library:"material",scope,action});
+ expect(materialActionSchema.safeParse({kind:"list",filter:{...filter,match:"unknown"}}).success).toBe(false);
+});

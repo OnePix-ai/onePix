@@ -54,6 +54,35 @@ it("groups asset actions above the search and keeps refresh available after a lo
  fireEvent.click(actions.getByRole("button",{name:"刷新"}));
  await screen.findByText("暂无已登记素材，可以新建或导入。");
 });
+it("opts into semantic matches only for nonempty searches and resets the result when disabled",async()=>{
+ const {row}=await fixture();
+ const filters:Extract<MaterialActionV1,{kind:"list"}>["filter"][]=[];
+ harness(async(action,scope)=>{
+  if(action.kind!=="list")throw Error("expected material list");
+  filters.push(action.filter);
+  const items=action.filter.match==="semantic"?[{...row,match:{score:0.87,terms:["灯塔","海边"]}}]:[];
+  return {kind:"page",scope,catalog_revision:1,offset:0,items,total_count:items.length};
+ });
+ await screen.findByText("暂无已登记素材，可以新建或导入。");
+ const toggle=screen.getByRole("checkbox",{name:"语义搜索"});
+ expect(toggle).toHaveProperty("checked",false);
+ fireEvent.click(toggle);
+ expect(toggle).toHaveProperty("checked",true);
+ const input=screen.getByRole("searchbox",{name:"搜索素材"});
+ fireEvent.change(input,{target:{value:"  "}});
+ await waitFor(()=>expect(filters.at(-1)?.query).toBe("  "));
+ expect(filters.every(filter=>!("match" in filter))).toBe(true);
+ expect(screen.queryByText("各范围内按相关度排序")).toBeNull();
+ fireEvent.change(input,{target:{value:"海岸航标"}});
+ const terms=await screen.findByText("匹配词 灯塔 · 海边");
+ expect(terms.closest("tr")?.textContent).toContain("Guide");
+ expect(screen.getByText("各范围内按相关度排序")).toBeDefined();
+ expect(filters.at(-1)).toMatchObject({query:"海岸航标",match:"semantic",kind:"all",source:"all"});
+ fireEvent.click(toggle);
+ await screen.findByText("没有匹配的素材。");
+ expect(filters.at(-1)).not.toHaveProperty("match");
+ expect(screen.queryByText(/匹配词/)).toBeNull();
+});
 it("defaults both asset tabs to All and labels each material by its own scope",async()=>{
  const removed=`project_${"r".repeat(26)}`;
  const global=await fixture(),project=await fixture({kind:"project",project_id:projectId},"Project guide"),

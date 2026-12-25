@@ -6,10 +6,11 @@ import { ComposerAddMenu } from "./ComposerPopover.js";
 import { TaskComposer } from "./TaskComposer.js";
 import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
 import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
-import { creationAssetReferenceKey, type AssetVersionRefV1, type TaskConversationEventV1 } from "@onepix/domain";
+import { collaborationIndex, isCollaborationAddress, creationAssetReferenceKey, type AssetVersionRefV1, type TaskConversationEventV1 } from "@onepix/domain";
 import { removeTaskSourceAttachments, useMaterialAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
-import {conversationOperations,currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
+import {conversationOperations,currentOperationEvents,isCollaborationProgress,operationBlocksHandoff} from "./conversation-operations.js";
+import {CollaborationCard} from "./CollaborationCard.js";
 import {CreationStageCard,OperationAttempts} from "./CreationStageCard.js";
 import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
@@ -188,6 +189,7 @@ export function AgentTaskConversation({
     return extra.length ? {...detail,conversation:[...detail.conversation,...extra]} : detail;
   },[detail,progress]);
   const operations = useMemo(() => conversationOperations(transcript.conversation,true), [transcript.conversation]);
+  const collaborations = useMemo(() => collaborationIndex(transcript.conversation), [transcript.conversation]);
   const client = useWorkspaceClient();
   const Chat = client.chat;
   const trace = useConversationTrace(transcript, api.history);
@@ -206,7 +208,7 @@ export function AgentTaskConversation({
   const queueByEvent = new Map(seriesQueue.map(message => [message.user_event_id, message]));
   const displayedUserEvents = new Set(turns.map(turn => turn.user.eventId));
   const queuedTurns = seriesQueue.filter(message => !displayedUserEvents.has(message.user_event_id));
-  const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
+  const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage" && !isCollaborationProgress(event.payload))?.payload;
   const series = detail.creation_production?.series;
   const partialSeriesCompletion = series?.current && series.delivery_status === "partial" &&
     series.episodes.some(episode => episode.content?.final_video && episode.audio_gaps?.length)
@@ -303,8 +305,23 @@ export function AgentTaskConversation({
     detail.creation?.phase === "working" && detail.creation_document?.revision === detail.creation.document_revision &&
     utilityReady && !savingComposition && operation === undefined && (canResumeOriginal ||
       !settingsBusy && detail.creation.recoverable_status.code === "ready_to_continue");
-  const canStart = message.trim().length > 0 &&
-    (canSendConversationOnly || canSubmit || !conversationOnly && !imageDrafts.length && (canRecover || canContinueAdopted) && isConversationRecoveryRequest(message));
+  const [draftPrefix,setDraftPrefix] = useState("");
+  const draftFollowUp = (prefix:string) => {
+    pendingIntent.current = undefined;
+    pendingBudget.current = undefined;
+    setMessage(current => prefix + (draftPrefix && current.startsWith(draftPrefix) ? current.slice(draftPrefix.length) : current));
+    setDraftPrefix(prefix);
+    requestAnimationFrame(()=>document.getElementById("task-session-message")?.focus());
+  };
+  const hasMessage = !!message.trim() && message.trim()!==draftPrefix.trim();
+  const addressed = isCollaborationAddress(message);
+  const canFollowUp = utilityReady && canSubmit && !imageDrafts.length && !requiresFreshIntent && !detail.creation_history &&
+    !needsExecutionReconciliation && !stoppedUnknownModel && !detail.creation_model_retry_available &&
+    detail.last_outcome!=="cancelled" && detail.phase!=="planning" && (detail.phase!=="running" || waitingForCurrentReview) &&
+    (!detail.creation || ["working","awaiting_review","completed"].includes(detail.creation.phase)) &&
+    !detail.runs.some(run=>run.status==="running" || run.status==="queued");
+  const canStart = hasMessage && (addressed ? canFollowUp :
+    canSendConversationOnly || canSubmit || !conversationOnly && !imageDrafts.length && (canRecover || canContinueAdopted) && isConversationRecoveryRequest(message));
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
     method: (revision: number) => Promise<TaskSessionDetailViewV1>,
@@ -374,6 +391,17 @@ export function AgentTaskConversation({
       setMessage(current => current.trim() === text ? "" : current);
       if (draftImages.length) setImageDrafts(current => current.filter(image => !draftImages.includes(image)));
     };
+    // A specialist question always uses the original session and allowance.
+    // It must never be interpreted as a recovery, edit or fresh authorization.
+    if (isCollaborationAddress(text)) {
+      if (!fromComposer || localEdit || !hasMessage || !canFollowUp) return;
+      const result=await invoke("sending",expected_revision=>api.taskSession.send({
+        schema_version:1,task_session_id:detail.task_session_id,expected_revision,
+        idempotency_key:newTaskSessionOperationId(),message:text,
+      }));
+      if (result!==undefined) clearSentDraft();
+      return;
+    }
     if (!localEdit && fromComposer && conversationOnly) {
       if (!canSendConversationOnly || text.length === 0 || activeConversationSend.current?.taskSessionId === detail.task_session_id) return;
       const stopped = Promise.withResolvers<undefined>();
@@ -641,6 +669,7 @@ export function AgentTaskConversation({
             ? streamingReply
             : undefined;
           const visibleItems = turn.items.filter(item => {
+            if (isCollaborationProgress(item.payload)) return collaborations.panels.has(item.event_id);
             const group = operations.get(item.event_id);
             return !group || group.first.event_id === item.event_id;
           });
@@ -682,6 +711,12 @@ export function AgentTaskConversation({
                       }
                       const group=operations.get(first.event_id),item=group?.current??first;
                       const payload=item.payload;
+                      const panel=collaborations.panels.get(first.event_id);
+                      if(panel) return <CollaborationCard key={first.event_id} panel={panel} byAction={collaborations.byAction}
+                        active={latest && active || detail.conversation_next_cursor!==undefined}
+                        cancelled={latest && !active && detail.last_outcome==="cancelled"}
+                        onDraft={draftFollowUp}
+                        stop={latest && active && !canContinueAdopted && !queueCancelDisabled ? {label:actionLabel,run:cancel} : undefined}/>;
                       if(payload.type==="resource.activity")return <div key={first.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}<OperationAttempts events={group?.events}/></div>;
                       if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><Chat.Reply text={payload.message} locale={locale} protectedContent={<AssistantMarkdown>{payload.message}</AssistantMarkdown>}/>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision} onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} saveVideo={detail.runs.some(run=>run.artifact_available&&run.task_id===ref.task_id)?savePreview:undefined}/>)}</div>;
                       if(payload.type==="creation.stage") {
@@ -785,9 +820,12 @@ export function AgentTaskConversation({
           value={message}
           header={<>
             <DraftImageTray items={imageDrafts} disabled={composerBusy && !canSendConversationOnly} onRemove={index=>{pendingIntent.current=undefined;setImageDrafts(values=>values.filter((_,i)=>i!==index));}}/>
+            {addressed && !canFollowUp && operation!=="sending" && <p className="quiet-text" role="status">
+              {t("conversation.collaboration.unavailable")}
+            </p>}
             {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
             {showLocalEdit && <button className="secondary-button" type="button"
-              disabled={!canEditLocal || !message.trim()} onClick={()=>void send(message.trim(),true,true)}>
+              disabled={addressed || !canEditLocal || !hasMessage} onClick={()=>void send(message.trim(),true,true)}>
               {t("taskSession.editLocalOnly")}
             </button>}
             {conversationOnly ? <p className="quiet-text" role="status">{t("taskSession.conversationOnly")}</p> : <>

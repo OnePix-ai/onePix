@@ -85,7 +85,21 @@ export function createEpisodeHost(
         ? value.next_action : "status";
       const owner = value && typeof value === "object" && "execution_owner" in value ? value.execution_owner : undefined;
       const execution_owner:"busy"|"free"|"unknown" = owner === "busy" || owner === "free" ? owner : "unknown";
-      return {status,next_action,task_session_id:original.task_session_id,execution_owner};
+      const publicationOnly = value && typeof value === "object" && "recovery_scope" in value &&
+        value.recovery_scope === "publication_only" && "retry_generation" in value && value.retry_generation === false;
+      return {status,next_action,task_session_id:original.task_session_id,execution_owner,
+        ...(publicationOnly ? {recovery_scope:"publication_only" as const} : {})};
+    },
+    async recoverPublication(task,session,scope,signal) {
+      signal.throwIfAborted();
+      const original = await host.creationEntry.originalAdmission(task);
+      if (!original || original.task_session_id !== session || original.provider_snapshot?.id !== scope.snapshot_id ||
+          original.source.kind !== "direct" || original.batch_parent || original.series_parent || original.batch_budget_owner ||
+          original.scope !== "project" || original.project_id !== scope.project_id || "kind" in original.request ||
+          original.request.pipeline_id !== "image-to-video" || episodeInputDigest(original.request) !== scope.input_digest) {
+        throw Error("publication_admission_mismatch");
+      }
+      await host.creationEntry.resume(task,session,{publicationOnly:original.identity_digest,signal});
     },
     dispatch(child,expected_snapshot_id,signal) {
       return host.creationEntry.start(child.task_id,child.input,undefined,{

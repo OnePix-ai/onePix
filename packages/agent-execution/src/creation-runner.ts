@@ -2,6 +2,7 @@ import { requiredCreationMessages } from "./creation-context-history.js";
 import { assertFocusedFeedbackRevision, feedbackFocusForState, projectProductionContinuation } from "./creation-feedback-scope.js";
 import {creationOperationOutcome} from "./creation-operation-outcome.js";
 import {CreationExecutionInputFailure} from "@onepix/agent-planning";
+import { isCollaborationAddress } from "@onepix/domain";
 import {CreationRecoveryTracker} from "./creation-recovery.js";
 import {CreationContextReads} from "./creation-context-reads.js";
 import { creationContextCompactionInputSchema, creationContextCheckpointSchema, creationContextSummarySchema, type CreationContextCheckpointV1, type CreationJournalHeadV2 } from "@onepix/agent-contracts";
@@ -734,7 +735,14 @@ export class CreationRunner {
         }
       }
       if(!conversationId && head?.continuation?.status === "cancelled")return {status:"cancelled",reason:"cancelled"};
-      const maintenanceRequest=input.context_retry?.type==="user.message"&&isCreationResourceMaintenance(input.context_retry.text)?input.context_retry:undefined;
+      // A direct controller.send followed by continue has no context_retry.
+      // Only a fresh explicit user event may open the host-only follow-up lane.
+      const tail = !input.context_retry && !conversationId && state.session.phase === "working" &&
+        head?.event_count ? await findEvent(this.#d.journal,id,event=>event.sequence===head!.event_count-1) : undefined;
+      const explicit = input.context_retry ?? (tail?.payload.type === "user.message" && isCollaborationAddress(tail.payload.text)
+        ? {event_id:tail.event_id,...tail.payload} : undefined);
+      const addressed = explicit?.type==="user.message" && isCollaborationAddress(explicit.text);
+      const maintenanceRequest=explicit?.type==="user.message"&&(addressed||isCreationResourceMaintenance(explicit.text))?explicit:undefined;
       if(!conversationId && (state.session.phase !== "working"||refreshMaintenance||maintenanceRequest)) {
         const records:Event[]=[]; await scan(this.#d.journal,id,event=>{if(records.length>=10000)throw Error("context_limit");records.push(event);});
         const requests=new Map<string,number>(),decisions=new Map<string,number>(); let answered=-1;
@@ -743,15 +751,20 @@ export class CreationRunner {
         const coveredThrough = Math.max(answered, decisions.get(head?.continuation?.active_decision?.event_id ?? "") ?? -1);
         const message=records.findLast(event=>event.payload.type==="user.message" && event.sequence>coveredThrough && !head?.continuation?.consumed_conversations.includes(event.event_id));
         const exactMaintenance=maintenanceRequest&&message?.event_id===maintenanceRequest.event_id&&message.payload.type==="user.message"&&message.payload.text===maintenanceRequest.text;
+        const followup = message?.payload.type==="user.message" && isCollaborationAddress(message.payload.text) ? message.payload : undefined;
+        if ((addressed && !exactMaintenance) || followup && (followup.images?.length || head?.continuation?.active_action))
+          return {status:"blocked",reason:"collaboration_followup_unavailable"};
         if(message && (state.session.phase!=="working"||refreshMaintenance||exactMaintenance) && !head?.continuation?.active_request && !head?.continuation?.phase_feedback && (!head?.continuation?.active_decision || head.continuation.active_action)) {
           if(!this.#d.conversationModelDigest)return {status:"blocked",reason:"conversation_model_binding_missing"};
           if(!head?.continuation) {await this.append(id,{type:"continuation.start",continuation_id:input.continuation_id,model_call_limit:input.model_call_limit,tool_call_limit:input.tool_call_limit,...(this.#d.executionTimePolicy?{active_time_policy:this.#d.executionTimePolicy}:{})});head=await this.#d.journal.readHead(id);}
           if(head!.continuation!.continuation_id!==input.continuation_id)return {status:"blocked",reason:"original_conversation_continuation_required"};
           conversationId=crypto.randomUUID();
-          await this.append(id,{type:"conversation.start",continuation_id:input.continuation_id,conversation_id:conversationId,binding:{...(head!.continuation!.active_action?{outer_action:{event_id:head!.continuation!.active_action!.event_id,operation_id:head!.continuation!.active_action!.operation_id,digest:await digest(records.find(event=>event.event_id===head!.continuation!.active_action!.event_id))}}:{}),message_event_id:message.event_id,message_sequence:message.sequence,message_digest:await digest(message),state_revision:state.revision,model_call_count:state.model_calls?.length??0,tool_call_count:state.tool_calls?.length??0,work_digest:await digest(state.document),scope_digest:await digest({scope:state.session.scope,project_id:state.session.project_id??null}),review_digest:await digest(state.session.pending_review??null),policy_digest:await digest(state.session.execution_policy),model_digest:this.#d.conversationModelDigest,phase:state.session.phase}});
+          await this.append(id,{type:"conversation.start",continuation_id:input.continuation_id,conversation_id:conversationId,binding:{...(followup?{collaboration_followup:true as const}:{}),...(head!.continuation!.active_action?{outer_action:{event_id:head!.continuation!.active_action!.event_id,operation_id:head!.continuation!.active_action!.operation_id,digest:await digest(records.find(event=>event.event_id===head!.continuation!.active_action!.event_id))}}:{}),message_event_id:message.event_id,message_sequence:message.sequence,message_digest:await digest(message),state_revision:state.revision,model_call_count:state.model_calls?.length??0,tool_call_count:state.tool_calls?.length??0,work_digest:await digest(state.document),scope_digest:await digest({scope:state.session.scope,project_id:state.session.project_id??null}),review_digest:await digest(state.session.pending_review??null),policy_digest:await digest(state.session.execution_policy),model_digest:this.#d.conversationModelDigest,phase:state.session.phase}});
           head=await this.#d.journal.readHead(id);
         }
       }
+      if (addressed && !head?.continuation?.conversation?.binding.collaboration_followup)
+        return {status:"blocked",reason:"collaboration_followup_unavailable"};
       const execution:ExecutionInput={...input,...(conversationId?{conversation_id:conversationId}:{})};
       const append=(taskId:TaskSessionId,payload:Event["payload"],binding?:Pick<Event,"document_revision"|"stage">)=>this.append(taskId,payload,binding,undefined,conversationId);
       if (!conversationId && (!head?.continuation || head.continuation.status !== "active")) {
@@ -783,6 +796,7 @@ export class CreationRunner {
       for (;;) {
         head = await this.#d.journal.readHead(id); state = await this.state(id);
         const c = head!.continuation!; const lane = conversationId ? c.conversation! : c; const run = { continuation_id: c.continuation_id };
+        const hostDecision = !!conversationId && c.conversation?.binding.collaboration_followup === true;
         if (c.continuation_id !== input.continuation_id) return { status: "blocked", reason: "active_continuation" };
         if(c.status === "cancelled" && !lane.active_action)return {status:"cancelled",reason:"cancelled"};
         if (input.signal.aborted) {
@@ -925,7 +939,7 @@ export class CreationRunner {
           await append(id,conversationId?{type:"conversation.finish",...run,conversation_id:conversationId,reason}:{type:"continuation.yield",...run,reason});
           return{status:"blocked",reason};
         }
-        if (c.model_call_limit !== null && c.model_calls >= c.model_call_limit) { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "model_budget" }); return { status: "yielded", reason: "model_budget" }; }
+        if (!hostDecision && c.model_call_limit !== null && c.model_calls >= c.model_call_limit) { if(!conversationId)await append(id, { type: "continuation.yield", ...run, reason: "model_budget" }); return { status: "yielded", reason: "model_budget" }; }
         if (retainedHistory.contextRetryStop) {
           const reason = retainedHistory.contextRetryStop;
           if (!conversationId) await append(id, {type:"continuation.yield", ...run, reason});
@@ -941,8 +955,13 @@ export class CreationRunner {
         // Keep every user instruction. Adjacent duplicate notices add no new state.
         // Only the hard message limit and a real upstream rejection require
         // compaction before measuring the current turn (reserve one preview).
-        const messageEvents = requiredCreationMessages(events);
-        if(retainedHistory.contextRetryPending||messageEvents.length>63){
+        if (hostDecision && (latestUser?.payload.type!=="user.message" ||
+            latestUser.event_id!==c.conversation!.binding.message_event_id || !isCollaborationAddress(latestUser.payload.text)))
+          return {status:"blocked",reason:"collaboration_followup_unavailable"};
+        // Host-directed replies use the addressed thread, never a paid
+        // compaction of unrelated conversation history.
+        const messageEvents = hostDecision ? [latestUser!] : requiredCreationMessages(events);
+        if(!hostDecision && (retainedHistory.contextRetryPending||messageEvents.length>63)){
           const result=await this.compactHistory(execution,state,head!,retainedHistory);
           if(result==="compacted"||result==="changed")continue;
           // With no older history to summarize, optional prompt material may
@@ -1031,7 +1050,7 @@ export class CreationRunner {
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
               confirmations: state.session.confirmations.map(({ summary: _summary, ...ref }) => ref),
-            }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:context.task.allowed_commands.some(ref=>ref.id==="creation.tools.describe")}).filter(tool=>!conversationId||tool.side_effect!=="external-cost"),
+            }, observations: orderedObservations.filter(o => selectedObservations.has(o)), tools: this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:context.task.allowed_commands.some(ref=>ref.id==="creation.tools.describe")}).filter(tool=>hostDecision?tool.tool.id==="creation.review.delegate":!conversationId||tool.side_effect!=="external-cost"),
             ...(resources.execution_inputs?{execution_inputs:resources.execution_inputs}:{}),resource_catalog: catalog, resource_context_issues: resources.diagnostics ?? [],...(resources.source_links?{source_links:resources.source_links}:{}),...(resources.file_references?{file_references:resources.file_references}:{}),
             ...(resources.asset_references?.length ? { asset_references: resources.asset_references } : {}),
             ...(c.execution_time&&c.execution_time.policy.max_active_ms!==null?{remaining_active_ms:c.execution_time.policy.max_active_ms-c.execution_time.charged_ms}:{}), remaining_model_calls: c.model_call_limit===null?null:c.model_call_limit - c.model_calls, remaining_tool_calls: minimumRemaining(c.tool_call_limit===null?null:c.tool_call_limit-c.tool_calls,state.parent_allowance?.max_tool_calls==null?null:Math.max(0,state.parent_allowance.max_tool_calls-(state.tool_calls?.length??0))) });
@@ -1042,10 +1061,10 @@ export class CreationRunner {
           if(measured&&(!measured.fits||retryingContext)&&turn.tools.some(row=>row.tool.id==="creation.tools.describe"&&row.schema_state!=="deferred")){
             // Before paying for history compaction, remove only optional inline contracts.
             // Exact observed schemas and every current authority/evidence field remain intact.
-            turn=parseCreationTurn({...turn,tools:this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:true,inline_schema_budget_bytes:0}).filter(tool=>!conversationId||tool.side_effect!=="external-cost")});
+            turn=parseCreationTurn({...turn,tools:this.#d.registry.creationDescriptors(context.task.allowed_commands,{defer_large_schemas:true,inline_schema_budget_bytes:0}).filter(tool=>hostDecision?tool.tool.id==="creation.review.delegate":!conversationId||tool.side_effect!=="external-cost")});
             measured=this.#d.context.measure?.(turn,applied);
           }
-          if(measured&&(measured.band==="compact"||measured.band==="overflow")){
+          if(!hostDecision&&measured&&(measured.band==="compact"||measured.band==="overflow")){
             // Keep the normal recent window when it fits. On actual overflow,
             // summarize the older prefix while keeping the latest user exact.
             const result=await this.compactHistory(execution,state,head!,retainedHistory,measured.fits?8:1);
@@ -1112,7 +1131,7 @@ export class CreationRunner {
         const request = await this.#d.journal.append(creationJournalEventSchema.parse({ schema_version: 2, task_session_id: id,
           event_id: crypto.randomUUID(), sequence: head!.event_count, timestamp: this.#d.clock.now().toISOString(),
           document_revision: state.document.revision, stage: state.session.current_stage,
-          payload: { type: "model.request", ...run, ...(conversationId?{conversation_id:conversationId}:{}), ...(turn.output_feedback?{output_repair_for:turn.output_feedback.failed_request_event_id}:{}),
+          payload: { type: "model.request", ...run, ...(hostDecision?{host_decision:true}:{}), ...(conversationId?{conversation_id:conversationId}:{}), ...(turn.output_feedback?{output_repair_for:turn.output_feedback.failed_request_event_id}:{}),
             ...(measurement ? { context_measurement: measurement, ...(source ? { context_budget: { source, input_budget_tokens: measurement.input_budget_tokens } } : {}) } : {}),
             resource_catalog: turn.resource_catalog, resource_context_issues: turn.resource_context_issues, applied_resources: applied.map(creationAppliedResourceProof) } }), head!.revision);
         if (!request.appended) return { status: "unknown", reason: "model_reply_unknown" };
@@ -1121,7 +1140,7 @@ export class CreationRunner {
           await append(id, { type: "model.failure", ...run, request_event_id: request.event.event_id, message: "Context changed before model invocation" }, request.event);
           continue;
         }
-        const timing=await this.reserveTime(execution,request.event,"model");
+        const timing=hostDecision?undefined:await this.reserveTime(execution,request.event,"model");
         let decision: CreationDecisionV2;
         try {
           decision = parseCreationDecision(yield {
@@ -1220,7 +1239,7 @@ export class CreationRunner {
           return { status: "unknown", reason: "model_reply_unknown" };
         }
         await timing?.settle();
-        await append(id, { type: "model.decision", ...run, request_event_id: request.event.event_id, decision }, request.event);
+        await append(id, { type: "model.decision", ...run, ...(hostDecision?{host_decision:true as const}:{}), request_event_id: request.event.event_id, decision }, request.event);
       }
     } catch (error) { try{this.#d.recordFailure?.(error);}catch{/* Observation only. */} return { status: "blocked", reason: error instanceof Error ? error.message : "runner_failed" }; }
   }

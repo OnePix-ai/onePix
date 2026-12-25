@@ -7,6 +7,7 @@ import type { MaterialQueryV1 } from "@onepix/contracts";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { ResourceLoadMore } from "./ResourceLoadMore.js";
+import { MaterialMatchTerms, MaterialSemanticSearch } from "./MaterialSemanticSearch.js";
 import { materialKey, useMaterialCatalog } from "./useMaterialCatalog.js";
 
 interface MaterialTableProps {
@@ -24,10 +25,11 @@ interface MaterialTableProps {
 export function MaterialTable({ api, scopes, projectNames, refresh, selected, onSelect, onCreate, onImport, available }: MaterialTableProps) {
   const { t, locale } = useI18n();
   const [query, setQuery] = useState("");
+  const [semantic, setSemantic] = useState(false);
   const [kind, setKind] = useState<MaterialQueryV1["kind"]>("all");
   const [source, setSource] = useState<MaterialQueryV1["source"]>("all");
   const { result, loading, failed, loadingMore, loadMore, reload, appendFailed } =
-    useMaterialCatalog(api, scopes, { query, kind, source }, refresh);
+    useMaterialCatalog(api, scopes, { query, kind, source, match: semantic ? "semantic" : "literal" }, refresh);
   const date = new Intl.DateTimeFormat(locale, { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
   const selectedKey = selected && materialKey(selected);
 
@@ -48,6 +50,7 @@ export function MaterialTable({ api, scopes, projectNames, refresh, selected, on
         <label>{t("materialLibrary.source")}<select value={source} onChange={event => setSource(event.target.value as MaterialQueryV1["source"])}>{(["all", "manual", "imported", "task"] as const).map(value => <option key={value} value={value}>{t(`materialLibrary.source.${value}`)}</option>)}</select></label>
       </div>
     </div>
+    <MaterialSemanticSearch query={query} checked={semantic} onChange={setSemantic} />
     {loading ? <p role="status">{t("common.loading")}</p> : failed ? <p role="alert">{t("materialLibrary.loadFailed")} <ManagementAction onClick={reload}>{t("common.retry")}</ManagementAction></p> : null}
     {result?.pendingDeletes ? <p role="status">{t("materialLibrary.pendingDeletes", { count: result.pendingDeletes })}</p> : null}
     {failed && !result?.items.length ? null : <div className="material-table-scroll" aria-busy={loading || loadingMore}>
@@ -61,7 +64,11 @@ export function MaterialTable({ api, scopes, projectNames, refresh, selected, on
           return <tr key={key} tabIndex={0} onClick={() => onSelect(row.version)} onKeyDown={event => {
             if (event.target === event.currentTarget && ["Enter", " "].includes(event.key)) { event.preventDefault(); onSelect(row.version); }
           }} data-selected={key === selectedKey}>
-            <td><button type="button" className="material-name" tabIndex={-1} title={row.description || row.name}>{row.name}</button>{row.description ? <small>{row.description}</small> : null}</td>
+            <td>
+              <button type="button" className="material-name" tabIndex={-1} title={row.description || row.name}>{row.name}</button>
+              {row.description ? <small>{row.description}</small> : null}
+              <MaterialMatchTerms terms={row.match?.terms} />
+            </td>
             <td>{t(`materialLibrary.kind.${row.kind}`)}</td>
             <td>{t(`materialLibrary.source.${row.source}`)}</td>
             <td title={label}>{label}</td>

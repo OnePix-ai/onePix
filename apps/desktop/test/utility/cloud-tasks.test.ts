@@ -12,7 +12,7 @@ import { cloudTaskKey } from "../../../../packages/node-engine/src/internal/util
 import { fixture } from "./creation-provider-recovery-fixture.js";
 
 const signal = new AbortController().signal;
-async function setup() {
+async function setup(pause?: (ms:number,signal:AbortSignal)=>Promise<void>) {
   const f = fixture(true);
   f.run.provider_invocation_scope = "agent-interactive";
   const task_id = f.run.task_id;
@@ -51,6 +51,7 @@ async function setup() {
     task_id,schema_version:1,id:"res_"+"a".repeat(26),digest:"d".repeat(64),
   }));
   const create = () => createCloudTaskService({
+    ...(pause && {pause}),
     resources:{putJson},
     bindings, entry:f.entry, providers:{downloadAcceptedMedia,inspectAcceptedMedia},
     ownership:{withSession:lock,withTask:lock,verifyTask:async () => {expect(locks).toEqual([f.admission.task_session_id,task_id]);}},
@@ -62,9 +63,57 @@ async function setup() {
       },
     },
   });
-  return {...f,setBusy:(value:boolean)=>{busy=value;}, putJson, inspectAcceptedMedia, request, call, mark, artifact, bindings, create, service:create(), isDurable, downloadAcceptedMedia,
+  return {...f,locks,setBusy:(value:boolean)=>{busy=value;}, putJson, inspectAcceptedMedia, request, call, mark, artifact, bindings, create, service:create(), isDurable, downloadAcceptedMedia,
     erase:()=>{stored=undefined;}};
 }
+
+it("follows one accepted receipt, releases leases between checks and downloads its verified result once",async()=>{
+  let elapsed=0;
+  const waits:number[]=[];
+  const f=await setup(async(ms,active)=>{
+    waits.push(ms);
+    expect(active.aborted).toBe(false);
+    expect(f.locks).toEqual([]);
+    elapsed+=ms;
+  });
+  vi.spyOn(f.entry.dependencies.clock,"now").mockImplementation(()=>new Date(Date.UTC(2026,9,19)+elapsed));
+  f.inspectAcceptedMedia.mockResolvedValueOnce("running").mockResolvedValueOnce("succeeded");
+  const request={...f.request,follow_until_ready:true as const};
+  const results=await Promise.all([f.service.recover(request,signal),f.service.recover(request,signal)]);
+  expect(results).toEqual([0,1].map(()=>({...f.request,artifact:f.artifact})));
+  expect(waits).toEqual([5000]);
+  expect(f.inspectAcceptedMedia).toHaveBeenCalledTimes(2);
+  expect(f.downloadAcceptedMedia).toHaveBeenCalledOnce();
+});
+
+it("stops following on cancellation and checks receipt ownership anew after waiting",async()=>{
+  for(const cancel of [true,false]){
+    const controller=new AbortController();
+    const f=await setup(async()=>{
+      if(cancel) controller.abort(Error("stopped"));
+      else f.erase();
+    });
+    await expect(f.service.recover({...f.request,follow_until_ready:true},controller.signal))
+      .rejects.toThrow(cancel?"stopped":"cloud_download_unavailable");
+    expect(f.inspectAcceptedMedia).toHaveBeenCalledOnce();
+    expect(f.downloadAcceptedMedia).not.toHaveBeenCalled();
+  }
+});
+
+it("ends a follow after five minutes, a provider refusal or an unavailable check without a download",async()=>{
+  for (const mode of ["running","cancelled","unavailable"]) {
+    let elapsed=0;
+    const f=await setup(async(ms)=>{elapsed+=ms;});
+    vi.spyOn(f.entry.dependencies.clock,"now").mockImplementation(()=>new Date(Date.UTC(2026,9,19)+elapsed));
+    if (mode==="cancelled") f.inspectAcceptedMedia.mockResolvedValueOnce("cancelled");
+    if (mode==="unavailable") f.inspectAcceptedMedia.mockRejectedValueOnce(Error("network unavailable"));
+    const value=await f.service.recover({...f.request,follow_until_ready:true},signal);
+    expect(value.cloud_task?.retry_generation).toBe(false);
+    expect(elapsed).toBe(mode==="running"?300_000:0);
+    expect(f.inspectAcceptedMedia.mock.calls.length).toBeLessThanOrEqual(60);
+    expect(f.downloadAcceptedMedia).not.toHaveBeenCalled();
+  }
+});
 
 async function stageJob() {
   const f=await setup();

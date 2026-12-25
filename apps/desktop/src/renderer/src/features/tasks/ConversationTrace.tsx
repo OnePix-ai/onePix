@@ -7,6 +7,7 @@ import { useI18n } from "../../localization/LocaleProvider.js";
 import { useWorkspaceClient } from "../../workspace-client.js";
 import { DetailDialog } from "./ConversationDetails.js";
 import { creationStageLabels } from "./CreationStageCard.js";
+import { reportFacts, reportTitle } from "./CollaborationCard.js";
 import type { TaskConversationTurn } from "./task-conversation-turns.js";
 import "./conversation-trace.css";
 
@@ -77,6 +78,8 @@ export function ConversationMetrics({trace}: {trace:ConversationTrace}) {
 }
 
 function isIssue(event: Entry) {
+  if (event.type === "creation.stage" && event.collaboration)
+    return ["failed","cancelled","interrupted"].includes(event.collaboration.status);
   return event.type === "assistant.failure" || event.type === "system.notice" ||
     ("status" in event && ["unknown","failed","cancelled","yielded"].includes(event.status)) ||
     (event.type === "creation.stage" && !!event.summary?.disposition);
@@ -92,6 +95,7 @@ function describe(event: Entry,t:T) {
     case "user.message": return t("conversation.trace.user");
     case "assistant.reply": return t("conversation.trace.assistant");
     case "creation.stage": {
+      if (event.collaboration) return reportTitle(event.collaboration,t);
       const label=event.label && creationStageLabels[event.label];
       return label ? t(label) : t("conversation.trace.event");
     }
@@ -108,6 +112,7 @@ function category(event:Entry):Category|undefined {
   switch(event.type) {
     case "user.message": case "assistant.reply": return "messages";
     case "creation.stage":
+      if (event.collaboration) return "model";
       if (event.label?.startsWith("Model ") || event.label?.startsWith("Context compaction ") || event.summary?.operation==="model") return "model";
       if (event.label?.startsWith("Action ") || event.summary?.operation==="command" || event.summary?.operation==="revise_document") return "tool";
       return undefined;
@@ -129,6 +134,7 @@ function details(event:Entry,t:T,format:(n:number)=>string):string[] {
     case "user.message": case "assistant.reply":
       return event.attachments ? [t("conversation.trace.attachments",{value:event.attachments})] : [];
     case "creation.stage": {
+      if (event.collaboration) return reportFacts(event.collaboration,t,format);
       const summary=event.summary;
       if (!summary) return [];
       const items:string[]=[];
@@ -159,7 +165,8 @@ function projectRows(trace:ConversationTrace,t:T,locale:string) {
   const format=new Intl.NumberFormat(locale).format;
   return [...trace.events,...trace.boundaries].sort((a,b)=>a.sequence-b.sequence).map(event=>{
     const at=Date.parse(event.timestamp);
-    const elapsed=event.type==="creation.stage" ? event.summary?.facts.find(fact=>fact.kind==="elapsed_ms")?.value : undefined;
+    const report=event.type==="creation.stage" ? event.collaboration : undefined;
+    const elapsed=report?.elapsed_ms ?? (event.type==="creation.stage" ? event.summary?.facts.find(fact=>fact.kind==="elapsed_ms")?.value : undefined);
     const duration=typeof elapsed==="number" ? format(elapsed)+" ms" : undefined;
     const title=describe(event,t);
     const tool=event.type==="creation.stage" ? event.summary?.tool : undefined;
@@ -168,11 +175,15 @@ function projectRows(trace:ConversationTrace,t:T,locale:string) {
     const kind=category(event);
     const start=typeof elapsed==="number" ? at-elapsed : at;
     const time=clock.format(at);
-    return {event,title,tool,note,issue,kind,start,at,time,duration,reference:reference(event)};
+    return {event,title,tool,note,issue,kind,start,at,time,duration,agent:report?.role,reference:reference(event)};
   });
 }
 type Row = ReturnType<typeof projectRows>[number];
 type Range = readonly [number,number];
+
+function agentRoles(rows:readonly Row[]) {
+  return Array.from(new Set(rows.flatMap(row=>row.agent?[row.agent]:[])));
+}
 
 function Overview({rows,selected,onSelect,range,onRange}:{
   rows:readonly Row[];selected:Row|undefined;onSelect:(row:Row)=>void;
@@ -183,6 +194,7 @@ function Overview({rows,selected,onSelect,range,onRange}:{
   const pressed=useRef<string|undefined>(undefined);
   const [first,last]=useMemo(()=>rows.reduce(([min,max],r)=>[Math.min(min,r.start),Math.max(max,r.at)],
     [Number.POSITIVE_INFINITY,Number.NEGATIVE_INFINITY] as [number,number]),[rows]);
+  const lanes=useMemo(()=>agentRoles(rows),[rows]);
   if(!rows.length)return null;
   const x=(at:number)=>last===first ? 50 : 1+98*(at-first)/(last-first);
   const selection=drag??range;
@@ -199,7 +211,13 @@ function Overview({rows,selected,onSelect,range,onRange}:{
       {range ? <button type="button" onClick={()=>onRange(undefined)}>{t("conversation.trace.range")}</button>
       : <span>{t("conversation.trace.elapsed",{value:((last-first)/1000).toLocaleString(locale,{maximumFractionDigits:2})+" s"})}</span>}
       <span>{rows.at(-1)!.time}</span></div>
-    <svg aria-hidden="true" height="40" width="100%" onPointerDown={e=>{
+    <div className="trace-lanes">
+    {!!lanes.length && <div className="trace-lane-names">
+      <span>{t("conversation.trace.model")}</span><span>{t("conversation.trace.tool")}</span>
+      <span>{t("conversation.trace.messages")}</span>
+      {lanes.map(role=><span key={role}>{t(`conversation.collaboration.role.${role}`)}</span>)}
+    </div>}
+    <svg aria-hidden="true" height={40+lanes.length*13} width="100%" onPointerDown={e=>{
       if (e.button!==0) return;
       // The trailing receipt can cover the request's start marker. Preserve
       // which element was hit before pointer capture moves the target to the SVG.
@@ -218,16 +236,17 @@ function Overview({rows,selected,onSelect,range,onRange}:{
           rows.reduce((best,row)=>distance(row)<distance(best) ? row : best));
       }}>
       <title>{t("conversation.trace.rangeHint")}</title>
-      {[6,19,32].map(y=><line key={y} x1="0%" x2="100%" y1={y} y2={y} stroke="currentColor" opacity=".13"/>)}
+      {[6,19,32,...lanes.map((_,i)=>45+i*13)].map(y=><line key={y} x1="0%" x2="100%" y1={y} y2={y} stroke="currentColor" opacity=".13"/>)}
       {rows.map(row=>{
-        const y=row.kind==="model"?2:row.kind==="tool"?15:28;
-        return <rect key={row.event.event_id} data-marker={row.event.event_id} data-type={row.issue ? "issue":row.kind}
+        const y=row.agent ? 41+lanes.indexOf(row.agent)*13 : row.kind==="model"?2:row.kind==="tool"?15:28;
+        return <rect key={row.event.event_id} data-marker={row.event.event_id} data-agent={row.agent} data-type={row.issue ? "issue":row.kind}
           x={x(row.start)+"%"} y={y} width={row.start===row.at ? 4 : Math.max(.45,x(row.at)-x(row.start))+"%"} height={9} rx={2}>
           <title>{[row.time,row.title,row.tool,row.duration].filter(Boolean).join(" · ")}</title></rect>;
       })}
       {selection && <rect pointerEvents="none" x={x(Math.min(...selection))+"%"} width={Math.abs(x(selection[1])-x(selection[0]))+"%"} height="100%" fill="currentColor" opacity=".12"/>}
       {selected && <line pointerEvents="none" x1={x(selected.at)+"%"} x2={x(selected.at)+"%"} y1={0} y2="100%" stroke="currentColor" strokeWidth={2}/>}
     </svg>
+    </div>
   </div>;
 }
 
@@ -242,7 +261,8 @@ function Inspector({row,related,select}:{row:Row;related:Row[];select:(row:Row)=
     </div>
     <dl className="trace-attributes">
       {event.type==="creation.stage" && <><dt>{t("conversation.trace.status")}</dt>
-        <dd>{t(`creation.process.status.${event.status}`)}</dd></>}
+        <dd>{event.collaboration ? t(`conversation.collaboration.status.${event.collaboration.status}`)
+          : t(`creation.process.status.${event.status}`)}</dd></>}
       {tool && <><dt>{t("conversation.trace.toolsCalled")}</dt><dd><code>{tool}</code></dd></>}
       {"stage" in event && event.stage && <><dt>{t("conversation.trace.stage")}</dt>
         <dd>{t(`skill.stage.${event.stage}`)} · {t("creation.process.revision",{value:event.document_revision!})}</dd></>}
@@ -293,6 +313,7 @@ function TraceDialog({trace, turn=false, close}: {trace:ConversationTrace; turn?
   const [filter,setFilter] = useState("");
   const [issues,setIssues] = useState(false);
   const [kind,setKind] = useState<Category>("all");
+  const [agent,setAgent] = useState("all");
   const [range,setRange] = useState<Range>();
   const [selected,setSelected] = useState<string>();
   const [collapsed,setCollapsed] = useState(new Set<number>());
@@ -303,8 +324,10 @@ function TraceDialog({trace, turn=false, close}: {trace:ConversationTrace; turn?
   const [following,setFollowing]=useState(true);
   const query=filter.trim().toLowerCase();
   const rows=useMemo(()=>projectRows(trace,t,locale),[trace,t,locale]);
+  const roles=useMemo(()=>agentRoles(rows),[rows]);
   const matches=useMemo(()=>rows.filter(row=>(!issues || row.issue) && (kind==="all" || row.kind===kind) &&
-    (!query || [row.title,row.note,row.time,JSON.stringify(row.event)].join(" ").toLowerCase().includes(query))),[rows,query,issues,kind]);
+    (agent==="all" || (row.agent??"main")===agent) &&
+    (!query || [row.title,row.note,row.time,JSON.stringify(row.event)].join(" ").toLowerCase().includes(query))),[rows,query,issues,kind,agent]);
   const visible=useMemo(()=>range ? matches.filter(row=>row.at>=range[0] && row.start<=range[1]) : matches,[range,matches]);
   const offset=anchor===undefined ? Math.max(0,visible.length-ledgerPage) :
     Math.max(0,Math.min(visible.length-ledgerPage,visible.findIndex(r=>r.event.sequence>=anchor)));
@@ -317,13 +340,15 @@ function TraceDialog({trace, turn=false, close}: {trace:ConversationTrace; turn?
     if(prior?.turn===row.event.turn)prior.rows.push(row);
     else groups.push({turn:row.event.turn,rows:[row]});
   }
-  const filtering=!!(query || issues || range || kind!=="all");
+  const filtering=!!(query || issues || range || kind!=="all" || agent!=="all");
   const allCollapsed=groups.length>0 && groups.every(g=>collapsed.has(g.turn));
   const copy=useMemo(()=>{
     const ids=new Set(visible.map(row=>row.event.event_id));
-    return JSON.stringify({...trace,events:trace.events.filter(e=>ids.has(e.event_id)),
+    // The session-wide snapshot may contain other roles or newer reports than
+    // the time selection. A filtered copy includes only matching receipts.
+    return JSON.stringify({...trace,collaborations:filtering?undefined:trace.collaborations,events:trace.events.filter(e=>ids.has(e.event_id)),
       boundaries:trace.boundaries.filter(e=>ids.has(e.event_id))},null,2);
-  },[trace,visible]);
+  },[trace,visible,filtering]);
   const [focusRow,setFocusRow]=useState<string>();
   function select(row:Row) {
     const id=row.event.event_id;
@@ -359,12 +384,18 @@ function TraceDialog({trace, turn=false, close}: {trace:ConversationTrace; turn?
         <select aria-label={t("conversation.trace.category")} value={kind} onChange={e=>setKind(e.target.value as Category)}>
           {(["all","model","tool","messages"] as const).map(k=><option key={k} value={k}>{t(`conversation.trace.${k}`)}</option>)}
         </select>
+        {!!roles.length && <select aria-label={t("conversation.collaboration.filter")} value={agent} onChange={e=>setAgent(e.target.value)}>
+          <option value="all">{t("conversation.collaboration.all")}</option>
+          <option value="main">{t("conversation.collaboration.main")}</option>
+          {roles.map(role=><option key={role} value={role}>{t(`conversation.collaboration.role.${role}`)}</option>)}
+        </select>}
         <label><input type="checkbox" checked={issues} onChange={event=>setIssues(event.target.checked)}/>{t("conversation.trace.filter")}</label>
         <Copy showLabel text={copy} label={t("conversation.trace.copy")}/>
       </div>
       <div className="trace-stats">
         {trace.partial && !turn && <span>{t("conversation.trace.partial")}</span>}
         <span>{t("conversation.trace.calls",{models:trace.model_requests,tools:trace.tools})}</span>
+        {!!roles.length && <span>{t("conversation.collaboration.usage",{models:trace.child_model_requests,tools:trace.child_tools})}</span>}
         <InputUsage trace={trace}/>
         {trace.context && <span>{t("conversation.trace.context",{
           used:trace.context.input_tokens.toLocaleString(locale),max:trace.context.input_budget_tokens.toLocaleString(locale)})}</span>}

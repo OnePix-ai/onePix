@@ -121,6 +121,22 @@ it("publishes a review decision's verified previews after its terminal receipt w
   expect(head.continuation?.active_decision).toBeUndefined();
 });
 
+it("binds collaboration progress to the current action without changing its authority or quota", () => {
+  let head=reduceCreationJournal(reduceCreationJournal(undefined,start),request(1));
+  const payload={type:"collaboration.progress",continuation_id:"run:1",action_event_id:"event:3",operation_id:"op:1",
+    progress:{role:"director",round:1,status:"queued",task:"Check the pacing",tools:[]}};
+  expect(()=>reduceCreationJournal(head,event(2,payload))).toThrow();
+  head=reduceCreationJournal(head,event(2,{type:"model.decision",continuation_id:"run:1",request_event_id:"event:1",
+    decision:{schema_version:2,type:"command",assistant_message:"Review",tool:{id:"creation.review.delegate",version:"1.0.0"},input:{roles:["director"]}}}));
+  head=reduceCreationJournal(head,event(3,{type:"action.intent",continuation_id:"run:1",decision_event_id:"event:2",operation_id:"op:1"}));
+  for(const invalid of [{operation_id:"other"},{action_event_id:"event:2"},{conversation_id:"other"}]) {
+    expect(()=>reduceCreationJournal(head,event(4,{...payload,...invalid}))).toThrow();
+  }
+  expect(()=>reduceCreationJournal(head,{...event(4,payload),document_revision:2})).toThrow();
+  expect(()=>event(4,{...payload,progress:{...payload.progress,advice:"Authorization: Bearer abcdefghijklmnopqrstuvwxyz"}})).toThrow();
+  expect(reduceCreationJournal(head,event(4,payload)).continuation).toEqual(head.continuation);
+});
+
 it("admits auxiliary model debits only inside the exact active command and original shared allowance", () => {
   let head=reduceCreationJournal(reduceCreationJournal(undefined,start),request(1));
   const payload={type:"auxiliary.model.reserve",continuation_id:"run:1",action_event_id:"event:3",operation_id:"op:1",call:{auxiliary_task_id:`task_${"b".repeat(26)}`,evaluation_operation_id:"resource_operation_fixture",call_id:"case_0_execute",authorization_digest:"a".repeat(64),model_digest:"b".repeat(64),request_digest:"c".repeat(64)}};

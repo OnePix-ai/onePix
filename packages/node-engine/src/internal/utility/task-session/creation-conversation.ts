@@ -40,11 +40,12 @@ function modelFailure(payload: Extract<CreationJournalEventV2["payload"], { type
 
 export function isCreationConversationEvent(event: CreationJournalEventV2): boolean {
   const p=event.payload;
+  if ((p.type==="model.request" || p.type==="model.decision") && p.host_decision) return false;
   return p.type === "user.message" || p.type === "assistant.response" || p.type === "phase.feedback.response" || p.type === "planning.observation" ||
     p.type === "recovery.chat.message" || p.type === "recovery.chat.reply" ||
     p.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(p.text) ||
     ["phase.feedback.request","phase.feedback.failure","phase.feedback.unknown","continuation.start","continuation.resume","continuation.yield","continuation.finish","continuation.cancel","model.request","model.failure","model.unknown","model.retry","action.intent","action.observation","action.reconciliation","application.receipt"].includes(p.type) ||
-    p.type === "model.decision" || p.type.startsWith("context.compaction.");
+    p.type === "model.decision" || p.type === "collaboration.progress" || p.type.startsWith("context.compaction.");
 }
 
 function originalPlanningReadiness(response: CreationJournalEventV2, decision: CreationJournalEventV2 | undefined): boolean {
@@ -87,7 +88,8 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
     : payload.type === "recovery.chat.reply" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1 }
     : payload.type === "control.notice" && /^Creation capability unavailable: [a-z0-9_]{1,64}$/u.test(payload.text) ? { type: "system.notice", notice: payload.text==="Creation capability unavailable: repeated_success_no_progress"?"creation_no_progress":"process_unavailable", code: payload.text.slice("Creation capability unavailable: ".length) }
     : payload.type === "model.failure" && modelFailurePattern.test(payload.message) ? modelFailure(payload)
-    : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,...(card.summary?{summary:card.summary}:{})}
+    : card?.kind === "process" ? {type:"creation.stage",label:card.label,status:card.status,review:card.review !== undefined,
+      ...(card.summary && {summary:card.summary}), ...(card.collaboration && {collaboration:card.collaboration})}
     : undefined);
   if (!visible) return undefined;
   const requestId = payload.type === "model.request" || payload.type === "context.compaction.request" || payload.type === "phase.feedback.request"

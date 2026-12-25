@@ -1,6 +1,7 @@
 import {creationCommonWorkSchema,creationProcessSummarySchema} from "@onepix/domain";
 import {
   artifactRefSchema,creationQualityReportSchema,
+  collaborationProgressSchema,
   creationArtifactRevisionRefSchema,
   creationStageSchema,
   taskSessionIdSchema,
@@ -205,6 +206,7 @@ const creationJournalProcessCardSchema = z.object({
   kind: z.literal("process"),
   action_event_id: eventIdentifierSchema.optional(),
   summary:creationProcessSummarySchema.optional(),
+  collaboration:collaborationProgressSchema.optional(),
   label: z.string().min(1).max(128),
   review: historicalReviewSchema.optional(),
   status: z.enum(["running", "completed", "failed", "unknown", "yielded", "cancelled"]),

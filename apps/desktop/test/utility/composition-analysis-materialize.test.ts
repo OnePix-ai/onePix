@@ -111,6 +111,22 @@ it("does not call the transcription provider for an exactly silent review interv
  expect(await h.analysis.verify(taskId,h.input,output,signal)).toMatchObject({basis:"deterministic-extraction",provider_result_refs:[],audio_range:{transcript_timing:"not-assessed",peak_dbfs:null,rms_dbfs:null}});
  expect(h.operation.provider_calls).toEqual([]);
 });
+it("separates cue-level digital silence from an otherwise audible interval and an untimed transcript",async()=>{
+ const h=await fixture("transcription",{start_ms:47000,end_ms:49000});
+ const proof=await h.analysis.materialize(taskId,h.input,signal),output=await h.analysis.analyze(taskId,h.input,proof,signal);
+ expect(await h.analysis.verify(taskId,h.input,output,signal)).toMatchObject({audio_range:{
+  transcript_timing:"untimed",caption_text_comparison:"normalized-match",
+  authored_captions:[{shot_id:"shot_2",signal:{start_sample:2280000,end_sample:2328000,fully_covered:true,digital_silence:true,peak_dbfs:null,rms_dbfs:null}}],
+ }});
+});
+it("marks a cue truncated by an audio review and declines to infer word or mouth alignment",async()=>{
+ const h=await fixture("transcription",{start_ms:48000,end_ms:50000});
+ const proof=await h.analysis.materialize(taskId,h.input,signal),output=await h.analysis.analyze(taskId,h.input,proof,signal);
+ expect(await h.analysis.verify(taskId,h.input,output,signal)).toMatchObject({audio_range:{
+  transcript_timing:"untimed",caption_text_comparison:"not-assessed",
+  authored_captions:[{signal:{start_sample:2304000,end_sample:2328000,fully_covered:false,digital_silence:false,peak_dbfs:expect.any(Number)}}],
+ }});
+});
 it("projects one authored cue on the shot clock when visual clips split inside the caption",async()=>{
  const h=await fixture("transcription",{start_ms:47000,end_ms:67000},true,true),proof=await h.analysis.materialize(taskId,h.input,signal);
  const output=await h.analysis.analyze(taskId,h.input,proof,signal);

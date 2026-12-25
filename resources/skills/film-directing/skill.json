@@ -1,0 +1,28 @@
+{
+  "capabilities": [
+    "text"
+  ],
+  "dependencies": {
+    "commands": [],
+    "skills": []
+  },
+  "description": "导演。场面调度、表演节奏、叙事视角和分镜设计。Use for film directing, actor blocking, point of view, coverage and motivated cuts.",
+  "execution": {
+    "completion_artifact_kinds": [
+      "text"
+    ],
+    "max_retries": 1,
+    "max_turns": 8,
+    "worker_role": "film-directing-worker"
+  },
+  "id": "film-directing",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": []
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

@@ -1,5 +1,5 @@
 import {z} from "zod";
-import {assetVersionManifestSchema,assetVersionRefSchema,resourceScopeSchema,type ResourceScope} from "@onepix/domain";
+import {assetLibraryMetadataSchema,assetMatchSchema,assetMatchModeSchema,assetVersionManifestSchema,assetVersionRefSchema,resourceScopeSchema,type ResourceScope} from "@onepix/domain";
 const id=z.string().min(1).max(128).regex(/^[a-zA-Z0-9_-]+$/u);
 const count=z.number().int().safe().nonnegative();
 export const materialNameSchema=z.string().trim().min(1).max(256).refine(value=>!/[\u0000-\u001f\u007f]/u.test(value));
@@ -9,10 +9,10 @@ export const materialOperationIdSchema=z.string().regex(/^material_operation_[a-
 export const materialImportHandleSchema=z.string().regex(/^material_import_[a-f0-9]{32}$/u);
 export const materialKindSchema=z.enum(["image","audio","video","document","subject"]);
 export const materialSourceSchema=z.enum(["manual","imported","task"]);
-export const materialRowSchema=z.object({version:assetVersionRefSchema,name:materialNameSchema,description:materialDescriptionSchema,kind:materialKindSchema,source:materialSourceSchema,reference_count:count,updated_at:z.iso.datetime({offset:true}).nullable()}).strict();
+export const materialRowSchema=z.object({version:assetVersionRefSchema,name:materialNameSchema,description:materialDescriptionSchema,tags:assetLibraryMetadataSchema.shape.tags,match:assetMatchSchema.optional(),kind:materialKindSchema,source:materialSourceSchema,reference_count:count,updated_at:z.iso.datetime({offset:true}).nullable()}).strict();
 export type MaterialRowV1=z.infer<typeof materialRowSchema>;
 export const materialCursorSchema=z.object({catalog_revision:count,query_digest:z.string().regex(/^[a-f0-9]{64}$/u),offset:count}).strict();
-export const materialQuerySchema=z.object({query:z.string().max(256),kind:z.enum(["all",...materialKindSchema.options]),source:z.enum(["all",...materialSourceSchema.options]),page_size:z.number().int().min(1).max(100),cursor:materialCursorSchema.optional()}).strict();
+export const materialQuerySchema=z.object({match:assetMatchModeSchema.optional(),query:z.string().max(256),kind:z.enum(["all",...materialKindSchema.options]),source:z.enum(["all",...materialSourceSchema.options]),page_size:z.number().int().min(1).max(100),cursor:materialCursorSchema.optional()}).strict();
 export type MaterialQueryV1=z.infer<typeof materialQuerySchema>;
 export const materialActionSchema=z.discriminatedUnion("kind",[
  z.object({kind:z.literal("list"),filter:materialQuerySchema}).strict(),

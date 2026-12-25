@@ -62,10 +62,13 @@ export async function openDesktopCliSearch(
       try { return (await readResearchSettings(configRoot)).research.scope !== "off" && (await (await open()).settings.savedPins()).length > 0; }
       catch { return false; }
     },
+    async fetchAvailable() {
+      return (await readResearchSettings(configRoot)).research.scope === "browser";
+    },
     async creator(raw, phase, signal) {
       signal.throwIfAborted();
       const { request } = creatorResearchBridgeInputSchema.parse({ request: raw, phase });
-      if (request.command.id !== "web.search") return unavailable();
+      if (request.command.id !== "web.search" && request.command.id !== "web.fetch") return unavailable();
       const result = phase === "lookup" ? await host.lookup(request) : await host.execute(request, signal);
       return creatorResearchResultSchema.parse(result ?? null);
     },

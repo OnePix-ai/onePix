@@ -397,6 +397,7 @@ function projectJournalEvent(
   options: CreationJournalProjectionOptions,
 ): CreationJournalCardV1 | undefined {
   const payload = event.payload;
+  if ((payload.type==="model.request" || payload.type==="model.decision") && payload.host_decision) return;
   const text = "text" in payload && typeof payload.text === "string"
     ? options.display_text?.(payload.text, event)
     : undefined;
@@ -470,6 +471,20 @@ function projectJournalEvent(
       };
     case "action.intent":
       return processCard(event, "Action started", "running");
+    case "collaboration.progress": {
+      const {task, advice, sources, ...receipt} = payload.progress;
+      const status = receipt.status === "queued" ? "running" :
+        receipt.status === "succeeded" ? "completed" :
+        receipt.status === "interrupted" ? "unknown" : receipt.status;
+      const card = {...processCard(event, "Collaboration progress", status), action_event_id:payload.action_event_id};
+      const display = options.display_text;
+      const assignment = display?.(task,event);
+      if (!display || !assignment) return card;
+      const result = advice && display(advice,event);
+      const references = sources?.map(source => display(source,event)).filter((text):text is string=>!!text);
+      return {...card,collaboration:{...receipt, task:assignment,
+        ...(result && {advice:result}), ...(references && {sources:references})}};
+    }
     case "action.reconciliation":
     case "action.observation": {
       const output=payload.output;

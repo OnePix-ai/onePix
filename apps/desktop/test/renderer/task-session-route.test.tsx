@@ -10,7 +10,7 @@ import type {
   TaskSessionDetailViewV1,
   TaskSessionSubscriptionEventV1,
 } from "@onepix/contracts";
-import { seriesCreationDocumentSchema } from "@onepix/domain";
+import { seriesCreationDocumentSchema, type CollaborationProgress, type TaskConversationEventV1 } from "@onepix/domain";
 import {agentPlanSummarySchema} from "@onepix/contracts/agent";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -696,6 +696,160 @@ describe("TaskSessionRoute", () => {
     await userEvent.click(screen.getByRole("button",{name:"移除引用 剧本.md"}));
     await waitFor(()=>expect(screen.queryByText("剧本.md")).toBeNull());
     expect(h.api.taskSession.update).toHaveBeenLastCalledWith(expect.objectContaining({agent_composition:expect.objectContaining({file_references:[]})}));
+  });
+  function report(sequence:number, progress:Partial<CollaborationProgress>): TaskConversationEventV1 {
+    return {...detail().conversation[0]!, sequence, event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,
+      creation:{event_id:`child.${sequence}`,stage:"brief",document_revision:1,action_event_id:"panel.1",request_event_id:"r.1"},
+      payload:{type:"creation.stage", review:false, label:"Collaboration progress",
+        status:progress.status==="succeeded"?"completed":"running",
+        collaboration:{role:"director",round:1,status:"running",task:"检查开场",tools:["read_brief"],...progress}}};
+  }
+  it("folds live collaboration into one replayable card and keeps the two rounds and sources distinct",async()=>{
+    const initial=detail();
+    initial.phase="running";
+    initial.conversation=initial.conversation.slice(0,1);
+    const {api}=renderRoute(vi.fn(),initial);
+    const log=await screen.findByRole("log");
+    const listen=vi.mocked(api.taskSession.subscribe).mock.calls[0]![1];
+    const rows=[report(1,{}),report(2,{role:"editor",status:"queued"}),
+      report(3,{status:"succeeded",advice:"保留全景",elapsed_ms:235,input_tokens:170,output_tokens:15,sources:["shot-12"]}),
+      report(4,{role:"editor",status:"failed",advice:"素材不足"}),
+      report(5,{round:2,peers:["editor"],status:"succeeded",advice:"缩短片头"})];
+    const publish=(progress:TaskConversationEventV1)=>act(async()=>listen({
+      schema_version:1,task_session_id:ID,progress,sequence:progress.sequence,timestamp:progress.timestamp,
+    }));
+    await publish(rows[0]!);
+    expect(log.textContent).toContain("导演 · 分析 · 进行中");
+    await publish(rows[1]!);
+    expect(log.textContent).toContain("剪辑师 · 分析 · 排队中");
+    for (const row of rows.slice(2)) await publish(row);
+    expect(log.textContent).not.toContain("导演 · 分析 · 进行中");
+    expect(log.textContent).toContain("剪辑师 · 分析 · 失败");
+    expect(log.textContent).toContain("导演 · 交叉评审 · 已完成");
+    await act(async()=>listen(subscriptionDetail({...initial,phase:"conversing",conversation:[...initial.conversation,...rows]},6)));
+    expect(within(log).getAllByText(/多 Agent 协作/)).toHaveLength(1);
+    fireEvent.click(within(log).getByText(/导演 · 分析 · 已完成/));
+    for(const text of ["保留全景","shot-12","235 ms","170","15","read_brief"]) expect(log.textContent).toContain(text);
+    fireEvent.click(within(log).getByText(/导演 · 交叉评审 · 已完成/));
+    expect(log.textContent).toContain("缩短片头");
+    expect(log.textContent).toContain("参考意见 · 剪辑师");
+  });
+  it("routes a collaboration follow-up through the existing draft and explicit send without overwriting text",async()=>{
+    const initial=detail();
+    initial.conversation.push(report(3,{status:"succeeded",advice:"保留全景"}));
+    const {send}=renderRoute(vi.fn(),initial);
+    const input=await screen.findByRole("textbox",{name:"对话消息"});
+    fireEvent.click(screen.getByText(/导演 · 分析 · 已完成/));
+    await pasteDraft(input,"长镜头合适吗？");
+    fireEvent.click(screen.getByRole("button",{name:"追问导演"}));
+    await waitFor(()=>expect(input.textContent).toBe("@director#panel.1 长镜头合适吗？"));
+    expect(send).not.toHaveBeenCalled();
+    await pasteDraft(input,"{Enter}");
+    await waitFor(()=>expect(send).toHaveBeenCalledWith(expect.objectContaining({message:"@director#panel.1 长镜头合适吗？"})));
+  });
+  it.each(["completed","awaiting_review"] as const)("sends a collaboration question in %s without granting a new intent, review, plan or budget",async phase=>{
+    const initial=roughCutWaiting();
+    if (phase==="completed") {
+      initial.phase="idle";
+      initial.runs=[];
+      const cost_policy={kind:"unknown_allowed" as const};
+      initial.creation_budget={max_calls:23,cost_policy};
+      initial.creation_parent_allowance={schema_version:1,owner_id:"a".repeat(64),version:2,max_calls:23,max_cost_microunits:0,cost_policy};
+      initial.creation={...initial.creation!,current_stage:"final",current_mode:"plan_review",phase,pending_review:undefined,
+        recoverable_status:{code:"completed",label:"Creation completed"}};
+    }
+    initial.conversation.push(report(3,{status:"succeeded",advice:"保留全景"}));
+    const h=renderRoute(vi.fn(),initial);
+    h.api.taskSession.creationBudgetExpand=vi.fn(async()=>initial);
+    h.api.taskSession.approve=vi.fn(async()=>initial);
+    const input=await screen.findByRole("textbox",{name:"对话消息"});
+    const question="@director#panel.1 为什么不直接制作？";
+    await pasteDraft(input,question+"{Enter}");
+    await waitFor(()=>expect(h.send).toHaveBeenCalledWith(expect.objectContaining({
+      message:question,task_session_id:ID,expected_revision:initial.revision,
+    })));
+    expect(h.api.taskSession.creationBudgetExpand).not.toHaveBeenCalled();
+    expect(h.api.taskSession.approve).not.toHaveBeenCalled();
+    expect(h.creationNewIntent).not.toHaveBeenCalled();
+    expect(h.generate).not.toHaveBeenCalled();
+  });
+  it("blocks collaboration routing that would require a new creation intent",async()=>{
+    const initial=roughCutWaiting();
+    initial.phase="idle";
+    initial.creation_intent_required=true;
+    initial.conversation.push(report(3,{status:"succeeded",advice:"保留全景"}));
+    const h=renderRoute(vi.fn(),initial);
+    const input=await screen.findByRole("textbox",{name:"对话消息"});
+    await pasteDraft(input,"@director#panel.1 还能再短吗？{Enter}");
+    expect(screen.getByText(/当前无法追问角色/)).toBeDefined();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(h.creationNewIntent).not.toHaveBeenCalled();
+  });
+  it("keeps a blank collaboration follow-up unsent until the user adds a question after the mention",async()=>{
+    const initial=detail();
+    initial.conversation.push(report(3,{status:"succeeded",advice:"保留全景"}));
+    const {send}=renderRoute(vi.fn(),initial);
+    const input=await screen.findByRole("textbox",{name:"对话消息"});
+    fireEvent.click(screen.getByText(/导演 · 分析 · 已完成/));
+    fireEvent.click(screen.getByRole("button",{name:"追问导演"}));
+    await waitFor(()=>expect(input.textContent).toBe("@director#panel.1 "));
+    await pasteDraft(input,"{Enter}");
+    expect(send).not.toHaveBeenCalled();
+    await pasteDraft(input,"为什么？{Enter}");
+    await waitFor(()=>expect(send).toHaveBeenCalledWith(expect.objectContaining({message:"@director#panel.1 为什么？"})));
+  });
+  it("uses existing cancellation and keeps a live collaboration correction as an unsent draft",async()=>{
+    const initial=detail();
+    initial.phase="running";
+    initial.conversation=[initial.conversation[0]!,report(1,{})];
+    const {send,cancel}=renderRoute(vi.fn(),initial);
+    const log=await screen.findByRole("log");
+    fireEvent.click(within(log).getByText(/导演 · 分析 · 进行中/));
+    expect(within(log).queryByRole("button",{name:"追问导演"})).toBeNull();
+    fireEvent.click(within(log).getByRole("button",{name:"给主 Agent 反馈"}));
+    expect(cancel).not.toHaveBeenCalled();
+    fireEvent.click(within(log).getByRole("button",{name:"取消任务"}));
+    await waitFor(()=>expect(cancel).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:initial.revision})));
+    expect(screen.getByRole("textbox",{name:"对话消息"}).textContent).toMatch(/导演.*检查开场/);
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("settles interrupted collaboration without inventing a result and offers feedback to the main agent",async()=>{
+    const initial=detail();
+    initial.conversation.push(report(3,{}));
+    const {send}=renderRoute(vi.fn(),initial);
+    const input=await screen.findByRole("textbox",{name:"对话消息"});
+    fireEvent.click(screen.getByText(/导演 · 分析 · 已中断/));
+    expect(screen.queryByRole("button",{name:"追问导演"})).toBeNull();
+    fireEvent.click(screen.getByRole("button",{name:"给主 Agent 反馈"}));
+    await waitFor(()=>expect(input.textContent).toMatch(/导演.*检查开场/));
+    expect(send).not.toHaveBeenCalled();
+  });
+  it("keeps confirmed collaboration results while cancelling unfinished roles under a stopped parent",async()=>{
+    const initial=detail();
+    const stopped=report(5,{});
+    stopped.payload={type:"creation.stage",label:"Creation cancelled",status:"cancelled",review:false};
+    initial.conversation.push(report(3,{status:"succeeded"}),report(4,{role:"editor"}),stopped);
+    renderRoute(vi.fn(),initial);
+    const log=await screen.findByRole("log");
+    expect(log.textContent).toContain("导演 · 分析 · 已完成");
+    expect(log.textContent).toContain("剪辑师 · 分析 · 已取消");
+    fireEvent.click(within(log).getByText(/导演 · 分析 · 已完成/));
+    expect(within(log).queryByRole("button",{name:"追问导演"})).toBeNull();
+  });
+  it("shows only the addressed role's collaboration history inside a follow-up",async()=>{
+    const initial=detail();
+    const follow=report(5,{task:"复查时长",status:"succeeded",advice:"控制在十秒",reply_to:"panel.1"});
+    follow.creation={...follow.creation!,action_event_id:"panel.2"};
+    initial.conversation.push(report(3,{status:"succeeded",advice:"保留全景"}),
+      report(4,{role:"editor",status:"succeeded",advice:"其他角色的意见"}),follow);
+    renderRoute(vi.fn(),initial);
+    const log=await screen.findByRole("log");
+    fireEvent.click(within(log).getAllByText(/导演 · 分析 · 已完成/).at(-1)!);
+    fireEvent.click(within(log).getByText(/导演的历史/));
+    const thread=within(log).getByRole("region",{name:"导演的历史"});
+    expect(thread.textContent).toContain("检查开场");
+    expect(thread.textContent).toContain("保留全景");
+    expect(thread.textContent).not.toContain("其他角色的意见");
   });
   it("uses Enter to send a conversation reply and Shift+Enter for a line break", async () => {
     const { send } = renderRoute();

@@ -872,3 +872,19 @@ it("rejects redistributing locked visual source ranges even when the shot durati
     .rejects.toMatchObject({ code: "INVALID_STATE", affected_ids: ["shot_3"] });
   expect(await service.get(id)).toEqual(before);
 });
+
+it("records a precision cut as one undoable edit and reuses its receipt without moving the cut twice",async()=>{
+ const {service}=await setup();
+ const request={...command(0,"precision"),edit:{type:"roll_visual_cut" as const,expected_revision:0,
+   left_clip_id:"clip_1",right_clip_id:"clip_2",delta_frames:9}};
+ const original=requireVideoCreationDocument((await service.get(id))!.document);
+ const receipt=await service.edit(request);
+ expect(await service.edit(request)).toEqual(receipt);
+ const changed=requireVideoCreationDocument((await service.get(id))!.document);
+ expect(changed.timeline.clips[1]!.start_frame).toBe(209);
+ expect(changed.revision).toBe(1);
+ await service.undo(command(1,"undo"));
+ expect((await service.get(id))?.document).toEqual({...original,revision:2});
+ await service.redo(command(2,"redo"));
+ expect((await service.get(id))?.document).toEqual({...changed,revision:3});
+});

@@ -3,7 +3,7 @@ import {currentOperationEvents,operationBlocksHandoff} from "./conversation-oper
 import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
 import { ComposerAddMenu } from "./ComposerPopover.js";
 import { TaskComposer } from "./TaskComposer.js";
-import { creationDirection, creationAssetReferenceKey, type AssetVersionRefV1, DEFAULT_CREATION_ANALYSIS_LIMITS, isCreationResourceMaintenance } from "@onepix/domain";
+import { creationDirection, creationAssetReferenceKey, type AssetVersionRefV1, DEFAULT_CREATION_ANALYSIS_LIMITS, isCollaborationAddress, isCreationResourceMaintenance } from "@onepix/domain";
 import {projectTaskConversation} from "./task-conversation-turns.js";
 import {automaticPlanningClaim} from "./automatic-plan-handoff.js";
 import { conversationCapabilities, localCompositionScope } from "./creation-defaults.js";
@@ -132,7 +132,8 @@ export function NewAgentTaskComposer({
     }});
     return ()=>{current=false;onFileReferenceTargetChange(undefined);};
   },[api.project,fileScope,onFileReferenceTargetChange,settingsLocked,utilityReady]);
-  const canStart = utilityReady && availability !== undefined &&
+  const addressed = isCollaborationAddress(message);
+  const canStart = !addressed && utilityReady && availability !== undefined &&
     areAgentModelSelectionsValid(availability, modelOverrides) && selectedSkillsValid &&
     message.trim().length > 0 && !busy && (pendingAttempt!==undefined || taskConfiguration.ready);
 
@@ -298,6 +299,7 @@ export function NewAgentTaskComposer({
       value={message}
       header={<>
         {contextControls}
+        {addressed && <p className="quiet-text" role="status">{t("conversation.collaboration.originalTask")}</p>}
         <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
       </>}
       attachments={<>

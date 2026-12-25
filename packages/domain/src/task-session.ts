@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {taskAgentFileReferenceSchema,taskMessageImagesSchema} from "./task-file-reference.js";
 import {creationProcessSummarySchema} from "./creation-process-summary.js";
+import { collaborationProgressSchema } from "./collaboration-progress.js";
 import { resourceActivityPayloadSchema } from "./resource-activity.js";
 import { creationStageSchema } from "./creation-policy.js";
 import { artifactRefSchema } from "./media-ref.js";
@@ -320,6 +321,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
     status:z.enum(["running","completed","failed","unknown","yielded","cancelled"]),
     review:z.boolean(),
     summary:creationProcessSummarySchema.optional(),
+    collaboration:collaborationProgressSchema.optional(),
   }).strict(),
   z.object({
     code: onePixErrorCodeSchema,

@@ -1,0 +1,17 @@
+.material-semantic-search {
+  align-items: center;
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  font-size: var(--font-size-label, 12px);
+  gap: 4px 12px;
+}
+
+.material-semantic-search [role="status"] {
+  color: var(--color-text-muted);
+}
+
+.material-table td .material-match-terms,
+.agent-material-picker__list .material-match-terms {
+  color: var(--color-accent);
+}

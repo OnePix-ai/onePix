@@ -427,6 +427,19 @@ describe("creation request preconditions", () => {
 });
 
 describe("creation journal projection", () => {
+  it("shows collaboration details only through the text display policy and never from tool output", () => {
+    const progress = {role:"director",round:1,status:"succeeded",task:"Check timing",tools:["creation.read"],
+      advice:"private advice",sources:["private evidence","shot-2"]};
+    const action = {continuation_id:"continuation:1",action_event_id:"event:intent",operation_id:"operation:1"};
+    const items = [event(0,{type:"collaboration.progress",...action,progress}),
+      event(1,{type:"action.observation",...action,status:"succeeded",output:{type:"collaboration.progress",progress}})];
+    expect(JSON.stringify(projectCreationJournalPage(taskSessionId,{items}))).not.toMatch(/Check timing|private/u);
+    const filtered = projectCreationJournalPage(taskSessionId,{items},{display_text:text=>text.includes("private") ? undefined : text});
+    expect(filtered.items[0]).toMatchObject({kind:"process",status:"completed",action_event_id:"event:intent",
+      collaboration:{role:"director",task:"Check timing",sources:["shot-2"]}});
+    expect(filtered.items[1]).not.toHaveProperty("collaboration");
+    expect(JSON.stringify(filtered)).not.toContain("private");
+  });
   it.each(["succeeded","unknown"] as const)("shows an unapplied owner rejection honestly while preserving %s authority",status=>{
     const page=projectCreationJournalPage(taskSessionId,{items:[event(0,{type:"action.observation",continuation_id:"continuation:1",action_event_id:"event:intent",operation_id:"operation:1",status,output:{saved:false,applied:false,rejection:{code:"scope_denied",reason:"private internal reason"}}})]});
     expect(page.items[0]).toMatchObject({kind:"process",status:status==="succeeded"?"failed":"unknown",label:status==="succeeded"?"Action failed":"Action result unknown"});

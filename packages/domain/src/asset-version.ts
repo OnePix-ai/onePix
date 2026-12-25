@@ -145,5 +145,9 @@ export const assetTransferManifestSchema = z.object({
 });
 export type AssetTransferManifestV1 = z.infer<typeof assetTransferManifestSchema>;
 
-export const assetCatalogQuerySchema=z.object({schema_version:z.literal(1),name:z.string().max(128).optional(),kind:z.enum(["media","subject"]).optional(),required_views:z.array(z.string().min(1).max(128)).max(16).default([]),limit:z.number().int().min(1).max(50).default(50),cursor:z.string().max(2048).nullable().default(null)}).strict();
+export const assetMatchModeSchema=z.enum(["literal","semantic"]);
+export const assetMatchSchema=z.object({
+  score:z.number().min(0).max(1),terms:z.array(z.string().min(1).max(64)).min(1).max(6),
+}).strict();
+export const assetCatalogQuerySchema=z.object({schema_version:z.literal(1),match:assetMatchModeSchema.optional(),name:z.string().max(128).optional(),kind:z.enum(["media","subject"]).optional(),required_views:z.array(z.string().min(1).max(128)).max(16).default([]),limit:z.number().int().min(1).max(50).default(50),cursor:z.string().max(2048).nullable().default(null)}).strict();
 export type AssetCatalogQueryV1=z.infer<typeof assetCatalogQuerySchema>;

@@ -2,6 +2,7 @@ import type { TaskConversationEventV1 } from "@onepix/domain";
 import { describe, expect, it } from "vitest";
 import { projectTaskConversation, type TaskConversationTurn } from "../../src/renderer/src/features/tasks/task-conversation-turns.js";
 import { taskConversationTiming } from "../../src/renderer/src/features/tasks/task-conversation-timing.js";
+import { currentOperationEvents, operationBlocksHandoff } from "../../src/renderer/src/features/tasks/conversation-operations.js";
 
 const id = `task_session_${"a".repeat(26)}`;
 const stamp = (milliseconds: number) => new Date(milliseconds).toISOString();
@@ -17,6 +18,18 @@ function turn(items: TaskConversationEventV1[] = []): TaskConversationTurn {
 }
 
 describe("taskConversationTiming", () => {
+  it("keeps collaboration receipts from pausing the parent clock or settling the parent operation",()=>{
+    const creation={event_id:"first",stage:"brief" as const,document_revision:2,action_event_id:"group.1"};
+    const parent={...event(1,500,running),creation};
+    const child={...event(2,1200,{...running,status:"failed",collaboration:{
+      role:"editor",round:1,task:"Check cut",tools:[],status:"failed",
+    }}),creation:{...creation,event_id:"second"}};
+    const withheld={...event(3,1700,{...running,label:"Collaboration progress",status:"unknown"}),
+      creation:{...creation,event_id:"third"}};
+    const current=turn([parent,child,withheld]);
+    expect(taskConversationTiming(current,{active:true,now:2100})).toEqual({elapsedMs:2100,live:true});
+    expect(currentOperationEvents(current.items).filter(operationBlocksHandoff)).toEqual([parent]);
+  });
   it("freezes an inactive response at its last event rather than the current clock", () => {
     expect(taskConversationTiming(turn([event(1, 500, running), event(2, 2500, reply)]), { active: false, now: 60000 }))
       .toEqual({ elapsedMs: 2500, live: false });

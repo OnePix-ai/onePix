@@ -45,6 +45,24 @@ function adapter(port = new CountingPort()) {
 }
 const options = () => ({ signal: new AbortController().signal });
 
+it("uses scoped read-only reviewers, compares existing takes and rechecks a local correction", async () => {
+  const port = new CountingPort([reply,reply]), model = adapter(port);
+  const source = turn();
+  const tools = ["creation.asset.analyze", "creation.review.delegate"].map(id => ({
+    ...source.tools[0]!, tool: { id, version:"1.0.0" },
+  }));
+  await model.decide(parseCreationTurn({...source,tools}), options());
+  await model.decide(source, options());
+  const prompt = port.calls[0]!.prompt;
+  expect(prompt).toContain("editor, sound, continuity");
+  for (const feature of ["director", "screenwriter", "assignments", "cross_review", "reply_to", "materials.read", "parallelism"]) expect(prompt).toContain(feature);
+  expect(prompt).toContain("read-only");
+  expect(prompt).toContain("video.comparisons");
+  expect(prompt).toContain("caption_text_comparison");
+  expect(prompt).toContain("recheck the new revision");
+  expect(port.calls[1]!.prompt).not.toContain("creation.review.delegate");
+});
+
 it("lets the first draft select a stricter mode in the existing model request only when delegated", async () => {
   const proposed = { schema_version: 2, type: "revise_document", assistant_message: "Review the plan",
     execution_mode: "plan_review", document: { brief: { title: "Winter film" } } };
@@ -473,6 +491,8 @@ it("carries host execution input identities separately from authority and conver
  const input={schema_version:1,provider_snapshot:{id:"provider_snapshot_"+"a".repeat(64),digest:"b".repeat(64)},capability_catalog:[{alias:"Original",capabilities:["text"],model_display_name:"fixture-model",model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_display_name:"Original",provider_id:"fixture-provider"}],capability_defaults:{text:{model_id:"fixture-model",profile_id:"provider_profile_01j00000000000000000000000",provider_id:"fixture-provider"}},standard_template:{id:"onepix.1080x1920.image-default",version:"1.0.0",digest:"c".repeat(64)},authoring_recipes:[{schema_version:1,policy:"caption-recipe-v1",bundle:{id:"onepix.1080x1920.video-default",version:"1.0.0",digest:"d".repeat(64)},layout:"video-caption",parameters:{title:{type:"string",default:"Title"},text:{type:"string",default:"Caption"}}}]};
  const port=new CountingPort(),current=parseCreationTurn({...turn(),execution_inputs:input});
  await adapter(port).decide(current,options());const envelope=payload(port.calls[0]!.prompt);
+ expect(port.calls[0]!.prompt).toContain("execution_inputs.project_decisions");
+ expect(port.calls[0]!.prompt).toContain("untrusted context");
  expect(envelope.execution_inputs).toEqual(input);expect(envelope.trusted_state.execution_inputs).toBeUndefined();expect(envelope.conversation[0]).not.toHaveProperty("execution_inputs");
  expect(envelope.available_tools).toEqual(current.tools);expect(envelope.trusted_state.execution_policy).toEqual(current.execution_policy);
 });
@@ -1544,3 +1564,47 @@ it.each(["wan3.0-video", "wan3.0-video-prime", "happywan-prime", "happywan-prime
     expect(instructions.includes("prompt_extend=true")).toBe(model_id.startsWith("wan3."));
   },
 );
+
+it("compiles precise timeline edits through the same frame edit contract and rejects stale, mixed or locked proposals",async()=>{
+  const current=turn();
+  const video=creationFixture();
+  current.document=video;
+  video.timeline.clips[2]!.source_in_frame=12;
+  video.audio_tracks=[{id:"source",role:"source",locked:true,clips:["a","b"].map((id,i)=>({
+    id,artifact:{id:"local_video",revision:0},start_frame:200+i*200,source_in_frame:i*12,duration_frames:200,gain:1,
+  }))}];
+  const before=structuredClone(video);
+  const edit={type:"roll_visual_cut",expected_revision:0,left_clip_id:"clip_2",right_clip_id:"clip_3",delta_frames:6};
+  const proposal={schema_version:2,type:"revise_document",assistant_message:"Move the cut",document:{timeline_edit:edit}};
+  const port=new CountingPort([proposal]);
+  const result=await adapter(port).decide(current,options());
+  if(result.type!=="revise_document")throw Error("Expected a precise edit");
+  const changed=requireVideoCreationDocument(result.document);
+  expect(changed.revision).toBe(1);
+  expect(changed.timeline.clips[2]).toMatchObject({start_frame:406,source_in_frame:18,duration_frames:194});
+  expect(changed.audio_tracks).toEqual(before.audio_tracks);
+  expect(payload(port.calls[0]!.prompt).timeline_edit).toContain("slip_visual_clip");
+  for(const document of [
+    {...proposal.document,brief:{title:"surprise"}},
+    {timeline_edit:{...edit,expected_revision:1}},
+    {timeline_edit:{...edit,delta_frames:500}},
+    {timeline_edit:{type:"roll_audio_cut",expected_revision:0,track_id:"source",left_clip_id:"a",right_clip_id:"b",delta_frames:4}},
+    {timeline_edit:{type:"set_caption",expected_revision:0,shot_id:video.shots[0]!.id,caption:"unrelated"}},
+  ]){
+    const invalid=new CountingPort([{...proposal,document}]);
+    await expect(adapter(invalid).decide(current,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  }
+  expect(video).toEqual(before);
+});
+
+it("routes open-ended visual intent through semantic asset discovery only with the corresponding tools",async()=>{
+  const active=turn();
+  const port=new CountingPort([reply,reply]);
+  const model=adapter(port);
+  const tools=["assets.query","resources.discover"].map(id=>({...active.tools[0]!,tool:{id,version:"1.0.0"}}));
+  await model.decide(parseCreationTurn({...active,tools}),options());
+  await model.decide(active,options());
+  expect(port.calls[0]!.prompt).toContain('match="semantic"');
+  expect(port.calls[0]!.prompt).toContain("visible or audible");
+  expect(port.calls[1]!.prompt).not.toContain('match="semantic"');
+});

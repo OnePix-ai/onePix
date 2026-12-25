@@ -142,6 +142,27 @@ revision, cancellation, the receipt and the media before adopting that export.
 Series tasks show available episode videos and the last recorded count of
 retained motion shots.
 
+## Production assistants
+
+The creation runner exposes the same authorized operations to an Agent task from the desktop composer or CLI. These commands run through the existing decision, reservation and observation journal. A Skill does not receive code execution or delegation grants.
+
+- `creation.review.delegate` assigns 1–5 distinct read-only specialists to research, asset selection, writing, direction, camera, design, editing, sound, continuity, feasibility, quality or recovery. Use `question` for the common brief and optional `assignments` for individual tasks and narrower read access. `parallelism` defaults to 2 and accepts 1–3. Optional `cross_review` adds one peer round if at least two specialists submit advice.
+- `creation.asset.analyze` can compare candidate videos within a shared frame allowance. Audio intervals can expose caption and signal mismatches. Unobserved frames, perceived voice similarity and lip sync remain outside this evidence.
+- On macOS `creation.compute` uses DSH local subprocesses and a deny-by-default Seatbelt profile for short inline calculations. It is available in an unchanged auto-review or full-access session. Refuse unavailable interpreters or sandboxing. There is no fallback to a normal terminal.
+- With session search enabled, the project reader uses DSH event filters on existing validated user messages for explicit project settings and removals. It checks the project and preference again before projecting the most recent values with provenance. These hints are independent of the model's rolling summary. They grant no authority or media locks.
+
+See [CLI examples and limits](../skills/onepix-cli-dev/references/requests.md#production-assistance-inside-agent-tasks).
+
+### Specialist sessions and feedback
+
+DSH creates an in-process child session for each role. Its native tool runtime dispatches approved reads and limits concurrent work. The child gets the task's pinned text model and excerpts chosen by onePix for that role. A researcher can compare observed sources, and an editor can read the current findings and measurements. Neither can call a browser, open arbitrary files, modify media or delegate further. A director, cinematographer or screenwriter receives the matching creative skill from the current task's applied pages or DSH discovery of an eligible active revision within the user's selections and current stage. Verify usage in the role's `skill` field.
+
+Each successful first-round specialist can send its public opinion to the others through DSH's `sendMessage`. The second round uses the same child session, the same evidence and the delivered opinions. It does not re-read tools. The main Agent weighs the advice and explains what it used. Changes still go through the existing approval, locking and execution paths.
+
+Budget one shared text call per role per requested round and at least one more for the main Agent to continue. Each call is reserved before dispatch. On recovery, retain recorded advice and never repeat a reserved request. The tool returns `reviews` and, when requested, `cross_reviews`. Check `unavailable_roles` and `unavailable_cross_reviews` for gaps. If no first-round advice survives, the operation fails.
+
+In the conversation, expand **Agent collaboration** for each task and opinion. The **Trace** dialog filters activity by agent and excludes assignment, advice and source text from copied reports. CLI clients use `tasks`, then `inspect`. Match `value.trace.collaborations[].action_event_id` to `value.conversation[].creation.action_event_id` and read `payload.collaboration`. The same session can receive a `feedback` message beginning with `@role#action_event_id` and a question for a successful specialist. This starts a fresh read-only follow-up with earlier answers linked by `reply_to`. Send plain feedback for the main Agent. See [requests and examples](../skills/onepix-cli-dev/references/requests.md#agent-collaboration).
+
 ## Files and research
 
 The model chooses a useful operation; workspace/resource owners decide whether
@@ -161,7 +182,7 @@ expected digest is a typed failure fed to the following model; it does not turn
 an unverified import into success. Collected provenance and a source URL actually
 shown in the final conversation reply are separate facts.
 
-The desktop CLI supports a journal-bound `web.search` grant on Agent creation and new intents in the default profile. Standalone Node uses no desktop search credentials. Browser actions require the desktop research host. See [search authorization](../skills/onepix-cli-dev/references/requests.md#authorized-research-in-a-creation-task).
+The desktop CLI supports journal-bound `web.search` and `web.fetch` grants on Agent creation and new intents in the default profile. Standalone Node uses no desktop search credentials. The DSH fetch service uses a public HTTPS provider with IP pinning and metered transfers. Browser actions require the desktop research host. See [search authorization](../skills/onepix-cli-dev/references/requests.md#authorized-research-in-a-creation-task).
 
 Users configure connector credentials in Settings → Search services. Renderer
 cannot read them back; they do not enter Skill text or model context. Research

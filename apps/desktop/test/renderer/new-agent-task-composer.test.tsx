@@ -17,6 +17,15 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("keeps a collaboration address in the original task instead of creating a fresh one",async()=>{
+    const createAgent=vi.fn();
+    renderComposer(composerApi({createAgent}),vi.fn());
+    const input=await screen.findByRole("textbox",{name:"Describe what you want to create"});
+    await pasteDraft(input,"@director#panel.1 Why use this angle?");
+    expect(screen.getByText(/Open the original task/)).toBeTruthy();
+    await pasteDraft(input,"{Enter}");
+    expect(createAgent).not.toHaveBeenCalled();
+  });
   it("keeps a single add menu and a compact model picker without losing the draft", async () => {
     const user = userEvent.setup();
     renderComposer(composerApi({ createAgent: vi.fn() }, true), vi.fn());

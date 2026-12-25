@@ -7,7 +7,7 @@ const pipelineKinds=['standard','asset-based','digital-human','image-to-video','
 const resourceKinds=['knowledge','skill','style'] as const;
 const integer=z.number().int().safe().nonnegative();
 const describeInput=z.object({tool:toolReferenceSchema,pipeline_kind:z.enum(pipelineKinds).optional(),resource_kind:z.enum(resourceKinds).describe('Selects the resources.author input kind. Optional on resource reads as a hint; their full exact input contract remains unchanged.').optional()}).strict();
-const descriptor=z.object({tool:toolReferenceSchema,resource_kind:z.enum(resourceKinds).optional(),description:z.string(),side_effect:z.enum(['none','local-read','local-write','external-cost','research']),input_schema:portableJsonSchemaSchema}).strict();
+const descriptor=z.object({tool:toolReferenceSchema,resource_kind:z.enum(resourceKinds).optional(),description:z.string(),side_effect:z.enum(['none','local-read','local-write','external-cost','research','compute','auxiliary']),input_schema:portableJsonSchemaSchema}).strict();
 const historyInput=z.object({after_sequence:integer.optional(),event_sequence:integer.optional(),offset:integer.default(0),limit_bytes:integer.min(4).max(32768).default(8192)}).strict();
 const historyOutput=z.object({event:z.object({event_id:z.string(),sequence:integer,type:z.string(),text:z.string(),offset:integer,total_bytes:integer,next_offset:integer.optional(),page_digest:z.string().regex(/^[a-f0-9]{64}$/u)}).strict().nullable(),next_cursor:integer.optional()}).strict();
 const isRecord=(value:unknown):value is Record<string,unknown>=>!!value&&typeof value==='object'&&!Array.isArray(value);

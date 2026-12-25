@@ -7,7 +7,10 @@ function commandFor(request: ProductionManifestRequest): CreationCliRequest {
     const { action, ...identity } = request;
     return { command: action, input: { schema_version: 1, ...identity } };
   }
-  const { action, pipeline_id, workspace, task_id, input } = request;
+  const { action, pipeline_id, workspace, input } = request;
+  // The renderer uses a fresh one-use IPC lease even for a replay. Only the
+  // shared episode owner may verify the original batch and preflight digest.
+  const task_id = request.pipeline_id !== "creation.compose" && request.input.replay_batch_id || request.task_id;
   return { command: action, input: {
     task_id, workspace,
     input: pipelineRequestSchema.parse({ schema_version: 1, pipeline_version: "1.0.0", pipeline_id, input }),
@@ -25,7 +28,7 @@ export function createDesktopManifestService(
       const { status, value } = await host.execute(command);
       return productionManifestResultSchema.parse({
         ...(value && typeof value === "object" ? value : {}),
-        ...("task_id" in request ? { task_id: request.task_id } : {}),
+        ...("task_id" in command.input ? { task_id: command.input.task_id } : {}),
         status,
       });
     } finally {

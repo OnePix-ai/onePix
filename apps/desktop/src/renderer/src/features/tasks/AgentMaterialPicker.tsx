@@ -6,6 +6,7 @@ import {
 } from "@onepix/domain";
 import type {OnePixApi} from "../../../../preload/api.js";
 import {useI18n} from "../../localization/LocaleProvider.js";
+import {MaterialMatchTerms, MaterialSemanticSearch} from "../libraries/MaterialSemanticSearch.js";
 import {useMaterialCatalog} from "../libraries/useMaterialCatalog.js";
 import {TaskSourcePopover} from "./TaskSourcePopover.js";
 import "./agent-material-picker.css";
@@ -88,6 +89,7 @@ function MaterialChoices({api, currentProject, selected, onChange}: Omit<PickerP
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [query, setQuery] = useState("");
+  const [semantic, setSemantic] = useState(false);
   const [filter, setFilter] = useState("all");
   const currentId = projectIdSchema.safeParse(currentProject).data;
   useEffect(() => {
@@ -120,7 +122,7 @@ function MaterialChoices({api, currentProject, selected, onChange}: Omit<PickerP
   for (const [project_id] of others) scopes.push({kind:"project", project_id});
   const visible = filter === "all" ? scopes : scopes.filter(scope => (scope.kind === "global" ? "global" : scope.project_id) === filter);
   const checked = new Set(selected.map(creationAssetReferenceKey));
-  const choice = (version: AssetVersionRefV1, name: string, kind?: string) => {
+  const choice: ResultProps["choice"] = (version, name, kind, terms) => {
     const id = creationAssetReferenceKey(version);
     const {scope} = version;
     const location = scope.kind === "global" ? t("library.scope.global") :
@@ -136,7 +138,7 @@ function MaterialChoices({api, currentProject, selected, onChange}: Omit<PickerP
     return <label key={id} title={`${name} · ${detail}`}>
       <input type="checkbox" checked={checked.has(id)} onChange={toggle}
         disabled={!checked.has(id) && selected.length >= MAX_CREATION_ASSET_REFERENCES}/>
-      <span><strong>{name}</strong><small>{detail}</small></span>
+      <span><strong>{name}</strong><small>{detail}</small><MaterialMatchTerms terms={terms}/></span>
       {kind && <small>{kind}</small>}
     </label>;
   };
@@ -159,6 +161,7 @@ function MaterialChoices({api, currentProject, selected, onChange}: Omit<PickerP
           onClick={() => setQuery("")}><X aria-hidden size={14}/></button>}
       </div>
     </div>
+    {filter !== "selected" && <MaterialSemanticSearch query={query} checked={semantic} onChange={setSemantic}/>}
     {failed && <div className="agent-skill-picker__state">
       <p role="alert" className="error-text">{t("creation.assetProjectError")}</p>
       <button type="button" className="secondary-button" onClick={() => setAttempt(n=>n+1)}>{t("common.retry")}</button>
@@ -166,7 +169,7 @@ function MaterialChoices({api, currentProject, selected, onChange}: Omit<PickerP
     <div className="agent-material-picker__list">
       {filter === "selected" ? <SelectedMaterials api={api} refs={selected} query={query} choice={choice}/> :
         !projects ? <p role="status">{t("common.loading")}</p> :
-        <MaterialResults api={api} scopes={visible} query={query} choice={choice}/>}
+        <MaterialResults api={api} scopes={visible} query={query} semantic={semantic} choice={choice}/>}
     </div>
     <div className="agent-material-picker__status">
       <span>{t("tasks.assets.selectedCount", {count:selected.length})} / {MAX_CREATION_ASSET_REFERENCES}</span>
@@ -178,7 +181,7 @@ function MaterialChoices({api, currentProject, selected, onChange}: Omit<PickerP
 interface ResultProps {
   api: AgentMaterialPickerApi;
   query: string;
-  choice: (version: AssetVersionRefV1, name: string, kind?: string) => React.ReactNode;
+  choice: (version: AssetVersionRefV1, name: string, kind?: string, terms?: readonly string[]) => React.ReactNode;
 }
 
 function SelectedMaterials({api, refs, query, choice}: ResultProps & {refs: readonly AssetVersionRefV1[]}) {
@@ -189,13 +192,13 @@ function SelectedMaterials({api, refs, query, choice}: ResultProps & {refs: read
   return rows.length ? rows.map(({ref,name}) => choice(ref,name)) : <p role="status">{t("materialLibrary.noMatches")}</p>;
 }
 
-function MaterialResults({api, scopes, query, choice}: ResultProps & {scopes: ResourceScope[]}) {
+function MaterialResults({api, scopes, query, semantic, choice}: ResultProps & {scopes: ResourceScope[]; semantic: boolean}) {
   const {t} = useI18n();
   const {result, loading, failed, reload, loadingMore, loadMore, appendFailed} =
-    useMaterialCatalog(api.taskResources, scopes, {query, kind:"all", source:"all"});
+    useMaterialCatalog(api.taskResources, scopes, {query, kind:"all", source:"all", match:semantic?"semantic":"literal"});
   if (loading) return <p role="status">{t("common.loading")}</p>;
   return <>
-    {result?.items.map(row => choice(row.version, row.name, t(`materialLibrary.kind.${row.kind}`)))}
+    {result?.items.map(row => choice(row.version, row.name, t(`materialLibrary.kind.${row.kind}`), row.match?.terms))}
     {failed || appendFailed ? <div className="agent-skill-picker__state">
       <p role="alert" className="error-text">{t("materialLibrary.loadFailed")}</p>
       <button className="secondary-button" type="button" onClick={failed ? reload : loadMore}>{t("common.retry")}</button>

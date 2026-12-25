@@ -113,7 +113,7 @@ function delegatedProductionRevision(state: CreationStateV2, operation: Creation
         call.provider_task_id === effect.task_id && attempt.scope.media_nodes.includes(call.production_revision.node_id)));
   });
 }
-async function assertCallBudget(state: CreationStateV2, grant: CreationOperationAuthorization, extraCapability?: string): Promise<void> {
+async function assertCallBudget(state: CreationStateV2, grant: CreationOperationAuthorization, extraCapability?: string, pendingModels=0): Promise<void> {
   const allowance=state.parent_allowance;
   if(allowance&&grant.parent_allowance&&canonicalCreationValue(allowance)!==canonicalCreationValue(grant.parent_allowance)){
     const changes=state.allowance_changes??[],ancestor=changes.findIndex(change=>canonicalCreationValue(change.before)===canonicalCreationValue(grant.parent_allowance));
@@ -124,7 +124,7 @@ async function assertCallBudget(state: CreationStateV2, grant: CreationOperation
     }
   }
   if(allowance&&grant.allowance_owner_digest&&allowance.owner_id!==grant.allowance_owner_digest)throw new CreationSessionError("AUTHORIZATION_DENIED");
-  let calls = BigInt(state.model_calls?.length??0);
+  let calls = BigInt(state.model_calls?.length??0)+BigInt(pendingModels);
   for (const op of state.operations) {
     if (op.status === "cancelled" && !op.dispatched_at) continue;
     const delegated = delegatedProductionRevision(state, op);
@@ -230,6 +230,15 @@ export class CreationOperationService {
       if(await this.store.save(parse(creationStateSchema,state),expected,this.admission))return;
     }
     throw new CreationSessionError("REVISION_CONFLICT");
+  }
+  /** Reject a group that cannot fit before reserving any of its calls.
+   * Every actual dispatch still needs its own CAS reservation. */
+  async checkModelCapacity(task:TaskSessionId, count:number):Promise<void>{
+    if(!Number.isSafeInteger(count)||count<1)throw new CreationSessionError("INVALID_STATE");
+    const state=await this.state(task);
+    const grant=parse(creationOperationAuthorizationSchema,await this.authorization.resolve(task));
+    if(grant.scope!==state.session.scope||grant.project_id!==state.session.project_id)throw new CreationSessionError("AUTHORIZATION_DENIED");
+    await assertCallBudget(state,grant,undefined,count);
   }
   async reserveModelCall(raw:z.infer<typeof creationModelCallInputSchema>):Promise<void>{
     const input=parse(creationModelCallInputSchema,raw),{task_session_id,...identity}=input;

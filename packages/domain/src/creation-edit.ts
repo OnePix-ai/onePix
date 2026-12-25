@@ -10,7 +10,7 @@ import {
 
 import {
   creationVisualRequirementSchema, creationVisualMotionSchema, creationCaptionTimingSchema,
-  creationTransitionSchema, creationAudioLockConflicts, creationVisualLockConflicts, type CreationTransition,
+  creationTransitionSchema, creationClipHandles, creationAudioLockConflicts, creationVisualLockConflicts, type CreationTransition,
 } from "./creation-composition.js";
 import { shotOverlaysSchema } from "./shot-overlay.js";
 
@@ -22,8 +22,19 @@ const dependencies = { transition_edits: transitionEdits.optional() };
 const captionTiming = { caption_timing: creationCaptionTimingSchema.nullable().optional() };
 const expected_revision = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const target = { expected_revision, shot_id: z.string().min(1) };
+const offset = { expected_revision, delta_frames: z.number().int().refine(value => value !== 0) };
+const cut = { left_clip_id: z.string().min(1), right_clip_id: z.string().min(1) };
+const visualOffset = { ...offset, preserve_transitions: z.literal(true).optional() };
+
+export const precisionEditSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("roll_visual_cut"), ...visualOffset, ...cut }).strict(),
+  z.object({ type: z.literal("slide_visual_clip"), ...visualOffset, ...cut, clip_id: z.string().min(1) }).strict(),
+  z.object({ type: z.literal("slip_visual_clip"), ...visualOffset, clip_id: z.string().min(1) }).strict(),
+  z.object({ type: z.literal("roll_audio_cut"), ...offset, ...cut, track_id: z.string().min(1), right_track_id: z.string().min(1).optional() }).strict(),
+]);
 
 export const creationEditSchema = z.discriminatedUnion("type", [
+  ...precisionEditSchema.options,
   z.object({ type: z.literal("set_short_drama_overlays"), ...target, overlays: shotOverlaysSchema }).strict(),
   z.object({type:z.literal("set_dialogue_caption"),...target,utterance_id:z.string().min(1).max(128),text:z.string().max(20000).optional(),timing:creationCaptionTimingSchema.optional()}).strict().refine(edit=>edit.text!==undefined||edit.timing!==undefined,{message:"Dialogue caption edit requires text or timing"}),
   z.object({ type: z.literal("set_visual_treatment"), ...target, visual_requirement: creationVisualRequirementSchema.nullable(), visual_motion: creationVisualMotionSchema.nullable() }).strict(),
@@ -185,6 +196,69 @@ function setShotDuration(shot: VideoCreationDocumentV2["shots"][number], frames:
   shot.duration_frames = frames;
 }
 
+type VisualClip = VideoCreationDocumentV2["timeline"]["clips"][number];
+type TimedClip = Pick<VisualClip, "id" | "start_frame" | "duration_frames" | "source_in_frame">;
+type PictureEdit = Extract<CreationEdit, { type: "roll_visual_cut" | "slide_visual_clip" | "slip_visual_clip" }>;
+
+function adjacent<C extends TimedClip>(clips: C[], leftId: string, rightId: string): [C,C] {
+  const index = clips.findIndex(clip => clip.id === leftId);
+  const left = clips[index], right = clips[index + 1];
+  if (!left || !clips.some(clip => clip.id === rightId)) {
+    throw new CreationEditError("CLIP_NOT_FOUND", "Unknown cut endpoint", [left ? rightId : leftId]);
+  }
+  if (!right || right.id !== rightId || left.start_frame + left.duration_frames !== right.start_frame) {
+    throw new CreationEditError("DEPENDENCY_CONFLICT", "A cut needs adjacent, touching clips", [leftId, rightId]);
+  }
+  return [left, right];
+}
+
+// Keep the outer endpoints fixed. For slide edits the middle clip moves
+// intact. A still image has no source clock, so its in-point stays unchanged.
+function moveCut(left: TimedClip, right: TimedClip, delta: number, moveSource: boolean) {
+  if (left.duration_frames <= -delta || right.duration_frames <= delta || moveSource && right.source_in_frame < -delta) {
+    throw new CreationEditError("INVALID_EDIT", "Insufficient frames at cut", [left.id,right.id]);
+  }
+  left.duration_frames += delta;
+  right.start_frame += delta;
+  right.duration_frames -= delta;
+  if (moveSource) right.source_in_frame += delta;
+}
+
+function editPicture(document: VideoCreationDocumentV2, edit: PictureEdit): void {
+  const clips = document.timeline.clips;
+  const isVideo = (clip: VisualClip) => document.artifacts.some(a =>
+    a.id === clip.artifact.id && a.revision === clip.artifact.revision && a.kind === "video");
+  const touched: VisualClip[] = [];
+  if (edit.type === "slip_visual_clip") {
+    const clip = clips.find(c => c.id === edit.clip_id);
+    if (!clip) throw new CreationEditError("CLIP_NOT_FOUND", "Missing video clip", [edit.clip_id]);
+    if (!isVideo(clip) || clip.source_in_frame < -edit.delta_frames)
+      throw new CreationEditError("INVALID_EDIT", "Slip requires available video frames", [clip.id]);
+    clip.source_in_frame += edit.delta_frames;
+    touched.push(clip);
+  } else {
+    const [left, next] = adjacent(clips,edit.left_clip_id,edit.type === "slide_visual_clip" ? edit.clip_id : edit.right_clip_id);
+    const right = edit.type === "slide_visual_clip" ? adjacent(clips,next.id,edit.right_clip_id)[1] : next;
+    moveCut(left,right,edit.delta_frames,isVideo(right));
+    if (next !== right) {
+      next.start_frame += edit.delta_frames;
+      touched.push(next);
+    }
+    touched.push(left,right);
+  }
+  for (const clip of touched) {
+    const shot = document.shots.find(s => s.id === clip.shot_id)!;
+    if (shot.locked.visual) throw new CreationEditError("LOCKED", "Visual is locked", [shot.id]);
+    if (isVideo(clip) && clip.source_in_frame < creationClipHandles(document.timeline.transitions ?? [],clip.id).before_frames)
+      throw new CreationEditError("DEPENDENCY_CONFLICT", "Missing transition handle", [clip.id]);
+    const frames = clips.reduce((sum,c) => c.shot_id === shot.id ? sum + c.duration_frames : sum, 0);
+    if (frames !== shot.duration_frames) {
+      if (shot.locked.duration) throw new CreationEditError("LOCKED", "Shot duration is locked", [shot.id]);
+      setShotDuration(shot,frames);
+    }
+  }
+}
+
 export function applyCreationEdit(
   document: CreationDocumentV2,
   edit: CreationEdit,
@@ -204,7 +278,28 @@ export function applyCreationEdit(
   }
   const next = parsed.data;
   const before = JSON.stringify(next);
-  if (edit.type === "upsert_transition" || edit.type === "remove_transition") {
+  if (edit.type === "roll_visual_cut" || edit.type === "slide_visual_clip" || edit.type === "slip_visual_clip") {
+    editPicture(next,edit);
+  } else if (edit.type === "roll_audio_cut") {
+    const sourceTrack = (id: string) => {
+      const track = next.audio_tracks.find(t => t.id === id);
+      if (!track) throw new CreationEditError("AUDIO_TRACK_NOT_FOUND", "Missing audio track", [id]);
+      if (track.locked) throw new CreationEditError("LOCKED", "Audio track is locked", [id]);
+      if (track.role !== "source") throw new CreationEditError("INVALID_EDIT", "Use a source audio track", [id]);
+      return track;
+    };
+    const track = sourceTrack(edit.track_id);
+    const other = edit.right_track_id ? sourceTrack(edit.right_track_id) : track;
+    // Standard production owns one original sound track per shot. A drama
+    // instead keeps the original sound clips in a single shared track.
+    if (other !== track && (track.clips.length !== 1 || other.clips.length !== 1))
+      throw new CreationEditError("DEPENDENCY_CONFLICT", "Expected one source per track", [track.id,other.id]);
+    const clips = other === track ? track.clips : [...track.clips,...other.clips];
+    const [left,right] = adjacent(clips,edit.left_clip_id,edit.right_clip_id);
+    if (right.gain_envelope || left.gain_envelope?.some(point => point.frame > left.duration_frames + edit.delta_frames))
+      throw new CreationEditError("DEPENDENCY_CONFLICT", "Edit would move or truncate gain automation", [left.id,right.id]);
+    moveCut(left,right,edit.delta_frames,true);
+  } else if (edit.type === "upsert_transition" || edit.type === "remove_transition") {
     updateTransitions(next, [edit.type === "upsert_transition" ? { type: "upsert", transition: edit.transition } : { type: "remove", transition_id: edit.transition_id }]);
   } else if (edit.type === "trim_visual_clip" || edit.type === "remove_visual_clip") {
     const index = next.timeline.clips.findIndex(clip => clip.id === edit.clip_id);
@@ -351,7 +446,12 @@ export function applyCreationEdit(
     }
   }
   const dependentEdits = "transition_edits" in edit ? edit.transition_edits ?? [] : [];
-  assertDependencies(document, next, dependentEdits);
+  // An explicit preserve request pins every existing transition to its pair.
+  // Normal validation below still checks timing, overlaps and visual locks.
+  const unchanged = "preserve_transitions" in edit && edit.preserve_transitions
+    ? (document.timeline.transitions ?? []).map(transition => ({ type: "upsert" as const, transition }))
+    : [];
+  assertDependencies(document, next, [...dependentEdits, ...unchanged]);
   updateTransitions(next, dependentEdits);
   const visualConflicts = creationVisualLockConflicts(document, next);
   if (visualConflicts.length) throw new CreationEditError("LOCKED", "Edit changes protected visual or caption timing", visualConflicts);

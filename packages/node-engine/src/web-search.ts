@@ -22,3 +22,8 @@ export async function dispatchWebSearch(
   })));
   return dispatcher.search(request, signal);
 }
+
+export async function dispatchWebFetch(...args: Parameters<typeof import("@onepix/dsh-integration").fetchWeb>) {
+  const { fetchWeb } = await import("@onepix/dsh-integration");
+  return fetchWeb(...args);
+}

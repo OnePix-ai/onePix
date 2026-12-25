@@ -2,7 +2,7 @@ import { PNG } from "pngjs";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { artifactRefSchema } from "@onepix/domain";
+import { applyCreationEdit, artifactRefSchema } from "@onepix/domain";
 import { compositionSampleBoundary, planComposition, type CompositionPlanInput } from "../src/index.js";
 import { context, digest, harness, imageBytes, imagePlan, rasterBytes, taskId } from "./composition-fixture.js";
 import { compositionGraph, mediaFilter, fitFilter } from "../src/node/composition-graph.js";
@@ -1252,3 +1252,36 @@ it("inspects every output frame within the supervisor log budget and retains the
   await expect(compositionInspection.inspectFrameClock(io,"master","v:0",7200)).resolves.toEqual(clock);
   await expect(compositionInspection.inspectFrameClock(io,"source","v:0")).rejects.toMatchObject({code:"SOURCE_TIMING"});
 });
+
+it("renders precision edits on the exact requested frames and refuses an overrun before export", async () => {
+  const h=await harness(); roots.push(h.root);
+  const bytes=[imageBytes([0,0,240]),imageBytes([0,0,0]),imageBytes([0,240,0])];
+  const raw=imagePlan(bytes);
+  const generated=await h.run(["-f","lavfi","-i","nullsrc=s=160x90:r=30,format=rgb24,geq=r='N*5':g=0:b=0","-frames:v","45","-an","-c:v","libx264","-pix_fmt","yuv420p"],"mp4");
+  const artifact=artifactRefSchema.parse({...raw.sources[1]!.artifact,kind:"video",digest:digest(generated.bytes)});
+  h.values.set(artifact.digest,generated.bytes);
+  h.values.set(raw.sources[0]!.artifact.digest,bytes[0]!);
+  h.values.set(raw.sources[2]!.artifact.digest,bytes[2]!);
+  const inspected=await h.executor.execute({kind:"probe",operation:"collect_stable_probe",inspection:"composition",media:artifact},context);
+  if(inspected.kind!=="composition-source")throw Error("Expected source evidence");
+  raw.document.artifacts[1]={...raw.document.artifacts[1]!,kind:"video",content:artifact,digest:artifact.digest};
+  raw.sources[1]={original:{...raw.sources[1]!.original,digest:artifact.digest},artifact,evidence:inspected.evidence};
+  raw.document.shots[1]!.visual_motion={kind:"native_video"};
+  const slip=applyCreationEdit(raw.document,{type:"slip_visual_clip",expected_revision:0,clip_id:"clip_2",delta_frames:10});
+  const slide=applyCreationEdit(slip,{type:"slide_visual_clip",expected_revision:1,left_clip_id:"clip_1",clip_id:"clip_2",right_clip_id:"clip_3",delta_frames:3});
+  const document=applyCreationEdit(slide,{type:"roll_visual_cut",expected_revision:2,left_clip_id:"clip_1",right_clip_id:"clip_2",delta_frames:-2});
+  const plan=(work:typeof document)=>planComposition({document:work,sources:raw.sources,output:raw.output});
+  expect(()=>plan(applyCreationEdit(document,{type:"slip_visual_clip",expected_revision:3,clip_id:"clip_2",delta_frames:6})))
+    .toThrow(expect.objectContaining({code:"SOURCE_RANGE",affected_ids:["clip_2"]}));
+  expect(h.records).toHaveLength(0);
+  const result=await h.executor.execute(plan(document),context);
+  if(result.kind!=="composition-artifact")throw Error("Expected composition");
+  const path=join(h.workspace.inputs,"precision.mp4");
+  await writeFile(path,h.published.get(result.artifact.digest)!);
+  const decoded=await h.run(["-i",path,"-an","-c:v","rawvideo","-pix_fmt","rgb24","-f","rawvideo"],"rgb");
+  expect(decoded.bytes.length).toBe(90*160*90*3);
+  for(const [frame,rgb] of [[30,[0,0,240]],[31,[40,0,0]],[62,[195,0,0]],[63,[0,240,0]]] as const){
+    const offset=(frame*160*90+45*160+80)*3;
+    for(let channel=0;channel<3;channel++)expect(Math.abs(decoded.bytes[offset+channel]!-rgb[channel]!)).toBeLessThan(9);
+  }
+},60_000);

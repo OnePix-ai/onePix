@@ -39,12 +39,13 @@ export function createChat(client: Client) {
     </div>;
   }
 
-  function Disclosure({ title, running = false, state, className, children }: Content & {
-    title: string; running?: boolean; state: Tone; className: string;
+  function Disclosure({ title, running = false, initiallyOpen, state, className, children }: Content & {
+    title: string; running?: boolean; initiallyOpen?: boolean; state: Tone; className: string;
   }) {
-    // Keep a manual decision local to its live/settled phase.
+    // A persistent row keeps the user's choice as its status changes.
+    // Other rows keep a manual decision local to their live/settled phase.
     const [choice, setChoice] = useState<{ running: boolean; open: boolean }>();
-    const open = choice?.running === running ? choice.open : running;
+    const open = initiallyOpen === undefined ? (choice?.running === running ? choice.open : running) : choice?.open ?? initiallyOpen;
     return <DisclosureRow className={className} rowClassName="conversation-disclosure" icon={<StateDot state={state} />} title={title}
       running={running} open={open} expandable expandOnRowClick onToggle={() => setChoice({ running, open: !open })}>
       {children}
@@ -60,9 +61,9 @@ export function createChat(client: Client) {
   }
 
   const {
-    Button, useClipboardCopy, IconCheckOutlineRegular: Copied, IconCopyOutlineRegular: Copy,
+    Button, Tag, useClipboardCopy, IconCheckOutlineRegular: Copied, IconCopyOutlineRegular: Copy,
     IconGaugeOutlineRegular: Gauge, IconInspectOutlineRegular: Inspect, IconDatabaseOutlineRegular: Database,
   } = client.primitives;
-  return { Shell: ConversationShell, Rows, User, Reply, Tool, Disclosure, Indicator: StateDot, Button,
+  return { Shell: ConversationShell, Rows, User, Reply, Tool, Disclosure, Indicator: StateDot, Button, Tag,
     useClipboardCopy, Copied, Copy, Gauge, Inspect, Database };
 }

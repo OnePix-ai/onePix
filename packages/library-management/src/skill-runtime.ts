@@ -25,7 +25,7 @@ const grantDataSchema = z.object({
   permissions: z.object({ browser: z.boolean(), scripts: z.boolean(), credential_slots: strings(32), network_hosts: strings(64), workspace_prefixes: strings(64) }).strict(),
   effect_availability: z.object({ schema_version: z.literal(1),
     workspace: z.object({ root_id: z.string().min(1), grant_id: z.string().min(1), revision: z.number().int().nonnegative(), revoked: z.boolean(), output_prefix: z.string().min(1), readable_prefixes: z.array(z.string()).max(64), writable_prefixes: z.array(z.string()).max(64), protected_prefixes: z.array(z.string()).max(64), path_permissions: workspacePathPermissionsSchema.optional(), operations: z.array(workspaceOperationSchema).max(13), trial_output_prefix: z.string().min(1).optional() }).strict().optional(),
-    research: z.object({ policy_digest: z.string().regex(/^[a-f0-9]{64}$/u), network_policy: z.literal("public_only"), allowed_actions: z.array(creationResearchActionSchema).max(14) }).strict().optional(),
+    research: z.object({ policy_digest: z.string().regex(/^[a-f0-9]{64}$/u), network_policy: z.literal("public_only"), allowed_actions: z.array(creationResearchActionSchema).max(creationResearchActionSchema.options.length) }).strict().optional(),
     media: z.object({ commands: z.array(toolReferenceSchema).max(2) }).strict().optional(),
   }).strict().optional(),
 }).strict();

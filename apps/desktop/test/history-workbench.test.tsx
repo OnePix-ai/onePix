@@ -834,6 +834,21 @@ describe("HistoryPreviewPanel", () => {
 });
 
 describe("HistoryWorkbench", () => {
+  it("offers bounded background download only for an eligible saved cloud receipt",async()=>{
+    const harness = createHistoryApiHarness();
+    const {input,failed,result,downloaded}=cloudFixture("task_history_launch");
+    const record={summary:summary({status:"failed"})};
+    const accepted={...failed,status:"accepted" as const,next_action:"refresh_cloud_status" as const};
+    harness.get.mockResolvedValueOnce(detail({...record,cloud_tasks:[accepted]}))
+      .mockResolvedValue(detail({...record,cloud_tasks:[downloaded]}));
+    vi.mocked(harness.api.recoverDownload).mockResolvedValue(result);
+    render(<ControlledHistoryWorkbench api={harness.api} utilityReady />);
+    await userEvent.click(await screen.findByText("Launch reel"));
+    await userEvent.click(await screen.findByRole("button",{name:"Wait up to 5 minutes and download"}));
+    await screen.findByText(/Saved to this task/);
+    expect(harness.api.recoverDownload).toHaveBeenCalledWith({...input,follow_until_ready:true});
+    expect(screen.queryByRole("button",{name:"Wait up to 5 minutes and download"})).toBeNull();
+  });
   it("only refreshes an accepted job from history and shows the remote state", async () => {
     const harness = createHistoryApiHarness();
     const { input, failed } = cloudFixture("task_history_launch");

@@ -48,8 +48,79 @@ function fixture(maxFrames=3,deliveryFps?:number){
   const source={kind:"workspace-adoption" as const,origin:{id:`adoption_${"a".repeat(26)}`,receipt_digest:hash("adoption")},artifact:original.content};input.comparisons.push({role:"reference",purpose:"identity",source});proof.comparisons.push({role:"reference",purpose:"identity",proof:{schema_version:2,source,target,task_session_id:session,work_id:document.id,role:"analysis-input",byte_count:bytes.length,media_type:"image/png"}});
   Object.assign(media,{imagePreview:async(job:{output:{id:string}})=>{const path="samples/reference.png";artifactBytes.set(path,bytes);records.push({path,sha256:target.digest,size:bytes.length});return{kind:"image-preview",source_digest:target.digest,source_width:64,source_height:48,orientation:1,width:64,height:48,path,artifact:artifactRefSchema.parse({schema_version:1,id:job.output.id,task_id,kind:"image",digest:target.digest})};}});
  };
- return{document,options,lease,admission,input,proof,requests,reference,scoped,timestamps:()=>timestamps,response:(value:unknown)=>response=value,run:(original?:Uint8Array,verifyBeforeProvider?:()=>Promise<void>)=>analyzeCreationVideo(options,lease,admission as never,input,proof,async()=>{},signal,original,verifyBeforeProvider)};
+ const candidate=()=>{
+  const bytes=new Uint8Array([202]),target=resource(bytes,"video/mp4");
+  const artifact=artifactRefSchema.parse({schema_version:1,id:`art_${"b".repeat(26)}`,task_id:"task_candidate",kind:"video",digest:target.digest});
+  const source={kind:"workspace-adoption" as const,origin:{id:`adoption_${"b".repeat(26)}`,receipt_digest:hash("candidate")},artifact};
+  input.comparisons.push({role:"candidate",purpose:"performance",source});
+  proof.comparisons.push({role:"candidate",purpose:"performance",proof:{schema_version:2,source,target,task_session_id:session,work_id:document.id,role:"analysis-input",byte_count:bytes.length,media_type:"video/mp4"}});
+  const {sampleFrames,detectSceneCuts}=media;
+  Object.assign(media,{
+   detectSceneCuts:async(job:{video:{digest:string}})=>({...await detectSceneCuts(),source_digest:job.video.digest}),
+   sampleFrames:async(job:Parameters<typeof sampleFrames>[0]&{video:{digest:string}})=>{
+    const sampled=await sampleFrames(job);
+    sampled.source_digest=job.video.digest;
+    for(const frame of sampled.frames){
+     frame.path=`samples/${frame.artifact.id}.png`;
+     const bytes=new Uint8Array([frame.frame_index,job.video.digest===target.digest?255:0]);
+     frame.artifact.digest=createHash("sha256").update(bytes).digest("hex");
+     artifactBytes.set(frame.path,bytes);records.push({path:frame.path,sha256:frame.artifact.digest,size:bytes.length});
+    }
+    return sampled;
+   },
+  });
+  return artifact;
+ };
+ return{document,options,media,lease,admission,input,proof,requests,reference,candidate,scoped,timestamps:()=>timestamps,response:(value:unknown)=>response=value,run:(original?:Uint8Array,verifyBeforeProvider?:()=>Promise<void>)=>analyzeCreationVideo(options,lease,admission as never,input,proof,async()=>{},signal,original,verifyBeforeProvider)};
 }
+
+it("refuses a mismatched primary sample before paying for a comparison",async()=>{
+ const h=fixture(6);h.candidate();
+ const sample=h.media.sampleFrames;
+ let first=true;
+ h.media.sampleFrames=async job=>{
+  const samples=await sample(job);
+  if(first)samples.source_digest=hash("different");
+  first=false;
+  return samples;
+ };
+ await expect(h.run()).rejects.toThrow("analysis_native_proof_mismatch");
+ expect(h.requests).toHaveLength(0);
+});
+
+it("compares a candidate take and reference in one vision request with a shared frame budget and replayable proof",async()=>{
+ const h=fixture(6),artifact=h.candidate();h.reference();
+ const decision={comparison_index:0,status:"prefer-candidate",primary_indices:[0,2],candidate_indices:[0,2],explanation:"Only the candidate keeps the jacket."};
+ h.response({frames:[0,1,2].map(sample_index=>({sample_index,description:"Observed"})),comparisons:[decision]});
+ const evidence=await h.run(),request=h.requests[0]!;
+ expect(request.inputs).toHaveLength(7);
+ expect(request.prompt).toContain('"reference_slots":[{"input_slot":4,"pin_id":"hero"');
+ expect(request.prompt).toContain('"input_slots":[5,6,7]');
+ expect(evidence.video).toMatchObject({comparisons:[{...decision,artifact,frames:[{frame_index:0},{frame_index:5},{frame_index:11}]}]});
+ expect(await verifyCreationVideoEvidence(h.options,h.admission as never,h.input,evidence,signal)).toEqual(evidence);
+ expect(h.requests).toHaveLength(1);
+ const changed=structuredClone(evidence);changed.video!.comparisons![0]!.status="prefer-primary";
+ await expect(verifyCreationVideoEvidence(h.options,h.admission as never,h.input,changed,signal)).rejects.toThrow("analysis_native_evidence_changed");
+});
+
+it("does not accept a preference based on an unsupplied frame or spend with an inadequate budget",async()=>{
+ const limited=fixture(1);limited.candidate();
+ await expect(limited.run()).rejects.toThrow("analysis_comparison_frame_budget");
+ expect(limited.requests).toHaveLength(0);
+ const h=fixture(6);h.candidate();
+ h.response({frames:[{sample_index:0,description:"Observed"}],comparisons:[{comparison_index:0,status:"prefer-primary",primary_indices:[1],candidate_indices:[7],explanation:"Unsupported"}]});
+ const evidence=await h.run();
+ expect(evidence.video).toMatchObject({comparisons:[{status:"unavailable",primary_indices:[],candidate_indices:[]}]});
+});
+
+it("spreads a limited general review across the timeline instead of only checking the opening",async()=>{
+ const h=fixture(2);h.document.continuity!.requirements=[];
+ if(h.input.source.kind!=="composition-publication")throw Error("fixture");
+ h.input.source.proof.work.digest=hash(h.document);h.proof.source=h.input.source;
+ h.response({frames:[0,1].map(sample_index=>({sample_index,description:"Observed"}))});
+ await h.run();
+ expect(h.timestamps()).toEqual([0,2250]);
+});
 
 it("requires fresh authorization after scoped sampling before calling the vision provider",async()=>{
  const h=fixture(),original=h.scoped();h.input.video_frame_range={start_frame:5,end_frame:8};

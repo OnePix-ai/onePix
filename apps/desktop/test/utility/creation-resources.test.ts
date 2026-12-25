@@ -111,6 +111,34 @@ async function fixture() {
  const load=(boundary:{signal?:AbortSignal;stage?:CreationStage}={})=>loadCreationResources({taskSession:current,sources:async()=>host,metadata:{get:async()=>current},...boundary});
  return {root,host,owner,access,task,save,setDefault,load,setTask:(value:typeof task)=>{current=value;}};
 }
+it("discovers the creative roles through DSH and applies the same revisions to planning and creation with only text access",async()=>{
+ const {readCreationManagedResourceDirectory}=await import("../../../../packages/node-engine/src/internal/utility/resources/creation-resource-discovery.js");
+ const {loadPlanningMethods}=await import("../../../../packages/node-engine/src/internal/utility/resources/planning-methods.js");
+ const f=await fixture(),host=f.host,signal=new AbortController().signal;
+ const access={...f.access(),actor:"agent" as const},refs:ResourceRevisionRef[]=[];
+ for(const [query,id] of [["导演","film-directing"],["摄影","cinematography"],["编剧","screenwriting"]] as const){
+  const directory=await readCreationManagedResourceDirectory(host,access,signal,{kinds:["skill"],query});
+  const item=directory.items.find(item=>item.managed_reference.kind==="resource"&&item.managed_reference.ref.id===id);
+  expect(item).toMatchObject({ready:true,automatic_candidate:true,summary:expect.stringContaining(query)});
+  if(item?.managed_reference.kind!=="resource")throw Error("missing_skill_ref");
+  refs.push(item.managed_reference.ref);
+ }
+ const task=taskSessionSchema.parse({...f.task,agent_composition:{schema_version:3,permission_mode:"read-only",source_selections:{skills:refs,knowledge:[]}}});
+ const tools=new ToolRegistry();
+ const active=await loadCreationResources({taskSession:task,sources:async()=>host,metadata:{get:async()=>task},query:"Plan one scene",
+  skillGrants:async()=>({tools,commands:[],capabilities:["text"],
+   permissions:{browser:false,scripts:false,credential_slots:[],network_hosts:[],workspace_prefixes:[]}})});
+ expect(active.diagnostics).toEqual([]);
+ const plan=await loadPlanningMethods({host,access,selected:refs.map(ref=>({id:ref.id,version:"1.0.0"})),
+  selected_refs:refs,primary:[],pipeline:{id:"creation.compose",version:"1.0.0"},registered_tools:[],check:async()=>{}});
+ for(const ref of refs){
+  const text=active.pages.filter(page=>page.ref.id===ref.id).map(page=>page.text).join("");
+  expect(text).toContain("name: "+ref.id);
+  expect(plan.pages.filter(page=>page.ref.id===ref.id).map(page=>page.text).join("")).toBe(text);
+  expect(active.pages).toContainEqual(expect.objectContaining({ref,source:{kind:"skill_file",path:"SKILL.md"}}));
+ }
+},120_000);
+
 it("uses shared actual owner mutations at the next boundary with exact text proofs and removes disabled guidance",async()=>{
  const f=await fixture();const first=await f.save("Keep captions concise");await f.setDefault(first.state.ref);
  const initial=await f.load();expect(initial.pages).toHaveLength(1);expect(initial.diagnostics).toEqual([]);
@@ -383,4 +411,16 @@ it("progressive Knowledge loading selects matching later source ranges and keeps
 it("reports a recoverable context limit instead of dropping required knowledge", async () => {
  const f=await fixture(),saved=await f.save("Keep every required brand constraint. ".repeat(100));await f.setDefault(saved.state.ref);
  await expect(loadCreationResources({taskSession:f.task,sources:async()=>f.host,metadata:{get:async()=>f.task},max_context_bytes:512})).rejects.toThrow("context_limit");
+});
+
+it("discovers specialist method pages through DSH without overriding a user's Skill selection",async()=>{
+ const {readSpecialistMethod}=await import("../../../../packages/node-engine/src/internal/utility/resources/creation-resource-discovery.js");
+ const f=await fixture(),signal=new AbortController().signal;
+ const access={...f.access(),actor:"agent" as const};
+ const selections={skills:[],knowledge:[]};
+ const first=await readSpecialistMethod(f.host,access,signal,{id:"film-directing",selections});
+ expect(first?.text).toContain("name: film-directing");
+ expect(first?.ref.kind).toBe("skill");
+ const other=await readSpecialistMethod(f.host,access,signal,{id:"screenwriting",selections:{skills:[{...first!.ref,kind:"skill"}],knowledge:[]}});
+ expect(other).toBeUndefined();
 });

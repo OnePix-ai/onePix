@@ -24,13 +24,17 @@ export const materialKey = (version: AssetVersionRefV1) => JSON.stringify([versi
 export function useMaterialCatalog(
   api: OnePixApi["taskResources"],
   scopes: readonly ResourceScope[],
-  { query, kind, source }: Pick<MaterialQueryV1, "query" | "kind" | "source">,
+  { query, kind, source, match }: Pick<MaterialQueryV1, "query" | "kind" | "source" | "match">,
   refresh = 0,
 ) {
   const [attempt, setAttempt] = useState(0);
   const [view, setView] = useState<CatalogView>();
   const scopesKey = JSON.stringify(scopes);
-  const identity = useMemo<CatalogIdentity>(() => ({ api, scopes: JSON.parse(scopesKey), filter: { query, kind, source, page_size: 20 } }), [api, scopesKey, query, kind, source]);
+  const semantic = match === "semantic" && !!query.trim();
+  const identity = useMemo<CatalogIdentity>(() => ({
+    api, scopes: JSON.parse(scopesKey),
+    filter: {query, kind, source, page_size: 20, ...(semantic ? {match:"semantic"} : {})},
+  }), [api, scopesKey, query, kind, source, semantic]);
   const lastResult = useRef<{ identity: CatalogIdentity; data: MaterialList } | undefined>(undefined);
   const append = useRef<((page: CatalogPage) => void) | undefined>(undefined);
   const current = view?.identity === identity ? view : undefined;

@@ -83,3 +83,16 @@ export async function searchSessions(input: {
     await host.fiber.dispose();
   }
 }
+
+/** Return attributable current user messages only, without text normalization
+ * or assistant/tool messages. The host supplies a verified session projection. */
+export function markedUserMessages(session:string,events:HistorySession["events"],markers:readonly string[]) {
+  const documents=events.map(event=>({
+    type:event.role==="user"?"user/message" as const:"assistant/message" as const,
+    sessionId:SessionId(session),seq:SessionSeq(event.seq),time:event.time,surface:"current" as const,text:event.text,
+  }));
+  const matches=new Set(markers.flatMap(text=>filterSessionEventDocuments(documents,[
+    {kind:"type",values:["user/message"]},{kind:"surface",values:["current"]},{kind:"text",text},
+  ])));
+  return documents.filter(record=>matches.has(record));
+}

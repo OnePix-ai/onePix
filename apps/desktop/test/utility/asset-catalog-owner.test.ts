@@ -2,6 +2,7 @@ import {expect,it,vi} from "vitest";
 import {mkdtemp,realpath} from "node:fs/promises";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
+import {creationAssetReferenceKey} from "@onepix/domain";
 import {AssetCatalogService} from "@onepix/application";
 import {FileAssetCatalogStore} from "@onepix/persistence";
 import {AssetCatalogOwner} from "../../../../packages/node-engine/src/internal/utility/assets/catalog-owner.js";
@@ -34,6 +35,13 @@ it("merges exact cross-project references without opening sibling, substituted, 
   const page=await service.query({...query,limit:50},signal);
   expect(page.items.map(item=>item.version)).toEqual([local.publication.version]);
  }
+ const metadata=new Map([version,sibling.version].map(ref=>[creationAssetReferenceKey(ref),{tags:["海边"]}]));
+ const semantic=new AssetCatalogService(owner,[version],metadata);
+ const byMeaning={...query,name:"beach",match:"semantic" as const};
+ expect((await semantic.query(byMeaning,signal)).items).toMatchObject([{version,match:{terms:["海边"]}}]);
+ expect((await new AssetCatalogService(owner,[],metadata).query(byMeaning,signal)).items).toEqual([]);
+ expect(publication).not.toHaveBeenCalledWith(sibling.version);
+ await expect(semantic.query({...byMeaning,cursor:first.cursor},signal)).rejects.toThrow("asset_catalog_cursor_changed");
  const updated={...foreign.manifest,asset:{...foreign.manifest.asset,revision:version.revision+1}};
  await store.select({...foreign.publication,version:{...updated.asset,digest:assetFixtureHash(updated)}},updated,2,signal);
  expect((await selected.query({...query,limit:50},signal)).items.map(row=>row.version)).toEqual([local.publication.version]);
