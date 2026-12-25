@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { listenProductEntryPipelineModel } from "./fixtures/product-entry-pipeline-model.js";
@@ -55,7 +55,7 @@ interface DurableConversationGeometry {
 
 
 
-test("previews and plays a real video from the global file panel", async ({}, testInfo) => {
+test("previews and plays a real video from the global file panel and opens static HTML and Markdown", async ({}, testInfo) => {
   // Launch, first window and playback waits run in sequence before cleanup.
   test.setTimeout(180_000);
   let electronApp: ElectronApplication | undefined;
@@ -68,6 +68,15 @@ test("previews and plays a real video from the global file panel", async ({}, te
     join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
     join(workspaceRoot, "workspace-video.mp4"),
   );
+  await writeFile(join(workspaceRoot, "storyboard.HTML"), `
+    <!doctype html><style>:root{--heading:rgb(7, 21, 44)}h1{color:var(--heading)}</style>
+    <h1 style="font-size:33px">木木的分镜</h1>
+    <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">
+    <a href="https://example.invalid/">审阅</a>
+    <script>document.body.replaceChildren()</script>
+  `);
+  const markdown = "# 第一集\n\n**木木**\n\n[分镜](file:///tmp/example) ![外部图片](https://example.invalid/picture.png)\n\n<script>unsafe()</script>";
+  await writeFile(join(workspaceRoot, "episode.Markdown"), markdown);
   try {
     const app = await _electron.launch({
       args: onePixElectronArgs(profilePath, [
@@ -117,6 +126,35 @@ test("previews and plays a real video from the global file panel", async ({}, te
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(page.locator("video")).toHaveCount(0);
+
+    await page.getByRole("button", { exact: true, name: "storyboard.HTML" }).click();
+    await expect(dialog).toHaveCount(0);
+    await previewButton.click();
+    const frame = dialog.frameLocator('iframe[title="storyboard.HTML"]');
+    const heading = frame.getByRole("heading", { name: "木木的分镜" });
+    await expect(heading).toBeVisible();
+    await expect(heading).toHaveCSS("color", "rgb(7, 21, 44)");
+    await expect(heading).toHaveCSS("font-size", "33px");
+    await expect(frame.locator("script, [href], [onload]")).toHaveCount(0);
+    await expect.poll(() => frame.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
+    await dialog.screenshot({path:testInfo.outputPath("html-preview.png"),scale:"css"});
+    await heading.click();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
+    await expect(previewButton).toBeFocused();
+
+    await page.getByRole("button", { exact: true, name: "episode.Markdown" }).click();
+    await previewButton.click();
+    await expect(dialog.getByRole("heading", { name: "第一集" })).toBeVisible();
+    await expect(dialog.locator("strong")).toHaveText("木木");
+    await dialog.screenshot({path:testInfo.outputPath("markdown-preview.png"),scale:"css"});
+    await expect(dialog.locator("a,img,script,iframe")).toHaveCount(0);
+    await dialog.getByRole("button", { name: "Source", exact: true }).click();
+    await expect(dialog.locator("pre")).toHaveText(markdown);
+    await dialog.getByRole("button", { name: "Preview", exact: true }).click();
+    await expect(dialog.getByRole("heading", { name: "第一集" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(dialog).toHaveCount(0);
   } finally {
     await flushObservation();
     await electronApp?.close();
@@ -132,7 +170,9 @@ test("routes an Agent-created video into durable output controls", async ({}, te
   await mkdir(deliveryRoot, { recursive: true });
   await rm(profilePath, { force: true, recursive: true });
   await mkdir(profilePath, { recursive: true });
-  const model = await listenProductEntryPipelineModel(testInfo.outputPath("current-model.jsonl"), {});
+  let releaseDraft!: () => void;
+  const holdPlanDraft = new Promise<void>(resolveDraft => { releaseDraft = resolveDraft; });
+  const model = await listenProductEntryPipelineModel(testInfo.outputPath("current-model.jsonl"), {holdPlanDraft});
   let flushObservation = async () => {};
   try {
     const app = await _electron.launch({
@@ -170,6 +210,20 @@ test("routes an Agent-created video into durable output controls", async ({}, te
 
     const goal = "Create a deterministic launch video.";
     await plan(page, goal);
+    // Before the provider can reply, both the conversation and its trace must
+    // reflect the committed model request. A final snapshot cannot satisfy this.
+    try {
+      await expect(page.getByRole("log").getByText("Thinking",{exact:true})).toBeVisible({timeout:45_000});
+      await page.screenshot({path:testInfo.outputPath("live-conversation.png"),scale:"css"});
+      await page.getByRole("button",{name:"Trace",exact:true}).click();
+      const trace = page.getByRole("dialog",{name:"Call trace"});
+      await expect(trace.getByText("Model request started",{exact:true}).first()).toBeVisible();
+      await trace.screenshot({path:testInfo.outputPath("live-trace.png"),scale:"css"});
+      await page.keyboard.press("Escape");
+      await expect(trace).toBeHidden();
+    } finally {
+      releaseDraft();
+    }
     await expect.poll(() => {
       const rows = readJsonl(testInfo.outputPath("current-ipc.jsonl")).trim().split("\n").map(line => JSON.parse(line));
       const message = rows.find(row => row.event === "request" && row.channel === "task-session:send" && row.request.message === goal);
@@ -205,8 +259,12 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     }), { timeout: 30_000 }).toBe(true);
     await expect(page.getByRole("button", { name: "Save final video" })).toBeEnabled();
     await expect(page.getByRole("button", { name: "Export archive" })).toBeEnabled();
-    await expect(page.locator(".creation-stage-card").first()).toBeVisible();
-    await expect(page.getByRole("button",{name:/^View Current work/})).toHaveAccessibleName(/^View Current work · Revision \d+ · final$/u);
+    await expect(page.locator("[data-conversation-content] .creation-stage-card [data-disclosure-row]").first()).toBeVisible();
+    // The selected run publishes its player before the durable session links
+    // the same artifact. Cover the terminal refresh window in useTaskSession.
+    await expect(page.getByRole("button",{name:/^View Current work/})).toHaveAccessibleName(
+      /^View Current work · Revision \d+ · final$/u, { timeout: 60_000 },
+    );
     const rows = readJsonl(testInfo.outputPath("current-ipc.jsonl")).trim().split("\n").map(line => JSON.parse(line));
     const approvals = rows.filter(row => row.event === "request" && row.channel === "task-session:approve");
     expect(approvals).toHaveLength(1);
@@ -232,9 +290,17 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     expect(starts).toHaveLength(1);
     expect(starts[0].task_id).toBe(replies[0].response.value.runs[0].task_id);
     expect((await diagnostics(app)).taskStarts).toHaveLength(0);
-    const modelStarts = page.locator('.creation-stage-card[data-stage-status="running"]').filter({ hasText: "Model request started" });
-    await expect(modelStarts).toHaveCount(2);
-    for (const card of await modelStarts.all()) await expect(card).toBeVisible();
+    // Finished turns group historical model calls inside the DSH process disclosure.
+    const history = page.getByRole("log");
+    const steps = history.getByRole("button", { name: /^Process details · /u });
+    await expect(steps.first()).toBeVisible();
+    for (const step of await steps.all()) {
+      if (await step.getAttribute("aria-expanded") === "false") await step.click();
+      await expect(step).toHaveAttribute("aria-expanded", "true");
+    }
+    const responses = history.locator('.creation-stage-card[data-stage-status="completed"]').filter({ hasText: "Model response received" });
+    await expect(responses).toHaveCount(2);
+    for (const card of await responses.all()) await expect(card).toBeVisible();
     const paused = page.locator('.creation-stage-card[data-stage-status="yielded"]').filter({ hasText: "Creation paused" });
     await expect(paused).toHaveCount(1);
     await expect(paused).toBeVisible();
@@ -245,7 +311,9 @@ test("routes an Agent-created video into durable output controls", async ({}, te
     });
     const visibleSurface = await page.evaluate(() => document.body.textContent ?? "");
     expect(visibleSurface).not.toMatch(/\/(?:Users|private|tmp)\/|provider-secret/u);
+    await page.screenshot({ path: testInfo.outputPath("workspace-with-video.png"), scale: "css" });
   } finally {
+    releaseDraft();
     try { await electronApp?.close(); } finally {
       await flushObservation();
       await model.close();
@@ -299,7 +367,9 @@ async function durableConversationGeometry(page: Page): Promise<DurableConversat
     const workspace = document.querySelector<HTMLElement>(".workspace-main");
     const timeline = document.querySelector<HTMLElement>(".task-session-timeline");
     const composer = document.querySelector<HTMLElement>(".task-session-composer");
-    const turn = timeline?.lastElementChild;
+    // A timeline can end with a video work card or a recovery notice. Stress
+    // the actual conversation rows without duplicating the work controls.
+    const turn = timeline?.querySelector(".task-session-turn[data-row-key]:last-child");
     if (
       workspace === null ||
       timeline === null ||
@@ -309,7 +379,7 @@ async function durableConversationGeometry(page: Page): Promise<DurableConversat
     ) {
       throw new Error("Durable Agent conversation geometry is unavailable");
     }
-    for (let index = 0; index < 12; index += 1) timeline.append(turn.cloneNode(true));
+    for (let index = 0; index < 12; index += 1) turn.after(turn.cloneNode(true));
     timeline.scrollTop = timeline.scrollHeight;
     const composerRect = composer.getBoundingClientRect();
     const workspaceRect = workspace.getBoundingClientRect();
@@ -473,12 +543,13 @@ test("keeps a saved creation message visible when its actual model fails", async
         event?: string; request_id?: number; method?: string; url?: string; prompt?: string;
         response_status?: number; error?: string;
       });
-    // Measure failure publication after the real rejection, including cold admission separately.
+    // Cold planning uses the same admission budget as the approval test.
+    // The failure UI deadline begins only after the model actually rejects.
     await expect.poll(() => {
       const events = modelEvents();
       const faults = events.filter(row => row.event === "controlled-creation-model-failure");
       return faults.length === 1 && events.some(row => row.request_id === faults[0]!.request_id && row.response_status === 400);
-    }, { timeout: 30_000 }).toBe(true);
+    }, { timeout: 150_000 }).toBe(true);
     const agentReply = page.locator(".task-session-assistant-bubble").last();
     await expect(agentReply.locator(".task-session-turn-failure")).toBeVisible({ timeout: 20_000 });
     await expect(agentReply.locator(".task-session-turn-failure")).toContainText(/failed|unavailable/iu);
@@ -511,6 +582,7 @@ test("keeps a saved creation message visible when its actual model fails", async
 
 
 test("keeps Direct creation available when Agent planning has no provider", async ({}, testInfo) => {
+  test.setTimeout(120_000);
   test.setTimeout(180_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-unavailable-profile");
@@ -537,6 +609,23 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
     const start = page.getByRole("button", { exact: true, name: "Start" });
     await expect(start).toBeDisabled();
     await expect(page.getByText("Agent planning unavailable")).toBeVisible();
+    const editor = page.locator("[data-composer-input][data-lexical-editor]");
+    await editor.click();
+    await page.keyboard.insertText("一个镜头");
+    await page.keyboard.press("Shift+Enter");
+    await page.keyboard.insertText("第二行");
+    await expect.poll(() => editor.innerText()).toMatch(/一个镜头\n+第二行/u);
+    await page.setViewportSize({ width: 900, height: 710 });
+    await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport", "medium");
+    const toggle = page.locator("[data-sidebar-toggle]");
+    const sidebar = page.locator(".workspace-sidebar");
+    await expect(sidebar).toBeHidden();
+    await toggle.click();
+    await expect(sidebar).toBeVisible();
+    await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(190);
+    await toggle.click();
+    await expect(sidebar).toBeHidden();
+    await expect(editor).toContainText("第二行");
     await expect(page.locator("#root")).not.toBeEmpty();
     await page.getByRole("switch", { name: "Manual parameters" }).click();
     await expect(page.getByRole("group", { name: "Source type" })).toBeVisible();

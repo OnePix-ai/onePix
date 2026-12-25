@@ -15,6 +15,8 @@ type Dispose = () => void;
 interface PermissionDetails {
   readonly isMainFrame?: boolean;
   readonly requestingUrl?: string;
+  readonly mediaType?: string;
+  readonly mediaTypes?: readonly string[];
 }
 type PermissionCheckHandler = (
   webContents: unknown,
@@ -123,6 +125,13 @@ function retryFailedInstallCleanup(session: SessionPolicyAdapter): void {
   }
 }
 
+function trustedMicrophone(origin: string, details: PermissionDetails | undefined, request: boolean):boolean {
+  if (origin !== trustedAppOrigin || details?.isMainFrame !== true ||
+      !isTrustedAppDocumentUrl(details.requestingUrl ?? "")) return false;
+  return request ? details.mediaTypes?.length === 1 && details.mediaTypes[0] === "audio"
+    : details.mediaType === "audio";
+}
+
 function isTrustedFullscreenRequest(
   permission: string,
   requestingOrigin: string,
@@ -168,12 +177,14 @@ export function installSessionPolicy(session: SessionPolicyAdapter): Dispose {
 
     session.setPermissionCheckHandler(
       (_webContents, permission, requestingOrigin, details) =>
+        permission === "media" ? trustedMicrophone(requestingOrigin, details, false) :
         isTrustedFullscreenRequest(permission, requestingOrigin, details),
     );
     cleanupActions.unshift(() => session.setPermissionCheckHandler(null));
 
     session.setPermissionRequestHandler(
       (_webContents, permission, callback, details) => callback(
+        permission === "media" ? trustedMicrophone(trustedAppOrigin, details, true) :
         isTrustedFullscreenRequest(permission, trustedAppOrigin, details),
       ),
     );

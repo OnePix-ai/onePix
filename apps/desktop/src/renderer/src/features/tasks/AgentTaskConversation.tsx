@@ -1,10 +1,12 @@
 import type { CapturedVideoFrame } from "../media/VideoPlayer.js";
 import { DraftImageTray, SentMessageImages, pasteMessageImages, uploadMessageImages, makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.js";
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
-import { useComposerSendShortcut } from "./use-composer-send-shortcut.js";
+import { PermissionChoice } from "../settings/ConversationPreferences.js";
+import { ComposerAddMenu } from "./ComposerPopover.js";
+import { TaskComposer } from "./TaskComposer.js";
 import { AgentComposerAttachments } from "./AgentComposerAttachments.js";
 import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
-import { creationAssetReferenceKey, type AssetVersionRefV1 } from "@onepix/domain";
+import { creationAssetReferenceKey, type AssetVersionRefV1, type TaskConversationEventV1 } from "@onepix/domain";
 import { removeTaskSourceAttachments, useMaterialAttachments, useTaskSourceAttachments } from "./task-source-attachments.js";
 import { ResourceActivityCard } from "./ResourceActivityCard.js";
 import {conversationOperations,currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
@@ -13,18 +15,18 @@ import {useTaskConfiguration} from "../../settings/useTaskConfiguration.js";
 import {taskResearchAuthorization} from "./task-research-authorization.js";
 import {creationBudgetExpansion} from "./creation-budget.js";
 import { CreationWork, CreationPreview } from "./CreationWork.js";
-import { CreationIntentSettings, creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
+import "./conversation.css";
+import { useWorkspaceClient } from "../../workspace-client.js";
+import { creationIntentAuthorization, useCreationIntentOptions, validCreationIntentOptions } from "./CreationIntentSettings.js";
 import { ConversationDetails } from "./ConversationDetails.js";
+import { ConversationTraceButton, ConversationMetrics, TurnActions, useConversationTrace } from "./ConversationTrace.js";
 import { ConversationSentTime, ConversationElapsed, useConversationClock } from "./ConversationMessageMeta.js";
 import { taskConversationTiming } from "./task-conversation-timing.js";
-import { requiresConversationDefaults } from "./creation-defaults.js";
+import { localCompositionScope, requiresConversationDefaults } from "./creation-defaults.js";
 import type { AgentModelOverrides } from "@onepix/agent-contracts";
 import type { AgentPlanSummaryV1, TaskSessionDetailViewV1 } from "@onepix/contracts";
-import {currentTaskComposition, isConversationRecoveryRequest, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
+import {creationDirection, currentTaskComposition, isConversationRecoveryRequest, isCreationResourceMaintenance, type ManagedReference, type ResourceActivity, type TaskAgentCompositionV1 } from "@onepix/domain";
 import {
-  LoaderCircle,
-  Play,
-  Square,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
@@ -70,9 +72,11 @@ const emptyModelAvailability = { available: true as const, capability_catalog: [
 export function AgentTaskConversation({
   api,
   detail,
+  traceHost,
   operation,
   run,
   streamingReply,
+  progress,
   utilityReady,onOpenTaskSession,onOpenResource,
   onFileReferenceTargetChange,
   incomingVideoFeedback,onVideoFeedbackAccepted,
@@ -80,12 +84,14 @@ export function AgentTaskConversation({
 }: {
   readonly api: OnePixApi;
   readonly detail: TaskSessionDetailViewV1;
+  readonly traceHost?: HTMLElement | null;
   readonly operation?: TaskSessionOperation;
   readonly run: (
     operation: Exclude<TaskSessionOperation, "loading">,
     invoke: (detail: TaskSessionDetailViewV1) => Promise<TaskSessionDetailViewV1>,
   ) => Promise<TaskSessionDetailViewV1 | undefined>;
   readonly streamingReply?: TaskSessionStreamingReply;
+  readonly progress?: readonly TaskConversationEventV1[];
   readonly utilityReady: boolean;
   readonly workflowCatalogRevision?: number;
   readonly onOpenTaskSession?:((id:string)=>void)|undefined;
@@ -94,7 +100,7 @@ export function AgentTaskConversation({
   readonly onVideoFeedbackAccepted?: (()=>void) | undefined;
   readonly onFileReferenceTargetChange?:((target:TaskFileReferenceTarget|undefined)=>void)|undefined;
 }): React.JSX.Element {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [message, setMessage] = useState("");
   const [imageDrafts,setImageDrafts]=useState<DraftMessageImage[]>([]);
   useEffect(()=>setImageDrafts([]),[detail.task_session_id]);
@@ -167,18 +173,39 @@ export function AgentTaskConversation({
     stopUpload():void;
   } | undefined>(undefined);
   const [selectedSkillsValid, setSelectedSkillsValid] = useState(true);
-  const timelineRef = useRef<HTMLDivElement>(null);
+  const [timeline, setTimeline] = useState<HTMLDivElement | null>(null);
   const followLatest = useRef(true);
   const timelineTaskSessionId = useRef(detail.task_session_id);
   const agent = useAgentSession(api.agent, utilityReady, {
     availabilityRevision: workflowCatalogRevision,
     recoverExistingSession: false,
   });
-  const operations = useMemo(() => conversationOperations(detail.conversation), [detail.conversation]);
-  const turns = useMemo(() => projectTaskConversation(detail.conversation, detail.recovery_messages), [detail.conversation, detail.recovery_messages]);
+  // Keep transient rows out of revision checks, automatic handoff and mutations.
+  const transcript = useMemo(() => {
+    if (!progress?.length || (detail.phase !== "running" && detail.phase !== "planning")) return detail;
+    const last = detail.conversation.at(-1)?.sequence ?? -1;
+    const extra = progress.filter(row=>row.task_session_id === detail.task_session_id && row.sequence > last);
+    return extra.length ? {...detail,conversation:[...detail.conversation,...extra]} : detail;
+  },[detail,progress]);
+  const operations = useMemo(() => conversationOperations(transcript.conversation,true), [transcript.conversation]);
+  const client = useWorkspaceClient();
+  const Chat = client.chat;
+  const trace = useConversationTrace(transcript, api.history);
+  const turns = useMemo(() => {
+    try {
+      const events = client.messages(transcript.conversation.map(event => ({
+        id: event.event_id, index: event.sequence, event,
+      }))).map(row => row.event);
+      return projectTaskConversation(events, detail.recovery_messages);
+    } catch {
+      // Recovery controls must remain visible if a plugin cannot project a page.
+      return projectTaskConversation(transcript.conversation, detail.recovery_messages);
+    }
+  }, [client, transcript.conversation, detail.recovery_messages]);
   const seriesQueue = detail.creation_series_queue ?? [];
   const queueByEvent = new Map(seriesQueue.map(message => [message.user_event_id, message]));
   const displayedUserEvents = new Set(turns.map(turn => turn.user.eventId));
+  const queuedTurns = seriesQueue.filter(message => !displayedUserEvents.has(message.user_event_id));
   const latestCreationStage = detail.conversation.findLast(event => event.payload.type === "creation.stage")?.payload;
   const series = detail.creation_production?.series;
   const partialSeriesCompletion = series?.current && series.delivery_status === "partial" &&
@@ -289,13 +316,12 @@ export function AgentTaskConversation({
   useEffect(() => { setRevisePlanAfterMessage(false); automaticClaim.current = undefined; pendingIntent.current = undefined; pendingBudget.current=undefined; setRetryAction(undefined); setPendingRecoveryMessage(undefined); }, [detail.task_session_id]);
 
   useLayoutEffect(() => {
-    const timeline = timelineRef.current;
     if (timeline === null) return;
     const taskChanged = timelineTaskSessionId.current !== detail.task_session_id;
     timelineTaskSessionId.current = detail.task_session_id;
     if (taskChanged) followLatest.current = true;
     if (followLatest.current) timeline.scrollTop = timeline.scrollHeight;
-  }, [detail.task_session_id, detail.creation_series_queue, operation, streamingReply?.text, turns]);
+  }, [timeline, detail.task_session_id, detail.creation_series_queue, operation, streamingReply?.text, turns]);
 
   const persistComposition = async (next: TaskAgentCompositionV1): Promise<boolean> => {
     pendingIntent.current = undefined;
@@ -393,8 +419,15 @@ export function AgentTaskConversation({
       return;
     }
     if ((!localEdit && !canSubmit) || text.length === 0) return;
+    const direction = creationDirection(text);
     const management = isCreationResourceMaintenance(text);
-    const needsIntent = detail.creation !== undefined && (localEdit || materialsChanged || requiresFreshIntent || pendingIntent.current !== undefined || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
+    // An older direct session may have no delegated choice. Grant a stricter
+    // workflow before sending, without replacing pending review or recovery.
+    const needsReview = detail.creation?.current_mode === "direct" &&
+      detail.creation.phase === "working" && !review && !canResumeOriginal &&
+      !needsExecutionReconciliation && !stoppedUnknownModel && !management &&
+      (direction.selection === "plan_review" || direction.selection === "interactive");
+    const needsIntent = detail.creation !== undefined && (localEdit || needsReview || materialsChanged || requiresFreshIntent || pendingIntent.current !== undefined || requiresConversationDefaults(detail) || !management && (detail.kind === "manual" || intent.changed ||
       !canRetryUnknownModel && (modelsReconciled && !canResumeConfirmed || detail.creation.phase === "completed" || detail.last_outcome === "failed" ||
         detail.creation.recoverable_status.code === "model_result_unknown")));
     if (detail.creation === undefined && modelsReconciled && effectiveComposition && !await persistComposition(effectiveComposition)) return;
@@ -406,21 +439,24 @@ export function AgentTaskConversation({
         if (pendingIntent.current === undefined) {
           const configuration=taskConfiguration.configuration;
           if(!configuration)throw Error("Invalid task configuration");
-          const base=creationIntentAuthorization(current,intent.value,configuration);
-          const creationAuthorization=localEdit ? {
+          const base=creationIntentAuthorization(current,intent.value,configuration,direction.selection);
+          const creationAuthorization=localEdit || direction.composeOnly ? {
             schema_version:base.schema_version,execution_policy:base.execution_policy,
-            capabilities:["creation.compose" as const],budget:base.budget,
+            ...localCompositionScope(intent.value.materials),budget:base.budget,
           } : base;
           const expansion=creationBudgetExpansion(current,creationAuthorization.budget);
           if(expansion&&pendingBudget.current===undefined)pendingBudget.current={schema_version:1,task_session_id:current.task_session_id,operation_id:newTaskSessionOperationId(),expected_revision:current.creation.aggregate_revision,expected_allowance_version:current.creation_parent_allowance!.version,...expansion};
           if(pendingBudget.current)current=await api.taskSession.creationBudgetExpand(pendingBudget.current);
-          const research=!localEdit&&intent.value.research?await taskResearchAuthorization(api.searchConnectors):undefined;
+          const research=!localEdit&&!direction.offline
+            ? await taskResearchAuthorization(api.searchConnectors,taskConfiguration.snapshot) : undefined;
+          const {execution_selection: _previousSelection,...composition}=effectiveComposition;
+          const delegate = direction.selection==="agent" && base.execution_policy.mode==="direct";
           pendingIntent.current = {
           schema_version: 1, task_session_id: current.task_session_id,
           expected_revision: current.creation!.aggregate_revision, document_revision: current.creation!.document_revision,
           expected_metadata_revision: current.revision, operation_id: newTaskSessionOperationId(), message: text,
           ...(images.length?{images}:{}),
-          agent_composition: effectiveComposition, creation_authorization: creationAuthorization,
+          agent_composition: {...composition,...(delegate?{execution_selection:"agent" as const}:{})}, creation_authorization: creationAuthorization,
           ...(research ? {research_authorization: research} : {}),
         };
         }
@@ -574,7 +610,6 @@ export function AgentTaskConversation({
       task_session_id: detail.task_session_id,
     })).then(result => { if (result) setRevisePlanAfterMessage(true); });
   };
-  const sendShortcut = useComposerSendShortcut(() => { void send(); }, canStart);
   const actionLabel = t(active && !canContinueAdopted
     ? sendingConversationOnly ? "agent.action.stop" : "taskSession.action.cancel"
     : conversationOnly ? "taskSession.action.send" : "agent.action.start");
@@ -582,6 +617,8 @@ export function AgentTaskConversation({
 
   return (
     <section className="task-session-conversation" aria-label={t("agent.conversation.label")}>
+      <ConversationTraceButton key={detail.task_session_id} trace={trace} host={traceHost} />
+      <Chat.Shell sessionId={detail.task_session_id} transcript={
       <div
         aria-live="polite"
         className="task-session-timeline"
@@ -590,9 +627,10 @@ export function AgentTaskConversation({
           followLatest.current =
             timeline.scrollHeight - timeline.clientHeight - timeline.scrollTop <= 48;
         }}
-        ref={timelineRef}
+        ref={setTimeline}
         role="log"
       >
+        <Chat.Rows sessionId={detail.task_session_id} keys={[...turns.map(turn => turn.key), ...queuedTurns.map(message => message.operation_id)]}>
         {turns.map((turn, index) => {
           const latest = index === turns.length - 1;
           const queuedMessage = turn.user.eventId === undefined ? undefined : queueByEvent.get(turn.user.eventId);
@@ -606,13 +644,16 @@ export function AgentTaskConversation({
             const group = operations.get(item.event_id);
             return !group || group.first.event_id === item.event_id;
           });
+          const tail = turn.items.at(-1);
+          const activeStep = latest && active && tail?.payload.type === "creation.stage" && tail.payload.status === "running"
+            ? tail.event_id : undefined;
           const showAssistant = visibleItems.some(item=>item.payload.type==="creation.stage" || item.payload.type==="resource.activity") || turn.activities.length > 0 || turn.reply !== undefined ||
             turn.failure !== undefined || otherNotices.length > 0 || transientReply !== undefined ||
             (latest && active);
           return (
-            <div className="task-session-turn" key={turn.key}>
+            <div className="task-session-turn" key={turn.key} data-row-key={turn.key}>
               {turn.continued?null:<article className="agent-message agent-message--user">
-                <div className="agent-message-bubble"><p>{turn.user.message}</p>{turn.user.images?.length?<SentMessageImages items={turn.user.images} session={detail.task_session_id} project={api.project}/>:null}</div>
+                <Chat.User text={turn.user.message}>{turn.user.images?.length?<SentMessageImages items={turn.user.images} session={detail.task_session_id} project={api.project}/>:null}</Chat.User>
                 <ConversationSentTime timestamp={turn.user.timestamp}/>
                 {queuedMessage && queuedMessage.status !== "queued" && <SeriesQueueStatus status={queuedMessage.status} />}
               </article>}
@@ -621,15 +662,32 @@ export function AgentTaskConversation({
                   <div className="agent-message-bubble task-session-assistant-bubble">
                     <TurnElapsed turn={turn} active={latest&&active} complete={detail.conversation_next_cursor===undefined}/>
                     {turn.items.some(item=>item.creation)?null:<TurnProcessDisclosure activities={turn.activities} live={latest && active} />}
-                    {visibleItems.map(first=>{
+                    {historyRows(visibleItems, operations).map(first=>{
+                      if (Array.isArray(first)) {
+                        const following = latest && active && first.at(-1) === visibleItems.at(-1);
+                        return (
+                        <Chat.Disclosure key={first[0]!.event_id} className="conversation-work-steps" state={following ? "ongoing" : "idle"}
+                          running={following}
+                          title={first.length===1 ? t("taskSession.process.single") : t("taskSession.process.summary",{count:first.length})}>
+                          {first.map(original=>{
+                            const group = operations.get(original.event_id), item = group?.current ?? original;
+                            if (item.payload.type!=="creation.stage") return null;
+                            const live = activeStep === item.event_id;
+                            return <CreationStageCard key={original.event_id} payload={item.payload} stage={item.creation?.stage}
+                              revision={item.creation?.document_revision} attempts={group?.events}
+                              historical={!live} liveStep={live} compact/>;
+                          })}
+                        </Chat.Disclosure>
+                        );
+                      }
                       const group=operations.get(first.event_id),item=group?.current??first;
                       const payload=item.payload;
                       if(payload.type==="resource.activity")return <div key={first.event_id}>{payload.activities.map(activity=><ResourceActivityCard key={`${activity.operation_id}:${JSON.stringify(activity.reference)}`} activity={activity} onOpen={onOpenResource} onRestore={restoreResource} busy={composerBusy}/>)}<OperationAttempts events={group?.events}/></div>;
-                      if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><AssistantMarkdown>{payload.message}</AssistantMarkdown>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision} onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} saveVideo={detail.runs.some(run=>run.artifact_available&&run.task_id===ref.task_id)?savePreview:undefined}/>)}</div>;
+                      if(payload.type==="assistant.reply")return <div className="task-session-assistant-reply" key={item.event_id}><Chat.Reply text={payload.message} locale={locale} protectedContent={<AssistantMarkdown>{payload.message}</AssistantMarkdown>}/>{payload.previews?.map(ref=><CreationPreview key={ref.id+ref.digest} api={api.taskSession} detail={detail} artifact={ref} documentRevision={item.creation?.document_revision} onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} saveVideo={detail.runs.some(run=>run.artifact_available&&run.task_id===ref.task_id)?savePreview:undefined}/>)}</div>;
                       if(payload.type==="creation.stage") {
                         // The host confirmed that this exact composition stopped after its last journal checkpoint.
                         const interrupted = payload.status === "running" && item.event_id === interruptedCompositionStage?.event_id;
-                        return <CreationStageCard key={first.event_id} attempts={group?.events} payload={interrupted ? {...payload, status:"yielded", label:"Creation paused"} : payload} stage={item.creation?.stage} revision={item.creation?.document_revision} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
+                        return <CreationStageCard key={first.event_id} attempts={group?.events} payload={interrupted ? {...payload, status:"yielded", label:"Creation paused"} : payload} stage={item.creation?.stage} revision={item.creation?.document_revision} historical={activeStep!==item.event_id} partialSeriesAudio={item.event_id===partialSeriesCompletion}/>;
                       }
                       if(item.creation&&payload.type==="process.activity")return <TurnProcessDisclosure key={item.event_id} activities={[{kind:payload.kind,status:payload.status,itemCount:payload.item_count}]} live={latest&&active}/>;
                       return null;
@@ -638,7 +696,7 @@ export function AgentTaskConversation({
                       <div className={`task-session-streaming-reply${turn.failure === undefined
                         ? ""
                         : " task-session-streaming-reply--incomplete"}`}>
-                        <AssistantMarkdown>{transientReply.text}</AssistantMarkdown>
+                        <Chat.Reply text={transientReply.text} locale={locale} streaming protectedContent={<AssistantMarkdown>{transientReply.text}</AssistantMarkdown>} />
                         {turn.failure === undefined ? null : (
                           <small>{t("taskSession.reply.incomplete")}</small>
                         )}
@@ -651,9 +709,9 @@ export function AgentTaskConversation({
                         {notice.code === undefined ? null : <> (<code>{notice.code}</code>)</>}
                       </p>
                     ))}
-                    {latest && active ? (
+                    {latest && active && (!activeStep || operation === "cancelling") ? (
                       <p className="task-session-operation" role="status">
-                        <LoaderCircle aria-hidden="true" className="spin" size={16} />
+                        <Chat.Indicator state="ongoing" size={16} />
                         {t(`taskSession.operation.${operationStatus}`)}
                       </p>
                     ) : null}
@@ -667,6 +725,7 @@ export function AgentTaskConversation({
                         plan={detail.plan}
                       />
                     )}
+                    <TurnActions turn={turn} session={detail.task_session_id}/>
                   </div>
                 </article>
               )}
@@ -674,27 +733,32 @@ export function AgentTaskConversation({
             </div>
           );
         })}
-        {seriesQueue.filter(message => !displayedUserEvents.has(message.user_event_id)).map(message => (
-          <div className="task-session-turn" key={message.operation_id}>
+        {queuedTurns.map(message => (
+          <div className="task-session-turn" key={message.operation_id} data-row-key={message.operation_id}>
             <article className="agent-message agent-message--user">
-              <div className="agent-message-bubble">
-                <p>{message.message}</p>
+              <Chat.User text={message.message}>
                 {message.images?.length ? <SentMessageImages items={message.images} session={detail.task_session_id} project={api.project}/> : null}
-              </div>
+              </Chat.User>
               <ConversationSentTime timestamp={message.timestamp}/>
               <SeriesQueueStatus status={message.status} disabled={queueCancelDisabled} onCancel={() => cancelQueuedMessage(message)} />
             </article>
           </div>
         ))}
+        </Chat.Rows>
         {detail.creation_readiness?.status==="resource_preparation_pending"?<p role="status">{t("taskSession.resourcePreparationPending")}</p>:null}
         {imageOutcome ? <p role="status" className="quiet-text">{imageOutcome.asset
           ? t("taskSession.imageOutcomeUnconfirmedAsset", {name:imageOutcome.asset.name, angle:t(`creation.production.view.${imageOutcome.asset.angle}`)})
           : t("taskSession.imageOutcomeUnconfirmed")}</p> : null}
         {imageOutcome && checkedImageTask === imageOutcome.task_id ? <p role="status" className="quiet-text">{t("taskSession.imageOutcomeChecked")}</p> : null}
         {canResumeConfirmed ? <p role="status">{t("taskSession.confirmedResume")}</p> : null}
-        {canResumeLocalComposition ? <p role="status">{t("taskSession.localCompositionResume")}</p> : null}
+        {canResumeLocalComposition ? <div className="inline-status">
+          <p role="status">{t("taskSession.localCompositionResume")}</p>
+          <button type="button" className="secondary-button" disabled={!utilityReady || savingComposition || operation !== undefined}
+            onClick={cancel}>{t("taskSession.action.cancel")}</button>
+        </div> : null}
         <CreationWork onCaptureFeedback={api.project?.importMessageImage?captureFeedback:undefined} continueBusy={canResumeOriginal ? savingComposition || operation !== undefined : settingsBusy} onContinue={()=>{void continueCreation();}} continueLabel={continueChecksImage?t("creation.work.checkImageOutcome"):undefined} continueDisabled={continueDisabled} onOpenTaskSession={onOpenTaskSession} workspace={api.project} api={api.taskSession} detail={detail} busy={settingsBusy} reviewBusy={composerBusy || (review !== undefined && !matchingReview)} apply={creationApply} onFeedback={text => {pendingIntent.current = undefined; setMessage(text);}}/>
       </div>
+      }>
       {detail.plan === undefined || linkedPlanTurn !== undefined ? null : (
         <TaskSessionPlanReview
           busy={operation !== undefined}
@@ -705,91 +769,102 @@ export function AgentTaskConversation({
           plan={detail.plan}
         />
       )}
-      <div className="agent-composer task-session-composer" role="group" aria-label={t("agent.composer.label")}>
-        <div className="agent-composer__body">
-          <DraftImageTray items={imageDrafts} disabled={composerBusy && !canSendConversationOnly} onRemove={index=>{pendingIntent.current=undefined;setImageDrafts(values=>values.filter((_,i)=>i!==index));}}/>
-          {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
-          {showLocalEdit && <button className="secondary-button" type="button"
-            disabled={!canEditLocal || !message.trim()} onClick={()=>void send(message.trim(),true,true)}>
-            {t("taskSession.editLocalOnly")}
-          </button>}
-          {conversationOnly ? <p className="quiet-text" role="status">{t("taskSession.conversationOnly")}</p> : <>
-            {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
-            {needsExecutionReconciliation && !canResumeLocalComposition ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
-            {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}
-            {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
+        <TaskComposer
+          className="task-session-composer"
+          label={t("taskSession.message.label")}
+          disabled={composerBusy && !canRecover && !canContinueAdopted && !canSendConversationOnly}
+          id="task-session-message"
+          onChange={text => {pendingIntent.current = undefined; pendingBudget.current=undefined; setMessage(text);}}
+          onPaste={event=>{if((!composerBusy||canSendConversationOnly)&&api.project?.importMessageImage)pasteMessageImages(event,files=>{pendingIntent.current=undefined;setImageDrafts(values=>[...values,...files].slice(0,8));});}}
+          canSend={canStart}
+          actionLabel={actionLabel}
+          running={active && !canContinueAdopted}
+          onSend={() => void send()}
+          {...(operation !== "loading" && operation !== "cancelling" ? {onStop:cancel} : {})}
+          placeholder={t("taskSession.message.placeholder")}
+          value={message}
+          header={<>
+            <DraftImageTray items={imageDrafts} disabled={composerBusy && !canSendConversationOnly} onRemove={index=>{pendingIntent.current=undefined;setImageDrafts(values=>values.filter((_,i)=>i!==index));}}/>
+            {detail.planning_failure&&!composerBusy?<p className="quiet-text" role="status">{(detail.planning_failure.error.diagnostic ? agentDiagnosticFailureLabel(detail.planning_failure.error,t) : undefined) ?? t("taskSession.notice.planning_failed")}</p>:null}
+            {showLocalEdit && <button className="secondary-button" type="button"
+              disabled={!canEditLocal || !message.trim()} onClick={()=>void send(message.trim(),true,true)}>
+              {t("taskSession.editLocalOnly")}
+            </button>}
+            {conversationOnly ? <p className="quiet-text" role="status">{t("taskSession.conversationOnly")}</p> : <>
+              {(conversationRecovery||pendingRecoveryMessage)&&(!composerBusy||canRecover)?<p className="quiet-text" role="status">{t("taskSession.operationRecovery.conversation")}</p>:null}
+              {needsExecutionReconciliation && !canResumeLocalComposition ? <p className="quiet-text" role="status">{t("taskSession.intentReconciliationRequired")}</p> : detail.creation_intent_required ? <p className="quiet-text" role="status">{t("taskSession.intentRequired")}</p> : null}
+              {detail.phase !== "running" && detail.phase !== "planning" && detail.creation?.recoverable_status.code === "model_result_unknown" ? <p className="quiet-text" role="status">{t(canRetryUnknownModel?"taskSession.modelUnknownRetry":"taskSession.modelUnknown")}</p> : null}
+              {revisePlanAfterMessage ? <p role="status">{t("taskSession.planRevisionRequested")}</p> : null}
+            </>}
           </>}
-          <label className="field-label" htmlFor="task-session-message">
-            <textarea
-              aria-label={t("taskSession.message.label")}
-              disabled={composerBusy && !canRecover && !canContinueAdopted && !canSendConversationOnly}
-              id="task-session-message"
-              onChange={(event) => {pendingIntent.current = undefined; pendingBudget.current=undefined; setMessage(event.currentTarget.value);}}
-              onPaste={event=>{if((!composerBusy||canSendConversationOnly)&&api.project?.importMessageImage)pasteMessageImages(event,files=>{pendingIntent.current=undefined;setImageDrafts(values=>[...values,...files].slice(0,8));});}}
-              {...sendShortcut}
-              placeholder={t("taskSession.message.placeholder")}
-              rows={4}
-              value={message}
-            />
-          </label>
-          <AgentComposerAttachments items={[...attachments.items,...materialItems]} disabled={settingsBusy || importingContext}
-            onRemove={ids => {
-              if (materialItems.some(item => ids.includes(item.id))) {
-                updateMaterials(intent.value.materials.filter(ref => !ids.includes(creationAssetReferenceKey(ref))));
-                return;
-              }
-              if (!resolvedComposition) return;
-              const files = resolvedComposition.file_references;
-              void persistComposition({
-                ...resolvedComposition,
-                source_selections: removeTaskSourceAttachments(sourceSelections, ids),
-                ...(files ? { file_references: files.filter(reference => !ids.includes(reference.id)) } : {}),
-              });
-            }} />
-          {resolvedComposition || conversationOnly ? null : <p className="inline-status" role="status">旧上下文已保留。请重新选择或导入知识与技能参考后继续。</p>}
-          {availability === undefined ? null : (
-            <AgentModelSettings
-              providers={api.providers}
-              onPlanningVerified={agent.refreshAvailability}
-              availability={availability}
-              disabled={settingsBusy || currentAvailability === undefined}
-              pinned={pinnedModels}
-              onChange={(next) => void persistComposition({
-                ...composition,
-                ...(next === undefined ? { model_overrides: undefined } : { model_overrides: next }),
-              })}
-              {...(modelOverrides === undefined ? {} : { modelOverrides })}
-            />
-          )}
-        </div>
-        <div className="agent-planning-actions">
-          <div className="agent-composer-toolbar">
-            {detail.creation?<CreationIntentSettings value={intent.value} disabled={settingsBusy} onChange={next=>{pendingIntent.current=undefined;pendingBudget.current=undefined;intent.update(next);}}/>:null}
-            {detail.creation && <AgentMaterialPicker api={api} currentProject={detail.project_id} selected={intent.value.materials}
-              disabled={settingsBusy || conversationOnly} onChange={updateMaterials}/>}
-            <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={sourceSelections} disabled={settingsBusy} onChange={selected=>{void persistComposition(buildTaskComposition(selected,storedModelOverrides,resolvedComposition?.file_references));}} onValidityChange={setSelectedSkillsValid}
-              onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
-              fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");}}:undefined}/>
-
+          attachments={<>
+            <AgentComposerAttachments items={[...attachments.items,...materialItems]} disabled={settingsBusy || importingContext}
+              onRemove={ids => {
+                if (materialItems.some(item => ids.includes(item.id))) {
+                  updateMaterials(intent.value.materials.filter(ref => !ids.includes(creationAssetReferenceKey(ref))));
+                  return;
+                }
+                if (!resolvedComposition) return;
+                const files = resolvedComposition.file_references;
+                void persistComposition({
+                  ...resolvedComposition,
+                  source_selections: removeTaskSourceAttachments(sourceSelections, ids),
+                  ...(files ? { file_references: files.filter(reference => !ids.includes(reference.id)) } : {}),
+                });
+              }} />
+          </>}
+          footer={<>
+            {resolvedComposition || conversationOnly ? null : <p className="inline-status" role="status">旧上下文已保留。请重新选择或导入知识与技能参考后继续。</p>}
+          </>}
+        >
+          <div className="agent-composer-toolbar agent-composer-toolbar--compact">
+            <ComposerAddMenu disabled={settingsBusy}>
+              {detail.creation && <AgentMaterialPicker api={api} currentProject={detail.project_id} selected={intent.value.materials}
+                disabled={settingsBusy || conversationOnly} onChange={updateMaterials}/>}
+              <TaskSourceControls api={api.taskResources} target={{kind:"task",task_session_id:detail.task_session_id}} selected={sourceSelections} disabled={settingsBusy} onChange={selected=>{void persistComposition({...resolvedComposition,...buildTaskComposition(selected,storedModelOverrides,resolvedComposition?.file_references)});}} onValidityChange={setSelectedSkillsValid}
+                onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
+                fileContext={api.project?{api:api.project,scope:detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"},taskSessionId:detail.task_session_id,references:resolvedComposition?.file_references??[],onAdd:async reference=>{const current=fileReceiver.current.composition;if(!current)throw Error("agent_file_composition_unavailable");const scope=detail.project_id?{kind:"project",project_id:detail.project_id}:{kind:"global"};if(JSON.stringify(reference.scope)!==JSON.stringify(scope))throw Error("agent_file_scope_mismatch");if(!await fileReceiver.current.persist({...current,file_references:appendAgentFileReference(current.file_references??[],reference)}))throw Error("agent_file_reference_not_saved");}}:undefined}/>
+            </ComposerAddMenu>
+            {resolvedComposition && <PermissionChoice value={resolvedComposition.permission_mode ?? "workspace-write"}
+              disabled={settingsBusy} onChange={permission_mode => void persistComposition({...resolvedComposition,permission_mode})}/>}
+            {availability === undefined ? null : (
+              <AgentModelSettings compact
+                providers={api.providers}
+                onPlanningVerified={agent.refreshAvailability}
+                availability={availability}
+                disabled={settingsBusy || currentAvailability === undefined}
+                pinned={pinnedModels}
+                onChange={(next) => void persistComposition({
+                  ...composition,
+                  ...(next === undefined ? { model_overrides: undefined } : { model_overrides: next }),
+                })}
+                {...(modelOverrides === undefined ? {} : { modelOverrides })}
+              />
+            )}
           </div>
-          <button
-            aria-label={actionLabel}
-            className={`agent-run-control ${active && !canContinueAdopted
-              ? "icon-button icon-button--danger"
-              : "action-button"}`}
-            disabled={active && !canContinueAdopted ? operation === "loading" || operation === "cancelling" : !canStart}
-            onClick={() => active && !canContinueAdopted ? cancel() : void send()}
-            title={actionLabel}
-            type="button"
-          >
-            {active && !canContinueAdopted
-              ? <Square aria-hidden="true" size={15} />
-              : <Play aria-hidden="true" fill="currentColor" size={15} />}
-          </button>
-        </div>
-      </div>
+        </TaskComposer>
+        <ConversationMetrics trace={trace}/>
+      </Chat.Shell>
     </section>
   );
+}
+
+/** Group only contiguous routine steps. Do not move
+ * previews, replies, planning decisions, unresolved work or error receipts. */
+function historyRows(items: TaskConversationEventV1[], operations: ReturnType<typeof conversationOperations>) {
+  const rows:(TaskConversationEventV1 | TaskConversationEventV1[])[]=[];
+  for (const first of items) {
+    const current=operations.get(first.event_id)?.current ?? first;
+    const {payload}=current;
+    if (payload.type==="creation.stage" && !payload.review && !payload.summary?.disposition &&
+        (payload.status==="running" || payload.status==="completed") &&
+        /^(?:Model |Action |Context compaction )/u.test(payload.label)) {
+      const prior=rows.at(-1);
+      if (Array.isArray(prior)) prior.push(first);
+      else rows.push([first]);
+    } else rows.push(first);
+  }
+  return rows;
 }
 
 function SeriesQueueStatus({status, disabled, onCancel}: {status: SeriesQueueMessage["status"]; disabled?: boolean; onCancel?: () => void}): React.JSX.Element {
@@ -817,10 +892,11 @@ function TurnProcessDisclosure({
   readonly live: boolean;
 }): React.JSX.Element | null {
   const { t } = useI18n();
+  const { Disclosure } = useWorkspaceClient().chat;
   if (activities.length === 0) return null;
   return (
-    <details className="task-session-process" open={live || undefined}>
-      <summary>{t("taskSession.process.summary", { count: activities.length })}</summary>
+    <Disclosure className="task-session-process" running={live} title={activities.length===1?t("taskSession.process.single"):t("taskSession.process.summary", { count: activities.length })}
+      state={activities.some(activity => activity.status === "failed") ? "error" : live ? "ongoing" : "done"}>
       <ul>
         {activities.map((activity) => (
           <li key={activity.kind}>
@@ -830,7 +906,7 @@ function TurnProcessDisclosure({
           </li>
         ))}
       </ul>
-    </details>
+    </Disclosure>
   );
 }
 

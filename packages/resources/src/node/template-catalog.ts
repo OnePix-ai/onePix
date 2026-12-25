@@ -9,6 +9,7 @@ import { ImmutableTemplateBundleLoader } from "./bundle-loader.js";
 const bundleIdPattern = /^onepix\.[1-9][0-9]*x[1-9][0-9]*\.[a-z0-9]+(?:-[a-z0-9]+)*$/u;
 const semanticVersionPattern = /^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?$/u;
 const sha256Pattern = /^[a-f0-9]{64}$/u;
+const catalogBatchSize = 3;
 
 export interface ImmutableTemplateCatalogEntry {
   readonly agentMetadata: TemplateBundleManifestV1["agentMetadata"];
@@ -206,18 +207,28 @@ export class ImmutableTemplateCatalog {
     const identities = new Set<string>();
     const digests = new Set<string>();
     const entries: ImmutableTemplateCatalogEntry[] = [];
-    for (const locator of locators.sort(compareLocators)) {
+    locators.sort(compareLocators);
+    for (let offset = 0; offset < locators.length; offset += catalogBatchSize) {
       checkAbort(signal);
-      const bundle = await this.#loader.load(locator.id, locator.version, locator.digest, signal);
-      const manifest = bundle.manifest;
-      const identity = `${manifest.id}\u0000${manifest.version}`;
-      if (identities.has(identity) || digests.has(manifest.digest)) {
-        throw catalogError();
+      // Join every admitted read before reporting an error. Keep only summaries
+      // while waiting for siblings, never the full media bytes of a whole batch.
+      const results = await Promise.allSettled(locators.slice(offset, offset + catalogBatchSize).map(async locator => {
+        const bundle = await this.#loader.load(locator.id, locator.version, locator.digest, signal);
+        return toCatalogEntry(bundle.manifest);
+      }));
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
+        const entry = result.value;
+        const identity = `${entry.id}\u0000${entry.version}`;
+        if (identities.has(identity) || digests.has(entry.digest)) {
+          throw catalogError();
+        }
+        identities.add(identity);
+        digests.add(entry.digest);
+        entries.push(entry);
       }
-      identities.add(identity);
-      digests.add(manifest.digest);
-      entries.push(toCatalogEntry(manifest));
     }
+    checkAbort(signal);
     return Object.freeze(entries);
   }
 }

@@ -575,7 +575,7 @@ export function QuickCreateForm({
           })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
-          label={`${t("tasks.script")} provider`}
+          label={t("tasks.scriptProvider")}
           onChange={setTextSelection}
           value={textSelection}
         />

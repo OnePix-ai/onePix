@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { cp, mkdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { expect, it as originalIt, vi } from "vitest";
 import { installCleanupNativeEvidence, runCleanupOwnerOperation } from "../../../../tests/support/configuration-cleanup-native-evidence.js";
@@ -183,7 +183,12 @@ it("keeps other packaged skill refs when a skill's examples change", async () =>
   const skillRefs = async (source: typeof inventory) => (await source.headers())
     .map(({ metadata }) => metadata.ref).filter(ref => ref.kind === "skill");
   const before = await skillRefs(inventory), after = await skillRefs(edited);
-  expect(before.find(ref => ref.id === "short-drama")?.digest).toBe("c05aae78c406429268e077d7b5f0259c3ca49da5d79eeaa22c25bdd117906fb5");
+  // The long-episode and native-audio guidance changed this source independently of FFmpeg examples.
+  const shortDrama = before.find(ref => ref.id === "short-drama")!;
+  const skill = skillResourceBodySchema.parse((await inventory.read(shortDrama))!.content.body);
+  expect(skill.markdown).toBe(await readFile(join(resourcesRoot, "skills", "short-drama", "SKILL.md"), "utf8"));
+  expect(skill.resource_dependencies).toEqual([]);
+  expect(shortDrama.digest).toBe("c68c24b03b96801c2f5c3f9086777cb18ceeb5387639be65c38ed758c2e09cac");
   expect(after.filter(ref => ref.id !== "ffmpeg")).toEqual(before.filter(ref => ref.id !== "ffmpeg"));
   expect(after.find(ref => ref.id === "ffmpeg")).not.toEqual(before.find(ref => ref.id === "ffmpeg"));
 });

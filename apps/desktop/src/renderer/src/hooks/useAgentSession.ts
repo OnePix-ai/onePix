@@ -94,9 +94,11 @@ export function useAgentSession(
   const pendingImport = useRef<string | undefined>(undefined);
   const pendingPlan = useRef<{ operation_id: string; input: string } | undefined>(undefined);
   const [availableDocuments, setAvailableDocuments] = useState<readonly AgentDocumentViewV1[]>([]);
-  const readCurrent = useCallback(async () => {
+  const readCurrent = useCallback(async (stillCurrent?: () => boolean) => {
     const current = await api.current(planning ? { planning } : undefined);
-    if (!mounted.current || planningKeyRef.current !== planningKey) throw Error("planning_scope_changed");
+    if (!mounted.current || planningKeyRef.current !== planningKey || stillCurrent?.() === false) {
+      throw Error("planning_scope_changed");
+    }
     hostRecovery.current = current.planning_recovery;
     setHostOwnerIdentity(current.planning_recovery?.owner.owner_id);
     const originalImport = current.planning_recovery?.imports.find(item => item.operation_id === pendingImport.current);
@@ -269,7 +271,7 @@ export function useAgentSession(
       dispose = api.subscribe((event) => {
         if (planning) {
           const generation = operationGeneration.current;
-          void readCurrent().then(current => {
+          void readCurrent(() => generation === operationGeneration.current).then(current => {
             if (!mounted.current || generation !== operationGeneration.current) return;
             setAvailability(current.availability);
             commitSession(current.session ?? undefined);
@@ -290,7 +292,7 @@ export function useAgentSession(
     }
     const generation = ++operationGeneration.current;
     setOperation("loading");
-    void readCurrent().then(
+    void readCurrent(() => generation === operationGeneration.current).then(
       (current) => {
         if (!mounted.current || generation !== operationGeneration.current) return;
         setAvailability(current.availability);
@@ -330,35 +332,44 @@ export function useAgentSession(
     utilityReady,
   ]);
 
+  const awaitingApproval = operation === undefined && session?.status === "awaiting_approval";
   useEffect(() => {
-    if (operation !== "planning") return;
-    const timer = setInterval(() => {
-      void readCurrent().then((current) => {
-        if (mounted.current) {
+    const planningNow = operation === "planning";
+    if (!utilityReady || (!planningNow && !awaitingApproval)) return;
+    // Status events arrive immediately. Poll only as a fallback. The server
+    // reads attachment leases on current(), so each wait starts *after* the
+    // previous read settles, even across planning -> awaiting approval.
+    const generation = operationGeneration.current;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let delay = 300;
+    const stillCurrent = () => !disposed && generation === operationGeneration.current;
+    async function poll() {
+      if (!stillCurrent()) return;
+      try {
+        const current = await readCurrent(stillCurrent);
+        if (!stillCurrent()) return;
+        if (awaitingApproval) setAvailability(current.availability);
+        if (planningNow || current.session !== null) {
           commitSession(current.session ?? undefined);
           acceptActivitySnapshot(current.activity);
         }
-      }).catch(() => undefined);
-    }, 300);
-    return () => clearInterval(timer);
-  }, [operation, acceptActivitySnapshot, readCurrent, commitSession]);
-
-  useEffect(() => {
-    if (!utilityReady || session?.status !== "awaiting_approval") return;
-    const refresh = (): void => {
-      void readCurrent().then((current) => {
-        if (!mounted.current) return;
-        setAvailability(current.availability);
-        if (current.session !== null) {
-          commitSession(current.session);
-          acceptActivitySnapshot(current.activity);
+      } catch {
+        // A transient read error leaves the last published state intact.
+      } finally {
+        if (stillCurrent()) {
+          if (planningNow) delay = Math.min(3000, delay * 2);
+          timer = setTimeout(() => void poll(), delay);
         }
-      }).catch(() => undefined);
+      }
+    }
+    if (planningNow) timer = setTimeout(() => void poll(), delay);
+    else void poll();
+    return () => {
+      disposed = true;
+      if (timer !== undefined) clearTimeout(timer);
     };
-    refresh();
-    const timer = setInterval(refresh, 300);
-    return () => clearInterval(timer);
-  }, [acceptActivitySnapshot, readCurrent, commitSession, session?.status, utilityReady]);
+  }, [acceptActivitySnapshot, readCurrent, commitSession, operation, awaitingApproval, utilityReady]);
 
   const runSession = useCallback(async (
     nextOperation: Exclude<AgentOperation, "importing" | "loading" | "removing">,

@@ -7,7 +7,7 @@ import {z} from "zod";
 import {documentExtractionRequestSchema,documentExtractionResultSchema,type DocumentExtractionPort,type DocumentExtractionRequest,type DocumentExtractionResult} from "@onepix/application";
 const manifestSchema=z.object({schema_version:z.literal(1),target:z.string(),node_major:z.literal(24),packages:z.array(z.object({name:z.string(),version:z.string(),integrity:z.string().regex(/^sha512-/u)}).strict()).length(5),files:z.array(z.object({path:z.string().regex(/^[a-zA-Z0-9_.-]+(?:\/[a-zA-Z0-9_.-]+)*$/u).refine(value=>!value.split("/").some(part=>part===".."||part===".")),sha256:z.string().regex(/^[a-f0-9]{64}$/u),bytes:z.number().int().positive().max(100*1024*1024)}).strict()).max(1024)}).strict();
 export type DocumentWorkerEvent={event:"launch";thread_id:number}|{event:"exit";thread_id:number;code:number}|{event:"diagnostic";text:string};
-const runtimeRootFiles=new Set(["worker.mjs","pdf.mjs","pdf.worker.mjs","canvas.node","canvas.cjs","mammoth.cjs","xml.cjs"]);
+const runtimeRootFiles=new Set(["worker.mjs", "style-worker.mjs", "pdf.mjs","pdf.worker.mjs","canvas.node","canvas.cjs","mammoth.cjs","xml.cjs"]);
 const runtimeDirectories=new Set(["cmaps","standard_fonts","wasm"]);
 const runtimeAssetPath=/^(?:cmaps\/[A-Za-z0-9_.-]+\.bcmap|cmaps\/LICENSE|standard_fonts\/(?:[A-Za-z0-9_.-]+\.(?:pfb|ttf)|LICENSE_[A-Z_]+)|wasm\/(?:[A-Za-z0-9_.-]+\.(?:wasm|js)|LICENSE_[A-Z0-9_]+))$/u;
 /** Matches the closed shipping tree; setup is part of the original worker deadline. */

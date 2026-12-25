@@ -1,16 +1,54 @@
 import {PNG} from "pngjs";
 import { createRequire } from "node:module";
-import { mkdir, writeFile } from "node:fs/promises";
-import { resolve } from "node:path";
-import { _electron, expect, test } from "@playwright/test";
+import { cp, mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import { _electron, expect, test, type TestInfo } from "@playwright/test";
 import { styleSourceBodySchema, type ResourceRevisionRef } from "@onepix/domain";
 import { observeElectronProcess, onePixElectronArgs } from "../e2e/support/onepix-electron-launch.js";
 import { source as representativeStyle } from "../../packages/resources/test/style-profile-fixture.js";
+import { desktopCreationResourcePolicyKeys } from "../../packages/node-engine/src/internal/utility/resources/creation-access.js";
+import { createDesktopCreationResourceSources } from "../../packages/node-engine/src/internal/utility/resources/sources.js";
+import { prepareOnePixUserDataLayout } from "../../apps/desktop/src/main/onepix-user-data-bootstrap.js";
+
+// Exercise a normal installed workbench. Keep the two real initialization
+// phases separate, as in the desktop host. Each test owns its settings,
+// resource lifecycle, style projections, preview renders and media permissions.
+const cacheNames = ["packaged-resource-cache-v1", `knowledge-index-${desktopCreationResourcePolicyKeys.knowledge}`];
+let seedRoot: string;
+let seed: Awaited<ReturnType<typeof createDesktopCreationResourceSources>>;
+test.beforeAll(async ({}, info) => {
+  await import("../support/configure-record-lease.js");
+  seedRoot = await mkdtemp(join(info.project.outputDir, "workbench-seed-"));
+  const signal = new AbortController().signal;
+  seed = await createDesktopCreationResourceSources({
+    root: seedRoot, resourcesRoot: resolve("resources"), policyKeys: desktopCreationResourcePolicyKeys,
+    now: () => new Date().toISOString(), signal, deferredKnowledgeSignal: signal,
+  });
+});
+test.beforeAll(async () => {
+  await seed.ensureKnowledge();
+  for (const { metadata } of await seed.inventory.headers("knowledge")) {
+    await seed.readiness.assert(metadata.ref);
+  }
+});
+
+async function isolatedProfile(info: TestInfo): Promise<string> {
+  const profile = info.outputPath("isolated-profile");
+  const home = join(profile, "home");
+  await mkdir(home, { recursive: true, mode: 0o700 });
+  const layout = await prepareOnePixUserDataLayout(home);
+  await Promise.all(cacheNames.map(name =>
+    cp(join(seedRoot, name), join(layout.agentRoot, name), {
+      recursive: true,
+      filter: source => !source.endsWith("record-namespace.lock"),
+    }),
+  ));
+  return profile;
+}
 
 test("loads shared Style and Skill settings within the existing narrow and normal regions", async ({}, info) => {
   test.setTimeout(90000);
-  const profile = info.outputPath("isolated-profile");
-  await mkdir(profile, {recursive:true});
+  const profile = await isolatedProfile(info);
   const app = await _electron.launch({
     args: onePixElectronArgs(profile, ["--force-color-profile=srgb", "--lang=en-US"]),
     executablePath: createRequire(import.meta.url)("electron") as string,
@@ -24,7 +62,11 @@ test("loads shared Style and Skill settings within the existing narrow and norma
     await expect.poll(()=>page.evaluate(async()=>{try{await window.onePix.health.get();return true;}catch{return false;}}),{timeout:30000}).toBe(true);
     for(const size of [{width:1280,height:900},{width:860,height:760}]){
       await app.evaluate(({BrowserWindow},value)=>BrowserWindow.getAllWindows()[0]!.setContentSize(value.width,value.height),size);
-      const nav=page.getByRole("navigation",{name:"配置",exact:true});
+      await expect(page.locator("main")).toHaveAttribute("data-layout", size.width === 1280 ? "wide" : "medium");
+      // DSH keeps the full-width footer mounted until its rail transition settles.
+      const nav = page.locator(`.studio-navigation[data-collapsed="${size.width === 860}"]`)
+        .getByRole("navigation", { name: "配置", exact: true });
+      await expect(nav).toBeVisible();
       const baseline=await nav.boundingBox();
       await nav.getByRole("button",{name:"资产",exact:true}).click();
       await page.getByRole("tab",{name:"样式",exact:true}).click();
@@ -41,18 +83,20 @@ test("loads shared Style and Skill settings within the existing narrow and norma
       if(await page.locator(".workspace-drawer-backdrop").isVisible().catch(()=>false))await page.keyboard.press("Escape");
       await nav.getByRole("button",{name:"技能",exact:true}).click();
       await expect(page.getByRole("heading",{name:"技能库",exact:true}).first()).toBeVisible();
-      await expect(page.locator(".library-skill-row").first()).toBeVisible({timeout:30000});
+      const skillRow=page.locator(".skill-table tbody tr").first();
+      await expect(skillRow).toBeVisible({timeout:30000});
       await expect(page.locator("main .library-error")).toHaveCount(0);
-      await page.locator(".library-skill-row .library-row-select").first().click();
+      await skillRow.locator(".library-row-select").click();
       if(await page.getByRole("button",{name:"打开技能"}).isVisible().catch(()=>false))await page.getByRole("button",{name:"打开技能"}).click();
       await expect(page.getByLabel("方法描述")).toBeVisible({timeout:30000});
       const skillFooter=page.locator(".typed-resource-editor .typed-resource-actions");
       await expect(skillFooter).toBeVisible();
       expect(await skillFooter.evaluate(element=>{const outer=element.getBoundingClientRect();return [...element.querySelectorAll("button")].every(button=>{const box=button.getBoundingClientRect();return box.left>=outer.left-1&&box.right<=outer.right+1&&box.height<=40;});})).toBe(true);
-      const geometry=await page.locator(".library-skill-row").first().evaluate(row=>{
+      const geometry=await skillRow.evaluate(row=>{
         const outer=row.getBoundingClientRect();
-        return {outer:{left:outer.left,right:outer.right},children:[...row.querySelectorAll(".library-row-select > *")].map(item=>{const box=item.getBoundingClientRect();return {left:box.left,right:box.right};})};
+        return {outer:{left:outer.left,right:outer.right},children:[...row.querySelectorAll(":scope > td")].map(item=>{const box=item.getBoundingClientRect();return {left:box.left,right:box.right};})};
       });
+      expect(geometry.children).toHaveLength(6);
       expect(geometry.children.every(child=>child.left>=geometry.outer.left-1&&child.right<=geometry.outer.right+1)).toBe(true);
       expect(await nav.boundingBox()).toEqual(baseline);
       await page.screenshot({path:info.outputPath(`${size.width}-skill.png`),fullPage:true});
@@ -63,8 +107,7 @@ test("loads shared Style and Skill settings within the existing narrow and norma
 
 test("loads actual custom Style preview bytes in the existing detail with video controls", async ({}, info) => {
   test.setTimeout(240000);
-  const profile=info.outputPath("isolated-profile");
-  await mkdir(profile,{recursive:true});
+  const profile = await isolatedProfile(info);
   const app=await _electron.launch({args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]),executablePath:createRequire(import.meta.url)("electron") as string,cwd:resolve("."),chromiumSandbox:true,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1"},timeout:30000});
   const observe=observeElectronProcess(app,profile);
   try {
@@ -131,7 +174,7 @@ test("loads actual custom Style preview bytes in the existing detail with video 
 
 test("prepares protected Style from the existing preview action and plays its fresh actual media",async({},info)=>{
  test.setTimeout(240000);
- const profile=info.outputPath("isolated-profile");await mkdir(profile,{recursive:true});
+ const profile = await isolatedProfile(info);
  const launchOptions={args:onePixElectronArgs(profile,["--force-color-profile=srgb","--lang=en-US"]),executablePath:createRequire(import.meta.url)("electron") as string,cwd:resolve("."),chromiumSandbox:true,env:{...process.env,ONEPIX_E2E_TEST_MODE:"1"},timeout:30000};
  await writeFile(info.outputPath("original-launch.json"),JSON.stringify({executable:launchOptions.executablePath,argv:launchOptions.args,cwd:launchOptions.cwd,timeout_ms:launchOptions.timeout,chromiumSandbox:true},null,2));
  const app=await _electron.launch(launchOptions),child=app.process();const observe=observeElectronProcess(app,profile);await writeFile(info.outputPath("original-child.json"),JSON.stringify({pid:child.pid,executable:child.spawnfile,argv:child.spawnargs},null,2));
@@ -170,7 +213,13 @@ test("prepares protected Style from the existing preview action and plays its fr
   const original=await read();expect(original.descriptor!.system_protected).toBe(true);expect(original.descriptor!.status.projection.state).toBe("not_required");
   const nav=page.getByRole("navigation",{name:"配置",exact:true});await nav.getByRole("button",{name:"资产",exact:true}).click();
       await page.getByRole("tab",{name:"样式",exact:true}).click();await page.getByRole("searchbox",{name:"搜索样式"}).fill(original.descriptor!.name);
-  const card=page.locator(".render-style-table tbody tr").filter({hasText:original.descriptor!.name});await expect(card).toBeVisible({timeout:30000});await card.locator(".render-style-name").click();
+  // Layout and brand components share the preset's name prefix.
+  const preset = page.locator(".render-style-table").getByRole("button", {
+    name: `选择${original.descriptor!.name}`, exact: true,
+  });
+  await expect(preset).toBeVisible({ timeout: 30000 });
+  await preset.click();
+  await expect(preset).toHaveAttribute("aria-pressed", "true");
   if(await page.getByRole("button",{name:"打开资产",exact:true}).isVisible().catch(()=>false))await page.getByRole("button",{name:"打开资产",exact:true}).click();
     if(await page.getByRole("button",{name:"展开上下文面板"}).isVisible().catch(()=>false))await page.getByRole("button",{name:"展开上下文面板"}).click();
   const action=page.getByTestId("style-preview-media").getByRole("button",{name:"本地渲染预览",exact:true});await expect(action).toBeEnabled();await action.click();

@@ -1,6 +1,7 @@
 import {taskIdSchema,taskSessionIdSchema} from "@onepix/domain";
 import { parse as parseWithoutDuplicateKeys } from "json-dup-key-validator";
 import { z } from "zod";
+import { voiceRequestSchema } from "@onepix/contracts/settings";
 import {
   cloudDownloadRequestSchema,taskSessionOperationIdSchema,ipcContract,ipcChannels,taskSessionGetRequestSchema, taskSessionCreateAgentRequestSchema,
   taskSessionCreateManualRequestSchema, taskSessionUpdateRequestSchema, taskSessionGenerateRequestSchema,
@@ -22,6 +23,7 @@ export const creationCliSchemas={
   ...creationCliWorkspaceSchemas,
   ...creationCliLibrarySchemas,
   capabilities:page,
+  "voice-input":voiceRequestSchema,
   projects:z.object({schema_version:z.literal(1),search:z.string().trim().min(1).max(160).optional()}).strict(),
   tasks:taskSessionListRequestSchema,
   start:ipcContract[ipcChannels.taskStart].request,

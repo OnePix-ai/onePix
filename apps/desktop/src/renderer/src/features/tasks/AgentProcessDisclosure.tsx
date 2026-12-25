@@ -3,15 +3,8 @@ import type {
   AgentPublicErrorV1,
 } from "@onepix/agent-contracts";
 import type { AgentActivitySnapshotViewV1 } from "@onepix/contracts";
-import {
-  AlertCircle,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  CircleDashed,
-  CircleSlash2,
-  LoaderCircle,
-} from "lucide-react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { useWorkspaceClient } from "../../workspace-client.js";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -35,6 +28,7 @@ export function AgentProcessDisclosure({
   snapshot,
 }: AgentProcessDisclosureProps): React.JSX.Element {
   const { t, locale } = useI18n();
+  const { Button, Indicator } = useWorkspaceClient().chat;
   const regionId = useId();
   const [expanded, setExpanded] = useState(false);
   const sessionId = activitySessionId(snapshot);
@@ -80,7 +74,9 @@ export function AgentProcessDisclosure({
 
   return (
     <section className="agent-process" ref={sectionRef}>
-      <button
+      <Button
+        size="sm"
+        variant="ghost"
         aria-controls={available ? regionId : undefined}
         aria-expanded={available ? expanded : false}
         className="agent-process__toggle"
@@ -92,12 +88,13 @@ export function AgentProcessDisclosure({
         {available && expanded
           ? <ChevronDown aria-hidden="true" size={16} />
           : <ChevronRight aria-hidden="true" size={16} />}
-        <ProcessSummaryIcon
-          activities={activities}
-          recordStatus={snapshot?.record_status}
+        <Indicator
+          state={!available ? "idle" : failedSequence > 0 ? "error" : running ? "ongoing" :
+            activities.some(({ status }) => status === "interrupted") ? "warning" : "done"}
+          size={14}
         />
         <span {...(running ? { role: "status" } : {})}>{summary}</span>
-      </button>
+      </Button>
       {available && expanded ? (
         <div
           aria-label={t("agent.process.details")}
@@ -116,7 +113,7 @@ export function AgentProcessDisclosure({
                   ? { role: "status" }
                   : {})}
               >
-                <ActivityStatusIcon status={activity.status} />
+                <Indicator state={activityTone[activity.status]} size={12} />
                 <span className="agent-process__content">
                   <span className="agent-process__title">
                     {t(activityKindKey(activity.kind))}
@@ -142,44 +139,13 @@ export function AgentProcessDisclosure({
   );
 }
 
-function ProcessSummaryIcon({
-  activities,
-  recordStatus,
-}: {
-  readonly activities: readonly AgentActivityEventV1[];
-  readonly recordStatus: AgentActivitySnapshotViewV1["record_status"] | undefined;
-}): React.JSX.Element {
-  if (recordStatus === undefined || recordStatus === "unavailable") {
-    return <CircleSlash2 aria-hidden="true" size={16} />;
-  }
-  if (recordStatus === "missing" || activities.length === 0) {
-    return <CircleDashed aria-hidden="true" size={16} />;
-  }
-  if (activities.some(({ status }) => status === "failed")) {
-    return <AlertCircle aria-hidden="true" size={16} />;
-  }
-  if (activities.some(({ status }) => status === "running")) {
-    return <LoaderCircle aria-hidden="true" className="spin" size={16} />;
-  }
-  if (activities.some(({ status }) => status === "interrupted")) {
-    return <CircleDashed aria-hidden="true" size={16} />;
-  }
-  return <CheckCircle2 aria-hidden="true" size={16} />;
-}
-
-function ActivityStatusIcon({
-  status,
-}: {
-  readonly status: AgentActivityEventV1["status"];
-}): React.JSX.Element {
-  switch (status) {
-    case "running": return <LoaderCircle aria-hidden="true" className="spin" size={15} />;
-    case "completed": return <CheckCircle2 aria-hidden="true" size={15} />;
-    case "failed": return <AlertCircle aria-hidden="true" size={15} />;
-    case "skipped": return <CircleSlash2 aria-hidden="true" size={15} />;
-    case "interrupted": return <CircleDashed aria-hidden="true" size={15} />;
-  }
-}
+const activityTone = {
+  running: "ongoing",
+  completed: "done",
+  failed: "error",
+  skipped: "idle",
+  interrupted: "warning",
+} as const;
 
 function processSummary(
   activities: readonly AgentActivityEventV1[],

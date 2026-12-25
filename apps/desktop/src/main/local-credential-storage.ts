@@ -90,6 +90,17 @@ export async function openCliCredentialStorage(root: string): Promise<SafeStorag
   }
 }
 
+/** A CLI invocation cannot create, migrate or modify the desktop search store. */
+export async function openCliSearchCredentials(root: string): Promise<CredentialService> {
+  const adapter = storage(await openKey(root, false), searchFile);
+  const file = createAtomicFileAdapter(root, searchFile);
+  return new CredentialService({ ...adapter, encryptString: unavailable }, {
+    readAtomic: file.readAtomic,
+    writeAtomic: unavailable,
+    writeNewAtomic: unavailable,
+  });
+}
+
 /** Only the desktop can import older Electron envelopes. New files and ordinary
  * launches never call the legacy decryptor. Each replacement is independently
  * durable so a restart can finish the other store without touching this one. */

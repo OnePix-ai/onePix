@@ -149,6 +149,15 @@ function openAiCatalog(modelIds: readonly string[]) {
 }
 
 describe("Token Plan Text adapter", () => {
+  it("rejects a function proposal before sending to the unrelated Token Plan route", async () => {
+    const { adapter, http } = adapterFor(fixture.standard);
+    await expect(adapter.generate({
+      ...REQUEST, response_format: "json",
+      function_proposal: { name: "onepix_propose", parameters: { type: "object" } },
+    }, new AbortController().signal)).rejects.toThrow();
+    expect(http.requests).toHaveLength(0);
+  });
+
   it.each([["auto", undefined], ["fast", "low"], ["deep", "high"]] as const)("uses the Chat Completions effort contract for %s", async (mode, effort) => {
     const { adapter, http } = adapterFor(fixture.reasoning);
     const result = await adapter.generate({ ...REQUEST, reasoning: { schema_version: 1, mode } }, new AbortController().signal);

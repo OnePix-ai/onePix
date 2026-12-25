@@ -1,5 +1,7 @@
 import {
   canonicalCreationValue,
+  frameCutInputSchema,
+  frameCutPlan,
   styleLocalEffectsReportSchema,summarizeStyleExecution,actionTransferInputSchema,
   assetBasedInputSchema,
   digitalHumanInputSchema,
@@ -42,6 +44,7 @@ import {
 import { shortDramaPipelineOutputSchema } from "@onepix/pipelines/composition-sources";
 import {
   compositionCompletionOutput,
+  frameCutOutputSchema,
   creationCompositionInputSchema,
   creationCompositionOutputSchema,
   type CreationCompositionPipelineOutput,
@@ -256,6 +259,14 @@ export function projectUnavailableHistorySummary(
 function projectCore(bundle: HistoryStoredBundle): ProjectionCore {
   const input = bundle.metadata?.input;
   switch (bundle.run.pipeline_id) {
+    case "creation.compose": {
+      const cuts = frameCutInputSchema.safeParse(input);
+      if (!cuts.success) return fallbackCore(bundle.run.pipeline_id);
+      return {
+        facts: sortFacts([fact("resource_count","Resources",cuts.data.clips.length)]),
+        title: pipelineTitle(bundle.run.pipeline_id),
+      };
+    }
     case "standard": {
       const parsed = standardInputSchema.safeParse(input);
       if (!parsed.success) return fallbackCore(bundle.run.pipeline_id);
@@ -348,6 +359,23 @@ function projectKnownOutput(bundle: HistoryStoredBundle): KnownOutputFacts {
   if (output === undefined) return emptyOutputFacts();
   switch (bundle.run.pipeline_id) {
     case "creation.compose": {
+      const cuts = frameCutOutputSchema.safeParse(output);
+      if (cuts.success) {
+        const {run,metadata} = bundle;
+        const input = frameCutInputSchema.safeParse(metadata?.input);
+        const {final_video:ref,byte_count,duration_frames} = cuts.data;
+        if (run.status !== "completed" || run.task_id !== ref.task_id || run.pipeline_version !== cuts.data.pipeline.version ||
+          !input.success || !metadata || metadata.status !== "completed" || metadata.task_id !== run.task_id ||
+          metadata.created_at !== run.created_at || canonicalCreationValue(metadata.result) !== canonicalCreationValue(cuts.data) ||
+          frameCutPlan(input.data).render_frames !== duration_frames) return emptyOutputFacts();
+        return {
+          duration_seconds: cuts.data.probe.format.duration,
+          final_artifact: bundle.artifacts.find(record => record.task_id === ref.task_id && record.kind === "video" &&
+            record.path === `media/${ref.id}.mp4` && record.sha256 === ref.digest && record.size === byte_count),
+          frame_count: input.data.clips.length,
+          persistence_warning: false,
+        };
+      }
       const parsed = creationCompositionOutputSchema.safeParse(output);
       if (!parsed.success || parsed.data.task_id !== bundle.run.task_id ||
         bundle.run.pipeline_version !== parsed.data.pipeline.version || bundle.run.status !== "completed") return emptyOutputFacts();

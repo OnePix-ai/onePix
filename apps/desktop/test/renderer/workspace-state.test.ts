@@ -1,11 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import {
-  clampWorkspacePanelWidths,
   initialWorkspaceState,
   reduceWorkspaceState,
-  workspacePanelRange,
-  workspacePanelWidthsFromSettings,
   workspaceViewport,
 } from "../../src/renderer/src/features/workspace/workspace-state.js";
 
@@ -25,10 +22,10 @@ describe("workspace state", () => {
   });
   test.each([
     [1_280, "wide"],
-    [1_100, "wide"],
-    [1_099, "medium"],
-    [760, "medium"],
-    [759, "compact"],
+    [1_120, "wide"],
+    [1_119, "medium"],
+    [768, "medium"],
+    [767, "compact"],
     [0, "compact"],
   ] as const)("maps %d px to %s", (width, mode) => {
     expect(workspaceViewport(width)).toBe(mode);
@@ -41,71 +38,52 @@ describe("workspace state", () => {
     },
   );
 
-  test("opens only valid mutually exclusive drawers for the current viewport", () => {
-    const compact = initialWorkspaceState({ viewportWidth: 759 });
-    const projects = reduceWorkspaceState(compact, {
-      drawer: "projects",
-      type: "drawer.open",
-    });
-    const files = reduceWorkspaceState(projects, {
+  test.each([390, 900])("opens and closes the file drawer at %d px", (viewportWidth) => {
+    const state = initialWorkspaceState({ viewportWidth });
+    const files = reduceWorkspaceState(state, { type: "drawer.open", drawer: "files" });
+    expect(files.drawer).toBe("files");
+    expect(reduceWorkspaceState(files, { type: "drawer.close" })).toEqual(state);
+  });
+
+  test("keeps an open file drawer within a viewport and closes it on breakpoint changes", () => {
+    const files = reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 390 }), {
       drawer: "files",
       type: "drawer.open",
     });
-    expect(files.drawer).toBe("files");
+    expect(reduceWorkspaceState(files, {
+      type: "panels.viewport-resized",
+      viewport_width: 767,
+    })).toBe(files);
 
     const medium = reduceWorkspaceState(files, {
       type: "panels.viewport-resized",
-      viewport_width: 900,
+      viewport_width: 768,
     });
     expect(medium).toMatchObject({ drawer: undefined, viewport: "medium" });
-    expect(reduceWorkspaceState(medium, {
-      drawer: "projects",
-      type: "drawer.open",
-    }).drawer).toBeUndefined();
-    expect(reduceWorkspaceState(medium, {
-      drawer: "files",
-      type: "drawer.open",
-    }).drawer).toBe("files");
-
-    const wide = reduceWorkspaceState(medium, {
+    const reopened = reduceWorkspaceState(medium, { type: "drawer.open", drawer: "files" });
+    const wide = reduceWorkspaceState(reopened, {
       type: "panels.viewport-resized",
-      viewport_width: 1_280,
+      viewport_width: 1_120,
     });
-    expect(reduceWorkspaceState(wide, {
-      drawer: "files",
-      type: "drawer.open",
-    }).drawer).toBeUndefined();
+    expect(wide).toMatchObject({ drawer: undefined, viewport: "wide" });
+    expect(reduceWorkspaceState(wide, { type: "drawer.open", drawer: "files" })).toBe(wide);
   });
 
-  test("collapses context independently and expands to the default width", () => {
-    const resized = reduceWorkspaceState(
-      initialWorkspaceState({ viewportWidth: 1_280 }),
-      {
-        panel: "context",
-        type: "panels.resize",
-        value: 420,
-        viewport_width: 1_280,
-      },
-    );
-
-    const collapsed = reduceWorkspaceState(resized, {
-      type: "context.collapse",
-    });
+  test("collapses context across navigation and expands without owning frame widths", () => {
+    const state = initialWorkspaceState();
+    expect(state).not.toHaveProperty("panelWidths");
+    const collapsed = reduceWorkspaceState(state, { type: "context.collapse" });
     expect(collapsed.contextCollapsed).toBe(true);
-    expect(collapsed.panelWidths.context).toBe(418);
 
     const navigated = reduceWorkspaceState(collapsed, {
       destination: { kind: "configuration", section: "styles" },
       type: "destination.navigate",
     });
     expect(navigated.contextCollapsed).toBe(true);
-
-    const expanded = reduceWorkspaceState(navigated, {
-      type: "context.expand",
-      viewport_width: 1_280,
+    expect(reduceWorkspaceState(navigated, { type: "context.expand" })).toEqual({
+      ...navigated,
+      contextCollapsed: false,
     });
-    expect(expanded.contextCollapsed).toBe(false);
-    expect(expanded.panelWidths.context).toBe(260);
   });
 
   test("keeps collapse session state across viewport changes without opening a drawer", () => {
@@ -208,8 +186,8 @@ describe("workspace state", () => {
 
   test("atomically starts a fresh project draft", () => {
     const edited = reduceWorkspaceState(
-      reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 759 }), {
-        drawer: "projects",
+      reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 767 }), {
+        drawer: "files",
         type: "drawer.open",
       }),
       { display_title: "旧任务", type: "new-task.title-changed" },
@@ -298,119 +276,24 @@ describe("workspace state", () => {
     })).toBe(locked);
   });
 
-  test("clamps invalid and oversized restored widths before first render", () => {
-    expect(initialWorkspaceState({
-      panelWidths: { context: Number.NaN, sidebar: -500 },
-      viewportWidth: 1_280,
-    }).panelWidths).toEqual({ context: 260, sidebar: 184 });
-
-    const oversized = initialWorkspaceState({
-      panelWidths: { context: 8_000, sidebar: 9_000 },
-      viewportWidth: 1_280,
+  test("viewport changes preserve the active draft and its permissions", () => {
+    const state = reduceWorkspaceState(initialWorkspaceState(), {
+      type: "new-task.file-permissions-changed",
+      scope: "global",
+      rules: [{ schema_version: 1, path: "", write: true }],
     });
-    expect(oversized.panelWidths).toEqual({ context: 278, sidebar: 360 });
-    expect(1_280 - 360 - 278 - 2).toBe(640);
-  });
-
-  test("reads only finite panel widths from the shared ordinary settings snapshot", () => {
-    expect(workspacePanelWidthsFromSettings({
-      ordinary: true,
-      provider_metadata: { untouched: true },
-      workspace_context_width: 310,
-      workspace_sidebar_width: 280,
-    })).toEqual({ context: 310, sidebar: 280 });
-    expect(workspacePanelWidthsFromSettings({
-      workspace_context_width: Number.POSITIVE_INFINITY,
-      workspace_sidebar_width: "320",
-    })).toEqual({ context: 260, sidebar: 220 });
-  });
-
-  test("re-clamps restored settings against the current viewport center budget", () => {
-    const restored = reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 1_100 }), {
-      type: "panels.preferences-restored",
-      values: { context: 480, sidebar: 360 },
-      viewport_width: 1_100,
-    });
-    expect(restored.panelWidths).toEqual({ context: 220, sidebar: 238 });
-    expect(1_100 - restored.panelWidths.sidebar - restored.panelWidths.context - 2)
-      .toBe(640);
-  });
-
-  test("simultaneously clamps default panels at 1100px around a 640px center", () => {
-    const state = initialWorkspaceState({ viewportWidth: 1_100 });
-    expect(state.panelWidths).toEqual({ context: 238, sidebar: 220 });
-    expect(1_100 - state.panelWidths.sidebar - state.panelWidths.context - 2)
-      .toBe(640);
-  });
-
-  test("re-clamps both widths after a viewport shrink", () => {
-    const restored = initialWorkspaceState({
-      panelWidths: { context: 480, sidebar: 360 },
-      viewportWidth: 1_280,
-    });
-    const shrunk = reduceWorkspaceState(restored, {
+    const compact = reduceWorkspaceState(state, {
       type: "panels.viewport-resized",
-      viewport_width: 1_100,
+      viewport_width: 390,
     });
-    expect(shrunk.panelWidths).toEqual({ context: 220, sidebar: 238 });
-    expect(1_100 - shrunk.panelWidths.sidebar - shrunk.panelWidths.context - 2)
-      .toBe(640);
-  });
-
-  test("clamps the panel being resized while preserving its opposite panel", () => {
-    const state = initialWorkspaceState({ viewportWidth: 1_280 });
-    const sidebar = reduceWorkspaceState(state, {
-      panel: "sidebar",
-      type: "panels.resize",
-      value: 900,
-      viewport_width: 1_280,
-    });
-    expect(sidebar.panelWidths).toEqual({ context: 260, sidebar: 360 });
-
-    const context = reduceWorkspaceState(sidebar, {
-      panel: "context",
-      type: "panels.resize",
-      value: 900,
-      viewport_width: 1_280,
-    });
-    expect(context.panelWidths).toEqual({ context: 278, sidebar: 360 });
-    expect(workspacePanelRange(context.panelWidths, "context", 1_280))
-      .toEqual({ max: 278, min: 220 });
-  });
-
-  test("re-clamps a stale opposite panel during an explicit resize", () => {
-    const sidebarResize = clampWorkspacePanelWidths(
-      { context: 480, sidebar: 360 },
-      1_100,
-      "sidebar",
-    );
-    expect(sidebarResize).toEqual({ context: 274, sidebar: 184 });
-    expect(1_100 - sidebarResize.sidebar - sidebarResize.context - 2).toBe(640);
-
-    const contextResize = clampWorkspacePanelWidths(
-      { context: 480, sidebar: 360 },
-      1_100,
-      "context",
-    );
-    expect(contextResize).toEqual({ context: 220, sidebar: 238 });
-    expect(1_100 - contextResize.sidebar - contextResize.context - 2).toBe(640);
-  });
-
-  test("reset restores defaults when the viewport can preserve the center", () => {
-    const resized = initialWorkspaceState({
-      panelWidths: { context: 310, sidebar: 300 },
-      viewportWidth: 1_280,
-    });
-    const reset = reduceWorkspaceState(resized, {
-      type: "panels.reset",
-      viewport_width: 1_280,
-    });
-    expect(reset.panelWidths).toEqual({ context: 260, sidebar: 220 });
+    expect(compact.newTask).toBe(state.newTask);
+    expect(compact.destination).toBe(state.destination);
+    expect(compact.viewport).toBe("compact");
   });
 
   test("navigation closes an active overlay drawer without changing the destination shape", () => {
-    const open = reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 759 }), {
-      drawer: "projects",
+    const open = reduceWorkspaceState(initialWorkspaceState({ viewportWidth: 767 }), {
+      drawer: "files",
       type: "drawer.open",
     });
     const task = reduceWorkspaceState(open, {

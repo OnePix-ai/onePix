@@ -21,6 +21,7 @@ import { extractFile, getRawHeader, listPackage } from "@electron/asar";
 import { parse as parseJavaScript } from "@babel/parser";
 import { build as buildWithEsbuild } from "esbuild";
 import { parse as parseYaml } from "yaml";
+import { hostPackageMetadata } from "../packages/dsh-integration/packaging.mjs";
 
 import {
   assertNoSensitiveProviderSource,
@@ -55,25 +56,22 @@ const REQUIRED_ASAR_ENTRIES = [
   "package.json",
   "out/main/index.js",
   "out/main/utility.js",
-  "out/main/agent-cli-chromium.js",
   "out/main/provider-core-build-inputs.json",
   "out/preload/index.mjs",
   "out/renderer/index.html",
-  "out/renderer/render-window/host.css",
-  "out/renderer/render-window/host.js",
-  "out/renderer/render-window/index.html",
 ];
 const ALLOWED_ASAR_DIRECTORIES = new Set([
   "out",
   "out/main",
   "out/main/chunks",
+  "out/main/chunks/harness",
+  "out/main/chunks/harness/lib",
   "out/preload",
   "out/renderer",
   "out/renderer/assets",
-  "out/renderer/render-window",
 ]);
-const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility|agent-cli-chromium)\.js|out\/main\/provider-core-build-inputs\.json|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js)|out\/renderer\/render-window\/(?:host\.(?:css|js)|index\.html))$/u;
-const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js)|render-window\/(?:host\.(?:css|js)|index\.html))$/u;
+const ALLOWED_ASAR_FILE = /^(?:package\.json|out\/main\/(?:index|utility)\.js|out\/main\/chunks\/harness\/(?:lib\/host\.js|package\.json)|out\/main\/provider-core-build-inputs\.json|out\/main\/chunks\/[A-Za-z0-9_-]+\.js|out\/preload\/index\.mjs|out\/renderer\/index\.html|out\/renderer\/assets\/[A-Za-z0-9_.-]+\.(?:css|js))$/u;
+const ALLOWED_UNPACKED_FILE = /^out\/renderer\/(?:index\.html|assets\/[A-Za-z0-9_.-]+\.(?:css|js))$/u;
 const PYTHON_SOURCE_NAME = /\.(?:py|pyc|pyd|pyo|pyw)$/iu;
 const PYTHON_RUNTIME_NAME = /^(?:(?:lib)?python(?:w)?(?:\d+(?:[._]?\d+)*)?(?:\.exe|\.dll|\.dylib|\.so(?:\.\d+)*|\.zip)?|py(?:\.exe)?|pyvenv\.cfg)$/iu;
 const PYTHON_RUNTIME_DIRECTORY = /^(?:__pycache__|dist-packages|site-packages)$/iu;
@@ -402,6 +400,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "knowledge",
     "agent-resource-examples.v1.json",
     "document-runtime",
+    "voice-runtime",
     "templates",
     "third-party",
     "workflows",
@@ -418,6 +417,7 @@ async function validatePackageResourceRoot(resourcesRoot, failures, runtimeTarge
     "knowledge",
     "agent-resource-examples.v1.json",
     "document-runtime",
+    "voice-runtime",
     "templates",
     "third-party",
     "workflows",
@@ -783,6 +783,9 @@ function inspectAsar(archivePath, packageRoot, failures) {
       try {
         const entryBytes = extractFile(archivePath, lookupPath);
         const contents = entryBytes.toString("utf8");
+        if (entry === "out/main/chunks/harness/package.json" && contents !== hostPackageMetadata(repositoryRoot)) {
+          throw Error("unexpected conversation host metadata");
+        }
         providerExpansionText.set(entry, contents);
         if (entry !== "out/main/provider-core-build-inputs.json") {
           assertNoProviderTestMaterialWithSealedAsar(
@@ -793,9 +796,6 @@ function inspectAsar(archivePath, packageRoot, failures) {
         }
         if (/\.(?:c|m)?js$/u.test(entry)) {
           for (const specifier of runtimeImportsFromSource(contents)) {
-            // The driver needs its original package-relative layout. Only
-            // this loader can reach the separately verified resources tree.
-            if (entry === "out/main/agent-cli-chromium.js" && specifier === "./playwright-core/index.js") continue;
             if (specifier.startsWith("./") || specifier.startsWith("../")) {
               const target = posix.normalize(posix.join(posix.dirname(entry), specifier));
               if (
@@ -5143,7 +5143,7 @@ export async function verifyPackagedDocumentRuntime(packagedResourcesRoot, targe
   const nativeName = `@napi-rs/canvas-${target}${target.startsWith("win32-") ? "-msvc" : ""}`;
   const pins = { "pdfjs-dist": "6.3.289", mammoth: "1.13.0", "@napi-rs/canvas": "1.0.9", "@xmldom/xmldom": "0.8.15", [nativeName]: "1.0.9" };
   const lock = parseYaml((await readRegularFileBounded(join(sourceRepositoryRoot, "pnpm-lock.yaml"), 16 * 1024 * 1024)).toString("utf8"));
-  const rootFiles = new Set(["worker.mjs", "pdf.mjs", "pdf.worker.mjs", "canvas.cjs", "canvas.node", "mammoth.cjs", "xml.cjs"]);
+  const rootFiles = new Set(["worker.mjs", "style-worker.mjs", "pdf.mjs", "pdf.worker.mjs", "canvas.cjs", "canvas.node", "mammoth.cjs", "xml.cjs"]);
   const directories = new Set(["cmaps", "standard_fonts", "wasm"]);
   const assetPath = /^(?:cmaps\/[A-Za-z0-9_.-]+\.bcmap|cmaps\/LICENSE|standard_fonts\/(?:[A-Za-z0-9_.-]+\.(?:pfb|ttf)|LICENSE_[A-Z_]+)|wasm\/(?:[A-Za-z0-9_.-]+\.(?:wasm|js)|LICENSE_[A-Z0-9_]+))$/u;
   const inspect = async (root) => {
@@ -5189,6 +5189,14 @@ export async function verifyPackagedDocumentRuntime(packagedResourcesRoot, targe
   if (!source.equals(packaged)) throw new Error("document runtime manifest differs from source");
 }
 
+export async function verifyPackagedVoiceRuntime(packagedResourcesRoot, sourceRepositoryRoot = repositoryRoot) {
+  await compareResourceTrees(
+    join(sourceRepositoryRoot, "apps/desktop/out/voice-runtime"),
+    join(packagedResourcesRoot, "voice-runtime"),
+    "local voice runtime",
+  );
+}
+
 async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
   if (!["darwin-arm64", "darwin-x64", "win32-x64"].includes(target)) {
     throw new Error(`Unsupported packaged FFmpeg target: ${String(target)}`);
@@ -5204,6 +5212,7 @@ async function verifyPackagedMediaResources(packagedResourcesRoot, target) {
     packagedResourcesRoot,
   );
   await verifyPackagedDocumentRuntime(packagedResourcesRoot, target);
+  await verifyPackagedVoiceRuntime(packagedResourcesRoot);
   await compareResourceTrees(
     join(repositoryRoot, "apps/desktop/out/agent-cli-runtime"),
     join(packagedResourcesRoot, "agent-cli-runtime"),

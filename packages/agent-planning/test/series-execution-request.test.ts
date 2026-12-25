@@ -56,7 +56,29 @@ it("validates export cadence against the composition limit without changing the 
   shot.duration_policy="locked";
   shot.duration_frames=2000;
  }
- const invalid = seriesProductionInputSchema.safeParse(input);
- expect(invalid.success).toBe(false);
- expect(!invalid.success && invalid.error.issues).toContainEqual(expect.objectContaining({path:["episodes",0,"delivery_fps"]}));
+ // The 4,001-frame minimum now fits a multi-pass episode.
+ expect(seriesProductionInputSchema.safeParse(input).success).toBe(true);
+ for (const [delivery_fps, durations] of [
+  // Rounding 9,000 authored frames up to a complete delivery frame exceeds 300 s.
+  [{ numerator: 60000, denominator: 1001 }, [3000, 3000, 2999]],
+  // 4,500 authored frames deliver exactly 18,000 frames at 120 fps.
+  [{ numerator: 120, denominator: 1 }, [1500, 1500, 1500]],
+ ] as const) {
+  episode.delivery_fps = delivery_fps;
+  episode.recipe.output.duration_frames = durations[0] + durations[1] + durations[2];
+  for (const [i, shot] of episode.recipe.shots.entries()) {
+   shot.duration_policy = "locked";
+   shot.duration_frames = durations[i]!;
+  }
+  const accepted = seriesProductionInputSchema.parse(input);
+  expect(accepted.episodes[0]?.recipe.output.fps).toEqual({ numerator: 30, denominator: 1 });
+  expect(accepted.episodes[0]?.delivery_fps).toEqual(delivery_fps);
+  episode.recipe.shots[2]!.duration_frames = durations[2] + 1;
+  episode.recipe.output.duration_frames++;
+  const invalid = seriesProductionInputSchema.safeParse(input);
+  expect(invalid.success).toBe(false);
+  expect(!invalid.success && invalid.error.issues).toEqual([
+   expect.objectContaining({ path: ["episodes", 0, "delivery_fps"], message: "series_episode_delivery_clock_capacity" }),
+  ]);
+ }
 });

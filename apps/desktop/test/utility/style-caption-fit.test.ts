@@ -47,7 +47,7 @@ async function capture(content: string, locked = false, reducedV2 = false) {
   const plane = prepared.text_planes[0]!;
   const result = await render.execute({ budget: { max_bytes: mediaLimits.maxPngBytes, max_duration_ms: mediaLimits.renderTimeoutMs, timeout_ms: mediaLimits.renderTimeoutMs },
     bundle: await publisher.publish(plane), expected_canvas: input.output, parameters: { caption: content }, measure_text: ["caption"], purpose: "frame", resource_grants: {}, task_id: input.task_id }, new AbortController().signal);
-  expect(result.render_receipt?.renderer_id).toBe("onepix.render-window");
+  expect(result.render_receipt?.renderer_id).toBe("onepix.native-canvas");
   const measured = result.text_measurements![0]!;
   expect(measured.content).toBe(content);
   expect(measured.font.family).toBe("onePixStyle0, onePixStyle1");
@@ -58,7 +58,7 @@ async function capture(content: string, locked = false, reducedV2 = false) {
   return { plane, measured };
 }
 
-it("fits the original overflowing 48px caption using actual Chromium layout without changing its complete content or region", async () => {
+it("fits the original overflowing 48px caption using native canvas layout without changing its complete content or region", async () => {
   // Removing the compiler opt-in or host fitting restores the original four clipped rows.
   const { plane, measured } = await capture(originalCaption);
   expect(measured.overflow).toBe(false);

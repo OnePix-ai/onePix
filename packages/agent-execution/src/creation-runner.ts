@@ -23,7 +23,7 @@ import {
   type PrepareCreationOperationInput,
 } from "@onepix/application";
 import {browserObservationSchema} from "@onepix/research";
-import { resourceChangesPageSchema, sameResourceScope, isCreationResourceMaintenance, type ResourceChangesPage, artifactRefSchema, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { creationDirection, resourceChangesPageSchema, sameResourceScope, isCreationResourceMaintenance, type ResourceChangesPage, artifactRefSchema, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import type { AgentCommandRequestV1 } from "./contracts.js";
 import { type AgentCommandRegistry, type AgentCommandRunContext, type AgentCommandReconciliation } from "./command-registry.js";
 
@@ -57,7 +57,29 @@ export interface CreationContextBudgetPort {
   source?: "declared" | "fallback";
   measure?(turn: CreationTurnV2, resources: readonly CreationAppliedResourceV1[]): import("@onepix/agent-contracts").ContextMeasurementV1;
 }
+/** A dispatch is exposed only after journal reservation and context validation. */
+export interface CreationModelStep {
+  id: string;
+  signal?: AbortSignal;
+  prompt: string;
+  tools: ReadonlyArray<Pick<CreationTurnV2["tools"][number], "tool" | "description">>;
+  observations?: CreationTurnV2["observations"];
+  decide(onProposal?: (callId: string) => void): Promise<CreationDecisionV2>;
+}
+export type CreationStepFlow = AsyncGenerator<CreationModelStep, CreationRunResult, CreationDecisionV2>;
+
+/** The proposal was received but the host refused it before tool admission. */
+export class CreationToolReviewError extends Error {
+  constructor(readonly outcome: "denied" | "failed" | "disabled") {
+    super("tool_review_" + outcome);
+    this.name = "CreationToolReviewError";
+  }
+}
+
 export interface CreationRunnerDependencies {
+  drive?: (flow: CreationStepFlow) => Promise<CreationRunResult>;
+  /** Set only from the immutable original creation or intent grant. */
+  executionSelection?: { readonly inputRevision: number };
   /** Trusted observational port; failures cannot alter the original run outcome. */
   recordFailure?(error:unknown,stage?:"model"|"compaction",signals?:{readonly caller_aborted:boolean;readonly dispatch_aborted:boolean}):void;
   lookupCancelledAction?(action:CreationJournalEventV2,decision:CreationJournalEventV2,signal:AbortSignal):Promise<AgentCommandReconciliation|undefined>;
@@ -95,6 +117,11 @@ export interface CreationRunResult {
   cause?: CreationModelNotDispatchedError;
 }
 function minimumRemaining(local:number|null,total:number|null):number|null{return local===null?total:total===null?local:Math.min(local,total);}
+function canNarrowExecution(state: CreationStateV2, selection: CreationRunnerDependencies["executionSelection"]) {
+  const {execution_policy: policy, phase, pending_review} = state.session;
+  return policy.mode === "direct" && selection && selection.inputRevision <= state.document.revision &&
+    phase === "working" && !pending_review && !state.pipeline_stage_review && !state.production_phase;
+}
 async function recoverySleep(milliseconds:number,signal:AbortSignal):Promise<void>{
   signal.throwIfAborted();
   await new Promise<void>((resolve,reject)=>{
@@ -326,6 +353,24 @@ export class CreationRunner {
   }
   private async state(id: TaskSessionId): Promise<CreationStateV2> {
     const state = await this.#d.sessions.get(id); if (!state) throw new Error("creation_session_missing"); return state;
+  }
+  private async requireReview(
+    state: CreationStateV2, sourceId: string, mode: "interactive" | "plan_review",
+    journalRevision: number, signal: AbortSignal,
+  ) {
+    const id = state.session.task_session_id;
+    const operation_id = "workflow_" + await digest([id, sourceId]);
+    if ((await this.#d.journal.readHead(id))?.revision !== journalRevision)
+      throw Error("creation_selection_context_changed");
+    signal.throwIfAborted();
+    // Leave publication admission with the session store's original writer.
+    await this.#d.sessions.setPolicy({
+      task_session_id:id, operation_id,
+      expected_revision:state.revision,
+      execution_policy:mode === "plan_review"
+        ? {schema_version:1, mode, approved_plan_revision:null}
+        : {schema_version:1, mode},
+    });
   }
   private async append(id: TaskSessionId, payload: Event["payload"], binding?: Pick<Event,"document_revision"|"stage">, eventId?: string, conversationId?: string) {
     const head = await this.#d.journal.readHead(id); const state = await this.state(id);
@@ -651,6 +696,21 @@ export class CreationRunner {
     }
   }
   async run(input: CreationRunInput): Promise<CreationRunResult> {
+    const flow = this.advance(input);
+    if (this.#d.drive) return this.#d.drive(flow);
+    // Direct hosts (fixtures and deterministic embedded ports) can supply decisions
+    // without installing an interactive conversation runtime.
+    let current = await flow.next();
+    while (!current.done) {
+      let decision: CreationDecisionV2;
+      try { decision = await current.value.decide(); }
+      catch (error) { current = await flow.throw(error); continue; }
+      current = await flow.next(decision);
+    }
+    return current.value;
+  }
+
+  private async *advance(input: CreationRunInput): CreationStepFlow {
     const id = input.task_session_id;
     try {
       let head = await this.#d.journal.readHead(id); let state = await this.state(id);
@@ -743,9 +803,41 @@ export class CreationRunner {
         if(!conversationId&&this.#d.phaseFeedback&&lane.active_action){const result=await new CreationPhaseFeedbackRunner({...this.#d,port:this.#d.phaseFeedback!}).run(input);if(result)return result;}
         const retainedHistory = await history(this.#d.journal, id, conversationId);
         const { events, operationTools, operationSequences, acknowledgedCatalogRevision, latestUser, trustedSequence, outputRepair, feedbackPending, checkpoint } = retainedHistory;
+        // A fresh explicit instruction can require review even after a draft.
+        // Only the original input may delegate that choice to the model.
+        const originalInput = this.#d.executionSelection?.inputRevision === state.document.revision;
+        const direction = !conversationId && canNarrowExecution(state, this.#d.executionSelection) &&
+          latestUser?.payload.type === "user.message" &&
+          (originalInput || latestUser.document_revision === state.document.revision && latestUser.stage === state.session.current_stage)
+          ? creationDirection(latestUser.payload.text).selection : undefined;
+        if (!lane.active_decision && !lane.active_action && latestUser &&
+            (direction === "plan_review" || direction === "interactive")) {
+          await this.requireReview(state, latestUser.event_id, direction, head!.revision, input.signal);
+          continue;
+        }
+        const selectExecution = originalInput && direction === "agent";
         if (lane.active_decision) {
           const event = events.find(e => e.event_id === lane.active_decision!.event_id)!;
           if (event.payload.type !== "model.decision") throw new Error("decision_missing");
+          // Recover a journaled selection before any effect. A crash after this
+          // commit leaves a stricter policy, which closes selection on replay.
+          if (selectExecution && !lane.active_action && lane.active_decision.action_status !== "completed" &&
+              !event.payload.conversation_id && event.stage === state.session.current_stage &&
+              event.document_revision === state.document.revision) {
+            const decision = event.payload.decision;
+            const selected = decision.type === "revise_document" ? decision.execution_mode :
+              decision.type === "reply" && decision.planning_intent === "ready" ? "plan_review" : undefined;
+            if (selected === "plan_review" || selected === "interactive") {
+              const requestId = event.payload.request_event_id;
+              const request = events.find(e => e.event_id === requestId);
+              if (request?.payload.type !== "model.request" || request.payload.conversation_id ||
+                  request.payload.continuation_id !== c.continuation_id || trustedSequence > request.sequence ||
+                  request.document_revision !== event.document_revision || request.stage !== event.stage)
+                throw Error("creation_selection_context_changed");
+              await this.requireReview(state, requestId, selected, head!.revision, input.signal);
+              continue;
+            }
+          }
           if (lane.active_decision.action_status === "completed" || event.payload.decision.type === "reply") {
             await this.response(id, c.continuation_id, event, events, conversationId);
             if(conversationId && event.payload.decision.type==="revise_document" && c.conversation?.revision_receipt!==undefined) {
@@ -934,6 +1026,7 @@ export class CreationRunner {
             ...(feedbackFocus ? { feedback_focus: feedbackFocus } : {}),
             ...(hasCurrentUserContext && resources.native_outcome ? {native_outcome:resources.native_outcome} : {}),
             ...(resources.series_episode_baselines?.length ? {series_episode_baselines:resources.series_episode_baselines} : {}),
+            ...(selectExecution ? { execution_selection: "agent" } : {}),
             ...(productionContinuation ? { production_continuation: productionContinuation } : {}),
             messages, ...(retainedHistory.latestUser?.payload.type==="user.message"?{current_user_request:{event_id:retainedHistory.latestUser.event_id,sequence:retainedHistory.latestUser.sequence,text:retainedHistory.latestUser.payload.text}}:{}), ...(checkpoint?{context_checkpoint:checkpoint}:{}), review_state: {
               ...(state.session.pending_review ? { pending_review: (({ summary: _summary, ...ref }) => ref)(state.session.pending_review) } : {}),
@@ -1031,11 +1124,26 @@ export class CreationRunner {
         const timing=await this.reserveTime(execution,request.event,"model");
         let decision: CreationDecisionV2;
         try {
-          decision = parseCreationDecision(await this.#d.decisions.decide(turn, { signal: timing?.signal??input.signal, applied_resources: applied }));
+          decision = parseCreationDecision(yield {
+            id: request.event.event_id, signal: timing?.signal ?? input.signal,
+            prompt: turn.current_user_request?.text ?? "Continue the approved task",
+            tools: turn.tools, observations: turn.observations,
+            decide: onProposal => this.#d.decisions.decide(turn, {
+              signal: timing?.signal ?? input.signal, applied_resources: applied,
+              ...(onProposal ? { onProposal } : {}),
+            }),
+          });
           // Keep an unchanged preflight blocker or exhausted planning episode out of another plan request.
           if((turn.planning_feedback||turn.planning_preflight_feedback)&&decision.type==="reply"&&decision.planning_intent==="ready")decision={...decision,planning_intent:"none"};
         }
         catch (error) {
+          if (error instanceof CreationToolReviewError) {
+            await timing?.settle();
+            await append(id, {type:"model.failure", ...run, request_event_id:request.event.event_id,
+              message:"Model request failed: " + error.message.toUpperCase()}, request.event);
+            if (!conversationId) await append(id, {type:"continuation.yield", ...run, reason:"model_authorization_denied"});
+            return {status:"blocked",reason:"model_authorization_denied"};
+          }
           if(error instanceof CreationModelNotDispatchedError){
             try{this.#d.recordFailure?.(error,"model",{caller_aborted:input.signal.aborted,dispatch_aborted:timing?.signal.aborted??false});}catch{/* Observation only. */}
             await timing?.settle(0);

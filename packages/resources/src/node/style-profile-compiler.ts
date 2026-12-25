@@ -365,7 +365,7 @@ async function prepareTextPlane(
     + (synthesis ? `font-synthesis:${synthesis};` : "");
   const fontDescriptors = fonts.map((font, index) => ({
     family: `onePixStyle${index}`, path: parseLogicalPath(`fonts/${font.digest}.${font.media_type === "font/woff2" ? "woff2" : "woff"}`), style: "normal" as const,
-    // A static face needs its regular descriptor for Chromium to synthesize explicit bold.
+    // A static face needs its regular descriptor for the native renderer to synthesize explicit bold.
     weight: custom?.weight === undefined || variablePackagedFonts.has(font.digest) ? weight : 400,
   }));
   const css = [

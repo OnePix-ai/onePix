@@ -103,25 +103,19 @@ it("finds a collapsed output folder by task title or ID and shows its title besi
   await screen.findByRole("button", { name: "task_rabbit 小兔子跳闪身步" });
 });
 
-it("keeps managed media readable and disables its write checkbox", async () => {
+it("shows managed media in the file tree without a second authorization editor", async () => {
   const output = node("a", "onepix-output", "directory");
   const task = node("b", "task_rabbit", "directory", "onepix-output/");
   const media = node("c", "media", "directory", "onepix-output/task_rabbit/");
   const listFiles: OnePixApi["project"]["listFiles"] = async (_scope, parent) =>
-    page(PROJECT_SCOPE, parent === null ? [output] : parent === output.node_id ? [task] : [media]);
-  const onChange = vi.fn();
-  render(localized(<ProjectFileTree api={{ listFiles }} scope={PROJECT_SCOPE} onSelect={() => {}} permissions={{
-    policy: { readable_prefixes: [""], writable_prefixes: ["onepix-output"] }, busy: false, onChange,
-  }} />));
+    page(PROJECT_SCOPE, parent === null ? [output] : parent === output.node_id ? [task] : parent === task.node_id ? [media] : []);
+  const select = vi.fn();
+  render(localized(<ProjectFileTree api={{ listFiles }} scope={PROJECT_SCOPE} onSelect={select} />));
   await userEvent.click(await screen.findByRole("button", { name: "onepix-output" }));
   await userEvent.click(await screen.findByRole("button", { name: "task_rabbit" }));
-
-  const write = await screen.findByRole("checkbox", { name: "写入 onepix-output/task_rabbit/media" });
-  expect(write).toHaveProperty("disabled", true);
-  expect(write).toHaveProperty("checked", false);
-  expect(screen.getByRole("checkbox", { name: "读取 onepix-output/task_rabbit/media" })).toHaveProperty("checked", true);
-  await userEvent.click(write);
-  expect(onChange).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole("button", { name: "media" }));
+  expect(select).toHaveBeenLastCalledWith(media);
+  expect(screen.queryByRole("checkbox")).toBeNull();
 });
 
 it("searches unopened paginated directories by name or path and restores the lazy tree on clear",async()=>{

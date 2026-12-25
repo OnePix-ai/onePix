@@ -1,0 +1,252 @@
+.agent-composer:has(.conversation-draft) {
+  --draft-height: 64px;
+  --draft-limit: 160px;
+  position: relative;
+  border-radius: 18px;
+  background: var(--workspace-surface, var(--color-surface));
+  box-shadow: 0 6px 20px color-mix(in srgb, var(--color-text) 6%, transparent);
+  padding-inline: 12px;
+}
+
+.agent-composer .new-task-settings.task-settings-row {
+  border: none;
+  background: transparent;
+  box-shadow: none;
+}
+
+.agent-composer .new-task-context-controls {
+  padding: 4px 2px;
+}
+
+.agent-composer .new-task-context-controls :is(input, select) {
+  border-color: transparent;
+  border-radius: 10px;
+  background-color: var(--color-surface-subtle);
+}
+
+.agent-composer .new-task-context-controls :is(input, select):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+}
+
+.agent-composer.new-agent-task-composer .conversation-draft,
+.agent-planning-workspace:not(.agent-planning-workspace--conversation) .conversation-draft {
+  --draft-height: 180px;
+  --draft-limit: 320px;
+}
+
+/* The project fields wrap below the workspace header in a small window.
+   Leave the action row visible and let long drafts scroll inside the card. */
+@media (max-width: 600px) and (max-height: 620px) {
+  .new-task-workspace .new-agent-task-composer {
+    max-height: max(156px, calc(100dvh - 280px));
+  }
+  .agent-composer.new-agent-task-composer .conversation-draft {
+    --draft-height: clamp(72px, calc(100dvh - 410px), 180px);
+  }
+}
+
+.conversation-draft {
+  position: relative;
+  min-width: 0;
+  line-height: 24px;
+  font-size: 15px;
+}
+
+.conversation-draft-editor,
+.conversation-draft-placeholder {
+  padding: 4px 2px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.conversation-draft-editor {
+  box-sizing: border-box;
+  min-height: var(--draft-height);
+  max-height: var(--draft-limit);
+  overflow-y: auto;
+  color: var(--workspace-ink, var(--color-text));
+  cursor: text;
+  outline: none;
+}
+
+.conversation-draft-editor p {
+  margin: 0;
+}
+
+.conversation-draft-placeholder {
+  position: absolute;
+  inset: 0;
+  color: var(--workspace-muted, var(--color-text-muted));
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.agent-composer:has(.conversation-draft-editor:focus-visible) {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 14%, transparent);
+}
+
+.agent-composer .agent-planning-actions .agent-inline-status {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+
+.agent-composer .conversation-submit {
+  width: 38px;
+  height: 38px;
+  padding: 0;
+  grid-column: 2;
+  border-radius: 50%;
+}
+
+.agent-composer[data-running] .conversation-submit {
+  background: var(--color-danger);
+}
+
+.agent-composer .composer-access,.conversation-submit-group {
+  display:inline-flex;
+  min-width:0;
+  align-items:center;
+  gap:4px;
+}
+.agent-composer .composer-access {color:var(--workspace-ink);font-size:13px;padding-inline:4px}
+.agent-composer .composer-access select {
+  max-width:145px;
+  font:inherit;
+  color:inherit;
+  border:0;
+  background-color:transparent;
+  cursor:pointer;
+  height:32px;
+  padding:0;
+}
+.agent-composer .composer-access option {color:var(--workspace-ink);background:var(--workspace-surface)}
+.conversation-submit-group {grid-column:2;gap:6px;align-self:end}
+
+.agent-composer .voice-input {
+  display:grid;
+  place-items:center;
+  width:34px;
+  height:34px;
+  border-radius:50%;
+  background:var(--color-surface-subtle);
+  color:var(--workspace-ink);
+  padding:0;
+}
+.agent-composer .voice-input[aria-pressed="true"] {color:var(--color-danger)}
+.voice-notice {
+  position:absolute;
+  inset-inline-end:8px;
+  bottom:54px;
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+  padding:10px;
+  font-size:13px;
+  max-width:min(360px,calc(100% - 20px));
+  color:var(--workspace-ink);
+  background:var(--workspace-surface);
+  border:1px solid var(--color-border);
+  border-radius:10px;
+  box-shadow:0 8px 20px #0002;
+  z-index:4;
+}
+.voice-notice button {font:inherit;cursor:pointer;color:inherit;background:var(--color-surface-subtle);border-radius:6px;border:0;padding:6px 10px}
+
+/* Keep both DSH action slots on one line. Attachment chips live above them. */
+.agent-composer:has(.agent-composer-toolbar--compact) .agent-planning-actions {
+  align-items: center;
+  container: composer-tools / inline-size;
+  gap: 8px;
+}
+.agent-composer .agent-composer-toolbar--compact {
+  flex-wrap: nowrap;
+  gap: 6px;
+  overflow: visible;
+  max-height: none;
+}
+.agent-composer-toolbar--compact .composer-access {
+  flex: 0 0 auto;
+  border-radius: 8px;
+}
+.composer-add-button, .composer-models > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 0 6px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--workspace-ink, var(--color-text));
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+.composer-add-button {
+  background: var(--color-surface-subtle);
+  flex: none;
+  width: 34px;
+  border-radius: 50%;
+}
+.composer-models { margin-inline-start: auto; min-width: 0; }
+.composer-models > button { max-width: 100%; color: var(--color-text-muted); }
+.composer-models > button svg { flex: none; }
+.composer-models > button span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-models > button:is(:hover,[aria-expanded="true"]),
+.composer-add-button:is(:hover,[aria-expanded="true"]),
+.agent-composer-toolbar--compact .composer-access:hover {
+  background: var(--color-surface-subtle);
+  color: var(--color-text);
+}
+@container composer-tools (max-width: 450px) {
+  .composer-models > button { width: 34px; }
+  .composer-models > button :is(span, svg:last-child) { display: none; }
+  .agent-composer .agent-composer-toolbar--compact { gap: 2px; }
+  .agent-composer .composer-access select { max-width: 108px; }
+}
+@container composer-tools (max-width: 300px) {
+  .agent-composer .composer-access svg { display: none; }
+  .agent-composer .composer-access select { max-width: 84px; }
+}
+.composer-popover[hidden] { display: none; }
+.composer-popover {
+  position: fixed;
+  z-index: 42;
+  width: min(220px, calc(100vw - 24px));
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--color-surface);
+  color: var(--color-text);
+  border: 1px solid var(--color-border);
+  box-shadow: 0 10px 32px color-mix(in srgb, var(--color-text) 14%, transparent);
+  border-radius: 14px;
+  padding: 6px;
+}
+.composer-popover--attachments { display: grid; gap: 2px; }
+.composer-popover--attachments .agent-attachment-button {
+  width: 100%;
+  min-height: 36px;
+  gap: 10px;
+  padding-inline: 10px;
+  color: inherit;
+  border-radius: 8px;
+  font-size: 14px;
+}
+.composer-popover--attachments .agent-attachment-button:hover:not(:disabled) {
+  color: inherit;
+  background: var(--color-surface-subtle);
+}
+.composer-popover--models { width: min(610px, calc(100vw - 24px)); }
+.composer-popover--models header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+}
+.composer-popover--models .agent-model-settings__fields { border: none; padding: 6px 8px 10px; }
+.composer-popover--models :is(.field-label, select) { min-width: 0; max-width: 100%; }

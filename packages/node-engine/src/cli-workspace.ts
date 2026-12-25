@@ -15,15 +15,16 @@ import { creationPreviewMediaType } from "./internal/utility/task-session/creati
 import { readCliCloudTasks } from "./cli-recovery.js";
 
 type WorkspaceCommand = Extract<CreationCliRequest, {
-  command: "files" | "file-references" | "file-reference" | "artifacts" | "artifact-preview" | "export";
+  command: "files" | "file-preview" | "file-references" | "file-reference" | "artifacts" | "artifact-preview" | "export";
 }>;
 type WorkspaceResult = Awaited<ReturnType<CreationCliHost["execute"]>>;
 type Host = Awaited<ReturnType<typeof createNodeCreationHost>>;
 
 export interface CliWorkspaceDependencies {
+  readonly isEpisodeBatch: (taskId:string) => Promise<boolean>;
   readonly measure?: (source:ProductionMediaReaderV1, record:ArtifactRecord, signal:AbortSignal) => ReturnType<typeof import("./cli-media.js").measureCliVideo>;
   readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
-  readonly files: Pick<ProjectFileService, "listRelativePage" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
+  readonly files: Pick<ProjectFileService, "listRelativePage" | "preview" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
   readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
   readonly projectService: () => Pick<ProjectService, "createTaskWorkspaces">;
   readonly host: Pick<Host, "artifactStore" | "creationEntry" | "cloudTasks" | "projectOutputIntentStore" | "publishOutput" | "taskStore" | "taskWorkspaceStore">;
@@ -84,7 +85,7 @@ async function readRange(source: ProductionMediaReaderV1, offset: number, size: 
   return buffer;
 }
 
-export function createCliWorkspace({ measure, files, fileReferences, projectService, host, temporaryVideoHostingEnabled }: CliWorkspaceDependencies) {
+export function createCliWorkspace({ measure, files, fileReferences, projectService, host, temporaryVideoHostingEnabled, isEpisodeBatch }: CliWorkspaceDependencies) {
   const { artifactStore, creationEntry, taskWorkspaceStore } = host;
 
   async function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef) {
@@ -96,6 +97,9 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
   }
 
   async function prepareTaskWorkspace(taskId: TaskId, workspace: TaskWorkspaceSelectionV1): Promise<void> {
+    // File captures and starts (including episode children) hold this task's
+    // native lease here. A preflight check alone cannot close the race.
+    if (await isEpisodeBatch(taskId)) throw Object.assign(Error("episode_batch_id_reserved"),{code:"IDENTITY_CONFLICT"});
     const scope = workspaceScope(workspace);
     if ((await taskWorkspaceStore.load(taskId)) === undefined) {
       try {
@@ -316,6 +320,24 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
       signal.throwIfAborted();
       switch (command.command) {
         case "files": return { status: "ready", value: await files.listRelativePage(command.input) };
+        case "file-preview": {
+          const { scope, relative_path } = command.input;
+          const node = await files.resolveRelativeNode(scope, relative_path);
+          signal.throwIfAborted();
+          const markdown = /\.(?:md|markdown)$/iu.test(node.label);
+          if (node.kind !== "file" || (!markdown && (!/\.html?$/iu.test(node.label) || command.input.view==="source"))) throw unavailable();
+          const value = await files.preview({ scope, node_id: node.node_id });
+          signal.throwIfAborted();
+          if (value.node_id !== node.node_id || value.label !== node.label ||
+              (value.kind !== (markdown ? "text" : "html") && value.kind !== "unsupported")) throw unavailable();
+          if (value.kind==="text") {
+            const {text,...metadata}=value;
+            return { status:"ready",value:command.input.view==="source"
+              ? {...metadata,view:"source",text}
+              : {...metadata,kind:"markdown",view:"preview",markdown:text} };
+          }
+          return { status: "ready", value };
+        }
         case "file-reference": return { status: "ready", value: await referenceFile(command.input, signal) };
         case "file-references": {
           // One host, one admission per item. Never replay earlier successful captures.
@@ -334,7 +356,7 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
                   busy_scope:request.kind==="pipeline"?"task":"session"});
               } else {
                 const reason = error && typeof error==="object" && "reason" in error && error.reason==="FILE_CHANGED"
-                  ? "FILE_CHANGED" : code==="REVISION_CONFLICT" ? code : code==="EACCES" || code==="EPERM" ? "SCOPE_DENIED" : "FILE_UNAVAILABLE";
+                  ? "FILE_CHANGED" : code==="REVISION_CONFLICT" || code==="IDENTITY_CONFLICT" ? code : code==="EACCES" || code==="EPERM" ? "SCOPE_DENIED" : "FILE_UNAVAILABLE";
                 const retryable = reason==="FILE_UNAVAILABLE" && typeof code==="string" &&
                   ["EBUSY","EMFILE","ENFILE","ETIMEDOUT","EAGAIN","NATIVE_FS_GUARD_EXECUTION_LOST"].includes(code);
                 items.push({key,status:"failed",error:reason,failed_stage,retryable,...(retryable && {retry_after_ms:1000})});

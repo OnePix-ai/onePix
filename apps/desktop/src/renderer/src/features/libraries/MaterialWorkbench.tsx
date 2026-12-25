@@ -1,9 +1,10 @@
+import { ManagementTabs } from "@onepix/dsh-integration/client";
 import "./materials.css";
 import {MaterialTable} from "./MaterialTable.js";
 import {MaterialDetail} from "./MaterialDetail.js";
 import {nextMaterialOperation,type MaterialSelection} from "./material-client.js";
 import {sameResourceScope,type AssetVersionRefV1,type ProjectId} from "@onepix/domain";
-import type {ComponentProps,KeyboardEvent} from "react";
+import type {ComponentProps} from "react";
 import {useEffect,useState,useMemo,useCallback} from "react";
 import type {WorkspaceFileScopeV1} from "@onepix/contracts";
 import {useI18n} from "../../localization/LocaleProvider.js";
@@ -41,18 +42,11 @@ export function MaterialWorkbench(props:Props):React.JSX.Element{
  const listScopes:WorkspaceFileScopeV1[]=resolvedScope==="all"
   ?[globalScope,...projects.map(({id})=>({kind:"project" as const,project_id:id}))]
   :[scope];
- const selectCategory=(event:KeyboardEvent<HTMLButtonElement>)=>{
-  if(!["ArrowLeft","ArrowRight","Home","End"].includes(event.key))return;
-  event.preventDefault();const next=event.key==="Home"?"files":event.key==="End"?"styles":category==="files"?"styles":"files";setCategory(next);event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-category="${next}"]`)?.focus();
- };
  return <section className="workbench-band material-workbench" aria-labelledby="materials-heading"><div className="band-content render-style-content">
   <header className="library-workbench-heading"><h2 id="materials-heading">{t("materials.heading")}</h2><div className="library-filters material-scope-filter"><select className="library-control" aria-label={t("library.scope")} value={resolvedScope} onChange={event=>setScopeFilter(event.target.value as SettingsScopeFilter)}><option value="all">{t("materials.scope.all")}</option><option value="global">{t("library.scope.global")}</option>{projects.map(row=><option key={row.id} value={projectFilter(row.id)}>{row.name}</option>)}</select></div></header>
-  <div role="tablist" aria-label={t("materials.categories")} className="segmented-choice material-categories">
-   {(["files","styles"] as const).map(value=><button
-    key={value} id={`material-category-${value}`} data-category={value} data-height="32" type="button"
-    role="tab" aria-controls="material-category-content" aria-selected={category===value}
-    tabIndex={category===value?0:-1} onKeyDown={selectCategory} onClick={()=>setCategory(value)}
-   >{t(`materials.${value}`)}</button>)}
+  <div className="management-category-tabs">
+   <ManagementTabs<Category> id="material-category" label={t("materials.categories")}
+    items={["files", "styles"]} value={category} onChange={setCategory} renderLabel={value=>t(`materials.${value}`)} />
   </div>
   <div role="tabpanel" id="material-category-content" aria-labelledby={`material-category-${category}`}>
    {category==="styles"?<RenderStyleWorkbench {...props} embedded scopeFilter={resolvedScope}/>:<MaterialFiles key={resolvedScope} {...props} scope={scope} listScopes={listScopes} projectNames={new Map(projects.map(({id,name})=>[id,name]))}/>}

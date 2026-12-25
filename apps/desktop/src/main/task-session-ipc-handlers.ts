@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+
 import {
   ipcContract,
   taskSessionGenerateHostRequestSchema,
@@ -48,6 +50,7 @@ import {
   type CurrentFrameResolver,
   type TrustedSenderSnapshot,
 } from "./sender-policy.js";
+import { TaskSessionUtilityClientError } from "./task-session-utility-client.js";
 
 export interface TaskSessionIpcClient {
   creationBudgetExpand(request: TaskSessionCreationBudgetExpandRequestV1, signal?: AbortSignal): Promise<TaskSessionDetailViewV1>;
@@ -306,13 +309,29 @@ export class TaskSessionIpcHandlers {
         return detail;
       }
       case taskSessionIpcChannels.subscribe: {
-        const subscription = request as TaskSessionSubscribeRequestV1;
-        this.#replaceSubscription(sender, frame, subscription.task_session_id);
-        return this.#dependencies.client.get({
-          conversation_page_size: 50,
-          schema_version: 1,
-          task_session_id: subscription.task_session_id,
+        const id = (request as TaskSessionSubscribeRequestV1).task_session_id;
+        const subscription = this.#replaceSubscription(sender, frame, id);
+        const current = () => this.#subscriptions.get(sender) === subscription;
+        const read = () => this.#dependencies.client.get({
+          conversation_page_size: 50, schema_version: 1, task_session_id: id,
         }, signal);
+        try {
+          // The Preload listener closes on a failed handshake. Keep this same
+          // observer attached while retrying only the initial read, once.
+          const detail = await read().catch(async error => {
+            if (!current() || !(error instanceof TaskSessionUtilityClientError) || !error.retryable ||
+                !["conflict", "storage_error", "unavailable"].includes(error.code)) throw error;
+            await delay(80, undefined, { signal });
+            if (!current() || !this.#isCurrentFrame(frame)) throw new TaskSessionIpcFailure("cancelled", false);
+            return read();
+          });
+          if (detail.task_session_id !== id) throw new TaskSessionIpcFailure("invalid_request", false);
+          return detail;
+        } catch (error) {
+          if (current()) this.#clearSubscription(sender);
+          if (error instanceof TaskSessionUtilityClientError) throw new TaskSessionIpcFailure(error.code, error.retryable);
+          throw error;
+        }
       }
     }
   }
@@ -321,7 +340,7 @@ export class TaskSessionIpcHandlers {
     sender: IpcSender,
     frame: TrustedSenderSnapshot,
     taskSessionId: TaskSessionId,
-  ): void {
+  ): ActiveSubscription {
     this.#clearSubscription(sender);
     const clear = () => this.#clearSubscription(sender);
     const subscription: ActiveSubscription = {
@@ -350,6 +369,7 @@ export class TaskSessionIpcHandlers {
         this.#dependencies.senderLifecycle.onNavigated(sender, clear),
       );
       this.#subscriptions.set(sender, subscription);
+      return subscription;
     } catch {
       for (const dispose of disposers.reverse()) safeDispose(dispose);
       throw new TaskSessionIpcFailure("unavailable", true);

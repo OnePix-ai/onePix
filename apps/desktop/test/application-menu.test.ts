@@ -1,9 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import type { MenuItemConstructorOptions } from "electron";
-import { applicationMenuTemplate, resolveDesktopLocale } from "../src/main/application-menu.js";
+import { applicationMenuTemplate, projectDirectoryPickerOptions, resolveDesktopLocale } from "../src/main/application-menu.js";
 
 const children = (item: MenuItemConstructorOptions | undefined) => item?.submenu as MenuItemConstructorOptions[];
 describe("localized application menu", () => {
+  it("tracks the current app language in the native project picker and opens folders only", () => {
+    expect(projectDirectoryPickerOptions("zh-CN")).toEqual({
+      title: "选择项目文件夹", buttonLabel: "选择文件夹", message: "选择项目文件夹", properties: ["openDirectory"],
+    });
+    expect(projectDirectoryPickerOptions("en-US")).toEqual({
+      title: "Choose project folder", buttonLabel: "Choose folder", message: "Choose project folder", properties: ["openDirectory"],
+    });
+  });
   it("respects the saved language and resolves Chinese system locales", () => {
     expect(resolveDesktopLocale("en-US", ["zh-CN"])).toBe("en-US");
     expect(resolveDesktopLocale("zh-CN", ["en-US"])).toBe("zh-CN");

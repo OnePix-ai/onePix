@@ -8,12 +8,12 @@ import { resolveCreationWorkspaceArtifact } from "../task-session/creation-sourc
 import { historicalScenePolicy } from "./historical-scene-policy.js";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { canonicalCreationValue, compositionAdmissionSchema, compositionDocumentForVariant, compositionOriginSchema, compositionPreparedScenesSchema, compositionRequestSchema, type CreationCompositionAdmission, type CompositionExecutionBinding } from "@onepix/application";
+import { frameCutInputSchema, frameCutPlan, canonicalCreationValue, compositionAdmissionSchema, compositionDocumentForVariant, compositionOriginSchema, compositionPreparedScenesSchema, compositionRequestSchema, type CreationCompositionAdmission, type CompositionExecutionBinding } from "@onepix/application";
 import { creationAdmissionSchema, type CreationAdmissionV2 } from "@onepix/agent-contracts";
 import { artifactRefSchema, resourceRefSchema, sha256Schema, templateBundleRefSchema, type ResourceRef, type TaskRunV1 } from "@onepix/domain";
 import { compositionSceneSchema, compositionSourceEvidenceSchema, compositionTextEvidenceSchema, renderRequestSchema, renderTextMeasurementsSchema } from "@onepix/media";
 import { FsArtifactStore, FileCreationSessionStore, FileCreationResearchStore, FileCompositionExecutionStore, FileCompositionPreparationStore, FileCreationCompositionStore, FileStyleRenderAttemptStore, FsTaskStore, type TaskResourceStore } from "@onepix/persistence";
-import { compositionCompletionOutput, creationCompositionInputSchema, creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
+import { frameCutOutputSchema, compositionCompletionOutput, creationCompositionInputSchema, creationCompositionOutputSchema, isCreationCompositionPipeline } from "@onepix/pipelines/creation-composition";
 import { standardArtifactInventoryItemSchema, assetBasedArtifactInventoryItemSchema } from "@onepix/pipelines/composition-sources";
 import { verifiedCompositionBytes, assertInventoryArtifactIdentity, compositionDigest } from "../media/creation-composition-authority.js";
 import type { CompositionExecutionService } from "../media/composition-execution-service.js";
@@ -25,7 +25,7 @@ const requireSame = (a: unknown, b: unknown, name: string) => { if (!same(a, b))
 const hashBytes = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 import {verifyOriginalStyleSceneEvidence,styleSceneEvidenceManifestSchema as manifestSchema} from "../media/style-scene-render-service.js";
 const captureSchema = z.object({ schema_version: z.literal(1), binding_digest: sha256Schema, request_ref: resourceRefSchema,
-  host: z.object({ request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema, png_sha256: sha256Schema, renderer_id: z.literal("onepix.render-window"), renderer_version: z.literal("1") }).strict(),
+  host: z.object({ request_id: z.string(), correlation_id: z.string(), task_id: z.string(), bundle: templateBundleRefSchema, png_sha256: sha256Schema, renderer_id: z.enum(["onepix.native-canvas", "onepix.render-window"]), renderer_version: z.literal("1") }).strict(),
   raster: artifactRefSchema, path: z.string(), width: z.number(), height: z.number(), has_alpha: z.boolean(), text_measurements: renderTextMeasurementsSchema }).strict();
 
 export interface CompletedCompositionRetainedAudioRequest {
@@ -126,6 +126,19 @@ export class DesktopCompletedCompositionPublication {
     if (!isCreationCompositionPipeline(run.pipeline_id, run.pipeline_version)) return false;
     signal.throwIfAborted();
     const { admission, request } = await this.#initializer.original(run);
+    const cuts = admission.source.kind==="direct" && frameCutInputSchema.safeParse(request.input);
+    if (cuts && cuts.success) {
+      const metadata=await this.#tasks.loadMetadata(run.task_id);
+      if (metadata?.status!=="completed" || metadata.task_id!==run.task_id || metadata.created_at!==run.created_at)
+        throw Error("Completed cut original metadata missing");
+      requireSame(metadata.input,request.input,"cut original input");
+      const output=frameCutOutputSchema.parse(metadata.result);
+      if (output.input_digest!==admission.input_digest || output.task_id!==admission.task_id ||
+        output.duration_frames!==frameCutPlan(cuts.data).render_frames) throw Error("Completed cut original output differs");
+      signal.throwIfAborted();
+      // A direct range is a standalone deliverable under its own task.
+      return false;
+    }
     const input = creationCompositionInputSchema.parse(request.input);
     const prepared = await this.#preparation.get(input.intent.owner.admission_id);
     requireSame(prepared.input, input, "completion preparation");

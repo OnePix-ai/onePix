@@ -18,6 +18,7 @@ export { createLlmModelCatalogRefresher } from "./model-catalog.js";
 export {
   buildLlmChatRequest,
   buildLlmChatStreamRequest,
+  canProposeFunction,
   type LlmRequestDeadline,
 } from "./request.js";
 export {

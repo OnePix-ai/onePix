@@ -29,8 +29,8 @@ export async function launchWholeUpgradeEntry(owned:string,origin:string,project
  const currentIds=()=>records().filter(row=>row.event==="request"&&row.channel==="task-session:create-agent").map(row=>row.request!.task_session_id!);
  const create=async(message:string,mode:"direct"|"interactive"="direct",openComposer=true)=>{
   const previous=new Set(currentIds());if(openComposer)await page.locator(".new-task-button").click();
-  await page.locator('.new-agent-task-composer select:has(option[value="interactive"])').selectOption(mode);
-  await page.locator("#new-agent-task-message").fill(message);await page.getByRole("button",{name:"Start",exact:true}).click();let id="";
+  const instruction=mode==="interactive"?"Review each stage.":"Generate directly.";
+  await page.locator("#new-agent-task-message").fill(instruction+" "+message);await page.getByRole("button",{name:"Start",exact:true}).click();let id="";
   await expect.poll(()=>{id=completedCurrentCreation(records(),previous)??"";return id;},{timeout:300000}).not.toBe("");return id;
  };
  return {application,page,profile,ipc,detail,create,close:()=>application.close()};

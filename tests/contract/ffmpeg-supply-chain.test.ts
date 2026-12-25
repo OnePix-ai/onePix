@@ -16,6 +16,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
+import { reviewedBuildScripts } from "../support/workspace-builds.js";
 
 // @ts-expect-error The executable Node script intentionally has no declaration file.
 import { ffmpegSources } from "../../scripts/ffmpeg-sources.mjs";
@@ -1001,13 +1002,7 @@ describe("media-resources FFmpeg audited supply chain", () => {
       "ffmpeg:provision": "node scripts/provision-ffmpeg.mjs",
       "ffmpeg:verify": "node scripts/verify-ffmpeg-runtime.mjs",
     });
-    expect(parse(await readFile(workspacePath, "utf8"))).toMatchObject({
-      allowBuilds: {
-        electron: true,
-        "electron-winstaller": true,
-        esbuild: true,
-      },
-    });
+    expect(parse(await readFile(workspacePath, "utf8")).allowBuilds).toEqual(reviewedBuildScripts);
 
     for (const rootName of ["apps", "packages"]) {
       for (const path of await filesBelow(join(repositoryRoot, rootName))) {

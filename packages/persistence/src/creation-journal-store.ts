@@ -154,7 +154,13 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
 }
 export class FileCreationJournalStore implements CreationJournalStore {
   readonly root: string;
+  readonly #observers = new Set<(event: CreationJournalEventV2) => void>();
   constructor(root: string) { this.root = root; }
+  /** In-process notifications only. Reopening a session still reads the durable journal. */
+  subscribeCommitted(observer: (event: CreationJournalEventV2) => void): () => void {
+    this.#observers.add(observer);
+    return () => { this.#observers.delete(observer); };
+  }
   /** Display-only projection. The atomic head names a committed, immutable event prefix. */
   async readActivityTurn(rawTask: string, signal?: AbortSignal) {
     const task = taskSessionIdSchema.parse(rawTask);
@@ -199,7 +205,7 @@ export class FileCreationJournalStore implements CreationJournalStore {
     const event = parsed.data;
     assertRecordFits(event);
     if (expectedRevision !== null && (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)) throw new CreationJournalError("journal_conflict");
-    return withAgentRecordLease(this.root, namespace, event.task_session_id, async () => {
+    const result = await withAgentRecordLease(this.root, namespace, event.task_session_id, async () => {
       const head = await readHead(this.root, event.task_session_id);
       let replay: CreationJournalAppendResult | undefined;
       const history = head ? await inspectHistory(this.root, event.task_session_id, head, (prior, originalHead) => {
@@ -223,6 +229,12 @@ export class FileCreationJournalStore implements CreationJournalStore {
       await writeAgentRecord(this.root, namespace, headId(event.task_session_id), next);
       return { appended: true, event, head: next };
     });
+    // Release the file lease before delivery. Replays and rejected appends
+    // cannot produce a second notification or mutate the original receipt.
+    if (result.appended) for (const observe of this.#observers) {
+      try { observe(structuredClone(result.event)); } catch { /* Rendering cannot fail a commit. */ }
+    }
+    return result;
   }
   async visit(rawTask: string, visitor: (event: Readonly<CreationJournalEventV2>) => void): Promise<void> {
     const task = taskSessionIdSchema.parse(rawTask);

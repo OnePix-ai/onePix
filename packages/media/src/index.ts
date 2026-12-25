@@ -56,6 +56,7 @@ export {
   type RenderResult,
 } from "./contracts/render.js";
 export {
+  missingGlyphMessage,
   parseRenderTextMeasurements,
   renderTextFieldsSchema,
   renderTextMeasurementSchema,
@@ -77,3 +78,5 @@ export {
 } from "./planning/index.js";
 
 export {samplesToFramesCeil,framesToSamplesCeil} from "./planning/measured-speech-clock.js";
+
+export { frameCutJobSchema, type FrameCutJob } from "./contracts/frame-cuts.js";

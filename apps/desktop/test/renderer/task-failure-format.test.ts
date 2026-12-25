@@ -2,6 +2,11 @@ import { agentDiagnosticFailureLabel } from "../../src/renderer/src/features/tas
 import { expect, it } from "vitest";
 import { createTranslate } from "../../src/renderer/src/localization/core.js";
 import { formatTaskConversationFailure } from "../../src/renderer/src/features/tasks/task-failure-format.js";
+it.each([["tool_review_denied","补充"],["tool_review_disabled","切换会话权限"],["tool_review_failed","剩余预算"]])("describes the next step for %s", (reason, action) => {
+  const label = formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"conversation",reason,retryable:false},createTranslate("zh-CN"));
+  expect(label.reason).toContain("工具未执行");
+  expect(label.action).toContain(action);
+});
 it("explains that a task authorization failure stopped the model request locally", () => {
   expect(formatTaskConversationFailure({
     code: "WORKFLOW_FAILED", stage: "conversation", reason: "creation_model_authorization_denied", retryable: false,

@@ -36,6 +36,7 @@ import {
 import {
   withProcessTaskLock,
   withProcessTaskLocks,
+  withRunRecoveryLock,
 } from "./task-lock.js";
 
 export class FsTaskStore implements TaskStore {
@@ -93,7 +94,7 @@ export class FsTaskStore implements TaskStore {
       const state = this.#observations.get(observation);
       if (!state || (state.run.status !== "running" && state.run.status !== "pending")) throw new StorageFailure();
       const run = validateRunForWrite({...state.run, status: "interrupted", updated_at: updatedAt});
-      await withProcessTaskLock(this.#tasksRoot, run.task_id, () => replaceObservedAtomicJson(state.original, run, admit, assertActive));
+      await withRunRecoveryLock(this.#tasksRoot, run.task_id, () => replaceObservedAtomicJson(state.original, run, admit, assertActive));
       this.#observations.delete(observation);
     } catch (error) { throw asStorageFailure(error); }
   }

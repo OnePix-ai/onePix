@@ -1,33 +1,8 @@
 import { z } from "zod";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test } from "vitest";
 
-const sdk = vi.hoisted(() => ({
-  agentConfigs: [] as unknown[],
-  finalOutput: undefined as unknown,
-  runCalls: [] as { agent: unknown; input: unknown; options: unknown }[],
-  runnerConfigs: [] as unknown[],
-}));
-
-vi.mock("@openai/agents", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@openai/agents")>();
-  class Agent {
-    constructor(config: unknown) {
-      sdk.agentConfigs.push(config);
-      Object.assign(this, config);
-    }
-  }
-  class Runner {
-    constructor(config: unknown) { sdk.runnerConfigs.push(config); }
-    async run(agent: unknown, input: unknown, options: unknown) {
-      sdk.runCalls.push({ agent, input, options });
-      return {
-        finalOutput: sdk.finalOutput,
-        state: { usage: { inputTokens: 7, outputTokens: 5, requests: 1, totalTokens: 12 } },
-      };
-    }
-  }
-  return { ...actual, Agent, Runner };
-});
+import { captureProposals } from "./proposal-fixture.js";
+const proposals = captureProposals();
 
 import {
   createAgentConfigurationPlan,
@@ -89,7 +64,7 @@ function proposedInput(recordId = "knowledge.proposed") {
 }
 
 function fixture(commandInputSchema: z.ZodType = inputSchema) {
-  const text: TextGenerationPort = { async generate() { throw new Error("SDK mock should intercept"); } };
+  const text: TextGenerationPort = { async generate() { throw new Error("proposal fixture should intercept"); } };
   const modelProvider = createOnePixAgentsModelProvider({
     max_output_tokens: 4_096,
     model_id: "fixture-model",
@@ -109,10 +84,7 @@ function fixture(commandInputSchema: z.ZodType = inputSchema) {
 }
 
 beforeEach(() => {
-  sdk.agentConfigs.length = 0;
-  sdk.runCalls.length = 0;
-  sdk.runnerConfigs.length = 0;
-  sdk.finalOutput = proposedInput();
+  proposals.finalOutput = proposedInput();
 });
 
 describe("OpenAiAgentsConfigurationPlanningAdapter", () => {
@@ -146,36 +118,23 @@ describe("OpenAiAgentsConfigurationPlanningAdapter", () => {
     }));
   });
 
-  test("uses one structured-output turn with every SDK authority surface disabled", async () => {
+  test("uses one structured-output turn with no tool or provider authority", async () => {
     const { adapter } = fixture();
     const signal = new AbortController().signal;
     const plan = await adapter.propose(request(), { signal });
 
     expect(plan.digest).toMatch(/^[a-f0-9]{64}$/u);
-    expect(sdk.runCalls).toHaveLength(1);
-    expect(sdk.runCalls[0]?.options).toEqual({ maxTurns: 1, signal });
-    expect(sdk.runCalls[0]?.input).toBe("[USER_GOAL]\nCreate a Knowledge draft.\n[/USER_GOAL]");
-    expect(sdk.agentConfigs[0]).toMatchObject({
-      handoffs: [],
-      mcpServers: [],
-      modelSettings: {
-        parallelToolCalls: false,
-        store: false,
-        temperature: 0,
-        toolChoice: "none",
-      },
-      tools: [],
-    });
-    expect(sdk.runnerConfigs[0]).toMatchObject({
-      traceIncludeSensitiveData: false,
-      tracingDisabled: true,
-    });
+    expect(proposals.calls).toHaveLength(1);
+    expect(proposals.calls[0]?.signal).toBe(signal);
+    expect(proposals.calls[0]?.input).toBe("[USER_GOAL]\nCreate a Knowledge draft.\n[/USER_GOAL]");
+    expect(Object.keys(proposals.calls[0]!).sort()).toEqual(["input","model","outputType","signal","systemInstructions"]);
+    expect(proposals.calls[0]?.outputType).toMatchObject({type:"json_schema"});
   });
 
   test("sends only trusted bounded snapshots and portable schemas as inert data", async () => {
     const { adapter } = fixture();
     await adapter.propose(request(), { signal: new AbortController().signal });
-    const instructions = (sdk.agentConfigs[0] as { instructions: string }).instructions;
+    const instructions = (proposals.calls[0] as { systemInstructions: string }).systemInstructions;
     expect(instructions).toContain("TRUSTED_CONFIGURATION_CATALOG");
     expect(instructions).toContain('"id":"knowledge.current"');
     expect(instructions).toContain("PORTABLE_COMMAND_SCHEMAS");
@@ -189,14 +148,14 @@ describe("OpenAiAgentsConfigurationPlanningAdapter", () => {
 
   test("rejects unknown commands and schema-invalid inputs before returning a digest", async () => {
     const { adapter } = fixture();
-    sdk.finalOutput = {
+    proposals.finalOutput = {
       ...proposedInput(),
       steps: [{ ...proposedInput().steps[0], command: { id: "library.delete-all", version: "1.0.0" } }],
     };
     await expect(adapter.propose(request(), { signal: new AbortController().signal }))
       .rejects.toThrow(/unknown command/iu);
 
-    sdk.finalOutput = proposedInput("skill.wrong-kind");
+    proposals.finalOutput = proposedInput("skill.wrong-kind");
     await expect(adapter.propose(request(), { signal: new AbortController().signal }))
       .rejects.toThrow(/input/iu);
   });
@@ -205,48 +164,47 @@ describe("OpenAiAgentsConfigurationPlanningAdapter", () => {
     const { adapter } = fixture(z.object({
       record_id: z.string().trim().regex(/^knowledge\./u),
     }).strict());
-    sdk.finalOutput = proposedInput("  knowledge.proposed  ");
+    proposals.finalOutput = proposedInput("  knowledge.proposed  ");
     const plan = await adapter.propose(request(), { signal: new AbortController().signal });
     const expected = await createAgentConfigurationPlan(proposedInput("knowledge.proposed"));
     expect(plan).toEqual(expected);
-    expect(sdk.finalOutput).toEqual(proposedInput("  knowledge.proposed  "));
+    expect(proposals.finalOutput).toEqual(proposedInput("  knowledge.proposed  "));
   });
 
   test("writes the original legacy amount into a fresh configuration proposal", async () => {
     const { adapter } = fixture();
     const original = { ...request(), budget: { ...budget, max_cost_microunits: 75 } };
-    sdk.finalOutput = proposedInput();
+    proposals.finalOutput = proposedInput();
     const plan = await adapter.propose(original, { signal: new AbortController().signal });
     const expected = await createAgentConfigurationPlan({ ...proposedInput(), budget: original.budget });
     expect(plan).toEqual(expected);
-    expect(sdk.finalOutput).toEqual(proposedInput());
+    expect(proposals.finalOutput).toEqual(proposedInput());
     await expect(verifyAgentConfigurationPlanDigest(plan)).resolves.toEqual(plan);
     await expect(verifyAgentConfigurationPlanDigest({ ...plan, budget })).rejects.toThrow(/digest/i);
   });
 
   test.each(["max_approval_points", "max_time_ms", "max_tool_calls"] as const)("rejects a fresh configuration proposal that widens %s", async field => {
     const { adapter } = fixture();
-    sdk.finalOutput = { ...proposedInput(), budget: { ...budget, [field]: budget[field] + 1 } };
+    proposals.finalOutput = { ...proposedInput(), budget: { ...budget, [field]: budget[field] + 1 } };
     await expect(adapter.propose(request(), { signal: new AbortController().signal })).rejects.toThrow(/proposal is invalid/i);
   });
 
   test("rejects a proposal whose deterministic command count exceeds its tool budget", async () => {
     const { adapter } = fixture();
     const underfundedBudget = { ...budget, max_tool_calls: 0 };
-    sdk.finalOutput = { ...proposedInput(), budget: underfundedBudget };
+    proposals.finalOutput = { ...proposedInput(), budget: underfundedBudget };
     await expect(adapter.propose({
       ...request(),
       budget: underfundedBudget,
     }, { signal: new AbortController().signal })).rejects.toThrow(/tool budget/iu);
   });
 
-  test("honours caller cancellation before constructing Agent SDK state", async () => {
+  test("honours caller cancellation before dispatching the model request", async () => {
     const { adapter } = fixture();
     const controller = new AbortController();
     controller.abort();
     await expect(adapter.propose(request(), { signal: controller.signal }))
       .rejects.toMatchObject({ name: "AbortError" });
-    expect(sdk.agentConfigs).toHaveLength(0);
-    expect(sdk.runCalls).toHaveLength(0);
+    expect(proposals.calls).toHaveLength(0);
   });
 });

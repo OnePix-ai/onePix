@@ -81,7 +81,6 @@ async function sourceRuntime(repo, useDesktop) {
     resourcesRoot: join(repo, "resources"),
     nativeFsGuardResourcesRoot: join(repo, ".cache", "native-fs-guard", `${process.platform}-${process.arch}`),
     documentRuntimeRoot: join(outputRoot, "document-runtime"),
-    renderAssetsRoot: desktop ? join(outputRoot, "agent-cli-runtime", "render-host") : join(repo, "packages", "node-engine", "dist", "render-host"),
   };
 }
 
@@ -112,7 +111,7 @@ async function selectRuntime(installed, repo, args) {
   const desktop = await needsDesktop(args);
   if (!installed) return sourceRuntime(await findRepository(repo), desktop);
   if (desktop) return installed;
-  const nodeEntry = join(dirname(installed.renderAssetsRoot), "onepix-agent.mjs");
+  const nodeEntry = join(dirname(installed.documentRuntimeRoot), "agent-cli-runtime", "onepix-agent.mjs");
   try {
     await access(nodeEntry, constants.R_OK);
   } catch {
@@ -127,7 +126,7 @@ async function installedRuntime() {
   try {
     const value = JSON.parse(await readFile(new URL("../runtime.json", import.meta.url), "utf8"));
     const absolute = path => typeof path === "string" && !path.includes("\0") && isAbsolute(path) && normalize(path) === path;
-    const roots = [value.executable, value.onePixRoot, value.resourcesRoot, value.repositoryRoot, value.nativeFsGuardResourcesRoot, value.documentRuntimeRoot, value.renderAssetsRoot];
+    const roots = [value.executable, value.onePixRoot, value.resourcesRoot, value.repositoryRoot, value.nativeFsGuardResourcesRoot, value.documentRuntimeRoot];
     const args = value.arguments;
     if (value.schema_version !== 1 || !roots.every(absolute) || !Array.isArray(args) || args.at(-1) !== "--onepix-agent" ||
         !(value.mode === "packaged" && args.length === 1 || value.mode === "development" && args.length === 2 && absolute(args[0]))) {
@@ -189,28 +188,6 @@ async function listModels(onePixRoot, args) {
   return 0;
 }
 
-async function chromiumPath(discover) {
-  const configured = process.env.ONEPIX_CHROMIUM;
-  if (!configured && !discover) return undefined;
-  const applications = ["Google Chrome", "Chromium", "Microsoft Edge"];
-  const macPaths = applications.map(app => `/Applications/${app}.app/Contents/MacOS/${app}`);
-  const windowsPaths = [process.env.PROGRAMFILES, process.env["PROGRAMFILES(X86)"], process.env.LOCALAPPDATA]
-    .filter(Boolean)
-    .flatMap(root => [join(root, "Google/Chrome/Application/chrome.exe"), join(root, "Microsoft/Edge/Application/msedge.exe")]);
-  const candidates = configured ? [resolve(configured)] : process.platform === "darwin" ? macPaths : windowsPaths;
-  for (const candidate of candidates) {
-    try {
-      await access(candidate, constants.X_OK);
-      return candidate;
-    } catch {
-      // Continue looking for an installed Chromium browser.
-    }
-  }
-  if (configured) {
-    throw new InvocationError("CHROMIUM_UNAVAILABLE", "Point ONEPIX_CHROMIUM to an installed Chromium browser executable.");
-  }
-}
-
 async function runCli(runtime, args, credentialFd) {
   if (runtime.arguments.at(-1) === "--onepix-agent" && process.platform === "darwin" &&
       process.env.CODEX_SANDBOX === "seatbelt") {
@@ -260,7 +237,6 @@ async function execute() {
   if (args[0] === "validate") return runCli(runtime, args);
 
   const onePixRoot = await resolveDataRoot(dataRoot);
-  const executablePath = await chromiumPath(runtime.mode === "source");
   const installation = {
     schema_version: 1,
     executionMode: runtime.mode === "packaged" ? "packaged" : "development",
@@ -269,7 +245,6 @@ async function execute() {
     resourcesRoot: runtime.resourcesRoot,
     nativeFsGuardResourcesRoot: runtime.nativeFsGuardResourcesRoot,
     documentRuntimeRoot: runtime.documentRuntimeRoot,
-    ...(executablePath ? { render: { executablePath, assetsRoot: runtime.renderAssetsRoot } } : {}),
   };
   const scratch = await mkdtemp(join(tmpdir(), "onepix-skill-"));
   let credentialFile;

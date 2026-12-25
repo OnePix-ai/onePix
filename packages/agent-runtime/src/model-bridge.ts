@@ -1,12 +1,4 @@
 import {
-  Usage,
-  type AgentInputItem,
-  type Model,
-  type ModelRequest,
-  type ModelResponse,
-  type StreamEvent,
-} from "@openai/agents";
-import {
   AgentPlanningFailure,
   measurePromptContext, resolveAgentContextBudget, type ContextBudgetV1, type ContextMeasurementV1,
   agentManagedToolsSchema,
@@ -20,6 +12,7 @@ import {
   strictJsonValueSchema,
   textGenerationImageRequestSchema,
   textGenerationRequestSchema,
+  textFunctionProposalSchema,
   textGenerationResultSchema,
   textGenerationOutputDiagnosticV1Schema,
   type TextGenerationOutputDiagnosticV1,
@@ -31,6 +24,47 @@ import {
   type TextGenerationPort,
   type TextGenerationRequest,
 } from "@onepix/model-ports";
+
+export interface JsonSchemaDefinition {
+  readonly type: "json_schema";
+  readonly name: string;
+  readonly strict: boolean;
+  readonly schema: Readonly<Record<string,unknown>>;
+}
+
+type AgentInputItem = {
+  type?: string;
+  role: string;
+  status?: string;
+  content: unknown;
+  providerData?: unknown;
+};
+
+/** Only text and a response schema cross into provider prompts. An attempted
+ * tool, handoff, hosted state or provider override is rejected before dispatch. */
+export interface ModelRequest {
+  input: string | readonly AgentInputItem[];
+  systemInstructions?: string | undefined;
+  outputType: JsonSchemaDefinition | "text";
+  nativeProposal?: boolean;
+  signal?: AbortSignal;
+  modelSettings?: {maxTokens?:number; temperature?:number; providerData?:unknown};
+  tools?: readonly unknown[];
+  handoffs?: readonly unknown[];
+  previousResponseId?: unknown;
+  conversationId?: unknown;
+  prompt?: unknown;
+  tracing?: false;
+}
+type Usage = {requests:number; inputTokens:number; outputTokens:number; totalTokens:number};
+export interface ModelResponse {
+  readonly finalOutput:StrictJsonValue;
+  readonly output:readonly {role:"assistant";status:"completed";type:"message";content:readonly {type:"output_text";text:string}[]}[];
+  readonly usage:Usage;
+  readonly providerData?:never;
+}
+type StreamEvent = {type:"response_started"} | {type:"output_text_delta";delta:string} |
+  {type:"response_done";response:ModelResponse & {id:string}};
 
 const MAX_OUTPUT_TOKENS = 32_768;
 const MAX_OUTPUT_BYTES = 1024 * 1024;
@@ -165,10 +199,10 @@ function parseConfig(value: ModelBridgeConfig): ParsedModelBridgeConfig {
 }
 
 function assertNoAuthorityBearingRequestFields(request: ModelRequest): void {
-  if (request.tools.length > 0) {
+  if (request.tools?.length) {
     throw new Error("agent_tools_unsupported");
   }
-  if (request.handoffs.length > 0) {
+  if (request.handoffs?.length) {
     throw new Error("agent_handoffs_unsupported");
   }
   if (
@@ -178,7 +212,7 @@ function assertNoAuthorityBearingRequestFields(request: ModelRequest): void {
   ) {
     throw new Error("agent_stateful_request_unsupported");
   }
-  if (request.modelSettings.providerData !== undefined) {
+  if (request.modelSettings?.providerData !== undefined) {
     throw new Error("agent_provider_data_unsupported");
   }
   if (request.outputType === "text" || request.outputType.type !== "json_schema") {
@@ -217,7 +251,7 @@ function textFromInputItem(item: AgentInputItem): string {
   if (item.providerData !== undefined) {
     throw new Error("agent_provider_data_unsupported");
   }
-  if (item.role === "system") {
+  if (item.role === "system" && typeof item.content === "string") {
     return `[SYSTEM]\n${item.content}`;
   }
   if (item.role === "user") {
@@ -229,7 +263,35 @@ function textFromInputItem(item: AgentInputItem): string {
   throw new Error("agent_input_unsupported");
 }
 
-function buildPrompt(request: Pick<ModelRequest, "input" | "systemInstructions" | "outputType">): string {
+type Prompt = Pick<ModelRequest, "input" | "systemInstructions" | "outputType" | "nativeProposal">;
+
+function proposalFor(request: Prompt) {
+  if (!request.nativeProposal || request.outputType === "text") return undefined;
+  const { $defs, definitions, ...proposal } = request.outputType.schema;
+  return {
+    name: "onepix_propose", description: "Propose one step. The host validates every field and authorizes operations.",
+    parameters: { type: "object", properties: { proposal }, required: ["proposal"], additionalProperties: false,
+      ...($defs ? { $defs } : {}), ...(definitions ? { definitions } : {}) },
+  };
+}
+
+export function acceptsProposalSchema(outputType: JsonSchemaDefinition) {
+  return textFunctionProposalSchema.safeParse(proposalFor({ input: "", outputType, nativeProposal: true })).success;
+}
+
+function measuredPrompt(request: Prompt) {
+  const prompt = buildPrompt(request);
+  const proposal = proposalFor(request);
+  if (!proposal) return prompt;
+  // Count the complete serialized tool and forced choice, without repeating
+  // the schema in the user message or exposing any provider credentials.
+  return prompt + "\n" + JSON.stringify({
+    tools: [{ type: "function", function: proposal }],
+    tool_choice: { type: "function", function: { name: proposal.name } }, parallel_tool_calls: false,
+  });
+}
+
+function buildPrompt(request: Prompt): string {
   const parts: string[] = [];
   if (request.systemInstructions !== undefined) {
     parts.push(`[SYSTEM_INSTRUCTIONS]\n${request.systemInstructions}`);
@@ -239,7 +301,7 @@ function buildPrompt(request: Pick<ModelRequest, "input" | "systemInstructions" 
   } else {
     parts.push(...request.input.map(textFromInputItem));
   }
-  parts.push(`[OUTPUT_JSON_SCHEMA]\n${JSON.stringify(request.outputType)}`);
+  if (!proposalFor(request)) parts.push(`[OUTPUT_JSON_SCHEMA]\n${JSON.stringify(request.outputType)}`);
   return parts.join("\n\n");
 }
 
@@ -250,7 +312,7 @@ async function sha256Hex(value: string): Promise<string> {
     .join("");
 }
 
-class OnePixTextGenerationModel implements Model {
+export class OnePixTextGenerationModel {
   private readonly config: ParsedModelBridgeConfig;
   private readonly parseOutputValue: (value: unknown) => StrictJsonValue;
   private readonly managedTools?: ParsedManagedTools | undefined;
@@ -279,32 +341,25 @@ class OnePixTextGenerationModel implements Model {
     this.recordOutputDiagnostic?.(undefined);
     const signal = request.signal ?? new AbortController().signal;
     throwIfAborted(signal);
-    assertNoAuthorityBearingRequestFields(request);
-    const prompt = buildPrompt(request);
-    if (!measurePromptContext(prompt, this.config.context_budget).fits) {
-      throw new AgentPlanningFailure({ code: "invalid_request", retryable: false,
-        diagnostic: { schema_version: 1, reason: "prompt_too_large", stage: "model_planning" } });
-    }
-    const digest = await sha256Hex(prompt);
-    const maxOutputTokens = Math.min(
-      request.modelSettings.maxTokens ?? this.config.max_output_tokens,
-      this.config.max_output_tokens,
-      MAX_OUTPUT_TOKENS,
-    );
-    const baseRequest = {
-      correlation_id: `correlation_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`,
-      max_output_tokens: maxOutputTokens,
-      prompt,
-      response_format: "json",
-      ...(this.config.reasoning ? { reasoning: this.config.reasoning } : {}),
-      selection: {
-        model_id: this.config.model_id,
-        profile_id: this.config.profile_id,
-        provider_id: this.config.provider_id,
-      },
-      task_id: this.images[0]?.task_id ?? `task_agent_model_${digest.slice(0, 16)}`,
-      temperature: request.modelSettings.temperature ?? 0,
+    const { finalOutput, usage } = await this.generateObject({...request,signal});
+    return {
+      finalOutput,
+      output: [{
+        content: [{ text: JSON.stringify(finalOutput), type: "output_text" }],
+        role: "assistant", status: "completed", type: "message",
+      }],
+      usage,
     };
+  }
+
+  /** Dispatch the exact measured proposal without constructing a second agent or transcript. */
+  async generateObject(request: ModelRequest & {signal:AbortSignal}) {
+    this.recordOutputDiagnostic?.(undefined);
+    const { signal } = request;
+    throwIfAborted(signal);
+    assertNoAuthorityBearingRequestFields(request);
+    const {baseRequest,maxOutputTokens} = await this.#prepare(request);
+    throwIfAborted(signal);
     let result;
     if (this.managedTools === undefined) {
       const port = this.config.text_generation;
@@ -340,26 +395,11 @@ class OnePixTextGenerationModel implements Model {
     } catch {
       throw invalidOutputFailure(this.config, baseRequest.correlation_id, rejectedOutputDiagnostic(result.output_diagnostic, maxOutputTokens));
     }
-    const usage = result.usage;
-    return {
-      output: [{
-        content: [{ text: JSON.stringify(output), type: "output_text" }],
-        role: "assistant",
-        status: "completed",
-        type: "message",
-      }],
-      usage: new Usage({
-        input_tokens: usage?.input_tokens ?? 0,
-        output_tokens: usage?.output_tokens ?? 0,
-        requests: 1,
-        total_tokens: usage?.total_tokens ?? 0,
-      }),
-    };
+    return { finalOutput: output, usage: usageFromResult(result) };
   }
 
-  async *getStreamedResponse(_request: ModelRequest): AsyncIterable<StreamEvent> {
+  async *getStreamedResponse(request: ModelRequest): AsyncIterable<StreamEvent> {
     this.recordOutputDiagnostic?.(undefined);
-    const request = _request;
     const signal = request.signal ?? new AbortController().signal;
     throwIfAborted(signal);
     assertNoAuthorityBearingRequestFields(request);
@@ -378,31 +418,10 @@ class OnePixTextGenerationModel implements Model {
       return;
     }
 
-    const prompt = buildPrompt(request);
-    if (!measurePromptContext(prompt, this.config.context_budget).fits) {
-      throw new AgentPlanningFailure({ code: "invalid_request", retryable: false,
-        diagnostic: { schema_version: 1, reason: "prompt_too_large", stage: "model_planning" } });
-    }
-    const digest = await sha256Hex(prompt);
-    const maxOutputTokens = Math.min(
-      request.modelSettings.maxTokens ?? this.config.max_output_tokens,
-      this.config.max_output_tokens,
-      MAX_OUTPUT_TOKENS,
-    );
-    const generationRequest = textGenerationRequestSchema.safeParse({
-      correlation_id: `correlation_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`,
-      max_output_tokens: maxOutputTokens,
-      prompt,
-      response_format: "json",
-      ...(this.config.reasoning ? { reasoning: this.config.reasoning } : {}),
-      selection: {
-        model_id: this.config.model_id,
-        profile_id: this.config.profile_id,
-        provider_id: this.config.provider_id,
-      },
-      task_id: `task_agent_model_${digest.slice(0, 16)}`,
-      temperature: request.modelSettings.temperature ?? 0,
-    });
+    throwIfAborted(signal);
+    const {baseRequest,maxOutputTokens,digest} = await this.#prepare(request);
+    throwIfAborted(signal);
+    const generationRequest = textGenerationRequestSchema.safeParse(baseRequest);
     if (!generationRequest.success) throw new Error("agent_model_request_invalid");
 
     let expectedSequence = 0;
@@ -432,6 +451,7 @@ class OnePixTextGenerationModel implements Model {
         throw invalidOutputFailure(this.config, generationRequest.data.correlation_id, rejectedOutputDiagnostic(event.result.output_diagnostic, maxOutputTokens));
       }
       const response: ModelResponse = {
+        finalOutput:output,
         output: [{
           content: [{ text: JSON.stringify(output), type: "output_text" }],
           role: "assistant",
@@ -443,6 +463,39 @@ class OnePixTextGenerationModel implements Model {
       yield responseDoneEvent(response, `onepix_${digest.slice(0, 26)}`);
     }
     if (!completed) throw new Error("agent_model_stream_invalid");
+  }
+
+  async #prepare(request:ModelRequest) {
+    const prompt = buildPrompt(request);
+    const proposal = proposalFor(request);
+    if (proposal && (this.images.length || this.managedTools)) throw Error("agent_proposal_mode_conflict");
+    const envelope = proposal ? measuredPrompt(request) : prompt;
+    if (!measurePromptContext(envelope, this.config.context_budget).fits) {
+      throw new AgentPlanningFailure({ code: "invalid_request", retryable: false,
+        diagnostic: { schema_version: 1, reason: "prompt_too_large", stage: "model_planning" } });
+    }
+    const digest = await sha256Hex(envelope);
+    const maxOutputTokens = Math.min(
+      request.modelSettings?.maxTokens ?? this.config.max_output_tokens,
+      this.config.max_output_tokens,
+      MAX_OUTPUT_TOKENS,
+    );
+    const baseRequest = {
+      correlation_id: `correlation_${crypto.randomUUID().replaceAll("-", "").slice(0, 26)}`,
+      max_output_tokens: maxOutputTokens,
+      prompt,
+      ...(proposal ? { function_proposal: proposal } : {}),
+      response_format: "json",
+      ...(this.config.reasoning ? { reasoning: this.config.reasoning } : {}),
+      selection: {
+        model_id: this.config.model_id,
+        profile_id: this.config.profile_id,
+        provider_id: this.config.provider_id,
+      },
+      task_id: this.images[0]?.task_id ?? `task_agent_model_${digest.slice(0, 16)}`,
+      temperature: request.modelSettings?.temperature ?? 0,
+    };
+    return {baseRequest,maxOutputTokens,digest};
   }
 
   async #generateManaged(
@@ -467,24 +520,16 @@ function usageFromResult(result: {
     readonly total_tokens: number;
   } | undefined;
 }): Usage {
-  return new Usage({
-    input_tokens: result.usage?.input_tokens ?? 0,
-    output_tokens: result.usage?.output_tokens ?? 0,
+  return {
+    inputTokens: result.usage?.input_tokens ?? 0,
+    outputTokens: result.usage?.output_tokens ?? 0,
     requests: 1,
-    total_tokens: result.usage?.total_tokens ?? 0,
-  });
+    totalTokens: result.usage?.total_tokens ?? 0,
+  };
 }
 
 function responseDoneEvent(response: ModelResponse, id: string): StreamEvent {
-  type ResponseDone = Extract<StreamEvent, { type: "response_done" }>;
-  return {
-    response: {
-      id,
-      output: response.output as ResponseDone["response"]["output"],
-      usage: response.usage,
-    },
-    type: "response_done",
-  };
+  return { response: {...response,id}, type:"response_done" };
 }
 
 export class OnePixAgentsModelProvider {
@@ -500,8 +545,8 @@ export class OnePixAgentsModelProvider {
     );
   }
 
-  measureContext(request: Pick<ModelRequest, "input" | "systemInstructions" | "outputType">): ContextMeasurementV1 {
-    return measurePromptContext(buildPrompt(request), this.#config.context_budget);
+  measureContext(request: Prompt): ContextMeasurementV1 {
+    return measurePromptContext(measuredPrompt(request), this.#config.context_budget);
   }
 
   /** Pure numeric snapshot; callers cannot mutate the pinned execution budget. */

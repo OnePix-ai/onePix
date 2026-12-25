@@ -1,3 +1,5 @@
+import { createLocalVoice } from "@onepix/node-engine/voice";
+import { conversationPreferences } from "@onepix/contracts/settings";
 import {ManagedAssetStorage} from "../../../../packages/node-engine/src/internal/shared/managed-asset-storage.js";
 import {MaterialFileHost} from "../../../../packages/node-engine/src/internal/main/material-files.js";
 import {NativeCreationFileReferences} from "../../../../packages/node-engine/src/internal/main/creation-file-references.js";
@@ -28,7 +30,8 @@ import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, join, normalize } from "node:path";
 import { CliSkillService } from "./cli-skill-service.js";
 import { desktopAgentCliPaths } from "./agent-cli-paths.js";
-import { openDesktopCredentials } from "./local-credential-storage.js";
+import { openDesktopCredentials, openCliCredentialStorage } from "./local-credential-storage.js";
+import { createDesktopManifestService } from "./production-manifest.js";
 
 import {
   actionTransferInputSchema,
@@ -140,7 +143,6 @@ import {
   createHistoryMediaProtocolHandler,
   createPlaybackAccessRegistry,
   createPlaybackProtocolHandler,
-  RenderGrantRegistry,
   privilegedProtocolSchemes,
   type ActivePreviewAccess,
   type ActiveHistoryMediaAccess,
@@ -152,14 +154,8 @@ import {
 import { resolveRendererRoot } from "./renderer-root.js";
 import {
   MainRenderBridge,
-  RenderWindowPool,
-  createFileRenderHost,
-  createRenderWindowExecutor,
-  createVerifiedRenderBootstrapFactory,
   type MainBridgeMessagePort,
-  type RenderSessionLike,
-} from "./render-window/index.js";
-import { createElectronRenderBrowserWindow } from "./render-window/electron-window.js";
+} from "./render-window/bridge.js";
 import {
   installSessionPolicy,
   isTrustedAppDocumentUrl,
@@ -226,7 +222,7 @@ import {
   updateChannelForVersion,
 } from "./electron-update-adapter.js";
 import { UpdateCoordinator } from "./update-coordinator.js";
-import { applicationMenuTemplate, resolveDesktopLocale } from "./application-menu.js";
+import { applicationMenuTemplate, projectDirectoryPickerOptions, resolveDesktopLocale } from "./application-menu.js";
 import { DesktopUpdatePresentation } from "./desktop-update-presentation.js";
 import { createUpdateReminderScheduler } from "./update-reminders.js";
 import { WorkflowActivityGate } from "./workflow-activity-gate.js";
@@ -308,6 +304,7 @@ const logger = createLogger(
 );
 
 interface DesktopOwnership {
+  voice?: ReturnType<typeof createLocalVoice>;
   nativeSource: NativeSourceClient | undefined;
   agentUtility: AgentUtilityClient | undefined;
   taskSessionUtility: TaskSessionUtilityClient | undefined;
@@ -390,7 +387,7 @@ app.setAppUserModelId(productIdentity.appId);
 protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
 if (launchArguments[0] === "--onepix-agent") {
   app.commandLine.appendSwitch("force-color-profile", "srgb");
-  // Hidden render windows are per request; only the CLI result ends this process.
+  // Optional research windows can close before the CLI has completed.
   app.on("window-all-closed", () => undefined);
   void import("./agent-cli.js")
     .then(({ runDesktopAgentCli }) => runDesktopAgentCli(launchArguments.slice(1)))
@@ -618,9 +615,7 @@ async function bootstrap(): Promise<void> {
     mutationLease: projectMutationLease,
     picker: {
       async showOpenDialog() {
-        const result = await dialog.showOpenDialog({
-          properties: ["openDirectory"],
-        });
+        const result = await dialog.showOpenDialog(projectDirectoryPickerOptions(menuLocale));
         return { canceled: result.canceled, filePaths: [...result.filePaths] };
       },
     },
@@ -791,6 +786,9 @@ async function bootstrap(): Promise<void> {
   });
   await settingsFile.writeNewAtomic(new TextEncoder().encode("{}"));
   const ordinarySettings = new PersistentSettingsService(settingsFile);
+  const voice = createLocalVoice(app.isPackaged ? join(process.resourcesPath,"voice-runtime") :
+    join(appRoot,"out","voice-runtime"),layout.cacheRoot);
+  ownership.voice = voice;
   const credentialStores = await openDesktopCredentials(layout.configRoot, bytes =>
     safeStorage.decryptString(Buffer.from(bytes)),
   );
@@ -999,7 +997,7 @@ async function bootstrap(): Promise<void> {
       };
 
       const browser = new BrowserResearchHost(browserDependencies);
-      const researchAuthority=new CreatorResearchAuthority(layout.agentRoot),researchStore=new FileCreationResearchStore(layout.agentRoot,{now:()=>new Date()});
+      const researchAuthority=new CreatorResearchAuthority(layout.agentRoot,layout.configRoot),researchStore=new FileCreationResearchStore(layout.agentRoot,{now:()=>new Date()});
       const researchImports=new CreatorResearchImportHost({root:layout.agentRoot,authority:researchAuthority,store:researchStore,workspaces:workspaceAuthority,files:projectFiles,native:nativeWorkspace,artifacts:new FsArtifactStore(tasksRoot,{now:()=>new Date()}),clock:{now:()=>new Date()},changed:(scope,paths)=>{for(const window of BrowserWindow.getAllWindows())if(window.webContents.getURL()===trustedAppUrl)window.webContents.send(ipcChannels.workspaceFilesChanged,{schema_version:1,scope,paths});}});
       const creatorBrowser=new CreatorResearchBrowser({...browserDependencies,prepareImport:context=>researchImports.prepare(context),commit:(context,bytes,source)=>researchImports.commit(context,bytes,source)});
       const creator=new CreatorResearchHost({authority:researchAuthority,store:researchStore,clock:{now:()=>new Date()},search:externalSearch,browser:creatorBrowser});
@@ -1234,7 +1232,6 @@ async function bootstrap(): Promise<void> {
   });
   ownership.updateCoordinator = updateCoordinator;
 
-  const renderGrantRegistry = new RenderGrantRegistry();
   const templateLoader = new CompositeTemplateBundleLoader(
     resourcesRoot,
     layout.renderStylesRoot,
@@ -1242,31 +1239,27 @@ async function bootstrap(): Promise<void> {
   const templateCatalog = new ImmutableTemplateCatalog(resourcesRoot);
   const productEntryRenderDiagnostic=createProductEntryAssemblyDiagnostic({executionMode:app.isPackaged?"packaged":"development",e2eTest:process.env.ONEPIX_E2E_TEST_MODE,enabled:process.env.ONEPIX_PRODUCT_ENTRY_ASSEMBLY_DIAGNOSTIC,role:"main",repositoryRoot:normalize(join(appRoot,"..","..")),write:value=>appendFileSync(join(layout.cacheRoot,"product-entry-main-render-diagnostic.jsonl"),JSON.stringify(value)+"\n")});
   if(standardPipelineE2eFixtures)appendFileSync(join(layout.cacheRoot,"product-entry-main-runtime-bindings.jsonl"),JSON.stringify({role:"main",main_render_diagnostic_fixture:productEntryRenderDiagnostic!==undefined,research_transport_fixture:productEntryResearchFetch!==undefined,research_browser_forward_fixture:productEntryBrowserForward!==undefined,unpackaged:!app.isPackaged})+"\n");
-  const renderPool=new RenderWindowPool(
-      createRenderWindowExecutor({
-        content: renderContentReader,
-        createBootstrap: createVerifiedRenderBootstrapFactory({
-          loader: templateLoader,
-          registry: renderGrantRegistry,
-        }),
-        createBrowserWindow: createElectronRenderBrowserWindow,
-        registry: renderGrantRegistry,
-        renderHost: createFileRenderHost(
-          join(rendererRoot, "render-window"),
-        ),
-        sessionFromPartition: (partition, options) =>
-          session.fromPartition(
-            partition,
-            options,
-          ) as unknown as RenderSessionLike,
-        templateLoader,
-      }),
-    );
+  const { StandaloneRenderHost } = await import("@onepix/node-engine/standalone");
+  const renderHost = new StandaloneRenderHost({
+    content: renderContentReader,
+    templateLoader,
+    documentRuntimeRoot: cliPaths.documentRuntimeRoot,
+  });
   const renderBridge = new MainRenderBridge({
     clock: { now: () => new Date() },
     createChannel: createElectronRenderBridgeChannel,
-    pool: productEntryRenderDiagnostic?{render:(request,grant,signal)=>productEntryRenderDiagnostic.run("render.pool",()=>renderPool.render(request,grant,signal),{request_id:request.request_id,correlation_id:request.correlation_id,task_id:request.task_id})}:renderPool,
-    registry: renderGrantRegistry,
+    host: productEntryRenderDiagnostic ? {
+      render: (payload, signal) => productEntryRenderDiagnostic.run(
+        "render.pool",
+        () => renderHost.render(payload, signal),
+        {
+          request_id: payload.request.request_id,
+          correlation_id: payload.request.correlation_id,
+          task_id: payload.request.task_id,
+        },
+      ),
+      close: () => renderHost.close(),
+    } : renderHost,
     supervisor,
   });
   ownership.renderBridge = renderBridge;
@@ -1432,6 +1425,19 @@ async function bootstrap(): Promise<void> {
     previewAccess,
     materialFiles:new MaterialFileHost({root:layout.agentRoot,artifacts:assetArtifacts,native:nativeSource,storage:assetStorage,authorizeScope:authorizeMaterialScope,picker:dialog,clock:{now:()=>new Date()},preview:projectPreviewProtocol,shell}),
     project: projectService,
+    productionManifest: createDesktopManifestService(async () => {
+      const { createStandaloneCreationHost } = await import("@onepix/node-engine/standalone");
+      return createStandaloneCreationHost({
+        schema_version: 1, executionMode: app.isPackaged ? "packaged" : "development", onePixRoot: layout.root,
+        resourcesRoot, nativeFsGuardResourcesRoot, repositoryRoot: normalize(cliPaths.repositoryRoot),
+        documentRuntimeRoot: normalize(cliPaths.documentRuntimeRoot),
+      }, {
+        async desktopCredentialStorage(root, config) {
+          if (root !== layout.root || config !== layout.configRoot) return undefined;
+          return openCliCredentialStorage(config);
+        },
+      });
+    }),
     creationFiles,
     workspace: workspaceAuthority,
     projectInformation,
@@ -1467,6 +1473,10 @@ async function bootstrap(): Promise<void> {
     },
     senderLifecycle: createElectronSenderLifecycleAdapter(),
     settingsService: ordinarySettings,
+    async voiceInput(request) {
+      if (!conversationPreferences(await ordinarySettings.get()).voiceInput && request.action!=="cancel") return {status:"disabled"};
+      return voice.request(request);
+    },
     templateCatalog,
     timer: {
       clearTimeout: (handle) => clearTimeout(handle as NodeJS.Timeout),
@@ -1790,6 +1800,8 @@ async function shutdownDesktop(): Promise<void> {
     logger.error("history.media_access_cleanup_failed");
   }
 
+  try { await ownership.voice?.close(); } catch { logger.error("voice.cleanup_failed"); }
+  delete ownership.voice;
   const previewAccess = ownership.previewAccess;
   ownership.previewAccess = undefined;
   try {
@@ -1817,7 +1829,7 @@ async function shutdownDesktop(): Promise<void> {
   const renderBridge = ownership.renderBridge;
   ownership.renderBridge = undefined;
   try {
-    renderBridge?.dispose();
+    await renderBridge?.dispose();
   } catch {
     logger.error("render.bridge_cleanup_failed");
   }
@@ -1975,10 +1987,16 @@ function createElectronBrowserWindowInstance(options: BrowserWindowOptions, boun
     minHeight: 600,
     minWidth: 390,
     title: "onePix / 一素",
+    ...(process.platform === "darwin" ? {
+      titleBarStyle: "hiddenInset" as const,
+      trafficLightPosition: { x: 16, y: 18 },
+    } : {}),
     webPreferences: options.webPreferences,
     width: 1280,
     ...bounds,
   });
+  // Keep the native product title when a workspace plugin publishes a panel title.
+  window.on("page-title-updated", event => event.preventDefault());
   const webContents = window.webContents;
   const navigationRestore = createNavigationRestoreController({
     destroyWindow: () => window.destroy(),

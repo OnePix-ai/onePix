@@ -4,62 +4,46 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { useEffect, useState } from "react";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
-import { WorkspaceResizeHandle } from "../../src/renderer/src/features/workspace/WorkspaceResizeHandle.js";
 import { WorkspaceShell } from "../../src/renderer/src/features/workspace/WorkspaceShell.js";
-import {
-  workspaceViewport,
-  clampWorkspacePanelWidths,
-  WORKSPACE_PANEL_DEFAULTS,
-  type WorkspacePanel,
-  type WorkspacePanelWidths,
-  type WorkspaceViewport,
-} from "../../src/renderer/src/features/workspace/workspace-state.js";
-
+import { workspaceViewport } from "../../src/renderer/src/features/workspace/workspace-state.js";
 import { observeWorkspaceViewport } from "../../src/renderer/src/features/workspace/observe-workspace-viewport.js";
 
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const rendererDirectory = join(testDirectory, "../../src/renderer/src");
 const appCss = readFileSync(join(rendererDirectory, "app.css"), "utf8");
+const originalWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
 
+function setWidth(width: number) {
+  Object.defineProperty(window, "innerWidth", { configurable: true, value: width });
+}
+
+beforeEach(() => setWidth(1_440));
 afterEach(() => {
   cleanup();
-  document.body.classList.remove("workspace-is-resizing");
+  window.localStorage.removeItem("dsh.layout.widths");
+  if (originalWidth) Object.defineProperty(window, "innerWidth", originalWidth);
+  else Reflect.deleteProperty(window, "innerWidth");
 });
 
 function ShellHarness({
-  initialWidths = WORKSPACE_PANEL_DEFAULTS,
-  initialContextCollapsed = false,
+  panel = "conversation",
   taskStatus,
-  viewport = "wide",
-  viewportWidth = 1_280,
 }: {
-  readonly initialContextCollapsed?: boolean;
-  readonly initialWidths?: WorkspacePanelWidths;
+  readonly panel?: "conversation" | "settings" | "history";
   readonly taskStatus?: React.ReactNode;
-  readonly viewport?: WorkspaceViewport;
-  readonly viewportWidth?: number;
 }): React.JSX.Element {
-  const [widths, setWidths] = useState(() =>
-    clampWorkspacePanelWidths(initialWidths, viewportWidth)
-  );
-  const [contextCollapsed, setContextCollapsed] = useState(initialContextCollapsed);
-  const [drawer, setDrawer] = useState<"files" | "projects">();
-  const resize = (panel: WorkspacePanel, value: number): void => {
-    setWidths((current) =>
-      clampWorkspacePanelWidths(
-        { ...current, [panel]: value },
-        viewportWidth,
-        panel,
-      )
-    );
-  };
+  const [width, setViewportWidth] = useState(window.innerWidth);
+  useEffect(() => observeWorkspaceViewport(setViewportWidth), []);
+  const [contextCollapsed, setContextCollapsed] = useState(false);
+  const [drawer, setDrawer] = useState<"files">();
   return (
     <WorkspaceShell
       appLabel="onePix workbench"
+      headerLabel="Episode one"
       context={(
         <div>
           Project files
@@ -72,24 +56,15 @@ function ShellHarness({
       contextCollapsed={contextCollapsed}
       contextOpenLabel="Open files"
       drawer={drawer}
-      main={<div>Task form</div>}
-      onContextExpand={() => {
-        setContextCollapsed(false);
-        resize("context", WORKSPACE_PANEL_DEFAULTS.context);
-      }}
+      main={<div>{panel === "conversation" ? "Task form" : panel}</div>}
+      navigationFooter={<button type="button">Preferences</button>}
+      onContextExpand={() => setContextCollapsed(false)}
       onDrawerClose={() => setDrawer(undefined)}
       onOpenContext={() => setDrawer("files")}
-      onOpenProjects={() => setDrawer("projects")}
-      onPanelReset={() => {
-        setWidths(clampWorkspacePanelWidths(WORKSPACE_PANEL_DEFAULTS, viewportWidth));
-      }}
-      onPanelResize={resize}
-      onPanelResizeCommit={() => undefined}
-      panelWidths={widths}
+      panel={panel}
       sidebar={<div>Projects</div>}
       taskStatus={taskStatus}
-      viewport={viewport}
-      viewportWidth={viewportWidth}
+      viewport={workspaceViewport(width)}
     />
   );
 }
@@ -111,20 +86,31 @@ function installPointerCapture(handle: HTMLElement): {
   return { release, set };
 }
 
-describe("WorkspaceShell", () => {
-  test("renders a full-height wide shell without a task status row by default", () => {
-    render(<ShellHarness />);
+function handleFor(side: "sidebar" | "rightbar"): HTMLElement {
+  const handle = document.querySelector<HTMLElement>(`[data-slot="root"] [data-side="${side}"]`);
+  if (!handle) throw Error(`Missing ${side} drag handle`);
+  return handle;
+}
 
+describe("WorkspaceShell", () => {
+  test("puts project navigation, the task and file preview into the official frame", () => {
+    const { container } = render(<ShellHarness />);
+    expect(document.title).toBe("onePix / 一素");
+    expect(container.querySelector("[data-slot-error]")).toBeNull();
     expect(screen.queryByRole("banner", { name: "Workspace header" })).toBeNull();
     expect(screen.queryByLabelText("Task resource status")).toBeNull();
-    expect(screen.getByRole("navigation", { name: "Project navigation" }).textContent)
-      .toContain("Projects");
-    expect(screen.getByRole("main", { name: "onePix workbench" }).textContent)
-      .toContain("Task form");
-    expect(screen.getByRole("complementary", { name: "Workspace context" }).textContent)
-      .toContain("Project files");
-    expect(screen.queryByRole("button", { name: "Open projects" })).toBeNull();
+    const projects = screen.getByRole("navigation", { name: "Project navigation" });
+    expect(projects.textContent).toContain("Projects");
+    expect(projects.closest('[data-slot="sidebar.workspaces"]')).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Preferences" }).closest('[data-slot="sidebar.settings"]')).toBeTruthy();
+    const main = screen.getByRole("main", { name: "onePix workbench" });
+    expect(main.textContent).toContain("Task form");
+    expect(main.closest('[data-slot="main"]')).toBeTruthy();
+    const files = screen.getByRole("complementary", { name: "Workspace context" });
+    expect(files.textContent).toContain("Project files");
+    expect(files.closest('[data-slot="rightbar"]')).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Open files" })).toBeNull();
+    expect(container.textContent).not.toMatch(/sign in|log in|remote connection|登录|远程连接/iu);
   });
 
   test("renders an optional task status only inside the central workspace column", () => {
@@ -142,210 +128,133 @@ describe("WorkspaceShell", () => {
     expect(screen.queryByRole("link", { name: /onePix/u })).toBeNull();
   });
 
-  test("collapses context to a 40px rail and expands it to the 260px default", () => {
-    render(<ShellHarness initialWidths={{ context: 320, sidebar: 220 }} />);
+  test("switches panels without replacing the project list or the preview", () => {
+    const view = render(<ShellHarness />);
+    const project = screen.getByText("Projects");
+    const player = screen.getByTestId("workspace-video");
+    for (const panel of ["settings", "history", "conversation"] as const) {
+      view.rerender(<ShellHarness panel={panel} />);
+      expect(document.title).toBe("onePix / 一素");
+      expect(screen.getByRole("main").textContent).toContain(panel === "conversation" ? "Task form" : panel);
+      expect(screen.getByText("Projects")).toBe(project);
+      expect(screen.getByTestId("workspace-video")).toBe(player);
+    }
+  });
 
+  test("collapses the file column and expands it from the center without remounting the task", () => {
+    render(<ShellHarness />);
+    const task = screen.getByText("Task form");
     fireEvent.click(screen.getByRole("button", { name: "Collapse context" }));
-    const layout = document.querySelector<HTMLElement>(".workspace-layout");
-    expect(layout?.style.getPropertyValue("--workspace-context-column-width"))
-      .toBe("40px");
     expect(screen.queryByText("Project files")).toBeNull();
-    expect(screen.queryByRole("separator", { name: "Resize context panel" })).toBeNull();
-    expect(screen.getAllByRole("separator")).toHaveLength(1);
-
-    fireEvent.click(screen.getByRole("button", { name: "Expand context panel" }));
-    expect(layout?.style.getPropertyValue("--workspace-context-column-width"))
-      .toBe("260px");
+    expect(document.querySelector('[data-side="rightbar"]')).toBeNull();
+    const expand = screen.getByRole("button", { name: "Expand context panel" });
+    const titlebar = screen.getByText("Episode one").closest("header");
+    expect(titlebar?.contains(expand)).toBe(true);
+    expect(titlebar?.nextElementSibling).toBe(screen.getByRole("main"));
+    expect(document.querySelector(".workspace-floating-actions")).toBeNull();
+    fireEvent.click(expand);
     expect(screen.getByText("Project files")).toBeDefined();
-    expect(screen.getByRole("separator", { name: "Resize context panel" })
-      .getAttribute("aria-valuenow")).toBe("260");
+    expect(handleFor("rightbar")).toBeDefined();
+    expect(screen.getByText("Task form")).toBe(task);
   });
 
-  test("renders exact localized separator names, orientation, values, and live bounds", () => {
+  test("collapses and restores the project sidebar without interrupting the preview", () => {
     render(<ShellHarness />);
-
-    const sidebar = screen.getByRole("separator", { name: "Resize project sidebar" });
-    expect(sidebar.getAttribute("aria-orientation")).toBe("vertical");
-    expect(sidebar.getAttribute("aria-valuemin")).toBe("184");
-    expect(sidebar.getAttribute("aria-valuemax")).toBe("360");
-    expect(sidebar.getAttribute("aria-valuenow")).toBe("220");
-    expect(sidebar.getAttribute("tabindex")).toBe("0");
-
-    const context = screen.getByRole("separator", { name: "Resize context panel" });
-    expect(context.getAttribute("aria-orientation")).toBe("vertical");
-    expect(context.getAttribute("aria-valuemin")).toBe("220");
-    expect(context.getAttribute("aria-valuemax")).toBe("418");
-    expect(context.getAttribute("aria-valuenow")).toBe("260");
+    const player = screen.getByTestId("workspace-video");
+    fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+    expect(document.querySelector('[data-side="sidebar"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
+    expect(handleFor("sidebar")).toBeDefined();
+    expect(screen.getByText("Projects")).toBeDefined();
+    expect(screen.getByTestId("workspace-video")).toBe(player);
   });
 
-  test("drags the sidebar border with pointer capture outside the handle", () => {
-    render(<ShellHarness />);
-    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
+  test.each([
+    { side: "sidebar", pointerType: "mouse", delta: 40 },
+    { side: "rightbar", pointerType: "touch", delta: -40 },
+  ] as const)("resizes the $side with pointer capture and restores the saved width", ({ side, pointerType, delta }) => {
+    const view = render(<ShellHarness />);
+    const handle = handleFor(side);
     const capture = installPointerCapture(handle);
-
-    fireEvent.pointerDown(handle, {
-      button: 0,
-      clientX: 220,
-      pointerId: 7,
-      pointerType: "mouse",
-    });
+    const start = parseFloat(handle.style.left);
+    fireEvent.pointerDown(handle, { button: 0, clientX: start, pointerId: 7, pointerType });
     expect(capture.set).toHaveBeenCalledWith(7);
-    expect(document.body.classList.contains("workspace-is-resizing")).toBe(true);
-
-    fireEvent.pointerMove(window, { clientX: 260, pointerId: 7 });
-    expect(handle.getAttribute("aria-valuenow")).toBe("260");
-    expect(document.querySelector<HTMLElement>(".workspace-layout")?.style
-      .getPropertyValue("--workspace-sidebar-width")).toBe("260px");
-
-    fireEvent.pointerUp(window, { clientX: 260, pointerId: 7 });
+    fireEvent.pointerMove(handle, { clientX: start + delta, pointerId: 7, pointerType });
+    fireEvent.pointerUp(handle, { clientX: start + delta, pointerId: 7, pointerType });
     expect(capture.release).toHaveBeenCalledWith(7);
-    expect(document.body.classList.contains("workspace-is-resizing")).toBe(false);
-    fireEvent.pointerMove(window, { clientX: 320, pointerId: 7 });
-    expect(handle.getAttribute("aria-valuenow")).toBe("260");
+    expect(parseFloat(handle.style.left)).toBe(start + delta);
+    fireEvent.pointerMove(handle, { clientX: start, pointerId: 7, pointerType });
+    expect(parseFloat(handle.style.left)).toBe(start + delta);
+    view.unmount();
+    render(<ShellHarness />);
+    expect(parseFloat(handleFor(side).style.left)).toBe(start + delta);
   });
 
-  test("drags the right visual border with touch pointer semantics", () => {
+  test("keeps a released pointer from committing a pending resize after cancellation", async () => {
     render(<ShellHarness />);
-    const handle = screen.getByRole("separator", { name: "Resize context panel" });
+    const handle = handleFor("rightbar");
     const capture = installPointerCapture(handle);
-
-    fireEvent.pointerDown(handle, {
-      button: 0,
-      clientX: 1_020,
-      pointerId: 11,
-      pointerType: "touch",
-    });
-    fireEvent.pointerMove(window, { clientX: 980, pointerId: 11 });
-    expect(handle.getAttribute("aria-valuenow")).toBe("300");
-    expect(document.querySelector<HTMLElement>(".workspace-layout")?.style
-      .getPropertyValue("--workspace-context-width")).toBe("300px");
-
-    fireEvent.pointerCancel(window, { clientX: 980, pointerId: 11 });
+    const start = parseFloat(handle.style.left);
+    fireEvent.pointerDown(handle, { button: 0, clientX: start, pointerId: 11 });
+    fireEvent.pointerMove(handle, { clientX: start - 40, pointerId: 11 });
+    fireEvent.pointerCancel(handle, { pointerId: 11 });
     expect(capture.release).toHaveBeenCalledWith(11);
-    fireEvent.pointerMove(window, { clientX: 900, pointerId: 11 });
-    expect(handle.getAttribute("aria-valuenow")).toBe("300");
+    await act(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+    expect(parseFloat(handle.style.left)).toBe(start);
+    expect(handle.hasAttribute("data-dragging")).toBe(false);
   });
 
-  test("cleans pointer listeners and capture on unmount", () => {
-    const onChange = vi.fn();
-    const rendered = render(
-      <WorkspaceResizeHandle
-        label="Resize project sidebar"
-        max={360}
-        min={184}
-        onChange={onChange}
-        onCommit={() => undefined}
-        onReset={() => undefined}
-        panel="sidebar"
-        value={220}
-      />,
-    );
-    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
+  test("releases pointer capture on unmount", () => {
+    const view = render(<ShellHarness />);
+    const handle = handleFor("sidebar");
     const capture = installPointerCapture(handle);
-    fireEvent.pointerDown(handle, { button: 0, clientX: 220, pointerId: 9 });
-    rendered.unmount();
+    fireEvent.pointerDown(handle, { button: 0, clientX: 280, pointerId: 9 });
+    view.unmount();
     expect(capture.release).toHaveBeenCalledWith(9);
-    fireEvent.pointerMove(window, { clientX: 280, pointerId: 9 });
-    expect(onChange).not.toHaveBeenCalled();
-    expect(document.body.classList.contains("workspace-is-resizing")).toBe(false);
   });
 
-  test("supports sidebar 8/32px arrows, Home, End, reset, and stable focus", () => {
+  test("keeps the project rail and an accessible file drawer at medium widths", () => {
+    setWidth(900);
     render(<ShellHarness />);
-    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
-    handle.focus();
-
-    fireEvent.keyDown(handle, { key: "ArrowRight" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("228");
-    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
-    expect(handle.getAttribute("aria-valuenow")).toBe("196");
-    fireEvent.keyDown(handle, { key: "Home" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("184");
-    fireEvent.keyDown(handle, { key: "End" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("360");
-    fireEvent.keyDown(handle, { key: "Enter" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("220");
-    expect(screen.getByRole("separator", { name: "Resize context panel" })
-      .getAttribute("aria-valuenow")).toBe("260");
-    expect(document.activeElement).toBe(handle);
-  });
-
-  test("moves the context border in the arrow direction without inverted semantics", () => {
-    render(<ShellHarness />);
-    const handle = screen.getByRole("separator", { name: "Resize context panel" });
-    handle.focus();
-
-    fireEvent.keyDown(handle, { key: "ArrowRight" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("252");
-    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
-    expect(handle.getAttribute("aria-valuenow")).toBe("284");
-    fireEvent.keyDown(handle, { key: "Home" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("418");
-    fireEvent.keyDown(handle, { key: "End" });
-    expect(handle.getAttribute("aria-valuenow")).toBe("220");
-    expect(document.activeElement).toBe(handle);
-  });
-
-  test("exposes only the Files trigger and persistent project region in medium", () => {
-    render(<ShellHarness viewport="medium" viewportWidth={900} />);
-    expect(screen.getByRole("navigation", { name: "Project navigation" }))
-      .toBeDefined();
-    expect(screen.getByRole("main", { name: "onePix workbench" }))
-      .toBeDefined();
+    expect(screen.getByRole("main", { name: "onePix workbench" })).toBeDefined();
     expect(screen.queryByRole("complementary")).toBeNull();
-    expect(screen.queryAllByRole("separator")).toHaveLength(0);
-    expect(screen.getByRole("button", { name: "Open files" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "Open projects" })).toBeNull();
+    expect(document.querySelector('[data-side="rightbar"]')).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Open sidebar" }));
+    expect(screen.getByRole("navigation", { name: "Project navigation" }).textContent).toContain("Projects");
     fireEvent.click(screen.getByRole("button", { name: "Open files" }));
-    expect(screen.getByRole("dialog", { name: "Project files" }).textContent)
-      .toContain("Project files");
+    expect(screen.getByRole("dialog", { name: "Project files" }).textContent).toContain("Project files");
   });
 
-  test("exposes both drawer triggers and no invisible side regions in compact", () => {
-    render(<ShellHarness viewport="compact" viewportWidth={390} />);
-    expect(screen.queryByRole("navigation", { name: "Project navigation" })).toBeNull();
+  test("uses the sidebar drawer in compact view and returns focus after closing the files drawer", () => {
+    setWidth(390);
+    render(<ShellHarness />);
     expect(screen.queryByRole("complementary")).toBeNull();
-    expect(screen.queryAllByRole("separator")).toHaveLength(0);
-    expect(screen.getByRole("button", { name: "Open projects" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "Open files" })).toBeDefined();
+    expect(document.querySelector("[data-side]")).toBeNull();
+    const openProjects = document.querySelector<HTMLButtonElement>("[data-sidebar-opener]")!;
+    expect(openProjects.getAttribute("aria-label")).toBe("Open sidebar");
+    fireEvent.click(openProjects);
+    const projects = screen.getByRole("dialog", { name: "Navigation" });
+    expect(projects.getAttribute("aria-modal")).toBe("true");
+    expect(projects.textContent).toContain("Projects");
+    fireEvent.click(within(projects).getByRole("button", { name: "Collapse sidebar" }));
+    expect(projects.hasAttribute("aria-modal")).toBe(false);
 
-    const projects = screen.getByRole("button", { name: "Open projects" });
     const files = screen.getByRole("button", { name: "Open files" });
-    fireEvent.click(projects);
-    const projectDrawer = screen.getByRole("dialog", { name: "Project navigation" });
-    expect(projectDrawer.textContent).toContain("Projects");
     fireEvent.click(files);
-    expect(screen.queryByRole("dialog", { name: "Project navigation" })).toBeNull();
     const fileDrawer = screen.getByRole("dialog", { name: "Project files" });
-    expect(fileDrawer.textContent).toContain("Project files");
+    expect(fileDrawer.contains(document.activeElement)).toBe(true);
     fireEvent.keyDown(fileDrawer, { key: "Escape" });
-    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Project files" })).toBeNull();
     expect(document.activeElement).toBe(files);
   });
 
-  test("defines scroll ownership, bounded columns, actual border handles, and no page overflow", () => {
-    expect(appCss).toMatch(
-      /\.workspace-layout\s*\{[^}]*grid-template-columns:\s*var\(--workspace-sidebar-width, 220px\) minmax\(640px, 1fr\) var\(--workspace-context-column-width, 260px\)/s,
-    );
-    expect(appCss).toMatch(/\.workspace-layout\s*\{[^}]*height:\s*100%/s);
-    expect(appCss).toMatch(/\.workspace-context-rail\s*\{[^}]*width:\s*40px/s);
-    for (const className of [
-      "workspace-sidebar",
-      "workspace-main",
-      "workspace-context",
-      "project-scroll-region",
-    ]) {
-      expect(appCss).toMatch(
-        new RegExp(`\\.${className}\\s*\\{[^}]*min-height:\\s*0[^}]*overflow:\\s*auto`, "s"),
-      );
-    }
+  test("bounds scrolling to the workspace and the active content panels", () => {
     expect(appCss).toMatch(/body\s*\{[^}]*overflow:\s*hidden/s);
     expect(appCss).toMatch(/\.workspace-root\s*\{[^}]*overflow:\s*hidden/s);
+    expect(appCss).toMatch(/\.workspace-center\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*hidden/s);
+    expect(appCss).toMatch(/\.workspace-main\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*auto/s);
+    expect(appCss).toMatch(/\.project-scroll-region\s*\{[^}]*min-height:\s*0[^}]*overflow:\s*auto/s);
     expect(appCss).toMatch(/\.workspace-drawer-panel\s*\{[^}]*overflow:\s*auto/s);
-    expect(appCss).toMatch(/\.workspace-drawer-panel--left\s*\{[^}]*overflow:\s*hidden/s);
-    expect(appCss).toMatch(/\.workspace-drawer-panel--left \.workspace-drawer-content\s*\{[^}]*height:\s*100%/s);
-    expect(appCss).toMatch(/\.workspace-resize-handle--sidebar\s*\{[^}]*var\(--workspace-sidebar-width\)/s);
-    expect(appCss).toMatch(/\.workspace-resize-handle--context\s*\{[^}]*var\(--workspace-context-width\)/s);
   });
 
   test.each(["workspace-task-context", "workspace-file-panel"])("bounds the right drawer scroll container for %s", (contextClass) => {
@@ -370,136 +279,29 @@ describe("WorkspaceShell", () => {
       style.remove();
     }
   });
-
-  test("publishes live pointer changes but commits only the final resize value", () => {
-    const onChange = vi.fn();
-    const onCommit = vi.fn();
-    render(
-      <WorkspaceResizeHandle
-        label="Resize project sidebar"
-        max={360}
-        min={184}
-        onChange={onChange}
-        onCommit={onCommit}
-        onReset={() => undefined}
-        panel="sidebar"
-        value={220}
-      />,
-    );
-    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
-    installPointerCapture(handle);
-
-    fireEvent.pointerDown(handle, { button: 0, clientX: 220, pointerId: 13 });
-    fireEvent.pointerMove(window, { clientX: 240, pointerId: 13 });
-    fireEvent.pointerMove(window, { clientX: 270, pointerId: 13 });
-    expect(onChange).toHaveBeenCalledTimes(2);
-    expect(onCommit).not.toHaveBeenCalled();
-
-    fireEvent.pointerUp(window, { clientX: 270, pointerId: 13 });
-    expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith(270);
-  });
-
-  test("commits each keyboard resize exactly once", () => {
-    const onChange = vi.fn();
-    const onCommit = vi.fn();
-    render(
-      <WorkspaceResizeHandle
-        label="Resize context panel"
-        max={480}
-        min={220}
-        onChange={onChange}
-        onCommit={onCommit}
-        onReset={() => undefined}
-        panel="context"
-        value={260}
-      />,
-    );
-    const handle = screen.getByRole("separator", { name: "Resize context panel" });
-
-    fireEvent.keyDown(handle, { key: "ArrowLeft", shiftKey: true });
-    expect(onChange).toHaveBeenCalledWith(292);
-    expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(onCommit).toHaveBeenCalledWith(292);
-  });
-
-  test("does not change or commit panel widths while settings are unavailable", () => {
-    const onChange = vi.fn();
-    const onCommit = vi.fn();
-    render(
-      <WorkspaceResizeHandle
-        disabled
-        label="Resize project sidebar"
-        max={360}
-        min={184}
-        onChange={onChange}
-        onCommit={onCommit}
-        onReset={() => undefined}
-        panel="sidebar"
-        value={220}
-      />,
-    );
-    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
-    expect(handle.getAttribute("aria-disabled")).toBe("true");
-    fireEvent.keyDown(handle, { key: "ArrowRight" });
-    fireEvent.pointerDown(handle, { button: 0, clientX: 220, pointerId: 21 });
-    fireEvent.pointerMove(window, { clientX: 280, pointerId: 21 });
-    fireEvent.pointerUp(window, { clientX: 280, pointerId: 21 });
-    expect(onChange).not.toHaveBeenCalled();
-    expect(onCommit).not.toHaveBeenCalled();
-  });
-
-  test("cleans a cancelled pointer drag without persisting its transient value", () => {
-    const onChange = vi.fn();
-    const onCommit = vi.fn();
-    render(
-      <WorkspaceResizeHandle
-        label="Resize project sidebar"
-        max={360}
-        min={184}
-        onChange={onChange}
-        onCommit={onCommit}
-        onReset={() => undefined}
-        panel="sidebar"
-        value={220}
-      />,
-    );
-    const handle = screen.getByRole("separator", { name: "Resize project sidebar" });
-    installPointerCapture(handle);
-    fireEvent.pointerDown(handle, { button: 0, clientX: 220, pointerId: 22 });
-    fireEvent.pointerMove(window, { clientX: 250, pointerId: 22 });
-    fireEvent.pointerCancel(window, { clientX: 250, pointerId: 22 });
-    expect(onChange).toHaveBeenCalledWith(250);
-    expect(onCommit).not.toHaveBeenCalled();
-    expect(document.body.classList.contains("workspace-is-resizing")).toBe(false);
-  });
 });
 
-function FullscreenViewportHarness(): React.JSX.Element {
-  const [width, setWidth] = useState(window.innerWidth);
-  useEffect(() => observeWorkspaceViewport(setWidth), []);
-  return <ShellHarness viewport={workspaceViewport(width)} viewportWidth={width} />;
-}
-test("retains the fullscreen player when native resize crosses the drawer breakpoint", () => {
-  const originalWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
+test("retains fullscreen playback when the window crosses the drawer breakpoint", () => {
+  setWidth(1_000);
   const originalFullscreen = Object.getOwnPropertyDescriptor(document, "fullscreenElement");
   let fullscreen: Element | null = null;
-  Object.defineProperty(window, "innerWidth", { configurable: true, value: 1000 });
   Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fullscreen });
   try {
-    render(<FullscreenViewportHarness />);
+    render(<ShellHarness />);
     fireEvent.click(screen.getByRole("button", { name: "Open files" }));
-    const player = screen.getByTestId("workspace-video"); fullscreen = player;
-    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1920 });
+    const player = screen.getByTestId("workspace-video");
+    fullscreen = player;
+    setWidth(1_920);
     fireEvent(window, new Event("resize"));
+    fireEvent.keyDown(player, { key: "Escape" });
     expect(screen.getByTestId("workspace-video")).toBe(player);
     expect(player.isConnected).toBe(true);
-    fullscreen = null; fireEvent(document, new Event("fullscreenchange"));
+    expect(player.closest('[role="dialog"]')).toBeTruthy();
+    fullscreen = null;
+    fireEvent(document, new Event("fullscreenchange"));
     expect(document.querySelector(".workspace-root")?.getAttribute("data-viewport")).toBe("wide");
+    expect(screen.getByTestId("workspace-video").closest(".workspace-context")).toBeTruthy();
   } finally {
-    cleanup();
-    if (originalWidth) Object.defineProperty(window, "innerWidth", originalWidth);
-    else Reflect.deleteProperty(window, "innerWidth");
     if (originalFullscreen) Object.defineProperty(document, "fullscreenElement", originalFullscreen);
     else Reflect.deleteProperty(document, "fullscreenElement");
   }

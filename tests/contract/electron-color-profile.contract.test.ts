@@ -31,8 +31,9 @@ const entrypoints: readonly (Parameters<typeof inspectElectronColorProfileEntryp
     importPath: "../../../apps/desktop/src/main/electron-color-profile.js",
     path: join(
       repositoryRoot,
-      "tests/visual/fixtures/template-visual-electron-main.ts",
+      "tests/visual/fixtures/native-visual-fixture.ts",
     ),
+    profileInitializer: "startVisualFixture",
     startup: "main",
   },
 ] as const;
@@ -133,7 +134,7 @@ describe("Electron color-profile contract mutation sensitivity", () => {
       creation: 'session.fromPartition("persist:mutation");',
       name: "session",
     },
-    { creation: "new RenderWindowPool({});", name: "render window" },
+    { creation: "new StandaloneRenderHost({});", name: "native style host" },
   ])("rejects $name creation before awaited readiness", ({ creation }) => {
     const inspection = inspectElectronColorProfileEntrypoint(
       entrypointFixture({

@@ -5,7 +5,6 @@ import { runNodeCreationCli } from "@onepix/node-engine/cli";
 import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
 import { desktopAgentCliPaths } from "./agent-cli-paths.js";
 import { openCliCredentialStorage } from "./local-credential-storage.js";
-import { createDesktopCliRenderer } from "./cli-render.js";
 
 export async function runDesktopAgentCli(args: readonly string[]): Promise<void> {
   const controller = new AbortController();
@@ -14,9 +13,8 @@ export async function runDesktopAgentCli(args: readonly string[]): Promise<void>
   process.once("SIGTERM", interrupt);
   try {
     const { output, exitCode } = await runNodeCreationCli(args, controller.signal, {
-      createRenderHost: createDesktopCliRenderer,
       bindInstallation(installation) {
-        const { renderAssetsRoot, ...paths } = desktopAgentCliPaths(
+        const paths = desktopAgentCliPaths(
           app.getAppPath(), app.isPackaged, process.resourcesPath,
           nativeFsGuardTarget(process.platform, process.arch),
         );
@@ -24,9 +22,6 @@ export async function runDesktopAgentCli(args: readonly string[]): Promise<void>
           ...installation,
           ...paths,
           executionMode: app.isPackaged ? "packaged" : "development",
-          ...(installation.render ? {
-            render: { ...installation.render, assetsRoot: renderAssetsRoot },
-          } : {}),
         };
       },
       async desktopCredentialStorage(onePixRoot, configRoot) {
@@ -34,6 +29,10 @@ export async function runDesktopAgentCli(args: readonly string[]): Promise<void>
         // A caller-selected data root is independent of the desktop's encrypted store.
         if (home === undefined || onePixRoot !== join(home, ".onepix")) return undefined;
         return openCliCredentialStorage(configRoot);
+      },
+      async desktopSearch(onePixRoot, configRoot, agentRoot, backupsRoot) {
+        const { openDesktopCliSearch } = await import("./agent-cli-search.js");
+        return openDesktopCliSearch(app.getPath("home"), onePixRoot, configRoot, agentRoot, backupsRoot);
       },
     });
     process.stdout.write(output, error => app.exit(error ? 13 : exitCode));

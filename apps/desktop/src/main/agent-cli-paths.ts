@@ -20,6 +20,5 @@ export function desktopAgentCliPaths(
       normalize(appRoot), isPackaged, normalize(packagedResourcesRoot), target,
     ),
     documentRuntimeRoot: join(runtimeRoot, "document-runtime"),
-    renderAssetsRoot: join(runtimeRoot, "agent-cli-runtime", "render-host"),
   };
 }

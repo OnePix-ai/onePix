@@ -10,12 +10,8 @@ import {
   writeAgentCreationEvidence,
 } from "./evidence.mjs";
 
-const AGENT_FRAMEWORK_PATTERNS = [
-  /\bimport\s+["']@openai\/agents["']/u,
-  /\bfrom\s+["']@openai\/agents["']/u,
-  /\brequire\s*\(\s*["']@openai\/agents["']\)/u,
-  /\bimport\s*\(\s*["']@openai\/agents["']\)/u,
-];
+const FRAMEWORK_IMPORT = /\b(?:import\s*|from\s*|(?:require|import)\s*\(\s*)["'](@(?:openai\/agents(?:\/[^"']*)?|deepseek-ai\/[^"']+))["']/gu;
+const PUBLIC_DSH_ENTRY = /^@deepseek-ai\/(?:cordis|dsh-[a-z0-9-]+(?:\/client)?)$/u;
 
 const AGENT_AUTHORITY_PATTERNS = [
   /\bPipelineRunner\b/u,
@@ -43,9 +39,9 @@ async function readSourceFiles(dir, readText, acc = []) {
   return acc;
 }
 
-function inAgentRuntime(root, filePath) {
+function inFrameworkAdapter(root, filePath) {
   const rel = relative(resolve(root), filePath).replaceAll("\\", "/");
-  return rel.startsWith("packages/agent-runtime/");
+  return rel.startsWith("packages/dsh-integration/");
 }
 
 function inUtility(root, filePath) {
@@ -70,9 +66,10 @@ export async function scanAgentCreationProductionSources(repositoryRoot, options
   const allSources = [...packagesSources, ...desktopSources];
 
   for (const { path, source } of allSources) {
-    if (AGENT_FRAMEWORK_PATTERNS.some((re) => re.test(source))) {
-      if (!inAgentRuntime(root, path)) {
+    for (const [, id] of source.matchAll(FRAMEWORK_IMPORT)) {
+      if (!inFrameworkAdapter(root, path) || !PUBLIC_DSH_ENTRY.test(id)) {
         violations.push("agent_framework_outside_adapter");
+        break;
       }
     }
   }

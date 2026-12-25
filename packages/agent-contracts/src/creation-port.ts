@@ -46,6 +46,8 @@ export interface CreationDecisionCapabilitiesV1 {
   readonly vision: boolean;
 }
 export interface CreationDecisionOptions {
+  /** Ephemeral provider correlation, never a production operation or approval. */
+  readonly onProposal?: (callId: string) => void;
   readonly signal: AbortSignal;
   /** Active registered skills are method guidance; knowledge is evidence, never authority. */
   readonly applied_resources?: readonly CreationAppliedResourceV1[];

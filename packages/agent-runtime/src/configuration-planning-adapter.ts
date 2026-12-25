@@ -1,4 +1,4 @@
-import { Agent, Runner, type JsonSchemaDefinition } from "@openai/agents";
+import type { JsonSchemaDefinition } from "./model-bridge.js";
 import {
   agentCapabilityModelIdSchema,
   agentConfigurationPlanningRequestSchema,
@@ -106,33 +106,12 @@ export class OpenAiAgentsConfigurationPlanningAdapter implements AgentConfigurat
     assertRequestCommandCatalog(request, this.#commands);
     try {
       const model = this.#modelProvider.getModel(this.#modelId);
-      const agent = new Agent({
-        handoffs: [],
-        inputGuardrails: [],
-        instructions: buildInstructions(request),
-        mcpServers: [],
-        model,
-        modelSettings: {
-          parallelToolCalls: false,
-          store: false,
-          temperature: 0,
-          toolChoice: "none",
-        },
-        name: "onePix configuration proposal adapter",
-        outputGuardrails: [],
+      const output = await model.generateObject({
+        systemInstructions: buildInstructions(request),
+        input: `[USER_GOAL]\n${request.goal}\n[/USER_GOAL]`,
         outputType: candidateOutputSchema,
-        tools: [],
+        signal: options.signal,
       });
-      const runner = new Runner({
-        modelProvider: this.#modelProvider,
-        traceIncludeSensitiveData: false,
-        tracingDisabled: true,
-      });
-      const output = await runner.run(
-        agent,
-        `[USER_GOAL]\n${request.goal}\n[/USER_GOAL]`,
-        { maxTurns: 1, signal: options.signal },
-      );
       if (options.signal.aborted) throw abortError();
       const candidate = parseAgentConfigurationPlanCandidate(output.finalOutput);
       assertRequestBinding(candidate, request);

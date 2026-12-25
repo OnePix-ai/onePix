@@ -104,6 +104,7 @@ export {
   type PlanningResearchArtifactVerifierPort,
   type PlanningResearchDecisionPort,
   type PlanningResearchRunRequestV1,
+  type ResearchDriver,
 } from "./planning-research-runner.js";
 export {
   ManagedAgentExecutionStartPort,
@@ -124,8 +125,9 @@ export { runAgentCli, creationCliSchemas, isCliLibraryRequest, type CreationCliC
 export type { CliLibraryInput } from "./cli-library.js";
 
 export {
-  CreationRunner, resolveCreationOperationPayload,
+  CreationRunner, CreationToolReviewError, resolveCreationOperationPayload,
   type CreationRunnerDependencies, type CreationRunInput, type CreationRunResult,
+  type CreationStepFlow, type CreationModelStep,
   type CreationResourceContextPort, type CreationContextBudgetPort,
 } from "./creation-runner.js";
 export { type AgentCommandReconciliation } from "./command-registry.js";

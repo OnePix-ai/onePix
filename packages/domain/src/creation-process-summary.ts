@@ -7,7 +7,7 @@ export const creationOperationDispositionSchema=z.enum([
 ]);
 /** Presentation-only allowlist. Raw inputs, messages, paths and output bodies have no slot here. */
 export const creationProcessSummarySchema=z.object({
- operation:z.enum(["command","revise_document","submit_review","model","continuation"]),
+ operation:z.enum(["command","revise_document","submit_review","model","continuation","compaction"]),
  tool:z.string().regex(/^[a-z][a-z0-9_.-]{0,95}$/iu).optional(),
  disposition:creationOperationDispositionSchema.optional(),
  context_budget:z.object({source:z.enum(["declared","fallback"]),input_budget_tokens:count.positive()}).strict().optional(),

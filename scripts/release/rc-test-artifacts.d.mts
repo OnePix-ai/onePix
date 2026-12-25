@@ -19,6 +19,7 @@ export function collectRcTestArtifacts(input: {
   readonly repositoryRoot: string;
   readonly target: string;
   readonly version: string;
+  readonly channel?: "rc" | "stable";
 }): Promise<{
   readonly outputDirectory: string;
   readonly info: RcTestBuildInfo;

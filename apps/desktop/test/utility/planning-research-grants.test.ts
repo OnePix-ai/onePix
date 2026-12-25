@@ -63,3 +63,20 @@ test("actual planning research registry capture admits a public method but suppl
   await expect(runtime.snapshot(access, [ref])).rejects.toThrow("agent_provider_snapshot_released");
   expect(research.capture(request, [], lease, { kind: "global" }, async () => undefined)).toBeUndefined();
 });
+
+test("the secondary planner honors current creation grants and cannot bypass cumulative research limits", async () => {
+ const {freezeResearchAuthorization}=await import("@onepix/contracts/settings");
+ const {planningResearchConnectors,restrictPlanningTools}=await import("../../src/utility/agent/planning-research.js");
+ const full=freezeResearchAuthorization({},["exa"])!;
+ expect(planningResearchConnectors(full,{},"找资料")).toEqual(["exa"]);
+ expect(planningResearchConnectors(undefined,{},"找资料")).toEqual([]);
+ expect(planningResearchConnectors(full,{},"不要联网")).toEqual([]);
+ expect(planningResearchConnectors(full,{research:{scope:"search"}},"找资料")).toEqual([]);
+ expect(planningResearchConnectors(full,{research:{scope:"off"}},"找资料")).toEqual([]);
+ expect(planningResearchConnectors({...full,budget:{...full.budget,max_network_requests:1}},{},"找资料")).toEqual([]);
+ expect(planningResearchConnectors(full,{research:{scope:"browser",budget:{...full.budget,max_operations:2}}},"找资料")).toEqual([]);
+ const tools={tools:["web_search" as const,"web_extractor" as const,"code_interpreter" as const],max_calls:3};
+ expect(restrictPlanningTools(tools,[])).toEqual({tools:["code_interpreter"],max_calls:3});
+ expect(restrictPlanningTools({tools:["web_search"],max_calls:3},[])).toBeUndefined();
+ expect(restrictPlanningTools(tools,undefined)).toEqual(tools);
+});

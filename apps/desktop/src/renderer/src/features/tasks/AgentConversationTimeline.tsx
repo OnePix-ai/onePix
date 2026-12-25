@@ -5,7 +5,8 @@ import type {
 import type {
   AgentPublicErrorV1,
 } from "@onepix/agent-contracts";
-import { LoaderCircle } from "lucide-react";
+import { useWorkspaceClient } from "../../workspace-client.js";
+import "./conversation.css";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 
 import type { AgentOperation } from "../../hooks/useAgentSession.js";
@@ -46,6 +47,7 @@ export function AgentConversationTimeline({
   workActivity,
 }: AgentConversationTimelineProps): React.JSX.Element | null {
   const { t } = useI18n();
+  const Chat = useWorkspaceClient().chat;
   const logRef = useRef<HTMLDivElement>(null);
   const followLatest = useRef(true);
   const [layoutRevision, setLayoutRevision] = useState(0);
@@ -86,6 +88,7 @@ export function AgentConversationTimeline({
       ref={logRef}
       role="log"
     >
+      <Chat.Rows sessionId={currentSession?.agent_session_id ?? "planning"} keys={turns.map(turn => turn.key)}>
       {turns.map((turn, index) => {
         const session = turn.session;
         const isLatest = index === turns.length - 1;
@@ -96,12 +99,12 @@ export function AgentConversationTimeline({
           t,
         );
         return (
-          <div className="agent-conversation-turn" key={turn.key}>
+          <div className="agent-conversation-turn" key={turn.key} data-row-key={turn.key}>
             <article
               aria-label={t("agent.message.you")}
               className="agent-message agent-message--user"
             >
-              <div className="agent-message-bubble"><p>{turn.goal}</p></div>
+              <Chat.User text={turn.goal} />
               <ConversationSentTime timestamp={turn.sentAt} />
             </article>
             {session?.plan !== undefined && session.status !== "failed" ? (
@@ -150,7 +153,7 @@ export function AgentConversationTimeline({
                     ? "alert"
                     : "status"}>
                     {isLatest && operation === "planning"
-                      ? <LoaderCircle aria-hidden="true" className="spin" size={16} />
+                      ? <Chat.Indicator state="ongoing" size={16} />
                       : null}
                     {status}
                   </p>
@@ -160,6 +163,7 @@ export function AgentConversationTimeline({
           </div>
         );
       })}
+      </Chat.Rows>
       {orphanedPlan !== undefined && currentSession !== undefined ? (
         <article
           aria-label={t("agent.message.agent")}

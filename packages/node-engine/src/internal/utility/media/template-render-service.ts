@@ -63,7 +63,7 @@ export interface VerifiedTemplateRender {
     readonly task_id: string;
     readonly bundle: RenderUseCaseRequest["bundle"];
     readonly png_sha256: string;
-    readonly renderer_id: "onepix.render-window";
+    readonly renderer_id: "onepix.native-canvas" | "onepix.render-window";
     readonly renderer_version: "1";
   };
 }
@@ -301,7 +301,7 @@ export class TemplateRenderService {
           task_id: request.task_id,
           bundle: structuredClone(request.bundle),
           png_sha256: digest,
-          renderer_id: "onepix.render-window" as const,
+          renderer_id: "onepix.native-canvas" as const,
           renderer_version: "1" as const,
         },
       }),

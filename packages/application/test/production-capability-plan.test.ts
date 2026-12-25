@@ -27,5 +27,16 @@ it("checks every requested voice and rejects an object through a human lip-sync 
 it("rejects mismatched known input counts and applies the actual media consumer limits",()=>{
  const base={schema_version:1,work_kind:"asset_preparation",provider_snapshot_digest:"a".repeat(64),planning_cost_microunits:0,capabilities:[{selection,descriptor:imageRoute}],requirements:[{...req(),media:[{role:"reference_image",media_type:"image/png",byte_count:1024},{role:"reference_image",media_type:"image/png",byte_count:1024}]}]};
  expect(()=>compileProductionCapabilityPlan(base)).toThrow("production_reference_count_mismatch");
- const oversized={...base,requirements:[{...req(),media:[{role:"reference_image",media_type:"image/png",byte_count:16*1024*1024+1}]}]};expect(()=>compileProductionCapabilityPlan(oversized)).toThrow("asset_media_route_limit");
+ const checkImage = (byte_count: number, descriptor = imageRoute) => compileProductionCapabilityPlan({
+  ...base, capabilities: [{ selection, descriptor }],
+  requirements: [{ ...req(), media: [{ role: "reference_image", media_type: "image/png", byte_count }] }],
+ });
+ const MiB = 1024 * 1024;
+ expect(checkImage(16 * MiB).nodes).toHaveLength(1);
+ expect(() => checkImage(16 * MiB + 1)).toThrow("asset_media_consumer_limit");
+ // A larger provider allowance still cannot override the image transport cap.
+ const larger = structuredClone(imageRoute);
+ larger.routes[0]!.inputs[0]!.max_bytes = 32 * MiB;
+ expect(checkImage(30 * MiB, larger).nodes).toHaveLength(1);
+ expect(() => checkImage(30 * MiB + 1, larger)).toThrow("asset_media_route_limit");
 });

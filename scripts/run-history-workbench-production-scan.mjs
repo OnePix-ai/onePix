@@ -2,6 +2,7 @@ import { readFile, readdir } from "node:fs/promises";
 import { extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { assertWorkspaceAllowBuilds } from "./quality/repository/workspace-builds.mjs";
 import { scanHistoryStorageProductionSources } from "./run-history-storage-production-scan.mjs";
 
 const HISTORY_METHODS = Object.freeze([
@@ -9,6 +10,7 @@ const HISTORY_METHODS = Object.freeze([
   "exportTask",
   "get",
   "list",
+  "recoverDownload",
   "resourceUsage",
   "saveVideo",
 ]);
@@ -52,7 +54,7 @@ export async function scanHistoryWorkbenchProductionSources(repositoryRoot, opti
   assertRendererSources(rendererFiles, root);
   assertHistoryApi(preloadSource);
   assertFixtureAuthority(mainSource);
-  assertWorkspaceAllowBuilds(workspace);
+  assertWorkspaceAllowBuilds(workspace, "History Workbench");
   assertNoPythonHistoryRuntime([
     ...rendererFiles,
     ...utilityFiles,
@@ -139,20 +141,6 @@ function assertFixtureAuthority(source) {
       .test(source)
   ) {
     throw new Error("History Workbench video-save fixture authority is not E2E and mode guarded");
-  }
-}
-
-function assertWorkspaceAllowBuilds(source) {
-  const allowBuilds = source.match(/allowBuilds:\n((?: {2}[^\n]+\n?)+)/u)?.[1];
-  if (allowBuilds === undefined) {
-    throw new Error("History Workbench workspace allowBuilds is missing");
-  }
-  const entries = [...allowBuilds.matchAll(/^ {2}([^:]+):\s*true\s*$/gmu)]
-    .map((match) => match[1])
-    .sort();
-  const expected = ["electron", "electron-winstaller", "esbuild"].sort();
-  if (entries.join("\n") !== expected.join("\n")) {
-    throw new Error("History Workbench workspace allowBuilds changed");
   }
 }
 

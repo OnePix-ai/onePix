@@ -119,6 +119,17 @@ const defaultProbes: RuntimeVerificationProbes = {
   },
 };
 
+// A failed probe must not leave an executable check or subprocess outstanding
+// after the owner has been told that verification is over.
+async function joinProbes<const T extends readonly Promise<unknown>[]>(probes: T) {
+  try {
+    return await Promise.all(probes);
+  } catch (error) {
+    await Promise.allSettled(probes);
+    throw error;
+  }
+}
+
 export async function verifyFfmpegRuntime(
   input: RuntimeVerificationInput,
   probes: RuntimeVerificationProbes = defaultProbes,
@@ -165,7 +176,7 @@ export async function verifyFfmpegRuntime(
   verifyVersionAndConfiguration("ffmpeg", ffmpegVersion, input);
   verifyVersionAndConfiguration("ffprobe", ffprobeVersion, input);
 
-  const [encoders, decoders, filters, formats] = await Promise.all([
+  const [encoders, decoders, filters, formats] = await joinProbes([
     runVerified(
       "ffmpeg",
       input.ffmpegPath,
@@ -312,10 +323,11 @@ async function verifyExecutable(
   let digest: string;
   let architecture: Uint8Array;
   try {
-    [digest, architecture] = await Promise.all([
-      probes.digest(path),
-      probes.readArchitecture(path),
-    ]);
+    const checks = [
+      Promise.resolve().then(() => probes.digest(path)),
+      Promise.resolve().then(() => probes.readArchitecture(path)),
+    ] as const;
+    [digest, architecture] = await joinProbes(checks);
   } catch {
     throw runtimeError(
       "FFMPEG_RUNTIME_FILE_INVALID",

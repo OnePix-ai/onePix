@@ -10,7 +10,7 @@ import { creationModelIdentitySchema } from "../creation-model-identity.js";
 import { verifyCreationConversationAction } from "@onepix/agent-execution";
 import { createHash, randomBytes } from "node:crypto";
 import { classifyCreationSourceBytes, creationSourceAffectedShots, creationSourceRefreshInputSchema, creationSourceRefreshSchema, creationSourceAdoptInputSchema, creationSourceAdmissionSchema, canonicalCreationValue, type CreationStateV2 } from "@onepix/application";
-import { taskSessionIdSchema, taskIdSchema, type TaskSessionId } from "@onepix/domain";
+import { currentTaskComposition, taskSessionIdSchema, taskIdSchema, type TaskSessionId, type SessionPermission } from "@onepix/domain";
 import { reduceCreationJournal, creationInitializationSchema, creationAdmissionSchema, workspaceCommandSchema, workspaceMutationReceiptSchema, workspacePrefixContains, workspacePathAllows, workspaceGrantPathPolicy, type WorkspacePathPermissionV1, type CreationJournalEventV2, type CreationJournalHeadV2, type CreationInitializationV2, type CreationAdmissionV2, type CreationIntentGrantV2, type WorkspaceOperation, type WorkspaceCommandV1 } from "@onepix/agent-contracts";
 import { FileCreationIntentStore, FileCreationModelPinStore, FileCreationSourceAdoptionStore, FileWorkspaceOperationStore, FileSkillEvaluationTrialStore, FileCreationInitializationStore, FileCreationAdmissionStore, FileCreationJournalStore, FileCreationSessionStore, FileTaskSessionStore, FileWorkspaceOwnerStore, FsTaskStore, FsTaskWorkspaceStore, type WorkspaceOwnerV1 } from "@onepix/persistence";
 import type { ProjectFileService } from "./project-file-service.js";
@@ -201,16 +201,16 @@ export class WorkspaceAuthority {
     const owner = await this.#prepareOwner(taskSessionIdSchema.parse(session_id),true,false);
     return { schema_version: 1 as const, root_id: owner.root_id, task_id: owner.task_id, output_prefix: `onepix-output/${owner.task_id}`, writable_prefixes: owner.writable_prefixes, revoked: owner.revoked, ...(owner.source_read_revoked === undefined ? {} : {source_read_revoked:owner.source_read_revoked}), ...(owner.path_permissions ? { path_permissions: owner.path_permissions } : {}), revision: owner.revision };
   }
-  #pathPolicy(owner: WorkspaceOwnerV1) {
-    return workspaceGrantPathPolicy({ ...owner, output_prefix: `onepix-output/${owner.task_id}` });
+  #pathPolicy(owner: WorkspaceOwnerV1, mode?: SessionPermission) {
+    return workspaceGrantPathPolicy({ ...owner, output_prefix: `onepix-output/${owner.task_id}` }, mode);
   }
   /** Read-only original owner snapshot for Skill availability. Every workspace action reauthenticates separately. */
   async skillGrant(session_id: string) {
     const id = taskSessionIdSchema.parse(session_id), owner = await this.#prepareOwner(id,true,false);
-    const { original } = await this.#original(id);
+    const { original, metadata } = await this.#original(id);
     const output_prefix = `onepix-output/${owner.task_id}`;
     return { schema_version: 1 as const, root_id: owner.root_id, grant_id: `grant_${hash({ id, original: original.identity_digest }).slice(0, 32)}`,
-      output_prefix, ...this.#pathPolicy(owner),
+      output_prefix, ...this.#pathPolicy(owner, currentTaskComposition(metadata.agent_composition)?.permission_mode),
       operations: ["list", "stat", "search", "read", ...(original.local_tool_policy?.workspace_mutations ?? []).map(ref => ref.id.slice("workspace.".length))],
       revoked: owner.revoked, revision: owner.revision };
   }
@@ -222,7 +222,7 @@ export class WorkspaceAuthority {
   async authenticate(request: WorkspaceHostRequest, phase: Phase, signal: AbortSignal): Promise<WorkspaceHostBinding> {
     signal.throwIfAborted();
     const id = taskSessionIdSchema.parse(request.session_id), owner = phase === "execute" ? await this.#owner(id) : await this.#prepareOwner(id, false, false);
-    const { original, state } = await this.#original(id);
+    const { original, state, metadata } = await this.#original(id);
     const head = await this.#journal.readHead(id);
     const events: CreationJournalEventV2[] = [];
     await this.#journal.visit(id, event => { if (events.length >= 10000) throw Error("workspace_journal_limit"); events.push(event); });
@@ -243,7 +243,7 @@ export class WorkspaceAuthority {
       if(!pin||!decision)throw Error("workspace_original_model_pin_missing");
       verifyCreationConversationAction({action,decision,request:requestEvent,events,head,state,phase:phase==="lookup"?"lookup":"dispatch",digest:hash,model_digest:hash(pin.model)});
     }
-    const pathPolicy = this.#pathPolicy(owner);
+    const pathPolicy = this.#pathPolicy(owner, currentTaskComposition(metadata.agent_composition)?.permission_mode);
     let trial_setup:NativeWorkspaceSetupDescriptor|undefined,trial_setup_guard:NativeWorkspaceSetupGuard|undefined;
     const trialProofs=requestEvent.payload.applied_resources.filter(page=>page.trial_id!==undefined);
     if(trialProofs.length>1)throw Error("skill_trial_workspace_original_mismatch");

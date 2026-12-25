@@ -3,10 +3,13 @@ import { readReportedModelId } from "../core/reported-model.js";
 import { rememberVerifiedTextExecution, resolveTextExecutionReasoning } from "../capabilities/evidence.js";
 import { describeTextReasoning } from "../capabilities/reasoning.js";
 import {
+  strictJsonRecordSchema,
   strictJsonValueSchema,
   textGenerationResultSchema,
   textTokenUsageSchema,
   type SafeProviderProfileV4,
+  type StrictJsonRecord,
+  type TextFunctionProposal,
   type TextGenerationRequest,
   type TextGenerationResult,
 } from "@onepix/model-ports";
@@ -69,6 +72,81 @@ const chatCompletionWireSchema = z.object({
   usage: chatTokenUsageSchema,
 });
 
+// A proposed call is data, never permission to execute a function. Plain text,
+// refusals and ambiguous multiple calls are not valid proposals.
+const proposalWireSchema = chatCompletionWireSchema.extend({
+  choices: z.array(z.object({
+    index: z.literal(0),
+    finish_reason: z.literal("tool_calls"),
+    message: z.object({
+      role: z.literal("assistant"),
+      content: z.literal("").nullish(),
+      refusal: z.literal("").nullish(),
+      function_call: z.null().optional(),
+      audio: z.null().optional(),
+      tool_calls: z.array(z.object({
+        index: z.literal(0).optional(),
+        id: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+        type: z.literal("function"),
+        function: z.object({ name: z.string(), arguments: z.string().min(2) }).strict(),
+      }).strict()).length(1),
+    }),
+  })).length(1),
+});
+
+function record(value: unknown): value is StrictJsonRecord {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+// Only inspect the outer argument envelope. Domain-specific validation of
+// nested proposals stays with the owner of the action, after model decoding.
+function validateArguments(schema: StrictJsonRecord, args: StrictJsonRecord): void {
+  if (Array.isArray(schema.required) && schema.required.some(key => !Object.hasOwn(args, key))) throw invalidResponse();
+  const props: StrictJsonRecord = record(schema.properties) ? schema.properties : {};
+  for (const [key, value] of Object.entries(args)) {
+    if (!Object.hasOwn(props, key)) {
+      if (schema.additionalProperties === false) throw invalidResponse();
+      continue;
+    }
+    const rule = props[key];
+    if (rule === false) throw invalidResponse();
+    if (!record(rule)) continue;
+    const actual = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
+    if (typeof rule.type === "string" && rule.type !== actual &&
+        !(rule.type === "integer" && Number.isInteger(value))) throw invalidResponse();
+    if (Array.isArray(rule.enum) && typeof value !== "object" && !rule.enum.includes(value)) throw invalidResponse();
+  }
+}
+
+function decodeProposal(value: unknown, proposal: TextFunctionProposal, initial: ReturnType<typeof observeChatOutput>) {
+  const wire = proposalWireSchema.parse(value);
+  const call = wire.choices[0]!.message.tool_calls[0]!;
+  if (call.function.name !== proposal.name) throw invalidResponse();
+  const encoded = new TextEncoder().encode(call.function.arguments);
+  const diagnostic = {
+    ...initial, completion_reason: "tool_calls" as const, content_bytes: encoded.byteLength,
+    ...(wire.usage && wire.usage.total_tokens <= 0xffff_ffff ? { reported_tokens: wire.usage } : {}),
+  };
+  let raw: unknown;
+  try {
+    raw = parseBoundedProviderJson(encoded);
+    assertSafeChatKeys(raw);
+  } catch {
+    throw markTextOutputError(invalidResponse(), outputFailureDiagnostic(diagnostic, "json", "invalid_json"));
+  }
+  let args: StrictJsonRecord;
+  try {
+    args = strictJsonRecordSchema.parse(raw);
+    validateArguments(proposal.parameters, args);
+  } catch {
+    throw markTextOutputError(invalidResponse(), outputFailureDiagnostic(diagnostic, "schema", "schema_rejected"));
+  }
+  return {
+    model: wire.model, usage: wire.usage, diagnostic,
+    proposal: { name: proposal.name, tool_call_id: call.id, arguments: args },
+  };
+}
+
 function assertSafeChatKeys(value: unknown): void {
   const pending: unknown[] = [value];
   while (pending.length) {
@@ -124,11 +202,19 @@ export function parseLlmChatResponse(
     assertSafeChatKeys(raw);
     const wire = usesDashScopeChat(authority.profile) ? normalizeDashScopeChat(raw) : raw;
     diagnostic=observeChatOutput(authority.request,wireBytes,wire);
-    const parsed = decodeChatCompletionWire(wire);
-    const choice = parsed.choices[0]!;
-    let content:unknown=choice.message.content;
-    if(authority.request.response_format==="json")try{content=strictJsonValueSchema.parse(parseAssistantJsonText(choice.message.content));}
-    catch{throw markTextOutputError(invalidResponse(),outputFailureDiagnostic(diagnostic,"json","invalid_json"));}
+    const parsed = authority.request.function_proposal
+      ? decodeProposal(wire, authority.request.function_proposal, diagnostic)
+      : decodeChatCompletionWire(wire);
+    let content: unknown;
+    if ("proposal" in parsed) {
+      content = parsed.proposal;
+      diagnostic = parsed.diagnostic;
+    } else {
+      const choice = parsed.choices[0]!;
+      content = choice.message.content;
+      if(authority.request.response_format==="json")try{content=strictJsonValueSchema.parse(parseAssistantJsonText(choice.message.content));}
+      catch{throw markTextOutputError(invalidResponse(),outputFailureDiagnostic(diagnostic,"json","invalid_json"));}
+    }
     const result = {
       ...(authority.request.response_format==="json"?{output_diagnostic:completedOutputDiagnostic(diagnostic,"json")} : {}),
       adapter: authority.profile.adapter,
@@ -142,7 +228,9 @@ export function parseLlmChatResponse(
     let validated:TextGenerationResult;
     try{validated=textGenerationResultSchema.parse(result);}
     catch{throw markTextOutputError(invalidResponse(),outputFailureDiagnostic(diagnostic,"schema","schema_rejected"));}
-    rememberVerifiedTextExecution(authority.profile, authority.model, authority.request, validated.response);
+    if (!authority.request.function_proposal) {
+      rememberVerifiedTextExecution(authority.profile, authority.model, authority.request, validated.response);
+    }
     return validated;
   } catch (error) {
     const failure=invalidResponse();

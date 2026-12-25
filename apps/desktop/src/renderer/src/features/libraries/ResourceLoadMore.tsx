@@ -1,3 +1,4 @@
+import { ManagementAction } from "@onepix/dsh-integration/client";
 import { useEffect, useRef } from "react";
 import { useI18n } from "../../localization/LocaleProvider.js";
 
@@ -35,7 +36,7 @@ export function ResourceLoadMore({ loadMore, loading, error, disabled }: Resourc
   if (loading) return <p className="library-state" role="status">{t("common.loading")}</p>;
   if (error) return <div className="library-load-error" role="alert">
     <span>{t("resourceSettings.loadMoreFailed")}</span>
-    {loadMore ? <button type="button" className="secondary-button library-control" disabled={disabled} onClick={loadMore}>{t("common.retry")}</button> : null}
+    {loadMore ? <ManagementAction type="button" className="library-control" disabled={disabled} onClick={loadMore}>{t("common.retry")}</ManagementAction> : null}
   </div>;
   return loadMore ? <div className="library-load-anchor" data-resource-load-more aria-hidden="true" ref={anchor} /> : null;
 }

@@ -1,11 +1,70 @@
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { execFile } from "node:child_process";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
-describe("unsigned RC native security regression gate", () => {
+describe("unsigned native installer regression gate", () => {
+  it("keeps the RC and stable builds read-only and passes the selected channel to both version checks", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const job = workflow.jobs.package;
+    const steps = job.steps as { name?: string; run?: string }[];
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(job.if).toContain("github.repository == 'OnePix-ai/onePix'");
+    expect(job.if).toContain("github.ref == 'refs/heads/main'");
+    expect(job.if).toContain("github.ref == 'refs/heads/codex/release-0.2.0'");
+    expect(job.strategy.matrix.include.map(({ target }: { target: string }) => target))
+      .toEqual(["darwin-x64", "darwin-arm64", "win32-x64"]);
+    expect(steps.find(step => step.run?.includes("pnpm release:version"))?.run)
+      .toContain('pnpm release:version -- "$RC_VERSION" "$INSTALLER_CHANNEL" --check');
+    expect(steps.find(step => step.name === "Collect installers and checksums")?.run)
+      .toContain('--version "$RC_VERSION" --channel "$INSTALLER_CHANNEL"');
+  });
+
+  it("binds the packaging channel to the release branch, version and checked-out Git SHA", async () => {
+    const workflow = parse(await readFile(new URL(
+      "../../.github/workflows/rc-test-installers.yml", import.meta.url,
+    ), "utf8"));
+    const steps = workflow.jobs.package.steps as { name?: string; run: string }[];
+    const gate = steps.find(step => step.name === "Check immutable source and native host")!;
+    const run = promisify(execFile);
+    const sha = (await run("git", ["rev-parse", "HEAD"])).stdout.trim();
+    const temp = await mkdtemp(join(tmpdir(), "onepix-installer-gate-"));
+    const check = async (ref: string, version: string, source = sha) => {
+      const envFile = join(temp, "env");
+      await rm(envFile, { force: true });
+      await run("bash", ["-ec", gate.run], {
+        env: {
+          ...process.env, GITHUB_REF: ref, GITHUB_ENV: envFile, GITHUB_SHA: sha,
+          RC_TARGET: `${process.platform}-${process.arch}`, RC_VERSION: version, RC_SOURCE_SHA: source,
+        },
+      });
+      return readFile(envFile, "utf8");
+    };
+    const stable = "refs/heads/codex/release-0.2.0";
+    try {
+      await expect(check(stable, "0.2.0")).resolves.toContain("INSTALLER_CHANNEL=stable");
+      await expect(check("refs/heads/main", "0.2.0-rc.1")).resolves.toContain("INSTALLER_CHANNEL=rc");
+      await expect(check(stable, "0.2.1")).rejects.toMatchObject({ code: 1 });
+      await expect(check(stable, "0.2.0-rc.1")).rejects.toMatchObject({ code: 1 });
+      await expect(check("refs/heads/codex/release-0.2.1", "0.2.0")).rejects.toMatchObject({ code: 1 });
+      await expect(check(stable, "0.2.0", "0".repeat(40))).rejects.toMatchObject({ code: 1 });
+    } finally {
+      await rm(temp, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(process.platform !== "darwin")("runs the macOS signature check for a stable installer", async () => {
+    await expect(promisify(execFile)("bash", [
+      "scripts/release/verify-rc-macos-installers.sh", "missing-onePix.app", "darwin-arm64", "0.2.0",
+    ])).rejects.toMatchObject({ code: 1, stderr: expect.stringContaining("missing-onePix.app") });
+  });
+
   it("verifies the signed apps inside both staged macOS installers before upload", async () => {
     const workflow = parse(await readFile(new URL(
       "../../.github/workflows/rc-test-installers.yml", import.meta.url,

@@ -1,0 +1,150 @@
+/* The embedded Conversation owns its scrollport and sticky composer. The
+   paginated transcript keeps its own scroll position while new turns stream. */
+.task-session-conversation .task-session-plan {
+  flex: 0 1 auto;
+  max-height: min(26dvh, 220px);
+  min-height: 0;
+}
+
+.agent-planning-workspace--conversation .agent-conversation {
+  flex: 1 1 auto;
+}
+
+.task-session-conversation .task-session-timeline,
+.agent-planning-workspace--conversation .agent-conversation {
+  margin-block-end: 12px;
+}
+
+.agent-planning-workspace.agent-planning-workspace--conversation {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.conversation-row-list {
+  min-width: 0;
+  position: relative;
+}
+
+.conversation-rows {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+}
+
+.conversation-rows .agent-message--user {
+  max-width: min(82%, 76ch);
+}
+
+.conversation-rows .agent-message--user .agent-message-bubble {
+  background: var(--workspace-message, var(--color-surface-subtle));
+  border: none;
+  border-radius: 18px;
+  padding: 10px 16px;
+  color: var(--color-text);
+}
+
+.conversation-rows .task-session-turn,
+.conversation-rows .task-session-assistant-bubble {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.conversation-rows .task-session-assistant-bubble {
+  gap: 8px;
+}
+
+.conversation-rows .assistant-markdown {
+  --dsl-code-block-line-white-space: pre;
+}
+
+.conversation-rows .assistant-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: min(1.1em, 16px);
+  line-height: 1.5;
+}
+
+.conversation-rows .assistant-markdown pre,
+.conversation-rows .assistant-markdown pre code {
+  white-space: pre;
+  word-break: normal;
+}
+
+.conversation-rows .task-session-process {
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+
+.conversation-rows .conversation-disclosure:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
+  border-radius: 4px;
+}
+
+.conversation-rows .creation-process-card {
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+}
+
+.conversation-rows .creation-process-card .conversation-disclosure {
+  height: auto;
+  min-height: 24px;
+  color: var(--color-text-muted);
+}
+
+.conversation-rows .conversation-tool-title {
+  flex: 0 1 auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.conversation-rows .conversation-tool-details {
+  margin-inline-start: 22px;
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+
+.conversation-rows .conversation-work-steps .creation-process-card {
+  margin-inline-start: 7px;
+  border-inline-start: 1px solid var(--color-border);
+  padding: 4px 0 4px 14px;
+  border-radius: 0;
+}
+.conversation-rows .conversation-work-steps .conversation-tool-details:empty {
+  display: none;
+}
+
+.conversation-rows .creation-process-card .creation-process-summary {
+  margin: 2px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.conversation-rows .creation-operation-attempts ol {
+  padding: 6px 0 4px 22px;
+  margin: 0 0 0 6px;
+  color: var(--color-text-muted);
+  border-inline-start: 1px solid var(--color-border);
+  font-size: 13px;
+}
+
+/* Keep the native text scale independent from compact production controls. */
+.conversation-rows .agent-message--user .agent-message-bubble,
+.conversation-rows :is(.task-session-streaming-reply, .task-session-assistant-reply) .assistant-markdown {
+  font-size: var(--onepix-chat-font-size, 14px);
+  line-height: 1.75;
+}
+.conversation-rows .agent-message--assistant > .agent-message-bubble {
+  min-width: 0;
+  background: transparent;
+  padding: 0;
+}
+.conversation-rows .conversation-elapsed {
+  border: 0;
+  padding: 0;
+  color: var(--workspace-muted, var(--color-text-muted));
+}
+.conversation-rows .task-session-turn { gap: 16px; }
+.conversation-rows .task-session-assistant-bubble { gap: 10px; }
+.conversation-rows .task-session-assistant-reply .assistant-markdown p { margin-block: 0 0.7em; }
+.conversation-rows .task-session-assistant-reply .assistant-markdown p:last-child { margin-block-end: 0; }

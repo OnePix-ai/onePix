@@ -143,3 +143,4 @@ export {AssetImageTransformer} from "./asset-image-transform.js";
 
 export {DialogueDrivingAudioProcessor,encodeDialogueWav,inspectDialogueWav} from "./dialogue-driving-audio.js";
 export {ProductionCanvasNormalizer} from "./production-canvas.js";
+export { composeFrameCuts, preflightFrameCuts, FrameCutValidationError, type FrameCutPreflight } from "./frame-cuts.js";

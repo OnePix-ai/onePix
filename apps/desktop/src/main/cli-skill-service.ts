@@ -15,7 +15,6 @@ export type CliSkillRuntime = {
   readonly resourcesRoot: string;
   readonly nativeFsGuardResourcesRoot: string;
   readonly documentRuntimeRoot: string;
-  readonly renderAssetsRoot: string;
 };
 
 interface Options {

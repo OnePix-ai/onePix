@@ -13,7 +13,6 @@ import {
   createRenderProtocolHandler,
   protocolResponse,
   type RenderBootstrapPort,
-  type RenderHostPort,
 } from "./render-protocol.js";
 import {
   createResourceProtocolHandler,
@@ -36,9 +35,6 @@ export {
 export {
   createRenderProtocolHandler,
   type RenderBootstrapPort,
-  type RenderHostContent,
-  type RenderHostPath,
-  type RenderHostPort,
 } from "./render-protocol.js";
 export {
   createTemplateProtocolHandler,
@@ -85,11 +81,7 @@ export const privilegedProtocolSchemes = [
     scheme: "onepix",
   }),
   Object.freeze({
-    privileges: Object.freeze({
-      secure: true,
-      standard: true,
-      supportFetchAPI: true,
-    }),
+    privileges: Object.freeze({ secure: true, standard: true }),
     scheme: "onepix-render",
   }),
   Object.freeze({
@@ -118,7 +110,6 @@ export interface ScopedProtocolDependencies {
   readonly grant: ActiveRenderGrant;
   readonly registry: RenderGrantRegistry;
   readonly renderBootstrap?: RenderBootstrapPort;
-  readonly renderHost?: RenderHostPort;
   readonly templateLoader?: VerifiedTemplateBundleLoader;
 }
 

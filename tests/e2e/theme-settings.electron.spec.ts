@@ -13,6 +13,7 @@ import {
 } from "@playwright/test";
 import react from "@vitejs/plugin-react";
 import { createServer, type ViteDevServer } from "vite";
+import { dragWorkspacePanel, openWorkspaceProjects, workspaceColumns } from "../support/workspace-frame.js";
 
 const require = createRequire(import.meta.url);
 const repositoryRoot = join(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -112,14 +113,10 @@ test("restores and clamps panel widths without clobbering simultaneous language 
   try {
     application = await launchFixture(profile);
     const page = await application.firstWindow({ timeout: 20_000 });
-    const sidebar = page.getByRole("separator", { name: "Resize project sidebar" });
-    const context = page.getByRole("separator", { name: "Resize context panel" });
-    await sidebar.focus();
-    await sidebar.press("Shift+ArrowRight");
-    await context.focus();
-    await context.press("Shift+ArrowLeft");
-    await expect(sidebar).toHaveAttribute("aria-valuenow", "252");
-    await expect(context).toHaveAttribute("aria-valuenow", "292");
+    await dragWorkspacePanel(page, "rightbar", -172);
+    await dragWorkspacePanel(page, "sidebar", 40);
+    const resized = { sidebar: 320, center: 460, rightbar: 500, overflow: false };
+    await expect.poll(() => workspaceColumns(page)).toEqual(resized);
 
     await openSettings(page);
     await page.getByRole("group", { name: "Interface theme" }).getByRole("button", { name: "Light" }).click();
@@ -135,18 +132,14 @@ test("restores and clamps panel widths without clobbering simultaneous language 
     const restarted = await application.firstWindow({ timeout: 20_000 });
     await expect(restarted.locator("html")).toHaveAttribute("data-theme", "light");
     await expect(restarted.locator("html")).toHaveAttribute("lang", "zh-CN");
-    await expect(restarted.getByRole("separator", { name: "调整项目侧栏宽度" }))
-      .toHaveAttribute("aria-valuenow", "252");
-    await expect(restarted.getByRole("separator", { name: "调整上下文面板宽度" }))
-      .toHaveAttribute("aria-valuenow", "292");
+    await expect.poll(() => workspaceColumns(restarted)).toEqual(resized);
+    await expect(restarted.getByRole("button", { name: "收起侧边栏" })).toBeVisible();
 
     await application.close();
-    application = await launchFixture(profile, 1_100, 800);
+    application = await launchFixture(profile, 1_120, 800);
     const clamped = await application.firstWindow({ timeout: 20_000 });
-    const clampedSidebar = clamped.getByRole("separator", { name: "调整项目侧栏宽度" });
-    const clampedContext = clamped.getByRole("separator", { name: "调整上下文面板宽度" });
-    await expect(clampedSidebar).toHaveAttribute("aria-valuenow", "238");
-    await expect(clampedContext).toHaveAttribute("aria-valuenow", "220");
+    await expect.poll(() => workspaceColumns(clamped))
+      .toEqual({ sidebar: 320, center: 400, rightbar: 400, overflow: false });
     expect(await clamped.evaluate(async () => ({
       language: document.documentElement.lang,
       ordinary: (await window.onePix.settings.get()).fixture_ordinary,
@@ -159,13 +152,11 @@ test("restores and clamps panel widths without clobbering simultaneous language 
 });
 
 async function expectPinnedNavigation(page: Page, compact: boolean): Promise<void> {
-  if (compact) {
-    await page.getByRole("button", { exact: true, name: "Open projects" }).click();
-    await expect(page.getByRole("dialog", { name: "Project navigation" })).toBeVisible();
-  }
+  await openWorkspaceProjects(page);
   const scope = compact
-    ? page.getByRole("dialog", { name: "Project navigation" })
-    : page.getByRole("navigation", { name: "Project navigation" });
+    ? page.getByRole("dialog", { name: "Navigation" })
+    : page.locator('[data-slot="sidebar"]');
+  if (compact) await expect(scope).toHaveAttribute("aria-modal", "true");
   const scroll = scope.getByTestId("project-scroll-region");
   const configuration = scope.getByTestId("configuration-nav");
   await expect(scroll.getByText("Fixture project 040", { exact: true }))
@@ -184,7 +175,7 @@ async function expectPinnedNavigation(page: Page, compact: boolean): Promise<voi
     "Skill library",
     "Settings",
   ]);
-  const scopeBox = await scope.boundingBox();
+  const scopeBox = await (compact ? scope : page.locator(".workspace-root")).boundingBox();
   if (scopeBox === null) throw new Error("Project navigation is not measurable");
   expect(after.y + after.height).toBeLessThanOrEqual(scopeBox.y + scopeBox.height + 1);
 }

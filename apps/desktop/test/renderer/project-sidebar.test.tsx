@@ -21,6 +21,8 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
+import { StudioFrame } from "@onepix/dsh-integration/client";
+import { ConfigurationNavigation } from "../../src/renderer/src/features/projects/ConfigurationNavigation.js";
 import { ProjectSidebar } from "../../src/renderer/src/features/projects/ProjectSidebar.js";
 import { useSidebarTaskActivity } from "../../src/renderer/src/features/projects/useSidebarTaskActivity.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
@@ -205,7 +207,11 @@ type SidebarFixtureProps = React.ComponentProps<typeof ProjectSidebar> & {
 
 function SidebarFixture({ viewedTaskSession, ...props }: SidebarFixtureProps) {
   const taskActivity = useSidebarTaskActivity(props.api.taskSession, viewedTaskSession, undefined);
-  return <ProjectSidebar {...props} taskActivity={taskActivity} />;
+  return <StudioFrame panel="conversation" locale="zh-CN" title="onePix" showContext={false}
+    main={null} context={null}
+    projects={<ProjectSidebar {...props} taskActivity={taskActivity} />}
+    footer={<ConfigurationNavigation destination={props.destination} onNavigate={props.onNavigate} />}
+  />;
 }
 
 function renderSidebar(
@@ -262,6 +268,17 @@ function projectTask(
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
+  it("uses the official navigation shell and retains the host's project admission rule", async () => {
+    const { api } = harness({ projects: [] });
+    const { onNewTask } = renderSidebar(api, { newTaskDisabled: true });
+    const sidebar = screen.getByTestId("project-sidebar");
+    expect(sidebar.closest('[data-slot="sidebar"]')?.querySelector("[data-sidebar-toggle]")).toBeTruthy();
+    const button = await screen.findByRole<HTMLButtonElement>("button", { name: "新任务" });
+    expect(button.disabled).toBe(true);
+    button.click();
+    expect(onNewTask).not.toHaveBeenCalled();
+  });
+
   it("keeps creation-ordered projects and sorts root tasks and child siblings by their own latest changes", async () => {
     const { api } = harness({ projects: [project(PROJECT_B, "Zulu"), project(PROJECT_A, "Alpha")] });
     const id = (character: string) => `task_session_${character.repeat(26)}` as const;
@@ -703,11 +720,10 @@ describe("ProjectSidebar", () => {
     renderSidebar(api);
 
     const sidebar = await screen.findByTestId("project-sidebar");
-    expect([...sidebar.children].slice(0, 3).map((element) => element.className)).toEqual([
-      "new-task-button",
-      "task-search-field",
-      "project-section-heading",
-    ]);
+    const start = sidebar.querySelector(".new-task-button");
+    const field = within(sidebar).getByRole("searchbox").closest(".task-search-field");
+    expect(start?.nextElementSibling).toBe(field);
+    expect(field?.nextElementSibling).toBe(sidebar.querySelector(".project-section-heading"));
   });
 
   it("disables global and project quick creation while a task workflow is active", async () => {
@@ -733,12 +749,15 @@ describe("ProjectSidebar", () => {
     expect(within(sidebar).getByText("项目")).toBeDefined();
     expect(within(sidebar).getByText("春季新品")).toBeDefined();
     expect(within(sidebar).getByText("其他")).toBeDefined();
-    const configuration = within(sidebar).getByTestId("configuration-nav");
+    const configuration = screen.getByTestId("configuration-nav");
+    expect(configuration.closest('[data-slot="sidebar.settings"]')).toBeTruthy();
     expect([...configuration.querySelectorAll("button")].map(({ textContent }) => textContent))
       .toEqual(["资产", "知识", "技能", "设置"]);
     expect(within(sidebar).queryByText("配置")).toBeNull();
-    expect(sidebar.children[3]?.classList.contains("project-scroll-region")).toBe(true);
-    expect(sidebar.children[4]?.contains(configuration)).toBe(true);
+    const scroll = sidebar.querySelector(".project-scroll-region");
+    expect(scroll?.previousElementSibling).toBe(sidebar.querySelector(".project-section-heading"));
+    expect(scroll?.contains(configuration)).toBe(false);
+    expect(scroll!.compareDocumentPosition(configuration) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(api.project.list).toHaveBeenCalledTimes(1);
   });
 

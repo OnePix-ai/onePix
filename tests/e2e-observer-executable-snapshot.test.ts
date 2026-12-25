@@ -9,7 +9,7 @@ import {promisify} from "node:util";
 import {gunzipSync,gzipSync} from "node:zlib";
 import {expect,it} from "vitest";
 
-it.each(["installation","empty-children","changed-bytes","replacement","executable-alias","missing","root-alias","wrong-output","wrong-scope","wrong-path"])("retains scoped executable snapshot boundaries: %s",async kind=>{
+it.each(["installation","empty-children","changed-bytes","replacement","executable-alias","missing","root-alias","wrong-output","wrong-scope","wrong-path","wrong-clock","expired-clock"])("retains scoped executable snapshot boundaries: %s",async kind=>{
  const root=await realpath(await mkdtemp(join(tmpdir(),"onepix-observer-snapshot-")));
  try{
   const program=String.raw`
@@ -17,13 +17,15 @@ it.each(["installation","empty-children","changed-bytes","replacement","executab
    const module=process.argv[1],kind=process.argv[2],repo=process.cwd(),cache=path.join(repo,'.cache/ffmpeg',process.platform+'-'+process.arch);
    fs.mkdirSync(cache,{recursive:true});const paths=['ffmpeg','ffprobe'].map(name=>path.join(cache,name+(process.platform==='win32'?'.exe':'')));
    for(const file of paths)fs.writeFileSync(file,'original executable fixture bytes',{mode:0o755});
-   const parent=path.join(repo,'test-results/playwright/invocation-Ab123C',kind==='wrong-output'?'e2e-unrelated':'e2e-product-entry-quick.el-abc-real-pipeline-output','original-12345678-1234-1234-1234-123456789abc');fs.mkdirSync(parent,{recursive:true});
+   const clockCase=kind.endsWith('-clock'),deadline=kind==='expired-clock'?Date.now()-1:Date.now()+1330000;
+   const clock=clockCase?{scenario_started_at:deadline-1330000,deadline_at:deadline}:undefined;
+   const parent=clockCase?path.join(repo,'test-results/playwright/invocation-Ab123C','e2e-whole-upgrade-mixed.el-fb761-e-minute-current-form-video','fresh-mixed-12345678-1234-1234-1234-123456789abc'):path.join(repo,'test-results/playwright/invocation-Ab123C',kind==='wrong-output'?'e2e-unrelated':'e2e-product-entry-quick.el-abc-real-pipeline-output','original-12345678-1234-1234-1234-123456789abc');fs.mkdirSync(parent,{recursive:true});
    const root=fs.mkdtempSync(path.join(parent,'process-observation-')),config=path.join(repo,'config.json');
    const option={scope:kind==='wrong-scope'?'unreviewed':'original-product-entry',paths:kind==='wrong-path'?[process.execPath,paths[1]]:paths};
    if(kind==='root-alias'){fs.renameSync(root,root+'-actual');fs.symlinkSync(root+'-actual',root,'junction');}
-   fs.writeFileSync(config,JSON.stringify({root,install_executable_snapshot:option,deadline_at:Date.now()+30000,limits:{native:kind==='empty-children'?2:1,render:0,controlled:0,bytes:1024*1024}}));
+   fs.writeFileSync(config,JSON.stringify({root,install_executable_snapshot:option,original_scenario_clock:clock,deadline_at:kind==="expired-clock"?deadline:Date.now()+30000,limits:{native:kind==='empty-children'?2:1,render:0,controlled:0,bytes:1024*1024}}));
    const install=require(module).install;
-   if(['root-alias','wrong-output','wrong-scope','wrong-path'].includes(kind))assert.throws(()=>install(config),/quality_executable_snapshot_(?:scope|alias)/);
+   if(['root-alias','wrong-output','wrong-scope','wrong-path','wrong-clock','expired-clock'].includes(kind))assert.throws(()=>install(config),/quality_executable_snapshot_(?:scope|alias)/);
    else{
     const api=install(config);
     if(kind==='changed-bytes')fs.writeFileSync(paths[0],'changed executable fixture bytes!');

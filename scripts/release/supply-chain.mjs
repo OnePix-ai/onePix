@@ -7,7 +7,6 @@ import {
   rm,
   writeFile,
 } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -96,7 +95,11 @@ async function workspaceManifests(repositoryRoot) {
   for (const entry of await readdir(join(repositoryRoot, "packages"), {
     withFileTypes: true,
   })) {
-    if (entry.isDirectory()) paths.push(`packages/${entry.name}`);
+    if (!entry.isDirectory()) continue;
+    // pnpm can retain a removed package's node_modules after a workspace update.
+    // Referenced workspace links are independently required by releasePackageClosure.
+    const files = await readdir(join(repositoryRoot, "packages", entry.name));
+    if (!files.every(name => name === "node_modules")) paths.push(`packages/${entry.name}`);
   }
   paths.sort();
   const manifests = new Map();
@@ -335,12 +338,65 @@ function workspaceComponents(workspace, workspacePaths) {
   });
 }
 
-function npmComponent(record, metadata, licenseOverrides, reviewedCanvas = new Map()) {
+async function reviewedDshNativePackages(root, lockfile, metadata) {
+  const document = await readJson(join(root, "resources/third-party/release/dsh-optional-metadata.json"));
+  const expected = new Map();
+  for (const [parent, license] of [
+    ["koffi@3.1.1", "MIT"],
+    ["sherpa-onnx-node@1.13.8", "Apache-2.0"],
+    ["node-addon-require-builtin@0.1.10", "MIT"],
+  ]) {
+    const children = lockfile.snapshots[parent]?.optionalDependencies;
+    if (!children) throw new TypeError(`Missing reviewed native dependencies for ${parent}`);
+    for (const [name, version] of Object.entries(children)) {
+      expected.set(`${name}@${version}`, { parent, license });
+    }
+  }
+  if (document.schemaVersion !== 1 || !Array.isArray(document.packages)) {
+    throw new TypeError("Invalid DSH native metadata");
+  }
+  const reviewed = new Map();
+  for (const entry of document.packages) {
+    const identity = `${entry.name}@${entry.version}`;
+    const pin = expected.get(identity);
+    if (!pin || pin.parent !== entry.parent || pin.license !== entry.license ||
+        !/^[a-f0-9]{64}$/u.test(entry.manifestSha256) || !entry.integrity ||
+        lockfile.packages[identity]?.resolution.integrity !== entry.integrity) {
+      throw new TypeError(`Unreviewed DSH native metadata for ${identity}`);
+    }
+    const installed = metadata.get(identity);
+    if (installed && (normalizeLicense(installed.manifest) !== pin.license ||
+        sha256(await readFile(join(installed.packageRoot, "package.json"))) !== entry.manifestSha256)) {
+      throw new TypeError(`Installed DSH native manifest differs for ${identity}`);
+    }
+    expected.delete(identity);
+    reviewed.set(identity, {
+      license: pin.license,
+      metadataOrigin: "reviewed-source-manifest",
+      source: npmSource(entry.name, entry.version),
+    });
+  }
+  if (expected.size) throw new TypeError(`Missing DSH native metadata for ${[...expected.keys()].join(", ")}`);
+  return reviewed;
+}
+
+async function dshNotices(components, metadata) {
+  const licenses = new Set();
+  for (const { name, version } of components) {
+    if (!name.startsWith("@deepseek-ai/")) continue;
+    const { packageRoot } = metadata.get(`${name}@${version}`);
+    const license = await readFile(join(packageRoot, "LICENSE"), "utf8");
+    licenses.add(license.replaceAll("\r\n", "\n").trim());
+  }
+  return "\n" + ["## DeepSeek Harness and Cordis licenses", ...[...licenses].sort()].join("\n\n") + "\n";
+}
+
+function npmComponent(record, metadata, licenseOverrides, reviewedOptional = new Map()) {
   const identity = `${record.name}@${record.version}`;
   const installed = metadata.get(identity);
   const reviewedSource = installed === undefined
-    ? requireReviewedCanvasFallback(reviewedCanvas, identity)
-    : reviewedCanvas.get(identity);
+    ? requireReviewedCanvasFallback(reviewedOptional, identity)
+    : reviewedOptional.get(identity);
   let license;
   if (reviewedSource !== undefined) {
     license = reviewedSource.license;
@@ -366,65 +422,6 @@ function npmComponent(record, metadata, licenseOverrides, reviewedCanvas = new M
     source: reviewedSource?.source ?? npmSource(record.name, record.version),
     version: record.version,
   };
-}
-
-async function includePlaywrightBundle(repositoryRoot, external, components) {
-  const reviewed = await readJson(join(
-    repositoryRoot, "resources/third-party/release/playwright-vendor-metadata.json",
-  ));
-  const engineRequire = createRequire(join(repositoryRoot, "packages/node-engine/package.json"));
-  const installed = engineRequire.resolve("playwright-core/package.json");
-  const manifest = await readJson(installed);
-  const locked = external.get(`playwright-core@${reviewed.version}`);
-  if (reviewed.schemaVersion !== 1 || locked === undefined || locked.integrity !== reviewed.integrity ||
-      manifest.name !== "playwright-core" || manifest.version !== reviewed.version) {
-    throw new TypeError("Supply chain Playwright vendor evidence does not match the installed lockfile package");
-  }
-
-  const bundlePath = "lib/utilsBundle.js";
-  const [bundle, notices] = await Promise.all([
-    readFile(join(dirname(installed), bundlePath)),
-    readFile(join(dirname(installed), `${bundlePath}.LICENSE`)),
-  ]);
-  if (sha256(bundle) !== reviewed.bundleSha256 || sha256(notices) !== reviewed.noticesSha256) {
-    throw new TypeError("Supply chain Playwright vendor bundle or notices digest differs from the reviewed archive");
-  }
-
-  const bundledIn = `${npmPurl(manifest.name, manifest.version)}#${bundlePath}`;
-  const licenses = new Map(Object.entries(reviewed.licenses));
-  const existing = new Map(components.map((component) => [component.bom_ref, component]));
-  for (const [, name, version] of notices.toString("utf8").matchAll(/^- (@?[^@\s]+)@([^()\s]+) \([^\r\n]+\)$/gmu)) {
-    const identity = `${name}@${version}`;
-    const license = licenses.get(identity);
-    if (license === undefined) {
-      throw new TypeError(`Supply chain Playwright vendor license is missing or repeated: ${identity}`);
-    }
-    licenses.delete(identity);
-    const bomRef = npmPurl(name, version);
-    const component = existing.get(bomRef);
-    if (component !== undefined) {
-      if (component.license !== license) {
-        throw new TypeError(`Supply chain Playwright vendor license conflicts with npm metadata: ${identity}`);
-      }
-      component.bundled_in = bundledIn;
-    } else {
-      components.push({
-        bom_ref: bomRef,
-        bundled_in: bundledIn,
-        hashes: [],
-        integrity: null,
-        kind: "npm-vendored",
-        license,
-        name,
-        reviewed: true,
-        source: null,
-        version,
-      });
-    }
-  }
-  if (licenses.size > 0) {
-    throw new TypeError("Supply chain Playwright vendor metadata contains entries missing from the official notices");
-  }
 }
 
 async function electronComponent(lockfile, metadata, licenseOverrides) {
@@ -668,10 +665,11 @@ export async function generateSupplyChainArtifacts(repositoryRoot) {
       }
     },
   });
+  const reviewedOptional = new Map([...reviewedCanvas, ...await reviewedDshNativePackages(root, lockfile, metadata)]);
   const components = [
     ...workspaceComponents(workspace, workspacePaths),
     ...[...external.values()].map((record) =>
-      npmComponent(record, metadata, licenseOverrides, reviewedCanvas)
+      npmComponent(record, metadata, licenseOverrides, reviewedOptional)
     ),
     await electronComponent(lockfile, metadata, licenseOverrides),
     ...await cargoComponents(root),
@@ -680,7 +678,6 @@ export async function generateSupplyChainArtifacts(repositoryRoot) {
     ...await fontComponents(root),
     ...await templateComponents(root),
   ];
-  await includePlaywrightBundle(root, external, components);
   const normalized = assertSupplyChainComponents(components);
   await assertWsEvidence(root, normalized);
   const sbom = {
@@ -707,7 +704,7 @@ export async function generateSupplyChainArtifacts(repositoryRoot) {
   };
   return Object.freeze({
     components: normalized,
-    notices_bytes: notices(normalized),
+    notices_bytes: notices(normalized) + await dshNotices(normalized, metadata),
     sbom,
     sbom_bytes: `${canonicalJson(sbom)}\n`,
   });

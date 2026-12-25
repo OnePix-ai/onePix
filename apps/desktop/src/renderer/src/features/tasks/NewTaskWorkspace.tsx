@@ -74,6 +74,7 @@ export function NewTaskWorkspace({
   const configurationRef=useRef(taskConfiguration);
   useLayoutEffect(()=>{configurationRef.current=taskConfiguration;},[taskConfiguration]);
   const [existingAgentActive, setExistingAgentActive] = useState(false);
+  const [manifestBusy, setManifestBusy] = useState(false);
   const [durableFileTarget,setDurableFileTarget]=useState<TaskFileReferenceTarget>();
   const agentSessionRecoveryScope = useMemo(
     () => createAgentSessionRecoveryScope(),
@@ -144,7 +145,7 @@ export function NewTaskWorkspace({
       titleControl={(
         <input
           aria-label={t("workspace.newTask.title")}
-          disabled={selection.locked}
+          disabled={selection.locked || manifestBusy}
           maxLength={256}
           onChange={(event) => onTitleChanged(event.currentTarget.value)}
           value={selection.display_title}
@@ -153,7 +154,7 @@ export function NewTaskWorkspace({
       projectControl={(
         <select
           aria-label={t("workspace.newTask.project")}
-          disabled={selection.locked}
+          disabled={selection.locked || manifestBusy}
           onChange={(event) => {
             const projectId = event.currentTarget.value;
             if (projectId.length === 0) {
@@ -226,8 +227,10 @@ export function NewTaskWorkspace({
             onFileReferenceTargetChange={setDurableFileTarget}
           />
         ) })}
-        onActiveChange={(active) => {
-          if (active && !selection.locked) onWorkspaceLocked();
+        onManifestStart={onWorkspaceLocked}
+        onActiveChange={(active, checkingManifest = false) => {
+          setManifestBusy(checkingManifest);
+          if (active && !checkingManifest && !selection.locked) onWorkspaceLocked();
           onActiveChange?.(active);
         }}
         onDirectStarted={openPersistedManualTask}
@@ -272,6 +275,7 @@ function ExistingManualTaskComposer({api, taskSessionId, onActiveChange, onOpene
     {error}
     <AgentTaskConversation onFileReferenceTargetChange={onFileReferenceTargetChange} onOpenTaskSession={onOpened} api={api} detail={state.detail} utilityReady={utilityReady} workflowCatalogRevision={workflowCatalogRevision} run={run}
       {...(state.operation === undefined ? {} : {operation: state.operation})}
+      progress={state.progress}
       {...(state.streamingReply === undefined ? {} : {streamingReply: state.streamingReply})}/>
   </>;
 }

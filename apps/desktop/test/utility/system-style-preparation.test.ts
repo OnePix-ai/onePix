@@ -34,7 +34,7 @@ async function previewSources(root: string, resourcesRoot: string) {
  };
 }
 
-it.each(["human-short", "scene-long-zh", "short-drama-presentation"] as const)("renders the %s local case through native Chromium and verifies its cache after restart",async(id)=>{
+it.each(["human-short", "scene-long-zh", "short-drama-presentation"] as const)("renders the %s local case through native canvas and verifies its cache after restart",async(id)=>{
  let h:Awaited<ReturnType<typeof harness>>|undefined,native:Awaited<ReturnType<typeof nativeStyleRenderBridge>>|undefined,passed=false;
  let stage = "initialize FFmpeg fixture";
  const controller=new AbortController(),deadline=setTimeout(()=>controller.abort(Error("case_preview_deadline")),330000);
@@ -42,7 +42,7 @@ it.each(["human-short", "scene-long-zh", "short-drama-presentation"] as const)("
   h=await harness();stage="load packaged style sources";
   const root=join(h.root,"owners"),tasksRoot=join(h.root,"tasks"),clock={now:()=>new Date("2026-10-16T00:00:00Z")},resources=new TaskResourceStore(tasksRoot),artifacts=new FsArtifactStore(tasksRoot,clock);
   const sources=await previewSources(root,resolve("resources"));
-  stage="initialize Chromium renderer";
+  stage="initialize native renderer";
   await mkdir(join(h.root,"case-planes"));const managedPlaneRoot=await realpath(join(h.root,"case-planes"));native=await nativeStyleRenderBridge({managedPlaneRoot,artifacts,resources});
   let taskIds=0,renders=0;
   const options={root,tasksRoot,sources,resourcesRoot:resolve("resources"),managedPlaneRoot,resources,artifacts,projects:{get:async()=>undefined},runtime:h.runtime,utilityRoot:h.root,clock,ids:{nextTaskId:()=>`task_${String(++taskIds).padStart(26,"c")}`,nextRenderRequestId:()=>`render_${String(++renders).padStart(26,"0")}`,nextCorrelationId:()=>`correlation_${String(renders).padStart(26,"0")}`},bridge:native.bridge,resolveStyleExecution:async()=>({signal:controller.signal})};

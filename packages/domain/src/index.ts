@@ -1,4 +1,6 @@
+export { creationDirection } from "./creation-direction.js";
 export { nativeFileIdentitySchema, type NativeFileIdentity } from "./native-file-identity.js";
+export { conversationTrace, type ConversationReceipt, type ConversationTrace } from "./conversation-trace.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation-continuity.js";
 export { assertCreationContinuityGraph } from "./creation-continuity-graph.js";
 export {taskAgentFileReferenceSchema,taskMessageImagesSchema,taskMessageImageTypeSchema,taskMessageImageFrameSchema,type TaskAgentFileReference,type TaskMessageImage,type TaskMessageImageFrame} from "./task-file-reference.js";
@@ -148,7 +150,7 @@ export {
   taskConversationEventSchema,
   taskAgentCompositionSchema,
   taskSourceSelectionsSchema,
-  currentTaskAgentCompositionSchema,
+  currentTaskAgentCompositionSchema, sessionPermissionSchema, type SessionPermission,
   currentTaskComposition,
   taskSessionEventIdSchema,
   taskSessionIdSchema,

@@ -88,6 +88,9 @@ export class CreatorResearchHost {
  async execute(raw:unknown,signal:AbortSignal):Promise<CreationResearchOutcomeV1|{status:"unknown";output:{reason:string}}>{
   signal.throwIfAborted();
   const owner=await this.options.authority.resolve(raw,"dispatch"),{store,clock}=this.options;
+  // The dispatch ceiling may change between actions. Native publication and replay are
+  // bound to the original journal evidence only, including after the workspace commit.
+  const {budgetLimit,...originalOwner}=owner;
   const previous=await store.get(owner.grant_id);
   const grant=creationResearchGrantSchema.parse({schema_version:1,id:owner.grant_id,task_session_id:owner.task_session_id,work_id:owner.work_id,scope:owner.scope,...(owner.project_id?{project_id:owner.project_id}:{}),original_owner:owner.owner,request_digest:owner.request_digest,model_digest:owner.model_digest,resource_digest:owner.resource_digest,authorization:owner.authorization,created_at:owner.created_at,connectors:previous?.grant.connectors??(owner.authorization.connectors.length?await this.options.search.pinConnectors(owner.authorization.connectors):[])});
   const action={operation_id:owner.operation_id,action_id:owner.action_event_id,input_digest:owner.input_digest,tool_id:owner.request.command.id,cost:owner.request.command.id==="web.search"?{kind:"unknown" as const}:{kind:"known" as const,microunits:0}};
@@ -117,13 +120,13 @@ export class CreatorResearchHost {
      pendingSearchKey=searchPublicationKey(store,action.operation_id);
      pendingSearchPublications.add(pendingSearchKey);
     }
-   },timeout);
+   },timeout,budgetLimit);
    if(!reserved.created)return await store.lookup(grant.id,action.operation_id)??{status:"unknown",output:{reason:"original_research_reply_unavailable"}};
    const remaining=Date.parse(reserved.reservation.deadline)-clock.now().getTime();
    const controller=new AbortController(),abort=()=>controller.abort(signal.reason);signal.addEventListener("abort",abort,{once:true});if(signal.aborted)abort();
    const timer=setTimeout(()=>controller.abort(new Error("research_deadline_exhausted")),Math.max(0,remaining));
    let dispatched=false;
-   const consume=async(usage:{network_requests:number;bytes:number})=>{controller.signal.throwIfAborted();await revalidate();await store.consume(grant.id,action.operation_id,usage);controller.signal.throwIfAborted();if(usage.network_requests>0)dispatched=true;};
+   const consume=async(usage:{network_requests:number;bytes:number})=>{controller.signal.throwIfAborted();await revalidate();await store.consume(grant.id,action.operation_id,usage,budgetLimit);controller.signal.throwIfAborted();if(usage.network_requests>0)dispatched=true;};
    let outcome:CreationResearchOutcomeV1;
    try{
     await revalidate();controller.signal.throwIfAborted();
@@ -131,7 +134,7 @@ export class CreatorResearchHost {
     this.#physicalEffects++;
     const effect=Promise.resolve().then(()=>search
      ?this.options.search.searchPinned(grant.connectors,webSearchRequestSchema.parse(owner.request.input),controller.signal,consume)
-     :this.options.browser.perform({owner,grant_id:grant.id,signal:controller.signal,deadline:reserved.reservation.deadline,consume,markDispatched:()=>{controller.signal.throwIfAborted();dispatched=true;},revalidate:async()=>{controller.signal.throwIfAborted();await revalidate();}}));
+     :this.options.browser.perform({owner:originalOwner,grant_id:grant.id,signal:controller.signal,deadline:reserved.reservation.deadline,consume,markDispatched:()=>{controller.signal.throwIfAborted();dispatched=true;},revalidate:async()=>{controller.signal.throwIfAborted();await revalidate();}}));
     // A timed-out caller does not make its underlying effect cease to exist.
     // Keep the bounded slot until that promise actually settles.
     void effect.then(()=>{this.#physicalEffects--;},()=>{this.#physicalEffects--;});

@@ -474,7 +474,7 @@ export function DigitalHumanForm({
           })}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
-          label={`${t("tasks.avatar.narration")} provider`}
+          label={t("tasks.avatar.narrationProvider")}
           onChange={setTextSelection}
           value={textSelection}
         />
@@ -489,7 +489,7 @@ export function DigitalHumanForm({
             })}
             disabled={controlsDisabled || capabilityCatalogLoading}
             entries={capabilityCatalog.entries}
-            label={`${t("tasks.avatar.character")} provider`}
+            label={t("tasks.avatar.characterProvider")}
             onChange={setPresenterSelection}
             value={presenterSelection}
           />

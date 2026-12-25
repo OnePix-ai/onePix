@@ -628,6 +628,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
           ],
         },
       };
+    case ipcChannels.voiceInput:
+      return {ok:true,value:{status:"unprepared"}};
     case ipcChannels.settingsGet:
       return { ok: true, value: { settings: { theme: "dark" } } };
     case ipcChannels.settingsUpdate:
@@ -666,6 +668,8 @@ function responseFor(channel: IpcChannel, request: unknown): unknown {
       };
     case ipcChannels.taskStart:
       return { ok: true, value: { task_id: "task_1" } };
+    case ipcChannels.productionManifest:
+      return { ok: true, value: { status: "ready", shots: [] } };
     case ipcChannels.templateList:
       return { ok: true, value: { templates: [TEMPLATE_SUMMARY] } };
     case ipcChannels.templatePreview:
@@ -864,6 +868,14 @@ describe("createOnePixApi", () => {
     ]);
     expect(JSON.stringify(selected)).not.toMatch(/\/private|\/media|path/i);
   });
+  it("admits only scoped production manifest operations through the task API", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    const query = { action: "episode-status" as const, project_id: "project_" + "p".repeat(26), series_id: "Mumu", episode_id: "E01" };
+    await expect(api.task.productionManifest!(query)).resolves.toEqual({ status: "ready", shots: [] });
+    await expect(api.task.productionManifest!({ ...query, action: "export" } as never)).rejects.toThrow();
+    expect(port.invocations).toEqual([{ channel: ipcChannels.productionManifest, request: query }]);
+  });
   it("exposes only the fixed method groups and no raw IPC or filesystem capability", () => {
     const api = createOnePixApi(new FakeIpcRendererPort());
 
@@ -943,9 +955,9 @@ describe("createOnePixApi", () => {
       "workflowCatalog",
       "refreshWorkflows",
     ]);
-    expect(Object.keys(api.task)).toEqual(["prepare", "start", "cancel", "resume", "subscribe"]);
+    expect(Object.keys(api.task)).toEqual(["productionManifest", "prepare", "start", "cancel", "resume", "subscribe"]);
     expect(Object.keys(api.resource)).toEqual(["select", "selectAssets", "selectImages"]);
-    expect(Object.keys(api.settings)).toEqual(["get", "update"]);
+    expect(Object.keys(api.settings)).toEqual(["voiceInput","get", "update"]);
     expect(Object.keys(api.templates)).toEqual(["list", "preview"]);
     expect(Object.keys(api.updates)).toEqual([
       "get",
@@ -1207,6 +1219,7 @@ describe("createOnePixApi", () => {
     await expect(api.resource.selectImages("task_1")).resolves.toMatchObject({
       images: [{ display_name: "first.png" }],
     });
+    await expect(api.settings.voiceInput!({action:"status"})).resolves.toEqual({status:"unprepared"});
     await expect(api.settings.get()).resolves.toEqual({ theme: "dark" });
     await expect(api.settings.update({ theme: "light" })).resolves.toEqual({ theme: "light" });
     await expect(api.templates.list()).resolves.toEqual([TEMPLATE_SUMMARY]);
@@ -1307,6 +1320,7 @@ describe("createOnePixApi", () => {
       { channel: ipcChannels.taskResume, request: { task_id: "task_1" } },
       { channel: ipcChannels.resourceSelectAssets, request: { task_id: "task_1" } },
       { channel: ipcChannels.resourceSelectImages, request: { task_id: "task_1" } },
+      { channel: ipcChannels.voiceInput, request:{action:"status"} },
       { channel: ipcChannels.settingsGet, request: {} },
       { channel: ipcChannels.settingsUpdate, request: { settings: { theme: "light" } } },
       { channel: ipcChannels.templateList, request: {} },

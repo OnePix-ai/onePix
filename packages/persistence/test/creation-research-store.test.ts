@@ -94,3 +94,16 @@ it("uses a trusted action deadline within the remaining cumulative time and neve
  const next=await store.reserve(extended,{...action,operation_id:"3".repeat(64)},async()=>{},600000);
  expect(next.reservation.time_reserved_ms).toBe(480000);
 });
+
+it("applies current research preferences under the original ledger lease without widening or rewriting authorization",async()=>{
+ const root=await mkdtemp(join(tmpdir(),"research-boundary-"));roots.push(root);
+ const store=new stores.FileCreationResearchStore(root,{now:()=>new Date(grant.created_at)});
+ const limit={max_operations:1,max_network_requests:1,max_bytes:4,max_time_ms:200};
+ const admitted=await store.reserve(grant,action,async()=>{},60000,limit);
+ expect(admitted.reservation.time_reserved_ms).toBe(200);
+ await store.consume(grant.id,action.operation_id,{network_requests:1,bytes:4},limit);
+ await expect(store.consume(grant.id,action.operation_id,{network_requests:0,bytes:1},limit)).rejects.toThrow("research_budget_exhausted");
+ await expect(store.consume(grant.id,action.operation_id,{network_requests:2,bytes:0},{...limit,max_network_requests:null})).rejects.toThrow("research_budget_exhausted");
+ await expect(store.reserve(grant,{...action,operation_id:"1".repeat(64)},async()=>{},60000,limit)).rejects.toThrow("research_budget_exhausted");
+ expect((await store.get(grant.id))?.grant).toEqual(grant);
+});

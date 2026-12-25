@@ -107,7 +107,7 @@ export default defineConfig({
   },
   test: {
     reporters: ["default", createModuleLoadFailureReporter()],
-    setupFiles: ["./tests/support/configure-record-lease.ts"],
+    setupFiles: ["./tests/support/configure-record-lease.ts", "./tests/support/composer-dom.ts", "./tests/support/settings-dom.ts"],
     coverage: {
       enabled: false,
     },

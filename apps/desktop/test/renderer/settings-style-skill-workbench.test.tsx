@@ -30,9 +30,9 @@ it.each(["initial","trial-only-refresh"] as const)("shows a proved protected met
     throw Error(`Unexpected ${action.kind}`);
   });
   renderSettings(SkillWorkbench,{settings} as unknown as OnePixApi["taskResources"]);
-  const row=await screen.findByRole("button",{name:"选择Web research"});
-  expect(row.textContent).toContain("可用");
-  expect(row.textContent).toContain("内置");
+  const row=(await screen.findByRole("button",{name:"选择Web research"})).closest("tr")!;
+  expect(within(row).getByRole("cell", { name: /可用/ })).toBeDefined();
+  expect(within(row).getByRole("cell", { name: "内置" })).toBeDefined();
   if(variant==="trial-only-refresh"){
    updated=true;
    fireEvent.click(screen.getByRole("button",{name:/刷新/}));
@@ -63,7 +63,10 @@ it("shows shared Skill catalog headers and reads only the selected method body",
     throw Error(`Unexpected ${action.kind}`);
   });
   renderSettings(SkillWorkbench, { settings } as unknown as OnePixApi["taskResources"]);
-  expect(await screen.findByRole("button", { name: /Method/ })).toBeDefined();
+  const table = within(await screen.findByRole("table", { name: "技能列表" }));
+  expect(table.getAllByRole("columnheader").map(cell => cell.textContent)).toEqual(["名称", "来源", "范围", "版本", "状态", "更新时间"]);
+  expect(table.getByRole("button", { name: /Method/ }).getAttribute("aria-current")).toBe("true");
+  expect(table.getByRole("cell", { name: "@0" })).toBeDefined();
   expect(await screen.findByDisplayValue("Method")).toBeDefined();
   expect(settings.mock.calls.filter(([request]) => request.action.kind === "read")).toHaveLength(1);
   expect(await screen.findByText(/原操作仍在进行/)).toBeDefined();
@@ -74,6 +77,7 @@ it("shows shared Skill catalog headers and reads only the selected method body",
   await user.click(screen.getByRole("button",{name:"取消"}));
   await waitFor(()=>expect((screen.getByLabelText("方法描述") as HTMLInputElement).disabled).toBe(false));
   const description = screen.getByLabelText("方法描述");
+  expect(description.closest(".management-input")).toBeTruthy();
   await user.clear(description);
   expect(screen.getByLabelText("方法描述")).toBeDefined();
   await user.type(description, "Useful text method");
@@ -195,11 +199,13 @@ it.each([false,true])("shows the compact StyleProfile table and reads the select
     expect(workbench.queryByRole("heading",{name:/^样式$/})).toBeNull();
     expect(screen.getByRole("region",{name:/^样式$/})).toBeDefined();
     expect(workbench.queryByRole("combobox",{name:"范围"})).toBeNull();
-    expect(workbench.getByRole("searchbox",{name:"搜索样式"})).toBeDefined();
+    expect(workbench.getByRole("searchbox",{name:"搜索样式"}).closest(".management-search")?.querySelector("svg")).toBeTruthy();
     expect(workbench.getByRole("combobox",{name:"样式来源"}).closest("details")).toBeNull();
     expect(workbench.getByRole("combobox",{name:"资源状态"}).closest("details")).toBeNull();
     expect(workbench.getByRole("combobox",{name:"资产类型"})).toBeDefined();
-    expect(workbench.getByRole("button",{name:"刷新资源"})).toBeDefined();
+    const actions=within(workbench.getByRole("group",{name:"样式"}));
+    expect(actions.getByRole("button",{name:"创建样式"})).toBeDefined();
+    expect(actions.getByRole("button",{name:"刷新资源"})).toBeDefined();
   }
   expect(settings.mock.calls.filter(([request]) => request.action.kind === "read")).toHaveLength(1);
   await waitFor(() => expect(screen.getByTestId("style-preview-media").querySelector("video")?.getAttribute("src")).toBe(video.url));

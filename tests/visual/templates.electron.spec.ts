@@ -16,7 +16,7 @@ import {
   test,
 } from "@playwright/test";
 import { PNG } from "pngjs";
-import { build } from "vite";
+import { buildDocumentRuntime } from "../../apps/desktop/src/build/document-runtime.js";
 
 import {
   compareReviewedTemplatePng,
@@ -30,10 +30,6 @@ const repositoryRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..")
 const fixtureEntry = join(
   repositoryRoot,
   "tests/visual/fixtures/template-visual-electron-main.ts",
-);
-const renderHostRoot = join(
-  repositoryRoot,
-  "apps/desktop/src/render-window",
 );
 const resourcesRoot = join(repositoryRoot, "resources");
 const electronExecutable = require("electron") as string;
@@ -86,7 +82,7 @@ test("renders and compares all reviewed production templates in real Electron", 
   const resultPath = testInfo.outputPath("result.json");
   await Promise.all([
     buildFixture(mainOutput),
-    buildRenderHost(hostOutput),
+    buildDocumentRuntime(hostOutput),
     mkdir(actualRoot, { recursive: true }),
   ]);
 
@@ -135,32 +131,6 @@ async function buildFixture(output: string): Promise<void> {
   await bundleElectronFixture({
     entryPath: fixtureEntry,
     outputPath: join(output, "main.cjs"),
-  });
-}
-
-async function buildRenderHost(output: string): Promise<void> {
-  await build({
-    base: "./",
-    build: {
-      assetsDir: ".",
-      cssCodeSplit: false,
-      emptyOutDir: true,
-      outDir: output,
-      rollupOptions: {
-        input: join(renderHostRoot, "index.html"),
-        output: {
-          assetFileNames: (asset) =>
-            asset.names.some((name) => name.endsWith(".css"))
-              ? "host.css"
-              : "[name][extname]",
-          chunkFileNames: "[name].js",
-          entryFileNames: "host.js",
-        },
-      },
-    },
-    configFile: false,
-    logLevel: "silent",
-    root: renderHostRoot,
   });
 }
 

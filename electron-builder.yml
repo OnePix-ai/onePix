@@ -13,12 +13,22 @@ directories:
 
 files:
   - out/**
+  - "!out/voice-runtime/**"
   - "!out/document-runtime/**"
   - "!out/agent-cli-runtime/**"
   - package.json
   - "!node_modules/**"
 
 extraResources:
+  - from: out/voice-runtime
+    to: voice-runtime
+    filter:
+      - "**/*"
+      - "!node_modules/**"
+  # electron-builder skips nested node_modules in extraResources. Copy the
+  # two staged SenseVoice bindings from their own explicit resource root.
+  - from: out/voice-runtime/node_modules
+    to: voice-runtime/node_modules
   - from: out/document-runtime
     to: document-runtime
   - from: out/agent-cli-runtime
@@ -72,6 +82,12 @@ extraResources:
 
 mac:
   identity: null
+  extendInfo:
+    NSMicrophoneUsageDescription: "onePix 使用麦克风在本机将语音转成输入草稿。Use the microphone for local dictation."
+    CFBundleDevelopmentRegion: en
+    CFBundleLocalizations:
+      - en
+      - zh-Hans
   icon: ../../resources/brand/onepix-icon.icns
   extraResources:
     - from: ../../.cache/native-fs-guard/darwin-${arch}

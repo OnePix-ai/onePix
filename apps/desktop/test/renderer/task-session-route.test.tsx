@@ -1,6 +1,7 @@
 import {creationControl} from "../creation-detail-fixtures.js";
 import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
+import { pasteDraft } from "./composer-input.js";
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -142,6 +143,91 @@ afterEach(() => {
 });
 
 describe("TaskSessionRoute", () => {
+  it("opens the native task trace, keeps prompts out of diagnostics, copies the reply and shows footer metrics", async () => {
+    const task = detail();
+    const request = { ...task.conversation[1]!, payload: {
+      type: "creation.stage" as const, status: "running" as const, review: false, label: "Model request started",
+      summary:{operation:"model" as const,facts:[{kind:"input_tokens" as const,value:1200}],context_budget:{source:"declared" as const,input_budget_tokens:3000}},
+    }};
+    renderRoute(undefined, {...task,conversation:[task.conversation[0]!,request,task.conversation[2]!]});
+    const stats=await screen.findByRole("group",{name:"对话统计"},{timeout:8000});
+    expect(stats.textContent).toContain("1 轮");
+    expect(stats.textContent).toContain("1 步");
+    expect(stats.textContent).toContain("1,200");
+    expect(stats.textContent).toContain("40%");
+    expect(stats.textContent).not.toMatch(/缓存命中|tok\/s/u);
+    const process=within(screen.getByRole("log")).getByRole("button",{name:"任务过程 · 1 步"});
+    expect(process.getAttribute("aria-expanded")).toBe("false");
+    await userEvent.click(process);
+    expect(process.getAttribute("aria-expanded")).toBe("true");
+    expect(within(screen.getByRole("log")).getByText("已开始请求模型")).toBeDefined();
+    await userEvent.click(screen.getByRole("button",{name:"复制回复"}));
+    expect(await navigator.clipboard.readText()).toBe("你希望画风偏卡通还是写实？");
+    const log = screen.getByRole("log");
+    const header = document.querySelector<HTMLElement>(".task-session-header")!;
+    const open = within(header).getByRole("button", { name: "轨迹" });
+    expect(open.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(screen.queryByText("对话")).toBeNull();
+    expect(screen.queryByRole("tablist")).toBeNull();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await userEvent.click(open);
+    const dialog=await screen.findByRole("dialog",{name:"调用轨迹"});
+    expect(dialog.textContent).toContain("已开始请求模型");
+    expect(dialog.textContent).toContain("1,200");
+    expect(dialog.textContent).not.toMatch(/兔子视频|画风偏卡通/u);
+    fireEvent.change(within(dialog).getByRole("searchbox"),{target:{value:"not_present"}});
+    expect(dialog.textContent).toContain("暂无符合条件的记录");
+    fireEvent.change(within(dialog).getByRole("searchbox"),{target:{value:"Model request"}});
+    await userEvent.click(within(dialog).getByRole("button",{name:"复制轨迹"}));
+    const copied=JSON.parse(await navigator.clipboard.readText()) as {events:{type:string}[]};
+    expect(copied.events).toMatchObject([{type:"creation.stage"}]);
+    expect(JSON.stringify(copied)).not.toMatch(/兔子视频|画风偏卡通/u);
+    fireEvent.keyDown(dialog,{key:"Escape"});
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(open);
+    expect(screen.getByRole("log")).toBe(log);
+    expect(process.getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(screen.getByRole("button",{name:"查看本轮轨迹"}));
+    const turnDialog=screen.getByRole("dialog",{name:"本轮轨迹"});
+    expect(turnDialog.textContent).toContain("用户消息");
+    expect(turnDialog.textContent).not.toMatch(/兔子视频|画风偏卡通/u);
+  });
+  it("updates the trace ledger live, lets the user inspect timing and searches inside folded turns", async () => {
+    const task = detail();
+    const action = {
+      ...task.conversation[1]!, creation:{event_id:"start", action_event_id:"compose.1",stage:"brief" as const,document_revision:2},
+      payload:{type:"creation.stage" as const, status:"running" as const, review:false,label:"Action started",
+        summary:{operation:"command" as const,tool:"creation.compose",facts:[]}},
+    };
+    const initial = {...task, conversation:[task.conversation[0]!,action]};
+    const {api} = renderRoute(undefined,initial);
+    await userEvent.click(await screen.findByRole("button",{name:"轨迹"}));
+    const dialog = await screen.findByRole("dialog",{name:"调用轨迹"});
+    const view = within(dialog);
+    expect(view.getByRole("group",{name:"时间轴"})).toBeDefined();
+    expect(view.getByRole("button",{name:/第 1 轮/}).getAttribute("aria-expanded")).toBe("true");
+    const details = view.getByRole("region",{name:"记录详情"});
+    expect(details.textContent).toContain("creation.compose");
+    expect(details.textContent).not.toContain("耗时");
+    const failed = {...task.conversation[2]!,creation:{...action.creation,event_id:"failed"},payload:{...action.payload,
+      status:"failed" as const,label:"Action failed",summary:{...action.payload.summary,
+        facts:[{kind:"elapsed_ms" as const,value:1000},{kind:"error" as const,value:"scope_denied" as const}]}}};
+    const listener = vi.mocked(api.taskSession.subscribe).mock.calls[0]![1];
+    await act(async()=>listener(subscriptionDetail({...initial,conversation:[...initial.conversation,failed]},1)));
+    expect(details.textContent).toContain("权限不足");
+    expect(details.textContent).toContain("1,000 ms");
+    expect(dialog.textContent).not.toContain("做一条兔子视频");
+    await userEvent.click(view.getByRole("button",{name:/第 1 轮/}));
+    expect(view.getByRole("button",{name:/第 1 轮/}).getAttribute("aria-expanded")).toBe("false");
+    fireEvent.change(view.getByRole("searchbox"),{target:{value:"权限不足"}});
+    expect(view.getByRole("button",{name:/第 1 轮/}).getAttribute("aria-expanded")).toBe("true");
+    await userEvent.click(view.getByRole("button",{name:"复制轨迹"}));
+    const copied=JSON.parse(await navigator.clipboard.readText()) as {events:{type:string}[]};
+    expect(copied.events).toMatchObject([{sequence:2,status:"failed"}]);
+    fireEvent.change(view.getByRole("searchbox"),{target:{value:""}});
+    await userEvent.click(view.getByRole("checkbox",{name:"仅看异常"}));
+    expect(view.getByRole("region",{name:"记录详情"}).textContent).toContain("compose.1");
+  });
   it("copies the workspace folder ID from the task header before a run exists", async () => {
     const user = userEvent.setup();
     const api = {
@@ -310,13 +396,13 @@ describe("TaskSessionRoute", () => {
 
     const composer = await screen.findByRole("textbox", { name: "对话消息" });
     expect(screen.queryByText("对话消息")).toBeNull();
-    expect(composer.getAttribute("placeholder")).toBeTruthy();
+    expect(composer.getAttribute("aria-placeholder")).toBeTruthy();
     expect(within(screen.getByRole("log")).getByText("做一条兔子视频")).toBeDefined();
     expect(screen.queryByRole("button", { name: /^(继续编辑|对话编辑)$/u })).toBeNull();
     expect(screen.queryByText("此任务可在右侧预览或保存生成结果。")).toBeNull();
     expect(route.creationNewIntent).not.toHaveBeenCalled();
 
-    await userEvent.type(composer, "调整本集字幕");
+    await pasteDraft(composer, "调整本集字幕");
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(route.creationNewIntent).toHaveBeenCalledWith(expect.objectContaining({
       task_session_id: ID, message: "调整本集字幕",
@@ -457,7 +543,7 @@ describe("TaskSessionRoute", () => {
     try {
       expect(await screen.findByRole("heading", {name:"兔子短片"})).toBeDefined();
       expect(screen.getByText("做一条兔子视频")).toBeDefined();
-      expect(screen.getByRole("textbox", {name:"对话消息"}).hasAttribute("disabled")).toBe(true);
+      expect((await screen.findByRole("textbox", {name:"对话消息"}, { timeout: 10_000 })).hasAttribute("aria-disabled")).toBe(true);
       const start = screen.getByRole("button", {name:phase === "running" ? "取消任务" : "开始"});
       expect(start.hasAttribute("disabled")).toBe(true);
       fireEvent.click(start);
@@ -470,7 +556,7 @@ describe("TaskSessionRoute", () => {
       await act(async () => resolve({ ...initial, conversation: initial.conversation.slice(1) }));
     }
     expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();
-    await waitFor(() => expect(screen.getByRole("textbox", {name:"对话消息"}).hasAttribute("disabled")).toBe(phase === "running"));
+    await waitFor(() => expect(screen.getByRole("textbox", {name:"对话消息"}).hasAttribute("aria-disabled")).toBe(phase === "running"));
     expect(publish).toHaveBeenLastCalledWith(ID, expect.objectContaining({conversation: initial.conversation}));
   });
   it.each(["stage review","run-only conversation editing"] as const)("keeps first-page %s controls disabled until hydration completes", async mode => {
@@ -530,11 +616,11 @@ describe("TaskSessionRoute", () => {
     expect(composer.closest(".task-session-route")?.classList.contains("task-session-route--agent")).toBe(true);
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
     expect({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities}).toEqual(preserved);
-    await waitFor(()=>expect(composer.hasAttribute("disabled")).toBe(false));
-    await userEvent.selectOptions(screen.getByRole("combobox",{name:"创作方式"}),"interactive");
-    await userEvent.type(composer,"保留原素材和音轨，修改当前字幕");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(composer.hasAttribute("aria-disabled")).toBe(false));
+    expect(screen.queryByRole("combobox",{name:"创作方式"})).toBeNull();
+    await pasteDraft(composer,"分阶段审阅，保留原素材和音轨，修改当前字幕");await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
-    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id:ID,expected_revision:7,document_revision:0,expected_metadata_revision:original.revision,message:"保留原素材和音轨，修改当前字幕",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose","asset.analysis"],assets:{read_project_ids:[]}}});
+    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id:ID,expected_revision:7,document_revision:0,expected_metadata_revision:original.revision,message:"分阶段审阅，保留原素材和音轨，修改当前字幕",agent_composition:{schema_version:3,source_selections:{knowledge:[],skills:[]}},creation_authorization:{execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose","asset.analysis"],assets:{read_project_ids:[]}}});
     expect({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities}).toEqual(preserved);
     const accepted=await h.creationNewIntent.mock.results[0]!.value;expect(accepted.kind).toBe("agent");
     cleanup();
@@ -560,11 +646,11 @@ describe("TaskSessionRoute", () => {
     expect(screen.queryByRole("button",{name:/^(继续编辑|对话编辑)$/u})).toBeNull();
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
     expect(original).toEqual(preservedMetadata);
-    await waitFor(()=>expect(composer.hasAttribute("disabled")).toBe(false));
-    await userEvent.selectOptions(screen.getByRole("combobox",{name:"创作方式"}),"interactive");
-    await userEvent.type(composer,"保留原素材和音轨，修改字幕与镜头顺序");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await waitFor(()=>expect(composer.hasAttribute("aria-disabled")).toBe(false));
+    expect(screen.queryByRole("combobox",{name:"创作方式"})).toBeNull();
+    await pasteDraft(composer,"分阶段审阅，保留原素材和音轨，修改字幕与镜头顺序");await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();
-    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id:ID,expected_revision:7,document_revision:0,expected_metadata_revision:original.revision,message:"保留原素材和音轨，修改字幕与镜头顺序",creation_authorization:{execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose","asset.analysis"],assets:{read_project_ids:[]}}});
+    expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({task_session_id:ID,expected_revision:7,document_revision:0,expected_metadata_revision:original.revision,message:"分阶段审阅，保留原素材和音轨，修改字幕与镜头顺序",creation_authorization:{execution_policy:{mode:"interactive"},capabilities:["standard","creation.compose","asset.analysis"],assets:{read_project_ids:[]}}});
     expect({document:original.creation_document,runs:original.runs,kind:original.kind,capabilities:original.creation_capabilities}).toEqual(preserved);
     expect(original).toEqual(preservedMetadata);
     expect(h.api.taskSession.update).not.toHaveBeenCalled();
@@ -574,7 +660,7 @@ describe("TaskSessionRoute", () => {
     const preserved=structuredClone(original),h=renderRoute(vi.fn(),original);
     const composer=await screen.findByRole("textbox",{name:"对话消息"});
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
-    await userEvent.type(composer,"制作新的短片");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    await pasteDraft(composer,"制作新的短片");await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
     expect(h.creationNewIntent).not.toHaveBeenCalled();expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.update).not.toHaveBeenCalled();
     expect(original).toEqual(preserved);
@@ -602,6 +688,7 @@ describe("TaskSessionRoute", () => {
     expect(within(attachments).getByText("剧本.md")).toBeDefined();
     expect(attachments.closest(".agent-composer-toolbar")).toBeNull();
     expect(h.api.taskSession.update).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,agent_composition:expect.objectContaining({file_references:[reference]})}));
+    await userEvent.click(screen.getByRole("button",{name:"添加内容"}));
     await userEvent.click(screen.getByRole("button",{name:"添加技能"}));
     await userEvent.click(await screen.findByRole("checkbox",{name:/Brand tone/}));
     await userEvent.keyboard("{Escape}");
@@ -610,14 +697,16 @@ describe("TaskSessionRoute", () => {
     await waitFor(()=>expect(screen.queryByText("剧本.md")).toBeNull());
     expect(h.api.taskSession.update).toHaveBeenLastCalledWith(expect.objectContaining({agent_composition:expect.objectContaining({file_references:[]})}));
   });
-  it("uses Shift+Enter to send a conversation reply by default", async () => {
+  it("uses Enter to send a conversation reply and Shift+Enter for a line break", async () => {
     const { send } = renderRoute();
     const input = await screen.findByRole("textbox", { name: "对话消息" });
     const user = userEvent.setup();
     expect(screen.queryByRole("combobox", { name: "发送快捷键" })).toBeNull();
-    await user.type(input, "保留背景{Enter}继续修改");
-    expect(send).not.toHaveBeenCalled();
+    await pasteDraft(input, "保留背景");
     await user.keyboard("{Shift>}{Enter}{/Shift}");
+    await pasteDraft(input, "继续修改");
+    expect(send).not.toHaveBeenCalled();
+    await user.keyboard("{Enter}");
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: "保留背景\n继续修改", task_session_id: ID })));
   });
 
@@ -630,13 +719,13 @@ describe("TaskSessionRoute", () => {
     const current=roughCutWaiting(), h=renderRoute(vi.fn(),current);
     h.api.taskSession.approve=vi.fn(async()=>current);
     let release!:()=>void;h.send.mockImplementation(async()=>{await new Promise<void>(resolve=>{release=resolve;});return current;});
-    const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
-    await userEvent.type(input,"Read the original source without revising or confirming this review");
+    const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("aria-disabled")).toBe(false));
+    await pasteDraft(input,"Read the original source without revising or confirming this review");
     await userEvent.click(screen.getByRole("button",{name:"开始"}));
-    await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(input.hasAttribute("disabled")).toBe(true);
+    await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(input.hasAttribute("aria-disabled")).toBe(true);
     expect(h.send.mock.calls[0]?.[0]).toMatchObject({task_session_id:ID,expected_revision:current.revision,message:"Read the original source without revising or confirming this review"});
     expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.approve).not.toHaveBeenCalled();
-    release();await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));expect(current.creation?.pending_review?.id).toBe("original_phase");
+    release();await waitFor(()=>expect(input.hasAttribute("aria-disabled")).toBe(false));expect(current.creation?.pending_review?.id).toBe("original_phase");
   });
   it("accepts maintenance through a current closed rough-cut unit detail and conversation activities",async()=>{
     const {currentRoughCutDetailFixture}=await import("../../../../tests/support/current-roughcut-detail-fixture.js");
@@ -644,8 +733,8 @@ describe("TaskSessionRoute", () => {
     const h=renderRoute(vi.fn(),current);h.send.mockResolvedValue(current);
     expect(current.conversation).toHaveLength(27);expect(current.conversation.filter(event=>event.payload.type==="process.activity")).toHaveLength(0);
     expect(current.conversation.at(-1)?.payload).toMatchObject({type:"creation.stage",status:"running",label:"Action running"});
-    const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
-    await userEvent.type(input,"Read the source while preserving this exact review");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+    const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("aria-disabled")).toBe(false));
+    await pasteDraft(input,"Read the source while preserving this exact review");await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.send.mock.calls[0]?.[0]).toMatchObject({task_session_id:current.task_session_id,expected_revision:1});expect(h.generate).not.toHaveBeenCalled();
   });
   it("confirms the exact original rough-cut review once while composition and document edits stay locked",async()=>{
@@ -665,7 +754,7 @@ describe("TaskSessionRoute", () => {
     expect(screen.getByLabelText("镜头 1 字幕").hasAttribute("disabled")).toBe(true);
     fireEvent.change(screen.getByLabelText("选区修改意见"),{target:{value:"Preserve the source and review this shot"}});
     await userEvent.click(screen.getByRole("button",{name:"将选区意见带入对话"}));
-    expect((screen.getByRole("textbox",{name:"对话消息"}) as HTMLTextAreaElement).value).toContain("Preserve the source and review this shot");
+    expect(screen.getByRole("textbox",{name:"对话消息"}).textContent).toContain("Preserve the source and review this shot");
     confirm=await creationControl("确认此版本并继续"); await userEvent.click(confirm);
     await waitFor(()=>expect(h.api.taskSession.creationConfirmReview).toHaveBeenCalledOnce());
     expect(h.api.taskSession.creationConfirmReview).toHaveBeenCalledWith({schema_version:1,task_session_id:current.task_session_id,expected_revision:current.creation!.aggregate_revision,document_revision:current.creation_document!.revision,review_id:current.creation!.pending_review!.id,stage:current.creation!.pending_review!.stage,operation_id:expect.stringMatching(/^task_session_operation_/)});
@@ -700,7 +789,7 @@ describe("TaskSessionRoute", () => {
     if(kind==="no-review"){const {pending_review:_review,...creation}=current.creation!;current.creation=creation;}
     if(kind==="running")current.runs=[{...current.runs[0]!,status:"running"}];
     if(kind==="activity")current.conversation.push({...current.conversation[1]!,event_id:`task_session_event_${"z".repeat(26)}`,sequence:3,payload:{type:"process.activity",kind:"knowledge",status:"running",item_count:1}});
-    const h=renderRoute(vi.fn(),current);expect((await screen.findByRole("textbox")).hasAttribute("disabled")).toBe(true);expect(h.send).not.toHaveBeenCalled();
+    const h=renderRoute(vi.fn(),current);expect((await screen.findByRole("textbox")).hasAttribute("aria-disabled")).toBe(true);expect(h.send).not.toHaveBeenCalled();
   });
 
   it("routes Continue through a fresh intent when reloaded settings differ from the original work authority",async()=>{
@@ -785,7 +874,7 @@ describe("TaskSessionRoute", () => {
       const remove=Array.from(tray.querySelectorAll("button")).find(button=>button.getAttribute("aria-label")?.includes("第二张.png")&&button.classList.contains("icon-button"));
       fireEvent.click(remove!);
       expect(within(tray).queryByText("第二张.png")).toBeNull();
-      fireEvent.change(input,{target:{value:"修正这一处对白"}});
+      await pasteDraft(input, "修正这一处对白");
       await waitFor(()=>expect(screen.getByRole("button",{name:"开始"}).hasAttribute("disabled")).toBe(false));
       fireEvent.click(screen.getByRole("button",{name:"开始"}));
       await waitFor(()=>expect(screen.queryByRole("group",{name:"本次消息图片"})).toBeNull());
@@ -810,10 +899,10 @@ describe("TaskSessionRoute", () => {
     current.creation_document={...creationFixture(),revision:current.creation.document_revision};
     const h=renderRoute(vi.fn(),current);h.api.taskSession.creationContinue=vi.fn(async()=>current);
     const input=await screen.findByRole("textbox",{name:"对话消息"});
-    fireEvent.change(input,{target:{value:"继续"}});
+    await pasteDraft(input, "继续");
     await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.api.taskSession.creationContinue).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,document_revision:3,expected_revision:7})));
-    await waitFor(()=>expect((input as HTMLTextAreaElement).value).toBe(""));
+    await waitFor(()=>expect(input.textContent).toBe(""));
     expect(h.creationNewIntent).not.toHaveBeenCalled();
     expect(h.send).not.toHaveBeenCalled();
   });
@@ -821,7 +910,7 @@ describe("TaskSessionRoute", () => {
     const current=detail();current.creation_readiness={schema_version:1,status:"resource_preparation_pending",issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue"]};
     const h=renderRoute(vi.fn(),current);h.api.taskSession.approve=vi.fn(async()=>current);
     await screen.findByText("原样式准备尚未完成。可以继续对话和维护资源；依赖该样式的生成暂不可用。");
-    await userEvent.type(screen.getByRole("textbox"),"读取我的来源资料并回复，不生成视频");
+    await pasteDraft(screen.getByRole("textbox"),"读取我的来源资料并回复，不生成视频");
     await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.generate).not.toHaveBeenCalled();expect(h.api.taskSession.approve).not.toHaveBeenCalled();
   });
@@ -834,7 +923,7 @@ describe("TaskSessionRoute", () => {
     expect(h.reject).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:1,idempotency_key:expect.stringMatching(/^task_session_operation_/)}));expect(screen.queryByRole("dialog")).toBeNull();
     await screen.findByText("请说明计划需要怎样修改，然后开始生成新计划。");
     expect(h.generate).not.toHaveBeenCalled();expect(h.send).not.toHaveBeenCalled();
-    await userEvent.type(screen.getByRole("textbox"),"改为纪录片并保留来源事实");
+    await pasteDraft(screen.getByRole("textbox"),"改为纪录片并保留来源事实");
     await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
     expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,message:"改为纪录片并保留来源事实",expected_revision:2}));
@@ -859,7 +948,7 @@ describe("TaskSessionRoute", () => {
     current.agent_composition = {schema_version:3,source_selections:{knowledge:[],skills:[]}};
     current.creation = { schema_version: 2, task_session_id: ID, creation_id: "work_completed", aggregate_revision: 7, document_revision: 1, current_stage: "final", current_mode: "plan_review", phase: "completed", recoverable_status: { code: "completed", label: "Creation completed" }, artifact_previews: { items: [], offset: 0, total_count: 0 }, confirmations: { items: [], offset: 0, total_count: 0 } };
     const h=renderRoute(vi.fn(),current);
-    await userEvent.type(await screen.findByRole("textbox",{name:"对话消息"}),"把脚本总结保存为知识");
+    await pasteDraft(await screen.findByRole("textbox",{name:"对话消息"}),"把脚本总结保存为知识");
     await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
     expect(h.creationNewIntent).not.toHaveBeenCalled();
@@ -877,11 +966,13 @@ describe("TaskSessionRoute", () => {
     current.creation_assets = {publish_global:true,references:[version]};
     const h = renderRoute(vi.fn(),current);
     const chip = (await screen.findByText("sun")).closest('[data-kind="material"]')!;
+    await userEvent.click(screen.getByRole("button",{name:"添加内容"}));
     expect(screen.getByRole("button",{name:"引用素材"})).toBeDefined();
+    await userEvent.keyboard("{Escape}");
     await userEvent.click(chip.querySelector("button")!);
     expect(screen.queryByText("sun")).toBeNull();
     expect(h.api.taskSession.update).not.toHaveBeenCalled();
-    await userEvent.type(screen.getByRole("textbox",{name:"对话消息"}),"用新素材重新规划");
+    await pasteDraft(screen.getByRole("textbox",{name:"对话消息"}),"用新素材重新规划");
     await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
     expect(h.creationNewIntent.mock.calls[0]![0].creation_authorization.assets)
@@ -897,7 +988,7 @@ describe("TaskSessionRoute", () => {
     const explicit=[...planning.options].find(option=>option.value!=="__automatic__"&&!option.disabled)!;
     await userEvent.selectOptions(planning,explicit.value);
     await waitFor(()=>expect(h.api.taskSession.update).toHaveBeenCalledOnce());
-    await userEvent.type(screen.getByRole("textbox",{name:"对话消息"}),"用选中的模型继续");
+    await pasteDraft(screen.getByRole("textbox",{name:"对话消息"}),"用选中的模型继续");
     await userEvent.click(screen.getByRole("button",{name:"开始"}));
     await waitFor(()=>expect(h.creationNewIntent).toHaveBeenCalledOnce());
     expect(h.creationNewIntent.mock.calls[0]![0]).toMatchObject({expected_revision:7,document_revision:1,expected_metadata_revision:2,message:"用选中的模型继续",agent_composition:vi.mocked(h.api.taskSession.update).mock.calls[0]![0].agent_composition});
@@ -932,7 +1023,7 @@ describe("TaskSessionRoute", () => {
       expect(within(planning).queryByRole("option", { name: "不可用的模型选择" })).toBeNull();
       expect(api.taskSession.update).not.toHaveBeenCalled();
 
-      await userEvent.type(screen.getByRole("textbox", { name: "对话消息" }), "继续制作新的短片");
+      await pasteDraft(screen.getByRole("textbox", { name: "对话消息" }), "继续制作新的短片");
       await userEvent.click(screen.getByRole("button", { name: "开始" }));
       const reconciled = {
         schema_version: 3,
@@ -976,10 +1067,11 @@ describe("TaskSessionRoute", () => {
     const original={...detail(),agent_composition:{context_documents:[{document_id:"old-file",display_label:"old.md"}],selected_skills:[]}};
     const h=renderRoute(vi.fn(),original,taskResourceApi([resourceDescriptor()]));
     await screen.findByText("旧上下文已保留。请重新选择或导入知识与技能参考后继续。");
-    const user=userEvent.setup();const textbox=screen.getByRole("textbox");await user.type(textbox,"继续制作");
+    const user=userEvent.setup();const textbox=screen.getByRole("textbox");await pasteDraft(textbox,"继续制作");
     const start=screen.getByRole("button",{name:"开始"});expect(start).toHaveProperty("disabled",true);
     let complete!:(value:TaskSessionDetailViewV1)=>void;
     vi.mocked(h.api.taskSession.update).mockImplementationOnce(()=>new Promise(resolve=>{complete=resolve;}));
+    await user.click(screen.getByRole("button",{name:"添加内容"}));
     await user.click(screen.getByRole("button",{name:"添加技能"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));
     await waitFor(()=>expect(h.api.taskSession.update).toHaveBeenCalledTimes(1));
     expect(start).toHaveProperty("disabled",true);expect(h.send).not.toHaveBeenCalled();
@@ -1289,16 +1381,25 @@ describe("TaskSessionRoute", () => {
     const { generate, onChanged, send } = renderRoute();
     expect(await screen.findByText("你希望画风偏卡通还是写实？")).toBeDefined();
     await waitFor(() => expect(onChanged).toHaveBeenCalledWith(1));
-    const process = screen.getByText("任务过程 · 1 步").closest("details");
-    expect(process?.hasAttribute("open")).toBe(false);
-    await userEvent.click(screen.getByText("任务过程 · 1 步"));
+    const log = screen.getByRole("log");
+    const shell = log.closest("[data-conversation-content]");
+    expect(shell?.getAttribute("data-conversation-session")).toBe(ID);
+    expect(shell?.querySelector("[data-composer-seat] [role=group]")).not.toBeNull();
+    expect(log.querySelectorAll("[data-row-key]")).toHaveLength(1);
+    expect(log.querySelector("[data-text-interaction-source]")?.textContent).toContain("你希望画风偏卡通还是写实？");
+    const disclosure = screen.getByRole("button", {name: "任务过程 · 1 步"});
+    expect(disclosure.getAttribute("aria-expanded")).toBe("false");
+    expect(disclosure.hasAttribute("data-disclosure-row")).toBe(true);
+    const process = disclosure.closest<HTMLElement>(".task-session-process");
+    await userEvent.click(disclosure);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
     expect(within(process!).getByText("已召回知识")).toBeDefined();
     expect(within(process!).getByText("2")).toBeDefined();
     expect(process?.closest(".agent-message-bubble")?.textContent)
       .toContain("你希望画风偏卡通还是写实？");
 
     const composer = screen.getByRole("textbox", { name: "对话消息" });
-    await userEvent.type(composer, "卡通风格");
+    await pasteDraft(composer, "卡通风格");
     expect(screen.queryByRole("button", { name: "发送" })).toBeNull();
     expect(screen.queryByRole("button", { name: "生成方案" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
@@ -1317,10 +1418,10 @@ describe("TaskSessionRoute", () => {
     send.mockImplementationOnce(() => pending.promise);
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "对话消息" });
     const message = "给反超这一集加背景音乐";
-    await userEvent.type(input, message);
+    await pasteDraft(input, message);
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
     await waitFor(() => expect(send).toHaveBeenCalledOnce());
-    expect(input.value).toBe(message);
+    expect(input.textContent).toBe(message);
 
     const operationId = send.mock.calls[0]![0].idempotency_key;
     const accepted = {
@@ -1332,7 +1433,7 @@ describe("TaskSessionRoute", () => {
     const timeline = screen.getByRole("log");
     expect(await within(timeline).findByText(message)).toBeDefined();
     expect(within(timeline).getByText("已发送，等待当前任务处理")).toBeDefined();
-    expect(input.value).toBe("");
+    expect(input.textContent).toBe("");
   });
 
   it("cancels the exact queue entry before its user message enters the conversation", async () => {
@@ -1385,10 +1486,10 @@ describe("TaskSessionRoute", () => {
     send.mockRejectedValueOnce({ code: "unavailable", retryable: true });
     const input = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "对话消息" });
     const message = "重新提交修改";
-    await userEvent.type(input, message);
+    await pasteDraft(input, message);
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
     expect(await screen.findByText(/操作失败.*unavailable/u)).toBeDefined();
-    expect(input.value).toBe(message);
+    expect(input.textContent).toBe(message);
   });
 
   it("defers a ready planning claim until the queued series message begins execution", async () => {
@@ -1660,7 +1761,7 @@ describe("TaskSessionRoute", () => {
     renderTaskRoute(api);
 
     const composer = await screen.findByRole("textbox", { name: "对话消息" });
-    await userEvent.type(composer, "开始生成");
+    await pasteDraft(composer, "开始生成");
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
     const transient = await screen.findByText("正在生成回复……");
     expect(transient.tagName).toBe("STRONG");
@@ -1750,7 +1851,7 @@ describe("TaskSessionRoute", () => {
     renderTaskRoute(api);
 
     const composer = await screen.findByRole("textbox", { name: "对话消息" });
-    await userEvent.type(composer, "生成失败场景");
+    await pasteDraft(composer, "生成失败场景");
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
 
     const alert = await screen.findByRole("alert");
@@ -1810,7 +1911,7 @@ describe("TaskSessionRoute", () => {
     const { cancel, send } = renderRoute();
     send.mockImplementationOnce(async () => pendingSend);
     const composer = await screen.findByRole("textbox", { name: "对话消息" });
-    await userEvent.type(composer, "开始生成");
+    await pasteDraft(composer, "开始生成");
     await userEvent.click(screen.getByRole("button", { name: "开始" }));
     await userEvent.click(await screen.findByRole("button", { name: "取消任务" }));
     await waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
@@ -2004,7 +2105,7 @@ it("offers read-only recovery after a saved send cannot refresh its paged state"
  const latest = detail(2);
  send.mockResolvedValueOnce({ ...latest, conversation_next_cursor: 2 });
  vi.mocked(api.taskSession.get).mockRejectedValueOnce(new Error("read disconnected")).mockResolvedValue(latest);
- await userEvent.type(screen.getByRole("textbox", { name: "对话消息" }), "卡通风格");
+ await pasteDraft(screen.getByRole("textbox", { name: "对话消息" }), "卡通风格");
  await userEvent.click(screen.getByRole("button", { name: "开始" }));
  const retry = await screen.findByRole("button", { name: "重新读取状态" });
  expect(screen.getByRole("alert").textContent).toContain("已保存的操作不会重复执行");
@@ -2016,14 +2117,14 @@ it("offers read-only recovery after a saved send cannot refresh its paged state"
 it.each(["ready","failed","unknown"] as const)("uses the completed saved conversation pages for a %s planning handoff",async outcome=>{
  const initial=detail();initial.agent_composition={schema_version:3,source_selections:{knowledge:[],skills:[]}};
  initial.creation={schema_version:2,task_session_id:ID,creation_id:"work_paged",aggregate_revision:1,document_revision:0,current_stage:"brief",current_mode:"plan_review",phase:"working",recoverable_status:{code:"awaiting_plan_approval",label:"Plan approval required"},artifact_previews:{items:[],offset:0,total_count:0},confirmations:{items:[],offset:0,total_count:0}};
- const h=renderRoute(vi.fn(),initial);const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
+ const h=renderRoute(vi.fn(),initial);const input=await screen.findByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("aria-disabled")).toBe(false));
  const user=initial.conversation[0]!,reply=initial.conversation[2]!;
  const latest={...initial,revision:2,creation:{...initial.creation,aggregate_revision:2},conversation:[...initial.conversation,...Array.from({length:57},(_,index)=>({...user,event_id:`task_session_event_${(index+3).toString(36).padStart(26,"0")}`,sequence:index+3,payload:{type:"creation.stage" as const,label:"Research progress",status:"completed" as const,review:false}})),{...user,event_id:`task_session_event_${"g".repeat(26)}`,sequence:60,payload:{type:"user.message" as const,message:"继续制作"}},{...reply,event_id:`task_session_event_${"h".repeat(26)}`,sequence:61,payload:{type:"assistant.reply" as const,decision:"plan" as const,message:"已完成新的创作要求",rolling_summary:"Ready",rolling_summary_revision:2}}]};
  if(outcome!=="ready")latest.conversation.push({...user,event_id:`task_session_event_${"i".repeat(26)}`,sequence:62,payload:{type:"creation.stage",label:"Later operation",status:outcome,review:false}});
  const first={...latest,conversation:latest.conversation.slice(0,50),conversation_next_cursor:49};
  h.send.mockResolvedValueOnce(first);h.generate.mockResolvedValueOnce(latest);
  vi.mocked(h.api.taskSession.get).mockImplementation(async request=>request.conversation_after_sequence===undefined?first:{...latest,conversation:latest.conversation.slice(50)});
- await userEvent.type(input,"继续制作");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+ await pasteDraft(input,"继续制作");await userEvent.click(screen.getByRole("button",{name:"开始"}));
  await screen.findByText("已完成新的创作要求");
  if(outcome==="ready"){await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,expected_revision:2}));}
  else{await waitFor(()=>expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull());expect(h.generate).not.toHaveBeenCalled();}
@@ -2037,8 +2138,8 @@ it("accepts ordinary clarification beside a historical failure without inserting
  const h=renderRoute(vi.fn(),current);
  expect(within(await screen.findByRole("log")).queryByText(/上次规划未完成/)).toBeNull();
  expect(screen.queryByRole("button",{name:"重新规划"})).toBeNull();expect(h.generate).not.toHaveBeenCalled();
- const input=screen.getByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("disabled")).toBe(false));
- await userEvent.type(input,"继续，保持原来的角色和镜头");await userEvent.click(screen.getByRole("button",{name:"开始"}));
+ const input=screen.getByRole("textbox",{name:"对话消息"});await waitFor(()=>expect(input.hasAttribute("aria-disabled")).toBe(false));
+ await pasteDraft(input,"继续，保持原来的角色和镜头");await userEvent.click(screen.getByRole("button",{name:"开始"}));
  await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());
  expect(h.send).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,message:"继续，保持原来的角色和镜头"}));
  expect(h.generate).not.toHaveBeenCalled();expect(h.creationNewIntent).not.toHaveBeenCalled();
@@ -2049,10 +2150,10 @@ it("recovers an orphaned original planning operation with its saved request inst
  const current=detail(4);current.phase="planning";current.planning_status="recovery_required";
  current.planning_request={schema_version:1,task_session_id:ID,expected_revision:2,idempotency_key:`task_session_operation_${"p".repeat(26)}`};
  const h=renderRoute(vi.fn(),current);h.generate.mockRejectedValueOnce({code:"internal_error",retryable:true});
- const input=await screen.findByRole("textbox",{name:"对话消息"});expect(input.hasAttribute("disabled")).toBe(false);expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull();
+ const input=await screen.findByRole("textbox",{name:"对话消息"});expect(input.hasAttribute("aria-disabled")).toBe(false);expect(screen.queryByRole("button",{name:"取消任务"})).toBeNull();
  expect(screen.queryByRole("button",{name:"恢复原规划"})).toBeNull();expect(screen.queryByRole("button",{name:"重试原操作"})).toBeNull();
- await userEvent.type(input,"继续");await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenLastCalledWith(current.planning_request);
- await waitFor(()=>expect(input).toHaveProperty("value","继续"));await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(current.planning_request);
+ await pasteDraft(input,"继续");await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());expect(h.generate).toHaveBeenLastCalledWith(current.planning_request);
+ await waitFor(()=>expect(input.textContent).toBe("继续"));await userEvent.click(screen.getByRole("button",{name:"开始"}));await waitFor(()=>expect(h.generate).toHaveBeenCalledTimes(2));expect(h.generate.mock.calls[1]![0]).toEqual(current.planning_request);
  await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());expect(h.send).toHaveBeenCalledWith(expect.objectContaining({message:"继续",recovery_control:{original_operation_id:current.planning_request.idempotency_key,after_sequence:current.conversation.at(-1)!.sequence,sent_at:expect.any(String)}}));expect(h.creationNewIntent).not.toHaveBeenCalled();
 });
 
@@ -2070,13 +2171,28 @@ it("shows one localized search card with its original attempts when a late recei
  }
  renderRoute(vi.fn(),current);
  const title=await screen.findByText("未能取回本次搜索结果");
+ expect(title.closest("[data-disclosure-row]")?.querySelector("[data-state=error]")).toBeTruthy();
  const card=title.closest("section")!;
  expect(card.dataset.stageStatus).toBe("failed");
  expect(document.querySelectorAll(".creation-process-card")).toHaveLength(1);
- expect(card.querySelector("details")).toBeTruthy();
- expect(card.querySelector("details")?.open).toBe(false);
- expect(card.querySelectorAll("details li")).toHaveLength(3);
+ const history = within(card).getByRole("button",{name:"操作记录（3）"});
+ expect(history.getAttribute("aria-expanded")).toBe("false");
+ await userEvent.click(history);
+ expect(history.getAttribute("aria-expanded")).toBe("true");
+ expect(card.querySelectorAll(".creation-operation-attempts li")).toHaveLength(3);
  expect(card.textContent).not.toContain("Action failed");
+});
+
+it("keeps image and link syntax inert inside the embedded conversation", async () => {
+ const current=detail();
+ const original=current.conversation[2]!;
+ if(original.payload.type!=="assistant.reply")throw Error("Missing fixture reply");
+ current.conversation[2]={...original,payload:{...original.payload,message:"![外部图片](https://example.com/ref.png) [外部链接](https://example.com) <img src='https://example.com/tracker'>"}};
+ renderRoute(vi.fn(), current);
+ await waitFor(()=>expect(document.querySelector(".task-session-assistant-reply")?.textContent).toContain("外部图片"));
+ const reply = document.querySelector(".task-session-assistant-reply")!;
+ expect(reply.textContent).toContain("外部链接");
+ expect(reply.querySelector("a,img,script,iframe")).toBeNull();
 });
 
 it("shows the confirmed quota failure and how to resume from saved progress",async()=>{

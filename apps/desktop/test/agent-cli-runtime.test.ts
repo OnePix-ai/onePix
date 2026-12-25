@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { expect, it } from "vitest";
+import { buildDocumentRuntime } from "../src/build/document-runtime.js";
 import { agentCliRuntimeAssets } from "../src/build/agent-cli-runtime.js";
 // @ts-expect-error The package verifier is an executable module without declarations.
 import { validateProviderCoreExternalPackageFiles } from "../../../scripts/verify-package.runtime.mjs";
@@ -27,6 +28,19 @@ it("ships a standalone Node CLI that validates requests outside the checkout wit
   try {
     const output = join(root, "agent-cli-runtime");
     await agentCliRuntimeAssets(repository, output).closeBundle();
+    await expect(lstat(join(output, "playwright-core"))).rejects.toMatchObject({code: "ENOENT"});
+    const driver = (await readdir(output)).find(file => /^conversation-driver-.*\.mjs$/u.test(file));
+    expect(driver).toBeDefined();
+    await writeFile(join(root, "conversation.mjs"), [
+      'import { driveConversation } from "./agent-cli-runtime/' + driver + '";',
+      'async function* request() {',
+      '  yield { id: "start", prompt: "test", tools: [], decide: async () => ({ type: "reply" }) };',
+      '  return { status: "completed", reason: "reply" };',
+      '}',
+      'console.log((await driveConversation(request())).status);',
+    ].join("\n"));
+    const conversation = await run(process.execPath, ["conversation.mjs"], { cwd: root, timeout: 20_000 });
+    expect(conversation.stdout.trim()).toBe("completed");
     await writeFile(join(root, "request.json"), JSON.stringify({
       schema_version: 1, task_session_id: `task_session_${"a".repeat(26)}`,
     }));
@@ -50,8 +64,10 @@ it("ships a standalone Node CLI that validates requests outside the checkout wit
         expect.objectContaining({ id: "host.credentials", availability: "unavailable" }),
       ]) },
     });
+    const documentRuntimeRoot = join(root, "document-runtime");
+    await buildDocumentRuntime(documentRuntimeRoot, repository);
     await writeFile(join(root, "host.json"), JSON.stringify({
-      ...installation, render: { executablePath: process.execPath, assetsRoot: join(output, "render-host") },
+      ...installation, documentRuntimeRoot,
     }));
     const configured = await run(process.execPath, [
       join(output, "onepix-agent.mjs"), "--host", "host.json", "capabilities",
@@ -63,4 +79,4 @@ it("ships a standalone Node CLI that validates requests outside the checkout wit
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 45_000);
+}, 90_000);

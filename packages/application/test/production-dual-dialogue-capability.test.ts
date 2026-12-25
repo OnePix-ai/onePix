@@ -14,7 +14,16 @@ it("checks both required driving ports at dispatch and every media bound",()=>{
  for(const index of [0,1,2])expect(()=>compileProductionCapabilityPlan(input({...node,input_phase:"dispatch",media:media.filter((_,i)=>i!==index)}))).toThrow("production_input_capacity");
  expect(()=>compileProductionCapabilityPlan(input({...node,input_phase:"dispatch",media:[]}))).toThrow("production_input_capacity");
  expect(()=>compileProductionCapabilityPlan(input({...node,input_phase:"dispatch",media:[...media,media[2]]}))).toThrow("production_input_capacity");
- expect(()=>compileProductionCapabilityPlan(input({...node,input_phase:"dispatch",media:media.map(row=>({...row,byte_count:21*1024*1024}))}))).toThrow("asset_media_route_limit");
+ const MiB = 1024 * 1024;
+ // Probe one port at a time so a rejected first frame cannot mask either audio bound.
+ for (const [index, consumer, transport] of [[0, 20, 30], [1, 16, 64], [2, 16, 64]] as const) {
+  const dispatch = (byte_count: number) => compileProductionCapabilityPlan(input({
+   ...node, input_phase: "dispatch", media: media.map((row, i) => i === index ? { ...row, byte_count } : row),
+  }));
+  expect(dispatch(consumer * MiB).nodes).toHaveLength(1);
+  expect(() => dispatch(consumer * MiB + 1)).toThrow("asset_media_consumer_limit");
+  expect(() => dispatch(transport * MiB + 1)).toThrow("asset_media_route_limit");
+ }
 });
 it("allows an explicitly characterized animal candidate without coercion or effect certification",()=>{
  const animal=structuredClone(descriptor);animal.routes[0]!.subjects=["human","animal"];

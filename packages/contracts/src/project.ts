@@ -63,7 +63,17 @@ export const projectFilePageSchema = z.object({
   schema_version: z.literal(1),
 }).strict();
 
+export const MAX_HTML_PREVIEW_BYTES = 1_000_000;
+
 export const projectFilePreviewSchema = z.discriminatedUnion("kind", [
+  z.object({
+    kind: z.literal("html"),
+    label: projectFileLabelSchema.refine(label => /^.+\.html?$/iu.test(label)),
+    node_id: projectNodeIdSchema,
+    schema_version: z.literal(1),
+    html: z.string().min(1).max(MAX_HTML_PREVIEW_BYTES)
+      .refine(value => new TextEncoder().encode(value).byteLength <= MAX_HTML_PREVIEW_BYTES),
+  }).strict(),
   z.object({
     kind: z.literal("text"),
     asset_summary:assetFileSummarySchema.optional(),

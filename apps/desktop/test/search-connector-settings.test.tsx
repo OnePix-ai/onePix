@@ -52,6 +52,7 @@ describe("SearchConnectorSettings", () => {
     const input = within(exa).getByLabelText("Exa API key") as HTMLInputElement;
 
     expect(input.type).toBe("password");
+    expect(input.closest(".management-input")).toBeTruthy();
     expect(input.value).toBe("");
     expect(input.placeholder).toBe(CREDENTIAL_MASK);
 

@@ -147,6 +147,17 @@ describe("PROVIDER_CORE semantic toolchain policy", () => {
       .resolves.toMatchObject({ candidate });
   });
 
+  it("rejects changed installer workflow bytes even with the same pinned Actions", async () => {
+    const source = await repositoryPolicySource();
+    const files = source.files.map((file) => {
+      if (file.path !== ".github/workflows/rc-test-installers.yml") return file;
+      const bytes = Buffer.concat([Buffer.from(file.contentBase64, "base64"), Buffer.from("\n# unreviewed change\n")]);
+      return { ...file, blobId: blobId(bytes), contentBase64: bytes.toString("base64") };
+    });
+    await expect(deriveProviderCoreToolchainPolicy({ ...source, files }))
+      .rejects.toThrow("PROVIDER_CORE candidate policy source is invalid");
+  });
+
   it.each([
     ["Action identity", (manifest: RepositoryPolicyManifest) => {
       const action = firstDesktopBuildAction(manifest);

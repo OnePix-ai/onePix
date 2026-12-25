@@ -1,6 +1,6 @@
 import {buildQualityUi} from "./creation-quality-ui-build.mjs";
 import {createRequire} from 'node:module';
-import {mkdir,writeFile,readFile,stat} from 'node:fs/promises';
+import {mkdir,writeFile,readFile,readdir,stat} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {join,resolve} from 'node:path';
 const mode=process.argv[2]??'standard-feedback',readOnly=mode==='readonly-ui',longMode=mode==='long-quality'||readOnly;
@@ -9,7 +9,7 @@ if(!['standard-feedback','asset-continuity','asset-workflow','long-quality','rea
 if(readOnly){const original=resolve(process.argv[3]??'');if(!original.startsWith(packet+'/native-long-')||original===root)throw Error('Exact retained long input required');const result=JSON.parse(await readFile(join(original,'chain-result.json'),'utf8'));if(result.kind!=='consolidated-long-quality-chain'||!result.final_report)throw Error('Completed genuine long input required');process.env.ONEPIX_QUALITY_READ_ROOT=original;}
 await mkdir(root);await writeFile(join(root,'mode.json'),JSON.stringify({mode}));const config=join(root,'observer-config.json');await writeFile(config,JSON.stringify({root,deadline_at:Date.now()+(readOnly?600000:longMode?2400000:900000),limits:readOnly?{native:1200,render:2,controlled:0,bytes:512*1024*1024}:longMode?{native:8000,render:80,controlled:40,bytes:2*1024*1024*1024}:{native:4000,render:32,controlled:20,bytes:512*1024*1024}},null,2));
 process.env.ONEPIX_QUALITY_OBSERVER_CONFIG=config;process.env.ONEPIX_QUALITY_CHAIN_ROOT=root;
-const preload=resolve('tests/support/creation-quality-process-observer.cjs'),observer=require(preload).install(config);let esbuild,viteEsbuild;
+const preload=resolve('tests/support/creation-quality-process-observer.cjs'),observer=require(preload).install(config);let esbuild;
 const sourceIdentities={};const identify=async file=>{const data=await readFile(file),mode=(await stat(file)).mode;return {sha256:createHash('sha256').update(data).digest('hex'),bytes:data.length,mode};};
 try{
  esbuild=await import('esbuild');const out=join(root,'build');await mkdir(out);
@@ -37,15 +37,19 @@ try{
   for(const file of Object.keys(built.metafile.inputs))sourceIdentities[resolve(file)]=await identify(resolve(file));
   sourceIdentities[join(out,`${name}.cjs`)]=await identify(join(out,`${name}.cjs`));
  }
- await writeFile(join(root,'build-source-identities.json'),JSON.stringify(sourceIdentities,null,2));
  await writeFile(join(root,'diagnostic-source-identities.json'),JSON.stringify(diagnosticManifest,null,2));
- const vite=await import('vite');viteEsbuild=createRequire(require.resolve('vite/package.json'))('esbuild');const renderRoot=resolve('apps/desktop/src/render-window');await observer.trackPromise('build:render-host',vite.build({base:'./',root:renderRoot,configFile:false,logLevel:'silent',build:{outDir:join(out,'render-host'),emptyOutDir:false,assetsDir:'.',cssCodeSplit:false,rollupOptions:{input:join(renderRoot,'index.html'),output:{assetFileNames:asset=>asset.names.some(name=>name.endsWith('.css'))?'host.css':'[name][extname]',chunkFileNames:'[name].js',entryFileNames:'host.js'}}}}));
+ const {buildDocumentRuntime}=await import('../../apps/desktop/src/build/document-runtime.ts');
+ await observer.trackPromise('build:document-runtime',buildDocumentRuntime(join(out,'document-runtime')));
+ const workerRoot=resolve('packages/node-engine/src/render-host');
+ for(const file of ['apps/desktop/src/build/document-runtime.ts', ...(await readdir(workerRoot)).filter(name=>name.endsWith('.ts')).map(name=>join(workerRoot,name))])sourceIdentities[resolve(file)]=await identify(file);
+ for(const file of ['manifest.json','style-worker.mjs','canvas.cjs','canvas.node'])sourceIdentities[join(out,'document-runtime',file)]=await identify(join(out,'document-runtime',file));
+ await writeFile(join(root,'build-source-identities.json'),JSON.stringify(sourceIdentities,null,2));
  if(longMode){const built=await observer.trackPromise('build:current-ui',buildQualityUi(esbuild,join(out,'current-ui')));for(const file of Object.keys(built.metafile.inputs))sourceIdentities[resolve(file)]=await identify(resolve(file));sourceIdentities[resolve('scripts/quality/creation-quality-ui-build.mjs')]=await identify(resolve('scripts/quality/creation-quality-ui-build.mjs'));await writeFile(join(root,'build-source-identities.json'),JSON.stringify(sourceIdentities,null,2));}
- await viteEsbuild.stop();await esbuild.stop();await observer.join();
+ await esbuild.stop();await observer.join();
  const wrapper=join(out,'entry.cjs');await writeFile(wrapper,`require(${JSON.stringify(preload)}).install(${JSON.stringify(config)});require(${JSON.stringify(join(out,'main.cjs'))});\n`);
  const {spawn}=await import('node:child_process'),electron=require('electron');const child=spawn(electron,['--force-color-profile=srgb',wrapper],{cwd:resolve('.'),env:process.env,stdio:['ignore','pipe','pipe']});
  const terminal=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>resolve({code,signal}));});
  await observer.join();observer.record({event:'electron-original-terminal',...terminal});
  const result=JSON.parse(await readFile(join(root,'chain-result.json'),'utf8'));console.log(JSON.stringify({root,terminal,result},null,2));if(terminal.code!==0||result.fatal)process.exitCode=1;
 }catch(error){observer.record({event:'driver-failure',error:error.stack??String(error)});console.error(JSON.stringify({root,error:error.stack??String(error)}));process.exitCode=1;
-}finally{if(viteEsbuild)await viteEsbuild.stop();if(esbuild)await esbuild.stop();await observer.join();observer.finish();}
+}finally{if(esbuild)await esbuild.stop();await observer.join();observer.finish();}

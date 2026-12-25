@@ -1,4 +1,6 @@
+import { voiceRequestSchema, voiceResponseSchema, conversationPreferencesSchema, researchPreferencesSchema } from "./settings.js";
 import { cloudDownloadRequestSchema, cloudDownloadResultSchema } from "./cloud-tasks.js";
+import { productionManifestRequestSchema, productionManifestResultSchema } from "./production-manifest.js";
 import {materialFileRequestSchema,materialFileValueSchema} from "./materials.js";
 import { modelTextSettingsSchema, textReasoningModeSchema, planningVerificationConfigurationsSchema, providerModelTypeAssignmentsSchema } from "@onepix/model-ports";
 import {
@@ -220,6 +222,7 @@ export const ipcChannels = {
   searchConnectorSetEnabled: "search-connector:set-enabled",
   searchConnectorSetPrimary: "search-connector:set-primary",
   searchConnectorTest: "search-connector:test",
+  voiceInput: "voice:input",
   settingsGet: "settings:get",
   settingsUpdate: "settings:update",
   storageCacheClear: "storage:cache-clear",
@@ -230,6 +233,7 @@ export const ipcChannels = {
   taskRename: "task:rename",
   taskResume: "task:resume",
   taskStart: "task:start",
+  productionManifest: "production:manifest",
   taskSubscribe: "task:subscribe",
   taskSessionActivity: "task-session:activity",
   taskSessionApprove: taskSessionIpcChannels.approve,
@@ -340,7 +344,7 @@ const projectFileRequestSchema = z.object({
 }).strict();
 const projectFileReferenceRequestSchema = projectFileRequestSchema.extend({
   analysis_selection: capabilitySelectionSchema.optional(),
-  purpose: z.enum(["happywan","wan-video","seedance-video"]).optional(),
+  purpose: z.enum(["happywan","wan-video","seedance-video","compose"]).optional(),
   task_id: taskIdSchema,
 }).strict();
 const projectFileCreationReferenceRequestSchema=projectFileRequestSchema.extend({node_id:projectFileNodeSchema.shape.node_id.nullable(),task_session_id:taskSessionIdSchema.optional()}).strict();
@@ -381,6 +385,12 @@ const settingsSchema = z.record(z.string(), z.json()).refine(
   { path: ["beacon_enabled"], message: "Temporary video hosting requires a boolean preference" },
 );
 const settingsUpdateSchema = settingsSchema.superRefine((settings, context) => {
+  if (settings.research !== undefined && !researchPreferencesSchema.safeParse(settings.research).success) {
+    context.addIssue({code:"custom",message:"Invalid research settings",path:["research"]});
+  }
+  if (settings.conversation !== undefined && !conversationPreferencesSchema.safeParse(settings.conversation).success) {
+    context.addIssue({code:"custom",message:"Invalid conversation settings"});
+  }
   if (hasSensitiveSettingKey(settings)) {
     context.addIssue({
       code: "custom",
@@ -1396,6 +1406,7 @@ const coreIpcContract = {
     request: searchConnectorIdRequestSchema,
     response: responseSchema(searchConnectorTestResultSchema),
   },
+  [ipcChannels.voiceInput]: {request:voiceRequestSchema,response:responseSchema(voiceResponseSchema)},
   [ipcChannels.settingsGet]: {
     request: emptyRequestSchema,
     response: responseSchema(settingsValueSchema),
@@ -1435,6 +1446,10 @@ const coreIpcContract = {
   [ipcChannels.taskStart]: {
     request: taskStartRequestSchema,
     response: responseSchema(taskValueSchema),
+  },
+  [ipcChannels.productionManifest]: {
+    request: productionManifestRequestSchema,
+    response: responseSchema(productionManifestResultSchema),
   },
   [ipcChannels.taskSubscribe]: {
     event: taskEventSchema,

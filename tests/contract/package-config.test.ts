@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { constants, existsSync } from "node:fs";
 import { createHash } from "node:crypto";
 import {
   appendFile,
@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createPackage } from "@electron/asar";
 import { build as buildBundle } from "esbuild";
+import { hostPackageMetadata } from "../../packages/dsh-integration/packaging.mjs";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
 
@@ -428,7 +429,6 @@ async function createArchiveFixture(
     writeFile(join(archiveSource, "package.json"), packageJson, "utf8"),
     writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
-    writeFile(join(archiveSource, "out", "main", "agent-cli-chromium.js"), "export {};", "utf8"),
     writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
     writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
     writeRendererEntries(archiveSource),
@@ -438,19 +438,8 @@ async function createArchiveFixture(
 }
 
 async function writeRendererEntries(root: string): Promise<void> {
-  const renderWindow = join(
-    root,
-    "out",
-    "renderer",
-    "render-window",
-  );
-  await mkdir(renderWindow, { recursive: true });
-  await Promise.all([
-    writeFile(join(root, "out", "renderer", "index.html"), "<main />", "utf8"),
-    writeFile(join(renderWindow, "index.html"), "<main />", "utf8"),
-    writeFile(join(renderWindow, "host.js"), "export {};", "utf8"),
-    writeFile(join(renderWindow, "host.css"), "body{}", "utf8"),
-  ]);
+  await mkdir(join(root, "out", "renderer"), {recursive: true});
+  await writeFile(join(root, "out", "renderer", "index.html"), "<main />", "utf8");
 }
 
 async function removeArchiveFixture(fixture: ArchiveFixture): Promise<void> {
@@ -572,8 +561,14 @@ async function installPackagedResources(packageRoot: string): Promise<void> {
   const packagedRoot = packagedResourcesRoot(packageRoot);
   await cp(join(repositoryRoot, "resources", "knowledge"), join(packagedRoot, "knowledge"), { recursive: true });
   await cp(join(repositoryRoot, "resources", "agent-resource-examples.v1.json"), join(packagedRoot, "agent-resource-examples.v1.json"));
-  await cp(join(repositoryRoot, "apps", "desktop", "out", "document-runtime"), join(packagedRoot, "document-runtime"), { recursive: true });
-  await cp(join(repositoryRoot, "apps", "desktop", "out", "agent-cli-runtime"), join(packagedRoot, "agent-cli-runtime"), { recursive: true });
+  // Copy exactly the staged trees, including the voice worker's native bindings.
+  // Copy-on-write keeps mutation tests isolated while sharing large binaries where supported.
+  for (const runtime of ["voice-runtime", "document-runtime", "agent-cli-runtime"]) {
+    await cp(join(repositoryRoot, "apps", "desktop", "out", runtime), join(packagedRoot, runtime), {
+      recursive: true,
+      mode: constants.COPYFILE_FICLONE,
+    });
+  }
   await cp(join(repositoryRoot, "skills", "onepix-cli-dev"), join(packagedRoot, "cli-skill"), { recursive: true });
   await cp(
     join(repositoryRoot, "resources", "compiled-skills"),
@@ -1455,6 +1450,8 @@ describe("desktop package configuration", () => {
       perMachine: false,
     });
     expect(config.extraResources).toEqual([
+      {from: "out/voice-runtime", to: "voice-runtime", filter: ["**/*", "!node_modules/**"]},
+      {from: "out/voice-runtime/node_modules", to: "voice-runtime/node_modules"},
       {from: "out/document-runtime", to: "document-runtime"},
       {from: "out/agent-cli-runtime", to: "agent-cli-runtime"},
       {
@@ -1533,7 +1530,7 @@ describe("desktop package configuration", () => {
       { from: "../../resources/templates", to: "templates" },
     ]);
     expect(config.files).toEqual([
-      "out/**", "!out/document-runtime/**", "!out/agent-cli-runtime/**", "package.json", "!node_modules/**",
+      "out/**", "!out/voice-runtime/**", "!out/document-runtime/**", "!out/agent-cli-runtime/**", "package.json", "!node_modules/**",
     ]);
     expect(config.files.join("\n")).not.toMatch(/python|\.py/i);
 
@@ -1669,13 +1666,9 @@ describe("desktop package configuration", () => {
     const entries = [
       ["out", "main", "index.js", "export {};"],
       ["out", "main", "utility.js", "export {};"],
-      ["out", "main", "agent-cli-chromium.js", "export {};"],
       ["out", "main", "provider-core-build-inputs.json", await buildInputManifest()],
       ["out", "preload", "index.mjs", "export {};"],
       ["out", "renderer", "index.html", "<main />"],
-      ["out", "renderer", join("render-window", "index.html"), "<main />"],
-      ["out", "renderer", join("render-window", "host.js"), "export {};"],
-      ["out", "renderer", join("render-window", "host.css"), "body{}"],
     ] as const;
 
     try {
@@ -2935,15 +2928,18 @@ ${cleanupScript}
   it("accepts inert Python prose in the real Agent runtime bundle surface", async () => {
     const fixture = await createArchiveFixture();
     try {
-      const [planningBundle, modelBundle] = await Promise.all([
+      const [loopBundle, modelBundle] = await Promise.all([
         buildBundle({
           absWorkingDir: repositoryRoot,
           bundle: true,
-          entryPoints: ["packages/agent-runtime/src/openai-agents-planning-adapter.ts"],
+          entryPoints: ["packages/dsh-integration/src/index.ts"],
+          metafile: true,
+          // Exercise inert prose independently of prompts in any particular upstream release.
+          footer: { js: 'export const fixtureGuidance = "Avoid using Python scripts. Prefer Python (stdlib only).";' },
           external: ["node:*"],
           format: "esm",
           logLevel: "silent",
-          platform: "browser",
+          platform: "node",
           treeShaking: true,
           write: false,
         }),
@@ -2951,6 +2947,7 @@ ${cleanupScript}
           absWorkingDir: repositoryRoot,
           bundle: true,
           entryPoints: ["packages/agent-runtime/src/model-bridge.ts"],
+          footer: { js: 'export const fixtureReference = "See the Python SDK";' },
           external: ["node:*"],
           format: "esm",
           logLevel: "silent",
@@ -2959,21 +2956,23 @@ ${cleanupScript}
           write: false,
         }),
       ]);
-      expect(planningBundle.outputFiles).toHaveLength(1);
+      expect(loopBundle.outputFiles).toHaveLength(1);
       expect(modelBundle.outputFiles).toHaveLength(1);
-      expect(planningBundle.outputFiles[0]!.text).toContain(
-        "Avoid using Python scripts",
-      );
-      expect(planningBundle.outputFiles[0]!.text).toContain(
-        "Prefer Python (stdlib only)",
-      );
+      expect(Object.keys(loopBundle.metafile.inputs).some(path => path.includes("@deepseek-ai/dsh-agent-loop/"))).toBe(true);
+      expect(loopBundle.outputFiles[0]!.text).toContain("runProductionConversation");
+      expect(loopBundle.outputFiles[0]!.text).toContain("Avoid using Python scripts");
+      expect(loopBundle.outputFiles[0]!.text).toContain("Prefer Python (stdlib only)");
+      expect(modelBundle.outputFiles[0]!.text).toContain("createOnePixAgentsModelProvider");
       expect(modelBundle.outputFiles[0]!.text).toContain("the Python SDK");
-      const chunksRoot = join(fixture.archiveSource, "out", "main", "chunks");
-      await mkdir(chunksRoot, { recursive: true });
+      const chunks = join(fixture.archiveSource, "out", "main", "chunks");
+      const hostRoot = join(chunks, "harness");
+      await mkdir(join(hostRoot, "lib"), { recursive: true });
       await Promise.all([
+        writeFile(join(chunks, "discovery.js"), 'export const load = () => import("./harness/lib/host.js");'),
+        writeFile(join(hostRoot, "package.json"), hostPackageMetadata(repositoryRoot)),
         writeFile(
-          join(chunksRoot, "agent-runtime.js"),
-          planningBundle.outputFiles[0]!.contents,
+          join(hostRoot, "lib", "host.js"),
+          loopBundle.outputFiles[0]!.contents,
         ),
         writeFile(
           join(fixture.archiveSource, "out", "main", "utility.js"),
@@ -3879,47 +3878,47 @@ ${cleanupScript}
     ],
     [
       "CSS URL",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       ".preview { background: url('../outside.png'); }",
     ],
     [
       "CSS import",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       "@import '../outside.css';",
     ],
     [
       "CSS percent-encoded URL",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       ".preview { background: url('%2e%2e/outside.png'); }",
     ],
     [
       "CSS escaped URL",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       '.preview { background: url("\\2e \\2e /outside.png"); }',
     ],
     [
       "CSS import separated by a comment",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       "@import/**/'../outside.css';",
     ],
     [
       "CSS URL separated by a comment",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       ".preview { background: url/**/('../outside.png'); }",
     ],
     [
       "CSS escaped import identifier",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       "@\\69mport '../outside.css';",
     ],
     [
       "CSS escaped URL identifier",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       ".preview { background: u\\72l('../outside.png'); }",
     ],
     [
       "CSS newline string continuation",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       [
         '.preview { background: url(".',
         "\\",
@@ -3929,7 +3928,7 @@ ${cleanupScript}
     ],
     [
       "CSS CRLF string continuation",
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       [
         '.preview { background: url(".',
         "\\",
@@ -3948,7 +3947,7 @@ ${cleanupScript}
       Buffer.from("<script src='data:text/javascript,export%20{}'></script>"),
     )).not.toThrow();
     expect(() => assertNoProviderTestMaterial(
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       Buffer.from(".preview { background: url('data:image/png;base64,AA=='); }"),
     )).not.toThrow();
   });
@@ -4002,7 +4001,7 @@ ${cleanupScript}
       ].join("")),
     )).not.toThrow();
     expect(() => assertNoProviderTestMaterial(
-      "out/renderer/render-window/host.css",
+      "out/renderer/assets/app.css",
       Buffer.from([
         '.preview { background: url("owned',
         "\\",
@@ -4411,7 +4410,6 @@ ${cleanupScript}
       writeFile(join(archiveSource, "package.json"), validAppPackageJson, "utf8"),
       writeFile(join(archiveSource, "out", "main", "index.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "utility.js"), "export {};", "utf8"),
-      writeFile(join(archiveSource, "out", "main", "agent-cli-chromium.js"), "export {};", "utf8"),
       writeFile(join(archiveSource, "out", "main", "provider-core-build-inputs.json"), await buildInputManifest(), "utf8"),
       writeFile(join(archiveSource, "out", "preload", "index.mjs"), "export {};", "utf8"),
       writeRendererEntries(archiveSource),

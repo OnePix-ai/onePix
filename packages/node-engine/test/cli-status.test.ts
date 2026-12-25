@@ -22,6 +22,20 @@ it("reports a saved plan-ready handoff with the next command", () => {
   expect(creationCliStatus({ ...detail, last_outcome: "failed" })).toBe("ready");
 });
 
+it("reports a verified stopped local composition as resumable, including the session revision for explicit cancellation", () => {
+  const current = {
+    task_session_id: "task_session_" + "a".repeat(26), phase: "conversing", revision: 4,
+    creation: { recoverable_status: { code: "working" }, document_revision: 2, current_stage: "brief" },
+    runs: [{ task_id: "task_original", selected: true, status: "failed" }],
+    creation_composition_resume_available: true,
+  } as unknown as TaskSessionDetailViewV1;
+  expect(creationCliProgress(current, creationCliStatus(current))).toMatchObject({
+    revision:4, state:"ready", next_action:"resume", task_id:"task_original",
+    reason:"local_composition_stopped", retry_generation:false, automatic_retry:false,
+  });
+  expect(creationCliStatus({...current, runs:[{...current.runs[0]!,status:"running"}]})).toBe("pending");
+});
+
 it("never suggests re-dispatching an operation with unknown results", () => {
   const current = {
     ...emptyPlan(),

@@ -27,7 +27,7 @@ export function ConversationDetails({ actions, children, ownerKey, title, summar
   </section>;
 }
 
-function DetailDialog({ children, onClose, title }: { readonly children: React.ReactNode; readonly onClose: () => void; readonly title: string }): React.JSX.Element {
+export function DetailDialog({ children, onClose, title }: { readonly children: React.ReactNode; readonly onClose: () => void; readonly title: string }): React.JSX.Element {
   const { t } = useI18n();
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();

@@ -784,31 +784,706 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:generic/onepix-fs-guard@0.1.0
 - SHA-256: 59cc39512f68226cb94f8d14fc70e56d6b04d41ba39c7cf8d77c63e24e70842a
 
-## @hono/node-server 2.1.5
+## @deepseek-ai/cordis-plugin-group 1.2.1
 
 - License: MIT
-- Identity: pkg:npm/%40hono/node-server@2.1.5
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Identity: pkg:npm/%40deepseek-ai/cordis-plugin-group@1.2.1
+- Source: https://registry.npmjs.org/@deepseek-ai/cordis-plugin-group/-/cordis-plugin-group-1.2.1.tgz
+- SHA-512: 5e7a62e15d9a7e591bba168d6eb0964fe42a5a6d5bdcbc36253b7d378ea873192111bc949cb67173b5b80e3243134cedf3ffdd8d2b1d58371ba9022ef0ae36ed
 
-## @hono/node-server 2.1.6
-
-- License: MIT
-- Identity: pkg:npm/%40hono/node-server@2.1.6
-- Source: https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.6.tgz
-- SHA-512: a7f287f4c9df35cb26dec47ac7894d826e63f9037812df2cacaade765f4365f5e2c99d54437690d9856914b6ea92d60de4923e0c1f9564528cd8fa84e612ca8d
-
-## @modelcontextprotocol/sdk 1.32.0
+## @deepseek-ai/cordis-plugin-include 1.2.1
 
 - License: MIT
-- Identity: pkg:npm/%40modelcontextprotocol/sdk@1.32.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Identity: pkg:npm/%40deepseek-ai/cordis-plugin-include@1.2.1
+- Source: https://registry.npmjs.org/@deepseek-ai/cordis-plugin-include/-/cordis-plugin-include-1.2.1.tgz
+- SHA-512: 43b363dee489414e8fd374fa607042a672c3f39f7e2b2fede25f1f2944dc8e77c53ee08ce574f73b4d8bed48c9fba8936b4dc5605b5d9e8b34edde0e60b6ce70
 
-## @modelcontextprotocol/sdk 1.32.2
+## @deepseek-ai/cordis-plugin-loader 1.2.1
 
 - License: MIT
-- Identity: pkg:npm/%40modelcontextprotocol/sdk@1.32.2
-- Source: https://registry.npmjs.org/@modelcontextprotocol/sdk/-/sdk-1.32.2.tgz
-- SHA-512: 496b15b47ff4bd42d2412b6867ac711f62b4f4b8bc7d7613302eb865ea2009da59dd74a2d5e08f381c95d4ea6e271b88dce7261e1a2c0d66328a2d3bb693ec2f
+- Identity: pkg:npm/%40deepseek-ai/cordis-plugin-loader@1.2.1
+- Source: https://registry.npmjs.org/@deepseek-ai/cordis-plugin-loader/-/cordis-plugin-loader-1.2.1.tgz
+- SHA-512: 7748b275246757f19176f11ea8f7100471184d89c2b8e1b516cc7fd2dfa04d42238d919effe4291f0896c9475d658997611dd7a104f72edfa7ee35f51b9c7cf4
+
+## @deepseek-ai/cordis 4.2.1
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/cordis@4.2.1
+- Source: https://registry.npmjs.org/@deepseek-ai/cordis/-/cordis-4.2.1.tgz
+- SHA-512: 463938bf4d02529ab22a11fd8ddbcaf98f273cb42cdb8f44882cf7eb777eac0a41b86b0f193ade57accfdd402c4beec3d8c026c214f84ba924db44b63eff08af
+
+## @deepseek-ai/cosmokit 1.10.1
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/cosmokit@1.10.1
+- Source: https://registry.npmjs.org/@deepseek-ai/cosmokit/-/cosmokit-1.10.1.tgz
+- SHA-512: 06dfaa29e4e6dd3fb4eca020c9c2780a8bed48e05e6f75d5c6a0c66bab4a8ff511eea6b0daa15e5ef184cdd7f3890da904d4843b6d66ca8444308e98cb85f2c4
+
+## @deepseek-ai/dsh-agent-instructions 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-agent-instructions@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-agent-instructions/-/dsh-agent-instructions-0.3.0-rc.4.tgz
+- SHA-512: 7f5fe20b753d78ce6d8c413a41430df98b5d33a8b07788e2b828b6edf9c16269a3bf0f224ab33091b308b02a62be6a0ffa4b2e8a18296236ea5c136407268a22
+
+## @deepseek-ai/dsh-agent-loop 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-agent-loop@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-agent-loop/-/dsh-agent-loop-0.3.0-rc.4.tgz
+- SHA-512: 7f60596dd0ac989effbd299e3dcc8bf64d0d530bc7f6405936e7250d1269f3982c3a04eb51ee0faca31d6eea769bf191204ad8339d24846077bbcb07e87281fc
+
+## @deepseek-ai/dsh-agent 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-agent@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-agent/-/dsh-agent-0.3.0-rc.4.tgz
+- SHA-512: 42586d976704c4d25f37e65de4732d1c79249db433acd0ebd06f6bc22a7765f2eb7f0daae30e915a0e62169e839f4fa0758d58fce194e159d6c45c068b5fedba
+
+## @deepseek-ai/dsh-app-boot 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-app-boot@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-app-boot/-/dsh-app-boot-0.3.0-rc.4.tgz
+- SHA-512: a263460edf40486fbe35b28f975fe56afa5e1ee4228a943009697f7b76468236f4171d1a50b44a558c0d5f5efd0a99f9a064fe39b89589c904c7e77dc6abd67d
+
+## @deepseek-ai/dsh-atomic-write 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-atomic-write@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-atomic-write/-/dsh-atomic-write-0.3.0-rc.4.tgz
+- SHA-512: 5bd2348f40ddcef7207ae6d6df9fbf54d3cfc87176eb76be35930f846a0108ba87a80344c21b4e8511c326a18779b16703923485879fce3ac8d5cfc009f2ab8b
+
+## @deepseek-ai/dsh-attachment 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-attachment@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-attachment/-/dsh-attachment-0.3.0-rc.4.tgz
+- SHA-512: 0b2888e0002a881a188993172f0ce03afd5b6085fd99dc3d0a232f4752b1b0f9b66d950f5d5fa26ec9584ed1d08e63157bfce77bef3a8ea3288acc6432d17810
+
+## @deepseek-ai/dsh-brand 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-brand@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-brand/-/dsh-brand-0.3.0-rc.4.tgz
+- SHA-512: 4cfcd04571a87dd51d2ad7f7516a66b2a33d05b13269c65ca8890ff8a2a4379926b47d1187f8d846d86d2122c8c93dac052250b125428a09e309fcd80e17e2bf
+
+## @deepseek-ai/dsh-client-shortcuts 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-shortcuts@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-shortcuts/-/dsh-client-shortcuts-0.3.0-rc.4.tgz
+- SHA-512: e54304d5b548f89544e27b31cf1b2d60eb09fff713fbeae8997c286b48f5bd3e00aa3ac7c64417bc90856876db5b240162c53f2e94244c6779db818bb068927d
+
+## @deepseek-ai/dsh-client-store 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-store@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-store/-/dsh-client-store-0.3.0-rc.4.tgz
+- SHA-512: 25c61447ad6d32c51a765ddfd5f87c5941e1ad8843b1982185c5e1ea60954c0bdb55127020013d111513eb9790d29fb66ae7a90e2ad01ac59af3bf13e0c9b035
+
+## @deepseek-ai/dsh-client-ui-conversation 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-conversation@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-conversation/-/dsh-client-ui-conversation-0.3.0-rc.4.tgz
+- SHA-512: 8a87ac95434c9da2a7d75833b3605e389e9d8292402ffbb79e8915f7e169cd41b975c141115ea3bc2e59d66f555f493e990d640a7e7fda8d8adc4be934199ccb
+
+## @deepseek-ai/dsh-client-ui-layout 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-layout@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-layout/-/dsh-client-ui-layout-0.3.0-rc.4.tgz
+- SHA-512: 38867bc0e282473f8259e8590a4a50e0a4b622429c111729c3a4919e3b38c7b7af8c69b01269ac432c1cb5df515e3a741bfbae363dc7b6ef6b1e8afbf0ec20bd
+
+## @deepseek-ai/dsh-client-ui-primitives 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-primitives@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-primitives/-/dsh-client-ui-primitives-0.3.0-rc.4.tgz
+- SHA-512: 21c1c3f5ae2ee6bc7c9f7f849cef57068421e64517b288c86c0bb8eb400511202bb12827910c06d66c2d346ad4ed82f2719f8c8ee3e31bf48dfd3447bb3ea1e8
+
+## @deepseek-ai/dsh-client-ui-renderer 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-renderer@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-renderer/-/dsh-client-ui-renderer-0.3.0-rc.4.tgz
+- SHA-512: 239f4c8f8ed000b0931aa236351218c7a73572ce97a0b526af522cd71bfe23f311fe3ddec5402352e82bf3414550345e67299ec3862c6269afced049690ca135
+
+## @deepseek-ai/dsh-client-ui-settings-general 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-settings-general@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-settings-general/-/dsh-client-ui-settings-general-0.3.0-rc.4.tgz
+- SHA-512: 83964d578f47087a9252647431091d9f55cad5ee803ac2305e706a8bcca40c17537bc7ed0a14e5b7f2d2221766a719fbe6af57936b6b755e3a90b43a7b75cf9f
+
+## @deepseek-ai/dsh-client-ui-sidebar 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-sidebar@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-sidebar/-/dsh-client-ui-sidebar-0.3.0-rc.4.tgz
+- SHA-512: ebfbb6a418af5c48c0abfc2ca4bfb125de37bb85f5ff2de868906a5dc1ab24caab216de1935f573c09007f9996e033f2ceefe752fe8320a519e93cdb4a1c49a8
+
+## @deepseek-ai/dsh-client-ui-slots 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-slots@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-slots/-/dsh-client-ui-slots-0.3.0-rc.4.tgz
+- SHA-512: 36326621dd136dd21cb3448f8693f19bb9bd98fceaa77037417a630cbcd72586799438940501a28490470f62bf3c751a450c1b8ab1cd1c7de8dbc35d3fff3b52
+
+## @deepseek-ai/dsh-client-ui-theme 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-client-ui-theme@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-client-ui-theme/-/dsh-client-ui-theme-0.3.0-rc.4.tgz
+- SHA-512: 20b3d9962e7dba7d6c0857793577c762c28c0db947f3250aa928f509b309fcb87b450c2509432f4ac3a907c8207cccb60407991fbe3c4a164d54258424737067
+
+## @deepseek-ai/dsh-commands 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-commands@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-commands/-/dsh-commands-0.3.0-rc.4.tgz
+- SHA-512: 4bc1a89eebcfdb62442a95afbba533b4a41bd2b73cfe802dd0ddf7b7f32f3f0c74ae1d1d4388804d5a64c7892f4da9512ff3972f8b11ca82bdffdcd658ed12f3
+
+## @deepseek-ai/dsh-compaction-image-offload 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-compaction-image-offload@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-compaction-image-offload/-/dsh-compaction-image-offload-0.3.0-rc.4.tgz
+- SHA-512: 82d558046723193aed23668fd082aae3a3b9a247abe2c402a10b83eaa77fb77b370630071fd814b07e48ed3c3d5d6a4053bbd42d3a67882546e5da501607bcfb
+
+## @deepseek-ai/dsh-compaction 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-compaction@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-compaction/-/dsh-compaction-0.3.0-rc.4.tgz
+- SHA-512: b205de9712ddcab8ae073e89acc2548fdea166bafb54b1f770d792baeff44f6694982136297998e87b7281d670be30c9dd8d2b0821c54de0e1e8ed43a5b74ba2
+
+## @deepseek-ai/dsh-config-editor 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-config-editor@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-config-editor/-/dsh-config-editor-0.3.0-rc.4.tgz
+- SHA-512: b8423d3fe86961869f2739d9eeed1d9ea1eef1c154a023748eca2cfb1a9b2fe1b8b5bafd532e62fa6bf65d4c26a3f90a599096e0a65a512c9b63030d42632b05
+
+## @deepseek-ai/dsh-error 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-error@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-error/-/dsh-error-0.3.0-rc.4.tgz
+- SHA-512: 56390406244126d6c5df0c2bb505fdc969dd3469944ed5db539ac8e7b8a226bdd1f37df92223f66e4b004be7b60d9de92f9fa4fb5da7cf5aefbf6dbd60bd3f59
+
+## @deepseek-ai/dsh-experimental-auto-review 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-experimental-auto-review@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-experimental-auto-review/-/dsh-experimental-auto-review-0.3.0-rc.4.tgz
+- SHA-512: b05976356f4a39bfbf2b16f2c715b542b3ccf81e66dd44effd408e74252bcfd8d2a7fbd42135f43c0e2584af722fd0e077d83942cb0a6fd9b4fd9e5b40f284b5
+
+## @deepseek-ai/dsh-experimental-speech-to-text-sensevoice 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-experimental-speech-to-text-sensevoice@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-experimental-speech-to-text-sensevoice/-/dsh-experimental-speech-to-text-sensevoice-0.3.0-rc.4.tgz
+- SHA-512: abb9feff09873913509aabc8d368961c226ff2ae22eeb406409d0edd1febae9fff1309deff5c1ad5b79366bfb116df9c94d70791bcf86fac1a9e1c6c4e42aa51
+
+## @deepseek-ai/dsh-experimental-speech-to-text 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-experimental-speech-to-text@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-experimental-speech-to-text/-/dsh-experimental-speech-to-text-0.3.0-rc.4.tgz
+- SHA-512: 0481a14c7158048bc5323a58ff300322e6c7e7b1254e3f59f7e29b70b0ae854bf4c2e22bb9b21a023f003c664e0ee2afbfb8ad128d9c6eea832eb400cbd39e60
+
+## @deepseek-ai/dsh-fs-patch 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-fs-patch@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-fs-patch/-/dsh-fs-patch-0.3.0-rc.4.tgz
+- SHA-512: c19837103ceb73dc12bb3f9da93b4cc6424d99eeed006b17afbb439c208e43442600a69616aaa3c3aa9123ddf76c61940dced56690a252aec4c2d5e2ffc4a177
+
+## @deepseek-ai/dsh-fs 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-fs@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-fs/-/dsh-fs-0.3.0-rc.4.tgz
+- SHA-512: 3798850b262eb9dbd8c2d8a7fd0e8768290e34ed9e5c90ce2909845687be73e9e799df6c499926de91e100444c8f6b7b2663972e17b32efbb9769abe17d44669
+
+## @deepseek-ai/dsh-home-paths 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-home-paths@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-home-paths/-/dsh-home-paths-0.3.0-rc.4.tgz
+- SHA-512: 062dedbcd15e20176beec60d97aa1fb9f199b630ec5773f684db22abc7262eb3561a17a291364219d2b239a6efbcc2cdb1a281a0e776eac18135fa716fc8f82d
+
+## @deepseek-ai/dsh-http-proxy 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-http-proxy@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-http-proxy/-/dsh-http-proxy-0.3.0-rc.4.tgz
+- SHA-512: ee461d9072c28626de65a3087fdede9ad72070ce576d2794a64d8a311b1d081256074354d3be2048435ecdccd621143671807368d9df114c2d2465e25678caa9
+
+## @deepseek-ai/dsh-launch-environment 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-launch-environment@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-launch-environment/-/dsh-launch-environment-0.3.0-rc.4.tgz
+- SHA-512: aef8c0a60960f8ef6a013b9a45de16b71e9d189dc7ce287f61bb4138ab091bc422f3150ba830eff213642b4eb7677fe07a75ac117b58669e31fbeb8e03156cca
+
+## @deepseek-ai/dsh-lazy-require 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-lazy-require@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-lazy-require/-/dsh-lazy-require-0.3.0-rc.4.tgz
+- SHA-512: 1a005abbd63b6a31c337cd591c041a5c53802cb5fdd3cefc42fee7960801c34f2a12a13ee0ae3108a259ef0e6672e495efb6257a9ec8d38641d7427e88fb9144
+
+## @deepseek-ai/dsh-llm 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-llm@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-llm/-/dsh-llm-0.3.0-rc.4.tgz
+- SHA-512: 042f35776a6e0ba7d0e3ae801bee39bbeca369a49ab5c0341c951bd746aa4f3e1adad4df80e3e7615fcf7bb28dbfb6207ea8075da4a019e96b1316e496791888
+
+## @deepseek-ai/dsh-native-command 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-native-command@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-native-command/-/dsh-native-command-0.3.0-rc.4.tgz
+- SHA-512: 5e9c01f16d30fcc1ea3462f7d01128ab3686440d30622565f85fa955c107d84bc8cb6b007dee3a930ebabd103f9bb26d62e606b5daef5d1533f7515b549d3c5f
+
+## @deepseek-ai/dsh-official-bundles 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-official-bundles@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-official-bundles/-/dsh-official-bundles-0.3.0-rc.4.tgz
+- SHA-512: 26e69838e77b0f68a8f62e97799446528177fa054bb216789ea4c3c1de79a61854f6e8d20d38284b5d774dfa5f912b9a81bd941976c560ed792a9b10ee0c1a72
+
+## @deepseek-ai/dsh-package-manifest 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-package-manifest@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-package-manifest/-/dsh-package-manifest-0.3.0-rc.4.tgz
+- SHA-512: ef89601bf2fe6b9a253dd49b2988f2d1e8f1d4f780b986c1c9a43ffa210d21105f2612c5e96fc6c8dde7cdf8f34e8c91e929031ffe812fab4d78bc829f444e0d
+
+## @deepseek-ai/dsh-permission-presets 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-permission-presets@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-permission-presets/-/dsh-permission-presets-0.3.0-rc.4.tgz
+- SHA-512: 2b848de1e7863659b2d1aad6b3ce8e90da098f0e2a95b02e4adc290ac7e0b04fb87b1e88f1d7155fd0657737336fc2d783476f3b07d43997f645de58444547b2
+
+## @deepseek-ai/dsh-sandbox-policy 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-sandbox-policy@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-sandbox-policy/-/dsh-sandbox-policy-0.3.0-rc.4.tgz
+- SHA-512: 0c339592ad9dc7f56da4f56c383cea28090c39d986d67b9ea12fe190568b8000297a96f78b35a36f5bac713246fe63a8bf86a2a96abf919f4088ed957b15567f
+
+## @deepseek-ai/dsh-sandbox 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-sandbox@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-sandbox/-/dsh-sandbox-0.3.0-rc.4.tgz
+- SHA-512: 9621a506a8d5aa3a6e3c50a3f7eefd0c7a5687d05f8d3698e878a2183de7d0ac46b6ed2feab9e1a04e20ece94939dc3a901e012d3a55b42a61af25c0c7733008
+
+## @deepseek-ai/dsh-scope 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-scope@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-scope/-/dsh-scope-0.3.0-rc.4.tgz
+- SHA-512: 857e1cc2920416a0ecc48d3308c876e7c56741467a6027c5a3328f1c73afe244358dfdab28604f91c365e10d98a58fdf97dc642b9bd96796527c394a870be99d
+
+## @deepseek-ai/dsh-session-data-persisted 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-data-persisted@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-data-persisted/-/dsh-session-data-persisted-0.3.0-rc.4.tgz
+- SHA-512: a8bfc8fc7179997c26217de097c2294dd6e53b6c362d9f56e3ff64d87344070d7b65ad3545b6450d6ce8b41d7338c34e4abf43961a059b7cd14fb7a3b5d75db4
+
+## @deepseek-ai/dsh-session-data 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-data@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-data/-/dsh-session-data-0.3.0-rc.4.tgz
+- SHA-512: d020bc9c2e537e3748adb1464980e3b4612235924416cae22fcab9ca7a2bf3c8837994d480cdd685c84312571fca8d71e77a407a2498cc6823cdf897882b64b9
+
+## @deepseek-ai/dsh-session-format-catalog 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-format-catalog@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-format-catalog/-/dsh-session-format-catalog-0.3.0-rc.4.tgz
+- SHA-512: cd3b1881b84ed60bcb65c164a8b75514372e2c7b0485472334e40699d2e3128da22dcdefd87e6b5c6d55b168e54f4c44417d49ae9a217fcff8a8408c4052e6dd
+
+## @deepseek-ai/dsh-session-format-v0-to-v1 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-format-v0-to-v1@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-format-v0-to-v1/-/dsh-session-format-v0-to-v1-0.3.0-rc.4.tgz
+- SHA-512: 1fc2d026d3e2233bb4b95fb080f0011755226680846a3e9dddf3a6ec8587d467617b8eb0e8072aad6de77bd29583b486b775f86b4b9e56ab5dcfd5058e64b353
+
+## @deepseek-ai/dsh-session-format-v1-to-v2 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-format-v1-to-v2@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-format-v1-to-v2/-/dsh-session-format-v1-to-v2-0.3.0-rc.4.tgz
+- SHA-512: c73f0709c2395aac90ced42d47433d4f660332d1abc90e9014397c763d87b77b9dc1cb5e5aa86487aa14c8dceb19f2ed1418280fbe212b16435caf667fc6a7b9
+
+## @deepseek-ai/dsh-session-format-v2-to-v3 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-format-v2-to-v3@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-format-v2-to-v3/-/dsh-session-format-v2-to-v3-0.3.0-rc.4.tgz
+- SHA-512: b754bcec15b9e7b7a1f2d89f9b12021e980514d60079465fb703779925718a17d278b5f7300b4123bd74bd15fe545038694c8dac370fe9b8d3b5e0f24a17a35e
+
+## @deepseek-ai/dsh-session-format-v3-to-v4 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-format-v3-to-v4@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-format-v3-to-v4/-/dsh-session-format-v3-to-v4-0.3.0-rc.4.tgz
+- SHA-512: 6866a8f1ad1fe1dddc6d9c2e76923d3466b07dae7dad51129e8879aa21bce43ff0c26dc620bb56466ef5dc270a24e15a8036458e3039c5de1cf63181477c7fc7
+
+## @deepseek-ai/dsh-session-format 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-format@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-format/-/dsh-session-format-0.3.0-rc.4.tgz
+- SHA-512: 0d3baf9468de19c8fb86475de180c35c2a5221668e7a0bbb2a6c76addb37e72de6c9b7f659110fb8ffd773018fcbcdff18adabeb05403e8f348a14a7d84d2235
+
+## @deepseek-ai/dsh-session-persistence 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-persistence@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-persistence/-/dsh-session-persistence-0.3.0-rc.4.tgz
+- SHA-512: c9f3f442ac9419b0932ba8d3b920963ccde4804de3d3e83bf5e524ef8074cb7862f4b78f1ddfb4dbde0046d82b769708665538d41b224d43fc4da44f20a3e38e
+
+## @deepseek-ai/dsh-session-projection-cache 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-projection-cache@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-projection-cache/-/dsh-session-projection-cache-0.3.0-rc.4.tgz
+- SHA-512: 03bb6407c2715c1001bff1540e4eb26e0d81834e94ded31a24554727644b70903c9c10c8f3c16f6108465ac221edf0d2181f1cfe6d26ef0462f220440cd8dc51
+
+## @deepseek-ai/dsh-session-projection 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-projection@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-projection/-/dsh-session-projection-0.3.0-rc.4.tgz
+- SHA-512: 1e070be8222bb5c78e099795679117f8b8a0d23959dd121c35ebc32bb501c800ea3705d28e8157816a145edc865a7503e374418957fd6b04613eb84be52ba008
+
+## @deepseek-ai/dsh-session-query 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-query@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-query/-/dsh-session-query-0.3.0-rc.4.tgz
+- SHA-512: cf29fbd35c2dddd82cf6a48c65474b35c9fa0082e27b530603f9b3421b4feb91e830333f174be3879667ff21b9bd537ca9b0be66cea1e6f7b5990e2f54059f02
+
+## @deepseek-ai/dsh-session-store 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-store@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-store/-/dsh-session-store-0.3.0-rc.4.tgz
+- SHA-512: 281ca3cf4791132c1c676856373081263c36f0587017d9eb2b1a2006c753202440c8a2c430bf3eae7b3c89828c91d0ec4719b3cc7f4d9c5b5e2e7e9d9a50a398
+
+## @deepseek-ai/dsh-session-title 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session-title@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session-title/-/dsh-session-title-0.3.0-rc.4.tgz
+- SHA-512: 4d68fcd4d036f6b5cd169e80b3a13509b40a4309fe171143a503dc85b5c8663fcb3b9ebd943fd1b710045ce58fb558801488eee09acbf37c21aae41b3a33d9bc
+
+## @deepseek-ai/dsh-session 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-session@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-session/-/dsh-session-0.3.0-rc.4.tgz
+- SHA-512: be59128778e9e7bf86a2c85caa4aaef09f1a2e9d0f1064765c826bfba49100bea5719e8a16d1bf7471e42373e83cd4870d292b8709b78335a977daa3b6242f8f
+
+## @deepseek-ai/dsh-settings 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-settings@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-settings/-/dsh-settings-0.3.0-rc.4.tgz
+- SHA-512: e0bcd54630751dc8daa1bf426e60cc466878b9cce1a2bd9ba1958a531aca96f59de94b75b156e76476ff826c47f2521c083166228f91c72cda36d556a2dfe57d
+
+## @deepseek-ai/dsh-shell 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-shell@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-shell/-/dsh-shell-0.3.0-rc.4.tgz
+- SHA-512: acdb67bd994111622585b4c7a4c2ab416d58d842b4ed8f5a25ecc3f52fd156b5eaafdadcee31fbdb6105ab9c5fca47c277cf24489ce98bafd7676e3757ca70a2
+
+## @deepseek-ai/dsh-skill 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-skill@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-skill/-/dsh-skill-0.3.0-rc.4.tgz
+- SHA-512: b271a6d6c9ffed3b3f3c6d17dcebc561d10d7ef32ea36fc41a479a63d1e5c77225730e67e827064442617e14d44ca9e9e419f1765dc7a31d841dc88ebbf9bbd7
+
+## @deepseek-ai/dsh-storage-domain 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-storage-domain@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-storage-domain/-/dsh-storage-domain-0.3.0-rc.4.tgz
+- SHA-512: 0c6458ad38b618cf56a446c76ab0b274287755534d468452880f9e34ad5b8a81a1f2365db36341a3c8a86ffa6cd4901d0f7e0b9d45bbc6b9dda4ae04a9471ba6
+
+## @deepseek-ai/dsh-storage 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-storage@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-storage/-/dsh-storage-0.3.0-rc.4.tgz
+- SHA-512: fc87780961353a7a74e5a20ac263909c282db80a95e3fa1cb885622b331840c5c2d805d318aa03a5733acb0704495d71ea492e01bd7464f24b4b52925ab09d0e
+
+## @deepseek-ai/dsh-subprocess-local 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-subprocess-local@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-subprocess-local/-/dsh-subprocess-local-0.3.0-rc.4.tgz
+- SHA-512: e0b4fb1e0c78d85fb96532707f7c070125ff5bf8bbe59470a4a2e2db611bb3c4c5a8ced9ef14affe678f01620901f7db36a43baac398a5c081f2b1095a129edc
+
+## @deepseek-ai/dsh-subprocess 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-subprocess@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-subprocess/-/dsh-subprocess-0.3.0-rc.4.tgz
+- SHA-512: dc4e14742e3d2bfc22f50859db280e9ce387b23bc56af5b1148d2fa3571c3aa89c633e8a13e1dbd1c7c7744e426e1587a8aee1a8e8c84b4f7457a4ce18794b99
+
+## @deepseek-ai/dsh-system-prompt 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-system-prompt@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-system-prompt/-/dsh-system-prompt-0.3.0-rc.4.tgz
+- SHA-512: 6f567b63303f27da6e17d74c47103ab95f7a3a5cf5e6cb487a579c1f8b509a3ae15b39a7d6e966b90242d342b5d3c05c0725d3bf917d86c1e7892f97eb3fb956
+
+## @deepseek-ai/dsh-timeout 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-timeout@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-timeout/-/dsh-timeout-0.3.0-rc.4.tgz
+- SHA-512: d49344d45bbd98587f037e1a11507a966b8f681e8aada0d238599097aadc45b007989ff1baeb5004d6073591a8df855fbb14405f3d5ae519425a8701d96afb1d
+
+## @deepseek-ai/dsh-tool-registry-native 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-tool-registry-native@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-tool-registry-native/-/dsh-tool-registry-native-0.3.0-rc.4.tgz
+- SHA-512: f5b9412e4b72d6eb4a4a6d2f7be648ce3c78d1263bee26a7665922f64c8de48d27f1a9dee3b16ffa808f02851077278b37d0fbaa059c1c3d8b0f748b9ddd2ac7
+
+## @deepseek-ai/dsh-tool-session-query 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-tool-session-query@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-tool-session-query/-/dsh-tool-session-query-0.3.0-rc.4.tgz
+- SHA-512: f9e7f72d3649c637fe6de750b534671652096907aff09373526268c4feb4340bfe5cd8df944f2535a7a1b836eb79c28da5468239e1edf0961713ac474d200623
+
+## @deepseek-ai/dsh-tool-todo 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-tool-todo@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-tool-todo/-/dsh-tool-todo-0.3.0-rc.4.tgz
+- SHA-512: b9a3aa13e05d88104ffb9bf9275f6823ff87da5a644ab83eba897516af69db70c65a67e9ff11b5b6b04d7457883bd2e09f8e594db5400fc5634c2ff4aa1b5755
+
+## @deepseek-ai/dsh-tools 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-tools@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-tools/-/dsh-tools-0.3.0-rc.4.tgz
+- SHA-512: 12e11ed6050b96af527ca026167a6d109fd70814c364b98caed36389e408cdec6793fbf72c265369eadf02b621fe0ebdfeaa09d328a5f0547d38fee8198e872d
+
+## @deepseek-ai/dsh-typert-protocol 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-typert-protocol@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-typert-protocol/-/dsh-typert-protocol-0.3.0-rc.4.tgz
+- SHA-512: 6db34c5ea03d9b1939c845679a3b7f826ebaf78dca421782f63b3a426c41583552d1a1709fdaaf091891e7b73aaead9f65397f94cc287d04b3fee8fac0c76cbe
+
+## @deepseek-ai/dsh-user-approval 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-user-approval@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-user-approval/-/dsh-user-approval-0.3.0-rc.4.tgz
+- SHA-512: 5f4d4ea4ddf833061f160d27a13a2c2cd497faea828467fc80b23052bf519c95ffd77979f63e4b3c071b80dfceaf79d15e7d9c07a8c19dd6ab3833ee3dd7dfd2
+
+## @deepseek-ai/dsh-util-crypto 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-util-crypto@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-util-crypto/-/dsh-util-crypto-0.3.0-rc.4.tgz
+- SHA-512: 5eb80a7f24535dabe60a4dffc413f799ee744d8a63a1f41b34afe7a08a00de35950c61051fd41e7ec164c7ef105d9a2a9e453c60734d18cf4073de6edfbce6bc
+
+## @deepseek-ai/dsh-util-time 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-util-time@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-util-time/-/dsh-util-time-0.3.0-rc.4.tgz
+- SHA-512: 64967e4ba9d5accbf0403ed192157b13dfe322a6ca28a06a1b60df54a75d8b1f9952d6f5c2edd30724eed2bc5f5a459cd0f9ca50b9242951ecdadc50b679d940
+
+## @deepseek-ai/dsh-util-values 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-util-values@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-util-values/-/dsh-util-values-0.3.0-rc.4.tgz
+- SHA-512: 359f31bcb349d6e5e70a62c3afec31fcce1812068b413ae4530e47e6bd7b4278b86d4553973f2cfe89cce7079693bbf44960320db51ae9b178126ce53d00b5e9
+
+## @deepseek-ai/dsh-web 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-web@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-web/-/dsh-web-0.3.0-rc.4.tgz
+- SHA-512: 36b3610bad54af55ef9062a7a3f9337102e546f4f3e217f167f3d28cf5d4a50bd71effcbc495f60d111feeb8a61c1375f529f85b59cf8a5ec55ec7aab5804544
+
+## @deepseek-ai/dsh-win32-process 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-win32-process@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-win32-process/-/dsh-win32-process-0.3.0-rc.4.tgz
+- SHA-512: 9c171824d2da4d1a0fde47eb12d01d8baf4d031ba42c3fb2ab07a4e8abd27a0606149f026d62fafe74d6a0dc5be35427b4a19db6470a880b4d40642c1921a541
+
+## @deepseek-ai/dsh-working-directory 0.3.0-rc.4
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/dsh-working-directory@0.3.0-rc.4
+- Source: https://registry.npmjs.org/@deepseek-ai/dsh-working-directory/-/dsh-working-directory-0.3.0-rc.4.tgz
+- SHA-512: e61175f89890a800f1fc397ffbf1b8c72dc415b47697a35a688f384229cbc1472dc6255b2db38d312c895109fd651fb648e6c0f67fd46d1841e35107525f1ad6
+
+## @deepseek-ai/schemastery 3.20.1
+
+- License: MIT
+- Identity: pkg:npm/%40deepseek-ai/schemastery@3.20.1
+- Source: https://registry.npmjs.org/@deepseek-ai/schemastery/-/schemastery-3.20.1.tgz
+- SHA-512: 54effb64d90d605520c99bbf9dc241bc199223a2bd5887546cf072685c471c034f4bef3d5d339804d7df53731626fe95f594f42df99a4031f35bc1bccebc5939
+
+## @eslint-community/regexpp 4.12.4
+
+- License: MIT
+- Identity: pkg:npm/%40eslint-community/regexpp@4.12.4
+- Source: https://registry.npmjs.org/@eslint-community/regexpp/-/regexpp-4.12.4.tgz
+- SHA-512: d6a1f759e2125c7152f0fdd0234967b4794cae57d387539aaf19516cf343124482aa8c970b76a9044ecc0f244a38bf07a6e5b8f1a42d7dfdf4c2f105c30ff8c3
+
+## @js-temporal/polyfill 0.5.1
+
+- License: ISC
+- Identity: pkg:npm/%40js-temporal/polyfill@0.5.1
+- Source: https://registry.npmjs.org/@js-temporal/polyfill/-/polyfill-0.5.1.tgz
+- SHA-512: 865a0fe7ccd1542452a600f19aa09624d962cc095480916a1b6ca9abbf430afcaff6d1e345830339c3c58f37e5fc0d7f6310ef442673f30bd9be66a94272b015
+
+## @koromix/koffi-darwin-arm64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-darwin-arm64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-darwin-arm64/-/koffi-darwin-arm64-3.1.1.tgz
+- SHA-512: f83974cd00e1d566f9e4058e9fd869ecadf4aa090e0efaef37e64d9053a1f35434a055ffae9250b687208c0b98936cc501c6a349e543ba691c1cc3f09ca497cc
+
+## @koromix/koffi-darwin-x64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-darwin-x64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-darwin-x64/-/koffi-darwin-x64-3.1.1.tgz
+- SHA-512: 7031402a7d6a7590452eba7b74073d4140f0de5e310214c96ce74f5966f42f1b2c56271474771108b646ac3b263d6dada47e8b18d35e2e0a91a40a03d8ca3c88
+
+## @koromix/koffi-freebsd-arm64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-freebsd-arm64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-freebsd-arm64/-/koffi-freebsd-arm64-3.1.1.tgz
+- SHA-512: cda3fb14921223fb1c416f566b9422718ddad3d5a6b4a05649b982fb99df0aa3f3c167bb1f1daca3be04afb98fb037c288c311d186be7af29b2500e47f25e272
+
+## @koromix/koffi-freebsd-ia32 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-freebsd-ia32@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-freebsd-ia32/-/koffi-freebsd-ia32-3.1.1.tgz
+- SHA-512: ec67a355bebcf132ccf2b6e37dcd287b326b013c59734767f34d715840c97a43760e09915eeec7aae1aa590eb3dcd792abb671120833e13df1b656c2cac41aa4
+
+## @koromix/koffi-freebsd-x64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-freebsd-x64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-freebsd-x64/-/koffi-freebsd-x64-3.1.1.tgz
+- SHA-512: 5cb88214ff4e142c8ea064e30229ad0ca2e1ce17e8df859c3f54a1556c51ccd0960c68dfcfc0588f077af5ca7f7034945d96f16a6aace3effabe691e3eaf70c4
+
+## @koromix/koffi-linux-arm64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-linux-arm64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-linux-arm64/-/koffi-linux-arm64-3.1.1.tgz
+- SHA-512: 1c0f7120d2bb1b8751024a5f9c1583f557eec880605b54ae2be28f1e392c53044c3a7860a8ff09fc9aa0ac0cddcdc0e279f18192a11a7083fbefa394c33ee49d
+
+## @koromix/koffi-linux-ia32 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-linux-ia32@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-linux-ia32/-/koffi-linux-ia32-3.1.1.tgz
+- SHA-512: 8c6ec8172b663fc2b942d6f1d2ba3465eb97dc98d2b0bc66621abe9e65c376bb4e025c48b161b29ee8832d2e89937bce7215628b69ba6367ff2f718b1b67c6e4
+
+## @koromix/koffi-linux-loong64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-linux-loong64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-linux-loong64/-/koffi-linux-loong64-3.1.1.tgz
+- SHA-512: 088b13d5c3678a1f05b94e7631efc8565241a47dbc4907e80de60f72d26cc20273680464b6eb05ee6e0c51bb51d4f0438eeaae095338fef17235d3b37cfa27bc
+
+## @koromix/koffi-linux-riscv64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-linux-riscv64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-linux-riscv64/-/koffi-linux-riscv64-3.1.1.tgz
+- SHA-512: f43e919aa78ab12becdd4ea320b254f4f7008ccc0a2b29fbc8bc4d05be64eb3f4f0a8528189dff06b857017d2a8eb2cbc04888a4ffe14bfe3446e5ef1fc2dcdd
+
+## @koromix/koffi-linux-x64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-linux-x64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-linux-x64/-/koffi-linux-x64-3.1.1.tgz
+- SHA-512: a724dc5f97de3de61bb7b4d903045bcbaf70765471dcf4fe835e6b6b921875ab7f3e0877a8028461e67ebaeed6a4f18ecb8de9fe8491aaa6686b690e473a3394
+
+## @koromix/koffi-openbsd-ia32 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-openbsd-ia32@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-openbsd-ia32/-/koffi-openbsd-ia32-3.1.1.tgz
+- SHA-512: 88f9cfcef1b61ce7ddcda886d5dadd92df3ab00aa64cf0eff6601ffb980bee647391e7900bcf045466e8472ede5f07579fb47ebf49ed037890c5d1eb067eb25f
+
+## @koromix/koffi-openbsd-x64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-openbsd-x64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-openbsd-x64/-/koffi-openbsd-x64-3.1.1.tgz
+- SHA-512: fd7a9cdd1d1256830262330f66727d6d42ed468dfae3e74a9a74217c3ac8f37b52a71507470ec744d7f5daf05e2fe84f80ac52063b4ca567d0fd92325722c56a
+
+## @koromix/koffi-win32-arm64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-win32-arm64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-win32-arm64/-/koffi-win32-arm64-3.1.1.tgz
+- SHA-512: 261a876ae13042f75c594111c6b5791c7fc34fd5bb858d40d5e53afe8f2d07ec9c93e0f792de5e96944306df4a8e95ba87ebc73f2dd5d2c8c3bced025f269b4c
+
+## @koromix/koffi-win32-ia32 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-win32-ia32@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-win32-ia32/-/koffi-win32-ia32-3.1.1.tgz
+- SHA-512: 651bb26269464bfac273debaaaab34a911170d6e0545dba5eeb0c5d558125876d599d735f7a3d48144fe6e5abf1a36604f0ab37845ed31180cf9c53c92b1e3bc
+
+## @koromix/koffi-win32-x64 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/%40koromix/koffi-win32-x64@3.1.1
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/@koromix/koffi-win32-x64/-/koffi-win32-x64-3.1.1.tgz
+- SHA-512: 2aa1cf9af8fa4082e137223f4e8f104a2847b228de54621860f04e5275c4a5c9c7d8bb8b6daae06381dde9d0de4cddd9f74b9453137ed455b3d549e157314e88
 
 ## @napi-rs/canvas-android-arm64 1.0.9
 
@@ -905,39 +1580,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/@napi-rs/canvas/-/canvas-1.0.9.tgz
 - SHA-512: 42f88f7492260e2fe3300bc17ea6b0fb5f419dd31dfec8b35d55b7367a4c7775491b3fbe41790e1dc3fd91647fb261c6d213631decae1c5cabc7fe650f4a0d71
 
-## @openai/agents-core 0.13.5
+## @standard-schema/spec 1.1.0
 
 - License: MIT
-- Identity: pkg:npm/%40openai/agents-core@0.13.5
-- Source: https://registry.npmjs.org/@openai/agents-core/-/agents-core-0.13.5.tgz
-- SHA-512: 448f4ec071bde1ce994cb35e101ee67c8a476e7720571bb8604940982021ab4e04a8b3f3b0bca8b968438258bcc192ff22137f7184da0701efc64b45cc46dec9
-
-## @openai/agents-openai 0.13.5
-
-- License: MIT
-- Identity: pkg:npm/%40openai/agents-openai@0.13.5
-- Source: https://registry.npmjs.org/@openai/agents-openai/-/agents-openai-0.13.5.tgz
-- SHA-512: 0df22dc8e67113bce7ac9323f15f3357baa0f48835437bbafc67e9906d1a4f28f7342018f016dac732f3d10ca79689fd2b85c1be8ecb2fc36fc5be7f14c79070
-
-## @openai/agents-realtime 0.13.5
-
-- License: MIT
-- Identity: pkg:npm/%40openai/agents-realtime@0.13.5
-- Source: https://registry.npmjs.org/@openai/agents-realtime/-/agents-realtime-0.13.5.tgz
-- SHA-512: f2b080a464adb6da99a4f8a011643545a8aaa0a8288acab3421a74a409c9bf309c6676204dfff5dc059ad3031c3fd39097f85f2dc1f8610fae8a945889580cce
-
-## @openai/agents 0.13.5
-
-- License: MIT
-- Identity: pkg:npm/%40openai/agents@0.13.5
-- Source: https://registry.npmjs.org/@openai/agents/-/agents-0.13.5.tgz
-- SHA-512: ce654442b976808bc3d17abd65cc4f3174647da7e06a2b4448753f08703e8a5975d00f0e42ee3fa4a80a5b8a166fdf4a9c90ff94fe139e7f6f5f42e00b1f68bb
-
-## @sec-ant/readable-stream 0.4.1
-
-- License: MIT
-- Identity: pkg:npm/%40sec-ant/readable-stream@0.4.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Identity: pkg:npm/%40standard-schema/spec@1.1.0
+- Source: https://registry.npmjs.org/@standard-schema/spec/-/spec-1.1.0.tgz
+- SHA-512: 976685cb98c02e19e21b91e0aab0fa8d72e2feb516acabea37fa89c7aca826c80a85b95577e8aaa94e110976af9bf8cf8adc83a394c2bca327a632a73ab8b2d3
 
 ## @types/debug 4.1.13
 
@@ -981,13 +1629,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/@types/ms/-/ms-2.1.0.tgz
 - SHA-512: 1ac0822190c4fe9de2f7abed12ac7eedd054197adcef37922b7c303c721a453852fbd3a15885d1ab3b3877a93549553c83dd43acd456c56506869e4a5d06f654
 
-## @types/node 24.13.3
-
-- License: MIT
-- Identity: pkg:npm/%40types/node@24.13.3
-- Source: https://registry.npmjs.org/@types/node/-/node-24.13.3.tgz
-- SHA-512: 0e1f2f02c577ea2839c1af4e5f8a57bcc73d0f755e89b7f0db08b1d0253060e0cb0fc9e48fd52c2e3012af8f673e0fb678acf184157ebfb2fca57bd3e1eeb7f5
-
 ## @types/react 19.2.17
 
 - License: MIT
@@ -1009,13 +1650,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/@types/unist/-/unist-3.0.3.tgz
 - SHA-512: 928fe0205251bf5efb5e066c65c0709ea24de71fc689e9fca8d3a7d03e5b414ff303355ff59b7706571488baa157dcb801193419b4f7b675223cd8274d7cdcfd
 
-## @types/ws 8.18.1
-
-- License: MIT
-- Identity: pkg:npm/%40types/ws@8.18.1
-- Source: https://registry.npmjs.org/@types/ws/-/ws-8.18.1.tgz
-- SHA-512: 4e1545e83095840f24506cbe69acc543891743b1354f2ec0df2a4539ed0870957c3bf339d751bdf405b6e22acaad6e7a5ade38c86f7e8a3f056aaa011a4b815e
-
 ## @ungap/structured-clone 1.4.0
 
 - License: ISC
@@ -1030,46 +1664,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/@xmldom/xmldom/-/xmldom-0.8.15.tgz
 - SHA-512: ff9355fef0c02d51435e02e67eccbd4d108194ac0ed8b341173a73bdbf62223fa347e79273a0cb618bd539d8af4ff8e6eccb54e9379b62e466cc4388ef0e3450
 
-## accepts 2.0.0
-
-- License: MIT
-- Identity: pkg:npm/accepts@2.0.0
-- Source: https://registry.npmjs.org/accepts/-/accepts-2.0.0.tgz
-- SHA-512: e5cbe0e82b4ac1f81d995a98d562225ca7374356e446a18b8bed96ffa6a8fba63b82efd10b046e021184ce1e41e0a96ccd2b932e0658baa16aa396c89a334a9e
-
-## agent-base 9.0.0
-
-- License: MIT
-- Identity: pkg:npm/agent-base@9.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## ajv-formats 3.0.1
-
-- License: MIT
-- Identity: pkg:npm/ajv-formats@3.0.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/ajv-formats/-/ajv-formats-3.0.1.tgz
-- SHA-512: f2252a979d04511fae51c7514371c3a9ae84572a3776870bf20e5627714d7169aeeb621b90652e7bfa44c8b056f1518a2ae7133e0a9e92ce1f214d43038ca8c1
-
 ## ajv 8.20.0
 
 - License: MIT
 - Identity: pkg:npm/ajv@8.20.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/ajv/-/ajv-8.20.0.tgz
 - SHA-512: 4e16e58be3a53a3fa230f60505505f2773a60809da4b2367e0cd6fcfd4fa1a46b926df5b6bf1c8479ea3a32eb9b58ea4c7f142179557341f35f58eff194ac118
-
-## ansi-colors 4.1.3
-
-- License: MIT
-- Identity: pkg:npm/ansi-colors@4.1.3
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## ansi-regex 5.0.1
-
-- License: MIT
-- Identity: pkg:npm/ansi-regex@5.0.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## argparse 1.0.10
 
@@ -1099,31 +1699,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/bail/-/bail-2.0.2.tgz
 - SHA-512: d313ba99877b241d987acc432a995a7d1a6c88eccfb7d574d9d74f08b6d8d716063ce5f6e0d4f2379d2a9d4c6008f712a183212a902e0538d0a1164202450347
 
-## balanced-match 4.0.4
-
-- License: MIT
-- Identity: pkg:npm/balanced-match@4.0.4
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## base64-js 1.5.1
 
 - License: MIT
 - Identity: pkg:npm/base64-js@1.5.1
 - Source: https://registry.npmjs.org/base64-js/-/base64-js-1.5.1.tgz
 - SHA-512: 00aa5a6251e7f2de1255b3870b2f9be7e28a82f478bebb03f2f6efadb890269b3b7ca0d3923903af2ea38b4ad42630b49336cd78f2f0cf1abc8b2a68e35a9e58
-
-## body-parser 2.4.0
-
-- License: MIT
-- Identity: pkg:npm/body-parser@2.4.0
-- Source: https://registry.npmjs.org/body-parser/-/body-parser-2.4.0.tgz
-- SHA-512: 21f93529c2ebc5a1add6871c41a81034534d3aa46dd4b16e7a11271c7cc1f19e9c460231454d5305a888b14882740fa0cb93cbed8d485f7d4334a9119b1b578d
-
-## brace-expansion 5.0.12
-
-- License: MIT
-- Identity: pkg:npm/brace-expansion@5.0.12
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## buffer-crc32 0.2.13
 
@@ -1136,15 +1717,8 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 
 - License: MIT
 - Identity: pkg:npm/buffer-crc32@1.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/buffer-crc32/-/buffer-crc32-1.0.0.tgz
 - SHA-512: 0dbd526e0052fdf83fdfdd806e5acc264f7b2a0826bd886be290796483135ad6a2bc23cc58b9266fb9b6d5c26fa6f80af89de7b14d829a68b1341671e2f163ff
-
-## buffer-from 1.1.2
-
-- License: MIT
-- Identity: pkg:npm/buffer-from@1.1.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## builder-util-runtime 9.7.0
 
@@ -1152,34 +1726,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/builder-util-runtime@9.7.0
 - Source: https://registry.npmjs.org/builder-util-runtime/-/builder-util-runtime-9.7.0.tgz
 - SHA-512: 83f911e76d208801589125d3cdc985de4a90abbc22f05e8de92cde0e066ba9304df951dd9a058ec93743d720fb0004c321dff25cbbee3f7e02c56e3afc1c0277
-
-## bundle-name 4.1.0
-
-- License: MIT
-- Identity: pkg:npm/bundle-name@4.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## bytes 3.1.2
-
-- License: MIT
-- Identity: pkg:npm/bytes@3.1.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/bytes/-/bytes-3.1.2.tgz
-- SHA-512: fcd7fb4f2cd3c7a4b7c9124e6ce015efde7aafc72bdbe3a3f000b976df3048fdc1400a1e5f9f0da07c8253c3fccc690d5d2b634d28ba7f33ba174a4175c61b12
-
-## call-bind-apply-helpers 1.0.2
-
-- License: MIT
-- Identity: pkg:npm/call-bind-apply-helpers@1.0.2
-- Source: https://registry.npmjs.org/call-bind-apply-helpers/-/call-bind-apply-helpers-1.0.2.tgz
-- SHA-512: 4a9d5a6e52748af0e44b38dc68977112e9cde7f5ef92c149dac30115fabac74af285057fd9bfcac057b6d5c329987b4f3928a3f0af7dff049fa04b9339b9ae31
-
-## call-bound 1.0.4
-
-- License: MIT
-- Identity: pkg:npm/call-bound@1.0.4
-- Source: https://registry.npmjs.org/call-bound/-/call-bound-1.0.4.tgz
-- SHA-512: fb2b3df7b53dea9a382b1fc0069042aa103d12ec49690583420ef6f791f8841a61bf72198346e804abb0629b78617a7a319e4099942753fb72313951a5a49e8e
 
 ## ccount 2.0.1
 
@@ -1216,18 +1762,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/character-reference-invalid/-/character-reference-invalid-2.0.1.tgz
 - SHA-512: 881678178c116f239156cbb48cf57b81790eb066231873e6032bfe1e21c6f208b93ed0bd288da3d7ebfcfed9626d1be3a165f4dbbca9986fe7d07b4ee6deee9f
 
-## chokidar 4.0.3
-
-- License: MIT
-- Identity: pkg:npm/chokidar@4.0.3
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## colors 1.4.0
-
-- License: MIT
-- Identity: pkg:npm/colors@1.4.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## comma-separated-tokens 2.0.3
 
 - License: MIT
@@ -1235,76 +1769,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/comma-separated-tokens/-/comma-separated-tokens-2.0.3.tgz
 - SHA-512: 16ee2125dbf37b29427d03e9f5219689da73accb3bb53ae5bba55bf1719a446724f1048d649269e77f16adbeb42dac787cfc11eb8562638ebc3885136d194666
 
-## commander 15.0.0
-
-- License: MIT
-- Identity: pkg:npm/commander@15.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## content-disposition 1.1.0
-
-- License: MIT
-- Identity: pkg:npm/content-disposition@1.1.0
-- Source: https://registry.npmjs.org/content-disposition/-/content-disposition-1.1.0.tgz
-- SHA-512: e634421fd67ff8344feeb92f63cdc1fb2188197f7a3987499b39e0aa7c364814b1a8214f774c36926dece626b0a465fc92b9f0486985d055b9361af41df6a2de
-
-## content-type 1.0.5
-
-- License: MIT
-- Identity: pkg:npm/content-type@1.0.5
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/content-type/-/content-type-1.0.5.tgz
-- SHA-512: 9d38ea7dc045122a4a7570afe180d05827e670b64a9bcd65745d29028a53bf2ac51956dc47a3ff54001de46ecdfb4b53afc42a894d2d15a743e852b836d27038
-
-## content-type 2.0.0
-
-- License: MIT
-- Identity: pkg:npm/content-type@2.0.0
-- Source: https://registry.npmjs.org/content-type/-/content-type-2.0.0.tgz
-- SHA-512: 8ff3bf77b19c642c8d97bfe1c1901beb4eabcea932bda0dcb4b99c91bc4bcc7bc50734c91ee1847687404dc3f7c884680eb2c790801326ebf36c5969fe48b671
-
-## content-type 2.1.0
-
-- License: MIT
-- Identity: pkg:npm/content-type@2.1.0
-- Source: https://registry.npmjs.org/content-type/-/content-type-2.1.0.tgz
-- SHA-512: 9a3ed43d71348daa9a3acba435945411f122d8070bec2fefc26c1c1d5d0ef7b78ed44d69c4166eca3959af1e6c79368d060d54ebea37e70a5adf941f71cfbb6a
-
-## cookie-signature 1.2.2
-
-- License: MIT
-- Identity: pkg:npm/cookie-signature@1.2.2
-- Source: https://registry.npmjs.org/cookie-signature/-/cookie-signature-1.2.2.tgz
-- SHA-512: 0fbeae53bdee9525eb0f5517178284d93331555c21b270a07c0c9383d93c3fa2866639572ab38b7b874940a2370718b9c237ac6681572561253560633d931b86
-
-## cookie 0.7.2
-
-- License: MIT
-- Identity: pkg:npm/cookie@0.7.2
-- Source: https://registry.npmjs.org/cookie/-/cookie-0.7.2.tgz
-- SHA-512: ca48b95e72ae7fbe74979d2e193965b7a90a20b6389d0d5e34841ab685c40726797568272aa6e7aa64eb044e41e0dee5acc24a436cad58c8933b6a34bfa130ff
-
 ## core-util-is 1.0.3
 
 - License: MIT
 - Identity: pkg:npm/core-util-is@1.0.3
 - Source: https://registry.npmjs.org/core-util-is/-/core-util-is-1.0.3.tgz
 - SHA-512: 65006f8b50dca49e060ea6a78ee719d878f7c043b9a590d2f3d0566e472bbddc64b09a2bc140c365a997f65745929f5ac369660432e090e6c40380d6349f4561
-
-## cors 2.8.6
-
-- License: MIT
-- Identity: pkg:npm/cors@2.8.6
-- Source: https://registry.npmjs.org/cors/-/cors-2.8.6.tgz
-- SHA-512: b49b590411c0eaf8c801a17a12721aaba95a0413fd6aafd8de8b9526311fa076d105c1c100761c321ff0f0b0eb9363ef20c32af209a8a5ae43e15f1199baf11b
-
-## cross-spawn 7.1.2
-
-- License: MIT
-- Identity: pkg:npm/cross-spawn@7.1.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/cross-spawn/-/cross-spawn-7.1.2.tgz
-- SHA-512: f013cadabfac2960bcb038a74702f0ac532ada55d3041c33618101f4b882ce77ccbab3a2e053af41f96add738b186f873dd3125697be93fb3debe02d0c43a03e
 
 ## csstype 3.2.3
 
@@ -1317,7 +1787,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 
 - License: MIT
 - Identity: pkg:npm/debug@4.4.3
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/debug/-/debug-4.4.3.tgz
 - SHA-512: 446c305a7c10be455f6af295b76d8518bc3ec5849dcc04709b4aeee83853540dee994e6165cdbc57790ee2cb6062bcab4e52e9baf808f468a28e5b408cd6dca8
 
@@ -1327,31 +1796,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/decode-named-character-reference@1.3.0
 - Source: https://registry.npmjs.org/decode-named-character-reference/-/decode-named-character-reference-1.3.0.tgz
 - SHA-512: 1ada50601dbcdcaacfa7a9d1c39d2add4f7f55f3aeb5939ed74dea94dec13cfe80776ef16273885afe253f3a3c1c200bfa6319a1f27d284cb7d1faba31f68ae9
-
-## default-browser-id 5.0.1
-
-- License: MIT
-- Identity: pkg:npm/default-browser-id@5.0.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## default-browser 5.5.0
-
-- License: MIT
-- Identity: pkg:npm/default-browser@5.5.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## define-lazy-prop 3.0.0
-
-- License: MIT
-- Identity: pkg:npm/define-lazy-prop@3.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## depd 2.0.0
-
-- License: MIT
-- Identity: pkg:npm/depd@2.0.0
-- Source: https://registry.npmjs.org/depd/-/depd-2.0.0.tgz
-- SHA-512: 83b9c7e8fe9dc838a8268800006a6b1a90ad5489898693e4feba02cdd6f77c887ad7fb3f9cfb1f47aa27c8cc2408047f3a50b7c810b49444af52840402cb08af
 
 ## dequal 2.0.3
 
@@ -1367,12 +1811,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/devlop/-/devlop-1.1.0.tgz
 - SHA-512: 456988aa17057f5951601bcd9abeea4cdbb20adffbfe7b368dba69d7e3da96013fac341c053d1f8a848c52927dde2ae55210b986b838718a9ee94fb42265b4ac
 
-## diff 9.0.0
-
-- License: BSD-3-Clause
-- Identity: pkg:npm/diff@9.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## dingbat-to-unicode 1.0.2
 
 - License: BSD-2-Clause
@@ -1380,32 +1818,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/dingbat-to-unicode/-/dingbat-to-unicode-1.0.2.tgz
 - SHA-512: 4746d17ab633cbf1193fa4330f71e497a2635030353279fea5df76f30d275a33f38a19db011e9d7231891a2472ce78f91384b576e10acd6ad3ab0d360cf71dce
 
-## dotenv 17.4.2
-
-- License: BSD-2-Clause
-- Identity: pkg:npm/dotenv@17.4.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## duck 0.1.12
 
 - License: BSD-2-Clause
 - Identity: pkg:npm/duck@0.1.12
 - Source: https://registry.npmjs.org/duck/-/duck-0.1.12.tgz
 - SHA-512: c2472d95ad4ee957cff3d810f89ff20deb0cd12ec1ed72d78ca1b35f130354583bb849fbd3a9e202dc98a2f29bcaad684fd6300dc972ef6d7f8945a873c31546
-
-## dunder-proto 1.0.1
-
-- License: MIT
-- Identity: pkg:npm/dunder-proto@1.0.1
-- Source: https://registry.npmjs.org/dunder-proto/-/dunder-proto-1.0.1.tgz
-- SHA-512: 28837f9c3241411717c3430b561644f62407986ebca80548060f42aa65188e64088608a3f54e4c16faea9142f915bb72cb366e39e3add3375e45ee1463b72df8
-
-## ee-first 1.1.1
-
-- License: MIT
-- Identity: pkg:npm/ee-first@1.1.1
-- Source: https://registry.npmjs.org/ee-first/-/ee-first-1.1.1.tgz
-- SHA-512: 58cc26f4b851528f9651a44dfaf46e113a86f3d22066985548d91d16079beac4bf1383ab0c837bb78f0201ec121d773a0bc95e7c3f0a29faf9bd8eb56eb425a3
 
 ## electron-updater 6.8.9
 
@@ -1421,53 +1839,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/electron/-/electron-43.8.13.tgz
 - SHA-512: 22fb510d5b1b100389b57c344ed1aa5681d0ff60d5a449a0b502f4889bc445d9b84dcc1b69755bba1a5789fbda3c33bef597493b734c4b63ac67b6f33f977e91
 
-## encodeurl 2.0.0
-
-- License: MIT
-- Identity: pkg:npm/encodeurl@2.0.0
-- Source: https://registry.npmjs.org/encodeurl/-/encodeurl-2.0.0.tgz
-- SHA-512: 4349fd1d18b89ba26e188575785966bc907b644571bbddc8accca232c182d25acc24c5b3460c7a586aaec9f4206556f7d6f8468179df98f34d5e6c673a4441ae
-
-## enquirer 2.4.1
-
-- License: MIT
-- Identity: pkg:npm/enquirer@2.4.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## entities 6.0.1
+## entities 9.0.0
 
 - License: BSD-2-Clause
-- Identity: pkg:npm/entities@6.0.1
-- Source: https://registry.npmjs.org/entities/-/entities-6.0.1.tgz
-- SHA-512: 68df7b357585e805814da85f54e22b07f352864ce2e47ec5f6bd6cf660f77038f82a8e5fdaa86156860c89b5c5ec694bbde6ff0f68a859acbc97123ded57a7de
-
-## es-define-property 1.0.1
-
-- License: MIT
-- Identity: pkg:npm/es-define-property@1.0.1
-- Source: https://registry.npmjs.org/es-define-property/-/es-define-property-1.0.1.tgz
-- SHA-512: 7b79d17e07d4678acd18bdb7da05205f4e90372c9ecf4e0a76316b17e2d34683979ab3a014a0e0e0109db235bc1274faf5ea9d606991a49c223d560dac2696de
-
-## es-errors 1.3.0
-
-- License: MIT
-- Identity: pkg:npm/es-errors@1.3.0
-- Source: https://registry.npmjs.org/es-errors/-/es-errors-1.3.0.tgz
-- SHA-512: 65fe47d8ac6ddb18d3bdb26f3f66562c4202c40ea3fa1026333225ca9cb8c5c060d6f2959f1f3d5b2d066d2fa47f9730095145cdd0858765d20853542d2e9cb3
-
-## es-object-atoms 1.1.2
-
-- License: MIT
-- Identity: pkg:npm/es-object-atoms@1.1.2
-- Source: https://registry.npmjs.org/es-object-atoms/-/es-object-atoms-1.1.2.tgz
-- SHA-512: 1d6701a0de8d8a57aab52c9d2b616a1db4bf2e80ddda9aab9d01cbc89cc18f890ea7f932d8c58c37af78c4e7e42bcfd29d4b16d831fb11fc9597274a0ac9b567
-
-## escape-html 1.0.3
-
-- License: MIT
-- Identity: pkg:npm/escape-html@1.0.3
-- Source: https://registry.npmjs.org/escape-html/-/escape-html-1.0.3.tgz
-- SHA-512: 3624aea59e0e7ae1b0afaf251887b29bf92c219309a1d506392099fc54a74f172b7a46efaab81d53194938ca628da299563009ad6ac6b3fe89cbc38cbb28fda3
+- Identity: pkg:npm/entities@9.0.0
+- Source: https://registry.npmjs.org/entities/-/entities-9.0.0.tgz
+- SHA-512: a0914d0c98379133f0003d5c367dbe5a652ae30168a34f67a5cdd875fd43ec40f8b264625abb0a9da2f1ca4ad35a0c8611cbac73cecfe5dc650257a897d92992
 
 ## escape-string-regexp 5.0.0
 
@@ -1483,43 +1860,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/estree-util-is-identifier-name/-/estree-util-is-identifier-name-3.0.0.tgz
 - SHA-512: 845b6a20365321467d0572dbf32e29606ca4ebec1e9088af3554dc9af93c3683a1f957919f9cba7041f36d446b59b7e9d5f22a7558a98a5ce3fa57da69d3599a
 
-## etag 1.8.1
-
-- License: MIT
-- Identity: pkg:npm/etag@1.8.1
-- Source: https://registry.npmjs.org/etag/-/etag-1.8.1.tgz
-- SHA-512: 6882f9171ee66b055adf4d1a976067104e2236fa35a844f12eb3c8fe8d392fbcfa828edf0b0d49e844266cae05989d804bb920545fca1195ae7c17dd0a531c3e
-
-## eventsource-parser 3.1.0
-
-- License: MIT
-- Identity: pkg:npm/eventsource-parser@3.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/eventsource-parser/-/eventsource-parser-3.1.0.tgz
-- SHA-512: 9097b3163f5814030b78e4728bb6822f12db0f9fea58c427a0c56554fc8722597b96044909cdc95659fd56097d9f0422d1890c9e17464cc367ec2911440a6d32
-
-## eventsource 3.0.7
-
-- License: MIT
-- Identity: pkg:npm/eventsource@3.0.7
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/eventsource/-/eventsource-3.0.7.tgz
-- SHA-512: 0914f5593cae4280fbef5196e7a5c464543f66849f5a27756a52860d832692ddb297c517ad5478a6ca6a58d11ca8abd523383a3c096d5a3c5c4923eb6e803888
-
-## express-rate-limit 8.6.1
-
-- License: MIT
-- Identity: pkg:npm/express-rate-limit@8.6.1
-- Source: https://registry.npmjs.org/express-rate-limit/-/express-rate-limit-8.6.1.tgz
-- SHA-512: d03e3ddda3fad70d13276034c32dbbae246c3bb14c43b14af8a50738a0927cfbd8a34479e5a882e9e982560154792847d1fab42023d5ccd720a12f81b1b5d008
-
-## express 5.2.1
-
-- License: MIT
-- Identity: pkg:npm/express@5.2.1
-- Source: https://registry.npmjs.org/express/-/express-5.2.1.tgz
-- SHA-512: 8484b889d5966a2ebd35ecc8751b76c455687da1788fee8834ea4995538b0cef335c6a54544573218935d94522d89ce313358bdc8380c5c4ee6e0cfd3e8d325f
-
 ## extend 3.0.2
 
 - License: MIT
@@ -1531,7 +1871,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 
 - License: MIT
 - Identity: pkg:npm/fast-deep-equal@3.1.3
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/fast-deep-equal/-/fast-deep-equal-3.1.3.tgz
 - SHA-512: 7f7a90f68432f63d808417bf1fd542f75c0b98a042094fe00ce9ca340606e61b303bb04b2a3d3d1dce4760dcfd70623efb19690c22200da8ad56cd3701347ce1
 
@@ -1539,7 +1878,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 
 - License: BSD-3-Clause
 - Identity: pkg:npm/fast-uri@3.1.9
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/fast-uri/-/fast-uri-3.1.9.tgz
 - SHA-512: 852ff45addd86b4e37a0a5ecd2c231acca4a4084d784c2c8ad500a2978b8828cc60bdbfb6115959d7219ce334f4ced3633d05dc4b096a8ad7245780dce257225
 
@@ -1550,27 +1888,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/fd-slicer/-/fd-slicer-1.1.0.tgz
 - SHA-512: 704d6ab01fd5c32428cd9faad5d1b147c2c160d65ea1f84475434648c6d00f71b0da50335fd65bdee214e846dcfc59b28e8f405967e79f4014087aad7afb3ff2
 
-## finalhandler 2.1.1
-
-- License: MIT
-- Identity: pkg:npm/finalhandler@2.1.1
-- Source: https://registry.npmjs.org/finalhandler/-/finalhandler-2.1.1.tgz
-- SHA-512: 4bc2a866045937e6b9acdc2a4f195965e3e34ffe1c9e6d11395ef42de7511d9d29f2ef5f4480f484951942990a2f3ae8f0b7e60bcb31db76d8ead54dc6ff2940
-
-## forwarded 0.2.0
-
-- License: MIT
-- Identity: pkg:npm/forwarded@0.2.0
-- Source: https://registry.npmjs.org/forwarded/-/forwarded-0.2.0.tgz
-- SHA-512: 6ee446d1fa41b511d24c238049eea10f6e7cb44b9b16844b6f864d03a3713151cdc3680e7301e8f70c9a6e5ccccce039cfdc40f4bd4a36393f36de8c4fd698a3
-
-## fresh 2.0.0
-
-- License: MIT
-- Identity: pkg:npm/fresh@2.0.0
-- Source: https://registry.npmjs.org/fresh/-/fresh-2.0.0.tgz
-- SHA-512: 471fd6c9c67ad0739aa8b2808ba70744a288ef3c566c9df53219ed9adc0ca1a4de17b5c51fd861069f2f21368c89d7e58d143a7985822a46932beca45491cfd8
-
 ## fs-extra 10.1.0
 
 - License: MIT
@@ -1578,73 +1895,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/fs-extra/-/fs-extra-10.1.0.tgz
 - SHA-512: a115c0a6ae78113463e1e3221731a71d61b2fb3a39adab9d8eec4dd1bf07eecfd1536a16d16becc7d3b400244dfe446af44f15bbf45eb24181e68de38be1731d
 
-## function-bind 1.1.2
-
-- License: MIT
-- Identity: pkg:npm/function-bind@1.1.2
-- Source: https://registry.npmjs.org/function-bind/-/function-bind-1.1.2.tgz
-- SHA-512: ed71cdc47eea5fdc46e66230c6486e993a31fcc21135c3a00ebc56b0cb76a40af6dd61e9e8cad194dec50521690a9afea153b417be38894811f369c931f1b648
-
-## get-east-asian-width 1.6.0
-
-- License: MIT
-- Identity: pkg:npm/get-east-asian-width@1.6.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## get-intrinsic 1.3.0
-
-- License: MIT
-- Identity: pkg:npm/get-intrinsic@1.3.0
-- Source: https://registry.npmjs.org/get-intrinsic/-/get-intrinsic-1.3.0.tgz
-- SHA-512: f5f4a349aa2cfdf448548a7ec5226513a95fc21112ecb36d29a08121a987b23af69dad418800493e8d263a38f3f062435116ab9823c6a9a89583999f8dbf7c09
-
-## get-proto 1.0.1
-
-- License: MIT
-- Identity: pkg:npm/get-proto@1.0.1
-- Source: https://registry.npmjs.org/get-proto/-/get-proto-1.0.1.tgz
-- SHA-512: b1349f063a17069f3d26f20a21e7eac3b53608279bb1cef892263a6b0886a202ada1219b823604fc6ffe97db05dcc5853cd73d21ca0e0b83837ca1dfc459a9d2
-
-## get-stream 9.0.1
-
-- License: MIT
-- Identity: pkg:npm/get-stream@9.0.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## gopd 1.2.0
-
-- License: MIT
-- Identity: pkg:npm/gopd@1.2.0
-- Source: https://registry.npmjs.org/gopd/-/gopd-1.2.0.tgz
-- SHA-512: 65429187afe4505a0089302d4d83d9277870f70371c7e04804e8a39e51bd3e7ac9b027128ecd70cb20fabc9a5a62d827cc3aca6114aa7f738ee917daf77c6c46
-
 ## graceful-fs 4.2.11
 
 - License: ISC
 - Identity: pkg:npm/graceful-fs@4.2.11
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/graceful-fs/-/graceful-fs-4.2.11.tgz
 - SHA-512: 45b279fe398570d342703579a3d7939c12c9fc7b33595d0fef76dcf857f89d2feb263f98692e881b288e2f45680585fe9755ab97793ade1fcaac7fa7849d17bd
-
-## has-flag 4.0.0
-
-- License: MIT
-- Identity: pkg:npm/has-flag@4.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## has-symbols 1.1.0
-
-- License: MIT
-- Identity: pkg:npm/has-symbols@1.1.0
-- Source: https://registry.npmjs.org/has-symbols/-/has-symbols-1.1.0.tgz
-- SHA-512: d5c0cd77027625aa2199bdec8383a629a301c2e0b8f2c6278b91d4c360efb02f0b8c64cb2bd87e79bd57e91cae3877b8853d142c25baf22a26863528294aa53d
-
-## hasown 2.0.4
-
-- License: MIT
-- Identity: pkg:npm/hasown@2.0.4
-- Source: https://registry.npmjs.org/hasown/-/hasown-2.0.4.tgz
-- SHA-512: 4f651b7db044177db089ea5722c3254d6f7e743602eb0321fedfef600e2db8e30aa96cff9f7bebd4d152c508b23fece4da65eca0c03f8bfeea57a2cabadd6dd4
 
 ## hast-util-to-jsx-runtime 2.3.6
 
@@ -1660,45 +1916,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/hast-util-whitespace/-/hast-util-whitespace-3.0.0.tgz
 - SHA-512: f3c254374ea2a4bc2c9eff9d567f8e2183af02ebc1332fd0a22e8eee6407c5d3d7a63cbe09deb14645b0bb1ec328efb8b1820bb4b05120a82c7694b681073bab
 
-## hono 4.13.12
-
-- License: MIT
-- Identity: pkg:npm/hono@4.13.12
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## hono 4.13.16
-
-- License: MIT
-- Identity: pkg:npm/hono@4.13.16
-- Source: https://registry.npmjs.org/hono/-/hono-4.13.16.tgz
-- SHA-512: 00e2ce121beb57e887f76c570a716bff9fb72a33ca708df13fadd726d5f9b290279339cf7478a3948b144e98bbffd1215aaad309e930e5ce738752be62c570ec
-
 ## html-url-attributes 3.0.1
 
 - License: MIT
 - Identity: pkg:npm/html-url-attributes@3.0.1
 - Source: https://registry.npmjs.org/html-url-attributes/-/html-url-attributes-3.0.1.tgz
 - SHA-512: a25e943f2056aacacee8427248fcf63bb652afce7a583ac4ccce7332aa7e14924b18c5b7e5c2d89a6667974bf3b40671454a0d6491530a885f8ee209f08e1005
-
-## http-errors 2.0.1
-
-- License: MIT
-- Identity: pkg:npm/http-errors@2.0.1
-- Source: https://registry.npmjs.org/http-errors/-/http-errors-2.0.1.tgz
-- SHA-512: e056d17405fe6d2766a3801416e4b458d88fcfc36016dfabf138603569a5ae3423b7543b651f7ecd395c7b6f39f71e0a497af022c69e4ea0e82909ad3fca4b99
-
-## https-proxy-agent 9.1.0
-
-- License: MIT
-- Identity: pkg:npm/https-proxy-agent@9.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## iconv-lite 0.7.3
-
-- License: MIT
-- Identity: pkg:npm/iconv-lite@0.7.3
-- Source: https://registry.npmjs.org/iconv-lite/-/iconv-lite-0.7.3.tgz
-- SHA-512: 20a5e9bc8ce39c2f574c051b54170c7c64b410f6885ed5babfecebf91469fa1a942c4a68d28c196b1eb0c91c0f3896d66f38d8b29430bac4ec7d5af489f878b9
 
 ## immediate 3.0.6
 
@@ -1707,6 +1930,13 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/immediate/-/immediate-3.0.6.tgz
 - SHA-512: 5d7385b72a838cd0c043155f631b85ee0f4897f21b5a69a5420d8c60a387f04c484f5aa0eb1738cf24b71da10401382cd5bb5fcf1ab5e5c894898ee08d25d119
 
+## immer 10.2.0
+
+- License: MIT
+- Identity: pkg:npm/immer@10.2.0
+- Source: https://registry.npmjs.org/immer/-/immer-10.2.0.tgz
+- SHA-512: 77ff974cddf37ce0f28ebf3d80cde63ead56357d81f2962cbbb78e462b5dc32036b01b9b9d397795a625064e2c5d8e4551ae6a4d91810cf2480956efab38e56f
+
 ## inherits 2.0.4
 
 - License: ISC
@@ -1714,38 +1944,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/inherits/-/inherits-2.0.4.tgz
 - SHA-512: 93fbc6697e3f6256b75b3c8c0af4d039761e207bea38ab67a8176ecd31e9ce9419cc0b2428c859d8af849c189233dcc64a820578ca572b16b8758799210a9ec1
 
-## ini 7.0.0
-
-- License: ISC
-- Identity: pkg:npm/ini@7.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## inline-style-parser 0.2.7
 
 - License: MIT
 - Identity: pkg:npm/inline-style-parser@0.2.7
 - Source: https://registry.npmjs.org/inline-style-parser/-/inline-style-parser-0.2.7.tgz
 - SHA-512: 35bd9cb4ec8d47c0ea4284743b0446f79b8d5880b40b594281fe4d6b3e47e898bbd8a67c39c1592f3d8fe6c360c25ca827c6227f5d6832e62ce690506bce9cb0
-
-## ip-address 10.7.2
-
-- License: MIT
-- Identity: pkg:npm/ip-address@10.7.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## ip-address 10.7.4
-
-- License: MIT
-- Identity: pkg:npm/ip-address@10.7.4
-- Source: https://registry.npmjs.org/ip-address/-/ip-address-10.7.4.tgz
-- SHA-512: 0d604c2b278cdb90fbd27ac889392042d879f7f1be9da28e4dea7a86e17d8fe1a678adc3303eb466fc60e5de6a427cfedfc007828bba79a9f62c4097fa5aca0e
-
-## ipaddr.js 1.9.1
-
-- License: MIT
-- Identity: pkg:npm/ipaddr.js@1.9.1
-- Source: https://registry.npmjs.org/ipaddr.js/-/ipaddr.js-1.9.1.tgz
-- SHA-512: d0a23feb4ef1a31493a07ec68cdd457d26cba14d3e6ed4e2723b1049642587f859ca437c2a998c7fbb98c0f5b747e6a467a47fc35f199574870585e26143cede
 
 ## is-alphabetical 2.0.1
 
@@ -1768,30 +1972,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/is-decimal/-/is-decimal-2.0.1.tgz
 - SHA-512: 00007d862a2642ce435d6711075aeab31194b2d6d1ae814e3cf540a26364ff75c74792721190a13b24d67b6a1ac8a9ec4acaff91c1aa17ecfacae1fa1c7a4dd0
 
-## is-docker 3.0.0
-
-- License: MIT
-- Identity: pkg:npm/is-docker@3.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## is-hexadecimal 2.0.1
 
 - License: MIT
 - Identity: pkg:npm/is-hexadecimal@2.0.1
 - Source: https://registry.npmjs.org/is-hexadecimal/-/is-hexadecimal-2.0.1.tgz
 - SHA-512: 0e0650a76e3573ca0ee9c03549b4c45a25dea31578daf95c271807f81de18b5022aaa2abb9947764617c227ddf8f8fbfcbfeeb1ef94e64b66d809ff8b6d60666
-
-## is-in-ssh 1.0.0
-
-- License: MIT
-- Identity: pkg:npm/is-in-ssh@1.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## is-inside-container 1.0.0
-
-- License: MIT
-- Identity: pkg:npm/is-inside-container@1.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## is-plain-obj 4.1.0
 
@@ -1800,25 +1986,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/is-plain-obj/-/is-plain-obj-4.1.0.tgz
 - SHA-512: f8f822faf32e50d909c84c62301b792251683322a7af9ce127852ca73e7c58e841179428219905c8d1c86c102d1f0cd502093946d9dd54db0344deb5fe6983aa
 
-## is-promise 4.0.0
-
-- License: MIT
-- Identity: pkg:npm/is-promise@4.0.0
-- Source: https://registry.npmjs.org/is-promise/-/is-promise-4.0.0.tgz
-- SHA-512: 86fa6823a928ae124c9de8f6f3975283a9eed7e7babb1b3bcc6dc16009b96f2a83b2024d5b0c7333acfa8998808104784c9df42660533b0a99530dd69721f701
-
-## is-stream 4.0.1
-
-- License: MIT
-- Identity: pkg:npm/is-stream@4.0.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## is-wsl 3.1.1
-
-- License: MIT
-- Identity: pkg:npm/is-wsl@3.1.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## isarray 1.0.0
 
 - License: MIT
@@ -1826,33 +1993,19 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/isarray/-/isarray-1.0.0.tgz
 - SHA-512: 54b82121634ce842d0ce8ef3c26720d0d99357258a623bc878cf37ca3a74c110d39949eb33aefc7d06dc281a3a9f6089105d2cce81bfff2b60f932a56bcf402d
 
-## isexe 2.0.0
-
-- License: ISC
-- Identity: pkg:npm/isexe@2.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/isexe/-/isexe-2.0.0.tgz
-- SHA-512: 447c4c2e9f659ca1c61d19e0f5016144231b600715a67ebdb2648672addfdfac638155564e18f8aaa2db4cb96aed2b23f01f9f210d44b8210623694ab3241e23
-
-## jose 6.2.8
-
-- License: MIT
-- Identity: pkg:npm/jose@6.2.8
-- Source: https://registry.npmjs.org/jose/-/jose-6.2.8.tgz
-- SHA-512: 06c763c26dd0b1dfcfd2347e0470dedcbcad0df63b581ab61e60822c8c2e5511ccb840bd69eeff478ef818851d1753600b2663cd5a3f03d0ce88e06d5eaf19a1
-
-## jpeg-js 0.4.4
-
-- License: BSD-3-Clause
-- Identity: pkg:npm/jpeg-js@0.4.4
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## js-yaml 4.3.2
 
 - License: MIT
 - Identity: pkg:npm/js-yaml@4.3.2
 - Source: https://registry.npmjs.org/js-yaml/-/js-yaml-4.3.2.tgz
 - SHA-512: 48534ebd227e0e07fff409fdd38631f828129483c2908a5aa38aa8e7596979edb94c845e8dd1f7ae1478119306a0dc77fd33f73bec335ae893165e2ca9b96dcc
+
+## jsbi 4.3.2
+
+- License: Apache-2.0
+- Identity: pkg:npm/jsbi@4.3.2
+- Source: https://registry.npmjs.org/jsbi/-/jsbi-4.3.2.tgz
+- SHA-512: f5fa8c4906e12729127a28b4e67c4a9789ba12a9f63faace958892f82e43aff1cf214ffbc99c6ee6acdbb38d2d81a14e462c360267749a2ae3c5ab5760c9087b
 
 ## json-dup-key-validator 1.0.3
 
@@ -1865,22 +2018,8 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 
 - License: MIT
 - Identity: pkg:npm/json-schema-traverse@1.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/json-schema-traverse/-/json-schema-traverse-1.0.0.tgz
 - SHA-512: 34cf3f3fd9f75e35e12199f594b86415a0024ce5114178d6855e0103f4673aff31be0aadaa9017f483b89914314b1d51968e2dab37aa6f4b0e96bb9a3b2dddba
-
-## json-schema-typed 8.0.2
-
-- License: BSD-2-Clause
-- Identity: pkg:npm/json-schema-typed@8.0.2
-- Source: https://registry.npmjs.org/json-schema-typed/-/json-schema-typed-8.0.2.tgz
-- SHA-512: 7d08685dd72f737576f31ec2ec132ce0fe7e90d96051445eda39944f54fffe8051303aeacb540f7a52629b0646a3b1e0f553d5dc4415e419eae216c5cb6bdeb4
-
-## json5 2.2.3
-
-- License: MIT
-- Identity: pkg:npm/json5@2.2.3
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## jsonfile 6.2.1
 
@@ -1895,6 +2034,13 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/jszip@3.10.2
 - Source: https://registry.npmjs.org/jszip/-/jszip-3.10.2.tgz
 - SHA-512: de5fab6f5e48396b54854d07e4c16a112fd3e8a87b69b6308e8b017b2fef0fa843b7cce811f7e4482e56b39486b60570de0071d8d11b8537925b5fa45a4a724d
+
+## koffi 3.1.1
+
+- License: MIT
+- Identity: pkg:npm/koffi@3.1.1
+- Source: https://registry.npmjs.org/koffi/-/koffi-3.1.1.tgz
+- SHA-512: 9915fa00c79e282c5239e3a8a6a01c2c09798dc36f81eecd006f25eeb17ff20189013234b5d1c5623b5e21d1349863ad59db2b24e8a3f8f8e73fc43d73583080
 
 ## lazy-val 1.0.5
 
@@ -1958,13 +2104,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/markdown-table@3.0.4
 - Source: https://registry.npmjs.org/markdown-table/-/markdown-table-3.0.4.tgz
 - SHA-512: c22633e3e26b2f26ff0ea5b6864149c4fed577b26e4c39bbedfbdb33c55f11076648ca9c22659e7916c7c198c18c81648bf55a30ad818458bba1451978ce5bab
-
-## math-intrinsics 1.1.0
-
-- License: MIT
-- Identity: pkg:npm/math-intrinsics@1.1.0
-- Source: https://registry.npmjs.org/math-intrinsics/-/math-intrinsics-1.1.0.tgz
-- SHA-512: fc85ed6f0124e474cfc84c32297ea11a4617c4cf676e3eb807e8a55499c2fd1e81d291f91b85776f4a556cbec3063e2d921040a696d05257fa17a5e5f4b1eed6
 
 ## mdast-util-find-and-replace 3.0.3
 
@@ -2070,20 +2209,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/mdast-util-to-string@4.0.0
 - Source: https://registry.npmjs.org/mdast-util-to-string/-/mdast-util-to-string-4.0.0.tgz
 - SHA-512: d07e38bc38a69f9d45d18c2fc522529b47820ce25346598dd11d72061e072e3f70895d439f44285c66ef1405a3da1488b554e50a6045d61a8a948c9405514b3e
-
-## media-typer 1.1.1
-
-- License: MIT
-- Identity: pkg:npm/media-typer@1.1.1
-- Source: https://registry.npmjs.org/media-typer/-/media-typer-1.1.1.tgz
-- SHA-512: cb3df145a1b6d1cebf04ecef6280da1ad3e61ac72ced88af22d64412a7ba19bc0d7c7bb1bbd60d9af9c490ccca95d006638ffcd2945c41165212786aba4f57b9
-
-## merge-descriptors 2.0.0
-
-- License: MIT
-- Identity: pkg:npm/merge-descriptors@2.0.0
-- Source: https://registry.npmjs.org/merge-descriptors/-/merge-descriptors-2.0.0.tgz
-- SHA-512: 4a7937d785796b214b869ddf914444b9be96b6305f3dd08f6352e7f3ff26ba7b8bba2621b000600555aca33006f8c58c6d512f71d7296e2f51ef0c36da5f50de
 
 ## micromark-core-commonmark 2.0.4
 
@@ -2288,37 +2413,10 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/micromark/-/micromark-4.0.3.tgz
 - SHA-512: a0661f4331d21b974e328bd0709ddfc93999956016a62d17034b09c09b3e8ba393f3ca35f89b70ffccf40a6768c122f11a18452bcf6b43fa17a61ff0374d8f37
 
-## mime-db 1.54.0
-
-- License: MIT
-- Identity: pkg:npm/mime-db@1.54.0
-- Source: https://registry.npmjs.org/mime-db/-/mime-db-1.54.0.tgz
-- SHA-512: 694e4426e20dd960de982700a76bc505fa7f9b810085626750d492c348b1b3bfe45db77a3e0eb8126c0990d745841f1a5add6c1f60935eb2f1a3f880195de83d
-
-## mime-types 3.0.2
-
-- License: MIT
-- Identity: pkg:npm/mime-types@3.0.2
-- Source: https://registry.npmjs.org/mime-types/-/mime-types-3.0.2.tgz
-- SHA-512: 2db833764d21e23ba843d7c22975b86f2d1426a8fe9ce3ab23d309d6c4a3e2723c688d9ea35aa6bd01227b8543d6096c4b6e749f5e4bb16b18b42ba0892b52e4
-
-## mime 4.1.0
-
-- License: MIT
-- Identity: pkg:npm/mime@4.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## minimatch 10.2.5
-
-- License: BlueOak-1.0.0
-- Identity: pkg:npm/minimatch@10.2.5
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## ms 2.1.3
 
 - License: MIT
 - Identity: pkg:npm/ms@2.1.3
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/ms/-/ms-2.1.3.tgz
 - SHA-512: e85973b9b4cb646dc9d9afcd542025784863ceae68c601f268253dc985ef70bb2fa1568726afece715c8ebf5d73fab73ed1f7100eb479d23bfb57b45dd645394
 
@@ -2329,53 +2427,105 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/nanoid/-/nanoid-3.3.20.tgz
 - SHA-512: b8a760d86dc63422909fd6f260ea716c6aab4f67c63b9291b7927ff1bde9a24f2b4faab119617a871332262118b407fe155c98b83f6145a0ea5f9b8f15827865
 
-## negotiator 1.0.0
+## node-addon-api 7.1.1
 
 - License: MIT
-- Identity: pkg:npm/negotiator@1.0.0
-- Source: https://registry.npmjs.org/negotiator/-/negotiator-1.0.0.tgz
-- SHA-512: f0e7ecfc051087c31a11cae5ab9c4e5f4090f72a53179765efc9a394c35f38ad3c7f3a604c741140f07170f944b48c34c91a70b3e668ff7afee5645bcbbbb71a
+- Identity: pkg:npm/node-addon-api@7.1.1
+- Source: https://registry.npmjs.org/node-addon-api/-/node-addon-api-7.1.1.tgz
+- SHA-512: e66ddbb32ae3156135c5fee7cfb61774de2e76756d5caebf61f827e6a9da84be9b0a47f6c8ab789379ee4ca02d4f8af7206f09351da772c20c759b80cc98c741
 
-## object-assign 4.1.1
-
-- License: MIT
-- Identity: pkg:npm/object-assign@4.1.1
-- Source: https://registry.npmjs.org/object-assign/-/object-assign-4.1.1.tgz
-- SHA-512: ac98134279149c7d6c170f324fa552537cc3dec5a6bbab19848b1e63c557f8646edcfe85ec5bbe24d0e85df9251256cb2529dcdc55101d57b8714e618fe05c52
-
-## object-inspect 1.13.4
+## node-addon-native-custom-loader 0.1.10
 
 - License: MIT
-- Identity: pkg:npm/object-inspect@1.13.4
-- Source: https://registry.npmjs.org/object-inspect/-/object-inspect-1.13.4.tgz
-- SHA-512: 5baee22e5e09d845c41936df78709f7eb8c37e2b6f2c0360d14957df01545124f1f762974457a0307515812a84fb0be101b8b85aa8c683d733cac4d5d84a5b7b
+- Identity: pkg:npm/node-addon-native-custom-loader@0.1.10
+- Source: https://registry.npmjs.org/node-addon-native-custom-loader/-/node-addon-native-custom-loader-0.1.10.tgz
+- SHA-512: 6b348d38ce5db94e5cd598b01d1af5f1ae62f5d3cc51a45b4e2627401fe4527d7dbb3e898f22e82871b680871bce81dc13e5fb80cf56fbf5786f31f88d8cd330
 
-## on-finished 2.4.1
-
-- License: MIT
-- Identity: pkg:npm/on-finished@2.4.1
-- Source: https://registry.npmjs.org/on-finished/-/on-finished-2.4.1.tgz
-- SHA-512: a15973920dc4340842936cddbfb209c1dfd0503e33d91c51c2991c198f29b0255c09864dab8c189d55802c733e6ebb6e26378f5a2605fc2966b83afc0a1e7e92
-
-## once 1.4.0
-
-- License: ISC
-- Identity: pkg:npm/once@1.4.0
-- Source: https://registry.npmjs.org/once/-/once-1.4.0.tgz
-- SHA-512: 94d689808fb643951140191c7042874d038f697754c67659125413658d0c15402e684a9ed44f8dcaf81dcff688c8d8ba67d3333b976fd47f27e7cfc610ba77fb
-
-## open 11.0.0
+## node-addon-require-builtin-darwin-arm64 0.1.10
 
 - License: MIT
-- Identity: pkg:npm/open@11.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Identity: pkg:npm/node-addon-require-builtin-darwin-arm64@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-darwin-arm64/-/node-addon-require-builtin-darwin-arm64-0.1.10.tgz
+- SHA-512: 8a83f83c9393c1d0f09da9e4d556178636fe0c631b882cf6684c374d228e03dde064fe31f5a26d9e3e77a8b1b8e7d8487cc8f6b41517d9c5e36dcf7dfe18c779
 
-## openai 6.49.0
+## node-addon-require-builtin-darwin-x64 0.1.10
 
-- License: Apache-2.0
-- Identity: pkg:npm/openai@6.49.0
-- Source: https://registry.npmjs.org/openai/-/openai-6.49.0.tgz
-- SHA-512: 69809cd02e8bf3ae1e47a592608c101b25eb8b0fe7232671d0e6ef87338456e934ce8043a729e349bae2a27588eeaeb90791fc8c95f40d747db2713333a6df3e
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-darwin-x64@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-darwin-x64/-/node-addon-require-builtin-darwin-x64-0.1.10.tgz
+- SHA-512: d0d985846416e28a2a6793d4c2e7c501e008f300acf8fe435707504b99bb9d6770bf1ce1e6442501bc4dde2dc9121d6b38202098885aca80094b8b479cd2956c
+
+## node-addon-require-builtin-linux-arm64-gnu 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-linux-arm64-gnu@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-linux-arm64-gnu/-/node-addon-require-builtin-linux-arm64-gnu-0.1.10.tgz
+- SHA-512: d69e3f466b32dd1cbccdf327a70e922319a56cc5cef2cc8587188f2a03836f6f0e6dbecea6c44d267ace091227febf96501817e1dbd7569d80e8279e7afc4380
+
+## node-addon-require-builtin-linux-arm64-musl 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-linux-arm64-musl@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-linux-arm64-musl/-/node-addon-require-builtin-linux-arm64-musl-0.1.10.tgz
+- SHA-512: c06372446848a6d51170be7578cb70766ddce6a1e46a10ff80b88f77d889cdc47904fd24ae6673d7d6b236a2a34805b3d29aafb54448b55d5f1b2b6cc4b88886
+
+## node-addon-require-builtin-linux-x64-gnu 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-linux-x64-gnu@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-linux-x64-gnu/-/node-addon-require-builtin-linux-x64-gnu-0.1.10.tgz
+- SHA-512: e7a76381a4ddde01c901bb740acdba11925d1373a9f993803b4c91428754de772577d1b009d8d313d4d67888cf60d5d0636a5597c2beb157736d251a386c550e
+
+## node-addon-require-builtin-linux-x64-musl 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-linux-x64-musl@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-linux-x64-musl/-/node-addon-require-builtin-linux-x64-musl-0.1.10.tgz
+- SHA-512: 23d2404b4ce1b57ec2879186ae3e65cc04ba78775af2d1f23aff61f9305070e97ae63feace30f8988850727cbdcd2a6365e854ddb0c43cfd604fe70e5affa0fa
+
+## node-addon-require-builtin-win32-arm64-msvc 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-win32-arm64-msvc@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-win32-arm64-msvc/-/node-addon-require-builtin-win32-arm64-msvc-0.1.10.tgz
+- SHA-512: 29b0326ae0a2c3549d6dcdd8ff251c36b8df6dcd3c710edd8b35aa51d71fae4a3a1215f97d2e5893583fd835dce14fc3bc27cbf1284507093d9a41a96776437e
+
+## node-addon-require-builtin-win32-ia32-msvc 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-win32-ia32-msvc@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-win32-ia32-msvc/-/node-addon-require-builtin-win32-ia32-msvc-0.1.10.tgz
+- SHA-512: 0a1c081b41cb3bb1c79abf4dc1362f3fd8fcaa53a90be9291e61feaa0bb1741bbed0e30ad4351e9de24c2196c116f49e6edd49937b9d91a0b644dcd512de1156
+
+## node-addon-require-builtin-win32-x64-msvc 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin-win32-x64-msvc@0.1.10
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/node-addon-require-builtin-win32-x64-msvc/-/node-addon-require-builtin-win32-x64-msvc-0.1.10.tgz
+- SHA-512: 7352d3a218919cca6b6b97d3fb5ba5aef7e7616f4e8f2a55bb274f0c7199fac4a15241765a5951af7d85bf2a95069f2252bde8c607bcae1a8a9879bc5dca88b4
+
+## node-addon-require-builtin 0.1.10
+
+- License: MIT
+- Identity: pkg:npm/node-addon-require-builtin@0.1.10
+- Source: https://registry.npmjs.org/node-addon-require-builtin/-/node-addon-require-builtin-0.1.10.tgz
+- SHA-512: a1289ef679dae24effe0654668b7477878d9675e8a0793906b456743cbdf225f37734c7ab3066b980a8c8a1e915aaffdffb01d627bae317ae2427772983132c8
+
+## node-pty 1.2.0-beta.15
+
+- License: MIT
+- Identity: pkg:npm/node-pty@1.2.0-beta.15
+- Source: https://registry.npmjs.org/node-pty/-/node-pty-1.2.0-beta.15.tgz
+- SHA-512: bce452cc75e2e0e7e5ec77a6556a6eb9d2ea08f75a41be0b7e94425291391cfc61a78258b1c97ccd9c31875d69dbabf6c2f5b6e163309cc7cb8e144b8b1adfc4
 
 ## option 0.2.4
 
@@ -2398,34 +2548,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/parse-entities/-/parse-entities-4.0.2.tgz
 - SHA-512: 186d804185a82e02fcefb81020a7913c63b5c45f7e786d6e8c86f9b284b980fbcb435cb6a3c14bf74c3641635d7fd237eb5329a7bef6e9cfa58f7534a8ad6e1b
 
-## parse5 8.0.0
+## parse5 8.1.1
 
 - License: MIT
-- Identity: pkg:npm/parse5@8.0.0
-- Source: https://registry.npmjs.org/parse5/-/parse5-8.0.0.tgz
-- SHA-512: f66e26e464a05e32f8023ba62b3ab51607e9dd9f2bb2f8d135b9e45707eed88991a84e43d0b9d8d907c37a7d7c15263d0b9ef7614e57c526a97476536765a894
-
-## parseurl 1.3.3
-
-- License: MIT
-- Identity: pkg:npm/parseurl@1.3.3
-- Source: https://registry.npmjs.org/parseurl/-/parseurl-1.3.3.tgz
-- SHA-512: 0a2c9e3b1153fc96723799b4cfd3df5f0e1208127a4b2833d43a65d30aa39610c418604fd469ec51510bd29eb78681b57dc8f77c7ca75e2f4d60ee2758e2fea9
-
-## path-key 3.1.1
-
-- License: MIT
-- Identity: pkg:npm/path-key@3.1.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/path-key/-/path-key-3.1.1.tgz
-- SHA-512: a2399e374a9dfb2d23b3312da18e3caf43deab97703049089423aee90e5fe3595f92cc17b8ab58ae18284e92e7c887079b6e1486ac7ee53aa6d889d2c0b844e9
-
-## path-to-regexp 8.4.2
-
-- License: MIT
-- Identity: pkg:npm/path-to-regexp@8.4.2
-- Source: https://registry.npmjs.org/path-to-regexp/-/path-to-regexp-8.4.2.tgz
-- SHA-512: a9172e21d3faf4d3e6e2a6c008af9a0e8808e42043322d6329ed2bcb9ad2409cfc2552ec0bb8d5f17a622631912cba25dcdf91e6284661cacf2d39e8ea901d04
+- Identity: pkg:npm/parse5@8.1.1
+- Source: https://registry.npmjs.org/parse5/-/parse5-8.1.1.tgz
+- SHA-512: 11c47fe960dc53b6f6377bd04b12802c293d9571ad50c4315e2a34d3c38430113491abeeffb24b7c111e14fce2e379cca950d26c49f74022be04c09cf733bfff
 
 ## pdfjs-dist 6.3.289
 
@@ -2438,7 +2566,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 
 - License: MIT
 - Identity: pkg:npm/pend@1.2.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/pend/-/pend-1.2.0.tgz
 - SHA-512: 1776acbf8d94b97721773b7ec57a9f5b538695505efa6c5ada6a88d29839c801d93ef16663763a76b49ffc643503ce9681610df4ace1fd6ae029aea219c1d72e
 
@@ -2449,26 +2576,10 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/picocolors/-/picocolors-1.1.1.tgz
 - SHA-512: c5c787dac9e1b5be4cf658aa0ec984c39ea57b7efa993664117fe311bfd1c4d1727a036e97b78db250973fd1438ff2dcbb45fc284c8c71e3f69eda5a1eb0c454
 
-## pkce-challenge 5.0.1
-
-- License: MIT
-- Identity: pkg:npm/pkce-challenge@5.0.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/pkce-challenge/-/pkce-challenge-5.0.1.tgz
-- SHA-512: c10d1bfd6e05af4d6ab691e5a92aaca5c8f712106f8a6b1d8742a51e11fc1d166732c11ad1e6b67d350b397392f5c710af7a26f86706464e1efa2b2b65657ca9
-
-## playwright-core 1.65.2
-
-- License: Apache-2.0
-- Identity: pkg:npm/playwright-core@1.65.2
-- Source: https://registry.npmjs.org/playwright-core/-/playwright-core-1.65.2.tgz
-- SHA-512: 687bbd178e8cc7985af62881f952d931452d7b1dcf070e1a9bd307a6d734217689873fbee985ec1fde9e1324e1c02c0c90852207c4dd65cc17aa76f7c4a0f398
-
 ## pngjs 7.0.0
 
 - License: MIT
 - Identity: pkg:npm/pngjs@7.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/pngjs/-/pngjs-7.0.0.tgz
 - SHA-512: 2ca5aa589461b2dc98a3da46be0a2bfe2be4db0f787928c4dd1195bb32c696bdcd983f1b7fb45c606cded6635d10744fe9344feab32e0c7939b78e219d3472a3
 
@@ -2486,12 +2597,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/postcss/-/postcss-8.5.34.tgz
 - SHA-512: 3f54338f45d766331d6bbe02eea8959c11bdd1428d6f235400e7904415bc5fadd1b08315e7b81ebd1aa39e410b770b59fd2dbfb90164b09866c2e37cc5284b3f
 
-## powershell-utils 0.1.0
-
-- License: MIT
-- Identity: pkg:npm/powershell-utils@0.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## process-nextick-args 2.0.1
 
 - License: MIT
@@ -2499,58 +2604,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/process-nextick-args/-/process-nextick-args-2.0.1.tgz
 - SHA-512: de8b943a9421b60adb39ad7b27bfaec4e4e92136166863fbfc0868477f80fbfd5ef6c92bcde9468bf757cc4632bdbc6e6c417a5a7db2a6c7132a22891459f56a
 
-## progress 2.0.3
-
-- License: MIT
-- Identity: pkg:npm/progress@2.0.3
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## property-information 7.2.0
 
 - License: MIT
 - Identity: pkg:npm/property-information@7.2.0
 - Source: https://registry.npmjs.org/property-information/-/property-information-7.2.0.tgz
 - SHA-512: 200b73201eac52259a258ad7f6c9a9dd5e3aa4119b05e2c5446761db9920d77df855c0650fc1f384f78d216407f738469a8da2b487b6e441edf5d40fec6e619a
-
-## proxy-addr 2.0.8
-
-- License: MIT
-- Identity: pkg:npm/proxy-addr@2.0.8
-- Source: https://registry.npmjs.org/proxy-addr/-/proxy-addr-2.0.8.tgz
-- SHA-512: e679f1d321b2554718eadf519d6700456b704fd1750fc3bdaedd3c86d3ef9dde3d5b522066d98b921bbd59f333423d5c1718c720ee9ca279d43555b993b015c9
-
-## proxy-agent-negotiate 1.1.0
-
-- License: MIT
-- Identity: pkg:npm/proxy-agent-negotiate@1.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## proxy-from-env 2.1.0
-
-- License: MIT
-- Identity: pkg:npm/proxy-from-env@2.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## qs 6.16.1
-
-- License: BSD-3-Clause
-- Identity: pkg:npm/qs@6.16.1
-- Source: https://registry.npmjs.org/qs/-/qs-6.16.1.tgz
-- SHA-512: e4fc7a27badf1c1006521350ddeb3863370e741070d120dc56d4e126697845d9cac38b4ab367a903490f67e2bc5fe5a21e4b53f7744755c43fdf29b96930a0b6
-
-## range-parser 1.3.0
-
-- License: MIT
-- Identity: pkg:npm/range-parser@1.3.0
-- Source: https://registry.npmjs.org/range-parser/-/range-parser-1.3.0.tgz
-- SHA-512: 85e9369854293ee2381350412ab4ada3e054ddedf1e31b9aaec6e2c2bdfe95fee9e388eebc5315d171564003f7c54caa5c0e11ad72c8a1a49419b4add39e9933
-
-## raw-body 3.0.2
-
-- License: MIT
-- Identity: pkg:npm/raw-body@3.0.2
-- Source: https://registry.npmjs.org/raw-body/-/raw-body-3.0.2.tgz
-- SHA-512: 2b9cd08c3965c5691fed9e7125d574fc1d164cdab1eafc46ef4cc9138374901b382e8be6118589cd01b10bd6d2f5100abb76e0338d25adde73a0b275d8c43904
 
 ## react-dom 19.2.7
 
@@ -2579,12 +2638,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/readable-stream@2.3.8
 - Source: https://registry.npmjs.org/readable-stream/-/readable-stream-2.3.8.tgz
 - SHA-512: f29d00524e173838087b04a2d25f04a63b3e1159d688aecda03204194d07844efe67263c0f520c63ba1dbb9951ac55c683bd4bd79286f10acf9ae9b8e514ed74
-
-## readdirp 4.1.2
-
-- License: MIT
-- Identity: pkg:npm/readdirp@4.1.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## remark-gfm 4.0.1
 
@@ -2621,24 +2674,19 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/require-from-string/-/require-from-string-2.0.2.tgz
 - SHA-512: 5dfd2759ee91b1ece214cbbe029f5b8a251b9a996ae92f7fa7eef0ed85cffc904786b5030d48706bebc0372b9bbaa7d9593bde53ffc36151ac0c6ed128bfef13
 
-## retry 0.13.1
+## resolve.exports 2.0.4
 
 - License: MIT
-- Identity: pkg:npm/retry@0.13.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- Identity: pkg:npm/resolve.exports@2.0.4
+- Source: https://registry.npmjs.org/resolve.exports/-/resolve.exports-2.0.4.tgz
+- SHA-512: cdea6e18bd2e95ffa7b7e5da16b94a79a89325ec8f14f2cb63adbe9dcab5fd54c705db771ec7d7387eb4a6b899ead9d7428cdd19c0de205e495536a7bc871859
 
-## router 2.2.0
+## rrule 2.8.1
 
-- License: MIT
-- Identity: pkg:npm/router@2.2.0
-- Source: https://registry.npmjs.org/router/-/router-2.2.0.tgz
-- SHA-512: 9cb4eb50a9b653288beeb9616a9bbf665e3917036091919a0a965b2076a30d883094908eccb4a4f9c20f027b04a95f79e468c82c99ca6dd402d6754fcfe80061
-
-## run-applescript 7.1.0
-
-- License: MIT
-- Identity: pkg:npm/run-applescript@7.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- License: BSD-3-Clause
+- Identity: pkg:npm/rrule@2.8.1
+- Source: https://registry.npmjs.org/rrule/-/rrule-2.8.1.tgz
+- SHA-512: 84cddd1d204c79a2742ada7b5b7f01259eced733a068512c9f8d4f0e4fb21e812d7cb57e3e826df44f710256625a07ff8aa12a8a89cdd1e6c7159203029fa21b
 
 ## safe-buffer 5.1.2
 
@@ -2646,13 +2694,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/safe-buffer@5.1.2
 - Source: https://registry.npmjs.org/safe-buffer/-/safe-buffer-5.1.2.tgz
 - SHA-512: 19dd94641243917958ec66c9c5fb04f3f9ef2a45045351b7f1cd6c88de903fa6bd3d3f4c98707c1a7a6c71298c252a05f0b388aedf2e77fc0fb688f2b381bafa
-
-## safer-buffer 2.1.2
-
-- License: MIT
-- Identity: pkg:npm/safer-buffer@2.1.2
-- Source: https://registry.npmjs.org/safer-buffer/-/safer-buffer-2.1.2.tgz
-- SHA-512: 619a372bcd920fb462ca2d04d4440fa232f3ee4a5ea6749023d2323db1c78355d75debdbe5d248eeda72376003c467106c71bbbdcc911e4d1c6f0a9c42b894b6
 
 ## sax 1.6.0
 
@@ -2668,26 +2709,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/scheduler/-/scheduler-0.27.0.tgz
 - SHA-512: 78dbfe5ab55b2aed5fdef6d8253ff1b62179b320391cf20cb5ff48818fe72a0d2c5aacc0504bea63fc66ece71973fa9a7cbc7f88ef4580e99e480a78bf9b62fd
 
-## semver 7.7.4
+## semver 7.8.6
 
 - License: ISC
-- Identity: pkg:npm/semver@7.7.4
-- Source: https://registry.npmjs.org/semver/-/semver-7.7.4.tgz
-- SHA-512: bc5282d8812d427561a53efc875629f30cf0adff0233e33328c1c62597c1b738593727111675ec1e4e84e53c4892432c80d4bb99d5f700607bc7640cd9d8b894
-
-## send 1.2.1
-
-- License: MIT
-- Identity: pkg:npm/send@1.2.1
-- Source: https://registry.npmjs.org/send/-/send-1.2.1.tgz
-- SHA-512: d609d97fb0c572821c6a34e34f08f0b838f3bb3e0f3dc6364ad28f96c180435f981f6d08455ac169749699d8e8c1327abbc45cd353e860e1875df3f599871935
-
-## serve-static 2.2.1
-
-- License: MIT
-- Identity: pkg:npm/serve-static@2.2.1
-- Source: https://registry.npmjs.org/serve-static/-/serve-static-2.2.1.tgz
-- SHA-512: c515c19f4a4fa904d54220bcc3242b2acd8c3a55f6e334343ce19a8f492e96dbe8382b2d050339caf3a1015494c0e32342d4efb0f5a83421df3c6c1a6902614f
+- Identity: pkg:npm/semver@7.8.6
+- Source: https://registry.npmjs.org/semver/-/semver-7.8.6.tgz
+- SHA-512: f65a52494e0c972de6aedaeec0bb3578b2bafa0cdbcea78117044d8c88c4fbd2ee0e959d61cb6b4254377a3d489608bb8249e9b134673e82cff03a421ea1c827
 
 ## setimmediate 1.0.5
 
@@ -2696,80 +2723,60 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/setimmediate/-/setimmediate-1.0.5.tgz
 - SHA-512: 3004c9759a7cb0ba8397febc2df4266cff3328f2d0355e81219a0882bb1c14343e46cbcafc1c5e0d03a0cb128aa21d32ffc87706a5459c2a90fe077eade8885c
 
-## setprototypeof 1.2.0
+## sherpa-onnx-darwin-arm64 1.13.8
 
-- License: ISC
-- Identity: pkg:npm/setprototypeof@1.2.0
-- Source: https://registry.npmjs.org/setprototypeof/-/setprototypeof-1.2.0.tgz
-- SHA-512: 1392c35fb5aba7ce4a8a5e5b859bf8ea3f2339e6e82aae4932660cde05467461fcc45a4f59750cb0dae53830ab928c4c11e362fd7648c2e46f6385cdc18309a7
+- License: Apache-2.0
+- Identity: pkg:npm/sherpa-onnx-darwin-arm64@1.13.8
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/sherpa-onnx-darwin-arm64/-/sherpa-onnx-darwin-arm64-1.13.8.tgz
+- SHA-512: 14f36024c82759597f2a14532211b728bdc0e0e9badd19f860a5dcf7fb8763b4b32dcbea2c92dcfe1ed405627076e5efbfb2b5f2de4da711d1e978179f8b235b
 
-## shebang-command 2.0.0
+## sherpa-onnx-darwin-x64 1.13.8
 
-- License: MIT
-- Identity: pkg:npm/shebang-command@2.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/shebang-command/-/shebang-command-2.0.0.tgz
-- SHA-512: 907c6bdb366962d766acdd6a0e3aeb5ff675ad1d641bc0f1fa09292b51b87979af5ecc26704d614d6056614ce5ada630d7fc99a7a62e0d8efb62dbdb3747660c
+- License: Apache-2.0
+- Identity: pkg:npm/sherpa-onnx-darwin-x64@1.13.8
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/sherpa-onnx-darwin-x64/-/sherpa-onnx-darwin-x64-1.13.8.tgz
+- SHA-512: ec12d1a6333ac387fd5b8ebf9e6926abc9442946b285e6ef729b2509543ee90376b9179895910c0d9952a5732399efa1505acf7d1cfc3f750dabc7a9ff8775f6
 
-## shebang-regex 3.0.0
+## sherpa-onnx-linux-arm64 1.13.8
 
-- License: MIT
-- Identity: pkg:npm/shebang-regex@3.0.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/shebang-regex/-/shebang-regex-3.0.0.tgz
-- SHA-512: efef9d161b5cc77df9dee05aabc0c347836ec417ad0730bb6503a19934089c711de9b4ab5dd884cb30af1b4ed9e3851874b4a1594c97b7933fca1cfc7a471bd4
+- License: Apache-2.0
+- Identity: pkg:npm/sherpa-onnx-linux-arm64@1.13.8
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/sherpa-onnx-linux-arm64/-/sherpa-onnx-linux-arm64-1.13.8.tgz
+- SHA-512: 4e583b6bbd1bfd681edce17c2204c717d8e14950ac2f22902a1c1ce01b09e40f9d2ff4ab16d1818f3b87a785de2e18a2393eda7c2c57e4f7529ff0f873c2e7bb
 
-## side-channel-list 1.0.1
+## sherpa-onnx-linux-x64 1.13.8
 
-- License: MIT
-- Identity: pkg:npm/side-channel-list@1.0.1
-- Source: https://registry.npmjs.org/side-channel-list/-/side-channel-list-1.0.1.tgz
-- SHA-512: 9a39ffd1b8bfa145118dce5797b21a5a2fce24926e9aea0915025f0c3c8ee3afa1056b1f69533ae53047ab67a864187397d11c8713a28e991b442f12541414d3
+- License: Apache-2.0
+- Identity: pkg:npm/sherpa-onnx-linux-x64@1.13.8
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/sherpa-onnx-linux-x64/-/sherpa-onnx-linux-x64-1.13.8.tgz
+- SHA-512: ea99678636a0b127939ed0a09e56a0f3a8566ecfee644f42ae6b352e039bebcff59cab0842331df961b9d7d9be68fc13e93aec04e884333af1e35b7cb0be4be6
 
-## side-channel-map 1.0.1
+## sherpa-onnx-node 1.13.8
 
-- License: MIT
-- Identity: pkg:npm/side-channel-map@1.0.1
-- Source: https://registry.npmjs.org/side-channel-map/-/side-channel-map-1.0.1.tgz
-- SHA-512: 5428c235f80cb1bcb7b53768d369db8ed33f7b0adaea33c79a94e17a7913621f291bdb9c67fd4ff12a38bb814605e93f063a4e56c0c23282c0fe2b8128815744
+- License: Apache-2.0
+- Identity: pkg:npm/sherpa-onnx-node@1.13.8
+- Source: https://registry.npmjs.org/sherpa-onnx-node/-/sherpa-onnx-node-1.13.8.tgz
+- SHA-512: 32c0cc05d84b1536751b0bdc1924908674bb83f100f0e307e88632b0255438cee3f0872dcbd29173413a613d40e5f581b19c117ca39e87cf100bde5a46f4bc6a
 
-## side-channel-weakmap 1.0.2
+## sherpa-onnx-win-ia32 1.13.8
 
-- License: MIT
-- Identity: pkg:npm/side-channel-weakmap@1.0.2
-- Source: https://registry.npmjs.org/side-channel-weakmap/-/side-channel-weakmap-1.0.2.tgz
-- SHA-512: 58f4bf1ef1d04d89c78ac2e8f4c72a0473899361641cefed969be5772ae77a6e1a790a7885a8b7832b61b3083aa74d684a84e5e7cadca621408c5d9baf6024d8
+- License: Apache-2.0
+- Identity: pkg:npm/sherpa-onnx-win-ia32@1.13.8
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/sherpa-onnx-win-ia32/-/sherpa-onnx-win-ia32-1.13.8.tgz
+- SHA-512: 1f43a3967f617ef33ea715aa5b47278c1fd72bcfc93eae3f934216bb6269639678e7c337ceff970b71eefb09a8b770281ff2b5060b76de7fed4cab4f57dc7caa
 
-## side-channel 1.1.1
+## sherpa-onnx-win-x64 1.13.8
 
-- License: MIT
-- Identity: pkg:npm/side-channel@1.1.1
-- Source: https://registry.npmjs.org/side-channel/-/side-channel-1.1.1.tgz
-- SHA-512: eb1e9d2bacc97694f3178b1078d631c2dbc1cdfe848381ad95eb12f781cebd3b9d51ec8ad965c06887e60e0b32b2562b441785225b22e78018b05194ba19afad
-
-## signal-exit 4.1.0
-
-- License: ISC
-- Identity: pkg:npm/signal-exit@4.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## smart-buffer 4.2.0
-
-- License: MIT
-- Identity: pkg:npm/smart-buffer@4.2.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## socks-proxy-agent 10.1.0
-
-- License: MIT
-- Identity: pkg:npm/socks-proxy-agent@10.1.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## socks 2.8.9
-
-- License: MIT
-- Identity: pkg:npm/socks@2.8.9
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
+- License: Apache-2.0
+- Identity: pkg:npm/sherpa-onnx-win-x64@1.13.8
+- Metadata: Reviewed own manifest from lock-SRI-verified tarball
+- Source: https://registry.npmjs.org/sherpa-onnx-win-x64/-/sherpa-onnx-win-x64-1.13.8.tgz
+- SHA-512: a1917573d54f38ab4cc27f3705ba1ce574962feefa051a32077794b959c292704ac704942d953616889af551d6cd4fa7e08d76acfb0feb3e87f51a75843f68f2
 
 ## source-map-js 1.2.2
 
@@ -2777,18 +2784,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/source-map-js@1.2.2
 - Source: https://registry.npmjs.org/source-map-js/-/source-map-js-1.2.2.tgz
 - SHA-512: 2868fff18e37c77e5a6550edb7e27898ad61a0b18750b3187d290e0c93508cd0c2de85b53ea3e8c4cc28d292d4b1633f5041b338dfcdc5e1f2c047cd5cd3f757
-
-## source-map-support 0.5.21
-
-- License: MIT
-- Identity: pkg:npm/source-map-support@0.5.21
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
-## source-map 0.6.1
-
-- License: BSD-3-Clause
-- Identity: pkg:npm/source-map@0.6.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## space-separated-tokens 2.0.2
 
@@ -2804,13 +2799,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/sprintf-js/-/sprintf-js-1.0.3.tgz
 - SHA-512: 0fd70f824bcb955deddc8ccbd03d182ef180f40864e0f72f57051b3747521abd5a3f436bb780049d351bb86beab840b4980eb81aab757f38ab951b3989b5f1f2
 
-## statuses 2.0.2
-
-- License: MIT
-- Identity: pkg:npm/statuses@2.0.2
-- Source: https://registry.npmjs.org/statuses/-/statuses-2.0.2.tgz
-- SHA-512: 0ef132e795770c1eee927468fb888e193e5f3f5b2547cc10a2155d9278a064f32932cb5a289416870898040089137525da94e70138a18416274616501c606247
-
 ## string_decoder 1.1.1
 
 - License: MIT
@@ -2824,12 +2812,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/stringify-entities@4.0.4
 - Source: https://registry.npmjs.org/stringify-entities/-/stringify-entities-4.0.4.tgz
 - SHA-512: 2307c1a6d6ad94ef90089528d7d02abeb3cdaa554ca56f5810bd8b21563e469bf6aac8c21b16832cd460786b1058985f22d79bb8986c1922e36816cd490fa27a
-
-## strip-ansi 6.0.1
-
-- License: MIT
-- Identity: pkg:npm/strip-ansi@6.0.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## style-to-js 1.1.21
 
@@ -2845,25 +2827,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/style-to-object/-/style-to-object-1.0.14.tgz
 - SHA-512: 2c837bad42c8d2306c716418692b30a6dc9d7ab95aac592343eb7bf67cedcbcb5c20071e5689845652f31f954fe029acbfa32d2a1b3ba9a022c25729f8c81ac7
 
-## supports-color 7.2.0
-
-- License: MIT
-- Identity: pkg:npm/supports-color@7.2.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## tiny-typed-emitter 2.1.0
 
 - License: MIT
 - Identity: pkg:npm/tiny-typed-emitter@2.1.0
 - Source: https://registry.npmjs.org/tiny-typed-emitter/-/tiny-typed-emitter-2.1.0.tgz
 - SHA-512: a95b6f3317976d57a3d1c4162aa5524801e629910702fc5d17c1c4501156b6cf21fb1128e66fe51223da92ec99dc19c2063383f22db893334e88e2cb82c4b184
-
-## toidentifier 1.0.1
-
-- License: MIT
-- Identity: pkg:npm/toidentifier@1.0.1
-- Source: https://registry.npmjs.org/toidentifier/-/toidentifier-1.0.1.tgz
-- SHA-512: a39b123ca12483f0c840d987e37574fee7ab2eba7355e764521f2d18dbda797a5fa6ec2329e9e54a8c7fd8efc14e5654b447be246eece58844cfad3c3e500744
 
 ## trim-lines 3.0.1
 
@@ -2879,12 +2848,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/trough/-/trough-2.2.0.tgz
 - SHA-512: b663292b4d018d9894c95cafac12bb9277ab3609a0bdc57f28b572ba66bf482f9340dd7aec6acc45c880353cf4f7e937cd6f0bf2deb48d63b51a97e465d8d36b
 
-## type-is 2.1.0
+## tslib 2.8.1
 
-- License: MIT
-- Identity: pkg:npm/type-is@2.1.0
-- Source: https://registry.npmjs.org/type-is/-/type-is-2.1.0.tgz
-- SHA-512: 7da607c346a705b73f916177cc54c49f14853801945fd1856ce06d86f0dd2ec22512858e14eb52d3380289063022c90bf6219764bde40170fc3a86781a63004c
+- License: 0BSD
+- Identity: pkg:npm/tslib@2.8.1
+- Source: https://registry.npmjs.org/tslib/-/tslib-2.8.1.tgz
+- SHA-512: a0916ef781d06fe29576e49440bef09e99aa9df98bb0e03f9c087a6fa107d30084a0ad3f98f79753a737c0a0d5f373243ae1cf447b525ca294f7d2016b34bfdb
 
 ## underscore 1.13.8
 
@@ -2893,19 +2862,19 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/underscore/-/underscore-1.13.8.tgz
 - SHA-512: 0d7b43dd9b4443373b33c9b8717a2dc8747e1404b5f02eb86ac058639bea65ec5f62bc8d3670dcd365b884a837add42ea8e61ab358e4b1e5f4fa76578d35e7bd
 
-## undici-types 7.18.2
-
-- License: MIT
-- Identity: pkg:npm/undici-types@7.18.2
-- Source: https://registry.npmjs.org/undici-types/-/undici-types-7.18.2.tgz
-- SHA-512: 02cb82cdf7c61c9c9b49a46b9abe5e1ebf359b0254de48f0e8cfaea6b5af09788d78df52386c10dc99fc8dbf26dd9ea2cd58249e7d51d054c21003f642b2d8ff
-
 ## undici 7.30.2
 
 - License: MIT
 - Identity: pkg:npm/undici@7.30.2
 - Source: https://registry.npmjs.org/undici/-/undici-7.30.2.tgz
 - SHA-512: 98bc8f4271f053168cfeb89d7a82bff8a2fc0da0092d197868109f997e38e1a0922e721aa26a8f2ed3517b68dd09872c939c19cd7ac32100bc65e60d44063220
+
+## undici 8.12.4
+
+- License: MIT
+- Identity: pkg:npm/undici@8.12.4
+- Source: https://registry.npmjs.org/undici/-/undici-8.12.4.tgz
+- SHA-512: f0cc7eb8d28a111d9b03801db5e764a916f050220916bda725c91745ee72ac3ab378fab02cfed535c72d37cfd77660d26c5ee64be8c9288b3394bfaf6da9b554
 
 ## unified 11.0.5
 
@@ -2956,12 +2925,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/universalify/-/universalify-2.0.1.tgz
 - SHA-512: 829b4735082120d9dcfef4c6224d12385185357c3b255ae5454b42a2725196f6b0e83b97d303b925e928f6c5ab301861f8fb18019ee85c088e9dffd42a88328b
 
-## unpipe 1.0.0
+## use-sync-external-store 1.7.0
 
 - License: MIT
-- Identity: pkg:npm/unpipe@1.0.0
-- Source: https://registry.npmjs.org/unpipe/-/unpipe-1.0.0.tgz
-- SHA-512: a63cb66d8852b2e7f05a52b03dcfa5ddc37bfb0b8994aeaecf461d2443a54036e5ea3a3f6253e2e266fc6a0524542f0117b57c36ecdec8f36a464b00de1ced29
+- Identity: pkg:npm/use-sync-external-store@1.7.0
+- Source: https://registry.npmjs.org/use-sync-external-store/-/use-sync-external-store-1.7.0.tgz
+- SHA-512: e8bf847a280731085d6883cd20550ac1f5894b058543c8096c9d832ceb39b0321e813c11f5f471be7337b9c8872a3219845cfe280bf67a6856311bc398c718f0
 
 ## util-deprecate 1.0.2
 
@@ -2969,13 +2938,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Identity: pkg:npm/util-deprecate@1.0.2
 - Source: https://registry.npmjs.org/util-deprecate/-/util-deprecate-1.0.2.tgz
 - SHA-512: 10f0f9ab5b97c85c49a42acb9c27359c79eade039ae83641a1c008888d93692080ed5089d5424331a802cc891736c5187c3d5d68afff2d3110f318886eb1ed73
-
-## vary 1.1.2
-
-- License: MIT
-- Identity: pkg:npm/vary@1.1.2
-- Source: https://registry.npmjs.org/vary/-/vary-1.1.2.tgz
-- SHA-512: 04d19b58b7ddd1e50f69b8645d4566d23f2ebaf444c93879a2f45afddca8c3f06a01b649c82fb97d4f88cd03b39802b362a6110084a8461750af778867f3d7aa
 
 ## vfile-message 4.0.3
 
@@ -2991,39 +2953,12 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/vfile/-/vfile-6.0.3.tgz
 - SHA-512: 2b321b1fff6d5dab76bb7d237feb26330142b27a38c0755d366cc5c8bf93fcbdd41aaaa4e8929f56a3853991296521c00c7d64e3469be8d5085d9ab8db6a2fdd
 
-## which 2.0.2
-
-- License: ISC
-- Identity: pkg:npm/which@2.0.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/which/-/which-2.0.2.tgz
-- SHA-512: 04b2374e5d535b73ef97bd25df2ab763ae22f9ac29c17aac181616924a8cb676d782b303fb28fbae15b492e103c7325a6171a3116e6881aa4a34c10a34c8e26c
-
-## wrappy 1.0.2
-
-- License: ISC
-- Identity: pkg:npm/wrappy@1.0.2
-- Source: https://registry.npmjs.org/wrappy/-/wrappy-1.0.2.tgz
-- SHA-512: 9784a9fc346c7a8afdc0be84bd5dbe4ee427eb774c90f8d9feca7d5e48214c46d5f4a94f4b5c54b19deeeff2103b8c31b5c141e1b82940f45c477402bdeccf71
-
-## ws 8.21.0
-
-- License: MIT
-- Identity: pkg:npm/ws@8.21.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## ws 8.23.1
 
 - License: MIT
 - Identity: pkg:npm/ws@8.23.1
 - Source: https://registry.npmjs.org/ws/-/ws-8.23.1.tgz
 - SHA-512: d6bcd60d237434e8b7b69c201ec404c63591a0a506b630a427681945a691b738582dba0ccad388f698fd3d4ef20a0637edabaa75de0ec8ba1f6436e47ae6663c
-
-## wsl-utils 0.3.1
-
-- License: MIT
-- Identity: pkg:npm/wsl-utils@0.3.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 
 ## xmlbuilder 10.1.1
 
@@ -3036,7 +2971,6 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 
 - License: ISC
 - Identity: pkg:npm/yaml@2.9.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/yaml/-/yaml-2.9.0.tgz
 - SHA-512: d80be1357de66fccdde99cbb20d4ed4a9975175e475ba5a7aa3d2cad696428b729625fe03083098b2b86ab629e236605c543e376507edcb735d2c78c2ed2f870
 
@@ -3047,35 +2981,33 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - Source: https://registry.npmjs.org/yauzl/-/yauzl-2.10.0.tgz
 - SHA-512: a786bd23a5fa9eee888681a606a01c6c9cb59a50b88f6eef10f657f45e0be3fbd94f72f2ab5564147c3f57f3d4701f41ba8f831b7887913d31dd0c9ae7ccdcde
 
-## yauzl 3.4.0
-
-- License: MIT
-- Identity: pkg:npm/yauzl@3.4.0
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-
 ## yazl 3.3.1
 
 - License: MIT
 - Identity: pkg:npm/yazl@3.3.1
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/yazl/-/yazl-3.3.1.tgz
 - SHA-512: 05b1130d5586f9570c5257b7ee4e45aa9fffed20ce2b6ff5f93ed7f130fde8cdc3f46f232b954b51d4157558c68bc8a6ec51a46b35fb924e61914f17e0be419e
 
-## zod-to-json-schema 3.25.2
+## zod 4.6.6
 
-- License: ISC
-- Identity: pkg:npm/zod-to-json-schema@3.25.2
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
-- Source: https://registry.npmjs.org/zod-to-json-schema/-/zod-to-json-schema-3.25.2.tgz
-- SHA-512: 3bf3e07e7a53d712920de4184827d12391b2de13dff7598a543b982d41d924c883169b6f3f8d4c4a75a87e6f1d9c29b4db9e9935f64833b0d2cee48c0059e31c
+- License: MIT
+- Identity: pkg:npm/zod@4.6.6
+- Source: https://registry.npmjs.org/zod/-/zod-4.6.6.tgz
+- SHA-512: e149b34141797f1bdf7181e56e30667a353ec3e85b0e7585c78692f24071ee73c11dc3b64aa3dba401bcb276dd83e5ec7b8a5179f47df2182316020c088fd484
 
 ## zod 4.6.7
 
 - License: MIT
 - Identity: pkg:npm/zod@4.6.7
-- Bundled in: pkg:npm/playwright-core@1.65.2#lib/utilsBundle.js
 - Source: https://registry.npmjs.org/zod/-/zod-4.6.7.tgz
 - SHA-512: 83c5b60f6914e9af2e9ed734e777d7d6e5412b333bcaa0315bfdf3c24f37fba472176f9228eb95f9cd30043854c335753da19aa66647fab99c5333dffb7086c2
+
+## zustand 4.5.7
+
+- License: MIT
+- Identity: pkg:npm/zustand@4.5.7
+- Source: https://registry.npmjs.org/zustand/-/zustand-4.5.7.tgz
+- SHA-512: 087394cbb9aede56c3ea8e8b24b7e59698e4ce11d7481957f01f7ea8f75d52c21f785e52fd4679ab49260ac9d1a93d541c54197213450c3ccc6d0b2e7ac1d697
 
 ## zwitch 2.0.4
 
@@ -3085,3 +3017,285 @@ Generated deterministically from the frozen pnpm lockfile, reviewed vendored pac
 - SHA-512: 6d7138711fe455984a657fd18cf11f94768a56151597ce67a14defe9bf1aa5f404735c7803ecc1c6367894df0ba8677a599ddd97df29638a3bd7b5459a83e9f8
 
 FFmpeg is distributed as an independent executable resource. See `third-party/ffmpeg/NOTICE.md`, `GPL-3.0.txt`, and `SOURCE.md` in the application resources for its complete source offer and build provenance.
+
+## DeepSeek Harness and Cordis licenses
+
+DeepSeek contributions are licensed under MIT below.
+
+This package adapts patch parsing and text updates from OpenAI Codex
+rust-v0.158.0 (codex-rs/apply-patch/src/parser.rs, streaming_parser.rs,
+seek_sequence.rs, and file_update.rs), with text_file.rs as a reference
+for the line-ending representations. Test fixtures also draw from
+file_update_tests.rs and lib.rs in that directory.
+Copyright 2025 OpenAI. Those portions remain under Apache License 2.0 below.
+Modifications: pure TypeScript batch API, original-input line locations,
+serializable records, explicit rejection of environment-routing headers,
+and a filesystem-independent NormalizeToLf updater with structured failures.
+Selected parser and text tests are adapted from the same Apache-licensed sources.
+
+MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+1.  Definitions.
+
+    "License" shall mean the terms and conditions for use, reproduction,
+    and distribution as defined by Sections 1 through 9 of this document.
+
+    "Licensor" shall mean the copyright owner or entity authorized by
+    the copyright owner that is granting the License.
+
+    "Legal Entity" shall mean the union of the acting entity and all
+    other entities that control, are controlled by, or are under common
+    control with that entity. For the purposes of this definition,
+    "control" means (i) the power, direct or indirect, to cause the
+    direction or management of such entity, whether by contract or
+    otherwise, or (ii) ownership of fifty percent (50%) or more of the
+    outstanding shares, or (iii) beneficial ownership of such entity.
+
+    "You" (or "Your") shall mean an individual or Legal Entity
+    exercising permissions granted by this License.
+
+    "Source" form shall mean the preferred form for making modifications,
+    including but not limited to software source code, documentation
+    source, and configuration files.
+
+    "Object" form shall mean any form resulting from mechanical
+    transformation or translation of a Source form, including but
+    not limited to compiled object code, generated documentation,
+    and conversions to other media types.
+
+    "Work" shall mean the work of authorship, whether in Source or
+    Object form, made available under the License, as indicated by a
+    copyright notice that is included in or attached to the work
+    (an example is provided in the Appendix below).
+
+    "Derivative Works" shall mean any work, whether in Source or Object
+    form, that is based on (or derived from) the Work and for which the
+    editorial revisions, annotations, elaborations, or other modifications
+    represent, as a whole, an original work of authorship. For the purposes
+    of this License, Derivative Works shall not include works that remain
+    separable from, or merely link (or bind by name) to the interfaces of,
+    the Work and Derivative Works thereof.
+
+    "Contribution" shall mean any work of authorship, including
+    the original version of the Work and any modifications or additions
+    to that Work or Derivative Works thereof, that is intentionally
+    submitted to Licensor for inclusion in the Work by the copyright owner
+    or by an individual or Legal Entity authorized to submit on behalf of
+    the copyright owner. For the purposes of this definition, "submitted"
+    means any form of electronic, verbal, or written communication sent
+    to the Licensor or its representatives, including but not limited to
+    communication on electronic mailing lists, source code control systems,
+    and issue tracking systems that are managed by, or on behalf of, the
+    Licensor for the purpose of discussing and improving the Work, but
+    excluding communication that is conspicuously marked or otherwise
+    designated in writing by the copyright owner as "Not a Contribution."
+
+    "Contributor" shall mean Licensor and any individual or Legal Entity
+    on behalf of whom a Contribution has been received by Licensor and
+    subsequently incorporated within the Work.
+
+2.  Grant of Copyright License. Subject to the terms and conditions of
+    this License, each Contributor hereby grants to You a perpetual,
+    worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+    copyright license to reproduce, prepare Derivative Works of,
+    publicly display, publicly perform, sublicense, and distribute the
+    Work and such Derivative Works in Source or Object form.
+
+3.  Grant of Patent License. Subject to the terms and conditions of
+    this License, each Contributor hereby grants to You a perpetual,
+    worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+    (except as stated in this section) patent license to make, have made,
+    use, offer to sell, sell, import, and otherwise transfer the Work,
+    where such license applies only to those patent claims licensable
+    by such Contributor that are necessarily infringed by their
+    Contribution(s) alone or by combination of their Contribution(s)
+    with the Work to which such Contribution(s) was submitted. If You
+    institute patent litigation against any entity (including a
+    cross-claim or counterclaim in a lawsuit) alleging that the Work
+    or a Contribution incorporated within the Work constitutes direct
+    or contributory patent infringement, then any patent licenses
+    granted to You under this License for that Work shall terminate
+    as of the date such litigation is filed.
+
+4.  Redistribution. You may reproduce and distribute copies of the
+    Work or Derivative Works thereof in any medium, with or without
+    modifications, and in Source or Object form, provided that You
+    meet the following conditions:
+
+    (a) You must give any other recipients of the Work or
+    Derivative Works a copy of this License; and
+
+    (b) You must cause any modified files to carry prominent notices
+    stating that You changed the files; and
+
+    (c) You must retain, in the Source form of any Derivative Works
+    that You distribute, all copyright, patent, trademark, and
+    attribution notices from the Source form of the Work,
+    excluding those notices that do not pertain to any part of
+    the Derivative Works; and
+
+    (d) If the Work includes a "NOTICE" text file as part of its
+    distribution, then any Derivative Works that You distribute must
+    include a readable copy of the attribution notices contained
+    within such NOTICE file, excluding those notices that do not
+    pertain to any part of the Derivative Works, in at least one
+    of the following places: within a NOTICE text file distributed
+    as part of the Derivative Works; within the Source form or
+    documentation, if provided along with the Derivative Works; or,
+    within a display generated by the Derivative Works, if and
+    wherever such third-party notices normally appear. The contents
+    of the NOTICE file are for informational purposes only and
+    do not modify the License. You may add Your own attribution
+    notices within Derivative Works that You distribute, alongside
+    or as an addendum to the NOTICE text from the Work, provided
+    that such additional attribution notices cannot be construed
+    as modifying the License.
+
+    You may add Your own copyright statement to Your modifications and
+    may provide additional or different license terms and conditions
+    for use, reproduction, or distribution of Your modifications, or
+    for any such Derivative Works as a whole, provided Your use,
+    reproduction, and distribution of the Work otherwise complies with
+    the conditions stated in this License.
+
+5.  Submission of Contributions. Unless You explicitly state otherwise,
+    any Contribution intentionally submitted for inclusion in the Work
+    by You to the Licensor shall be under the terms and conditions of
+    this License, without any additional terms or conditions.
+    Notwithstanding the above, nothing herein shall supersede or modify
+    the terms of any separate license agreement you may have executed
+    with Licensor regarding such Contributions.
+
+6.  Trademarks. This License does not grant permission to use the trade
+    names, trademarks, service marks, or product names of the Licensor,
+    except as required for reasonable and customary use in describing the
+    origin of the Work and reproducing the content of the NOTICE file.
+
+7.  Disclaimer of Warranty. Unless required by applicable law or
+    agreed to in writing, Licensor provides the Work (and each
+    Contributor provides its Contributions) on an "AS IS" BASIS,
+    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+    implied, including, without limitation, any warranties or conditions
+    of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+    PARTICULAR PURPOSE. You are solely responsible for determining the
+    appropriateness of using or redistributing the Work and assume any
+    risks associated with Your exercise of permissions under this License.
+
+8.  Limitation of Liability. In no event and under no legal theory,
+    whether in tort (including negligence), contract, or otherwise,
+    unless required by applicable law (such as deliberate and grossly
+    negligent acts) or agreed to in writing, shall any Contributor be
+    liable to You for damages, including any direct, indirect, special,
+    incidental, or consequential damages of any character arising as a
+    result of this License or out of the use or inability to use the
+    Work (including but not limited to damages for loss of goodwill,
+    work stoppage, computer failure or malfunction, or any and all
+    other commercial damages or losses), even if such Contributor
+    has been advised of the possibility of such damages.
+
+9.  Accepting Warranty or Additional Liability. While redistributing
+    the Work or Derivative Works thereof, You may choose to offer,
+    and charge a fee for, acceptance of support, warranty, indemnity,
+    or other liability obligations and/or rights consistent with this
+    License. However, in accepting such obligations, You may act only
+    on Your own behalf and on Your sole responsibility, not on behalf
+    of any other Contributor, and only if You agree to indemnify,
+    defend, and hold each Contributor harmless for any liability
+    incurred by, or claims asserted against, such Contributor by reason
+    of your accepting any such warranty or additional liability.
+
+END OF TERMS AND CONDITIONS
+
+APPENDIX: How to apply the Apache License to your work.
+
+      To apply the Apache License to your work, attach the following
+      boilerplate notice, with the fields enclosed by brackets "[]"
+      replaced with your own identifying information. (Don't include
+      the brackets!)  The text should be enclosed in the appropriate
+      comment syntax for the file format. We also recommend that a
+      file or class name and description of purpose be included on the
+      same "printed page" as the copyright notice for easier
+      identification within third-party archives.
+
+Copyright 2025 OpenAI
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+       http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+MIT License
+
+Copyright (c) 2021-present Shigma
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+MIT License
+
+Copyright (c) 2026 DeepSeek
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

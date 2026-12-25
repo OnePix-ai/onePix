@@ -3,8 +3,9 @@ import type {
   WorkspaceFileScopeV1,
   WorkspaceGrantViewV1,
 } from "@onepix/contracts";
-import { updateWorkspacePathPermission, workspaceGrantPathPolicy, workspacePathAllows } from "@onepix/agent-contracts";
+import { workspaceGrantPathPolicy, workspacePathAllows } from "@onepix/agent-contracts";
 import type { WorkspacePathPermissionV1 } from "@onepix/agent-contracts";
+import { WorkspaceFileIcon } from "@onepix/dsh-integration/client";
 import { Eye, FileInput, FolderOpen, LoaderCircle, PanelRightClose } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -20,7 +21,7 @@ export interface WorkspaceFileContextPanelProps {
   readonly variant?: "files";
   readonly api: Pick<OnePixApi["project"],
     "listFiles" | "openFolder" | "previewFile" | "referenceFile" |
-    "referenceFileForAgent" | "captureFileForCreation" | "getWorkspaceGrant" | "updateWorkspaceGrant" | "onFilesChanged">;
+    "referenceFileForAgent" | "captureFileForCreation" | "getWorkspaceGrant" | "onFilesChanged">;
   readonly available: boolean;
   readonly taskSessionId?: string;
   readonly rootLabel?: string | undefined;
@@ -99,13 +100,14 @@ function FileContextPanel({
   );
   const [openFailed, setOpenFailed] = useState(false);
   const [grant, setGrant] = useState<WorkspaceGrantViewV1>();
-  const [grantBusy, setGrantBusy] = useState(false);
+  const [refresh, setRefresh] = useState(0);
+  const fileRevision = refresh ? JSON.stringify([refreshKey, refresh]) : refreshKey;
   const [grantFailed, setGrantFailed] = useState(false);
   const scopeIdentity = scope.kind === "global" ? "global" : `project:${scope.project_id}`;
   const grantEpoch = useRef(0);
   const actions = useProjectFileActions({
     api, available, node: selected, referenceTarget, scope,
-    revision: JSON.stringify([refreshKey, scopeRevision]),
+    revision: JSON.stringify([fileRevision, scopeRevision]),
     referenceAllowed:referenceTarget?.kind!=="creation"||!selected?true:grant
       ? !grant.revoked&&workspacePathAllows(workspaceGrantPathPolicy(grant),selected.relative_path,"read")
       : taskSessionId?false:workspacePathAllows(workspaceGrantPathPolicy({output_prefix:"onepix-output",writable_prefixes:[],path_permissions:draftPermissions?.rules??[]}),selected.relative_path,"read"),
@@ -113,7 +115,6 @@ function FileContextPanel({
   useEffect(() => {
     const epoch = ++grantEpoch.current;
     setGrant(undefined);
-    setGrantBusy(false);
     setGrantFailed(false);
     if (available && taskSessionId && api.getWorkspaceGrant) {
       void api.getWorkspaceGrant(taskSessionId).then(value => {
@@ -121,28 +122,7 @@ function FileContextPanel({
       }, () => { if (grantEpoch.current === epoch) setGrantFailed(true); });
     }
     return () => { ++grantEpoch.current; };
-  }, [api, available, taskSessionId, scopeIdentity]);
-  const updateGrant = async (path: string, dimension: "read" | "write", allowed: boolean): Promise<void> => {
-    if (!grant || !taskSessionId || !api.updateWorkspaceGrant) return;
-    const epoch = grantEpoch.current;
-    const current = (): boolean => grantEpoch.current === epoch;
-    setGrantBusy(true);
-    setGrantFailed(false);
-    try {
-      const rules = updateWorkspacePathPermission(grant.path_permissions ?? [], path, dimension, allowed);
-      const updated = await api.updateWorkspaceGrant(taskSessionId, grant.revision, grant.writable_prefixes, grant.revoked, grant.source_read_revoked, rules);
-      if (current()) setGrant(updated);
-    } catch {
-      if (!current()) return;
-      setGrantFailed(true);
-      if (api.getWorkspaceGrant) {
-        try {
-          const latest = await api.getWorkspaceGrant(taskSessionId);
-          if (current()) setGrant(latest);
-        } catch { if (current()) setGrant(undefined); }
-      }
-    } finally { if (current()) setGrantBusy(false); }
-  };
+  }, [api, available, taskSessionId, scopeIdentity, fileRevision]);
   useEffect(() => {
     setSelected(initialSelection);
     setOpenFailed(false);
@@ -153,8 +133,10 @@ function FileContextPanel({
 
   return (
     <section aria-labelledby="workspace-file-panel-title" className="workspace-file-panel">
-      <header className="context-panel-heading">
-        <h2 id="workspace-file-panel-title">{title}</h2>
+      <header className="context-panel-heading" data-window-drag="">
+        <h2 id="workspace-file-panel-title" title={title}>
+          <WorkspaceFileIcon path={title} expanded /><span>{title}</span>
+        </h2>
         <div className="context-panel-actions">
           <button
             aria-label={t("workspace.files.preview")}
@@ -214,20 +196,17 @@ function FileContextPanel({
             onSelect={setSelected}
             onSelectRoot={referenceTarget?.kind==="creation"?()=>setSelected(workspaceRootFileSelection(rootLabel??t(scope.kind==="project"?"workspace.files.projectRoot":"workspace.files.globalRoot"))):undefined}
             onInvalidate={() => setSelected(undefined)}
-            refreshKey={refreshKey}
+            onRefresh={() => {
+              setSelected(undefined);
+              setOpenFailed(false);
+              setRefresh(value => value + 1);
+            }}
+            refreshKey={fileRevision}
             reveal={reveal}
             scope={scope}
             scopeRevision={scopeRevision}
             selectedNodeId={selected?.node_id}
             rootLabel={rootLabel}
-            permissions={grant && api.updateWorkspaceGrant ? {
-              policy: workspaceGrantPathPolicy(grant),
-              busy: grantBusy, onChange: (path, dimension, allowed) => { void updateGrant(path, dimension, allowed); },
-            } : !taskSessionId && draftPermissions ? {
-              policy: workspaceGrantPathPolicy({output_prefix:"onepix-output",writable_prefixes:[],path_permissions:draftPermissions.rules}),
-              busy: draftPermissions.disabled === true,
-              onChange: (path,dimension,allowed) => draftPermissions.onChange(updateWorkspacePathPermission(draftPermissions.rules,path,dimension,allowed)),
-            } : undefined}
           />
           {actions.referenceFailed ? <p className="inline-error" role="alert">{t("workspace.files.referenceFailed")}</p> : null}
         </>

@@ -1,9 +1,9 @@
 import {z} from "zod";
 import {assetVersionRefSchema,projectIdSchema,resourceScopeSchema} from "@onepix/domain";
-import {materialOperationIdSchema,materialImportHandleSchema,materialActionSchema,materialValueSchema} from "@onepix/application";
+import {materialOperationIdSchema,materialImportHandleSchema,materialActionSchema,materialValueSchema} from "@onepix/application/material-contracts";
 import {projectFilePreviewSchema} from "./project.js";
 export {materialActionSchema,materialValueSchema};
-export type {MaterialActionV1,MaterialValueV1,MaterialRowV1,MaterialQueryV1} from "@onepix/application";
+export type {MaterialActionV1,MaterialValueV1,MaterialRowV1,MaterialQueryV1} from "@onepix/application/material-contracts";
 export const materialFileRequestSchema=z.discriminatedUnion("kind",[
  z.object({kind:z.literal("list_scopes")}).strict(),
  z.object({kind:z.literal("pick_import"),scope:resourceScopeSchema,operation_id:materialOperationIdSchema}).strict(),

@@ -677,3 +677,16 @@ describe("createMainWindow", () => {
     expect(listenerFailure.listenerDisposals).toBe(2);
   });
 });
+
+it("allows audio-only capture from the trusted main frame, never camera, subframes or a remote site", () => {
+  const session=new FakeSession(), dispose=installSessionPolicy(session);
+  const details={isMainFrame:true,requestingUrl:trustedAppUrl,mediaType:"audio",mediaTypes:["audio"]};
+  expect(session.permissionCheckHandler?.({},"media",trustedAppOrigin,details)).toBe(true);
+  expect(session.permissionCheckHandler?.({},"media","https://other.test",details)).toBe(false);
+  const decisions:boolean[]=[];
+  for (const overrides of [{},{mediaTypes:["audio","video"]},{mediaTypes:[]},{isMainFrame:false},{requestingUrl:"https://other.test/"}]) {
+    session.permissionRequestHandler?.({},"media",value=>decisions.push(value),{...details,...overrides});
+  }
+  expect(decisions).toEqual([true,false,false,false,false]);
+  dispose();
+});

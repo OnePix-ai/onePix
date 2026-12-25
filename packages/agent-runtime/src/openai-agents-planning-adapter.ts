@@ -1,11 +1,7 @@
 import {motionGuidance, shortDramaDialogueGuidance, standardDirectVideoGuidance} from "./video-route-guidance.js";
 import {planningContextMetrics,namespaceExecutionSchema,type AgentPlanningContextMetrics} from "./planning-context-budget.js";
 import {productionIdSchema,productionRevisionRefSchema,seriesProductionPipelineStages,shortDramaPipelineStages,assetPreparationPipelineStages,sha256Schema,templateBundleRefSchema} from "@onepix/domain";
-import {
-  Agent,
-  Runner,
-  type JsonSchemaDefinition,
-} from "@openai/agents";
+import type { JsonSchemaDefinition } from "./model-bridge.js";
 import {
   agentCapabilityModelIdSchema,
   agentContextV2Schema,
@@ -1057,11 +1053,6 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
       const compactOutputType = compactSchema
         ? buildCandidateOutputSchema(executionKind, compactSchema, hostBoundInputFields, episodeTemplate !== undefined) : undefined;
       const instructions = buildPlanningInstructions(request, context, executionKind, seriesRetainedRetry);
-      const runner = new Runner({
-        modelProvider: this.#config.model_provider,
-        traceIncludeSensitiveData: false,
-        tracingDisabled: true,
-      });
       const maxAttempts = managedRequested ? 1 : 3;
       const feedback = options.planning_feedback === undefined ? undefined : agentPlanningFeedbackV1Schema.parse(options.planning_feedback);
       let inputRepair = retainedInputRepair(options, executionKind, executionSchema);
@@ -1111,10 +1102,8 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
           if(!compact?.fits||!compactOutputType)throw new AgentPlanningFailure({code:"invalid_request",diagnostic:{schema_version:1,stage:"model_planning",reason:"prompt_too_large"},retryable:false});
           outputType=compactOutputType;
         }
-        const agent=new Agent({handoffs:[],inputGuardrails:[],instructions,mcpServers:[],model,modelSettings:{parallelToolCalls:false,store:false,temperature:0,toolChoice:"none"},name:"onePix planning adapter",outputGuardrails:[],outputType,tools:[]});
-        const result = await runner.run(agent, input, {
-          maxTurns: 1,
-          signal: options.signal,
+        const result = await model.generateObject({
+          systemInstructions:instructions, input, outputType, signal:options.signal,
         }).catch((error: unknown) => {
           outputCapture.consume();
           if (options.signal.aborted) throw abortError();
@@ -1130,7 +1119,7 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
             }
           }
           // A decode failure proves a response was received. Submission/network
-          // uncertainty and arbitrary SDK errors cannot authorize another call.
+          // uncertainty and arbitrary transport errors cannot authorize another call.
           if (!(error instanceof ProviderOperationError) ||
               error.failure.code !== "OUTPUT_INVALID" || error.failure.phase !== "decode") throw error;
           usage = { ...usage, requests: usage.requests + 1 };
@@ -1146,10 +1135,10 @@ export class OpenAiAgentsPlanningAdapter implements AgentRuntimePort {
         receivedOutputInvalid = false;
         receivedOutputDiagnostic = outputCapture.consume();
         usage = {
-          inputTokens: usage.inputTokens + result.state.usage.inputTokens,
-          outputTokens: usage.outputTokens + result.state.usage.outputTokens,
-          requests: usage.requests + result.state.usage.requests,
-          totalTokens: usage.totalTokens + result.state.usage.totalTokens,
+          inputTokens: usage.inputTokens + result.usage.inputTokens,
+          outputTokens: usage.outputTokens + result.usage.outputTokens,
+          requests: usage.requests + result.usage.requests,
+          totalTokens: usage.totalTokens + result.usage.totalTokens,
         };
         if (options.signal.aborted) throw abortError();
         const snapshot = snapshotAgentPlanProposal(result.finalOutput);

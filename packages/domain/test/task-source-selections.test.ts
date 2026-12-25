@@ -12,3 +12,12 @@ test("preserves old unresolved selections losslessly without treating names as r
  expect(taskAgentCompositionSchema.parse(old)).toEqual(old);
  expect(taskAgentCompositionSchema.safeParse({...current,source_selections:{knowledge:old.context_documents,skills:[]}}).success).toBe(false);
 });
+
+test("session permissions survive UI / CLI composition updates without introducing an unrestricted default", () => {
+ const data = {...current,schema_version:3};
+ for (const permission_mode of ["read-only", "workspace-write", "auto", "full-access"]) {
+   expect(taskAgentCompositionSchema.parse({...data,permission_mode})).toEqual({...data,permission_mode});
+ }
+ expect(taskAgentCompositionSchema.parse(data)).toEqual(data);
+ expect(taskAgentCompositionSchema.safeParse({...data,permission_mode:"anything"}).success).toBe(false);
+});

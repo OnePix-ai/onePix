@@ -11,7 +11,7 @@ import {createRequire} from "node:module";
 import {join,resolve} from "node:path";
 import {promisify} from "node:util";
 import {_electron,expect,test} from "@playwright/test";
-import {build} from "vite";
+import { buildDocumentRuntime } from "../../apps/desktop/src/build/document-runtime.js";
 import {bundleElectronFixture} from "../support/electron-fixture-launch.js";
 import {onePixElectronArgs} from "../e2e/support/onepix-electron-launch.js";
 const root=resolve("."),electron=createRequire(import.meta.url)("electron") as string,launch=promisify(execFile);
@@ -112,9 +112,7 @@ test("existing product App explicit takeover and three editing rounds with real 
    if (!resumeReorder && !resumeQuick) {
    if(entryDetail.kind==="manual")await page.getByRole("button",{name:/^(?:对话编辑|Edit in conversation)$/}).click();
    else {expect(entryDetail.kind).toBe("agent");await expect(page.locator(".task-session-conversation")).toBeVisible({timeout:30000});}
-   await page.getByRole("combobox",{name:"创作方式",exact:true}).selectOption("interactive");
-   await page.getByRole("checkbox",{name:"研究探索",exact:true}).uncheck();
-   const initialMessage="保留原素材和音轨，修改字幕与镜头顺序",initialReply=`本地模型第 ${model.calls.length+1} 次回复：保留当前素材与音轨`;
+   const initialMessage="分阶段审阅，不要联网，保留原素材和音轨，修改字幕与镜头顺序",initialReply=`本地模型第 ${model.calls.length+1} 次回复：保留当前素材与音轨`;
    let initialOperationId:string|undefined;
    await page.locator("#task-session-message").fill(initialMessage);
    if(process.env.ONEPIX_LIVE_STAGE_RETRY_REQUEST){
@@ -257,7 +255,7 @@ test("existing product App explicit takeover and three editing rounds with real 
     await page.screenshot({ path: info.outputPath("direct-narrow-editor.png"), fullPage: true });
    }
    await page.getByLabel("选区修改意见",{exact:true}).fill("第三轮：保留旁白，微调画面");await page.getByRole("button",{name:"将选区意见带入对话",exact:true}).click();
-   await expect(page.locator("#task-session-message")).toHaveValue(/第三轮/);
+   await expect(page.locator("#task-session-message")).toContainText(/第三轮/);
    // The explicit feedback keeps final review open until the new immutable preview exists.
    model.compose();
    await page.locator("#task-session-message").fill("按本轮字幕和镜头顺序修改合成新预览，保留原素材与音轨");
@@ -326,19 +324,6 @@ async function buildHarness(main: string, host: string): Promise<void> {
       entryPath: join(root, "tests/visual/fixtures/live-stage-media-main.ts"),
       outputPath: main,
     }),
-    build({
-      configFile: false, logLevel: "silent", base: "./",
-      root: join(root, "apps/desktop/src/render-window"),
-      build: {
-        outDir: host, emptyOutDir: true, assetsDir: ".", cssCodeSplit: false,
-        rollupOptions: {
-          input: join(root, "apps/desktop/src/render-window/index.html"),
-          output: {
-            entryFileNames: "host.js", chunkFileNames: "[name].js",
-            assetFileNames: (asset) => asset.names.some((name) => name.endsWith(".css")) ? "host.css" : "[name][extname]",
-          },
-        },
-      },
-    }),
+    buildDocumentRuntime(host),
   ]);
 }

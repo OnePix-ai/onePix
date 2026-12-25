@@ -246,7 +246,7 @@ export function BatchCreateForm({
           defaultSelection={capabilityCatalog.defaults.text}
           disabled={controlsDisabled || capabilityCatalogLoading}
           entries={capabilityCatalog.entries}
-          label={`${t("tasks.batch.topics")} provider`}
+          label={t("tasks.batch.topicsProvider")}
           onChange={setTextSelection}
           value={textSelection}
         />

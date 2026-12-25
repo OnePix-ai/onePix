@@ -33,6 +33,11 @@ export interface PlanningResearchDecisionPort {
   ): Promise<PlanningWorkerDecisionV1>;
 }
 
+type ResearchSteps = AsyncGenerator<PlanningResearchTurnV1, PlanningResearchResultV1, PlanningWorkerDecisionV1>;
+export type ResearchDriver = (
+  steps: ResearchSteps, decisions: PlanningResearchDecisionPort, signal: AbortSignal,
+) => Promise<PlanningResearchResultV1>;
+
 export interface PlanningResearchArtifactVerifierPort {
   verify(
     artifact: PlanningArtifactCandidateV1,
@@ -94,8 +99,16 @@ export class ManagedPlanningResearchRunner {
   async run(
     rawRequest: PlanningResearchRunRequestV1,
     options: { readonly signal: AbortSignal },
+    drive?: ResearchDriver,
   ): Promise<PlanningResearchResultV1> {
-    const request = runRequestSchema.parse(rawRequest);
+    const flow = this.steps(runRequestSchema.parse(rawRequest), options);
+    if (drive) return drive(flow, this.#dependencies.decisions, options.signal);
+    let current = await flow.next();
+    while (!current.done) current = await flow.next(await this.#dependencies.decisions.decide(current.value, options));
+    return current.value;
+  }
+
+  private async *steps(request: PlanningResearchRunRequestV1, options: { readonly signal: AbortSignal }): ResearchSteps {
     options.signal.throwIfAborted();
     const observations = [];
     const artifacts: PlanningArtifactCandidateV1[] = [];
@@ -117,9 +130,7 @@ export class ManagedPlanningResearchRunner {
         task_id: request.task.id,
         turn: turnNumber,
       });
-      const decision = planningWorkerDecisionSchema.parse(
-        await this.#dependencies.decisions.decide(turn, options),
-      );
+      const decision = planningWorkerDecisionSchema.parse(yield turn);
       options.signal.throwIfAborted();
 
       if (decision.type === "command") {

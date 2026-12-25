@@ -4,7 +4,9 @@ import { useId, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { AssistantMarkdown } from "../tasks/AssistantMarkdown.js";
 import type { FilePreviewRequest } from "./useProjectFileActions.js";
+import { StaticHtmlPreview } from "./StaticHtmlPreview.js";
 
 interface ProjectFilePreviewProps {
   readonly label: string;
@@ -83,6 +85,15 @@ export function ProjectFilePreview({ label, request, onClose, onRetry }: Project
           </div>
         ) : failed ? (
           <div className="file-panel-error" role="alert"><span>{t("workspace.files.previewFailed")}</span>{retry}</div>
+        ) : preview?.kind === "html" ? (
+          <StaticHtmlPreview
+            html={preview.html}
+            label={label}
+            onClose={onClose}
+            onError={() => setFailedGeneration(request.generation)}
+          />
+        ) : preview?.kind === "text" && /\.(?:md|markdown)$/iu.test(preview.label) ? (
+          <MarkdownFilePreview key={request.generation} text={preview.text} />
         ) : preview?.kind === "text" ? (
           <>
             {preview.asset_summary ? <div className="file-preview-state" aria-label={t("assets.file.summary")}>
@@ -106,4 +117,24 @@ export function ProjectFilePreview({ label, request, onClose, onRetry }: Project
       </div>
     </dialog>, document.body,
   );
+}
+
+function MarkdownFilePreview({ text }: { readonly text: string }): React.JSX.Element {
+  const { t } = useI18n();
+  const [source, setSource] = useState(false);
+  return <>
+    <div className="segmented-choice project-markdown-modes" role="group" aria-label={t("workspace.files.markdownDisplay")}>
+      <button type="button" aria-pressed={!source} onClick={() => setSource(false)}>
+        {t("workspace.files.markdownPreview")}
+      </button>
+      <button type="button" aria-pressed={source} onClick={() => setSource(true)}>
+        {t("workspace.files.markdownSource")}
+      </button>
+    </div>
+    {source ? (
+      <pre className="project-file-text-preview project-markdown-source">{text}</pre>
+    ) : (
+      <article className="project-markdown-document"><AssistantMarkdown>{text}</AssistantMarkdown></article>
+    )}
+  </>;
 }

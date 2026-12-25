@@ -47,7 +47,7 @@ import { creationAdmissionAuthorization, creationAdmissionIdentity, creationJour
 import type { PlanningGenerateOrigin } from "../resources/planning-guidance.js";
 import type { DesktopCreationEntry } from "./creation-entry.js";
 import type { TaskSessionPlannerPort } from "./service.js";
-import { CreationConversationReader, currentCreationPlanningReply } from "./creation-conversation.js";
+import { CreationConversationReader, createConversationProjection, currentCreationPlanningReply } from "./creation-conversation.js";
 import { seriesIterationPlanningFacts } from "../series/iteration-baseline.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "../project-output-publisher.js";
 import { taskIdSchema } from "@onepix/domain";
@@ -283,6 +283,7 @@ export interface CreationTaskSessionServiceDependencies {
 /** Existing desktop task channels are projections and typed intents for the shared work owner. */
 export class CreationTaskSessionService {
   readonly #listeners = new Set<(event: ipc.TaskSessionSubscriptionEventV1) => void>();
+  #stopProgress: (() => void) | undefined;
   readonly #sequences = new Map<string, number>();
   readonly #publishedCompletions = new Map<string, string>();
   readonly #continuations = new Map<TaskSessionId, Promise<unknown>>();
@@ -312,7 +313,48 @@ export class CreationTaskSessionService {
   stopAutomaticRecovery():void {this.#automaticRecovery.abort(Error("host_shutdown"));}
   subscribe(listener: (event: ipc.TaskSessionSubscriptionEventV1) => void) {
     this.#listeners.add(listener);
-    return () => this.#listeners.delete(listener);
+    if (!this.#stopProgress) {
+      const projections = new Map<string,ReturnType<typeof createConversationProjection>>();
+      this.#stopProgress = this.dependencies.entry.journal.subscribeCommitted?.(event => {
+        const id = event.task_session_id, type = event.payload.type;
+        // Keep tool arguments and model bodies inside the utility process.
+        // Only committed public cards and published replies leave this process.
+        if (!type.startsWith("model.") && !type.startsWith("action.") &&
+            !type.startsWith("phase.feedback.") && !type.startsWith("context.compaction.") &&
+            !type.startsWith("continuation.") && type !== "assistant.response") return;
+        const project = projections.get(id) ?? createConversationProjection("live");
+        projections.delete(id);
+        if (type !== "continuation.finish" && type !== "continuation.cancel" && type !== "continuation.yield") {
+          projections.set(id,project);
+          if (projections.size > 64) projections.delete(projections.keys().next().value!);
+        }
+        const row = project(event,true);
+        if (!row) return;
+        const {payload}=row;
+        if (payload.type !== "creation.stage" && payload.type !== "assistant.reply") return;
+        // Planning authority, previews and real rolling summaries belong to
+        // the full snapshot. Only display text can arrive between tool calls.
+        const progress = payload.type === "assistant.reply" ? {...row,payload:{
+          type:"assistant.reply",decision:"continue",message:payload.message,
+          rolling_summary:payload.message,rolling_summary_revision:payload.rolling_summary_revision,
+        }} : row;
+        const sequence = (this.#sequences.get(id) ?? -1) + 1;
+        const change = ipc.taskSessionSubscriptionEventSchema.parse({
+          schema_version:1,task_session_id:id,timestamp:event.timestamp,sequence,progress,
+        });
+        this.#sequences.set(id,sequence);
+        for (const observe of this.#listeners) {
+          try { observe(change); } catch { /* A closed window cannot interrupt production. */ }
+        }
+      });
+    }
+    return () => {
+      this.#listeners.delete(listener);
+      if (!this.#listeners.size) {
+        this.#stopProgress?.();
+        this.#stopProgress = undefined;
+      }
+    };
   }
   private async required(id: TaskSessionId) {
     const result = await this.dependencies.metadata.get(id);
@@ -2187,16 +2229,18 @@ export class CreationTaskSessionService {
     const admission=await entry.admissions.get(run.origin.operation_id);
     if(admission?.task_session_id!==id||admission.task_id!==task||admission.operation_id!==run.origin.operation_id)return;
     if(composition){
-      const source=admission.source,op=state.operations.at(-1),policy=state.session.execution_policy;
+      // A local edit may be dispatched directly from the brief. Its stage
+      // belongs to the authoring session, not to the post-production pipeline.
+      const source=admission.source,op=state.operations.at(-1),policy=state.session.execution_policy,stage=state.session.current_stage;
       if(source.kind!=="stage"||"kind" in admission.request||!entry.dependencies.kernel.resume||
         admission.provider_snapshot||admission.batch_parent||admission.batch_budget_owner||admission.series_parent||
         admission.request.pipeline_id!==run.pipeline_id||admission.request.pipeline_version!==run.pipeline_version||
         admission.identity_digest!==intentDigest(creationAdmissionIdentity(admission))||admission.input_digest!==intentDigest(admission.request)||
         admission.scope!==state.session.scope||admission.scope!==taskOwnershipScope(metadata).kind||admission.project_id!==state.session.project_id||admission.project_id!==metadata.project_id||
         intentDigest(admission.document)!==intentDigest(state.document)||intentDigest(source.execution_policy)!==intentDigest(policy)||
-        state.session.phase!=="working"||state.session.current_stage!=="final"||state.session.pending_review||state.pipeline_stage_review||
+        state.session.phase!=="working"||state.session.pending_review||state.pipeline_stage_review||
         metadata.kind!=="agent"||metadata.current_planning_operation_id||
-        op?.id!==admission.operation_id||op.capability!=="creation.compose"||op.stage!=="final"||op.provider_id!=="desktop_pipeline"||op.provider_receipt!==task||
+        op?.id!==admission.operation_id||op.capability!=="creation.compose"||op.stage!==stage||op.provider_id!=="desktop_pipeline"||op.provider_receipt!==task||
         !op.dispatched_at||op.cancel_requested_at||op.late_outcome||op.provider_calls?.length||!["unknown","running"].includes(op.status)||
         op.outcome?.status!==op.status||op.outcome.provider_receipt!==task||op.input_revision!==admission.input_revision||op.document_revision!==documentRevision||
         op.input_digest!==admission.input_digest||op.admission_digest!==admission.identity_digest||op.command_input_digest!==source.command_input_digest||
@@ -2211,11 +2255,11 @@ export class CreationTaskSessionService {
       const head=(await entry.journal.readHead(id))?.continuation;
       if(head?.status!=="active"||head.continuation_id!==source.continuation_id||head.conversation||head.phase_feedback||
         head.active_action?.event_id!==source.action_event_id||head.active_action.operation_id!==op.id||head.active_action.decision_event_id!==source.decision_event_id||
-        head.active_action.document_revision!==documentRevision||head.active_action.stage!=="final")return;
+        head.active_action.document_revision!==documentRevision||head.active_action.stage!==stage)return;
       const events=await this.events(id);
       const action=events.find(event=>event.event_id===source.action_event_id),decision=events.find(event=>event.event_id===source.decision_event_id);
-      if(action?.payload.type!=="action.intent"||intentDigest(action)!==source.action_digest||
-        decision?.payload.type!=="model.decision"||intentDigest(decision)!==source.decision_digest||
+      if(action?.payload.type!=="action.intent"||action.stage!==stage||action.document_revision!==documentRevision||intentDigest(action)!==source.action_digest||
+        decision?.payload.type!=="model.decision"||decision.stage!==stage||decision.document_revision!==documentRevision||intentDigest(decision)!==source.decision_digest||
         decision.payload.decision.type!=="command"||decision.payload.decision.tool.id!=="creation.compose"||decision.payload.decision.tool.version!=="1.0.0"||
         intentDigest(decision.payload.decision.input)!==source.command_input_digest||
         events.some(event=>event.sequence>action.sequence&&(event.payload.type==="user.message"||event.payload.type==="control.notice")))return;

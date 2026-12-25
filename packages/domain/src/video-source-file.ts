@@ -3,7 +3,7 @@ import { videoSourceRolesForSelection } from "./video-source-media.js";
 
 type Selection = Parameters<typeof isHappyWanSelection>[0];
 type MediaKind = "image" | "audio" | "video";
-export type VideoSourceImportPurpose = "happywan" | "wan-video" | "seedance-video" | "qwen-vision";
+export type VideoSourceImportPurpose = "happywan" | "wan-video" | "seedance-video" | "qwen-vision" | "compose";
 
 // These exact IDs share the native DashScope video URL contract. Keep media
 // import consent and the provider's reference_video bindings on the same list.
@@ -30,13 +30,18 @@ export function supportsQwenVisionVideo(selection?: Selection): boolean {
     ].includes(selection.model_id);
 }
 
-export function videoSourceImportPurpose(selection: Selection, kind: MediaKind): Exclude<VideoSourceImportPurpose, "qwen-vision"> | undefined {
+export function videoSourceImportPurpose(selection: Selection, kind: MediaKind): Exclude<VideoSourceImportPurpose, "qwen-vision" | "compose"> | undefined {
   if (isHappyWanSelection(selection)) return "happywan";
   if (kind !== "video" || !videoSourceRolesForSelection(selection).length) return undefined;
   return selection.provider_id.startsWith("volcengine-") ? "seedance-video" : "wan-video";
 }
 
 export function videoSourceImportPolicy(purpose: VideoSourceImportPurpose, kind: MediaKind) {
+  if (purpose === "compose") {
+    if (kind === "audio") return { maxBytes: 64 * 1024 * 1024, mediaTypes: ["audio/mpeg", "audio/wav", "audio/mp4"] };
+    if (kind === "video") return { maxBytes: 128 * 1024 * 1024, mediaTypes: ["video/mp4", "video/quicktime"] };
+    return undefined;
+  }
   if (purpose === "happywan") return happyWanLocalMedia[kind];
   if (kind !== "video") return undefined;
   // Asset-based composition accepts up to 128 MiB per source.

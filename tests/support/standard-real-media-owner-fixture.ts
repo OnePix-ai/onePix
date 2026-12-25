@@ -1,4 +1,5 @@
 import "./configure-record-lease.js";
+import { nativeStyleRuntime } from "./native-style-runtime.js";
 import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import { lstatSync } from "node:fs";
@@ -160,11 +161,6 @@ interface PhaseEvidence {
 /** Test assembly only. All work, admission, grants, media and recovery remain current owners. */
 export async function createStandardRealMediaOwnerFixture(options: StandardRealMediaFixtureOptions) {
   options.initializationSignal?.throwIfAborted();
-  const executablePath = process.env.ONEPIX_STANDARD_CHROMIUM_EXECUTABLE;
-  const assetsRoot = process.env.ONEPIX_STANDARD_RENDER_ASSETS_ROOT;
-  if (!executablePath || !assetsRoot || !isAbsolute(executablePath) || !isAbsolute(assetsRoot)) {
-    throw Error("Standard real media requires an existing Chromium executable and built host assets");
-  }
   await mkdir(join(options.home, ".onepix"), { recursive: true, mode: 0o700 });
   options.initializationSignal?.throwIfAborted();
   const root = await realpath(join(options.home, ".onepix"));
@@ -184,7 +180,7 @@ export async function createStandardRealMediaOwnerFixture(options: StandardRealM
   const catalog = new ImmutableTemplateCatalog(options.resourcesRoot);
   const bundleLoader = new CompositeTemplateBundleLoader(options.resourcesRoot, layout.renderStylesRoot);
   const renderLifecycle: Array<{ kind: string; request_id?: string }> = [];
-  const render = new StandaloneRenderHost({ executablePath, assetsRoot, templateLoader: bundleLoader,
+  const render = new StandaloneRenderHost({ documentRuntimeRoot: await nativeStyleRuntime(), templateLoader: bundleLoader,
     lifecycle: event => renderLifecycle.push(structuredClone(event)),
     content: createRenderContentReader({ artifacts, resources }) });
   const initializationClosers: Array<() => Promise<void>> = [() => render.close()];
@@ -200,21 +196,17 @@ export async function createStandardRealMediaOwnerFixture(options: StandardRealM
       try {
         const raw = ownErrorString(error, "message");
         const message = raw !== undefined && raw.length <= 64 * 1024 ? raw : undefined;
-        const apis = ["browserType.launch", "browser.newContext", "browserContext.routeWebSocket",
-          "browserContext.route", "browserContext.newPage", "page.goto", "page.screenshot"] as const;
-        const fixed = ["render_host_unavailable", "render_grant_unavailable", "render_host_failed",
-          "render_host_closed", "render_host_readiness_invalid", "Render timed out",
+        const fixed = ["render_host_unavailable", "render_grant_unavailable", "render_worker_protocol",
+          "render_host_closed", "render_worker_stopped", "Render timed out",
           "Render descriptor does not match the request", "Render grant does not match the request"] as const;
-        const api = apis.find(value => message?.startsWith(`${value}:`)) ?? null;
         const guard = fixed.find(value => message === value) ?? null;
         console.info("standard-real-media-render-rejection", JSON.stringify({ schema_version: 1,
-          task_id: payload.request.task_id, request_id: payload.request.request_id, api, guard,
+          task_id: payload.request.task_id, request_id: payload.request.request_id, guard,
           error_text_available: message !== undefined, cancelled: signal.aborted,
           timeout_marker: message?.includes("Timeout") === true || message?.includes("timed out") === true,
-          sandbox_marker: message?.includes("Chromium sandboxing failed") === true || message?.includes("No usable sandbox") === true,
           io_denied_marker: message?.includes("External I/O is denied:") === true,
-          page_started: renderLifecycle.some(event => event.kind === "render_page_started" && event.request_id === payload.request.request_id),
-          page_ready: renderLifecycle.some(event => event.kind === "render_page_ready" && event.request_id === payload.request.request_id),
+          render_started: renderLifecycle.some(event => event.kind === "render_started" && event.request_id === payload.request.request_id),
+          render_ready: renderLifecycle.some(event => event.kind === "render_ready" && event.request_id === payload.request.request_id),
         }));
       } catch { /* An optional diagnostic must never replace the original rejection. */ }
       throw error;
@@ -528,7 +520,7 @@ export async function createStandardRealMediaOwnerFixture(options: StandardRealM
     await join(() => styles.close()); await join(closeKnowledge); await join(() => render.close());
     const started = renderLifecycle.filter(event => event.kind === "render_started").map(event => event.request_id).sort();
     const settled = renderLifecycle.filter(event => event.kind === "render_settled").map(event => event.request_id).sort();
-    await join(async () => { assert.deepEqual(settled, started); assert.equal(renderLifecycle.filter(event => event.kind === "browser_closed").length, 1); });
+    await join(async () => { assert.deepEqual(settled, started); assert.equal(renderLifecycle.filter(event => event.kind === "renderer_closed").length, 1); });
     closeState = errors.length ? "failed" : "joined";
     if (errors.length) preserveFailureRoot = true;
     if (preserveFailureRoot) emitFailureWitness();

@@ -5,9 +5,8 @@ import { dirname, isAbsolute, relative, resolve } from "node:path";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 
-import { parse as parseYaml } from "yaml";
-
 import { hasMatchingGitHubCertificate } from "../../github-attestation-policy.mjs";
+import { assertWorkspaceAllowBuilds } from "../repository/workspace-builds.mjs";
 
 const scriptPath = fileURLToPath(import.meta.url);
 const defaultRepositoryRoot = resolve(dirname(scriptPath), "../../..");
@@ -318,18 +317,9 @@ async function evaluateAllowBuilds(repositoryRoot, timestamp) {
   const evidencePath = "pnpm-workspace.yaml";
   let result = "INVALID";
   try {
-    const workspace = parseYaml(await readFile(resolve(repositoryRoot, evidencePath), "utf8"));
-    const allowBuilds = workspace?.allowBuilds;
-    if (
-      allowBuilds !== null &&
-      typeof allowBuilds === "object" &&
-      !Array.isArray(allowBuilds) &&
-      JSON.stringify(Object.keys(allowBuilds).sort()) ===
-        JSON.stringify(["electron", "electron-winstaller", "esbuild"]) &&
-      Object.values(allowBuilds).every((value) => value === true)
-    ) {
-      result = "PASS";
-    }
+    const source = await readFile(resolve(repositoryRoot, evidencePath), "utf8");
+    assertWorkspaceAllowBuilds(source, "Media resources");
+    result = "PASS";
   } catch {
     result = "INVALID";
   }

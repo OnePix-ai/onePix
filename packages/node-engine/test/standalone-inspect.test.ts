@@ -32,7 +32,11 @@ it("inspects the requested page once and projects the retained planning status",
   get.mockImplementation(async (request: TaskSessionGetRequestV1) => {
     const first = (request.conversation_after_sequence ?? -1) + 1;
     return { task_session_id: task, phase: "conversing", agent_attempt_ids: ["attempt"], runs: [],
-      conversation: Array.from({ length: request.conversation_page_size ?? 50 }, (_, i) => ({ sequence: first + i })),
+      conversation: Array.from({ length: request.conversation_page_size ?? 50 }, (_, i) => ({
+        sequence: first + i, timestamp:"2026-12-01T00:00:00Z", task_session_id:task,
+        event_id:"task_session_event_" + String(i).padStart(26,"0"),
+        payload:i===0?{type:"user.message",message:"private prompt"}:{type:"process.activity",kind:"planning",item_count:2,status:"completed"},
+      })),
     };
   });
   getForTask.mockResolvedValue({ status: "failed" });
@@ -45,8 +49,25 @@ it("inspects the requested page once and projects the retained planning status",
     });
     const result = await host.execute({ command: "inspect", input });
     expect(result).toMatchObject({ status: "failed", value: { conversation: [{ sequence: 50 }, { sequence: 51 }] } });
+    expect(result.value).toMatchObject({trace:{partial:true,turns:1,steps:1,events:[{sequence:51,type:"process.activity",status:"completed"}]}});
     expect(get).toHaveBeenCalledExactlyOnceWith(input, expect.any(AbortSignal));
     expect(getForTask).toHaveBeenCalledExactlyOnceWith("attempt");
+    const rows = ["Model request started","Model response received","Action started","Action completed"].map((label,i)=>({
+      task_session_id:task, sequence:i+1, event_id:"task_session_event_"+String(i+1).padStart(26,"0"), timestamp:"2026-12-01T00:00:00Z",
+      creation:{stage:"brief",document_revision:0,...(i<2?{request_event_id:"req1"}:{action_event_id:"call1"})},
+      payload:{type:"creation.stage",status:i%2?"completed":"running",label,
+        summary:i<2?{operation:"model",facts:[]}:{operation:"command",tool:"assets.query",facts:[]}}
+    }));
+    const user = {task_session_id:task,sequence:0,event_id:"task_session_event_"+"z".repeat(26),timestamp:"2026-12-01T00:00:00Z",payload:{type:"user.message",message:"private prompt"}};
+    for(const count of [3,4]){
+      get.mockResolvedValueOnce({task_session_id:task,phase:"running", agent_attempt_ids:[],runs:[],conversation:[user,...rows.slice(0,count)]});
+      const snapshot = await host.execute({command:"inspect", input:{schema_version:1,task_session_id:task}});
+      expect(snapshot.value).toMatchObject({trace:{turns:1,tools:1,model_requests:1,steps:2,events:expect.arrayContaining([
+        expect.objectContaining({request_number:1,request_event_id:"req1",status:"completed"}),
+        expect.objectContaining({sequence:count,action_event_id:"call1",status:count===3?"running":"completed",summary:{operation:"command",tool:"assets.query",facts:[]}}),
+      ])}});
+      expect(JSON.stringify((snapshot.value as {trace:unknown}).trace)).not.toContain("private prompt");
+    }
     expect(settle).not.toHaveBeenCalled();
   } finally {
     await host?.close();
@@ -65,7 +86,7 @@ it("projects only the requested run's cloud jobs and recovers a single download 
   const artifact = {schema_version:1,task_id,kind:"video",id:"art_"+"e".repeat(26),digest:"f".repeat(64)};
   const result = {task_id,cloud_task_key:key,artifact};
   const input = {schema_version:1 as const,task_id};
-  get.mockResolvedValue({ task_session_id:session, phase:"conversing", last_outcome:"failed",
+  get.mockResolvedValue({ task_session_id:session, phase:"conversing", last_outcome:"failed",conversation:[],
     runs:[{task_id,selected:false,status:"failed"},{task_id:other,selected:true,status:"failed"}] });
   originalAdmission.mockResolvedValue({task_session_id:session});
   listCloud.mockImplementation(async id => id === task_id ? [cloud] : []);
@@ -156,7 +177,7 @@ it("recovers only the exact abandoned local compose and leaves a running owner a
   });
   loadCheckpoint.mockResolvedValue({task_id,pipeline_id:"creation.compose",completed_stage:"setup_environment",next_stage:"post_production"});
   listCloud.mockResolvedValue([]);
-  get.mockImplementation(async()=>({task_session_id,phase:"running",runs:[{...getRun(),selected:true,artifact_available:true}]}));
+  get.mockImplementation(async()=>({task_session_id,phase:"running",conversation:[],runs:[{...getRun(),selected:true,artifact_available:true}]}));
   const host=await createStandaloneCreationHost({schema_version:1,onePixRoot:join(home,".onepix"),repositoryRoot:resolve("."),
     resourcesRoot:resolve("resources"),nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard"),
     documentRuntimeRoot:resolve("apps/desktop/out/document-runtime"),executionMode:"development"});

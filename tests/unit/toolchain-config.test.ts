@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -161,12 +162,29 @@ describe("desktop toolchain", () => {
     });
   });
 
+  it("keeps harness attribution next to its metadata even when search shares the model adapter", () => {
+    const output = electronViteConfig.main?.build?.rollupOptions?.output;
+    // Keep shared CommonJS helpers with the production core to avoid a cycle
+    // between the core and a second manually selected vendor bundle.
+    const adapter = createRequire(resolve("packages/dsh-integration/package.json")).resolve("@deepseek-ai/dsh-llm").split(sep).join("/");
+    expect(output).toHaveProperty("manualChunks", {
+      "production-core": expect.arrayContaining(["@onepix/contracts", "@onepix/agent-execution", "@onepix/application"]),
+      "model-adapter": [adapter],
+    });
+    const name = (output as { chunkFileNames: (chunk: { moduleIds: string[] }) => string }).chunkFileNames;
+    const host = "/repo/packages/dsh-integration/src/index.ts";
+    const shared = ["/repo/apps/desktop/src/shared/external-search-bridge.ts", adapter.split(sep).join("/")];
+    expect(name({ moduleIds: shared })).toBe("chunks/harness/lib/host.js");
+    expect(name({ moduleIds: [host, adapter] })).toBe("chunks/harness/lib/host.js");
+    expect(name({ moduleIds: [host] })).toBe("chunks/[name]-[hash].js");
+    expect(name({ moduleIds: ["/repo/packages/node-engine/src/runtime.ts"] })).toMatch(/^chunks\//u);
+  });
+
   it("builds isolated main, utility, preload, and renderer entries", () => {
     const mainInputs = electronViteConfig.main?.build?.rollupOptions?.input;
     const preloadInputs = electronViteConfig.preload?.build?.rollupOptions?.input;
     const rendererInputs = electronViteConfig.renderer?.build?.rollupOptions?.input;
     expect(normalizeInputs(mainInputs)).toEqual({
-      "agent-cli-chromium": "apps/desktop/src/main/agent-cli-chromium.ts",
       index: "apps/desktop/src/main/index.ts",
       utility: "apps/desktop/src/utility/index.ts",
     });
@@ -175,7 +193,6 @@ describe("desktop toolchain", () => {
     });
     expect(normalizeInputs(rendererInputs)).toEqual({
       index: "apps/desktop/src/renderer/index.html",
-      "render-window": "apps/desktop/src/render-window/index.html",
     });
     for (const input of [mainInputs, preloadInputs, rendererInputs]) {
       for (const [, path] of inputEntries(input)) {
@@ -201,6 +218,7 @@ describe("desktop toolchain", () => {
       "@onepix/application",
       "@onepix/contracts",
       "@onepix/domain",
+      "@onepix/dsh-integration",
       "@onepix/library-management",
       "@onepix/media",
       "@onepix/model-ports",
@@ -236,17 +254,20 @@ describe("desktop toolchain", () => {
     ]);
   });
 
-  it("emits exact allowlisted RenderWindow host asset paths", () => {
+  it("separates the shared UI runtime from the ordered plugin registrations for bounded package scans", () => {
+    expect(electronViteConfig.renderer?.build?.rollupOptions?.output).toHaveProperty("manualChunks", {
+      "ui-runtime": ["react", "react/jsx-runtime", "react-dom", "react-dom/client", "zod"],
+      "workspace-ui": ["@onepix/dsh-integration/client"],
+    });
+  });
+
+  it("ships only the trusted renderer entry and fingerprinted assets", () => {
     const output = electronViteConfig.renderer?.build?.rollupOptions?.output;
     if (output === undefined || Array.isArray(output)) {
       throw new TypeError("Renderer output options are unavailable");
     }
-    if (typeof output.assetFileNames !== "function") {
-      throw new TypeError("Renderer asset naming callback is unavailable");
-    }
-    expect(
-      output.assetFileNames({ names: ["render-window.css"] } as never),
-    ).toBe("render-window/host.css");
+    expect(output.assetFileNames).toBe("assets/[name]-[hash][extname]");
+    expect(output.entryFileNames).toBe("assets/[name]-[hash].js");
 
     const plugin = collectPlugins(electronViteConfig.renderer?.plugins).find(
       (candidate) => candidate.name === "onepix-renderer-output-layout",
@@ -258,13 +279,6 @@ describe("desktop toolchain", () => {
       "renderer/index.html": {
         fileName: "renderer/index.html",
         source: '<script src="../assets/app.js"></script>',
-        type: "asset",
-      },
-      "render-window/index.html": {
-        fileName: "render-window/index.html",
-        source:
-          '<script src="../render-window/host.js"></script>' +
-          '<link href="../render-window/host.css">',
         type: "asset",
       },
     };
@@ -279,9 +293,7 @@ describe("desktop toolchain", () => {
       false,
     );
 
-    expect(bundle["render-window/index.html"]?.source).toBe(
-      '<script src="./host.js"></script><link href="./host.css">',
-    );
+    expect(Object.keys(bundle)).toEqual(["index.html"]);
     expect(bundle["index.html"]?.source).toBe(
       '<script src="./assets/app.js"></script>',
     );

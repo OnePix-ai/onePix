@@ -2,11 +2,11 @@ import { isStoppedCompositionRun } from "../composition/pipeline.js";
 import { assertCreationAdmissionNotCancelled } from "./creation-cancellation.js";
 import { creationAdmissionIdentity, creationAdmissionAuthorization } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
-import { seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,canonicalCreationValue,creationAssetAnalysisInputSchema,imageToVideoInputSchema,actionTransferInputSchema,standardInputSchema,assetBasedInputSchema,digitalHumanInputSchema,audioTranscriptionInputSchema,type TaskInitializationPort } from "@onepix/application";
+import { frameCutInputSchema,type FrameCutInput,seriesProductionInputSchema,shortDramaPipelineInputSchema,assetPreparationPipelineInputSchema,canonicalCreationValue,creationAssetAnalysisInputSchema,imageToVideoInputSchema,actionTransferInputSchema,standardInputSchema,assetBasedInputSchema,digitalHumanInputSchema,audioTranscriptionInputSchema,type TaskInitializationPort } from "@onepix/application";
 import { creationAdmissionSchema } from "@onepix/agent-contracts";
 import { pipelineRequestSchema,taskRunSchema,type PipelineCheckpointV1,type PipelineRequestV1,type TaskRunV1,type ResourceScope } from "@onepix/domain";
 import { FileCreationJournalStore,FileCreationAdmissionStore,FileCreationSessionStore,FileTaskMetadataInitializer,FsTaskStore,FsTaskWorkspaceStore,FsCheckpointStore } from "@onepix/persistence";
-import { isCreationCompositionPipeline,creationCompositionInputSchema,creationCompositionOutputSchema,type CreationCompositionPipelinePort } from "@onepix/pipelines/creation-composition";
+import { frameCutOutputSchema,type FrameCutOutput,isCreationCompositionPipeline,creationCompositionInputSchema,creationCompositionOutputSchema,type CreationCompositionPipelinePort } from "@onepix/pipelines/creation-composition";
 const hash=(v:unknown)=>createHash("sha256").update(canonicalCreationValue(v)).digest("hex"),same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 const metadataInitializedPipelines = [
   "standard", "asset-based", "asset.analysis", "digital-human", "image-to-video", "action-transfer",
@@ -31,7 +31,11 @@ export class DesktopCreationTaskInitializer implements TaskInitializationPort{
   if(admission.operation_id!==run.origin.operation_id||admission.task_session_id!==run.origin.task_session_id)throw Error("Original composition origin differs");
   const {input_digest,identity_digest}=admission;
   if("kind" in admission.request||admission.task_id!==run.task_id||input_digest!==hash(admission.request)||identity_digest!==hash(creationAdmissionIdentity(admission)))throw Error("Original composition admission identity differs");
-  const request=pipelineRequestSchema.parse(admission.request);if(isCreationCompositionPipeline(run.pipeline_id,run.pipeline_version))creationCompositionInputSchema.parse(request.input);
+  const request=pipelineRequestSchema.parse(admission.request);if(isCreationCompositionPipeline(run.pipeline_id,run.pipeline_version)){
+    if(admission.source.kind==="direct" && frameCutInputSchema.safeParse(request.input).success) {
+      if(admission.provider_snapshot||admission.models.length||admission.estimated_cost.kind!=="known"||admission.estimated_cost.microunits!==0)throw Error("Invalid local cut admission");
+    } else creationCompositionInputSchema.parse(request.input);
+  }
   if(request.pipeline_id!==run.pipeline_id||request.pipeline_version!==run.pipeline_version||rawRequest&&!same(pipelineRequestSchema.parse(rawRequest),request))throw Error("Original composition request differs");
   const [state,snapshot,workspace,current]=await Promise.all([this.#sessions.get(admission.task_session_id),this.#sessions.getDocument(admission.task_session_id,admission.document.revision),this.#workspaces.load(run.task_id),this.#tasks.loadRun(run.task_id)]);
   const operation=state?.operations.find(v=>v.id===admission.operation_id),scope:ResourceScope=admission.scope==="project"?{kind:"project",project_id:admission.project_id!}:{kind:"global"};
@@ -70,9 +74,19 @@ export class DesktopCreationTaskInitializer implements TaskInitializationPort{
   }
   return originalRequest;
  }
- async recover(run:TaskRunV1,request:PipelineRequestV1|undefined,signal:AbortSignal,publication?:CreationCompositionPipelinePort,expectedFinal?:PipelineCheckpointV1):Promise<{mode:"run"|"resume";input:unknown}>{
+ async recover(run:TaskRunV1,request:PipelineRequestV1|undefined,signal:AbortSignal,publication?:CreationCompositionPipelinePort,expectedFinal?:PipelineCheckpointV1,finalizeCut?:(task:string,input:FrameCutInput,output:FrameCutOutput,signal:AbortSignal)=>Promise<void>):Promise<{mode:"run"|"resume";input:unknown}>{
   signal.throwIfAborted();const original=await this.original(run,request),metadata=await this.metadata.initialize(original),checkpoint=await this.#checkpoints.load(run.task_id);signal.throwIfAborted();
   if(checkpoint&&(checkpoint.task_id!==run.task_id||checkpoint.pipeline_id!==run.pipeline_id||checkpoint.pipeline_version!==run.pipeline_version||checkpoint.request_sha256!==original.admission.input_digest))throw Error("Original composition checkpoint identity differs");
+  if(finalizeCut){
+   const input=frameCutInputSchema.parse(original.request.input);
+   if(original.admission.source.kind!=="direct"||metadata.status==="cancelled"||checkpoint&&
+      (!same(checkpoint.context.input,input)||!same(checkpoint.original_request??null,original.request)))throw Error("Invalid original cut");
+   if(metadata.status==="completed"||checkpoint?.completed_stage==="finalize"){
+    if(!checkpoint||!same(checkpoint.context.output,metadata.result??null))throw Error("Original cut publication changed");
+    await finalizeCut(run.task_id,input,frameCutOutputSchema.parse(checkpoint.context.output),signal);
+   }
+   return {mode:checkpoint?"resume":"run",input};
+  }
   if(expectedFinal){
    // The stopped publication was authenticated under the same leases. Once running, only replay its terminal projection.
    if(!checkpoint||checkpoint.next_stage!==null||checkpoint.completed_stage!=="finalize"||metadata.status!=="completed"||

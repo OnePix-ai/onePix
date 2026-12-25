@@ -2,6 +2,7 @@ import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type R
 import {createPortal} from "react-dom";
 import {X} from "lucide-react";
 import {useI18n} from "../../localization/LocaleProvider.js";
+import {useAttachmentMenu} from "./ComposerPopover.js";
 
 /** Shared viewport-bound surface for task resource and project-source choices. */
 export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen,onClose,children,popupClassName}:{
@@ -11,17 +12,19 @@ export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen
   const [open,setOpen]=useState(false);
   const [layout,setLayout]=useState<{left:number;top:number;width:number;maxHeight:number}>();
   const trigger=useRef<HTMLButtonElement>(null),popup=useRef<HTMLDivElement>(null);
+  const menu=useAttachmentMenu();
+  const anchor=menu?.anchor??trigger;
   const close=useCallback((restoreFocus:boolean)=>{
     setOpen(false);
     setLayout(undefined);
-    if(restoreFocus)trigger.current?.focus();
+    if(restoreFocus)anchor.current?.focus({preventScroll:true});
     if(!disabled)onClose?.();
-  },[disabled,onClose]);
+  },[disabled,onClose,anchor]);
   useLayoutEffect(()=>{
     if(!open)return;
     const update=()=>{
-      if(!trigger.current||!popup.current)return;
-      const margin=16,gap=8,maximumHeight=420,rect=trigger.current.getBoundingClientRect();
+      if(!anchor.current||!popup.current)return;
+      const margin=16,gap=8,maximumHeight=420,rect=anchor.current.getBoundingClientRect();
       const width=Math.min(360,Math.max(0,window.innerWidth-margin*2));
       const left=Math.min(Math.max(margin,window.innerWidth-margin-width),Math.max(margin,rect.right-width));
       const above=Math.max(0,rect.top-gap-margin),below=Math.max(0,window.innerHeight-rect.bottom-gap-margin);
@@ -34,7 +37,8 @@ export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen
     const observer=typeof ResizeObserver==="undefined"?undefined:new ResizeObserver(update);
     observer?.observe(popup.current!);
     return()=>{observer?.disconnect();window.removeEventListener("resize",update);window.removeEventListener("scroll",update,true);};
-  },[open,children]);
+  },[open,children,anchor]);
+  useLayoutEffect(()=>{if(open)popup.current?.querySelector<HTMLElement>("button")?.focus({preventScroll:true});},[open]);
   useEffect(()=>{
     if(!open)return;
     const escape=(event:KeyboardEvent)=>{if(event.key==="Escape"){event.preventDefault();close(true);}};
@@ -42,7 +46,7 @@ export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen
   },[open,close]);
   useEffect(()=>{if(disabled&&open)close(false);},[disabled,open,close]);
   return <>
-    <button aria-label={triggerLabel} aria-controls={id} aria-expanded={open} aria-haspopup="dialog" className="agent-attachment-button" disabled={disabled} ref={trigger} title={triggerLabel} type="button" onClick={()=>{if(open)close(false);else{setOpen(true);onOpen?.();}}}>{icon}{triggerLabel}</button>
+    <button aria-label={triggerLabel} aria-controls={id} aria-expanded={open} aria-haspopup="dialog" className="agent-attachment-button" disabled={disabled} ref={trigger} title={triggerLabel} type="button" onClick={()=>{if(open)close(false);else{menu?.setOpen(false);setOpen(true);onOpen?.();}}}>{icon}{triggerLabel}</button>
     {open?createPortal(<div className="agent-skill-picker__backdrop" onPointerDown={event=>{if(event.target===event.currentTarget)close(true);}}>
       <div aria-label={label} className={["agent-skill-picker__popup",popupClassName].filter(Boolean).join(" ")} id={id} ref={popup} role="dialog" style={layout??{visibility:"hidden"}}>
         <div className="agent-skill-picker__heading"><strong>{label}</strong><button aria-label={t("common.close")} className="icon-button" type="button" onClick={()=>close(true)}><X aria-hidden="true" size={14}/></button></div>

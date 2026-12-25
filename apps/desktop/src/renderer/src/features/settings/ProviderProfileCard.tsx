@@ -1,3 +1,4 @@
+import { ManagementAction, ManagementInput } from "@onepix/dsh-integration/client";
 import {
   manualProviderModelTypeSchema,
   modelTextSettingsSchema,
@@ -829,7 +830,7 @@ export function ProviderProfileCard({
           <div className="provider-editor__fields">
             <label className="field-label">
               <span>{t("providers.alias")}</span>
-              <input
+              <ManagementInput
                 autoComplete="off"
                 maxLength={64}
                 onChange={(event) => updateAlias(event.currentTarget.value)}
@@ -839,12 +840,12 @@ export function ProviderProfileCard({
             {isEdgeSpeech(profile) ? (
               <label className="field-label provider-service-label">
                 <span>{t("providers.service")}</span>
-                <input readOnly type="text" value={t("providers.name.edgeSpeech")} />
+                <ManagementInput readOnly type="text" value={t("providers.name.edgeSpeech")} />
               </label>
             ) : hasEditable(template, "origin", "origin") ? null : (
               <label className="field-label provider-origin-label">
                 <span id={fixedOriginLabelId}>{t("providers.baseUrl")}</span>
-                <input
+                <ManagementInput
                   aria-describedby={fixedOriginHintId}
                   aria-labelledby={fixedOriginLabelId}
                   autoComplete="url"
@@ -881,13 +882,13 @@ export function ProviderProfileCard({
             {hasEditable(template, "integer", "total_timeout_ms") ? null : (
               <label className="field-label">
                 <span>{t("providers.timeout")}</span>
-                <input readOnly type="number" value={profile.limits.total_timeout_ms} />
+                <ManagementInput readOnly type="number" value={profile.limits.total_timeout_ms} />
               </label>
             )}
             {hasEditable(template, "integer", "concurrency") ? null : (
               <label className="field-label">
                 <span>{t("providers.concurrency")}</span>
-                <input readOnly type="number" value={profile.limits.concurrency} />
+                <ManagementInput readOnly type="number" value={profile.limits.concurrency} />
               </label>
             )}
             {!voiceCatalogSupported ? null : (
@@ -917,7 +918,7 @@ export function ProviderProfileCard({
             {showProxy ? (
               <label className="field-label">
                 <span>{t("providers.proxyUrl")}</span>
-                <input
+                <ManagementInput
                   aria-invalid={proxyError || undefined}
                   autoComplete="off"
                   onChange={(event) => {
@@ -943,56 +944,50 @@ export function ProviderProfileCard({
               <>
                 <label className="field-label provider-secret-label">
                   <span>{t("providers.accessKey")}</span>
-                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                    <input
-                      aria-describedby={klingCredentialError
-                        ? klingCredentialErrorId
-                        : undefined}
-                      aria-invalid={klingCredentialError || undefined}
-                      autoComplete="new-password"
-                      onChange={(event) => {
+                  <ManagementInput className="secret-field" icon={<KeyRound aria-hidden="true" size={16} />}
+                    aria-describedby={klingCredentialError
+                      ? klingCredentialErrorId
+                      : undefined}
+                    aria-invalid={klingCredentialError || undefined}
+                    autoComplete="new-password"
+                    onChange={(event) => {
                       accessKeyRevision.current += 1;
                       setAccessKey(event.currentTarget.value);
                       if (klingCredentialError) setStatus(undefined);
-                      }}
-                      placeholder={credentialConfigured ? CREDENTIAL_MASK : undefined}
-                      type="password"
-                      value={accessKey}
-                    />
-                  </span>
+                    }}
+                    placeholder={credentialConfigured ? CREDENTIAL_MASK : undefined}
+                    type="password"
+                    value={accessKey}
+                  />
                 </label>
                 <label className="field-label provider-secret-label">
                   <span>{t("providers.secretKey")}</span>
-                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                    <input
-                      aria-describedby={klingCredentialError
-                        ? klingCredentialErrorId
-                        : undefined}
-                      aria-invalid={klingCredentialError || undefined}
-                      autoComplete="new-password"
-                      onChange={(event) => {
+                  <ManagementInput className="secret-field" icon={<KeyRound aria-hidden="true" size={16} />}
+                    aria-describedby={klingCredentialError
+                      ? klingCredentialErrorId
+                      : undefined}
+                    aria-invalid={klingCredentialError || undefined}
+                    autoComplete="new-password"
+                    onChange={(event) => {
                       secretRevision.current += 1;
                       setSecret(event.currentTarget.value);
                       if (klingCredentialError) setStatus(undefined);
-                      }}
-                      placeholder={credentialConfigured ? CREDENTIAL_MASK : undefined}
-                      type="password"
-                      value={secret}
-                    />
-                  </span>
+                    }}
+                    placeholder={credentialConfigured ? CREDENTIAL_MASK : undefined}
+                    type="password"
+                    value={secret}
+                  />
                 </label>
               </>
             ) : (
               <label className="field-label provider-secret-label">
                 <span>{t("providers.apiKey")}</span>
-                <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                  <input autoComplete="new-password" onChange={(event) => {
-                    secretRevision.current += 1;
-                    setSecret(event.currentTarget.value);
-                  }} placeholder={credentialConfigured
-                    ? CREDENTIAL_MASK
-                    : undefined} type="password" value={secret} />
-                </span>
+                <ManagementInput className="secret-field" icon={<KeyRound aria-hidden="true" size={16} />} autoComplete="new-password" onChange={(event) => {
+                  secretRevision.current += 1;
+                  setSecret(event.currentTarget.value);
+                }} placeholder={credentialConfigured
+                  ? CREDENTIAL_MASK
+                  : undefined} type="password" value={secret} />
               </label>
             )}
           </div>
@@ -1008,31 +1003,27 @@ export function ProviderProfileCard({
                 />}
                 <label className="field-label provider-secret-label">
                   <span>{t("providers.catalogAccessKey")}</span>
-                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                    <input
-                      aria-describedby={catalogCredentialError ? catalogCredentialErrorId : undefined}
-                      aria-invalid={catalogCredentialError || undefined}
-                      autoComplete="new-password"
-                      onChange={event => { catalogAccessKeyRevision.current += 1; setCatalogAccessKey(event.currentTarget.value); if (catalogCredentialError) setStatus(undefined); }}
-                      placeholder={catalogCredentialConfigured ? CREDENTIAL_MASK : undefined}
-                      type="password"
-                      value={catalogAccessKey}
-                    />
-                  </span>
+                  <ManagementInput className="secret-field" icon={<KeyRound aria-hidden="true" size={16} />}
+                    aria-describedby={catalogCredentialError ? catalogCredentialErrorId : undefined}
+                    aria-invalid={catalogCredentialError || undefined}
+                    autoComplete="new-password"
+                    onChange={event => { catalogAccessKeyRevision.current += 1; setCatalogAccessKey(event.currentTarget.value); if (catalogCredentialError) setStatus(undefined); }}
+                    placeholder={catalogCredentialConfigured ? CREDENTIAL_MASK : undefined}
+                    type="password"
+                    value={catalogAccessKey}
+                  />
                 </label>
                 <label className="field-label provider-secret-label">
                   <span>{t("providers.catalogSecretKey")}</span>
-                  <span className="secret-field"><KeyRound aria-hidden="true" size={16} />
-                    <input
-                      aria-describedby={catalogCredentialError ? catalogCredentialErrorId : undefined}
-                      aria-invalid={catalogCredentialError || undefined}
-                      autoComplete="new-password"
-                      onChange={event => { catalogSecretRevision.current += 1; setCatalogSecret(event.currentTarget.value); if (catalogCredentialError) setStatus(undefined); }}
-                      placeholder={catalogCredentialConfigured ? CREDENTIAL_MASK : undefined}
-                      type="password"
-                      value={catalogSecret}
-                    />
-                  </span>
+                  <ManagementInput className="secret-field" icon={<KeyRound aria-hidden="true" size={16} />}
+                    aria-describedby={catalogCredentialError ? catalogCredentialErrorId : undefined}
+                    aria-invalid={catalogCredentialError || undefined}
+                    autoComplete="new-password"
+                    onChange={event => { catalogSecretRevision.current += 1; setCatalogSecret(event.currentTarget.value); if (catalogCredentialError) setStatus(undefined); }}
+                    placeholder={catalogCredentialConfigured ? CREDENTIAL_MASK : undefined}
+                    type="password"
+                    value={catalogSecret}
+                  />
                 </label>
               </div>
               <p className="quiet-text provider-status">{t(catalogCredentialConfigured ? "providers.catalogCredentialConfigured" : "providers.catalogCredentialMissing")}</p>
@@ -1062,13 +1053,13 @@ export function ProviderProfileCard({
           ) : null}
           <div aria-busy={busy} className="provider-actions" data-provider-actions>
             {isRunningHub(profile) ? (
-              <button className="secondary-button provider-refresh-button" disabled={busy || !credentialConfigured} onClick={() => void refresh()} type="button">
+              <ManagementAction className="provider-refresh-button" disabled={busy || !credentialConfigured} onClick={() => void refresh()} type="button">
                 <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshWorkflows")}
-              </button>
+              </ManagementAction>
             ) : null}
             {showModelRefresh ? (
-              <button
-                className="secondary-button provider-refresh-button"
+              <ManagementAction
+                className="provider-refresh-button"
                 disabled={
                   busy ||
                   modelRefreshUnavailable
@@ -1077,11 +1068,11 @@ export function ProviderProfileCard({
                 type="button"
               >
                 <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshModels")}
-              </button>
+              </ManagementAction>
             ) : null}
             {voiceCatalogSupported ? (
-              <button
-                className="secondary-button provider-refresh-button"
+              <ManagementAction
+                className="provider-refresh-button"
                 disabled={
                   busy ||
                   !profile.enabled ||
@@ -1091,24 +1082,23 @@ export function ProviderProfileCard({
                 type="button"
               >
                 <RefreshCw aria-hidden="true" size={17} /> {t("providers.refreshVoices")}
-              </button>
+              </ManagementAction>
             ) : null}
-            <button
+            <ManagementAction
               aria-label={t(isRemoteSafe(profile) ? "providers.testNamed" : "providers.validateNamed", { provider: profileLabel })}
-              className="secondary-button provider-test-button"
+              className="provider-test-button"
               disabled={busy || lacksRequiredCredential(profile, credentialConfigured)}
               onClick={() => void testProvider()}
               type="button"
             >
               <PlugZap aria-hidden="true" size={17} />
               {t(isRemoteSafe(profile) ? "providers.test" : "providers.validate")}
-            </button>
-            <button className="action-button provider-save-button" disabled={busy || !aliasValid || !fieldsValid || !modelIdsValid} type="submit">
+            </ManagementAction>
+            <ManagementAction primary className="provider-save-button" disabled={busy || !aliasValid || !fieldsValid || !modelIdsValid} type="submit">
               <Save aria-hidden="true" size={17} /> {t("providers.save")}
-            </button>
-            <button
+            </ManagementAction>
+            <ManagementAction
               aria-label={t(profile.enabled ? "providers.disableNamed" : "providers.enableNamed", { provider: profileLabel })}
-              className="secondary-button"
               disabled={busy || (!profile.enabled && lacksRequiredCredential(
                 profile,
                 credentialConfigured,
@@ -1117,21 +1107,21 @@ export function ProviderProfileCard({
               type="button"
             >
               {t(profile.enabled ? "providers.disable" : "providers.enable")}
-            </button>
-            <button
+            </ManagementAction>
+            <ManagementAction
               aria-label={t(confirmingRemove ? "providers.confirmRemoveNamed" : "providers.removeNamed", { provider: profileLabel })}
-              className="secondary-button provider-remove-button"
+              className="provider-remove-button"
               disabled={busy}
               onClick={() => void remove()}
               type="button"
             >
               <Trash2 aria-hidden="true" size={17} />
               {t(confirmingRemove ? "providers.confirmRemove" : "providers.remove")}
-            </button>
+            </ManagementAction>
             {confirmingRemove ? (
-              <button className="secondary-button" disabled={busy} onClick={() => setConfirmingRemove(false)} type="button">
+              <ManagementAction disabled={busy} onClick={() => setConfirmingRemove(false)} type="button">
                 {t("common.cancel")}
-              </button>
+              </ManagementAction>
             ) : null}
             {status === undefined ? null : (
               <span

@@ -94,7 +94,20 @@ describe("agent-creation production scan", () => {
     })).rejects.toThrow(/production scan|violation/iu);
   });
 
-  it("rejects Agent framework imports outside packages/agent-runtime", async () => {
+  it.each([
+    ["agent-runtime", 'import type { Context } from "@deepseek-ai/cordis"'],
+    ["agent-runtime", 'import("@openai/agents")'],
+    ["contracts", "require('@deepseek-ai/dsh-agent-loop')"],
+    ["dsh-integration", 'import "@deepseek-ai/dsh-agent-loop/src/internal"'],
+  ] as const)("restricts framework access in %s for %s", async (directory, statement) => {
+    const root = await fixtureTree();
+    const src = join(root, "packages", directory, "src");
+    await mkdir(src, { recursive: true });
+    await writeFile(join(src, "forbidden.ts"), statement);
+    expect(await scanAgentCreationProductionSources(root)).toContain("agent_framework_outside_adapter");
+  });
+
+  it("rejects the obsolete Agent SDK in the renderer", async () => {
     const root = await fixtureTree();
     await writeFile(join(root, "apps", "desktop", "src", "renderer", "src", "App.tsx"),
       `import "@openai/agents";\nexport function App(){return null;}\n`);

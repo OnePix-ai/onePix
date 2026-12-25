@@ -28,11 +28,15 @@ export type TaskFileReferenceTarget =
     };
     receive(document: AgentDocumentViewV1): void;
   }
-  | {
+  | ({
     accepts(mediaType: string): boolean;
     readonly assetAnalysisSelection?: import("@onepix/application").CapabilitySelection;
     importPurpose?(mediaType: string): Exclude<import("@onepix/domain").VideoSourceImportPurpose, "qwen-vision"> | undefined;
     readonly kind: "direct";
     receive(reference: DirectFileReferenceValue): void;
-    readonly taskId: TaskId;
-  };
+  } & (
+    | { readonly taskId: TaskId; prepareReference?: never }
+    // Each locked clip has its own permanent resource owner. Prepare that
+    // single-use owner only after the user selects a file.
+    | { readonly taskId?: never; readonly scope: ResourceScope; prepareReference(): Promise<{ task_id: TaskId }> }
+  ));

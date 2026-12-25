@@ -8,6 +8,7 @@ import {AgentSkillPicker} from "./AgentSkillPicker.js";
 import {buildTaskComposition,sourceIdentity} from "./task-source-composition.js";
 import {AgentContextPicker,type AgentFileContextControls} from "./AgentContextPicker.js";
 import type { TaskSourceLabelListener } from "./task-source-attachments.js";
+import {useAttachmentMenu} from "./ComposerPopover.js";
 interface TaskSourceControlsProps {
  readonly api: OnePixApi["taskResources"];
  readonly target: TaskResourceTarget;
@@ -22,15 +23,17 @@ interface TaskSourceControlsProps {
 
 export function TaskSourceControls({api,target,selected,disabled=false,onChange,onValidityChange,fileContext,onResourceLabels,onImportingChange}:TaskSourceControlsProps){
  const {t}=useI18n();
+ const setMenuOpen=useAttachmentMenu()?.setOpen;
  const [knowledgeValid,setKnowledgeValid]=useState(selected.knowledge.length===0),[skillsValid,setSkillsValid]=useState(selected.skills.length===0),[stylesValid,setStylesValid]=useState(!selected.style?.preset),[importing,setImporting]=useState(false),[error,setError]=useState<string>();
  const [collections,setCollections]=useState<ResourceDescriptor[]>([]),[chooseCollection,setChooseCollection]=useState(false);
  const generation=useRef(0),key=JSON.stringify(target);
+ useEffect(()=>{if(error)setMenuOpen?.(true);},[error,setMenuOpen]);
  useLayoutEffect(()=>{generation.current++;setImporting(false);setError(undefined);setChooseCollection(false);setCollections([]);return()=>{generation.current++;};},[api,key]);
  useEffect(()=>onValidityChange(knowledgeValid&&skillsValid&&stylesValid&&!importing),[knowledgeValid,skillsValid,stylesValid,importing,onValidityChange]);
  useEffect(() => { onImportingChange?.(importing); }, [importing, onImportingChange]);
  const changeKnowledge=(knowledge:TaskSourceSelections["knowledge"])=>onChange(buildTaskComposition({...selected,knowledge,...(selected.context_attachments?{context_attachments:selected.context_attachments.filter(ref=>knowledge.some(item=>sourceIdentity(item)===sourceIdentity(ref)))}:{})}).source_selections);
  const importFile=async(collection?:ResourceDescriptor)=>{
-  const token=generation.current;setImporting(true);setError(undefined);
+  const token=generation.current;setMenuOpen?.(false);setImporting(true);setError(undefined);
   try{
    const result=await api.importKnowledge({target,...(collection?{collection_ref:{...collection.ref,kind:"knowledge" as const}}:{})});if(token!==generation.current)return;
    if(result.kind==="error"&&result.code==="collection_unavailable"){

@@ -42,6 +42,7 @@ export function ConfigurationNavigation({ destination, onNavigate, settingsUpdat
           onNavigate({ kind: "configuration", section: entry.section });
         }}
         role={expanded ? undefined : "menuitem"}
+        title={entry.label}
         type="button"
       >
         {entry.icon}<span>{entry.label}</span>

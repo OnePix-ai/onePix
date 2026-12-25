@@ -134,6 +134,17 @@ export class SearchConnectorSettingsService {
     return secret;
   }
 
+  /** CLI discovery cannot initialize missing versions or rewrite settings during pinning. */
+  async savedPins(): Promise<readonly ResearchSearchConnectorPin[]> {
+    await this.#writes;
+    const [settings, credentials] = await Promise.all([this.#loadSettings(), this.#loadCredentials()]);
+    return connectorIds.flatMap(id => {
+      const version = credentials.versions?.[id];
+      if (!settings.connectors[id].enabled || !version || credentials[id] === undefined) return [];
+      return [researchSearchConnectorPinSchema.parse({ connector_id: id, credential_version: version, adapter_version: "1.0.0" })];
+    });
+  }
+
   async pinConnector(rawId: SearchConnectorId): Promise<ResearchSearchConnectorPin> {
     const id = searchConnectorIdSchema.parse(rawId);
     let pin!: ResearchSearchConnectorPin;

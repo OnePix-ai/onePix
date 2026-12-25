@@ -14,6 +14,7 @@ import type { ResourceRef } from "@onepix/domain";
 import {
   buildLlmChatRequest,
   buildLlmChatStreamRequest,
+  canProposeFunction,
   createLlmRegistration,
   createProviderFailure,
   LlmTextAdapter,
@@ -89,6 +90,37 @@ const TEXT_REQUEST: TextGenerationRequest = {
   task_id: "task_01j10000000000000000000000",
   temperature: 0.2,
 };
+
+it("round trips only an explicitly bound named function proposal with validated arguments, ID, and billing", () => {
+  const deadline = { deadline_at_ms: 1_000, now_ms: 0 };
+  const fn = {name:"episode_decision",description:"Submit one proposal",parameters:{type:"object",additionalProperties:false,
+    properties:{step:{type:"string",enum:["review","plan"]}},required:["step"]}};
+  const request = {...TEXT_REQUEST,response_format:"json" as const,function_proposal:fn};
+  expect(canProposeFunction(OPENAI_PROFILE,OPENAI_MODEL.model_id)).toBe(true);
+  expect(canProposeFunction({...OPENAI_PROFILE,endpoint:{kind:"https",proxy:null,origin:"https://unknown.invalid"}},OPENAI_MODEL.model_id)).toBe(false);
+  const built=buildLlmChatRequest(OPENAI_BINDING,OPENAI_PROFILE,request,deadline);
+  const body=JSON.parse(new TextDecoder().decode(built.body));
+  expect(body).toMatchObject({tools:[{type:"function",function:fn}],tool_choice:{type:"function",function:{name:fn.name}},
+    stream:false,parallel_tool_calls:false});
+  expect(body).not.toHaveProperty("response_format");
+  expect(()=>buildLlmChatStreamRequest(OPENAI_BINDING,OPENAI_PROFILE,request,deadline)).toThrow();
+  expect(()=>buildLlmChatRequest(OPENAI_BINDING,OPENAI_PROFILE,{...request,response_format:"text"},deadline)).toThrow();
+  const call={id:"call_123",type:"function",function:{name:fn.name,arguments:'{"step":"plan"}'}};
+  const wire=(calls:unknown[],content:string|null=null,finish_reason="tool_calls")=>response({
+    choices:[{index:0,finish_reason,message:{role:"assistant",content,tool_calls:calls}}],
+    usage:{prompt_tokens:7,completion_tokens:4,total_tokens:11},model:"gpt-4.1-mini",
+  });
+  const decode=(res:ProviderHttpResponse)=>parseLlmChatResponse(OPENAI_BINDING,OPENAI_PROFILE,request,res);
+  expect(decode(wire([call]))).toMatchObject({response_format:"json",
+    response:{tool_call_id:call.id,name:fn.name,arguments:{step:"plan"}},usage:{input_tokens:7,output_tokens:4,total_tokens:11}});
+  expect(()=>parseLlmChatResponse(OPENAI_BINDING,OPENAI_PROFILE,TEXT_REQUEST,wire([call]))).toThrow();
+  for (const bad of [wire([]),wire([call,call]),wire([call],"also text"),wire([call],null,"stop"),wire([{...call,id:"bad id"}]),
+    wire([{...call,function:{...call.function,name:"other"}}]),completion('{"step":"plan"}')]) expect(()=>decode(bad)).toThrow();
+  for (const value of ['[]','{}','{"step":1}','{"step":"unknown"}','{"step":"plan","extra":true}',
+    '{"step":"plan","step":"review"}','{"__proto__":{},"step":"plan"}']) {
+    expect(()=>decode(wire([{...call,function:{...call.function,arguments:value}}]))).toThrow();
+  }
+});
 
 function completion(content = "Quiet city", modelId = OPENAI_MODEL.model_id): ProviderHttpResponse {
   return response({
@@ -219,6 +251,62 @@ function adapterFor(
     clock,
   };
 }
+
+it("submits one bound proposal without streaming, following instructions, or invoking external tools", async () => {
+  const request: TextGenerationRequest = {
+    ...TEXT_REQUEST, response_format: "json",
+    function_proposal: {
+      name: "onepix_propose",
+      parameters: {
+        type: "object", additionalProperties: false,
+        properties: { proposal: { $ref: "#/$defs/decision" } },
+        required: ["proposal"], $defs: { decision: { type: "object" } },
+      },
+    },
+  };
+  const http = new ScriptedHttp(response({
+    choices: [{ index: 0, finish_reason: "tool_calls", message: {
+      role: "assistant", content: null, tool_calls: [{
+        type: "function", id: "call_123", function: {
+          name: "onepix_propose", arguments: '{"proposal":{"action":"render"}}',
+        },
+      }],
+    } }],
+    usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+  }));
+  const { adapter } = adapterFor(http);
+  const signal = new AbortController().signal;
+  await expect(adapter.stream(request, signal)[Symbol.asyncIterator]().next()).rejects.toThrow();
+  expect(http.requests).toHaveLength(0);
+  await expect(adapter.generate(request, signal)).resolves.toMatchObject({
+    response: { tool_call_id: "call_123", name: "onepix_propose", arguments: { proposal: { action: "render" } } },
+    output_diagnostic: { classification: "complete", completion_reason: "tool_calls", reported_tokens: { total_tokens: 16 } },
+    usage: { total_tokens: 16 },
+  });
+  expect(http.requests).toHaveLength(1);
+  expect(http.requests[0]).toMatchObject({ operation: "non-idempotent-submit", redirectPolicy: "reject" });
+});
+
+it("keeps a valid billing receipt on malformed proposal arguments without exposing content or retrying", async () => {
+  const http = new ScriptedHttp(response({
+    choices: [{ index: 0, finish_reason: "tool_calls", message: {
+      role: "assistant", content: null, tool_calls: [{
+        type: "function", id: "call_123", function: { name: "onepix_propose", arguments: "private-non-json" },
+      }],
+    } }],
+    usage: { prompt_tokens: 12, completion_tokens: 4, total_tokens: 16 },
+  }));
+  const { adapter } = adapterFor(http);
+  const error = await adapter.generate({
+    ...TEXT_REQUEST, response_format: "json",
+    function_proposal: { name: "onepix_propose", parameters: { type: "object" } },
+  }, new AbortController().signal).catch(value => value);
+  expect(error).toMatchObject({ failure: { code: "OUTPUT_INVALID", retryable: false, output_diagnostic: {
+    classification: "invalid_json", completion_reason: "tool_calls", reported_tokens: { total_tokens: 16 },
+  } } });
+  expect(JSON.stringify(error)).not.toContain("private-non-json");
+  expect(http.requests).toHaveLength(1);
+});
 
 describe("inline image-aware Chat Completions", () => {
   const textProfile = withJsonObjectEvidence({

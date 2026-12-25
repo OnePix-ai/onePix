@@ -49,6 +49,7 @@ export function TaskSessionRoute({
 }): React.JSX.Element {
   const { t } = useI18n();
   const [manualConversationOwner,setManualConversationOwner]=useState<TaskSessionId>();
+  const [traceHost, setTraceHost] = useState<HTMLDivElement | null>(null);
   useEffect(()=>setManualConversationOwner(undefined),[taskSessionId]);
   const state = useTaskSession(api.taskSession, taskSessionId, utilityReady, api.task);
   const revision = state.detail?.revision;
@@ -127,12 +128,8 @@ export function TaskSessionRoute({
       <header className="task-session-header">
         <p className="section-kicker">{t(detail.kind === "agent" ? "taskSession.kind.agent" : "taskSession.kind.manual")}</p>
         <div className="task-session-header__title-row">
-          <h2 tabIndex={-1}>{detail.display_title}</h2>
+          <h2 tabIndex={-1} title={detail.display_title}>{detail.display_title}</h2>
           <div className="task-session-header__actions">
-            <span className={`task-session-phase task-session-phase--${detail.phase}`}>
-              {detail.creation?.recoverable_status.code === "execution_result_unknown"
-                ? t("creation.process.action.unknown") : t(`taskSession.phase.${detail.phase}`)}
-            </span>
             {onOpenTaskSession && episodeVersions.length > 1 ? (
               <select
                 aria-label={t("taskSession.seriesEpisodeVersion")}
@@ -147,12 +144,21 @@ export function TaskSessionRoute({
                 )).reverse()}
               </select>
             ) : null}
+            <span className={`task-session-phase task-session-phase--${detail.phase}`}>
+              {detail.creation?.recoverable_status.code === "execution_result_unknown"
+                ? t("creation.process.action.unknown") : t(`taskSession.phase.${detail.phase}`)}
+            </span>
           </div>
         </div>
-        {outputTaskId === undefined ? null : <CopyableTaskId
-          key={outputTaskId} taskId={outputTaskId} outputFolder={`${outputRoot}onepix-output/${outputTaskId}`}
-          onLocate={onLocateOutput && outputScope ? () => onLocateOutput(outputTaskId, outputScope) : undefined}
-        />}
+        {outputTaskId !== undefined || showConversation ? (
+          <div className="task-session-header__meta">
+            {outputTaskId === undefined ? null : <CopyableTaskId
+              key={outputTaskId} taskId={outputTaskId} outputFolder={`${outputRoot}onepix-output/${outputTaskId}`}
+              onLocate={onLocateOutput && outputScope ? () => onLocateOutput(outputTaskId, outputScope) : undefined}
+            />}
+            {showConversation && <div className="task-session-header__trace" ref={setTraceHost} />}
+          </div>
+        ) : null}
       </header>
       {state.loadingDetail !== undefined ? <p role="status">{t("taskSession.loading")}</p> : null}
       {state.error?.code === "refresh_required" ? (
@@ -177,6 +183,8 @@ export function TaskSessionRoute({
       ) : null}
       {showConversation ? (
         <AgentTaskConversation
+          traceHost={traceHost}
+          progress={state.progress}
           incomingVideoFeedback={incomingVideoFeedback}
           onVideoFeedbackAccepted={onVideoFeedbackAccepted}
           onOpenResource={onOpenResource}

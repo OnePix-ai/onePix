@@ -1,8 +1,5 @@
 import type { AgentRuntimePort } from "@onepix/agent-contracts";
 import type { TextGenerationPort } from "@onepix/model-ports";
-import type { Model } from "@openai/agents";
-
-type SdkModelCompatibility = Model extends object ? true : false;
 
 export interface AgentRuntimeAdapterBoundaryV1 {
   readonly planning: AgentRuntimePort;
@@ -10,9 +7,8 @@ export interface AgentRuntimeAdapterBoundaryV1 {
 }
 
 export const AGENT_RUNTIME_ADAPTER_IDENTITY = Object.freeze({
-  id: "openai-agents" as const,
+  id: "onepix-model-port" as const,
   schema_version: 1 as const,
-  sdk_model_compatible: true as SdkModelCompatibility,
 });
 
 export {

@@ -36,8 +36,9 @@ The desktop UI sends typed requests through preload to Desktop Utility. A
 third-party Agent invokes the local compiled CLI through its Skill and can
 run production with the desktop window closed. Both entry points assemble
 the same `@onepix/node-engine`, task services, resource owners and deterministic
-media kernel. The compiled CLI uses the desktop renderer in a hidden Electron
-window when template rendering is required.
+media kernel. The CLI and desktop share a native worker for rendering templates
+and transparent text planes. FFmpeg composites these images on the timeline.
+Rendering needs no browser executable or display server.
 
 The CLI installation binds to the desktop user's `.onepix` data root. The two
 entry points read and write the same project bindings, task records, work
@@ -56,7 +57,7 @@ generation, and layout and brand styles govern local rendering and composition.
 [Style execution and versioning](style-system.md)
 
 The runtime adapters resolve model calls with locally held credentials,
-render templates in an isolated Electron window, and call FFmpeg for media
+render templates in a dedicated native worker, and call FFmpeg for media
 processing and composition. Local persistence records task state and stores
 verified outputs in the associated workspace.
 
@@ -160,6 +161,8 @@ expected digest is a typed failure fed to the following model; it does not turn
 an unverified import into success. Collected provenance and a source URL actually
 shown in the final conversation reply are separate facts.
 
+The desktop CLI supports a journal-bound `web.search` grant on Agent creation and new intents in the default profile. Standalone Node uses no desktop search credentials. Browser actions require the desktop research host. See [search authorization](../skills/onepix-cli-dev/references/requests.md#authorized-research-in-a-creation-task).
+
 Users configure connector credentials in Settings → Search services. Renderer
 cannot read them back; they do not enter Skill text or model context. Research
 uses admitted connector/browser capabilities and bounded source observations,
@@ -232,15 +235,17 @@ folder is represented by the exact publication manifest and verified file reads.
 
 The versioned installation specifies absolute `onePixRoot`, `resourcesRoot`,
 `nativeFsGuardResourcesRoot`, `repositoryRoot`, `documentRuntimeRoot` and
-`executionMode`. The packaged and development desktop CLI use the same hidden
-Electron renderer as onePix. The standalone Node host can render with an
-installed Chromium and configured `render.executablePath` and `render.assetsRoot`.
+`executionMode`. The verified document runtime includes the style worker and
+native canvas binding. Build it for the target platform. A missing asset or bad
+digest makes `host.render` unavailable. Rebuild or reinstall the matching
+runtime when this check fails.
 Host options precede the command. The packaged and development
 desktop CLI use the existing encrypted provider store for the desktop user's
 data root. Provider authentication is resolved inside onePix. For the standalone
 Node runtime or a separate data root, optional `--credential-fd` accepts an
 inherited descriptor for ephemeral, purpose/profile/snapshot-bound credentials.
-Use the desktop UI for external search and browser research.
+Use an authorized Agent task in the desktop CLI or UI for search. Interactive
+browser research and downloads use the desktop UI.
 
 | Status | Exit code |
 | --- | --- |
@@ -302,14 +307,14 @@ The Skill launcher uses Node for validation, queries and local management.
 Desktop builds include the Node entry in `agent-cli-runtime`. The host flags
 in `capabilities` describe this Node process. Use `preflight` to check the
 desktop production environment. The launcher selects the compiled desktop
-CLI for provider and rendering operations, including creation with an initial
+CLI for operations using desktop credentials, including creation with an initial
 Agent message. In restricted macOS Codex sessions these operations return
 `DESKTOP_SESSION_REQUIRED` before Electron starts. If a process exits on a
 signal, inspect the original task before retrying an interrupted operation.
 
 A source copy of the Skill outside the checkout can locate the repository through
-`ONEPIX_REPO`. The standalone Node fallback can use an installed browser
-selected by `ONEPIX_CHROMIUM` and a local credential envelope supplied via
+`ONEPIX_REPO`. The standalone Node fallback uses the same style worker. Supply a
+local credential envelope via
 `ONEPIX_CREDENTIALS_FILE` or an inherited `--credential-fd`.
 
 ### Running production

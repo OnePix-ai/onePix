@@ -5,8 +5,8 @@ import { creatorBrowserInputs, webSearchRequestSchema } from "@onepix/research";
 import type { AgentCommandDefinition, AgentCommandExecutionContext } from "@onepix/agent-execution";
 import type { BrowserResearchBridgeClient } from "../agent/browser-research-client.js";
 import type { CreationResourceExecutionBinding } from "./creation-runner-factory.js";
-export function createCreatorResearchCommands(binding:CreationResourceExecutionBinding,bridge:Pick<BrowserResearchBridgeClient,"creator">):readonly AgentCommandDefinition<unknown,unknown>[] {
- return Object.entries({"web.search":webSearchRequestSchema,...creatorBrowserInputs}).map(([id,inputSchema])=>{
+export function createCreatorResearchCommands(binding:CreationResourceExecutionBinding,bridge:Pick<BrowserResearchBridgeClient,"creator">, scope: true | "web.search" = true):readonly AgentCommandDefinition<unknown,unknown>[] {
+ return Object.entries({"web.search":webSearchRequestSchema,...(scope === true ? creatorBrowserInputs : {})}).map(([id,inputSchema])=>{
   const invoke=async(_input:unknown,context:AgentCommandExecutionContext,phase:"dispatch"|"lookup")=>{
    const owned=await binding.resolve(context,phase==="lookup"?"lookup":"execute");
    if(phase!=="lookup")await owned.revalidate();

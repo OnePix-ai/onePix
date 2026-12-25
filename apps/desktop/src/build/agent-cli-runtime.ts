@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { cp, lstat, mkdir, rm } from "node:fs/promises";
+import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { build } from "esbuild";
-import { buildNodeRenderHost } from "../../../../scripts/build-node-render-host.mjs";
+import { hostPackageMetadata } from "../../../../packages/dsh-integration/packaging.mjs";
 
 export function cliBuildInfo(repositoryRoot: string) {
   let build_commit: string | null = null;
@@ -30,45 +30,34 @@ export function agentCliRuntimeAssets(repositoryRoot: string, output: string, in
       await rm(output, { recursive: true, force: true });
 
       const engineRequire = createRequire(join(repositoryRoot, "packages/node-engine/package.json"));
-      const source = dirname(engineRequire.resolve("playwright-core/package.json"));
-      const playwright = join(output, "playwright-core");
-      await mkdir(join(playwright, "lib"), { recursive: true });
-      // Preserve the paths used by the pinned local driver. Tool CLIs, browser
-      // downloads, and developer dashboards are outside this runtime.
-      const files = [
-        "LICENSE", "NOTICE", "ThirdPartyNotices.txt", "browsers.json", "index.js", "package.json",
-        "lib/bootstrap.js", "lib/coreBundle.js", "lib/utilsBundle.js", "lib/utilsBundle.js.LICENSE",
-      ];
+      const harness = join(output, "harness");
+      await mkdir(join(harness, "lib"), { recursive: true });
       await Promise.all([
+        writeFile(join(harness, "package.json"), hostPackageMetadata(repositoryRoot)),
+        build({
+          absWorkingDir: repositoryRoot,
+          entryPoints: [engineRequire.resolve("@onepix/dsh-integration")],
+          outfile: join(harness, "lib", "host.js"),
+          bundle: true, platform: "node", format: "esm", target: "node22", minify: true, keepNames: true,
+        }),
         // The caller's Node process cannot load app.asar or Electron bindings.
-        // Bundle the same CLI and defer the optional browser driver until render.
+        // Native styles use the verified worker shipped in the document runtime.
         build({
           absWorkingDir: repositoryRoot,
           define: { __ONEPIX_CLI_BUILD_INFO__: JSON.stringify(info), __ONEPIX_CLI_BUILD_VERSION__: JSON.stringify(engineRequire(join(repositoryRoot, "package.json")).version) },
           entryPoints: ["scripts/onepix-agent.mjs"],
-          // Keep each module within the package scanner's 4 MiB limit. Place
-          // chunks beside the entry so the relative Playwright path still works.
           outdir: output, outExtension: { ".js": ".mjs" },
           splitting: true, minify: true, keepNames: true,
           bundle: true, platform: "node", format: "esm", target: "node22",
           banner: { js: 'import { createRequire as cliRequire } from "node:module"; const require = cliRequire(import.meta.url);' },
           plugins: [{
-            name: "onepix-node-cli-chromium",
+            name: "onepix-cli-host",
             setup(plugin) {
-              plugin.onResolve({ filter: /^playwright-core$/ }, () => ({ path: "chromium", namespace: "cli" }));
-              plugin.onLoad({ filter: /^chromium$/, namespace: "cli" }, () => ({
-                contents: 'export const chromium = { launch(options) { return require("./playwright-core/index.js").chromium.launch(options); } };',
+              plugin.onResolve({ filter: /^@onepix\/dsh-integration$/ }, () => ({
+                path: "./harness/lib/host.js", external: true,
               }));
-              plugin.onResolve({ filter: /^\.\/playwright-core\/index\.js$/, namespace: "cli" },
-                args => ({ path: args.path, external: true }));
             },
           }],
-        }),
-        buildNodeRenderHost(join(output, "render-host")),
-        ...files.map(async name => {
-          const path = join(source, name);
-          if (!(await lstat(path)).isFile()) throw Error("agent_cli_playwright_asset_not_regular");
-          await cp(path, join(playwright, name));
         }),
       ]);
     },

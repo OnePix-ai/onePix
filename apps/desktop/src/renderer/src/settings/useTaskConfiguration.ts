@@ -6,5 +6,5 @@ export function useTaskConfiguration() {
   const settings=useSettings();
   const parsed=taskConfigurationSchema.safeParse(settings.snapshot.task_configuration === undefined ? DEFAULT_TASK_CONFIGURATION : settings.snapshot.task_configuration);
   return {...settings, configuration:parsed.success?parsed.data:undefined,
-    ready:settings.state==="ready"&&parsed.success};
+    ready:settings.state==="ready"&&!settings.saving&&parsed.success};
 }

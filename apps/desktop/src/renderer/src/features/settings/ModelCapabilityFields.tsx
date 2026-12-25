@@ -1,3 +1,4 @@
+import { ManagementAction, ManagementInput, ManagementCheckbox } from "@onepix/dsh-integration/client";
 import { effectiveInputTokenBudget, resolveAgentContextBudget, type ContextBudgetV1 } from "@onepix/agent-contracts";
 import { modelTextSettingsSchema, type ModelTextSettings, type ModelReasoningCapabilityV1, type ModelCapabilityState } from "@onepix/model-ports";
 import { useState } from "react";
@@ -74,9 +75,9 @@ function ImageInputFields({ input, override, onChange }: {
         : input.supported ? "providers.imageInput.listed" : "providers.imageInput.unchecked")}
     </small>
     {input.check ? <>
-      <button className="secondary-button" disabled={status === "checking"} onClick={() => void check()} type="button">
+      <ManagementAction disabled={status === "checking"} onClick={() => void check()} type="button">
         {t("providers.imageInput.check")}
-      </button>
+      </ManagementAction>
       <small className="quiet-text">{t("providers.imageInput.cost")}</small>
     </> : null}
   </div>;
@@ -100,7 +101,7 @@ export function ModelCapabilityFields({ value, disabled, imageInput, onChange }:
       <div className="provider-editor__fields">
         <label className="field-label">
           <span>{t("reasoning.contextWindow")}</span>
-          <input
+          <ManagementInput
             type="number" min={1} max={2097152}
             value={value.context_window_tokens ?? ""}
             placeholder={t("reasoning.contextDefault")}
@@ -134,18 +135,18 @@ export function ModelCapabilityFields({ value, disabled, imageInput, onChange }:
         {manualCapability?.dialect === "reasoning-effort" ? <div className="provider-models">
           <span className="provider-models__label">{t("reasoning.supportedEfforts")}</span>
           <div className="provider-managed-tools__choices">
-            {(["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map(effort => <label className="provider-checkbox" key={effort}>
-              <input type="checkbox" checked={manualCapability.efforts.includes(effort)} onChange={event => {
-                const efforts = event.currentTarget.checked ? [...manualCapability.efforts, effort] : manualCapability.efforts.filter(item => item !== effort);
+            {(["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const).map(effort => <ManagementCheckbox
+              key={effort} label={effort} checked={manualCapability.efforts.includes(effort)}
+              onChange={checked => {
+                const efforts = checked ? [...manualCapability.efforts, effort] : manualCapability.efforts.filter(item => item !== effort);
                 if (efforts.length) setCapability({ efforts });
-              }} />
-              <span>{effort}</span>
-            </label>)}
+              }}
+            />)}
           </div>
         </div> : null}
         {manualCapability?.dialect === "thinking-budget" ? (["minimum_budget_tokens", "maximum_budget_tokens"] as const).map(name => <label className="field-label" key={name}>
           <span>{t(name === "minimum_budget_tokens" ? "reasoning.minimumBudget" : "reasoning.maximumBudget")}</span>
-          <input type="number" min={1} max={32767} value={manualCapability[name]} onChange={event => setCapability({ [name]: Number(event.currentTarget.value) })} />
+          <ManagementInput type="number" min={1} max={32767} value={manualCapability[name]} onChange={event => setCapability({ [name]: Number(event.currentTarget.value) })} />
         </label>) : null}
       </div>
       {imageInput && <ImageInputFields key={value.model_id} input={imageInput} override={value.vision_override} onChange={onChange} />}

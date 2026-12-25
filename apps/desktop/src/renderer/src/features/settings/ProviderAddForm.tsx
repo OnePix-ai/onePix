@@ -1,3 +1,4 @@
+import { ManagementAction, ManagementInput } from "@onepix/dsh-integration/client";
 import { useEffect, useRef, useState } from "react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -125,7 +126,7 @@ export function ProviderAddForm({
         </label>
         <label className="field-label">
           <span>{t("providers.alias")}</span>
-          <input
+          <ManagementInput
             autoComplete="off"
             maxLength={64}
             onChange={(event) => {
@@ -177,12 +178,12 @@ export function ProviderAddForm({
         <p className="error-text provider-status" role="alert">{error}</p>
       )}
       <div className="provider-actions">
-        <button className="secondary-button" disabled={busy} onClick={onCancel} type="button">
+        <ManagementAction disabled={busy} onClick={onCancel} type="button">
           {t("common.cancel")}
-        </button>
-        <button className="action-button" disabled={!valid || busy} type="submit">
+        </ManagementAction>
+        <ManagementAction primary disabled={!valid || busy} type="submit">
           {busy ? t("providers.creating") : t("providers.create")}
-        </button>
+        </ManagementAction>
       </div>
     </form>
   );

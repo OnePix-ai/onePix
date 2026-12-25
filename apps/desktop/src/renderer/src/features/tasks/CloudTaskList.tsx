@@ -1,4 +1,5 @@
-import { cloudDownloadRequestSchema, type CloudDownloadRequestV1, type HistoryDetailV1 } from "@onepix/contracts";
+import type { HistoryDetailV1 } from "@onepix/contracts";
+import { cloudDownloadRequestSchema, type CloudDownloadRequestV1 } from "@onepix/contracts/cloud-tasks";
 import { useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";

@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { pasteDraft } from "./composer-input.js";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { TaskSessionDetailViewV1, TaskSessionSubscriptionEventV1 } from "@onepix/contracts";
@@ -31,15 +32,77 @@ function fixture(value = initial()) {
   const send = vi.fn<OnePixApi["taskSession"]["send"]>(async () => current);
   const approve = vi.fn();
   const api = { agent: {}, project: { list: async () => [] }, taskResources: taskResourceApi(), taskSession: { generate, send, approve, get: vi.fn(async () => current), createAgent: vi.fn(async request => { current = { ...initial(request.task_session_id), conversation: [], phase: "draft" }; return current; }), subscribe: vi.fn((_id, listener) => { listeners.add(listener); return () => listeners.delete(listener); }) } } as unknown as OnePixApi;
-  return { api, generate, send, approve, set(next: TaskSessionDetailViewV1) { current = next; }, current: () => current, async publish(next: TaskSessionDetailViewV1) { current = next; await act(async () => { for (const listener of listeners) listener({ schema_version: 1, task_session_id: next.task_session_id, timestamp, sequence: ++sequence, detail: next }); }); } };
+  async function progress(row:TaskSessionDetailViewV1["conversation"][number]) {
+    await act(async () => { for (const listener of listeners) listener({schema_version:1,task_session_id:row.task_session_id,timestamp,sequence:++sequence,progress:row}); });
+  }
+  return { api, generate, send, approve, progress, set(next: TaskSessionDetailViewV1) { current = next; }, current: () => current, async publish(next: TaskSessionDetailViewV1) { current = next; await act(async () => { for (const listener of listeners) listener({ schema_version: 1, task_session_id: next.task_session_id, timestamp, sequence: ++sequence, detail: next }); }); } };
 }
 function shell(children: React.ReactNode) { return <LocaleProvider settings={{ get: async () => ({ ui_language: "en-US" }), update: async value => value }} systemLanguages={["en-US"]}>{children}</LocaleProvider>; }
+
+it("shows live thinking and linked tool progress, then folds work without duplicating the authoritative reply", async () => {
+  const running = {...initial(),phase:"running" as const};
+  const h=fixture(running);
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await screen.findByText("Agent is working", {}, {timeout:10_000});
+  const history = within(screen.getByRole("log"));
+  type Event=TaskSessionDetailViewV1["conversation"][number];
+  function row(sequence:number,label:string,done:boolean,tool=false):Event {
+    return {schema_version:1,task_session_id:ID,event_id:`task_session_event_${String(sequence).padStart(26,"0")}`,sequence,timestamp,
+      creation:{event_id:`record${sequence}`,stage:"brief",document_revision:0,...(tool?{action_event_id:"record3"}:{request_event_id:"record1"})},
+      payload:{type:"creation.stage",status:done?"completed":"running",label,review:false,
+        summary:{...(tool?{tool:"assets.query",operation:"command" as const}:{operation:"model" as const}),facts:[]}}};
+  }
+  const steps=[row(1,"Model request started",false),row(2,"Model response received",true),row(3,"Action started",false,true),row(4,"Action completed",true,true)];
+  await h.progress({...steps[0]!,task_session_id:`task_session_${"z".repeat(26)}`});
+  expect(history.queryByText("Thinking")).toBeNull();
+  await h.progress(steps[0]!);
+  expect(await history.findByText("Thinking")).toBeDefined();
+  expect(screen.queryByText("Agent is working")).toBeNull();
+  for(const next of [steps[1]!,steps[2]!,steps[2]!]) await h.progress(next);
+  expect(history.queryByText("Thinking")).toBeNull();
+  expect(screen.getAllByText(/assets\.query/u)).toHaveLength(1);
+  expect(h.api.taskSession.get).toHaveBeenCalledTimes(1);
+  await h.progress(steps[3]!);
+  const reply:Event={...running.conversation[0]!,sequence:5,event_id:`task_session_event_${"e".repeat(26)}`,
+    creation:{event_id:"note5",stage:"brief",document_revision:0},
+    payload:{type:"assistant.reply",message:"Work ready",decision:"continue",rolling_summary:"Work ready",rolling_summary_revision:1}};
+  await h.progress(reply);
+  expect(history.getAllByText("Work ready")).toHaveLength(1);
+  expect(h.generate).not.toHaveBeenCalled();
+  await h.publish({...running,phase:"conversing",revision:2,conversation:[...running.conversation,...steps,reply]});
+  await h.progress(steps[0]!);
+  expect(screen.getAllByText("Work ready")).toHaveLength(1);
+  expect(history.queryByText("Thinking")).toBeNull();
+  const group=screen.getByRole("button",{name:/Process details · 2 steps/u});
+  expect(group.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(group);
+  expect(screen.getAllByText(/assets\.query/u)).toHaveLength(1);
+  expect(h.generate).not.toHaveBeenCalled();
+});
+
+it("folds earlier work once a later step starts without hiding the intermediate reply", async () => {
+  const running={...initial(),phase:"running" as const};
+  const h=fixture(running);
+  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
+  await screen.findByText("Agent is working", {}, {timeout:10_000});
+  const base=running.conversation[0]!;
+  await h.publish({...running,revision:2,conversation:[base,
+    {...base,sequence:1,event_id:"step1",payload:{type:"creation.stage",label:"Action completed",review:false,status:"completed"}},
+    {...base,sequence:2,event_id:"note",payload:{type:"assistant.reply",message:"I found the scene.",decision:"continue",rolling_summary:"Scene",rolling_summary_revision:1}},
+    {...base,sequence:3,event_id:"step2",payload:{type:"creation.stage",label:"Model request started",review:false,status:"running"}},
+  ]});
+  const log=within(screen.getByRole("log"));
+  expect(log.getByText("I found the scene.")).toBeDefined();
+  const groups=log.getAllByRole("button",{name:/Process details/u});
+  expect(groups.map(x=>x.getAttribute("aria-expanded"))).toEqual(["false","true"]);
+  expect(log.getByText("Thinking")).toBeDefined();
+});
 
 it("hands a durable early acknowledgement to planning only after a later complete ready subscription", async () => {
   const h = fixture(), ack = deferred<TaskSessionDetailViewV1>(), planning = deferred<TaskSessionDetailViewV1>();
   h.send.mockImplementation(() => ack.promise); h.generate.mockImplementation(() => planning.promise);
   render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady />));
-  fireEvent.change(await screen.findByRole("textbox", { name: "Message" }), { target: { value: "Continue with the requested character video" } });
+  await pasteDraft(await screen.findByRole("textbox", { name: "Message" }, { timeout: 10_000 }), "Continue with the requested character video");
   await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
   fireEvent.click(screen.getByRole("button", { name: "Start" })); await waitFor(() => expect(h.send).toHaveBeenCalledOnce());
   const running = { ...initial(), revision: 2, phase: "running" as const };
@@ -59,7 +122,7 @@ it("shares one original Generate between initial composer, route subscriptions a
   h.send.mockImplementation(() => reply.promise); h.generate.mockImplementation(() => planning.promise);
   function Entry() { const [id, setId] = useState<TaskSessionId>(); return <><NewAgentTaskComposer api={h.api} onCreated={setId} utilityReady workspace={{ display_title: "Character film", output_policy: "global" }} />{id ? <TaskSessionRoute api={h.api} taskSessionId={id} utilityReady /> : null}</>; }
   render(shell(<Entry />));
-  fireEvent.change(await screen.findByRole("textbox", { name: "Describe what you want to create" }), { target: { value: "Create the requested character video" } });
+  await pasteDraft(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create the requested character video");
   await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
   fireEvent.click(screen.getByRole("button", { name: "Start" })); await waitFor(() => expect(h.send).toHaveBeenCalledOnce());
   await screen.findByRole("textbox", { name: "Message" });
@@ -182,7 +245,7 @@ it("recovers an uncertain automatic claim through conversation with its exact or
   const input = await screen.findByRole("textbox", { name: "Message" });
   expect(screen.queryByRole("button", { name: "重试原操作" })).toBeNull();
   expect(h.generate).toHaveBeenCalledOnce();
-  fireEvent.change(input, { target: { value: "Retry the original operation" } });
+  await pasteDraft(input, "Retry the original operation");
   await waitFor(() => expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false));
   fireEvent.click(screen.getByRole("button", { name: "Start" }));
   await waitFor(() => expect(h.generate).toHaveBeenCalledTimes(2));
@@ -276,10 +339,10 @@ it("persists a recovery instruction once and retries only its record after the o
  });
  const rendered=render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady/>));
  await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- const input=screen.getByRole("textbox",{name:"Message"});fireEvent.change(input,{target:{value:"Retry the original operation"}});
+ const input=screen.getByRole("textbox",{name:"Message"});await pasteDraft(input, "Retry the original operation");
  await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
- await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());await waitFor(()=>expect(input).toHaveProperty("value","Retry the original operation"));
- expect(input).toHaveProperty("disabled",false);expect(h.generate).toHaveBeenCalledTimes(2);
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());await waitFor(()=>expect(input.textContent).toBe("Retry the original operation"));
+ expect(input.hasAttribute("aria-disabled")).toBe(false);expect(h.generate).toHaveBeenCalledTimes(2);
  await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
  await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(2));expect(h.send.mock.calls[1]![0]).toEqual(h.send.mock.calls[0]![0]);expect(h.generate).toHaveBeenCalledTimes(2);
  await waitFor(()=>expect(screen.getAllByText("Retry the original operation")).toHaveLength(1));
@@ -299,8 +362,8 @@ it("rebases only recovery-message CAS after an uncommitted conflict without repl
    const next={...h.current(),revision:h.current().revision+1,recovery_messages:[{idempotency_key:request.idempotency_key,original_operation_id:request.recovery_control.original_operation_id,message:request.message,timestamp:request.recovery_control.sent_at!,recorded_at:"2026-10-26T00:00:11.000Z",after_sequence:request.recovery_control.after_sequence}]};h.set(next);return next;
  });
  render(shell(<TaskSessionRoute api={h.api} taskSessionId={ID} utilityReady/>));await waitFor(()=>expect(h.generate).toHaveBeenCalledOnce());
- const input=screen.getByRole("textbox",{name:"Message"});fireEvent.change(input,{target:{value:"Retry"}});await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
- await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());await waitFor(()=>expect(input).toHaveProperty("value","Retry"));await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
+ const input=screen.getByRole("textbox",{name:"Message"});await pasteDraft(input, "Retry");await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
+ await waitFor(()=>expect(h.send).toHaveBeenCalledOnce());await waitFor(()=>expect(input.textContent).toBe("Retry"));await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));fireEvent.click(screen.getByRole("button",{name:"Start"}));
  await waitFor(()=>expect(h.send).toHaveBeenCalledTimes(2));expect(h.generate).toHaveBeenCalledTimes(2);
  const {expected_revision:firstRevision,...first}=h.send.mock.calls[0]![0],{expected_revision:secondRevision,...second}=h.send.mock.calls[1]![0];expect(secondRevision).toBeGreaterThan(firstRevision);expect(second).toEqual(first);expect(h.approve).not.toHaveBeenCalled();
 });

@@ -1,4 +1,5 @@
 import { ipcChannels, ipcContract } from "@onepix/contracts";
+import { productionIdSchema, projectIdSchema } from "@onepix/domain";
 import { z } from "zod";
 
 const catalogRequest = z.object({
@@ -11,4 +12,12 @@ const catalogRequest = z.object({
 export const creationCliProductionSchemas = {
   "production-catalog": catalogRequest,
   preflight: ipcContract[ipcChannels.taskStart].request,
+  "episode-status": z.object({
+    schema_version: z.literal(1),
+    project_id: projectIdSchema,
+    series_id: productionIdSchema,
+    episode_id: productionIdSchema,
+    shot_id: productionIdSchema.optional(),
+    take_id: productionIdSchema.optional(),
+  }).strict(),
 } as const;

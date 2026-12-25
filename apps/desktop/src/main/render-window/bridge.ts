@@ -2,16 +2,12 @@ import {
   renderBridgeTerminalSchema,
   utilityCommandSchema,
   utilityEventSchema,
-  type RenderGrantScope as BridgeGrantScope,
+  type RenderRequestedPayload,
   type UtilityCommand,
   type UtilityEvent,
 } from "@onepix/contracts";
-import type { RenderRequest, RenderResult } from "@onepix/media";
+import { missingGlyphMessage, type RenderResult } from "@onepix/media";
 
-import {
-  type ActiveRenderGrant,
-  type RenderGrantScope,
-} from "../protocols/index.js";
 import type {
   UtilityTransferPort,
 } from "../utility-supervisor.js";
@@ -26,12 +22,9 @@ export interface MainBridgeMessagePort extends UtilityTransferPort {
   start(): void;
 }
 
-interface MainBridgePool {
-  render(
-    request: RenderRequest,
-    grant: ActiveRenderGrant,
-    signal: AbortSignal,
-  ): Promise<RenderResult>;
+interface NativeRenderHost {
+  render(payload: RenderRequestedPayload, signal: AbortSignal): Promise<RenderResult>;
+  close(): Promise<void>;
 }
 
 interface MainBridgeSupervisor {
@@ -41,23 +34,13 @@ interface MainBridgeSupervisor {
   ): void;
 }
 
-interface MainBridgeRegistry {
-  consume(
-    token: string,
-    expectedScope: RenderGrantScope,
-  ): ActiveRenderGrant | undefined;
-  issue(scope: RenderGrantScope, ttlMs: number): string;
-  revoke(grant: ActiveRenderGrant): void;
-}
-
 export interface MainRenderBridgeDependencies {
   readonly clock: { now(): Date };
   readonly createChannel: () => {
     readonly port1: MainBridgeMessagePort;
     readonly port2: MainBridgeMessagePort;
   };
-  readonly pool: MainBridgePool;
-  readonly registry: MainBridgeRegistry;
+  readonly host: NativeRenderHost;
   readonly supervisor: MainBridgeSupervisor;
 }
 
@@ -100,7 +83,7 @@ export class MainRenderBridge {
     }
   }
 
-  dispose(): void {
+  async dispose(): Promise<void> {
     if (this.#disposed) {
       return;
     }
@@ -109,14 +92,13 @@ export class MainRenderBridge {
       abort(active.controller, "Main render bridge disposed");
       closePort(active.port);
     }
+    await this.#dependencies.host.close();
   }
 
   async #run(
     event: Extract<UtilityEvent, { type: "render.requested" }>,
     active: ActiveBridge,
   ): Promise<void> {
-    const scope = registryScope(event.grant_scope);
-    let grant: ActiveRenderGrant | undefined;
     let port1: MainBridgeMessagePort | undefined;
     let port2: MainBridgeMessagePort | undefined;
     let transferred = false;
@@ -131,15 +113,6 @@ export class MainRenderBridge {
     };
 
     try {
-      const token = this.#dependencies.registry.issue(
-        scope,
-        event.request.timeout_ms,
-      );
-      grant = this.#dependencies.registry.consume(token, scope);
-      if (grant === undefined) {
-        throw new Error("Render grant is unavailable");
-      }
-
       const channel = this.#dependencies.createChannel();
       port1 = channel.port1;
       port2 = channel.port2;
@@ -160,11 +133,18 @@ export class MainRenderBridge {
       port1.start();
 
       try {
-        const result = await this.#dependencies.pool.render(
-          event.request,
-          grant,
+        // The shared host issues and revokes a single scoped grant for this request.
+        const result = await this.#dependencies.host.render(
+          { request: event.request, grant_scope: event.grant_scope },
           active.controller.signal,
         );
+        if (result.task_id !== event.task_id ||
+            result.correlation_id !== event.request.correlation_id ||
+            result.width !== event.request.expected_canvas.width ||
+            result.height !== event.request.expected_canvas.height ||
+            result.png.byteLength > event.request.max_png_bytes) {
+          throw new Error("Render output scope mismatch");
+        }
         if (active.controller.signal.aborted || remoteClosed) {
           return;
         }
@@ -176,9 +156,9 @@ export class MainRenderBridge {
             type: "render.completed",
           }),
         );
-      } catch {
+      } catch (error) {
         if (!active.controller.signal.aborted && !remoteClosed) {
-          postFailure(port1, event);
+          postFailure(port1, event, error);
         }
       }
     } catch {
@@ -191,33 +171,12 @@ export class MainRenderBridge {
         port1.off("close", handleRemoteClose);
       }
       active.port = undefined;
-      if (grant !== undefined) {
-        this.#dependencies.registry.revoke(grant);
-      }
       closePort(port1);
       if (!transferred) {
         closePort(port2);
       }
     }
   }
-}
-
-export function registryScope(scope: BridgeGrantScope): RenderGrantScope {
-  const mapContent = (
-    content: BridgeGrantScope["resources"][number],
-  ) => Object.freeze({
-    digest: content.digest,
-    mediaType: content.media_type,
-    size: content.size,
-    target: content.target,
-  });
-  return Object.freeze({
-    bundle: Object.freeze({ ...scope.bundle }),
-    media: Object.freeze(scope.media.map(mapContent)),
-    purpose: scope.purpose,
-    resources: Object.freeze(scope.resources.map(mapContent)),
-    taskId: scope.task_id,
-  });
 }
 
 function copyRenderResult(result: RenderResult): RenderResult {
@@ -234,6 +193,7 @@ function copyRenderResult(result: RenderResult): RenderResult {
 function postFailure(
   port: MainBridgeMessagePort | undefined,
   event: Extract<UtilityEvent, { type: "render.requested" }>,
+  error?: unknown,
 ): void {
   if (port === undefined) {
     return;
@@ -244,7 +204,8 @@ function postFailure(
         correlation_id: event.request.correlation_id,
         error: {
           code: "RENDER_FAILED",
-          message: "Template render failed",
+          message: error instanceof Error && error.message === missingGlyphMessage
+            ? missingGlyphMessage : "Template render failed",
         },
         request_id: event.request_id,
         schema_version: 1,

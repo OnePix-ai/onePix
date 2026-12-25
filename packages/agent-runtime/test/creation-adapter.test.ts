@@ -44,6 +44,64 @@ function adapter(port = new CountingPort()) {
   }) });
 }
 const options = () => ({ signal: new AbortController().signal });
+
+it("lets the first draft select a stricter mode in the existing model request only when delegated", async () => {
+  const proposed = { schema_version: 2, type: "revise_document", assistant_message: "Review the plan",
+    execution_mode: "plan_review", document: { brief: { title: "Winter film" } } };
+  const port = new CountingPort([proposed, proposed]);
+  const model = adapter(port);
+  const fixed = { ...turn(), execution_policy: { schema_version: 1 as const, mode: "direct" as const, submitted_input_revision: 0 } };
+  const delegated = parseCreationTurn({ ...fixed, execution_selection: "agent" });
+  await expect(model.decide(delegated,options())).resolves.toMatchObject({
+    type:"revise_document",execution_mode:"plan_review",document:{revision:1}
+  });
+  expect(port.calls).toHaveLength(1);
+  expect(port.calls[0]!.prompt).toContain("execution_mode");
+  expect(port.calls[0]!.prompt).toContain("multi-episode");
+  expect(port.calls[0]!.prompt).toContain("already approved scope");
+  expect(port.calls[0]!.prompt).toContain("research");
+  await expect(model.decide(fixed,options())).rejects.toBeInstanceOf(CreationDecisionOutputFailure);
+  expect(port.calls[1]!.prompt).not.toContain("execution_mode");
+  expect(() => parseCreationTurn({...turn(), execution_selection:"agent"})).toThrow();
+});
+
+it("pins one native proposal, carries its call id, and never retries an unrecognized function", async () => {
+  const port = new CountingPort([
+    { name: "onepix_propose", tool_call_id: "decision_12", arguments: { proposal: reply } },
+    { name: "other", tool_call_id: "decision_13", arguments: { proposal: reply } },
+  ]);
+  const provider = runtime.createOnePixAgentsModelProvider({
+    max_output_tokens: 2048, model_id: "fixture-model",
+    profile_id: "provider_profile_01j00000000000000000000000", provider_id: "fixture-provider", text_generation: port,
+  });
+  const adapter = new runtime.OpenAiAgentsCreationAdapter({ model_id: "fixture-model", model_provider: provider, nativeProposal: true });
+  const ids: string[] = [];
+  const state = turn();
+  const measurement = adapter.measureContext(state, []);
+  expect(await adapter.decide(state, { ...options(), onProposal: id => ids.push(id) })).toEqual(reply);
+  expect(ids).toEqual(["decision_12"]);
+  expect(port.calls[0]).toMatchObject({ function_proposal: { name: "onepix_propose", parameters: { type: "object" } } });
+  expect(payload(port.calls[0]!.prompt).capabilities).toMatchObject({ native_tool_calls: true, vision: false });
+  expect(port.calls[0]!.prompt).not.toContain("native_tool_calls=false");
+  expect(port.calls[0]!.prompt).toContain("onepix_propose");
+  expect(port.calls[0]!.prompt).not.toContain("[OUTPUT_JSON_SCHEMA]");
+  expect(measurement.input_bytes).toBeGreaterThan(new TextEncoder().encode(port.calls[0]!.prompt).byteLength);
+  await expect(adapter.decide(state, options())).rejects.toThrow();
+  expect(port.calls).toHaveLength(2);
+});
+
+it("dispatches the measured prompt directly with the host signal and no nested agent", async () => {
+  const port = new CountingPort();
+  const creation = adapter(port);
+  const request = turn();
+  const measured = creation.measureContext(request, []);
+  const { signal } = options();
+  await expect(creation.decide(request, { signal })).resolves.toEqual(reply);
+  expect(port.calls).toHaveLength(1);
+  expect(new TextEncoder().encode(port.calls[0]!.prompt).length).toBe(measured.input_bytes);
+  const source = await import("node:fs/promises").then(fs => fs.readFile(new URL("../src/creation-adapter.ts", import.meta.url), "utf8"));
+  expect(source).not.toMatch(/new (Runner|Agent)\(/u);
+});
 it("answers a recovery chat without proposing a document revision, tool call or plan",async()=>{
  const current={...turn(),recovery_chat:true as const,tools:[],remaining_model_calls:1,remaining_tool_calls:0};
  const port=new CountingPort([
@@ -458,7 +516,9 @@ it("sends the current screenshot and its text in the same Creator model request"
   expect(port.calls).toHaveLength(0);
   expect(imageCalls).toHaveLength(1);
   expect(imageCalls[0]).toMatchObject({ images: [message_images[1]!.resource], task_id: "task_screenshot_owner" });
+  expect(imageCalls[0]!.prompt).not.toContain("vision=false");
   expect(payload(imageCalls[0]!.prompt)).toMatchObject({
+    capabilities: { native_tool_calls: false, vision: true },
     current_user_request: { text: "Identify this font" },
     inline_message_image_ids: [latest.reference.id],
   });
@@ -487,6 +547,7 @@ it("uses a text request with tool guidance if the inline screenshot preparation 
 
   expect(port.calls).toHaveLength(1);
   const sent = payload(port.calls[0]!.prompt);
+  expect(sent.capabilities).toMatchObject({ native_tool_calls: false, vision: false });
   expect(sent).not.toHaveProperty("inline_message_image_ids");
   expect(sent.conversation[1].images).toEqual([latest]);
 });
@@ -657,7 +718,7 @@ it("bounds read progress to the latest eight exact schemas and source pages with
  expect(progress.source_pages.map((row:{operation_id:string})=>row.operation_id)).toEqual(Array.from({length:8},(_,n)=>`page-${n+12}`));
  expect(JSON.stringify(progress)).not.toContain("source prose");
 });
-describe("creation decisions through the real SDK and bridge", () => {
+describe("creation decisions through the actual model port", () => {
   it("normalizes absent continuity inventories once without inventing pins or another model request", async () => {
     const current = turn(), before = structuredClone(current.document);
     const port = new CountingPort([{ schema_version: 2, type: "revise_document", assistant_message: "Declare independent shots", document: { continuity: { requirements: [], visual_pins: [] } } }]);
@@ -1229,6 +1290,18 @@ it("explains scoped mixed-directory continuation and discovery versus actual app
   expect(prompt).toContain("page_size");
   expect(prompt).toContain("explicit-null");
   expect(prompt).toContain("Discovered metadata is not a content read or task application");
+  expect(prompt).not.toContain("skill_shadowed");
+  expect(prompt).not.toContain("workspace.patch");
+});
+
+it("adds skill routing and precise text edit guidance when those tools are available", async () => {
+  const port = new CountingPort(), current = turn();
+  const tools = ["resources.discover", "workspace.patch"].map(id => ({
+    ...current.tools[0]!, tool: { id, version: "1.0.0" },
+  }));
+  await adapter(port).decide(parseCreationTurn({ ...current, tools }), options());
+  const prompt = port.calls[0]!.prompt;
+  for (const term of ["when_to_use", "skill_shadowed", "UTF-16", "CRLF"]) expect(prompt).toContain(term);
 });
 
 

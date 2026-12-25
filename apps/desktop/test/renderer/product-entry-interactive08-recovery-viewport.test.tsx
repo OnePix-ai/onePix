@@ -55,10 +55,8 @@ function harness(initialWidth = 1280) {
   } as unknown as OnePixApi;
   let resize = (_width: number): void => { throw Error("renderer_not_mounted"); };
   function Harness() {
-    const [width, setWidth] = useState(initialWidth);
     const [workspace, setWorkspace] = useState(() => initialWorkspaceState({ viewportWidth: initialWidth }));
     resize = next => {
-      setWidth(next);
       setWorkspace(current => reduceWorkspaceState(current, { type: "panels.viewport-resized", viewport_width: next }));
     };
     return <WorkspaceShell appLabel="onePix workbench" sidebar={<div>Projects</div>} main={<div>Original conversation</div>}
@@ -66,8 +64,7 @@ function harness(initialWidth = 1280) {
       contextCollapsed={workspace.contextCollapsed} contextOpenLabel="Open files" drawer={workspace.drawer}
       onContextExpand={() => undefined} onDrawerClose={() => setWorkspace(current => reduceWorkspaceState(current, { type: "drawer.close" }))}
       onOpenContext={() => setWorkspace(current => reduceWorkspaceState(current, { type: "drawer.open", drawer: "files" }))}
-      onOpenProjects={() => undefined} onPanelReset={() => undefined} onPanelResize={() => undefined} onPanelResizeCommit={() => undefined}
-      panelWidths={workspace.panelWidths} viewport={workspace.viewport} viewportWidth={width} />;
+      viewport={workspace.viewport} />;
   }
   render(<Harness />);
   return { api, resume, setViewportSize: async ({ width }: { width: number; height: number }) => { await act(async () => resize(width)); } };

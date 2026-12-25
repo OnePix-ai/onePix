@@ -1,6 +1,8 @@
+import { ManagementAction } from "@onepix/dsh-integration/client";
 import { PinnedResourcePreview } from "./PinnedResourcePreview.js";
 
-import { Plus, RefreshCw } from "lucide-react";
+import { Plus, Upload } from "lucide-react";
+import { CatalogRefresh } from "./CatalogControls.js";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { sameResourceScope, type ResourceRevisionRef, type ResourceScope } from "@onepix/domain";
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -202,17 +204,17 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
     onSearchChange={setSearch}
     search={search}
     actions={<>
-      <button className="action-button library-control" type="button" onClick={() => setCreating("collection")}>
+      <ManagementAction primary className="library-control" type="button" onClick={() => setCreating("collection")}>
         <Plus aria-hidden="true" size={15} />{t("knowledge.new")}
-      </button>
-      <button className="action-button library-control" type="button" onClick={() => setCreating("document")}>{t("knowledge.newDocument")}</button>
-      <button className="secondary-button library-control" type="button" disabled={importing || !collectionReference || importBlocked} title={importHint} onClick={() => void importFile()}>
-        {t(importError || retainedImport ? "resourceSettings.retryImport" : "resourceSettings.import")}
-      </button>
-      <button className="secondary-button library-control library-toolbar-refresh" type="button" disabled={data.loading || !utilityReady} onClick={() => {
+      </ManagementAction>
+      <ManagementAction className="library-control" type="button" onClick={() => setCreating("document")}>{t("knowledge.newDocument")}</ManagementAction>
+      <ManagementAction className="library-control" type="button" disabled={importing || !collectionReference || importBlocked} title={importHint} onClick={() => void importFile()}>
+        <Upload aria-hidden="true" size={15} />{t(importError || retainedImport ? "resourceSettings.retryImport" : "resourceSettings.import")}
+      </ManagementAction>
+      <CatalogRefresh label={t("resourceSettings.refresh")} disabled={data.loading || !utilityReady} onClick={() => {
         data.refresh();
         documentData.refresh();
-      }} aria-label={t("resourceSettings.refresh")}><RefreshCw size={15} /></button>
+      }} />
     </>}
     filters={<>
       <select aria-label={t("library.scope")} className="library-control" value={scope} onChange={event => setScope(event.currentTarget.value as SettingsScopeFilter)}>
@@ -242,7 +244,7 @@ export function KnowledgeWorkbench(props: ResourceSettingsProps): React.JSX.Elem
       {retainedImport && !importError ? <div role="status" className="library-conflict"><p>{t("resourceSettings.pendingImport")}</p></div> : null}
       {data.pending.map(operation => <div className="library-conflict" role="alert" key={JSON.stringify(operation.scope)}>
         <p>{t("resourceSettings.pending")}: {operation.action.kind}</p>
-        <button className="secondary-button library-control" type="button" disabled={data.submitting || operation.running} onClick={() => void mutate(operation.scope, { kind: "retry" })}>{t("resourceSettings.retry")}</button>
+        <ManagementAction className="library-control" type="button" disabled={data.submitting || operation.running} onClick={() => void mutate(operation.scope, { kind: "retry" })}>{t("resourceSettings.retry")}</ManagementAction>
       </div>)}
       {knowledgeList}
     </>}

@@ -1,7 +1,7 @@
 import type {CreationContextMetrics,AgentPlanningContextMetrics} from "@onepix/agent-runtime";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { resolveModelCapability, modelCapabilityFingerprint, modelImageProbeState, modelPlanningConfigurations } from "@onepix/provider-adapters";
+import { canProposeFunction, resolveModelCapability, modelCapabilityFingerprint, modelImageProbeState, modelPlanningConfigurations } from "@onepix/provider-adapters";
 import { verifyProviderConfigSnapshot } from "@onepix/provider-adapters/snapshot";
 import { textOutputTokenAllowance, isModelCapabilityCandidate, textGenerationRequestSchema, type ProviderConfigSnapshot, type TextReasoningMode, type TextGenerationRequest } from "@onepix/model-ports";
 import { canonicalCreationValue, CreationSessionError } from "@onepix/application";
@@ -139,6 +139,7 @@ export { creationModelIdentitySchema, skillEvaluationModelIdentitySchema, type C
 export interface CreationModelLease {
   readonly identity: CreationModelIdentityV1;
   readonly decisions: CreationDecisionPort;
+  readonly reviewText?: TextGenerationPort;
   readonly contextBudgetSource?: "declared" | "fallback";
   executionInputs(overrides?: AgentModelOverrides): Omit<CreationExecutionInputsV1,"standard_template"|"standard_template_issue">;
   evaluationIdentity(taskId: TaskId): SkillEvaluationModelIdentityV1;
@@ -559,11 +560,14 @@ export function createAgentRuntimeFactory(
       capability_catalog:catalog,capability_defaults:defaults}));
     const contextWindow = lease.snapshot.profiles.find(profile => profile.profile_id === selected.profile_id)?.models.find(model => model.model_id === selected.model_id)?.context_window_tokens;
     // Share planning's completion reserve; the bridge bounds it by the pinned model context.
+    const profile = lease.snapshot.profiles.find(row => row.profile_id === selected.profile_id);
+    const reviewText = lease.resolveText(selected);
     const decisions = new OpenAiAgentsCreationAdapter({ model_id: selected.model_id,
+      nativeProposal: !!profile && canProposeFunction(profile, selected.model_id),
       ...(options.recordCreationContextMetrics?{recordContextMetrics:options.recordCreationContextMetrics}:{}),
-      model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 32_768, ...selected, reasoning: { schema_version: 1, mode: identity.reasoning_mode ?? "auto", effort: "high" }, ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }), text_generation: lease.resolveText(selected) }) });
+      model_provider: createOnePixAgentsModelProvider({ max_output_tokens: 32_768, ...selected, reasoning: { schema_version: 1, mode: identity.reasoning_mode ?? "auto", effort: "high" }, ...(contextWindow === undefined ? {} : { context_window_tokens: contextWindow }), text_generation: reviewText }) });
     let released = false;
-    return Object.freeze({ identity, decisions, contextBudgetSource: contextWindow === undefined ? "fallback" : "declared",
+    return Object.freeze({ identity, decisions, reviewText, contextBudgetSource: contextWindow === undefined ? "fallback" : "declared",
       executionInputs(overrides?:AgentModelOverrides){
         if(released)throw Error("creation_model_released");
         const policy=resolveExecutionPolicy(catalog,defaults,overrides?.execution);

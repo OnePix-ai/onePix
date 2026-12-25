@@ -275,6 +275,10 @@ async function layoutSnapshot(page: Page): Promise<LayoutSnapshot> {
       ),
     ].flatMap((control) => {
       const box = control.getBoundingClientRect();
+      // A closed DSH drawer stays mounted. Partly visible or interactive
+      // controls still count as clipped, even while a transition is running.
+      if (box.right <= 0 && control.closest('[inert] [data-slot="sidebar"]') &&
+        getComputedStyle(control).visibility === "hidden") return [];
       return box.left < -0.5 ||
           box.right > document.documentElement.clientWidth + 0.5
         ? [
@@ -596,6 +600,8 @@ test("runs Quick Create through the production desktop pipeline", async ({}, tes
     expect(await playableDuration(page)).toBeGreaterThan(0);
 
     await page.setViewportSize({ height: 844, width: 390 });
+    await expect(page.locator(".workspace-root")).toHaveAttribute("data-viewport", "compact");
+    await expect(page.locator('[inert] [data-slot="sidebar"]')).toHaveCSS("visibility", "hidden");
     const compactLayout = await layoutSnapshot(page);
     expect(compactLayout).toMatchObject({
       actionVisible: true,

@@ -74,7 +74,7 @@ it("opens the first collection and its first document, then preserves explicit c
  expect(within(collections()).queryByRole("button", { name: "全部文档" })).toBeNull();
  const firstDocumentButton = await within(documentsPane()).findByRole("button", { name: "选择拍摄规范" });
  await waitFor(() => expect(firstDocumentButton.getAttribute("aria-current")).toBe("true"));
- expect(await screen.findByDisplayValue("拍摄规范")).toBeTruthy();
+ expect((await screen.findByDisplayValue("拍摄规范")).closest(".management-input")).toBeTruthy();
  expect(within(documentsPane()).queryByRole("button", { name: "选择人物设定" })).toBeNull();
  const collection = within(collections()).getByRole("button", { name: "选择角色资料" });
  await user.click(collection);

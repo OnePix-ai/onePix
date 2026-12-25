@@ -448,3 +448,4 @@ export {selectDramaVideoCandidate,assertDramaVideoCandidatePair,dramaVideoFallba
 export {dramaVideoDirectRequest} from "./creation/drama-video.js";
 
 export {dramaVideoNodeId,type DramaVideoNodeRole} from "./creation/drama-video-node.js";
+export { frameCutInputSchema, frameCutPlan, type FrameCutInput } from "./creation/frame-cuts.js";

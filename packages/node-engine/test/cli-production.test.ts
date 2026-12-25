@@ -41,6 +41,7 @@ function fixture(modelSelection = selection) {
   }
   const stream = vi.fn(withStream);
   const options = {
+    isEpisodeBatch: async () => false,
     canRender: vi.fn(async () => false),
     credentials: { configured },
     host: {
@@ -98,7 +99,11 @@ it("describes actual one-click input schemas and projects safe installed model c
       required: expect.arrayContaining(["images", "selection", "prompt"]),
     }),
   })]));
-  expect(pipelines.value.items).toHaveLength(6);
+  expect(pipelines.value.items).toEqual(expect.arrayContaining(
+    ["creation.compose", "short-drama", "series-production"].map(pipeline_id => expect.objectContaining({
+      pipeline_id, input_schema: expect.any(Object), requires_template_rendering: false,
+    })),
+  ));
   const models = await api.catalog({ ...page, section: "models" });
   expect(models.value).toMatchObject({ defaults: { execution: { video: selection } }, items: [expect.objectContaining({
     selection, capabilities: ["video"], credential_available: true,

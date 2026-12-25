@@ -35,6 +35,7 @@ import {
   type ResourceRef,
 } from "@onepix/domain";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { pasteDraft } from "./renderer/composer-input.js";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
@@ -48,6 +49,7 @@ import { createBatchInput } from "../src/renderer/src/features/tasks/batch-creat
 const testDirectory = dirname(fileURLToPath(import.meta.url));
 const rendererDirectory = join(testDirectory, "../src/renderer/src");
 const appCss = readFileSync(join(rendererDirectory, "app.css"), "utf8");
+const composerCss = readFileSync(join(rendererDirectory, "features/tasks/composer.css"), "utf8");
 const quickCreateSource = readFileSync(
   join(rendererDirectory, "features/tasks/QuickCreateForm.tsx"),
   "utf8",
@@ -1087,8 +1089,8 @@ it("binds the existing zero-run session file panel to its exact grant owner", as
   await userEvent.click(await screen.findByText("Pending script source"));
   await waitFor(()=>expect(getGrant).toHaveBeenCalledWith(id));
   await userEvent.click(screen.getByTitle("entry-global"));
-  await userEvent.click(screen.getByRole("checkbox",{name:"Write entry-global"}));
-  await waitFor(()=>expect(updateGrant).toHaveBeenCalledWith(id,7,[],false,undefined,[{schema_version:1,path:"entry-global",write:true}]));
+  expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull();
+  expect(updateGrant).not.toHaveBeenCalled();
   expect(harness.api.taskSession.send).not.toHaveBeenCalled();expect(harness.start).not.toHaveBeenCalled();
   getGrant.mockClear();
   await userEvent.click(screen.getByText("Other pending script"));
@@ -1098,12 +1100,10 @@ it("binds the existing zero-run session file panel to its exact grant owner", as
   expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull();
   await userEvent.click(screen.getByRole("button",{name:"New task"}));
   expect(getGrant).not.toHaveBeenCalled();
-  const draftWrite=await screen.findByRole("checkbox",{name:"Write entry-global"});
-  expect(draftWrite).toHaveProperty("checked",false);
-  await userEvent.click(draftWrite);
-  expect(draftWrite).toHaveProperty("checked",true);
+  expect(await screen.findByTitle("entry-global")).toBeDefined();
+  expect(screen.queryByRole("checkbox",{name:"Write entry-global"})).toBeNull();
   expect(getGrant).not.toHaveBeenCalled();
-  expect(updateGrant).toHaveBeenCalledTimes(1);
+  expect(updateGrant).not.toHaveBeenCalled();
   workbench.unmount();
 });
 
@@ -1159,6 +1159,7 @@ it.each([
 
   const workbench = renderWorkbench(harness);
   try {
+    if (width === 900) await userEvent.click(await screen.findByRole("button", { name: "Open sidebar" }));
     await userEvent.click(await screen.findByRole("button", { name: "Expand Spring launch" }));
     await userEvent.click(await screen.findByRole("button", { name: title }));
     await screen.findByRole("heading", { name: title });
@@ -1192,19 +1193,30 @@ it("retains an unread background failure while the compact project drawer is clo
   const activity = taskSessionActivityEventSchema.parse({ schema_version: 1, task_session_id, timestamp: updated_at,
     updated_at, kind: "manual", phase: "idle", revision: 3, last_outcome: "failed", abnormal: true,
     latest_run: { task_id: latest_run.task_id, status: latest_run.status } });
-  vi.mocked(harness.api.taskSession.list).mockResolvedValue({ schema_version: 1, items: [taskSessionSummaryViewSchema.parse({
+  const failed = taskSessionSummaryViewSchema.parse({
     schema_version: 1, task_session_id, updated_at, created_at: updated_at, kind: "manual", display_title: "Background result",
     output_policy: "global", phase: "idle", revision: 3, last_outcome: "failed", run_count: 1, latest_run,
-  })] });
+  });
+  // The DSH drawer remains mounted while inert. Its first list must precede
+  // the failure, otherwise the live notification is a replay of a known result.
+  const running = taskSessionSummaryViewSchema.parse({
+    ...failed, revision: 2, phase: "running", last_outcome: undefined,
+    latest_run: { ...latest_run, status: "running" },
+  });
+  vi.mocked(harness.api.taskSession.list).mockResolvedValue({ schema_version: 1, items: [running] });
   const onActivity = vi.fn<NonNullable<OnePixApi["taskSession"]["onActivity"]>>(() => () => {});
   Object.assign(harness.api.taskSession, { onActivity });
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
 
   const workbench = renderWorkbench(harness);
   try {
-    const openProjects = await screen.findByRole("button", { name: "Open projects" });
-    expect(screen.queryByTestId("project-sidebar")).toBeNull();
-    await waitFor(() => expect(onActivity).toHaveBeenCalled());
+    const openProjects = document.querySelector<HTMLButtonElement>("[data-sidebar-opener]")!;
+    expect(openProjects.getAttribute("aria-label")).toBe("Open sidebar");
+    expect(screen.getByTestId("project-sidebar").closest("[inert]")).toBeTruthy();
+    await waitFor(() => expect(document.querySelector(
+      `[data-task-session-id="${task_session_id}"] [data-task-activity="running"]`,
+    )).toBeTruthy());
+    vi.mocked(harness.api.taskSession.list).mockResolvedValue({ schema_version: 1, items: [failed] });
     act(() => onActivity.mock.lastCall?.[0](activity));
 
     await userEvent.click(openProjects);
@@ -1306,7 +1318,7 @@ it("edits a manual work through the shared editor and conversation surface witho
   await waitFor(() => expect(listeners.size).toBe(1));
   current = {...current, revision: 7, creation: {...current.creation!, aggregate_revision: 8, document_revision: 9}};
   await act(async () => {for (const listener of listeners) listener({schema_version: 1, task_session_id: id, sequence: 1, timestamp: "2026-10-05T00:00:01.000Z", detail: current});});
-  await userEvent.type(screen.getByRole("textbox", {name: "Message"}), "Retain this work and change the camera movement");
+  await pasteDraft(screen.getByRole("textbox", {name: "Message"}), "Retain this work and change the camera movement");
   expect(screen.getByRole("button", {name: "Start"})).toHaveProperty("disabled", false);
   await userEvent.click(screen.getByRole("button", {name: "Start"}));
   await waitFor(() => expect(creationNewIntent).toHaveBeenCalledOnce());
@@ -1814,52 +1826,52 @@ describe("Standard Quick Create", () => {
     expect(screen.getByTestId("project-sidebar")).toBeDefined();
     expect(screen.getByRole("complementary", { name: "Workspace context" }))
       .toBeDefined();
-    expect(screen.getAllByRole("separator")).toHaveLength(2);
-    const main = screen.getByRole("main", { name: "onePix workbench" });
-    expect(within(main).getByRole("heading", { name: "Quick Create" }))
+    expect(document.querySelectorAll('[data-side="sidebar"], [data-side="rightbar"]')).toHaveLength(2);
+    const activePanel = () => within(screen.getByRole("main", { name: "onePix workbench" }));
+    expect(activePanel().getByRole("heading", { name: "Quick Create" }))
       .toBeDefined();
-    expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+    expect(activePanel().queryByRole("heading", { name: "History" })).toBeNull();
 
     await userEvent.click(configurationAssetsControl());
-    expect(await within(main).findByRole("heading", { name: "Assets" }))
+    expect(await activePanel().findByRole("heading", { name: "Assets" }))
       .toBeDefined();
-    expect(within(main).getByRole("tab", { name: "Materials" }).getAttribute("aria-selected")).toBe("true");
-    await userEvent.click(within(main).getByRole("tab", { name: "Styles" }));
-    expect(within(main).getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
+    expect(activePanel().getByRole("tab", { name: "Materials" }).getAttribute("aria-selected")).toBe("true");
+    await userEvent.click(activePanel().getByRole("tab", { name: "Styles" }));
+    expect(activePanel().getByRole("tab", { name: "Styles" }).getAttribute("aria-selected")).toBe("true");
     const context = screen.getByRole("complementary", { name: "Workspace context" });
-    expect(within(main).queryByTestId("style-preview-media")).toBeNull();
+    expect(activePanel().queryByTestId("style-preview-media")).toBeNull();
     const preview = await within(context).findByTestId("style-preview-media");
     await waitFor(() => {
       expect(preview.querySelector("video")?.getAttribute("src")).toBe(style.video.url);
       expect(preview.querySelector("video")?.getAttribute("poster")).toBe(style.thumbnail.url);
     });
     expect(within(context).queryByRole("heading", { name: "Utility" })).toBeNull();
-    const styleRow = (await within(main).findByRole("button", { name: "Select Documentary" }))
+    const styleRow = (await activePanel().findByRole("button", { name: "Select Documentary" }))
       .closest("tr");
     expect(styleRow).not.toBeNull();
     await userEvent.click(within(styleRow!).getByRole("button", { name: "Use for task" }));
-    expect(await within(main).findByRole("heading", { name: "Quick Create" }))
+    expect(await activePanel().findByRole("heading", { name: "Quick Create" }))
       .toBeDefined();
 
     const otherGroupLabel = screen.getByText("Other");
     expect(otherGroupLabel.closest(".project-row-label")?.tagName).toBe("SPAN");
     expect(screen.queryByRole("button", { name: "Other" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Collapse Other" }));
-    expect(within(main).getByRole("heading", { name: "Quick Create" })).toBeDefined();
-    expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+    expect(activePanel().getByRole("heading", { name: "Quick Create" })).toBeDefined();
+    expect(activePanel().queryByRole("heading", { name: "History" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "New task" }));
-    expect(await within(main).findByRole("heading", { name: "Quick Create" })).toBeDefined();
+    expect(await activePanel().findByRole("heading", { name: "Quick Create" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(await within(main).findByRole("heading", { name: "Providers" }))
+    expect(await activePanel().findByRole("heading", { name: "Providers" }))
       .toBeDefined();
-    expect(within(main).queryByRole("heading", { name: "Cache" })).toBeNull();
-    expect(within(main).queryByRole("heading", { name: "History" })).toBeNull();
+    expect(activePanel().queryByRole("heading", { name: "Cache" })).toBeNull();
+    expect(activePanel().queryByRole("heading", { name: "History" })).toBeNull();
     const utility = within(context).getByRole("heading", { name: "Utility" });
     const projectInformation = within(context).getByRole("region", {
       name: "About onePix",
     });
-    expect(within(main).queryByRole("heading", { name: "Updates" })).toBeNull();
+    expect(activePanel().queryByRole("heading", { name: "Updates" })).toBeNull();
     expect(within(projectInformation).getByRole("heading", { name: "Updates" }))
       .toBeDefined();
     expect(within(projectInformation).getByText("Current version 0.1.0"))
@@ -1878,10 +1890,10 @@ describe("Standard Quick Create", () => {
 
     expect(screen.queryByRole("button", { name: "Memory" })).toBeNull();
     await userEvent.click(screen.getByRole("button", { name: "Knowledge" }));
-    expect(await within(main).findByRole("heading", { name: "Knowledge" })).toBeDefined();
+    expect(await activePanel().findByRole("heading", { name: "Knowledge" })).toBeDefined();
     expect(within(context).getByRole("region", { name: "Knowledge" })).toBeDefined();
     await userEvent.click(screen.getByRole("button", { name: "Skill library" }));
-    expect(await within(main).findByRole("heading", { name: "Skill library" })).toBeDefined();
+    expect(await activePanel().findByRole("heading", { name: "Skill library" })).toBeDefined();
     expect(within(context).getByRole("region", { name: "Skill library" })).toBeDefined();
     workbench.unmount();
   });
@@ -1982,9 +1994,9 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench(style.harness);
     await readyForm();
     const user = userEvent.setup();
-    const main = screen.getByRole("main", { name: "onePix workbench" });
-
+    await user.click(screen.getByRole("button", { name: "Open sidebar" }));
     await user.click(configurationAssetsControl());
+    const main = screen.getByRole("main", { name: "onePix workbench" });
     expect(await within(main).findByRole("heading", { name: "Assets" }))
       .toBeDefined();
     expect(within(main).getByRole("tab", { name: "Materials" }).getAttribute("aria-selected")).toBe("true");
@@ -2018,6 +2030,7 @@ describe("Standard Quick Create", () => {
     const workbench = renderWorkbench();
     const user = userEvent.setup();
 
+    await user.click(screen.getByRole("button", { name: "Open sidebar" }));
     await user.click(screen.getByRole("button", { name: "Settings" }));
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
     fireEvent(window, new Event("resize"));
@@ -2060,7 +2073,7 @@ describe("Standard Quick Create", () => {
     expect(screen.getByText("Other")).toBeDefined();
     expect(screen.getByTestId("configuration-nav").textContent)
       .toContain("AssetsKnowledgeSkill librarySettings");
-    expect(screen.getAllByRole("separator")).toHaveLength(2);
+    expect(document.querySelectorAll('[data-side="sidebar"], [data-side="rightbar"]')).toHaveLength(2);
 
     await user.click(await screen.findByRole("button", {
       name: "Create a task in Spring launch",
@@ -2072,6 +2085,8 @@ describe("Standard Quick Create", () => {
     const taskTitle = screen.getByRole("textbox", { name: "Name" });
     await user.clear(taskTitle);
     await user.type(taskTitle, "Spring campaign short");
+    expect(document.activeElement).toBe(taskTitle);
+    expect(taskTitle).toHaveProperty("value", "Spring campaign short");
     await user.selectOptions(
       screen.getByRole("combobox", { name: "Project" }),
       PROJECT_WORKSPACE_ID,
@@ -2220,12 +2235,11 @@ describe("Standard Quick Create", () => {
     expect(window.location.hash).toBe("#tasks");
     expect(document.querySelector("#tasks")).not.toBeNull();
     expect(screen.queryByTestId("render-style-workbench")).toBeNull();
-    const mode = await screen.findByRole("combobox", { name: "Creation mode" });
-    expect(mode).toHaveProperty("value", "plan_review");
-    await user.selectOptions(mode, "direct");
-    await user.type(screen.getByRole("textbox", {
+    await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    expect(screen.queryByRole("combobox", { name: "Creation mode" })).toBeNull();
+    await pasteDraft(screen.getByRole("textbox", {
       name: "Describe what you want to create",
-    }), "Reuse this style.");
+    }), "Reuse this style. Generate directly.");
     await user.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
     expect(createAgent).toHaveBeenCalledTimes(1);
@@ -2242,7 +2256,7 @@ describe("Standard Quick Create", () => {
     expect(persisted?.agent_composition).toEqual(request.agent_composition);
     expect(send).toHaveBeenCalledWith({
       schema_version: 1, task_session_id: request.task_session_id,
-      expected_revision: 0, idempotency_key: expect.any(String), message: "Reuse this style.",
+      expected_revision: 0, idempotency_key: expect.any(String), message: "Reuse this style. Generate directly.",
     });
     expect(generate).not.toHaveBeenCalled();
     expect(approve).not.toHaveBeenCalled();
@@ -4689,16 +4703,16 @@ describe("Standard Quick Create", () => {
     expect(document.querySelector(".quick-create-flow > .task-activity-card")).not.toBeNull();
     // Field packing, control heights and overflow are checked against real
     // EN/CN window geometry in renderer-layout.electron.spec.ts.
-    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(6, minmax\(72px, 1fr\)\)/s);
+    expect(appCss).toMatch(/\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit, minmax\(72px, 1fr\)\)/s);
     expect(appCss).toMatch(/\.batch-progress-list\s*\{[^}]*max-height:\s*20rem[^}]*overflow:\s*auto/s);
     expect(appCss).toMatch(/\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\) auto/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.new-task-context-controls\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
-    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(6, minmax\(0, 1fr\)\)/s);
+    expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control\s*\{[^}]*grid-template-columns:\s*repeat\(auto-fit, minmax\(38px, 1fr\)\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.batch-progress-row\s*\{[^}]*grid-template-columns:\s*2\.25rem minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.source-type-control button span\s*\{[^}]*display:\s*none/s);
     expect(appCss).toMatch(/\.agent-message-bubble\s*\{[^}]*overflow-wrap:\s*anywhere/s);
     expect(appCss).toMatch(/\.agent-context-list li > span\s*\{[^}]*min-width:\s*0[^}]*overflow-wrap:\s*anywhere/s);
-    expect(appCss).toMatch(/\.agent-composer textarea:focus-visible\s*\{[^}]*box-shadow:\s*inset 0 0 0 2px var\(--color-accent\)[^}]*outline:\s*none/s);
+    expect(composerCss).toMatch(/\.agent-composer:has\(\.conversation-draft-editor:focus-visible\)\s*\{[^}]*border-color:\s*var\(--color-accent\)[^}]*box-shadow:/s);
     expect(appCss).toMatch(/\.agent-composer-toolbar\s*\{[^}]*justify-content:\s*flex-start/s);
     expect(appCss).toMatch(/\.agent-skill-picker\s*\{[^}]*justify-content:\s*flex-start/s);
     expect(appCss).toMatch(/\.workspace-main:has\(\.agent-planning-workspace--conversation\)\s*\{[^}]*display:\s*grid[^}]*grid-template-rows:\s*minmax\(0, 1fr\)/s);
@@ -4706,17 +4720,21 @@ describe("Standard Quick Create", () => {
     expect(appCss).toMatch(/\.new-task-workspace:has\(\.agent-planning-workspace--conversation\)\s*\{[^}]*display:\s*grid[^}]*grid-template-rows:\s*minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/\.quick-create-flow:has\(> \.agent-planning-workspace--conversation\)\s*\{[^}]*grid-template-rows:\s*auto minmax\(0, 1fr\)/s);
     expect(appCss).toMatch(/\.agent-planning-workspace--conversation\s*\{[^}]*min-height:\s*0/s);
-    expect(appCss).toMatch(/\.agent-run-control\s*\{[^}]*width:\s*38px/s);
+    expect(composerCss).toMatch(/\.conversation-submit\s*\{[^}]*width:\s*38px/s);
     expect(appCss).not.toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.agent-composer-toolbar\s*\{[^}]*flex-direction:\s*column/s);
     expect(appCss).not.toMatch(/@media\s*\(max-width:\s*639px\)[\s\S]*\.agent-planning-actions\s*\{[^}]*flex-direction:\s*column/s);
-    expect(appCss).toMatch(/\.result-video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
+    // The display keeps its 16:9 ratio independently of the player's controls.
+    expect(appCss).toMatch(/\.result-video:not\(:fullscreen\) > video\s*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).toMatch(/\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(300px, 0\.82fr\) minmax\(0, 1\.18fr\)/s);
     expect(appCss).toMatch(/\.history-final-media\s*[^}]*\{[^}]*aspect-ratio:\s*16\s*\/\s*9/s);
     expect(appCss).toMatch(/@media\s*\(max-width:\s*859px\)[\s\S]*\.history-workbench\s*\{[^}]*grid-template-columns:\s*minmax\(0, 1fr\)/s);
     expect(appCss).not.toMatch(/gradient|\.orb|overflow-x\s*:\s*(?:clip|hidden)/i);
     // File and conversation dialogs have their own overlay geometry; compact workbench surfaces stay bounded.
     const compactSurfaceCss=appCss.replace(/\.(?:project-file-preview|conversation-detail)-dialog\s*\{[^}]*\}/gu,"");
-    expect(compactSurfaceCss).not.toMatch(/border-radius:\s*(?:9|[1-9][0-9]+)px/);
+    // Compact fields use 8–9px, grouped controls and panels up to 10px.
+    const radii = [...compactSurfaceCss.matchAll(/border-radius:\s*(\d+(?:\.\d+)?)px/gu)];
+    expect(radii.length).toBeGreaterThan(0);
+    for (const [, radius] of radii) expect(Number(radius)).toBeLessThanOrEqual(10);
     workbench.unmount();
   });
 });

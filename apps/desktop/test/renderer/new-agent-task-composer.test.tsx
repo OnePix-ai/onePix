@@ -1,7 +1,8 @@
 import {taskResourceApi,resourceDescriptor} from "../task-resource-fixtures.js";
 // @vitest-environment happy-dom
+import { pasteDraft } from "./composer-input.js";
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,15 +17,85 @@ const profileId = `provider_profile_${"a".repeat(26)}`;
 afterEach(() => cleanup());
 
 describe("NewAgentTaskComposer", () => {
+  it("keeps a single add menu and a compact model picker without losing the draft", async () => {
+    const user = userEvent.setup();
+    renderComposer(composerApi({ createAgent: vi.fn() }, true), vi.fn());
+    const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
+    await pasteDraft(input, "Keep this draft");
+    const plus = screen.getByRole("button", {name:"Add attachments"});
+    const models = screen.getByRole("button", {name:"Model settings"});
+    expect(plus.closest(".agent-planning-actions")).toBe(models.closest(".agent-planning-actions"));
+    expect(screen.queryByRole("combobox", {name:"Creation mode"})).toBeNull();
+    expect(screen.queryByRole("button", {name:"Add skill"})).toBeNull();
+    await user.click(plus);
+    const chooser = screen.getByRole("dialog", {name:"Add attachments"});
+    expect(within(chooser).getAllByRole("button").map(button => button.textContent)).toEqual([
+      "Reference materials", "Add context", "Add knowledge", "Add skill", "Render styles",
+    ]);
+    await user.click(within(chooser).getByRole("button", {name:"Add skill"}));
+    expect(screen.queryByRole("dialog", {name:"Add attachments"})).toBeNull();
+    expect(screen.getByRole("dialog", {name:"Skill picker"})).toBeDefined();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(plus);
+    await user.click(models);
+    const sheet = screen.getByRole("dialog", {name:"Model settings"});
+    expect(within(sheet).getAllByRole("combobox").length).toBeGreaterThan(5);
+    expect(sheet.closest(".agent-composer__body")).toBeNull();
+    await user.keyboard("{Escape}");
+    expect(document.activeElement).toBe(models);
+    expect(input.textContent).toBe("Keep this draft");
+  });
+  it("keeps the first authorized send and plan on the original task after navigation without reopening it", async () => {
+    const pending = Promise.withResolvers<void>();
+    const createAgent = vi.fn(async request => {
+      await pending.promise;
+      return createdDetail(request.task_session_id);
+    });
+    const send = vi.fn(async request => readyDetail(request.task_session_id, 7));
+    const generate = vi.fn(async request => createdDetail(request.task_session_id, 8));
+    const onCreated = vi.fn();
+    renderComposer(composerApi({ createAgent, send, generate }), onCreated);
+    await pasteDraft(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create the requested video");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(createAgent).toHaveBeenCalledOnce());
+    const { task_session_id } = createAgent.mock.calls[0]![0];
+    cleanup();
+    await act(async () => pending.resolve());
+    await waitFor(() => expect(generate).toHaveBeenCalledOnce());
+    expect(send).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ task_session_id, message: "Create the requested video" }));
+    expect(generate).toHaveBeenCalledWith(expect.objectContaining({ task_session_id, expected_revision: 7 }));
+    expect(onCreated).not.toHaveBeenCalled();
+  });
+
+  it("does not reopen an incomplete recovered task after navigation or dispatch its original message", async () => {
+    const pending = Promise.withResolvers<void>();
+    const createAgent = vi.fn(async () => { throw Error("create reply lost"); });
+    const get = vi.fn(async request => {
+      await pending.promise;
+      return createdDetail(request.task_session_id);
+    });
+    const send = vi.fn(), generate = vi.fn(), onCreated = vi.fn();
+    renderComposer(composerApi({ createAgent, get, send, generate }), onCreated);
+    await pasteDraft(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create the requested video");
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(get).toHaveBeenCalledOnce());
+    cleanup();
+    await act(async () => pending.resolve());
+    expect(onCreated).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it("pastes an image as a first-message attachment and keeps ordinary text paste native",async()=>{
     const reference={schema_version:1,id:`agent_file_${"d".repeat(32)}`,digest:"d".repeat(64),display_name:"image.png",kind:"image",scope:{kind:"global"}};
     const send=vi.fn(async request=>createdDetail(request.task_session_id,1));
     const importMessageImage=vi.fn(async()=>reference);
     const api={...composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send}),project:{importMessageImage} as unknown as OnePixApi["project"]};
     renderComposer(api,vi.fn(),<div><input aria-label="Name" /><select aria-label="Project" /></div>);
-    const input=screen.getByRole("textbox",{name:"Describe what you want to create"});
+    const input=await screen.findByRole("textbox",{name:"Describe what you want to create"});
     expect(screen.queryByText("Describe what you want to create")).toBeNull();
-    expect(input.getAttribute("placeholder")).toBeTruthy();
+    expect(input.getAttribute("aria-placeholder")).toBeTruthy();
     expect(fireEvent.paste(input,{clipboardData:{items:[],files:[]}})).toBe(true);
     const file=new File(["clipboard bytes"],"image.png",{type:"image/png"});
     expect(fireEvent.paste(input,{clipboardData:{items:[{kind:"file",type:file.type,getAsFile:()=>file}],files:[file]}})).toBe(false);
@@ -33,7 +104,7 @@ describe("NewAgentTaskComposer", () => {
     expect(screen.getByRole("textbox",{name:"Name"}).compareDocumentPosition(images)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(screen.getByRole("combobox",{name:"Project"}).compareDocumentPosition(images)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(images.compareDocumentPosition(input)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-    await userEvent.type(input,"Use this image");
+    await pasteDraft(input,"Use this image");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledOnce());
     expect(send.mock.calls[0]![0].images).toEqual([{reference,media_type:"image/png"}]);
@@ -45,19 +116,20 @@ describe("NewAgentTaskComposer", () => {
     const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),project:{captureFileForCreation,listFiles:vi.fn(async(_scope,parent)=>({schema_version:1,scope:{kind:"global"},scope_revision:0,cursor:null,items:parent?[]:[node]}))} as unknown as OnePixApi["project"]};
     api.taskResources.importKnowledge=vi.fn(api.taskResources.importKnowledge);
     renderComposer(api,vi.fn());const user=userEvent.setup();
+    await user.click(await screen.findByRole("button",{name:"Add attachments"}));
     await user.click(await screen.findByRole("button",{name:"Add context"}));
     await user.click(await screen.findByRole("button",{name:"Sources"}));
     await user.click(screen.getByRole("button",{name:"Reference in current task"}));
     await waitFor(()=>expect(captureFileForCreation).toHaveBeenCalledWith({kind:"global"},node.node_id,undefined));
     await user.keyboard("{Escape}");
-    const input=screen.getByRole("textbox",{name:"Describe what you want to create"});
+    const input=await screen.findByRole("textbox",{name:"Describe what you want to create"});
     const attachments=await screen.findByRole("group",{name:"Added context"});
     expect(within(attachments).getByText("Sources")).toBeDefined();
     expect(input.compareDocumentPosition(attachments)&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(attachments.compareDocumentPosition(screen.getByRole("button",{name:"Model settings"}))&Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
     expect(attachments.closest(".agent-composer-toolbar")).toBeNull();
-    expect((input as HTMLTextAreaElement).value).toBe("");
-    await user.type(input,"Read selected directory");await user.click(screen.getByRole("button",{name:"Start"}));
+    expect(input.textContent).toBe("");
+    await pasteDraft(input,"Read selected directory");await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].agent_composition.file_references).toEqual([reference]);
     expect(api.taskResources.importKnowledge).not.toHaveBeenCalled();
@@ -73,7 +145,7 @@ describe("NewAgentTaskComposer", () => {
     const receiver=target;
     await import("@testing-library/react").then(({act})=>act(async()=>{await receiver.receive(reference);}));
     expect(await screen.findByText("剧本.md")).toBeDefined();
-    await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Make this screenplay into a video");
+    await pasteDraft(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Make this screenplay into a video");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].agent_composition.file_references).toEqual([reference]);
@@ -85,7 +157,7 @@ describe("NewAgentTaskComposer", () => {
     const send=vi.fn(async request=>{expect(view.path_permissions).toEqual(rules);return createdDetail(request.task_session_id,1);});
     const api={...composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send}),project:{getWorkspaceGrant:async()=>view,updateWorkspaceGrant} as unknown as OnePixApi["project"]};
     renderComposer(api,vi.fn(),undefined,undefined,undefined,rules);
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Save screenplay at root then make a video");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Save screenplay at root then make a video");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await screen.findByRole("alert");
     expect(send).not.toHaveBeenCalled();
@@ -94,18 +166,19 @@ describe("NewAgentTaskComposer", () => {
     expect(updateWorkspaceGrant).toHaveBeenCalledOnce();
     expect(updateWorkspaceGrant).toHaveBeenCalledWith(expect.any(String),0,[],false,undefined,rules);
   });
-  it("sends the initial task using the saved shortcut without an inline selector", async () => {
+  it("sends the initial task with Enter without an inline selector", async () => {
     const send = vi.fn(async request => createdDetail(request.task_session_id, 1));
     const api = composerApi({ createAgent: vi.fn(async request => createdDetail(request.task_session_id)), send });
-    const settings = { get: async () => ({ ui_language: "en-US", chat_send_shortcut: "enter" }), update: async (value: Record<string, unknown>) => value };
+    const settings = { get: async () => ({ ui_language: "en-US" }), update: async (value: Record<string, unknown>) => value };
     render(<LocaleProvider settings={settings}>
       <NewAgentTaskComposer api={api} onCreated={vi.fn()} utilityReady workspace={{ display_title: "New task", output_policy: "global" }} />
     </LocaleProvider>);
     const user = userEvent.setup();
     const input = await screen.findByRole("textbox", { name: "Describe what you want to create" });
     expect(screen.queryByRole("combobox", { name: "Send shortcut" })).toBeNull();
-    await user.type(input, "Create a rabbit video");
-    await user.keyboard("{Shift>}{Enter}{/Shift}In a meadow");
+    await pasteDraft(input, "Create a rabbit video");
+    fireEvent.keyDown(input, {key:"Enter",shiftKey:true});
+    await pasteDraft(input,"In a meadow");
     expect(send).not.toHaveBeenCalled();
     await user.keyboard("{Enter}");
     await waitFor(() => expect(send).toHaveBeenCalledWith(expect.objectContaining({ message: "Create a rabbit video\nIn a meadow" })));
@@ -120,7 +193,7 @@ describe("NewAgentTaskComposer", () => {
     renderComposer(composerApi({ createAgent, send }), vi.fn());
     await userEvent.click(await screen.findByRole("button", { name: "Model settings" }));
     await userEvent.selectOptions(screen.getByRole("combobox", { name: "Thinking" }), reasoning_mode);
-    await userEvent.type(screen.getByRole("textbox", { name: "Describe what you want to create" }), "Create a rabbit video");
+    await pasteDraft(screen.getByRole("textbox", { name: "Describe what you want to create" }), "Create a rabbit video");
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].agent_composition.model_overrides).toEqual({ schema_version: 2, reasoning_mode });
@@ -132,7 +205,7 @@ describe("NewAgentTaskComposer", () => {
     }]}));
     const generate=vi.fn(),onCreated=vi.fn();
     renderComposer(composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send,generate}),onCreated);
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create the requested video");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create the requested video");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledOnce());
     await waitFor(()=>expect((screen.getByRole("button",{name:"Start"}) as HTMLButtonElement).disabled).toBe(false));
@@ -141,9 +214,9 @@ describe("NewAgentTaskComposer", () => {
   it("keeps an unverified planning configuration selectable and permits a runtime attempt", async () => {
     const createAgent = vi.fn();
     renderComposer(composerApi({ createAgent }, true, "unknown"), vi.fn());
-    await userEvent.type(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
+    await pasteDraft(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
     expect(screen.getByRole("button", { name: "Start" })).toHaveProperty("disabled", false);
-    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toContain("Planning · Planning model");
+    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toBe("Planning model");
     expect(createAgent).not.toHaveBeenCalled();
   });
   it("creates an Automatic task after inconclusive verification without exposing a collapsed error or retry", async () => {
@@ -164,8 +237,8 @@ describe("NewAgentTaskComposer", () => {
       },
     }));
     renderComposer({ ...api, providers: { probeModelCapabilities: probe } as unknown as OnePixApi["providers"] }, vi.fn());
-    await userEvent.type(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
-    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toContain("Planning · Automatic");
+    await pasteDraft(await screen.findByRole("textbox", { name: "Describe what you want to create" }), "Create a video");
+    expect(screen.getByRole("button", { name: "Model settings" }).textContent).toBe("Automatic");
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.queryByRole("button", { name: "Retry verification" })).toBeNull();
     expect(probe).not.toHaveBeenCalled();
@@ -189,7 +262,7 @@ describe("NewAgentTaskComposer", () => {
     const probe=vi.fn(async()=>{verified=true;return {schema_version:1,model_id:"planning-model",profile_id:profileId,snapshot_id:`provider_snapshot_${"a".repeat(64)}`,observation:{schema_version:1,feature:"json_object",state:"supported",source:"probe",execution_fingerprint:"a".repeat(64),observed_at:"2026-10-23T00:00:00.000Z",reason:"verified-json-object"}};});
     renderComposer({...api,providers:{probeModelCapabilities:probe} as unknown as OnePixApi["providers"]},vi.fn());
     await userEvent.click(await screen.findByRole("button",{name:"Model settings"}));
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a video");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a video");
     await waitFor(()=>expect(probe).toHaveBeenCalledOnce());
     await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));
     expect(api.agent.current).toHaveBeenCalledTimes(2);
@@ -199,7 +272,7 @@ describe("NewAgentTaskComposer", () => {
     const send=vi.fn(),generate=vi.fn(),onCreated=vi.fn();
     const api=composerApi({createAgent,send,generate,get:vi.fn(async request=>({...createdDetail(request.task_session_id),creation_readiness:{schema_version:1 as const,status:"resource_preparation_pending" as const,issues:["style:preparation_pending:original rendering readiness is unavailable; ordinary maintenance may continue" as const]}}))});
     renderComposer(api,onCreated);
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create the requested video");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create the requested video");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(onCreated).toHaveBeenCalledOnce());
     expect(send).not.toHaveBeenCalled();expect(generate).not.toHaveBeenCalled();
@@ -209,8 +282,8 @@ describe("NewAgentTaskComposer", () => {
     const send=vi.fn(async request=>readyDetail(request.task_session_id,7));
     const generate=vi.fn(async request=>createdDetail(request.task_session_id,8));
     renderComposer(composerApi({createAgent,send,generate}),vi.fn());
-    await userEvent.selectOptions(await screen.findByRole("combobox",{name:"Creation mode"}),mode);
-    await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Create the requested video");
+    const message={plan_review:"Show me a plan first",interactive:"Review each stage",direct:"Generate directly"}[mode];
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),message);
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].creation_authorization.execution_policy).toEqual({mode});
@@ -228,7 +301,7 @@ describe("NewAgentTaskComposer", () => {
     const send=vi.fn(async request=>readyDetail(request.task_session_id,7,decision));
     const generate=vi.fn(),onCreated=vi.fn();
     renderComposer(composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send,generate}),onCreated);
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),message);
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),message);
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledOnce());
     await waitFor(()=>expect(screen.queryByRole("button",{name:"Cancel task"})).toBeNull());
@@ -250,7 +323,7 @@ describe("NewAgentTaskComposer", () => {
       return result;
     });
     const generate=vi.fn();renderComposer(composerApi({createAgent,send,generate}),vi.fn());
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledOnce());
     await waitFor(()=>expect(screen.queryByRole("button",{name:"Cancel task"})).toBeNull());
@@ -263,7 +336,7 @@ describe("NewAgentTaskComposer", () => {
       return result;
     });
     const generate=vi.fn();renderComposer(composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send,generate}),vi.fn());
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video using the researched characters");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video using the researched characters");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(generate).toHaveBeenCalledOnce());
   });
@@ -278,33 +351,43 @@ describe("NewAgentTaskComposer", () => {
     });
     const get=vi.fn<OnePixApi["taskSession"]["get"]>(async request=>request.conversation_after_sequence===undefined?{...latest,conversation:latest.conversation.slice(0,50),conversation_next_cursor:49}:{...latest,conversation:latest.conversation.slice(50)});
     const generate=vi.fn();renderComposer(composerApi({createAgent:vi.fn(async request=>createdDetail(request.task_session_id)),send,get,generate}),vi.fn());
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video");await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create a five-second rabbit video");await userEvent.click(screen.getByRole("button",{name:"Start"}));
     if(outcome==="ready")await waitFor(()=>expect(generate).toHaveBeenCalledOnce());else{await waitFor(()=>expect(get).toHaveBeenCalledTimes(2));await waitFor(()=>expect(screen.queryByRole("button",{name:"Cancel task"})).toBeNull());expect(generate).not.toHaveBeenCalled();}
     expect(send).toHaveBeenCalledOnce();expect(get).toHaveBeenCalledWith(expect.objectContaining({task_session_id:send.mock.calls[0]![0].task_session_id,conversation_after_sequence:49,conversation_page_size:100}));
   });
-  it("keeps mode and research controls while always authorizing material analysis and global publication", async () => {
+  it("delegates the execution decision and research without losing authorized analysis or publication", async () => {
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
-    await screen.findByRole("combobox",{name:"Creation mode"});
+    await screen.findByRole("textbox",{name:"Describe what you want to create"});
+    expect(screen.queryByRole("combobox",{name:"Creation mode"})).toBeNull();
+    expect(screen.queryByRole("checkbox",{name:"Explore"})).toBeNull();
     expect(screen.queryByRole("checkbox",{name:"Understand"})).toBeNull();
     expect(screen.queryByRole("checkbox",{name:"Allow saving global assets"})).toBeNull();
-    expect(screen.getByRole("combobox",{name:"Creation mode"})).toHaveProperty("value","plan_review");
-    expect(screen.getByRole("option",{name:"Plan, then execute (Recommended)"})).toBeTruthy();
-    expect(screen.getByRole<HTMLInputElement>("checkbox",{name:"Explore"}).checked).toBe(true);
     expect(screen.queryByRole("spinbutton")).toBeNull();
     expect(screen.queryByLabelText("Limit generation cost")).toBeNull();
-    const toolbar=screen.getByRole("button",{name:"Add context"}).parentElement!;
-    expect(toolbar.contains(screen.getByRole("combobox",{name:"Creation mode"}))).toBe(true);
-    await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my local material");
+    await pasteDraft(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my local material");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     const request=createAgent.mock.calls[0]![0];
+    expect(request.agent_composition.execution_selection).toBe("agent");
+    expect(request.creation_authorization.execution_policy).toEqual({mode:"direct"});
     expect(request).toMatchObject({creation_authorization:{assets:{publish_global:true},analysis:expect.objectContaining({modes:["vision","transcription","document","video"]}),capabilities:expect.arrayContaining(["asset.analysis","asset-preparation","short-drama"]),budget:{max_calls:null,max_tool_calls:null,max_no_progress_retries:2}},research_authorization:{connectors:[],budget:{max_operations:null,max_network_requests:null,max_bytes:null,max_time_ms:null}}});
     expect(request).not.toHaveProperty("creation_authorization.budget.cost_policy");
     expect(request).not.toHaveProperty("research_authorization.budget.cost_policy");
   });
 
-  it("adds exact selected materials to the shared attachment tray after close without granting another project", async () => {
+  it("does not grant research or new production for a local-only edit",async()=>{
+    const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
+    renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"只用现有素材重新剪辑，不要联网");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    const request=taskSessionCreateAgentRequestSchema.parse(createAgent.mock.calls[0]![0]);
+    expect(request.research_authorization).toBeUndefined();
+    expect(request.creation_authorization?.capabilities).toEqual(["creation.compose"]);
+  });
+
+  it.each([false,true])("adds exact selected materials without granting another project, local edit %s", async (local) => {
     const createAgent = vi.fn(async request => createdDetail(request.task_session_id));
     const id = `project_${"a".repeat(26)}`;
     const api = {...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),
@@ -319,6 +402,7 @@ describe("NewAgentTaskComposer", () => {
     }) as unknown as OnePixApi["taskResources"]["settings"];
     renderComposer(api,vi.fn());
     const user = userEvent.setup();
+    await user.click(await screen.findByRole("button",{name:"Add attachments"}));
     const trigger = await screen.findByRole("button",{name:"Reference materials"});
     await user.click(trigger);
     await user.click(await screen.findByRole("checkbox",{name:/Sky/}));
@@ -331,18 +415,18 @@ describe("NewAgentTaskComposer", () => {
     expect(attachments.compareDocumentPosition(screen.getByRole("button",{name:"Model settings"})) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(sky.querySelector("button")!);
     expect(within(attachments).queryByText("Sky")).toBeNull();
-    await user.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use my bunny");
+    await pasteDraft(screen.getByRole("textbox",{name:"Describe what you want to create"}),local?"Only use existing assets to edit my bunny":"Use my bunny");
     await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].creation_authorization.assets)
-      .toEqual({publish_global:true,read_project_ids:[],references:[rows[1]!.version]});
+      .toEqual({publish_global:!local,read_project_ids:[],references:[rows[1]!.version]});
   });
 
   it("preserves persisted counts and enabled search connectors when loading legacy amount settings",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     const api={...composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),searchConnectors:{get:vi.fn(async()=>({schema_version:1,connectors:[{id:"exa",enabled:true,configured:true,primary:true},{id:"tavily",enabled:false,configured:true,primary:false}]}))}};
     renderComposer(api as Parameters<typeof renderComposer>[0],vi.fn(),undefined,undefined,{schema_version:2,max_calls:17,max_tool_calls:null,max_no_progress_retries:2,cost_policy:{kind:"bounded",max_cost_microunits:1250000}});
-    await userEvent.type(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create within the configured limits");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Create within the configured limits");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     const request=createAgent.mock.calls[0]![0];
@@ -360,7 +444,7 @@ describe("NewAgentTaskComposer", () => {
     api.taskResources = taskResourceApi([style]);
     renderComposer(api, vi.fn(), undefined, exactRef);
     await screen.findByText(/Documentary/);
-    await userEvent.type(screen.getByRole("textbox", { name: "Describe what you want to create" }), "Use the documentary style");
+    await pasteDraft(screen.getByRole("textbox", { name: "Describe what you want to create" }), "Use the documentary style");
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(send).toHaveBeenCalledOnce());
     expect(createAgent.mock.calls[0]![0].agent_composition).toMatchObject({
@@ -372,8 +456,7 @@ describe("NewAgentTaskComposer", () => {
   it("allows research opt-out while analysis and global asset publication remain enabled",async()=>{
     const createAgent=vi.fn(async request=>createdDetail(request.task_session_id));
     renderComposer(composerApi({createAgent,send:vi.fn(async request=>createdDetail(request.task_session_id,1))}),vi.fn());
-    await userEvent.click(await screen.findByLabelText("Explore"));
-    await userEvent.type(screen.getByRole("textbox",{name:"Describe what you want to create"}),"Use only my instructions");
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Do not browse the web. Use only my instructions");
     await userEvent.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
     const request=createAgent.mock.calls[0]![0];
@@ -387,12 +470,17 @@ describe("NewAgentTaskComposer", () => {
     const api=composerApi({createAgent,send}),resource=resourceDescriptor("brief","knowledge","brief.md",0);
     api.taskResources=taskResourceApi([resource,resourceDescriptor()]);
     api.taskResources.importKnowledge=vi.fn().mockResolvedValueOnce({kind:"import",descriptor:null}).mockResolvedValueOnce({kind:"import",descriptor:resource});
-    renderComposer(api,vi.fn());const user=userEvent.setup();await user.click(await screen.findByRole("button",{name:"Add context"}));expect(screen.queryByText("brief.md")).toBeNull();
+    renderComposer(api,vi.fn());const user=userEvent.setup();
+    const add = await screen.findByRole("button", { name:"Add attachments" });
+    await user.click(add);
+    await user.click(await screen.findByRole("button",{name:"Add context"}));expect(screen.queryByText("brief.md")).toBeNull();
+    await user.click(add);
     await user.click(screen.getByRole("button",{name:"Add context"}));await screen.findByText("brief.md");
+    await user.click(add);
     await user.click(screen.getByRole("button",{name:"Add skill"}));await user.click(await screen.findByRole("checkbox",{name:/Brand tone/}));await user.keyboard("{Escape}");
-    await user.type(screen.getByRole("textbox"),"Use these sources");await user.click(screen.getByRole("button",{name:"Start"}));
+    await pasteDraft(screen.getByRole("textbox"),"Use these sources");await user.click(screen.getByRole("button",{name:"Start"}));
     await waitFor(()=>expect(send).toHaveBeenCalledTimes(1));
-    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:3,source_selections:{knowledge:[resource.ref],context_attachments:[resource.ref],skills:[resourceDescriptor().ref]}});
+    expect(createAgent.mock.calls[0]![0].agent_composition).toEqual({schema_version:3,execution_selection:"agent",source_selections:{knowledge:[resource.ref],context_attachments:[resource.ref],skills:[resourceDescriptor().ref]}});
     expect(api.taskResources.importKnowledge).toHaveBeenCalledWith({target:{kind:"workspace"}});
   });
 
@@ -415,13 +503,15 @@ describe("NewAgentTaskComposer", () => {
     renderComposer(api, onCreated, <button type="button">Task settings</button>);
 
     expect(await screen.findByRole("button", { name: "Task settings" })).toBeDefined();
+    await userEvent.click(screen.getByRole("button", { name:"Add attachments" }));
     expect(screen.getByRole("button", { name: "Add context" })).toBeDefined();
     expect(screen.getByRole("button", { name: "Add skill" })).toBeDefined();
+    await userEvent.keyboard("{Escape}");
     expect(screen.getByRole("button", { name: "Model settings" })).toBeDefined();
     expect(screen.queryByRole("button", { name: "Send" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Generate plan" })).toBeNull();
 
-    await userEvent.type(
+    await pasteDraft(
       screen.getByRole("textbox", { name: "Describe what you want to create" }),
       "Create a rabbit video",
     );
@@ -458,7 +548,7 @@ describe("NewAgentTaskComposer", () => {
       send: vi.fn(async () => pendingSend),
     });
     renderComposer(api, vi.fn());
-    await userEvent.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a rabbit video",
     );
@@ -484,13 +574,14 @@ describe("NewAgentTaskComposer", () => {
     const send = vi.fn(async (request) => createdDetail(request.task_session_id, 1));
     const onCreated = vi.fn();
     renderComposer(composerApi({ createAgent, get, send }), onCreated);
-    const textbox = await screen.findByRole<HTMLTextAreaElement>("textbox", {
+    const textbox = await screen.findByRole("textbox", {
       name: "Describe what you want to create",
     });
-    await userEvent.type(textbox, "Create a rabbit video");
+    await pasteDraft(textbox, "Create a rabbit video");
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     await screen.findByRole("alert");
-    expect(textbox.disabled).toBe(true);
+    expect(textbox.getAttribute("aria-readonly")).toBe("true");
+    expect(textbox.getAttribute("contenteditable")).toBe("false");
     await userEvent.click(screen.getByRole("button", { name: "Start" }));
     await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
 
@@ -504,7 +595,7 @@ describe("NewAgentTaskComposer", () => {
 
   it("explains and disables Start when no Agent provider is available", async () => {
     renderComposer(composerApi({}, false), vi.fn());
-    await userEvent.type(
+    await pasteDraft(
       await screen.findByRole("textbox", { name: "Describe what you want to create" }),
       "Create a rabbit video",
     );
@@ -616,3 +707,17 @@ function readyDetail(taskSessionId:string,revision=0,decision:"continue"|"plan"=
   conversation:[{schema_version:1,task_session_id:current.task_session_id,event_id:`task_session_event_${"a".repeat(26)}`,sequence:0,timestamp:current.created_at,payload:{type:"user.message",message:"Create a five-second rabbit video"}},
    {schema_version:1,task_session_id:current.task_session_id,event_id:`task_session_event_${"b".repeat(26)}`,sequence:2,timestamp:current.created_at,payload:{type:"assistant.reply",decision,message:"Ready for the next step",rolling_summary:"Rabbit video",rolling_summary_revision:1}}]};
 }
+
+it("selects access for this conversation and shows dictation next to send", async () => {
+  const createAgent = vi.fn(async request => createdDetail(request.task_session_id));
+  renderComposer(composerApi({ createAgent }), vi.fn());
+  const permission = await screen.findByRole("combobox", {name:"Session permission"});
+  expect((permission as HTMLSelectElement).value).toBe("workspace-write");
+  await userEvent.selectOptions(permission, "read-only");
+  const start = screen.getByRole("button",{name:"Start"});
+  expect(screen.getByRole("button",{name:"Voice input"}).nextElementSibling).toBe(start);
+  await pasteDraft(screen.getByRole("textbox", { name: "Describe what you want to create" }), "Review this script");
+  await userEvent.click(start);
+  await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+  expect(taskSessionCreateAgentRequestSchema.parse(createAgent.mock.calls[0]![0]).agent_composition).toMatchObject({permission_mode:"read-only"});
+});

@@ -192,6 +192,26 @@ function bridgeHarness() {
 }
 
 describe("UtilityRenderBridgeClient", () => {
+  it.each([
+    ["Missing glyph in the selected fonts. Choose another font or change the text.", "Missing glyph in the selected fonts. Choose another font or change the text."],
+    ["Missing glyph in the selected fonts. SECRET", "Render bridge failed"],
+  ])("reports only the fixed missing-glyph message for %s", async (message, expected) => {
+    const { client } = bridgeHarness();
+    const operation = client.render(
+      { grant_scope: grantScope(), request: renderRequest() },
+      new AbortController().signal,
+    );
+    const port = new FakePort();
+    const owner = { correlation_id: correlationId, request_id: requestId, schema_version: 1, task_id: taskId };
+    client.attach(utilityCommandSchema.parse({
+      ...owner, timestamp: "2026-07-18T00:00:00.000Z", type: "render.bridge",
+    }), port);
+    port.emit("message", { data: renderBridgeTerminalSchema.parse({
+      ...owner, error: { code: "RENDER_FAILED", message }, type: "render.failed",
+    }) });
+    await expect(operation).rejects.toMatchObject({ message: expected });
+  });
+
   it("publishes JSON-safe metadata, accepts one matching port, and copies one terminal PNG", async () => {
     const { client, events } = bridgeHarness();
     const operation = client.render(

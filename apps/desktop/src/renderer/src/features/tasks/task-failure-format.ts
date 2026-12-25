@@ -18,6 +18,9 @@ export function formatTaskErrorMessage(message: string, t: Translate): string {
 }
 
 const reasons: Readonly<Record<string, MessageKey>> = {
+  tool_review_denied: "taskSession.failure.reason.toolReviewDenied",
+  tool_review_disabled: "taskSession.failure.reason.toolReviewDisabled",
+  tool_review_failed: "taskSession.failure.reason.toolReviewFailed",
   creation_model_authorization_denied: "taskSession.failure.reason.creationModelAuthorizationDenied",
   model_output_schema_mismatch: "taskSession.failure.reason.modelOutputInvalid",
   model_output_invalid_json: "taskSession.failure.reason.modelOutputInvalid",
@@ -51,6 +54,9 @@ function formatTaskFailure(
 ): { readonly reason: string; readonly action: string } {
   let action: MessageKey = retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable";
   switch (reason) {
+    case "tool_review_disabled": action = "taskSession.failure.action.enableReview"; break;
+    case "tool_review_denied": action = "taskSession.failure.action.clarifyReview"; break;
+    case "tool_review_failed": action = "taskSession.failure.action.checkReview"; break;
     case "creation_model_authorization_denied": action = "taskSession.failure.action.continueFromSavedVersion"; break;
     case "model_output_incomplete":
       action = "taskSession.failure.action.retryIncompleteOutput"; break;

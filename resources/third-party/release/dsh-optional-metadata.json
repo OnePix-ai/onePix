@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 1,
+  "packages": [
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-darwin-arm64",
+      "version": "3.1.1",
+      "integrity": "sha512-+Dl0zQDh1Wb55AWOn9hp7K30qgkODvrvN+ZNkFOh81Q0oFX/rpJQtocgjAuYk2zFAcajSeVDumkcHMPwnKSXzA==",
+      "license": "MIT",
+      "manifestSha256": "5af2fc97fdceee8c2482029e3e4d273b86ae570f57a2a0101f10ca0ec2ff622f"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-darwin-x64",
+      "version": "3.1.1",
+      "integrity": "sha512-cDFAKn1qdZBFLrp7dAc9QUDw3l4xAhTJbOdPWWb0LxssVicUdHcRCLZGrDsmPW2tpH6LGNNeLgqRpAoD2Mo8iA==",
+      "license": "MIT",
+      "manifestSha256": "39b58b9b76b1739d01033bb18a4446be6f999b9069a5779dbf98c6bc95deb599"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-freebsd-arm64",
+      "version": "3.1.1",
+      "integrity": "sha512-zaP7FJISI/scQW9Wa5QicY3a09WmtKBWSbmC+5nfCqPzwWe7Hx2so74Er7mPsDfCiMMR0Ya+evKbJQDkfyXicg==",
+      "license": "MIT",
+      "manifestSha256": "3ff012b3d3a4653fa8d70e2dbe2bbf7ab6a5f300ee5affd7dcb819bd1f215c79"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-freebsd-ia32",
+      "version": "3.1.1",
+      "integrity": "sha512-7GejVb688TLM8rbjfc0oezJrATxZc0dn801xWEDJekN2DgmRXu7HquGqWQ6z3NeSq7ZxEggz4T3xtlbCysQapA==",
+      "license": "MIT",
+      "manifestSha256": "ce62950d4d590a177ee4e3218b511756c7a4b6760666229f3333cc2a984ed92a"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-freebsd-x64",
+      "version": "3.1.1",
+      "integrity": "sha512-XLiCFP9OFCyOoGTjAimtDKLhzhfo34WcP1ShVWxRzNCWDGjfz8BYjwd69cp/cDSUXZbxamqs4+/6vmkePq9wxA==",
+      "license": "MIT",
+      "manifestSha256": "7c1a15c028f07eee40a3b9ed89b5a3f0bf350b1de1fce12ebec8c4324da462d3"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-linux-arm64",
+      "version": "3.1.1",
+      "integrity": "sha512-HA9xINK7G4dRAkpfnBWD9VfuyIBgW1SuK+KPHjksUwRMOnhgqP8J/JqgrAzdzcDiefGBkqEacIP776OUwz7knQ==",
+      "license": "MIT",
+      "manifestSha256": "800d58e99fbc229c7f67aab3c1f63799288343fb5c9024c53e2818ac4c68446d"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-linux-ia32",
+      "version": "3.1.1",
+      "integrity": "sha512-jG7IFytmP8K5Qtbx0ro0ZeuX3JjSsLxmYhq+nmXDdrtOAlxIsWGynuiDLS6Jk3vOchVii2m6Y2f/L3GLG2fG5A==",
+      "license": "MIT",
+      "manifestSha256": "c90b88ae9a0c3d16a73501fc6047c0bad7271aa9c7ed525da53495f3bab931c3"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-linux-loong64",
+      "version": "3.1.1",
+      "integrity": "sha512-CIsT1cNnih8FuU52Me/IVlJBpH28SQfoDeYPctJswgJzaARktusF7m4MUbtR1PBDjuquCVM4/vFyNdOzfPonvA==",
+      "license": "MIT",
+      "manifestSha256": "094e8102f9d8348092ad72df615863587e7348c50e846ad813759379d4a0af92"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-linux-riscv64",
+      "version": "3.1.1",
+      "integrity": "sha512-9D6RmqeKsSvs3U6jILJU9PcAjMwKKyn7yLxNBb5k6z9PCoUoGJ3/BrhXAX0qjrLLwEiIpP/hS/40RuXvH8Lc3Q==",
+      "license": "MIT",
+      "manifestSha256": "73c58dd8c19665ebecb41716e899c4cd1cba0375313870f5a81972bd9dff2de6"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-linux-x64",
+      "version": "3.1.1",
+      "integrity": "sha512-pyTcX5fePeYbt7TZAwRby69wdlRx3PT+g15ra5IYdat/Pgh3qAKEYeZ+uu7WpPGOy43p/oSRqqZoa2kORzozlA==",
+      "license": "MIT",
+      "manifestSha256": "468c0748da5e9c74dfa58308dd23383c49505d29a911998bfac86edf9cba1d02"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-openbsd-ia32",
+      "version": "3.1.1",
+      "integrity": "sha512-iPnPzvG2HOfdzaiG1drdkt86sAqmTPDv9mAf+5gL7mRzkeeQC88EVGboRy7eXwdXn7R+v0ntA3iQxdHrBn6yXw==",
+      "license": "MIT",
+      "manifestSha256": "9ea5c3291cd697b553a77a3d4ae8bec5aef6872c5f4d20aa7e35c4132009288d"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-openbsd-x64",
+      "version": "3.1.1",
+      "integrity": "sha512-/Xqc3R0SVoMCYjMPZnJ9bULtRo364+dKmnQhfDrI83tSpxUHRw7HRNf12vBeL+hPgKxSBjtMpWfQ/ZIyVyLFag==",
+      "license": "MIT",
+      "manifestSha256": "acdc903d64b9adaca00f87ceaaf5a9d0539dc9c7e8a0274e90347d83639745fd"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-win32-arm64",
+      "version": "3.1.1",
+      "integrity": "sha512-JhqHauEwQvdcWUERxrV5HH/DT9W7hY1A1eU6/o8tB+yck+D3kt5elpRDBt9KjpW6h+vHPy3V0sjDvO0CXyabTA==",
+      "license": "MIT",
+      "manifestSha256": "1e559293e4b51b5ca0e836c0beacf231c4938f0a4a9f4e83fb1691c0e971d6b1"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-win32-ia32",
+      "version": "3.1.1",
+      "integrity": "sha512-ZRuyYmlGS/rCc966qqs0qREXDW4FRdul7rDF1VgSWHbVmdc196PUgUT+blq/GjZgTwqzeEXtMRgM+cU8krHjvA==",
+      "license": "MIT",
+      "manifestSha256": "3be06c4301d21b21c8e9c47692fce645381d8c5eab27dcee2f7bb3163764bff7"
+    },
+    {
+      "parent": "koffi@3.1.1",
+      "name": "@koromix/koffi-win32-x64",
+      "version": "3.1.1",
+      "integrity": "sha512-KqHPmvj6QILhNyI/To8QSihHsijeVGIYYPBOUnXEpcnH2LuLbargY4Hd6dDeTN3Z90uUUxN+1FWz1UnhVzFOiA==",
+      "license": "MIT",
+      "manifestSha256": "b38fcff8641d493656ef4153a37fd7389806ae621bb916aca536fd3bbc158690"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-darwin-arm64",
+      "version": "0.1.10",
+      "integrity": "sha512-ioP4PJOTwdDwnank1VYXhjb+DGMbiCz2aEw3TSKOA93gZP4x9aJtnj53qLG459hIfMj2tBUX2cXjbc99/hjHeQ==",
+      "license": "MIT",
+      "manifestSha256": "b857897a325c0864037eb10d1a4ff314b365c282551e7f92da319222c15711cf"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-darwin-x64",
+      "version": "0.1.10",
+      "integrity": "sha512-0NmFhGQW4ooqZ5PUwufFAeAI8wCs+P5DVwdQS5m7nWdwvxzh5kQlAbxN3i3JEh1rOCAgmIhayoAJS4tHnNKVbA==",
+      "license": "MIT",
+      "manifestSha256": "4309af39d20144f267967d9a50352877083501e4579117e5312df1cfa66458df"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-linux-arm64-gnu",
+      "version": "0.1.10",
+      "integrity": "sha512-1p4/Rmsy3Ry8zfMnpw6SIxmlbMXO8syFhxiPKgODb28Obb7OpsRNJnrOCRIn/r+WUBgX4dvXVp2A6CeeevxDgA==",
+      "license": "MIT",
+      "manifestSha256": "54705eae9bfd23c58b0d0b6f955ca059f1b13d5dbecdb2e5e35c515358ff05fe"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-linux-arm64-musl",
+      "version": "0.1.10",
+      "integrity": "sha512-wGNyRGhIptURcL51eMtwdm3c5qHkahD/gLiPd9iJzcR5BP0krmZz19ayNqKjSAWz0pqvtURItV1fGytsxLiIhg==",
+      "license": "MIT",
+      "manifestSha256": "c110a57e4b9960c80f09acb05b0a3b905e4f42b659fb0a6902d9ca55a8a7292e"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-linux-x64-gnu",
+      "version": "0.1.10",
+      "integrity": "sha512-56djgaTd3gHJAbt0Cs26EZJdE3Op+ZOAO0yRQodU3ncld9GwCdjTE9TWeIjPYNXQY2pVl8K+sVdzbSUaOGxVDg==",
+      "license": "MIT",
+      "manifestSha256": "fbaf2758e6f0c1e13cee4a13ebb3760e42b09aa41a61816acfc5fe9be8c8b769"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-linux-x64-musl",
+      "version": "0.1.10",
+      "integrity": "sha512-I9JAS0zhtX7Ch5GGrj5lzAS6eHda8tHyOv9h+TBQcOl65j/qzjD4mIhQcny9zSpjZehU3bDEPP1gT+cOWv+g+g==",
+      "license": "MIT",
+      "manifestSha256": "368303b2eedf671ce37e70ee4142bd7e4e0c4cbfbad91a1f548a8fd650e81602"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-win32-arm64-msvc",
+      "version": "0.1.10",
+      "integrity": "sha512-KbAyauCiw1Sdbc3Y/yUcNrjfbc08cQ7dizWqUdcfrko6EhX5fS5Yk1g/2DXc4U/DvCfL8ShFBwk9mkGpZ3ZDfg==",
+      "license": "MIT",
+      "manifestSha256": "21752e9455bcf20d51499b4863a0fd7cb49e8baa9fc40078971755ae02a10e06"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-win32-ia32-msvc",
+      "version": "0.1.10",
+      "integrity": "sha512-ChwIG0HLO7HHmr9NwTYvP9j8qlOpC+kpHmH+qguxdBu+0OMK1DUeneJMIZbBFvSebt1Jk3udkaC2RNzVEt4RVg==",
+      "license": "MIT",
+      "manifestSha256": "ce212acc722dfb15b31180a00ab812f132cd9faa98a91e8eb1fda1a2a01646a5"
+    },
+    {
+      "parent": "node-addon-require-builtin@0.1.10",
+      "name": "node-addon-require-builtin-win32-x64-msvc",
+      "version": "0.1.10",
+      "integrity": "sha512-c1LTohiRnMpra5fT+1ulrvfnYW9OjypVuydPDHGZ+sShUkF2WllRr32FvyqVBp8iUr3oxge8rhqKmHm8XcqItA==",
+      "license": "MIT",
+      "manifestSha256": "d668cee36dd8ffe926dc64e78cdd63d91dbb7ad91606fb09d13f5ee34362b04b"
+    },
+    {
+      "parent": "sherpa-onnx-node@1.13.8",
+      "name": "sherpa-onnx-darwin-arm64",
+      "version": "1.13.8",
+      "integrity": "sha512-FPNgJMgnWVl/KhRTIhG3KL3A4Om63Rn4YKXc9/uHY7SzLcvqLJLc/h7UBWJwduXvv7K18t5NpxHR6XgXn4sjWw==",
+      "license": "Apache-2.0",
+      "manifestSha256": "70ac867468808896163ec3739879efd7a393157cf0bfebf2801e531642c14d95"
+    },
+    {
+      "parent": "sherpa-onnx-node@1.13.8",
+      "name": "sherpa-onnx-darwin-x64",
+      "version": "1.13.8",
+      "integrity": "sha512-7BLRpjM6w4f9W46/nmkmq8lEKUayhebvcpslCVQ+6QN2uReYlZEMDZlSpXMjme+hUFrPfRz8P3UNq8ep/4d19g==",
+      "license": "Apache-2.0",
+      "manifestSha256": "a86b80c7ae03875dad47010aa1ea2ebb4d0e659cad51b3a575f10102824a68f9"
+    },
+    {
+      "parent": "sherpa-onnx-node@1.13.8",
+      "name": "sherpa-onnx-linux-arm64",
+      "version": "1.13.8",
+      "integrity": "sha512-Tlg7a70b/Wge3OF8IgTHF9jhSVCsLyKQKhwc4BsJ5A+dL/SrFtGBjzuHp4XeLhiiOT7afCxX5PdSn/D4c8Lnuw==",
+      "license": "Apache-2.0",
+      "manifestSha256": "21465fab6ac026040f5599281e7f304a760958fd251602aff557274b31513ebf"
+    },
+    {
+      "parent": "sherpa-onnx-node@1.13.8",
+      "name": "sherpa-onnx-linux-x64",
+      "version": "1.13.8",
+      "integrity": "sha512-6plnhjagsSeTntCgnlag86hWbs/uZE9Crms1LgOb68/1nKsIQjMd+WG519m+aPwT6TrsBOiEMzrx41t8sL5L5g==",
+      "license": "Apache-2.0",
+      "manifestSha256": "1f968d74c36a44be07872cf5d3a8d9f6e9589928e3763632aed81a03127ac096"
+    },
+    {
+      "parent": "sherpa-onnx-node@1.13.8",
+      "name": "sherpa-onnx-win-ia32",
+      "version": "1.13.8",
+      "integrity": "sha512-H0Ojln9hfvM+pxWqW0cnjB/XK8/JPq4/k0IWu2JpY5Z458M3zv+XC3Hu+wmot3AoH/K1Bgt23n/tTKtPV9x8qg==",
+      "license": "Apache-2.0",
+      "manifestSha256": "6aa9be27d3dffa9b3dd3b70159755b182b065bc532043c51ab06a81e37040eba"
+    },
+    {
+      "parent": "sherpa-onnx-node@1.13.8",
+      "name": "sherpa-onnx-win-x64",
+      "version": "1.13.8",
+      "integrity": "sha512-oZF1c9VPOKtMwn83Bboc5XSWL+76BRoyB3eUuVnCknBKxwSULZU2Foia9VHWzU+n4I12rPsP6z6H9Rp1hD9o8g==",
+      "license": "Apache-2.0",
+      "manifestSha256": "c9350c0a65f5ea616ce2ae9233a7f405e9a68766a4d4b941a380b6b3dba451d8"
+    }
+  ]
+}

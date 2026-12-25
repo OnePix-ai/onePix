@@ -1,3 +1,4 @@
+import { ManagementAction, ManagementInput, ManagementCheckbox } from "@onepix/dsh-integration/client";
 import {useState} from "react";
 import {DEFAULT_TASK_CONFIGURATION,type TaskConfigurationV2} from "@onepix/contracts/settings";
 import {useI18n} from "../../localization/LocaleProvider.js";
@@ -26,20 +27,20 @@ export function TaskConfigurationSettings():React.JSX.Element {
     }
   }
   const disabled=!settings.ready;
-  return <section className="task-configuration-settings" aria-labelledby="task-configuration-heading">
-    <div className="section-heading"><div><h3 id="task-configuration-heading">{t("settings.task.heading")}</h3><p className="quiet-text">{t("settings.task.description")}</p></div></div>
+  return <div className="task-configuration-settings">
+    <p className="quiet-text">{t("settings.task.description")}</p>
     <div className="task-configuration-settings__limits">
       <div>
-        <label className="creation-checkbox"><input type="checkbox" disabled={disabled} checked={configuration?.max_calls!=null} onChange={event=>saveLimit("max_calls",event.currentTarget.checked?8:null)}/>{t("settings.task.limitCalls")}</label>
-        {configuration?.max_calls!=null?<label className="field-label task-limit-value"><input aria-label={t("creation.maxCalls")} type="number" min={1} max={Number.MAX_SAFE_INTEGER} step={1} disabled={disabled} value={drafts.max_calls ?? configuration.max_calls} onChange={event=>editLimit("max_calls",event.currentTarget.value)}/></label>:null}
+        <ManagementCheckbox label={t("settings.task.limitCalls")} disabled={disabled} checked={configuration?.max_calls!=null} onChange={checked => saveLimit("max_calls", checked ? 8 : null)}/>
+        {configuration?.max_calls!=null?<label className="task-limit-value"><ManagementInput aria-label={t("creation.maxCalls")} type="number" min={1} max={Number.MAX_SAFE_INTEGER} step={1} disabled={disabled} value={drafts.max_calls ?? configuration.max_calls} onChange={event=>editLimit("max_calls",event.currentTarget.value)}/></label>:null}
       </div>
       <div>
-        <label className="creation-checkbox"><input type="checkbox" disabled={disabled} checked={configuration?.max_tool_calls!=null} onChange={event=>saveLimit("max_tool_calls",event.currentTarget.checked?30:null)}/>{t("settings.task.limitTools")}</label>
-        {configuration?.max_tool_calls!=null?<label className="field-label task-limit-value"><input aria-label={t("settings.task.maxTools")} type="number" min={1} max={Number.MAX_SAFE_INTEGER} step={1} disabled={disabled} value={drafts.max_tool_calls ?? configuration.max_tool_calls} onChange={event=>editLimit("max_tool_calls",event.currentTarget.value)}/></label>:null}
+        <ManagementCheckbox label={t("settings.task.limitTools")} disabled={disabled} checked={configuration?.max_tool_calls!=null} onChange={checked => saveLimit("max_tool_calls", checked ? 30 : null)}/>
+        {configuration?.max_tool_calls!=null?<label className="task-limit-value"><ManagementInput aria-label={t("settings.task.maxTools")} type="number" min={1} max={Number.MAX_SAFE_INTEGER} step={1} disabled={disabled} value={drafts.max_tool_calls ?? configuration.max_tool_calls} onChange={event=>editLimit("max_tool_calls",event.currentTarget.value)}/></label>:null}
       </div>
       <div>
-        <label className="creation-checkbox"><input type="checkbox" disabled={disabled} checked={(configuration?.max_no_progress_retries??0)>0} onChange={event=>saveLimit("max_no_progress_retries",event.currentTarget.checked?2:0)}/>{t("settings.task.autoRecover")}</label>
-        {configuration&&configuration.max_no_progress_retries>0?<label className="field-label task-limit-value" title={t("settings.task.recoveryHint")}><input aria-label={t("settings.task.recoveryAttempts")} type="number" min={1} max={10} step={1} disabled={disabled} value={drafts.max_no_progress_retries ?? configuration.max_no_progress_retries} onChange={event=>editLimit("max_no_progress_retries",event.currentTarget.value)}/></label>:null}
+        <ManagementCheckbox label={t("settings.task.autoRecover")} disabled={disabled} checked={(configuration?.max_no_progress_retries??0)>0} onChange={checked => saveLimit("max_no_progress_retries", checked ? 2 : 0)}/>
+        {configuration&&configuration.max_no_progress_retries>0?<label className="task-limit-value" title={t("settings.task.recoveryHint")}><ManagementInput aria-label={t("settings.task.recoveryAttempts")} type="number" min={1} max={10} step={1} disabled={disabled} value={drafts.max_no_progress_retries ?? configuration.max_no_progress_retries} onChange={event=>editLimit("max_no_progress_retries",event.currentTarget.value)}/></label>:null}
       </div>
     </div>
     <div>
@@ -56,7 +57,7 @@ export function TaskConfigurationSettings():React.JSX.Element {
       <p className="quiet-text" id="temporary-video-hosting-description">{t("settings.task.temporaryVideoHostingDescription")}</p>
     </div>
     {invalid||settings.state==="ready"&&!configuration?<p role="alert" className="error-text">{t("settings.task.invalid")}</p>:null}
-    {settings.state==="ready"&&!configuration?<button className="secondary-button" type="button" onClick={()=>update(DEFAULT_TASK_CONFIGURATION)}>{t("settings.task.reset")}</button>:null}
+    {settings.state==="ready"&&!configuration?<ManagementAction type="button" onClick={()=>update(DEFAULT_TASK_CONFIGURATION)}>{t("settings.task.reset")}</ManagementAction>:null}
     {settings.error?<p role="alert" className="error-text">{t(settings.error==="load"?"settings.language.loadError":"settings.language.error")}</p>:null}
-  </section>;
+  </div>;
 }

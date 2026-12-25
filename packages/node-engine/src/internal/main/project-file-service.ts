@@ -17,6 +17,7 @@ import { basename, extname, isAbsolute, join, normalize, relative, sep } from "n
 
 import {
   agentDocumentViewSchema,
+  MAX_HTML_PREVIEW_BYTES,
   projectFilePageSchema,
   projectFilePreviewSchema,
   projectResourceValueSchema,
@@ -39,6 +40,7 @@ import {
   type ProjectFileIdentity,
   type ProjectPreviewMediaType,
 } from "./project-preview-protocol.js";
+import { staticHtmlPreview } from "./static-html-preview.js";
 
 class SourcePathMissing extends Error {}
 const MAX_PAGE_SIZE = 200;
@@ -48,7 +50,7 @@ const MAX_CURSOR_SEQUENCE = 2n ** 128n;
 const MAX_TEXT_PREVIEW_BYTES = 65_536;
 const DEFAULT_MAX_CONCURRENT_DIRECTORY_SCANS = 4;
 const PRIVATE_NAMES = new Set([".onepix", ".onepix.json"]);
-const TEXT_EXTENSIONS = new Set([".json", ".md", ".txt", ".yaml", ".yml"]);
+const TEXT_EXTENSIONS = new Set([".json", ".md", ".markdown", ".txt", ".yaml", ".yml"]);
 const AGENT_EXTENSIONS = new Set([".md", ".srt", ".txt", ".vtt"]);
 const NODE_ID = /^project_node_[a-z0-9]{26}$/u;
 const CURSOR_ID = /^project_cursor_[a-z0-9]{26}$/u;
@@ -509,7 +511,9 @@ export class ProjectFileService {
           }
           byteLength += width;
         }
-        const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, byteLength));
+        // Preserve every code point, including a BOM at the start of any page.
+        // The text must round-trip to the exact bytes covered by this digest.
+        const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, byteLength));
         if (containsUnsafeTextControl(text)) throw unavailable();
         const sha256 = await hashFile(opened.handle, opened.identity.size, maxBytes, request.signal);
         await this.#assertOpenIdentity(opened, node);
@@ -610,9 +614,10 @@ export class ProjectFileService {
       if (node.kind !== "file") throw unavailable();
       const extension = extname(node.label).toLowerCase();
       const mediaType = previewMediaType(extension);
-      if (TEXT_EXTENSIONS.has(extension)) {
+      const html = extension === ".html" || extension === ".htm";
+      if (html || TEXT_EXTENSIONS.has(extension)) {
         const assetManifest=node.label==="asset-manifest.v1.json"||node.label==="asset-transfer.v1.json";
-        const maximum=assetManifest?1_000_000:MAX_TEXT_PREVIEW_BYTES;
+        const maximum = html ? MAX_HTML_PREVIEW_BYTES : assetManifest ? 1_000_000 : MAX_TEXT_PREVIEW_BYTES;
         if (node.size === undefined || node.size > maximum) {
           return projectFilePreviewSchema.parse({
             kind: "unsupported",
@@ -632,6 +637,15 @@ export class ProjectFileService {
               label: node.label,
               node_id: node.nodeId,
               schema_version: 1,
+            });
+          }
+          if (html) {
+            return projectFilePreviewSchema.parse({
+              kind: "html",
+              label: node.label,
+              node_id: node.nodeId,
+              schema_version: 1,
+              html: staticHtmlPreview(text),
             });
           }
           return projectFilePreviewSchema.parse({

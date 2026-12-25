@@ -16,6 +16,14 @@ const PROJECT_ID = "project_01k00000000000000000000000";
 const NODE_ID = "project_node_01k00000000000000000000000";
 
 describe("project Renderer contracts", () => {
+  test("allows a bounded HTML preview only for HTML files, without filesystem handles", () => {
+    const view = { schema_version: 1, kind: "html", label: "审片.HTM", node_id: NODE_ID, html: "<h1>审片</h1>" };
+    expect(projectFilePreviewSchema.parse(view)).toEqual(view);
+    for (const extra of [{ label: "审片.txt" }, { path: "/project/a" }, { html: "a".repeat(1_000_001) }]) {
+      expect(projectFilePreviewSchema.safeParse({ ...view, ...extra }).success).toBe(false);
+    }
+  });
+
   test("contains no project root path", () => {
     const value = rendererProjectSummarySchema.parse({
       availability: "available",
