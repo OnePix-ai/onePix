@@ -32,7 +32,7 @@ import { resolveActivatedCreationIntent } from "../../creation-intent-authority.
 import {canRetireStandaloneApproval} from "./creation-standalone-approval.js";
 import { AgentStoreError, FileWorkspaceOwnerStore, FileCreationIntentStore, FileCreationModelPinStore, FileSeriesConversationQueue, type ProjectOutputIntentStore, type SeriesConversationQueueRecord } from "@onepix/persistence";
 import { creationActivityTurn, creationIntentGrantSchema } from "@onepix/agent-contracts";
-import {currentTaskComposition,isCreationResourceMaintenance} from "@onepix/domain";
+import {currentTaskComposition,isCollaborationAddress,isCreationResourceMaintenance} from "@onepix/domain";
 import { creationStyleBindingsCoverIntent, creationStyleBindingsFromIntent, creationStyleBindings, rebindCreationStyles, retainedCreationStyleRoot, requireResolvedCreationSelections } from "./creation-resources.js";
 import { creationAppliedResourceProof, currentCreationResourceChoices } from "@onepix/agent-contracts";
 import { createHash } from "node:crypto";
@@ -321,7 +321,7 @@ export class CreationTaskSessionService {
         // Only committed public cards and published replies leave this process.
         if (!type.startsWith("model.") && !type.startsWith("action.") &&
             !type.startsWith("phase.feedback.") && !type.startsWith("context.compaction.") &&
-            !type.startsWith("continuation.") && type !== "assistant.response") return;
+            !type.startsWith("continuation.") && type !== "assistant.response" && type !== "collaboration.progress") return;
         const project = projections.get(id) ?? createConversationProjection("live");
         projections.delete(id);
         if (type !== "continuation.finish" && type !== "continuation.cancel" && type !== "continuation.yield") {
@@ -1027,6 +1027,9 @@ export class CreationTaskSessionService {
   }
   async send(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
+    const followup=isCollaborationAddress(raw.message);
+    if (followup && (raw.conversation_only || raw.recovery_control || raw.images?.length))
+      throw Error("collaboration_followup_unavailable");
     if(raw.conversation_only) {
       const request=ipc.taskSessionSendRequestSchema.parse(raw);
       const id=request.task_session_id;
@@ -1044,7 +1047,7 @@ export class CreationTaskSessionService {
       finally { clear(); }
     }
     if(!ownership)return this.sendOwned(raw,signal);
-    if (!raw.recovery_control) {
+    if (!raw.recovery_control && !followup) {
       const family = await this.seriesIterationFamily(raw.task_session_id);
       if (family) return this.queueSeriesMessage(seriesFamilyIterationKey(family), parseSeriesMessage({ kind: "send", request: raw }), signal);
     }
@@ -1071,6 +1074,8 @@ export class CreationTaskSessionService {
   }
   private async sendOwned(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionSendRequestSchema.parse(raw);
+    if (isCollaborationAddress(request.message)) return this.schedule(request.task_session_id,
+      ()=>this.sendCollaborationFollowup(request,signal,accept));
     const metadata = await this.required(request.task_session_id);
     if (request.recovery_control) {
       if(request.images?.length)throw Error("task_recovery_control_invalid");
@@ -1096,6 +1101,47 @@ export class CreationTaskSessionService {
     const result=await this.runExplicitModelRecovery(request.task_session_id,request.idempotency_key,{event_id:request.idempotency_key,type:"user.message",text:request.message},signal);
     if(result?.cause instanceof CreationModelNotDispatchedError)throw result.cause;
     return this.publish(request.task_session_id);
+  }
+  /** A directed question may spend the original allowance only. Never use it
+   * to reconcile work, invalidate a plan, resume production or refresh grants. */
+  private async sendCollaborationFollowup(request:ipc.TaskSessionSendRequestV1,signal?:AbortSignal,
+    accept?: (detail:ipc.TaskSessionDetailViewV1)=>void) {
+    const {entry}=this.dependencies, id=request.task_session_id;
+    const [metadata,state,head,events]=await Promise.all([
+      this.required(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id),
+    ]);
+    const previous=events.find(row=>row.event_id===request.idempotency_key);
+    if(previous) {
+      if(previous.payload.type!=="user.message" || previous.payload.text!==request.message || previous.payload.images?.length)
+        throw conflict();
+      return this.publish(id,undefined,{reconcile:false});
+    }
+    if(metadata.revision!==request.expected_revision || head?.event_count!==events.length) throw conflict();
+    requireResolvedCreationSelections(metadata);
+    await this.requireCurrentCreationIntent(metadata);
+    const cursor=head?.continuation;
+    if(!state || !cursor || cursor.status==="cancelled" || cursor.active_request || cursor.active_decision ||
+       cursor.active_compaction || cursor.unknown_compaction || cursor.conversation ||
+       metadata.phase==="planning" || metadata.phase==="awaiting_approval" ||
+       requiresContinuationReconciliation(cursor,events) || requiresOperationReconciliation(state) ||
+       await this.taskExecutionActive(metadata,state)) throw Error("collaboration_followup_unavailable");
+    const intent=await currentCreationIntent(entry,id);
+    if(intent?.grant.identity_digest!==(await currentCreationIntent(entry,id,cursor.continuation_id))?.grant.identity_digest ||
+       events.some(row=>row.sequence>(intent?.activation.sequence??-1) && row.payload.type==="control.notice" &&
+         row.payload.text==="The user cancelled future progression.")) throw Error("collaboration_followup_unavailable");
+    const grant={event_id:request.idempotency_key,type:"user.message" as const,text:request.message};
+    const active=signal??new AbortController().signal;
+    active.throwIfAborted();
+    await entry.controller.send({task_session_id:id,event_id:grant.event_id,text:grant.text});
+    this.#activeContinuations.add(id);
+    try {
+      if(accept)accept(await this.publish(id,undefined,{reconcile:false}));
+      const result=await entry.controller.continue({task_session_id:id,continuation_id:cursor.continuation_id,
+        model_call_limit:cursor.model_call_limit,tool_call_limit:cursor.tool_call_limit,context_retry:grant,signal:active});
+      if(result.status==="blocked") await entry.controller.recordIntent({task_session_id:id,
+        operation_id:`${request.idempotency_key}:blocked`,text:"Creation capability unavailable: collaboration_followup_unavailable"});
+    } finally {this.#activeContinuations.delete(id);}
+    return this.publish(id,undefined,{reconcile:false});
   }
   private async taskExecutionActive(metadata:TaskSessionV1,state:CreationStateV2,chat?:RecoveryChat) {
     const id=metadata.task_session_id,entry=this.dependencies.entry;
@@ -1774,6 +1820,7 @@ export class CreationTaskSessionService {
     });
   }
   async creationNewIntent(raw:ipc.TaskSessionCreationNewIntentRequestV1, signal?:AbortSignal) {
+    if (isCollaborationAddress(raw.message)) throw Error("collaboration_followup_requires_send");
     const ownership=this.dependencies.ownership;
     if (ownership) {
       const family = await this.seriesIterationFamily(raw.task_session_id);
@@ -1792,6 +1839,7 @@ export class CreationTaskSessionService {
 
   private async creationNewIntentOwned(raw:ipc.TaskSessionCreationNewIntentRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request=ipc.taskSessionCreationNewIntentRequestSchema.parse(raw);
+    if (isCollaborationAddress(request.message)) throw Error("collaboration_followup_requires_send");
     signal?.throwIfAborted();
     return this.schedule(request.task_session_id,async()=>{
       await this.reconcileBeforeCreationMessage(request.task_session_id, signal);
@@ -2167,7 +2215,7 @@ export class CreationTaskSessionService {
     const state=await entry.sessions.get(id);
     if(!state||requiresOperationReconciliation(state))return;
     const events=await this.events(id),terminal=originalTerminalActions(events);
-    const explicitlyRecoverableTools=["browser.download","web.search"];
+    const explicitlyRecoverableTools=["browser.download","web.search","web.fetch"];
     const closeConversation=async(initial:CreationJournalHeadV2,action:CreationJournalEventV2)=>{
       if(!conversation)return;
       let recovered=initial;

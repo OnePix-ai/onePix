@@ -29,6 +29,11 @@ export const canonicalResearchUrlSchema = z.string().max(2_048).superRefine((val
   }
 });
 
+export const webFetchRequestSchema = z.object({
+  schema_version: z.literal(1),
+  url: canonicalResearchUrlSchema,
+}).strict();
+
 export const webSearchRequestSchema = z.object({
   freshness_days: z.number().int().min(1).max(3_650).optional(),
   locale: z.string().regex(/^[A-Za-z]{2}(?:-[A-Za-z]{2})?$/u).optional(),

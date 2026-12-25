@@ -1,6 +1,7 @@
 export {
   canonicalResearchUrlSchema,
   researchDigestSchema,
+  webFetchRequestSchema,
   webSearchRequestSchema,
   webSearchResultPageSchema,
   webSearchResultSchema,

@@ -1,0 +1,28 @@
+{
+  "capabilities": [
+    "text"
+  ],
+  "dependencies": {
+    "commands": [],
+    "skills": []
+  },
+  "description": "摄影。景别、构图、焦段、机位、运镜、焦点和布光设计。Use for cinematography, framing, lenses, camera movement, focus and lighting continuity.",
+  "execution": {
+    "completion_artifact_kinds": [
+      "text"
+    ],
+    "max_retries": 1,
+    "max_turns": 8,
+    "worker_role": "cinematography-worker"
+  },
+  "id": "cinematography",
+  "permissions": {
+    "browser": false,
+    "credential_slots": [],
+    "network_hosts": [],
+    "scripts": false,
+    "workspace_prefixes": []
+  },
+  "schema_version": 2,
+  "version": "1.0.0"
+}

@@ -1,3 +1,7 @@
+import {projectDecisionReader} from "./creation-session-search.js";
+import { computeCommand } from "./creation-compute.js";
+import { addressedDecision, type TeamFrame } from "./creation-team.js";
+import { reviewCommand } from "./creation-delegation.js";
 import {assertCreationAudioCapacity} from "./creation-audio-capacity.js";
 import {createProposalReviewer} from "./review-proposal.js";
 import { selectedMaterialEvidence, type SelectedMaterialCatalog } from "./creation-asset-policy.js";
@@ -32,7 +36,7 @@ import { createCreationContextCommandDefinitions, CreationRunner, AgentCommandRe
 import { CreationModelNotDispatchedError, CreationSessionError, canonicalCreationValue, snapshotResourceOwnerInput, type ResourceAccessContext, type CreationStateV2 } from "@onepix/application";
 import { NativeFsGuardClientError } from "../../native-fs-guard/client.js";
 import { freezeResearchAuthorization } from "@onepix/contracts/settings";
-import { creationDirection, currentTaskComposition,creatorResearchActionTimeoutMs, isConversationRecoveryRequest, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
+import { isCollaborationAddress, creationDirection, currentTaskComposition,creatorResearchActionTimeoutMs, isConversationRecoveryRequest, resourceRevisionRefSchema, sameResourceRevision, type ResourceScope, type ResourceChangesPage, type ArtifactRef, type TaskSessionId } from "@onepix/domain";
 import { creationInitializationSchema, creationAdmissionSchema, type CreationInitializationV2, type CreationAdmissionV2, type CreationJournalEventV2 } from "@onepix/agent-contracts";
 import type { SkillManifestV1 } from "@onepix/skills";
 import { ToolRegistry } from "@onepix/tools";
@@ -75,6 +79,7 @@ export interface DesktopCreationRunnerFactoryDependencies {
   phaseFeedback?:import("./creation-phase-feedback.js").DesktopCreationPhaseFeedback;
   runtime: Pick<AgentRuntimeFactory, "beginCreation" | "restoreCreation">;
   autoReviewEnabled?(): Promise<boolean>;
+  sessionSearchEnabled?(): Promise<boolean>;
   researchSettings?(): Promise<Readonly<Record<string,unknown>>>;
   commands(state: CreationStateV2, binding:CreationResourceExecutionBinding): Promise<readonly AgentCommandDefinition<unknown, unknown>[]>;
   workspaceGrant?(taskSessionId: string): Promise<NonNullable<SkillRuntimeGrants["effect_availability"]>["workspace"] | undefined>;
@@ -236,7 +241,14 @@ export class DesktopCreationRunnerFactory {
       const definitions:readonly AgentCommandDefinition<unknown,unknown>[]=this.dependencies.assemblyDiagnostic?await this.dependencies.assemblyDiagnostic.run("commands",()=>this.dependencies.commands(state,executionBinding)):await this.dependencies.commands(state,executionBinding);
       let registry:AgentCommandRegistry;
       const contextCommands=createCreationContextCommandDefinitions({task_session_id:id,journal:entry.journal,registry:()=>registry,verify:async()=>{signal.throwIfAborted();if(!executionOpen)throw Error("creation_resource_execution_closed");await verifyOwner((await entry.sessions.get(id))!);}});
-      const allDefinitions=[...definitions,...contextCommands];
+      const permission=currentTaskComposition(originalComposition)?.permission_mode;
+      const scoped=original.local_tool_policy?.schema_version===2;
+      let teamFrame:TeamFrame|undefined;
+      const allDefinitions=[...definitions,...contextCommands,
+        ...(scoped && lease.reviewText ? [reviewCommand(entry,executionBinding,lease.reviewText,()=>teamFrame)] : []),
+        ...(scoped && process.platform==="darwin" && (permission==="auto" || permission==="full-access") ?
+          [computeCommand(executionBinding)] : []),
+      ];
       mark("registry");
       registry=this.dependencies.assemblyDiagnostic?await this.dependencies.assemblyDiagnostic.run("registry.snapshot",()=>new AgentCommandRegistry(allDefinitions)):new AgentCommandRegistry(allDefinitions);
       mark("runner");
@@ -258,7 +270,15 @@ export class DesktopCreationRunnerFactory {
         const direction = creationDirection(text);
         const grant = lookup ? research : !research || direction.offline ? undefined :
           freezeResearchAuthorization(await this.dependencies.researchSettings?.() ?? {}, research.connectors, research);
+        // A changed preset cannot silently remove the reviewer or widen a live grant.
+        const computeAllowed = !lookup && available.some(command=>command.id==="creation.compute")
+          && currentTaskComposition((await entry.dependencies.metadata.get(id))?.agent_composition)?.permission_mode===permission
+          && currentTaskComposition(metadata.agent_composition)?.permission_mode===permission;
+        const searchAllowed=lookup || await this.dependencies.sessionSearchEnabled?.().catch(()=>false);
         const tools = available.filter(command => {
+          if(command.id==="creation.sessions.search")return !!searchAllowed;
+          if(!lookup && command.side_effect==="compute")return computeAllowed;
+          if(!lookup && command.id==="creation.review.delegate" && (composeOnly || (!isCollaborationAddress(text) && direction.composeOnly)))return false;
           if(command.side_effect === "research") return grant?.allowed_actions.some(action=>action===command.id);
           if(!lookup && (composeOnly || direction.composeOnly) && ["pipeline.execute","creation.asset.analyze"].includes(command.id)) return false;
           return true;
@@ -276,7 +296,7 @@ export class DesktopCreationRunnerFactory {
       const approved = available.filter(command => command.side_effect === "local-write" && command.approval === "conditional" && command.idempotency === "keyed" &&
         [...(policy?.resource_mutations ?? []), ...(policy?.workspace_mutations ?? []), ...(policy?.source_mutations ?? []), ...(policy?.quality_mutations ?? []),...(policy?.asset_mutations ?? [])].some(ref => ref.id === command.id && ref.version === command.version)).map(({ id, version }) => ({ id, version }));
       if ("creation_authorization" in original && original.creation_authorization) approved.push(...available.filter(command => ["pipeline.execute","creation.compose","creation.asset.analyze","creation.fonts.pin"].includes(command.id) && command.version === "1.0.0").map(({id,version})=>({id,version})));
-      approved.push(...available.filter(command=>researchCommands.has(command.id)).map(({id,version})=>({id,version})));
+      approved.push(...available.filter(command=>["creation.compute","creation.review.delegate"].includes(command.id)||researchCommands.has(command.id)).map(({id,version})=>({id,version})));
       const skillTools = new ToolRegistry();
       const readSkillGrants = async (access:ResourceAccessContext):Promise<SkillRuntimeGrants> => {
         const scope=original.project_id===undefined?{kind:"global" as const}:{kind:"project" as const,project_id:original.project_id};
@@ -290,6 +310,7 @@ export class DesktopCreationRunnerFactory {
         await entry.journal.visit(id,event=>{if(event.payload.type==="user.message")message=event.payload.text;});
         const {tools,grant}=await restrictTools(message);
         const permitted = tools.filter(command => {
+          if (command.side_effect==="compute" || command.side_effect==="auxiliary") return false;
           if (command.id.startsWith("library.") || command.id.startsWith("render-style.")) return false;
           if (command.id.startsWith("workspace.") && (!workspace || workspace.revoked || !workspace.operations.includes(command.id.slice("workspace.".length) as typeof workspace.operations[number]))) return false;
           if (command.side_effect === "local-write") return approved.some(ref => ref.id === command.id && ref.version === command.version);
@@ -298,7 +319,7 @@ export class DesktopCreationRunnerFactory {
         });
         const commands = Object.freeze(permitted.map(({id,version})=>Object.freeze({id,version})));
         const has = (id:string)=>commands.some(command=>command.id===id);
-        const capabilities = Object.freeze(["text", ...(has("web.search")?["research.web"]:[]), ...(has("browser.open")&&has("browser.read")?["research.browser"]:[]), ...(workspace && has("workspace.read")?["authoring.workspace"]:[])]);
+        const capabilities = Object.freeze(["text", ...((has("web.search")||has("web.fetch"))?["research.web"]:[]), ...(has("browser.open")&&has("browser.read")?["research.browser"]:[]), ...(workspace && has("workspace.read")?["authoring.workspace"]:[])]);
         const availability:NonNullable<SkillRuntimeGrants["effect_availability"]> = {schema_version:1,
           ...(workspace && !workspace.revoked ? {workspace}:{}),
           ...(grant && permitted.some(command=>command.side_effect==="research") ? {research:{policy_digest:digest(grant),network_policy:grant.network_policy,allowed_actions:grant.allowed_actions.filter(action=>has(action))}}:{}),
@@ -399,7 +420,7 @@ export class DesktopCreationRunnerFactory {
         executionSignal.throwIfAborted();
         if(!executionOpen)throw Error("creation_resource_execution_closed");
         const owned=snapshotResourceOwnerInput({task:raw.task,approval:raw.approval,autonomy:raw.autonomy,request:raw.request},executionDataSchema);
-        if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !owned.request.command.id.startsWith("assets.") && !["creation.sessions.search","creation.files.read","creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.caption.restore","creation.quality.review","creation.quality.repair","creation.production.samples","creation.series.impact","creation.fonts.search","creation.fonts.pin",creationMediaInspectReference.id].includes(owned.request.command.id))throw Error("creation_local_command_required");
+        if(!researchCommands.has(owned.request.command.id)&&!owned.request.command.id.startsWith("resources.") && !owned.request.command.id.startsWith("workspace.") && !owned.request.command.id.startsWith("assets.") && !["creation.review.delegate","creation.compute","creation.sessions.search","creation.files.read","creation.source.adopt","creation.source.refresh","creation.screenplay.revise","creation.caption.restore","creation.quality.review","creation.quality.repair","creation.production.samples","creation.series.impact","creation.fonts.search","creation.fonts.pin",creationMediaInspectReference.id].includes(owned.request.command.id))throw Error("creation_local_command_required");
         const current=await entry.sessions.get(id);
         executionSignal.throwIfAborted();
         if(!current)throw Error("creation_resource_owner_missing");
@@ -494,6 +515,11 @@ export class DesktopCreationRunnerFactory {
         sequence: number;
         images: NonNullable<CreationDecisionOptions["message_images"]>;
       } | undefined;
+      const readDecisions=original.project_id && this.dependencies.sessionSearchEnabled
+        ? projectDecisionReader({owner:id,project:original.project_id,signal,sessions:entry.dependencies.metadata,
+            journal:entry.journal,enabled:this.dependencies.sessionSearchEnabled,
+            count:session=>entry.journal.readCommittedEventCount(session)})
+        : undefined;
       const resourcePort:CreationRunnerDependencies["resources"]={
           validateDocument:async(current,proposed,active)=>{
             active.throwIfAborted();await verifyOwner(current);
@@ -522,7 +548,8 @@ export class DesktopCreationRunnerFactory {
             const managedDirectory=await entry.dependencies.resources?.managedDirectory?.(latest,signal,{query:current.document.brief.objective.slice(0,512),stage:current.session.current_stage});
             const directory=managedDirectory?undefined:await entry.dependencies.resources?.directory?.(scope,signal);
             const approved_execution_request=await stages.approvedExecutionRequest(current);
-            const execution_inputs=creationExecutionInputsSchema.parse({...(approved_execution_request?{approved_execution_request}:{}),...model.executionInputs(originalComposition?.model_overrides),...(managedDirectory?{managed_resource_directory:managedDirectory}:{}),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
+            const decisions=await readDecisions?.();
+            const execution_inputs=creationExecutionInputsSchema.parse({...(decisions?.length?{project_decisions:decisions}:{}),...(approved_execution_request?{approved_execution_request}:{}),...model.executionInputs(originalComposition?.model_overrides),...(managedDirectory?{managed_resource_directory:managedDirectory}:{}),...(directory?{resource_directory:directory}:{}),...(authoring_recipes?{authoring_recipes}:{}),...(template?{standard_template:template}:{standard_template_issue:"kernel_template_unavailable"})});
             const sources=await creationSourceViews(entry.dependencies.root,current,sourceEvents,entry.dependencies.artifacts);
             const latestMessage = sourceEvents.findLast(event => event.payload.type === "user.message" ||
               event.payload.type === "control.notice" && event.payload.text.startsWith("Continue creation: "));
@@ -637,11 +664,16 @@ export class DesktopCreationRunnerFactory {
             const request=cursor?.conversation?.active_request??cursor?.active_request??(cursor?.phase_feedback?{event_id:cursor.phase_feedback.request_event_id}:undefined);
             if(!request)throw Error("creation_model_original_request_missing");
             await verifyOwner((await entry.sessions.get(id))!);
+            options.signal.throwIfAborted();
+            const currentMessage = turn.current_user_request;
+            teamFrame={selections:currentTaskComposition(originalComposition)?.source_selections,request:request.event_id,observations:turn.observations,user:currentMessage,pages:options.applied_resources,
+              inputs:{...(turn.execution_inputs?.managed_resource_directory?{managed_resource_directory:turn.execution_inputs.managed_resource_directory}:{}),
+                ...(turn.execution_inputs?.project_decisions?{project_decisions:turn.execution_inputs.project_decisions}:{})},episodes:turn.series_episode_baselines};
+            if(cursor?.conversation?.binding.collaboration_followup)return addressedDecision(entry,turn);
             modelStage="budget_reservation";
             await entry.reserveModelCall({task_session_id:id,call_id:`model_${request.event_id}`,kind:"main",request_digest:digest(turn),model_digest:digest(model.identity),estimated_cost:{kind:"unknown"}},original);
             options.signal.throwIfAborted();
             modelStage="adapter";
-            const currentMessage = turn.current_user_request;
             const messageImages = inlineMessage && currentMessage && currentMessage.event_id === inlineMessage.event_id &&
               currentMessage.sequence === inlineMessage.sequence ? inlineMessage.images : undefined;
             const decision = await model.decisions.decide(turn, messageImages ? { ...options, message_images: messageImages } : options);

@@ -36,6 +36,7 @@ export const creationCliSchemas={
   "recover-download":z.union([
     cloudDownloadRequestSchema.options[0].omit({refresh_only:true}).extend({schema_version:z.literal(1)}),
     cloudDownloadRequestSchema.options[1].extend({schema_version:z.literal(1)}),
+    cloudDownloadRequestSchema.options[2].extend({schema_version:z.literal(1)}),
   ]),
   create:z.discriminatedUnion("kind",[
     z.object({kind:z.literal("agent"),request:taskSessionCreateAgentRequestSchema}).strict(),

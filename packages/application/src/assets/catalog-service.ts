@@ -1,9 +1,10 @@
 import {z} from "zod";
-import {assetCatalogQuerySchema,type AssetCatalogQueryV1,assetVersionRefSchema,creationAssetReferencesSchema,creationAssetReferenceKey,resourceScopeSchema,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
+import {materialMatcher} from "./semantic-match.js";
+import {assetMatchSchema,assetCatalogQuerySchema,type AssetVersionManifestV1,type AssetCatalogQueryV1,assetVersionRefSchema,creationAssetReferencesSchema,creationAssetReferenceKey,resourceScopeSchema,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {canonicalCreationValue} from "../creation/canonical-value.js";
 export const assetCatalogEntrySchema=z.object({version:assetVersionRefSchema,name:z.string().min(1).max(256),kind:z.enum(["media","subject"]),view_ids:z.array(z.string().min(1).max(128)).max(128),publication_operation_id:z.string().min(1).max(128),media:z.array(z.object({kind:z.enum(["json","image","audio","video","document"]),media_type:z.string(),byte_count:z.number().int().safe().nonnegative()}).strict()).max(128),selected:z.boolean()}).strict();
 export type AssetCatalogEntryV1=z.infer<typeof assetCatalogEntrySchema>;
-export const assetCatalogItemSchema=assetCatalogEntrySchema.extend({availability:z.enum(["available","missing","changed","damaged","root-unbound"]),exists:z.boolean(),views_complete:z.boolean(),adoptable:z.boolean(),consumer_support:z.enum(["unknown","supported","unsupported"]),assessment:z.enum(["unassessed","imported-claim","local-evaluated"])}).strict();
+export const assetCatalogItemSchema=assetCatalogEntrySchema.extend({match:assetMatchSchema.optional(),availability:z.enum(["available","missing","changed","damaged","root-unbound"]),exists:z.boolean(),views_complete:z.boolean(),adoptable:z.boolean(),consumer_support:z.enum(["unknown","supported","unsupported"]),assessment:z.enum(["unassessed","imported-claim","local-evaluated"])}).strict();
 export type AssetCatalogItemV1=z.infer<typeof assetCatalogItemSchema>;
 export const assetCatalogPageSchema=z.object({schema_version:z.literal(1),items:z.array(assetCatalogItemSchema).max(50),cursor:z.string().max(2048).nullable()}).strict();
 export type AssetCatalogPageV1=z.infer<typeof assetCatalogPageSchema>;
@@ -16,7 +17,8 @@ export class AssetCatalogService implements AssetCatalogPort {
  private readonly references:readonly AssetVersionRefV1[];
 
  /** Only an authenticated host supplies references. A query cannot grant itself access. */
- constructor(ports:AssetCatalogDependencies,references:readonly AssetVersionRefV1[]=[]){
+ constructor(ports:AssetCatalogDependencies,references:readonly AssetVersionRefV1[]=[],
+   private readonly metadata:ReadonlyMap<string,AssetVersionManifestV1["metadata"]>=new Map()){
   this.ports=ports;
   this.references=creationAssetReferencesSchema.parse(references);
  }
@@ -39,9 +41,27 @@ export class AssetCatalogService implements AssetCatalogPort {
   }
   const {cursor:_cursor,...filter}=query,binding=await hash({filter,scopes:await Promise.all(snapshots.map(async row=>({scope:row.scope,revision:row.revision,projection_digest:await hash(row.entries)})))});
   let offset=0;if(query.cursor){let cursor;try{cursor=z.object({binding:z.string(),offset:z.number().int().min(0).max(32768)}).strict().parse(JSON.parse(decodeURIComponent(query.cursor)));}catch{throw Error("asset_catalog_cursor_changed");}if(cursor.binding!==binding)throw Error("asset_catalog_cursor_changed");offset=cursor.offset;}
-  const rows=snapshots.flatMap(row=>row.entries).filter(row=>(!query.name||row.name.toLocaleLowerCase().includes(query.name.toLocaleLowerCase()))&&(!query.kind||row.kind===query.kind)).sort((a,b)=>canonicalCreationValue(a.version).localeCompare(canonicalCreationValue(b.version)));
-  if(rows.length>32768)throw Error("asset_catalog_capacity");const items:AssetCatalogItemV1[]=[];let index=offset;
-  for(;index<rows.length&&items.length<query.limit;index++){signal.throwIfAborted();const row=await this.ports.inspect(rows[index]!,signal);if(row)items.push(assetCatalogItemSchema.parse({...row,views_complete:query.required_views.every(view=>row.view_ids.includes(view))}));}
+  const search=query.match==="semantic"&&query.name?.trim()?materialMatcher(query.name):undefined;
+  const rows:{entry:AssetCatalogEntryV1;match:AssetCatalogItemV1["match"];key:string}[]=[];
+  for(const {entries} of snapshots)for(const entry of entries){
+    signal.throwIfAborted();
+    if(!entry.selected||query.kind&&entry.kind!==query.kind)continue;
+    const match=search?.({name:entry.name,...this.metadata.get(creationAssetReferenceKey(entry.version))});
+    if(search?!match:query.name&&!entry.name.toLocaleLowerCase().includes(query.name.toLocaleLowerCase()))continue;
+    rows.push({entry,match,key:canonicalCreationValue(entry.version)});
+    if(rows.length>32768)throw Error("asset_catalog_capacity");
+  }
+  rows.sort((a,b)=>(b.match?.score??0)-(a.match?.score??0)||a.key.localeCompare(b.key));
+  const items:AssetCatalogItemV1[]=[];
+  let index=offset;
+  for(;index<rows.length&&items.length<query.limit;index++){
+    signal.throwIfAborted();
+    const {entry,match}=rows[index]!;
+    const row=await this.ports.inspect(entry,signal);
+    if(!row)continue;
+    if(creationAssetReferenceKey(row.version)!==creationAssetReferenceKey(entry.version))throw Error("asset_catalog_inspection_changed");
+    items.push(assetCatalogItemSchema.parse({...row,...(match?{match}:{}),views_complete:query.required_views.every(view=>row.view_ids.includes(view))}));
+  }
   const current=[...new Map((await this.ports.scopes(signal)).map(scope=>[canonicalCreationValue(scope),scope])).values()].sort((a,b)=>canonicalCreationValue(a).localeCompare(canonicalCreationValue(b)));if(canonicalCreationValue(current)!==canonicalCreationValue(unique))throw Error("asset_catalog_scope_changed");signal.throwIfAborted();return assetCatalogPageSchema.parse({schema_version:1,items,cursor:index<rows.length?encodeURIComponent(JSON.stringify({binding,offset:index})):null});
  }
 }

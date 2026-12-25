@@ -69,6 +69,9 @@ test("the secondary planner honors current creation grants and cannot bypass cum
  const {planningResearchConnectors,restrictPlanningTools}=await import("../../src/utility/agent/planning-research.js");
  const full=freezeResearchAuthorization({},["exa"])!;
  expect(planningResearchConnectors(full,{},"找资料")).toEqual(["exa"]);
+ const earlier={...full,allowed_actions:full.allowed_actions.filter(id=>id!=="web.fetch")};
+ expect(planningResearchConnectors(earlier,{},"找资料")).toEqual(["exa"]);
+ expect(planningResearchConnectors({...full,allowed_actions:["web.fetch"],connectors:[]},{},"找资料")).toEqual([]);
  expect(planningResearchConnectors(undefined,{},"找资料")).toEqual([]);
  expect(planningResearchConnectors(full,{},"不要联网")).toEqual([]);
  expect(planningResearchConnectors(full,{research:{scope:"search"}},"找资料")).toEqual([]);

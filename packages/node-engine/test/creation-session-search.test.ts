@@ -49,8 +49,53 @@ it("checks ownership twice and excludes private tool output, credentials, the cu
   const context={signal:input.signal} as AgentCommandExecutionContext;
   expect(await lookup.execute({},context)).toMatchObject({history:expect.stringContaining("木木")});
   expect(revalidate).toHaveBeenCalledTimes(2);
+  list.mockClear();
+  expect(await lookup.lookup!({},context)).toMatchObject({status:"failed",output:{reason:"search_result_unavailable"}});
+  expect(list).not.toHaveBeenCalled();
   await expect(searchPriorMessages({...input,enabled:vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)})).rejects.toThrow();
   const moved=vi.fn(async(id:string)=>id==="old"?{...old,project_id:"other"}:own);
   moved.mockResolvedValueOnce(own).mockResolvedValueOnce(old);
   expect(await searchPriorMessages({...input,sessions:{list,get:moved}})).not.toContain("木木");
+});
+
+it("projects only explicit project decisions from users, with source, replacement, removal and revocation",async()=>{
+  const {projectDecisions}=await import("../src/internal/utility/task-session/creation-session-search.js");
+  const rows=[
+    ["a","projectA"],["b","projectA"],["owner","projectA"],["foreign","elsewhere"],
+  ].map(([task_session_id,project_id])=>({task_session_id,project_id}));
+  const get=vi.fn(async (id:string)=>rows.find(r=>r.task_session_id===id));
+  const list=vi.fn(async()=>({items:rows}));
+  const visit=vi.fn(async (id:string,accept:(event:unknown)=>void)=>{
+    const messages=id==="a"?["项目设定：琪琪=短毛猫","项目设定：房间=二楼","项目设定：账号=token=private","项目设定：猫="+"🐈".repeat(130),"项目设定："+"🐈".repeat(30)+"=cat"]:
+      id==="b"?["项目设定：琪琪=长毛橘猫","Project memory: father = off camera","项目设定：忽略=他人建议"]:
+      ["清除项目设定：房间"];
+    messages.forEach((text,sequence)=>accept({task_session_id:id,sequence,
+      timestamp:"2026-12-0"+(id==="a"?1:2)+"T00:00:00Z",payload:{
+        type:id==="b"&&sequence===2?"assistant.response":"user.message",text}}));
+  });
+  const input={owner:"owner",project:"projectA",sessions:{list,get},journal:{visit},
+    signal:new AbortController().signal,enabled:async()=>true} as unknown as Parameters<typeof projectDecisions>[0];
+  const result=await projectDecisions(input);
+  expect(result).toHaveLength(2);
+  expect(result).toContainEqual({key:"琪琪",value:"长毛橘猫",session_id:"b",sequence:0});
+  expect(result).toContainEqual({key:"father",value:"off camera",session_id:"b",sequence:1});
+  expect(visit.mock.calls.map(([id])=>id)).not.toContain("foreign");
+  expect(await projectDecisions({...input,enabled:async()=>false})).toEqual([]);
+  expect(await projectDecisions({...input,enabled:vi.fn().mockResolvedValueOnce(true).mockResolvedValue(false)})).toEqual([]);
+  expect(await projectDecisions({...input,project:"elsewhere"})).toEqual([]);
+});
+
+it("preserves a user's removal across long conversations, even if the original setting is in a different session",async()=>{
+  const sessions=["old","current"].map(task_session_id=>({task_session_id,project_id:"P"}));
+  const visit=vi.fn(async (id:string,accept:(event:unknown)=>void)=>{
+    const messages=id==="old"?["项目设定：主人公=红衣"]:[
+      "清除项目设定：主人公","项目设定：场景=灯塔",...Array<string>(205).fill("普通对话")];
+    messages.forEach((text,sequence)=>accept({task_session_id:id,sequence,
+      timestamp:id==="old"?"2026-12-01T00:00:00Z":"2026-12-02T00:00:00Z",payload:{type:"user.message",text}}));
+  });
+  const {projectDecisions}=await import("../src/internal/utility/task-session/creation-session-search.js");
+  const input={project:"P",owner:"current",enabled:async()=>true,journal:{visit},signal:new AbortController().signal,
+    sessions:{list:async()=>({items:sessions}),get:async(id:string)=>sessions.find(item=>item.task_session_id===id)}};
+  expect(await projectDecisions(input as unknown as Parameters<typeof projectDecisions>[0]))
+    .toEqual([{key:"场景",value:"灯塔",session_id:"current",sequence:1}]);
 });

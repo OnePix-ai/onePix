@@ -1,3 +1,4 @@
+import {refreshAssetSearch} from "../assets/catalog-search.js";
 import { z } from "zod";
 import { AssetCatalogService, AssetLocationService, canonicalCreationValue } from "@onepix/application";
 import { assetRootBindingSchema, resourceScopeSchema, sameResourceScope, taskSessionIdSchema, sha256Schema, type AssetCatalogQueryV1, type AssetVersionRefV1 } from "@onepix/domain";
@@ -36,7 +37,7 @@ export function createManagedAssetDirectory(options: {
         if (proof.source_root_unavailable) throw new AssetDirectoryRootUnavailable();
         return proof.source_root!;
       } }));
-      for (const scope of initial.source_scopes) { await check(); await catalog.rebuild(scope, await publications.listRetained(scope), signal); }
+      const metadata = await refreshAssetSearch({catalog, publications, scopes:initial.source_scopes, query, signal, check});
       const result = await new AssetCatalogService(new AssetCatalogOwner({ store: catalog,
         scopes: async () => (await check()).source_scopes,
         publication: async version => { await check(version); return publications.findPublication(version); },
@@ -53,7 +54,7 @@ export function createManagedAssetDirectory(options: {
           const publication = await publications.findPublication(version), state = await publications.load(publication.operation_id);
           return state?.intent.manifest.evidence.some(item => item.trust === "imported-claim" && item.kind === "assessment") ? "imported-claim" : "unassessed";
         },
-      })).query(query, signal);
+      }), [], metadata).query(query, signal);
       await check(); return result;
     },
   });

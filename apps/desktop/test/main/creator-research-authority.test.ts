@@ -1,4 +1,5 @@
 import { productEntryNativeFixture } from "../../../../tests/support/product-entry-native-fixture.js";
+import {fakePage} from "./creator-web-fetch-fixture.js";
 import { mkdtemp, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { creatorResearchRequestSchema } from "@onepix/contracts";
 import { prepareOnePixUserDataLayout } from "../../src/main/onepix-user-data-bootstrap.js";
@@ -30,7 +31,8 @@ async function fixture(authorized=true,tool="browser.open",requestedInput:unknow
  const metadata=new FileTaskSessionStore(root);
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
  const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"research-work",revision:0,brief:{title:"Research",objective:"Research",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
- await entry.controller.create({operation_id:"original-research",task_session_id:id,kind:"agent",display_title:"Research",output_policy:"global",scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},...(authorized?{research_authorization:tool==="web.search"?searchAuthorization:authorization}:{})});
+ const research:CreationResearchAuthorizationV1=tool==="web.search"?searchAuthorization:tool==="web.fetch"?{...authorization,allowed_actions:["web.fetch"]}:authorization;
+ await entry.controller.create({operation_id:"original-research",task_session_id:id,kind:"agent",display_title:"Research",output_policy:"global",scope:"global",document,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:1,max_cost_microunits:0},...(authorized?{research_authorization:research}:{})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Research",output_policy:"global",agent_session_ids:[],run_task_ids:[]}),null);
  await entry.controller.send({task_session_id:id,event_id:"user",text:scope.text??"Research the public web"});
  const owner=(await entry.initializations.get(id))!;
@@ -61,6 +63,46 @@ async function searchHome() {
  })));
  return { home, layout, paths, credentials, settings, snapshot };
 }
+
+it("desktop CLI and UI share one anonymous, metered fetch receipt without search credentials", async () => {
+ const { home, layout, paths } = await searchHome();
+ const input = {schema_version:1, url:"https://example.org/article?q=onePix"};
+ const { request } = await fixture(true, "web.fetch", input, {root:layout.agentRoot});
+ const command = creatorResearchRequestSchema.parse(request);
+ const {CreatorResearchAuthority}=await import("../../src/main/creator-research-authority.js");
+ const {CreatorResearchHost}=await import("../../src/main/creator-research-host.js");
+ const {FileCreationResearchStore}=await import("@onepix/persistence");
+ const authority = new CreatorResearchAuthority(layout.agentRoot,layout.configRoot);
+ const clock = { now: () => new Date() };
+ const store = new FileCreationResearchStore(layout.agentRoot,clock);
+ const denied = async () => {throw Error("no browser or connector");};
+ const desktop = new CreatorResearchHost({authority,clock,store,search:{pinConnectors:denied,searchPinned:denied},browser:{perform:denied}});
+ const signal = new AbortController().signal;
+ const cli = (await openDesktopCliSearch(home, ...paths))!;
+ const preferences = createAtomicFileAdapter(layout.configRoot, "settings.json");
+ const setScope = async (scope:string) => preferences.writeAtomic(new TextEncoder().encode(JSON.stringify({research:{scope}})));
+ const {resolver,send} = fakePage(200,{"content-type":"application/json"},'{"id":1}');
+ try {
+   await setScope("search");
+   expect(await cli.fetchAvailable()).toBe(false);
+   await expect(cli.creator(command,"dispatch",signal)).rejects.toThrow("research_action_not_authorized");
+   expect(send).not.toHaveBeenCalled();
+   await setScope("browser");
+   expect(await cli.fetchAvailable()).toBe(true);
+   expect(await cli.available()).toBe(false);
+   const result=await cli.creator(command,"dispatch",signal);
+   expect(result).toMatchObject({status:"succeeded",output:{url:input.url,statusCode:200,body:{kind:"text",content:'{"id":1}'},truncated:false}});
+   expect(resolver).toHaveBeenCalledOnce();
+   expect(send.mock.calls[0]![0]).toMatchObject({hostname:"93.184.216.34",servername:"example.org",agent:false,headers:{host:"example.org"},path:"/article?q=onePix",rejectUnauthorized:true});
+   const {grant_id}=await authority.resolve(command,"lookup");
+   expect(await store.get(grant_id)).toMatchObject({usage:{network_requests:1,operations:1,bytes:8,unknown_cost_operations:0}});
+   expect(await desktop.execute(command,signal)).toEqual(result);
+   await setScope("off");
+   expect(await desktop.lookup(command)).toEqual(result);
+   expect(await cli.creator(command,"lookup",signal)).toEqual(result);
+   expect(send).toHaveBeenCalledOnce();
+ } finally {resolver.mockRestore();send.mockRestore();}
+});
 
 it("desktop CLI search revalidates original actions, uses pinned credentials read-only and reopens receipts offline", async () => {
  const { home, layout, paths, settings, snapshot } = await searchHome();

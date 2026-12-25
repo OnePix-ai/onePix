@@ -67,6 +67,135 @@ function setup(dir:string){
   return {dir,submitted,admitted,unfinished,context,store,ports,api:createDirectEpisodes(ports)};
 }
 const signal=new AbortController().signal;
+it("continues the original approved manifest after a live parent finishes, even after restart",()=>fixture(async ({api,submitted,ports,unfinished})=>{
+  const input={...manifest,follow_dependencies_ms:10};
+  const plan=await api.preflight(request(input),signal);
+  expect(plan.value.ready).toBe(true);
+  const parent=plan.value.shots[1]!.task_id;
+  const child=plan.value.shots[2]!.task_id;
+  const signed={...input,preflight_digest:plan.value.preflight_digest};
+  unfinished.add(parent);
+  await api.start(request(signed),signal);
+  expect(submitted).not.toContain(child);
+  let checks=0;
+  const restarted=createDirectEpisodes({...ports,async observe(id,...args) {
+    if (id===parent && ++checks===1) return {status:"pending",execution_owner:"busy",next_action:"wait"};
+    unfinished.delete(parent);
+    return ports.observe(id,...args);
+  }});
+  const replay={...signed,replay_batch_id:"task_season"};
+  expect((await restarted.start(request(replay),signal)).status).toBe("completed");
+  expect(submitted).toEqual([parent,plan.value.shots[3]!.task_id,child]);
+  expect(checks).toBeGreaterThan(1);
+  await expect(restarted.start(request({...replay,follow_dependencies_ms:200}),signal)).rejects.toMatchObject({code:"IDENTITY_CONFLICT"});
+  await expect(restarted.start(request({...replay,preflight_digest:"f".repeat(64)}),signal)).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+}));
+it("does not turn a missing or mismatched replay into a fresh batch or poll an uncertain parent",()=>fixture(async ({api,submitted,ports})=>{
+  const input={...manifest,follow_dependencies_ms:10};
+  const plan=await api.preflight(request(input),signal);
+  expect(plan.value.ready).toBe(true);
+  const signed={...input,preflight_digest:plan.value.preflight_digest};
+  for(const replay_batch_id of ["task_season","task_other"]) {
+    await expect(api.start(request({...signed,replay_batch_id}),signal)).rejects.toMatchObject({code:"IDENTITY_CONFLICT"});
+  }
+  expect(submitted).toEqual([]);
+  const parent=plan.value.shots[1]!.task_id;
+  let checks=0;
+  const restarted=createDirectEpisodes({...ports,async observe(id,...args){
+    if (id===parent && submitted.includes(parent)) {
+      checks++;
+      return {status:"pending",execution_owner:"unknown",next_action:"wait"};
+    }
+    return ports.observe(id,...args);
+  }});
+  expect((await restarted.start(request(signed),signal)).status).toBe("unknown");
+  expect(checks).toBe(2);
+  expect(submitted).toEqual([parent,plan.value.shots[3]!.task_id]);
+}));
+it("stops scheduling on CLI disconnect without cancelling an already accepted shot",()=>fixture(async ({api,ports,submitted})=>{
+  const input={...manifest,concurrency:1,follow_dependencies_ms:3000};
+  const plan=await api.preflight(request(input),signal);
+  const signed=request({...input,preflight_digest:plan.value.preflight_digest});
+  const observer=new AbortController();
+  const pending=createDirectEpisodes({...ports,async dispatch(child,snapshot,owned){
+    observer.abort(Error("disconnect"));
+    owned.throwIfAborted();
+    return ports.dispatch(child,snapshot,owned);
+  }});
+  await expect(pending.start(signed,signal,observer.signal)).rejects.toThrow("disconnect");
+  expect(submitted).toEqual([plan.value.shots[1]!.task_id]);
+  await api.start(signed,signal);
+  expect(submitted).toHaveLength(3);
+  expect(new Set(submitted).size).toBe(3);
+}));
+it("refuses an invalidated locked prerequisite and a competing claim before a queued dispatch",()=>fixture(async ({api,ports,submitted,context})=>{
+  const input={...manifest,concurrency:1,episodes:[{
+    episode_id:"E01", shots:[manifest.episodes[0]!.shots[0],shot("S14"),
+      {...shot("S15"),depends_on:[{episode_id:"E01",shot_id:"intro"}]}],
+  },manifest.episodes[1]]};
+  const plan=await api.preflight(request(input),signal);
+  const taken=plan.value.shots[3]!.task_id;
+  const raced=createDirectEpisodes({...ports,async dispatch(...args) {
+    await ports.dispatch(...args);
+    context.locked=false;
+  },existing:async child=>submitted.length>0&&child.task_id===taken?"conflict":ports.existing(child)});
+  const result=await raced.start(request({...input,preflight_digest:plan.value.preflight_digest}),signal);
+  expect(submitted).toEqual([plan.value.shots[1]!.task_id]);
+  expect(result.value.shots[3]).toMatchObject({status:"unknown",next_action:"reconcile"});
+}));
+it("keeps a finite monitoring allowance, stops if the owner is still running and rechecks the snapshot on wake",()=>fixture(async ({ports,submitted,context})=>{
+  const input={...manifest,follow_dependencies_ms:5};
+  const api=createDirectEpisodes({...ports,async observe(id,...args) {
+    if (id===submitted[0]) return {status:"pending",execution_owner:"busy",next_action:"wait"};
+    return ports.observe(id,...args);
+  }});
+  const plan=await api.preflight(request(input),signal);
+  expect(plan.value.ready).toBe(true);
+  const signed=request({...input,preflight_digest:plan.value.preflight_digest});
+  const state=await api.start(signed,signal);
+  expect(state.status).toBe("pending");
+  let observations=0;
+  const restarted=createDirectEpisodes({...ports,async observe(id,...args){
+    if(id===submitted[0]) {
+      if(++observations===1) return {status:"pending",execution_owner:"busy",next_action:"wait"};
+      context.snapshot=snap("3");
+    }
+    return ports.observe(id,...args);
+  }});
+  await expect(restarted.start(signed,signal)).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+  expect(submitted).toHaveLength(2);
+}));
+it("recovers only the original local publication and releases its dependent without reissuing a generation",()=>fixture(async ({api,ports,submitted,unfinished})=>{
+  const input={...manifest,recover_publications:true};
+  const plan=await api.preflight(request(input),signal);
+  expect(plan.value.ready).toBe(true);
+  const parent=plan.value.shots[1]!.task_id;
+  const signed=request({...input,preflight_digest:plan.value.preflight_digest});
+  unfinished.add(parent);
+  await api.start(signed,signal);
+  const recovered:string[]=[];
+  const restarted=createDirectEpisodes({...ports,async observe(id,...args){
+    if (unfinished.has(id)) return {status:"failed",execution_owner:"free",next_action:"resume",
+      recovery_scope:"publication_only",task_session_id:"session_original"};
+    return ports.observe(id,...args);
+  },async recoverPublication(task,session,scope){
+    expect(session).toBe("session_original");
+    expect(scope.project_id).toBe(project_id);
+    expect(scope.snapshot_id).toBe(snap("1"));
+    recovered.push(task);
+    unfinished.delete(task);
+  }});
+  await restarted.status("task_season",signal);
+  expect(recovered).toEqual([]);
+  expect((await restarted.start(signed,signal)).status).toBe("completed");
+  expect(recovered).toEqual([parent]);
+  expect(submitted).toEqual([parent,plan.value.shots[3]!.task_id,plan.value.shots[2]!.task_id]);
+  unfinished.add(parent);
+  const other=request({...input,requested_episode_ids:["E01"]},"task_other");
+  const reuse=await restarted.preflight(other,signal);
+  await restarted.start(request({...other.input.input,preflight_digest:reuse.value.preflight_digest},"task_other"),signal);
+  expect(recovered).toEqual([parent]);
+}));
 it("checks direct task ownership again under the task lease before admitting any episode work",()=>fixture(async ({dir,store,context})=>{
   const taskId="task_season";
   let acquired=false, dispatches=0;
@@ -94,6 +223,35 @@ it("checks direct task ownership again under the task lease before admitting any
   expect(acquired).toBe(true);
   expect(dispatches).toBe(0);
   expect(await store.getEpisodes(taskId)).toBeUndefined();
+}));
+it("passes a publication-only lease and original admission through the desktop and CLI host",()=>fixture(async ({api,dir,context,admitted,submitted})=>{
+  const input={...manifest,requested_episode_ids:["E02"],recover_publications:true};
+  const plan=await api.preflight(request(input),signal);
+  const signed=request({...input,preflight_digest:plan.value.preflight_digest});
+  await api.start(signed,signal);
+  const id=submitted[0]!;
+  const session="session_shot";
+  const digest="b".repeat(64);
+  const original={scope:"project",project_id,source:{kind:"direct"},task_session_id:session,
+    identity_digest:digest,provider_snapshot:{id:context.snapshot},request:admitted.get(id)!};
+  const calls:unknown[][]=[];
+  type Args=Parameters<typeof createEpisodeHost>;
+  const host=createEpisodeHost({
+    creationEntry:{originalAdmission:async(task:string)=>task===id?original:undefined,
+      async resume(...args:unknown[]){calls.push(args);}},
+    providerHost:{retainCurrent:()=>({snapshot_id:context.snapshot,release(){}})},
+    projectRepository:{get:async()=>({project_id})},
+    taskWorkspaceStore:{load:async()=>undefined},
+  } as unknown as Args[0],dir,{} as Args[2],()=>{throw Error("unexpected generation");},async()=>(
+    calls.length ? {status:"completed",value:{next_action:"export"}} :
+    {status:"failed",value:{next_action:"resume",execution_owner:"free",recovery_scope:"publication_only",retry_generation:false}}
+  ));
+  original.provider_snapshot.id=snap("2");
+  await host.start(signed,signal);
+  expect(calls).toEqual([]);
+  original.provider_snapshot.id=context.snapshot;
+  expect((await host.start(signed,signal)).status).toBe("completed");
+  expect(calls).toEqual([[id,session,{publicationOnly:digest,signal}]]);
 }));
 it("blocks generation when a deterministic child id already names another batch",()=>fixture(async ({api,dir,context})=>{
   const draft={...manifest,requested_episode_ids:["E02"]};
@@ -130,7 +288,7 @@ it("hands off unsent shots by original batch identity after restart without star
     {status:"completed"},
     {status:"unknown",next_action:"reconcile",lookup:{schema_version:1,task_id:parent}},
     {status:"ready",dispatch_state:"not_dispatched",next_action:"status",reason:"dependency_incomplete",
-      lookup:{schema_version:1,task_id:parent}},
+      lookup:{schema_version:1,task_id:parent},preflight_digest:plan.value.preflight_digest},
   ]});
   unfinished.clear();
   const next=await restarted.lookup({...query,shot_id:"S15"},signal);

@@ -244,12 +244,12 @@ it.each(["ready","missing","storage","digest","later_metadata","stage_recipes","
 
 // The only substituted boundary is external model transport; controller, journals,
 // command adapter, toolkit and resource mutations below use their real implementations.
-async function localFixture(options: { researchScope?:"off"|"search"; delegated?:boolean; context?: Pick<import("@onepix/agent-contracts").CreationDecisionPort,"measureContext"|"summarizeContext">; root?: string; media?: boolean; parentCalls?: number|null; resources?:ReturnType<typeof creationAppliedResourceProof>[]; research?: boolean|"search"; researchUnrestricted?:boolean; policy?: import("@onepix/agent-contracts").CreationLocalToolPolicy; mode?: "interactive" | "direct" | "plan_review"; project_id?: string } = {}) {
+async function localFixture(options: { permission?:import("@onepix/domain").SessionPermission; researchScope?:"off"|"search"; delegated?:boolean; context?: Pick<import("@onepix/agent-contracts").CreationDecisionPort,"measureContext"|"summarizeContext">; root?: string; media?: boolean; parentCalls?: number|null; resources?:ReturnType<typeof creationAppliedResourceProof>[]; research?: boolean|"search"; researchUnrestricted?:boolean; policy?: import("@onepix/agent-contracts").CreationLocalToolPolicy; mode?: "interactive" | "direct" | "plan_review"; project_id?: string } = {}) {
  const root=options.root ?? await mkdtemp(join(tmpdir(),"creator-local-policy-")),clock={now:()=>new Date("2026-09-09T04:00:00Z")};
  const metadata=new FileTaskSessionStore(root),id=`task_session_${"b".repeat(26)}`;
  const entry=new DesktopCreationEntry({root,clock,metadata,workspaces:{load:async()=>undefined},tasks:{loadRun:async()=>undefined,loadMetadata:async()=>undefined},artifacts:{list:async()=>[],get:async()=>undefined},kernel:{cancel:async()=>{},startWithAcceptance(){throw Error("unexpected paid call");}},snapshots:{retainForTasks:async()=>{throw Error("unexpected provider pin");}}});
  const document=videoCreationDocumentSchema.parse({schema_version:2, work_kind: "video",id:"local-work",revision:0,brief:{title:"Film",objective:"Film",language:"zh-CN",output:{schema_version:1,width:64,height:64,fps:{numerator:30,denominator:1},duration_frames:1,duration_tolerance_frames:0}},shots:[],artifacts:[],timeline:{clips:[]},audio_tracks:[],resource_bindings:[]});
- const selection = options.delegated ? {agent_composition:{schema_version:3 as const,execution_selection:"agent" as const,source_selections:{knowledge:[],skills:[]}}} : {};
+ const selection = options.permission ? {agent_composition:{schema_version:3 as const,permission_mode:options.permission,source_selections:{knowledge:[],skills:[]}}} : options.delegated ? {agent_composition:{schema_version:3 as const,execution_selection:"agent" as const,source_selections:{knowledge:[],skills:[]}}} : {};
  await entry.controller.create({operation_id:"original-local-authority",task_session_id:id,kind:"agent",...selection,display_title:"Film",output_policy:options.project_id?"project":"global",scope:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),document,execution_policy:options.mode==="direct"?{schema_version:1,mode:"direct",submitted_input_revision:0}:options.mode==="plan_review"?{schema_version:1,mode:"plan_review",approved_plan_revision:null}:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:options.resources??[],models:[],budget:{max_calls:options.parentCalls===undefined?null:options.parentCalls,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},...(options.policy?{local_tool_policy:options.policy}:{}),...(options.media||options.delegated?{creation_authorization:{schema_version:1,execution_policy:{mode:options.delegated?"direct":"interactive"},capabilities:["standard"],budget:{max_calls:1,cost_policy:{kind:"bounded",max_cost_microunits:0}}}}:{}),...(options.research?{research_authorization:{schema_version:1,allowed_actions:options.research==="search"?["web.search"]:["browser.open"],connectors:options.research==="search"?["tavily"]:[],network_policy:"public_only",budget:{max_operations:options.researchUnrestricted?null:32,max_network_requests:options.researchUnrestricted?null:128,max_bytes:options.researchUnrestricted?null:16777216,max_time_ms:options.researchUnrestricted?null:300000,cost_policy:options.research==="search"?{kind:"unknown_allowed"}:{kind:"bounded",max_cost_microunits:0}}}}:{})});
  await metadata.save(taskSessionSchema.parse({...selection,schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:options.project_id?"project":"global",...(options.project_id?{project_id:options.project_id}:{}),agent_session_ids:[],run_task_ids:[]}),null);
  const skill=await loadCurrentScriptToVideoSkill();
@@ -2630,3 +2630,166 @@ it("never expands the last continuation model slot for an unsent recovery",async
   expect(f.turns).toHaveLength(0);expect((await f.entry.journal.readHead(f.id))?.continuation?.model_call_limit).toBe(1);
  }finally{projectionVi.restoreAllMocks();await f.close();}
 });
+
+it.each([[8,8],[2,2],[2,8]])("shares the task and continuation allowance across isolated DSH production reviewers (%i task, %i active)",async (limit,active)=>{
+ const f=await localFixture({policy:defaultCreationLocalToolPolicy,parentCalls:limit});
+ try {
+  const prompts:string[]=[];
+  const runtime=f.model.runtime;
+  const begin=runtime.beginCreation.bind(runtime);
+  vi.spyOn(runtime,"beginCreation").mockImplementation(async (...args)=>{
+    const lease=await begin(...args);
+    return lease?{...lease,reviewText:{async generate(request){
+      prompts.push(request.prompt);
+      return {response_format:"text",response:"Check cut 3. No footage supplied."} as never;
+    }}}:undefined;
+  });
+  f.state.decide=async turn=>turn.observations.length?reply():command("creation.review.delegate",
+    {question:"Check the story",roles:["editor","continuity"]});
+  const result=await f.run("review",8,active,new AbortController().signal,"请独立审阅当前版本");
+  expect(f.turns[0]?.tools).toContainEqual(expect.objectContaining({tool:{id:"creation.review.delegate",version:"1.0.0"},side_effect:"auxiliary"}));
+  if(limit===2){
+   expect(prompts).toEqual([]);
+   expect(result.status).toBe("yielded");
+   expect(f.turns.at(-1)?.observations).toContainEqual(expect.objectContaining({status:"failed"}));
+  }else{
+   expect(result.status).toBe("yielded");
+   expect(prompts).toHaveLength(2);
+   expect(prompts.every(p=>p.includes("Film")&&p.includes("Check the story"))).toBe(true);
+   expect(f.turns.at(-1)?.observations[0]).toMatchObject({status:"succeeded",output:{
+     document_revision:0, reviews:[{role:"editor"},{role:"continuity"}]}});
+   expect((await f.entry.sessions.get(f.id))?.model_calls?.filter(c=>c.kind==="auxiliary")).toHaveLength(2);
+   expect((await f.entry.journal.readHead(f.id))?.continuation?.model_calls).toBe(4);
+  }
+ } finally {await f.close();}
+},90_000);
+
+it.runIf(process.platform==="darwin")("removes compute after a project permission downgrade and passes project memory only with session search",async()=>{
+ const f=await localFixture({policy:defaultCreationLocalToolPolicy,project_id:"project_"+"c".repeat(26),permission:"full-access"});
+ try{
+   const host=f.open();
+   let enabled=true;
+   host.dependencies.sessionSearchEnabled=async()=>enabled;
+   f.entry.controller.dependencies.runners=host;
+   f.state.decide=async()=>{
+     if(f.turns.length>1)return reply();
+     const metadata=(await f.metadata.get(f.id))!;
+     await f.metadata.save({...metadata,revision:metadata.revision+1,agent_composition:{
+       schema_version:3,permission_mode:"read-only",source_selections:{skills:[],knowledge:[]},
+     }},metadata.revision);
+     enabled=false;
+     return command("creation.tools.describe",{tool:{id:"creation.history.read",version:"1.0.0"}});
+   };
+   const result=await f.run("decisions",8,8,new AbortController().signal,"项目设定：琪琪=长毛橘猫");
+   expect(result.status).toBe("yielded");
+   expect(f.turns[0]!.tools.some(t=>t.tool.id==="creation.compute")).toBe(true);
+   expect(f.turns[0]!.execution_inputs?.project_decisions).toMatchObject([{key:"琪琪",value:"长毛橘猫",session_id:f.id}]);
+   expect(f.turns).toHaveLength(2);
+   expect(f.turns[1]!.execution_inputs?.project_decisions).toBeUndefined();
+   expect(f.turns[1]!.tools.some(t=>t.tool.id==="creation.compute")).toBe(false);
+ }finally{await f.close();}
+},90_000);
+
+it("finishes an unavailable DSH review without replaying the billed call or blocking the parent",async()=>{
+ const f=await localFixture({policy:defaultCreationLocalToolPolicy,parentCalls:8});
+ try{
+  const runtime=f.model.runtime,begin=runtime.beginCreation.bind(runtime);
+  const generate=vi.fn().mockRejectedValue(Error("private provider error"));
+  vi.spyOn(runtime,"beginCreation").mockImplementation(async (...args)=>{
+    const lease=await begin(...args);
+    return lease?{...lease,reviewText:{generate}}:undefined;
+  });
+  f.state.decide=async turn=>turn.observations.length?reply():command("creation.review.delegate",
+    {question:"Check the story",roles:["editor"]});
+  const result=await f.run("unavailable",8,8,new AbortController().signal,"独立审阅当前版本");
+  expect(result).toMatchObject({status:"yielded",reason:"reply"});
+  expect(f.turns.at(-1)?.observations[0]).toMatchObject({status:"failed",output:{reason:"review_result_unavailable"}});
+  expect(generate).toHaveBeenCalledOnce();
+  expect((await f.entry.sessions.get(f.id))?.model_calls?.filter(c=>c.kind==="auxiliary")).toHaveLength(1);
+ }finally{await f.close();}
+},90_000);
+
+it("coordinates a bounded DSH team with round-specific receipts, cross review, isolated reads and user follow-up",async()=>{
+ const f=await localFixture({policy:defaultCreationLocalToolPolicy,parentCalls:18});
+ try{
+  const runtime=f.model.runtime,begin=runtime.beginCreation.bind(runtime);
+  const prompts:string[]=[];
+  const generate=vi.fn(async(request:{prompt:string})=>{
+    prompts.push(request.prompt);
+    const director=request.prompt.includes("independent director");
+    return {response_format:"text",response:(director?"Direction note":"Writing note")+" "+prompts.length,
+      usage:{input_tokens:12,output_tokens:4,total_tokens:16}} as never;
+  });
+  vi.spyOn(runtime,"beginCreation").mockImplementation(async (...args)=>{
+    const lease=await begin(...args);
+    return lease?{...lease,reviewText:{generate}}:undefined;
+  });
+  const restore=runtime.restoreCreation.bind(runtime);
+  vi.spyOn(runtime,"restoreCreation").mockImplementation(async (...args)=>({...await restore(...args),reviewText:{generate}}));
+  f.state.decide=async turn=>turn.observations.length?reply():command("creation.review.delegate",
+    {question:"Plan the story",roles:["director","screenwriter"],assignments:[
+      {role:"director",task:"Inspect the blocking",tools:["work.read"]},
+      {role:"screenwriter",task:"Check subtext",tools:["script.read"]},
+    ],cross_review:true,parallelism:2});
+  expect(await f.run("team",12,7,new AbortController().signal,"请导演和编剧分工讨论")).toMatchObject({reason:"reply"});
+  expect(prompts).toHaveLength(4);
+  expect(prompts.slice(0,2).filter(prompt=>prompt.includes("Inspect the blocking"))).toHaveLength(1);
+  expect(prompts.slice(0,2).filter(prompt=>prompt.includes("Check subtext"))).toHaveLength(1);
+  expect(prompts.slice(2).every(p=>p.includes("Direction note")&&p.includes("Writing note"))).toBe(true);
+  const events:import("@onepix/agent-contracts").CreationJournalEventV2[]=[];
+  await f.entry.journal.visit(f.id,event=>events.push(event));
+  const progress=events.flatMap(event=>event.payload.type==="collaboration.progress"?[event.payload]:[]);
+  expect(progress.filter(p=>p.progress.status==="running")).toHaveLength(4);
+  expect(progress.filter(p=>p.progress.status==="succeeded")).toHaveLength(4);
+  expect(progress.find(p=>p.progress.role==="director"&&p.progress.round===2&&p.progress.status==="succeeded")?.progress)
+    .toMatchObject({peers:["screenwriter"],input_tokens:12,output_tokens:4,advice:expect.stringContaining("Direction note")});
+  expect((await f.entry.sessions.get(f.id))?.model_calls?.filter(c=>c.kind==="auxiliary")).toHaveLength(4);
+  const original=progress[0]!.action_event_id;
+  const before=f.turns.length;
+  f.state.decide=async()=>reply();
+  await f.entry.controller.send({task_session_id:f.id,event_id:"message-follow",text:"@director#"+original+" 改成单镜头呢"});
+  expect(await f.entry.controller.continue({task_session_id:f.id,continuation_id:"team",model_call_limit:7,
+    tool_call_limit:12,signal:new AbortController().signal})).toMatchObject({reason:"reply"});
+  const replies:import("@onepix/agent-contracts").CreationJournalEventV2["payload"][]=[];
+  await f.entry.journal.visit(f.id,event=>{if(event.sequence>=events.length)replies.push(event.payload);});
+  expect(replies.filter(p=>p.type==="model.decision")).toMatchObject([
+    {host_decision:true,decision:{type:"command",input:{reply_to:original}}},
+    {host_decision:true,decision:{type:"reply",assistant_message:expect.stringContaining("Direction note")}},
+  ]);
+  expect(prompts).toHaveLength(5);
+  expect(prompts[4]).toContain("改成单镜头呢");
+  expect(prompts[4]).toContain("Direction note");
+  expect(prompts[4]).not.toContain("Writing note");
+  expect(prompts[4]).toContain("work.read");
+  expect(prompts[4]).not.toContain("script.read");
+  expect(prompts[4]).not.toContain("history.read");
+  expect(f.turns.length).toBe(before);
+  const state=await f.entry.sessions.get(f.id);
+  expect(state?.document.revision).toBe(0);
+  expect(state?.model_calls?.filter(c=>c.kind==="main")).toHaveLength(2);
+  expect(state?.model_calls?.filter(c=>c.kind==="auxiliary")).toHaveLength(5);
+ }finally{await f.close();}
+},180_000);
+
+it("limits peer review before dispatch and requires the user's exact specialist address",async()=>{
+ const f=await localFixture({policy:defaultCreationLocalToolPolicy,parentCalls:15});
+ try{
+  const runtime=f.model.runtime,begin=runtime.beginCreation.bind(runtime);
+  const generate=vi.fn(async()=>({response_format:"text",response:"should not run"}) as never);
+  vi.spyOn(runtime,"beginCreation").mockImplementation(async(...args)=>{
+    const lease=await begin(...args);
+    return lease?{...lease,reviewText:{generate}}:undefined;
+  });
+  f.state.decide=async turn=>turn.observations.length?reply():command("creation.review.delegate",
+    {question:"Review",roles:["art","critic"],cross_review:true});
+  expect(await f.run("no-room",8,5)).toMatchObject({reason:"reply"});
+  expect(f.turns.at(-1)?.observations.at(-1)?.status).toBe("failed");
+  let attempts=0;
+  f.state.decide=async()=>attempts++?reply():command("creation.review.delegate",
+    {question:"Review",roles:["art"],reply_to:"unverified_action"});
+  expect(await f.run("forged",8,8)).toMatchObject({reason:"reply"});
+  expect(f.turns.at(-1)?.observations.at(-1)?.status).toBe("failed");
+  expect(generate).not.toHaveBeenCalled();
+  expect((await f.entry.sessions.get(f.id))?.model_calls?.filter(c=>c.kind==="auxiliary")).toHaveLength(0);
+ }finally{await f.close();}
+},120_000);

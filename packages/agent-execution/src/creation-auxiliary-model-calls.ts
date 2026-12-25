@@ -68,10 +68,13 @@ export class CreationAuxiliaryModelCalls {
       if(existing)return existing;
       const state=await this.#d.sessions.get(request.task_session_id);
       signal.throwIfAborted();
-      if(!state || state.session.task_session_id!==request.task_session_id || state.document.revision!==request.document_revision || state.session.current_stage!==request.stage || (request.conversation_id?!["awaiting_review","completed"].includes(state.session.phase):state.session.phase!=="working")) throw Error("creation_auxiliary_original_state_changed");
+      if(!state || state.session.task_session_id!==request.task_session_id || state.document.revision!==request.document_revision || state.session.current_stage!==request.stage || (!request.conversation_id && state.session.phase!=="working")) throw Error("creation_auxiliary_original_state_changed");
       const head=await this.#d.journal.readHead(request.task_session_id);
       signal.throwIfAborted();
       const c=head?.continuation,lane=request.conversation_id?c?.conversation:c,a=lane?.active_action;
+      if(request.conversation_id && !["awaiting_review","completed"].includes(state.session.phase) &&
+          !(state.session.phase==="working" && c?.conversation?.binding.phase==="working" && c.conversation.binding.collaboration_followup))
+        throw Error("creation_auxiliary_original_state_changed");
       if(!head || c?.continuation_id!==request.continuation_id || (request.conversation_id?c.status==="cancelled"||c.conversation?.conversation_id!==request.conversation_id:c.status!=="active"||!!c.conversation) || lane?.active_decision?.type!=="command" || !a || a.event_id!==request.action_event_id || a.operation_id!==request.operation_id || a.document_revision!==request.document_revision || a.stage!==request.stage) throw Error("creation_auxiliary_original_action_changed");
       if(c.model_call_limit!==null&&c.model_calls>=c.model_call_limit) throw Error("creation_auxiliary_model_budget_exhausted");
       await this.#authorize(request,signal,"reserve");

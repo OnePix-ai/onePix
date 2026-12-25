@@ -33,6 +33,7 @@ const boundRequest = z.object({
 export const cloudDownloadRequestSchema = z.union([
   boundRequest.extend({refresh_only:z.literal(true).optional()}),
   z.object({ task_id: taskIdSchema, cloud_task_id: cloudTaskId }).strict(),
+  boundRequest.extend({follow_until_ready:z.literal(true)}),
 ]);
 export type CloudDownloadRequestV1 = z.infer<typeof cloudDownloadRequestSchema>;
 

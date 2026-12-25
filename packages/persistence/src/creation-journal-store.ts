@@ -1,5 +1,5 @@
 import { readdir } from "node:fs/promises";
-import { taskSessionIdSchema } from "@onepix/domain";
+import { isCollaborationAddress, taskSessionIdSchema, type CollaborationProgress } from "@onepix/domain";
 import {
   CreationJournalError, creationActivityTurn, creationJournalEventSchema, creationJournalHeadSchema, reduceCreationJournal,
   type CreationJournalEventV2, type CreationJournalHeadV2, type CreationJournalStore,
@@ -68,8 +68,41 @@ async function readEvent(root: string, task: string, sequence: number, repairs?:
   }
   throw new CreationJournalError("journal_committed_event_missing");
 }
-type ActionBinding = Pick<CreationJournalEventV2,"sequence"|"document_revision"|"stage"> & { payload:Extract<CreationJournalEventV2["payload"],{type:"action.intent"}> };
+type ActionBinding = Pick<CreationJournalEventV2,"sequence"|"document_revision"|"stage"> & {
+  payload:Extract<CreationJournalEventV2["payload"],{type:"action.intent"}>;
+  delegation?: { statuses:Map<string,CollaborationProgress["status"]>; reservations:number };
+};
+/** Rebuild dispatch evidence from authoritative events, never a tool's output.
+ * Neither a queued child nor a reservation by itself proves a model call. */
+function validateCollaboration(event:CreationJournalEventV2, actions:ReadonlyMap<string,ActionBinding>) {
+  const p=event.payload;
+  if(p.type!=="collaboration.progress" && p.type!=="auxiliary.model.reserve") return;
+  const delegation=actions.get(p.action_event_id)?.delegation;
+  if(p.type==="auxiliary.model.reserve") {
+    if(delegation) delegation.reservations++;
+    return;
+  }
+  if(!delegation) throw new CreationJournalError("journal_transition_invalid");
+  const {role,round,status}=p.progress;
+  const key=`${role}:${round}`;
+  const prior=delegation.statuses.get(key);
+  const valid = status==="queued" ? prior===undefined
+    : status==="running" ? prior==="queued" && delegation.reservations>0
+    : status==="succeeded" ? prior==="running"
+    : prior==="queued" || prior==="running";
+  if(!valid) throw new CreationJournalError("journal_transition_invalid");
+  if(status==="running") delegation.reservations--;
+  delegation.statuses.set(key,status);
+}
 function validateConversationSupersession(event:CreationJournalEventV2,trusted:ReadonlyMap<string,CreationJournalEventV2>){
+  if (event.payload.type === "conversation.start" && event.payload.binding.collaboration_followup) {
+    const binding = event.payload.binding;
+    const message = trusted.get(binding.message_event_id);
+    if (message?.payload.type !== "user.message" || !isCollaborationAddress(message.payload.text) ||
+        message.payload.images?.length || message.sequence !== binding.message_sequence || message.sequence >= event.sequence ||
+        message.document_revision !== event.document_revision || message.stage !== event.stage || binding.outer_action)
+      throw new CreationJournalError("journal_transition_invalid");
+  }
   const p=event.payload;if(p.type!=="conversation.finish"||!p.superseded_by)return;
   const grant=trusted.get(p.superseded_by.event_id);
   if(!grant||grant.sequence!==p.superseded_by.sequence||grant.sequence>=event.sequence||grant.document_revision!==event.document_revision||grant.stage!==event.stage)throw new CreationJournalError("journal_transition_invalid");
@@ -112,6 +145,7 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
   const runs = new Set<string>();
   const operations = new Set<string>();
   const actions = new Map<string,ActionBinding>(), terminalActions = new Set<string>();
+  const delegations = new Set<string>();
   const trusted = new Map<string,CreationJournalEventV2>();
   const chatQuestions = new Map<string, CreationJournalEventV2>();
   let latestUser:CreationJournalEventV2|undefined,latestFailure:CreationJournalEventV2|undefined;
@@ -137,11 +171,15 @@ async function inspectHistory(root: string, task: string, head: CreationJournalH
       if (runs.has(event.payload.continuation_id)) throw new CreationJournalError("journal_committed_history_invalid");
       runs.add(event.payload.continuation_id);
     }
+    if (event.payload.type === "model.decision" && event.payload.decision.type === "command" &&
+        event.payload.decision.tool.id === "creation.review.delegate") delegations.add(event.event_id);
     if (event.payload.type === "action.intent") {
       if (operations.has(event.payload.operation_id)) throw new CreationJournalError("journal_committed_history_invalid");
       operations.add(event.payload.operation_id);
-      actions.set(event.event_id,{sequence:event.sequence,document_revision:event.document_revision,stage:event.stage,payload:event.payload});
+      actions.set(event.event_id,{sequence:event.sequence,document_revision:event.document_revision,stage:event.stage,payload:event.payload,
+        ...(delegations.delete(event.payload.decision_event_id) && {delegation:{statuses:new Map(),reservations:0}})});
     }
+    validateCollaboration(event,actions);
     validateActionReconciliation(event,actions,terminalActions);
     if(event.payload.type==="action.reconciliation"||event.payload.type==="action.observation"&&["succeeded","failed"].includes(event.payload.status))terminalActions.add(event.payload.action_event_id);
     reconstructed = reduceCreationJournal(reconstructed, event);
@@ -218,6 +256,7 @@ export class FileCreationJournalStore implements CreationJournalStore {
       if (event.payload.type === "continuation.start" && history?.runs.has(event.payload.continuation_id)) throw new CreationJournalError("journal_id_conflict");
       if (event.payload.type === "action.intent" && history?.operations.has(event.payload.operation_id)) throw new CreationJournalError("journal_id_conflict");
       validateActionReconciliation(event,history?.actions??new Map(),history?.terminalActions??new Set());
+      if(history) validateCollaboration(event,history.actions);
       validateConversationSupersession(event,history?.trusted??new Map());
       validatePlanningObservation(event,history?.latestUser);
       validatePlanningRetry(event,history?.latestUser,history?.latestFailure);

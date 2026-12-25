@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as media from "../src/index.js";
 import { creationFixture } from "../../domain/test/creation-fixture.js";
-import { templateBundleRefSchema } from "@onepix/domain";
+import { applyCreationEdit, templateBundleRefSchema } from "@onepix/domain";
 
 function input() {
   const document = creationFixture();
@@ -219,4 +219,22 @@ it("allows a thumbnail of the last authored frame of a long master, through both
     video:{...raw.output,id:`art_${"v".repeat(26)}`,digest:"a".repeat(64)}};
   expect(media.mediaJobSchema.safeParse(job).success).toBe(true);
   expect(media.mediaJobSchema.safeParse({...job,frame:5580}).success).toBe(false);
+});
+
+it("places a source audio cut on the exact sample clock and still checks both handles", () => {
+  const raw=input();
+  Object.assign(raw.sources[2]!.evidence,{audio:{samples:40_000,sample_rate:48_000,channels:2}});
+  raw.document.audio_tracks=[{id:"sync",role:"source",locked:false,clips:[
+    {id:"a",artifact:{id:"local_video",revision:0},start_frame:20,source_in_frame:0,duration_frames:20,gain:1},
+    {id:"b",artifact:{id:"local_video",revision:0},start_frame:40,source_in_frame:5,duration_frames:20,gain:1},
+  ]}];
+  const plan=(delta_frames:number)=>media.planComposition({...raw,document:applyCreationEdit(raw.document,{
+    type:"roll_audio_cut",expected_revision:0,track_id:"sync",left_clip_id:"a",right_clip_id:"b",delta_frames,
+  })});
+  expect(plan(-4).audio).toMatchObject([
+    {start_sample:32_000,duration_samples:25_600,source_start_sample:0},
+    {start_sample:57_600,duration_samples:38_400,source_start_sample:1_600},
+  ]);
+  expect(plan(5).clips).toEqual(media.planComposition(raw).clips);
+  expect(()=>plan(6)).toThrow(expect.objectContaining({code:"SOURCE_RANGE",affected_ids:["a"]}));
 });

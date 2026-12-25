@@ -62,7 +62,7 @@ const toolDescriptorSchema = z.object({
   description: text(4096).min(1),
   input_schema: portableJsonSchemaSchema,
   schema_state: z.enum(["deferred"]).optional(),
-  side_effect: z.enum(["none", "local-read", "local-write", "external-cost", "research"]),
+  side_effect: z.enum(["none", "local-read", "local-write", "external-cost", "research", "compute", "auxiliary"]),
 }).strict();
 
 const observationSchema = z.object({
@@ -161,6 +161,9 @@ export const creationExecutionInputsSchema = z.object({
   approved_execution_request:z.object({agent_session_id:z.string().regex(/^agt_[a-f0-9]{32}$/u),plan_id:z.string().regex(/^pln_[a-f0-9]{32}$/u),plan_revision:z.number().int().nonnegative(),bundle_digest:z.string().regex(/^[a-f0-9]{64}$/u),input_digest:z.string().regex(/^[a-f0-9]{64}$/u),request:z.object({kind:z.string().min(1).max(128),input:z.record(z.string(),z.json())}).strict()}).strict().optional(),
   resource_directory:resourceCatalogPageSchema.refine(page=>page.items.length<=16,"Resource directory exceeds 16 items").optional(),
   managed_resource_directory:creationManagedResourceDirectorySchema.optional(),
+  project_decisions:z.array(z.object({
+    session_id:taskSessionIdSchema,sequence:revision,key:z.string().min(1).max(48),value:z.string().min(1).max(256),
+  }).strict()).max(16).optional(),
   authoring_recipes:z.array(creationAuthoringRecipeSchema).max(8).optional(),
   standard_template:templateBundleRefSchema.optional(),
   standard_template_issue:z.literal("kernel_template_unavailable").optional(),

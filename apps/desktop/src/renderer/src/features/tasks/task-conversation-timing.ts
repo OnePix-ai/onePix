@@ -1,4 +1,5 @@
 import type { TaskConversationTurn } from "./task-conversation-turns.js";
+import { isCollaborationProgress } from "./conversation-operations.js";
 
 export function taskConversationTiming(
   turn: TaskConversationTurn,
@@ -21,7 +22,7 @@ export function taskConversationTiming(
     const payload = event.payload;
     const stopped = payload.type === "assistant.failure" || payload.type === "plan.linked" || payload.type === "system.notice" ||
       payload.type === "process.activity" && payload.status === "failed" ||
-      payload.type === "creation.stage" && (payload.review || ["yielded", "cancelled", "unknown", "failed"].includes(payload.status));
+      payload.type === "creation.stage" && !isCollaborationProgress(payload) && (payload.review || ["yielded", "cancelled", "unknown", "failed"].includes(payload.status));
     if (stopped) {
       if (startedAt !== undefined) elapsedMs += lastAt - startedAt;
       startedAt = undefined;

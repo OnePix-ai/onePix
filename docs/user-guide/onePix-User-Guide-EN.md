@@ -16,6 +16,7 @@ Use onePix to plan and produce videos in conversation or create them in one clic
 - [Set up models and a workspace](#set-up-models-and-a-workspace)
 - [Use onePix from a third-party Agent](#use-onepix-from-a-third-party-agent)
 - [Create video in conversation](#create-video-in-conversation)
+  - [Work with several specialists](#work-with-several-specialists)
 - [Create in one click from a form](#create-in-one-click-from-a-form)
 - [Make the short drama episode](#make-the-short-drama-episode)
 - [Review the episode and continue](#review-the-episode-and-continue)
@@ -84,6 +85,63 @@ Choose **Session permission** in the composer. **Settings → General → Defaul
 **Model settings** covers planning, text, vision, image, video, speech, and transcription for the task. **Thinking** offers Automatic, Fast, and Deep. The effective behavior depends on the model and connection.
 
 The Agent can search, browse public pages and download media when needed. Use **Settings → Search services** to disable access, restrict it to search or set operation, request, data and time limits. Search requires an enabled connector. Say “Do not browse the web” to skip research for this request. The selected models may still need a network connection. Say “Only use existing clips to edit” to preserve your selection and prevent new media generation.
+
+### Choose creative skills, find takes and adjust a cut
+
+Use **＋ → Add skill** to choose one or more methods. Screenwriting (`screenwriting`) shapes scene objectives, turns and dialogue. Film directing (`film-directing`) covers blocking, eyelines, performance and cut points. Cinematography (`cinematography`) covers shot size, camera placement, movement and lighting. You can use them together for a text-only plan.
+
+> Plan a 15-second goodbye at a train station. Write three lines with subtext, mark each actor's movement and eyeline, then specify framing, camera position and lighting for each shot. Stop at the plan.
+
+In the material library or the conversation picker, turn on **Semantic search** and try “sunset beach wide shot.” The local search recognizes common English and Chinese production concepts in names, descriptions and tags. Results show matching terms and rank within each scope. Partial matches are possible. Preview the take before using it. Search does not scan the underlying footage or audio. Turn off the switch for literal matching.
+
+With a timeline available, expand **Precision editing** in the work details. Select a target and check the frame positions before applying. Positive offsets move later and negative offsets move earlier. All four operations keep the total length.
+
+| Operation | When to use it |
+| --- | --- |
+| Roll | Give the outgoing shot four extra frames by shortening the next shot by four frames. |
+| Slip | Keep the video clip in place and change the part of the source it uses. |
+| Slide | Move the middle clip intact and trim its neighbors. |
+| J/L cut | Adjust the source audio independently. Start the next shot's sound early for a J cut or extend the outgoing sound for an L cut. |
+
+The source audio clips must touch and be unlocked. Across two tracks, each must contain just one clip. Confirm that you want to retain any affected transition settings. Recompose to check the remaining source frames and review the seam.
+
+### Reuse project decisions
+
+With session search enabled, write each decision on its own line in a project conversation. Use the same key to update it. Forgetting a decision leaves your original messages intact.
+
+```text
+Project memory: Kiki = long-haired ginger cat
+Project memory: Dad = always off camera
+Forget project memory: old opening
+```
+
+The Agent includes up to 16 decisions from recent conversations in the same project. Turning off session search stops adding them to new requests. Use project knowledge for a permanent character guide.
+
+### Work with several specialists
+
+In the current conversation, say who should look at what. You can ask for independent opinions or a second round of peer review.
+
+> Ask the director whether shot 14 reveals the visitor too early. Have the editor compare the two cuts. Ask them to review each other's findings and explain any disagreement. Keep the original edit for now.
+
+The main Agent can involve 1–5 specialists at a time, with up to 3 working in parallel. You can also ask a researcher to compare existing sources, an asset librarian to shortlist takes, or a troubleshooter to explain a failed step. Specialists use approved excerpts and measurements. They cannot browse independently, change your work or start a new shoot.
+
+1. Open **Agent collaboration** in the conversation. Check the stage, revision and progress. Expand a row such as **Director · Analysis · Completed** for the assignment, advice, sources and tools. A skill appears when the specialist used it. Timing and token counts appear when available.
+2. Check **Peer review** to see whose advice each specialist considered. Read the main Agent's reply for the reasoning behind its choices. Open **Trace** and filter by **Agent** to compare activity. A copied trace leaves out assignments, advice and source details.
+3. A direct follow-up uses one remaining text model call, keeps the original assignment’s read scope and leaves the work unchanged. To question a completed opinion, click **Ask Director**. Keep the address in the composer, add your question and send it. Expand **History for Director** on the follow-up to read the earlier exchange. To ask the main Agent to reconsider a suggestion, click **Give feedback to the main agent**, add your comments and send. Both buttons prepare a draft. The existing permissions and review policy still apply.
+
+Each specialist uses one text model call per round. Peer review runs only if at least two first-round opinions succeed. Allow up to four specialist calls for the example above, plus the main Agent's decisions and reply. If one role fails, the other opinions remain available. Stopping the task stops the team.
+
+Sampling frames and transcribing dialogue may cost extra. Sampled frames cannot verify continuous motion or lip sync. Recheck a revised cut, especially the transitions.
+
+For the CLI, use `tasks` to find the session, `inspect` to read the opinions and `feedback` to reply. Start a question with `@director#<action_event_id>` using the recorded action ID. An ordinary message goes to the main Agent. See the [CLI examples](../../skills/onepix-cli-dev/references/requests.md#agent-collaboration).
+
+### Calculate timecodes
+
+On macOS, sessions with Auto review or Full access can use JavaScript, Python or Bash builtins to calculate timecodes from inline data. The calculation cannot open project files or use the network. Fetching a public HTTPS text page requires permission to browse.
+
+### Follow submitted jobs
+
+In the cloud task list, choose to wait and download the original job for up to five minutes. Episode manifests can wait for running dependencies and recover completed videos whose local registration was interrupted. Keep the original manifest, batch ID and preflight digest to resume after an exit. Keep the app or CLI running while waiting.
 
 ## Create in one click from a form
 

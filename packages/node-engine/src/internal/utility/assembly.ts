@@ -1,3 +1,4 @@
+import {readSpecialistMethod} from "./resources/creation-resource-discovery.js";
 import { bindHappyWanCreationMedia } from "./image-to-video/creation-media.js";
 import { initializeHostInputs } from "./host-startup.js";
 import { FileWorkspaceOwnerStore } from "@onepix/persistence";
@@ -364,7 +365,7 @@ import { nativeFsGuardTarget } from "../native-fs-guard/startup.js";
 export interface NodeCreationHostOptions {
   installation:{onePixRoot:string;resourcesRoot:string;nativeFsGuardResourcesRoot:string;repositoryRoot:string;documentRuntimeRoot:string;executionMode:import("../utility-execution-mode.js").UtilityExecutionMode};
   events:Pick<UtilityPort,"postMessage">;
-  availableResearch?:boolean | "web.search";
+  availableResearch?:boolean | "web";
   startupSignal?:AbortSignal;
   deferPackagedKnowledge?:boolean;
   adapters(context:{layout:ReturnType<typeof createOnePixUserDataLayoutFromRoot>;clock:{now():Date};artifactStore:FsArtifactStore;taskResourceStore:TaskResourceStore;bundleLoader:CompositeTemplateBundleLoader;providerRemovals:ProviderRemovalReservationBarrier}):Promise<{
@@ -1339,7 +1340,7 @@ const creationEntry = new DesktopCreationEntry({
       lease.release();
     }
   },
-  root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,productionRequests,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);},resolve:(ref,signal)=>taskResourceResolver.resolve(ref,signal),retain:(taskId,value)=>taskResourceStore.putJson(taskId,value)},savedSnapshots:providerSnapshotStore,resources:{managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:async(task,from,proposed,signal)=>{await creationFonts.verifyChanged(task.task_session_id,from.style_selection,proposed.style_selection,signal);await creationResourceAccess.validateBindings(task,from,proposed,signal);},get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
+  root:agentRoot,sourceTasksRoot:tasksRoot,clock,metadata:taskSessions,workspaces:taskWorkspaceStore,tasks:taskStore,artifacts:artifactStore,events:eventJournal,productionRequests,inputs:{async verify(ref){await taskResourceResolver.resolve(ref,new AbortController().signal);},resolve:(ref,signal)=>taskResourceResolver.resolve(ref,signal),retain:(taskId,value)=>taskResourceStore.putJson(taskId,value)},savedSnapshots:providerSnapshotStore,resources:{specialistMethod:async(access,signal,options)=>readSpecialistMethod(await creationResourceAccess.sources(),access,signal,options),managedDirectory:(task,signal,request)=>creationResourceAccess.managedDirectory(task,signal,request),directory:(scope,signal)=>creationResourceAccess.directory(scope,signal),validateBindings:async(task,from,proposed,signal)=>{await creationFonts.verifyChanged(task.task_session_id,from.style_selection,proposed.style_selection,signal);await creationResourceAccess.validateBindings(task,from,proposed,signal);},get signal(){return creatorResourcePublication.signal;},observe(taskSession,signal,style,document){return creationResourceAccess.observe(taskSession,signal,style,document);},resolve(taskSession,boundary){return creationResourceAccess.resolve(taskSession,boundary);},recheck(taskSession,boundary){return creationResourceAccess.recheck(taskSession,boundary);}},kernel:coordinator,snapshots:execution});
 creationEntry.dependencies.finalizedComposition = {
   verify: (parent, output, signal) => creationCompositionHost.completed.verifyStoppedPublication(parent, output, signal),
   replay: checkpoint => creationCompositionLocal.replayFinalized(checkpoint, () => coordinator.resume(checkpoint.task_id)),
@@ -1722,6 +1723,7 @@ agentServiceRef = agentService;
 creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory({
   researchSettings: () => readResearchSettings(layout.configRoot),
   autoReviewEnabled: async () => (await readConversationPreferences(layout.configRoot)).autoReview,
+  sessionSearchEnabled: async () => (await readConversationPreferences(layout.configRoot)).sessionSearch,
   materialCatalog: {
     list: scope => assetCatalog.list(scope),
     archived: async version => (await assetReferences.lifecycle(version)).archived,
@@ -1770,9 +1772,7 @@ creationEntry.controller.dependencies.runners = new DesktopCreationRunnerFactory
       publicationSignal: creatorResourcePublication.signal,
     }));
     return [
-      ...((await searchEnabled().catch(()=>false))
-        ? [createSessionSearchCommand({sessions:taskSessions, journal:creationEntry.journal, enabled:searchEnabled},binding)]
-        : []),
+      createSessionSearchCommand({sessions:taskSessions, journal:creationEntry.journal, enabled:searchEnabled},binding),
       createCreationMediaInspectCommand({binding,quality:creationCompositionHost.quality,media:standard.media}),
       ...createCreationFontCommands(creationFonts, binding),
       createCreationFileReadCommand({entry:creationEntry,binding}),...createCreatorManagedDiscoveryCommands({binding,discover:async(id,request,signal,stage)=>{const task=await taskSessions.get(id);if(!task)throw Error("creation_session_missing");return creationResourceAccess.managedDirectory(task,signal,{query:request.query,limit:request.limit,stage,...(request.kind?{kinds:[request.kind]}:{}),...(request.cursor?{cursor:request.cursor}:{})});}}),...createCreatorProductionCommands({binding,assessments:productionAssessments,impact:seriesImpact,wording:wordingRevisions,captionRestore:captionRestores}),...(creatorWorkspace.assetAdmission?createCreatorAssetCommands({root:agentRoot,flows:assetCommandFlows,binding,bridge:{assetAdmission:creatorWorkspace.assetAdmission.bind(creatorWorkspace)},packages:assetPackages,resources:taskResourceStore,artifacts:artifactStore,inspectImage:inspectAssetImage}):[]),...createCreatorQualityCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,quality:creationCompositionHost.quality,scope:creationCompositionHost.repairScope.resolve.bind(creationCompositionHost.repairScope)}),...createCreatorSourceCommands({entry:creationEntry,taskSessionId:state.session.task_session_id,binding,resources:taskResourceStore,artifacts:artifactStore,sourceRefresh:(request,signal)=>creatorWorkspace.sourceRefresh(request,signal),sourceAdmission:(request,signal)=>creatorWorkspace.sourceAdmission(request,signal)}),...resourceCommands, ...workspaceCommands,...(options.availableResearch===false?[]:createCreatorResearchCommands(binding,browserResearch,options.availableResearch)),createCreationComposeCommand(),createCreationAnalysisCommand(),createPipelineCommandDefinition({async start(){throw new Error("creation_operation_required");}})];

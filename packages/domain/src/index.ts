@@ -1,6 +1,10 @@
 export { creationDirection } from "./creation-direction.js";
 export { nativeFileIdentitySchema, type NativeFileIdentity } from "./native-file-identity.js";
 export { conversationTrace, type ConversationReceipt, type ConversationTrace } from "./conversation-trace.js";
+export {
+  isCollaborationAddress, collaborationRoleSchema, collaborationProgressSchema, collaborationIndex, effectiveCollaborationStatus,
+  type CollaborationProgress, type CollaborationPanel,
+} from "./collaboration-progress.js";
 export { creationContinuityReadiness, assertCreationContinuityReady, creationContinuityInvariantGuidance, type CreationContinuityIssue } from "./creation-continuity.js";
 export { assertCreationContinuityGraph } from "./creation-continuity-graph.js";
 export {taskAgentFileReferenceSchema,taskMessageImagesSchema,taskMessageImageTypeSchema,taskMessageImageFrameSchema,type TaskAgentFileReference,type TaskMessageImage,type TaskMessageImageFrame} from "./task-file-reference.js";
@@ -195,6 +199,7 @@ export {
 export {
   applyCreationEdit,
   creationEditSchema,
+  precisionEditSchema,
   CreationEditError,
   type CreationEdit,
   type CreationEditErrorCode,
@@ -324,7 +329,7 @@ export { creationAssetReferencesSchema, creationAssetReferenceKey, MAX_CREATION_
   type AssetAdoptionReceiptV1, type AssetReferenceEdgeV1, type AssetReferenceGraphV1, type AssetTransferManifestV1,
 } from "./asset-version.js";
 
-export {assetCatalogQuerySchema,type AssetCatalogQueryV1} from "./asset-version.js";
+export {assetCatalogQuerySchema,assetMatchModeSchema,assetMatchSchema,type AssetCatalogQueryV1} from "./asset-version.js";
 
 export {productionIdSchema,productionRevisionRefSchema,assetDefinitionRefSchema,assetViewAngleSchema,assetDefinitionSchema,assetCropRegionSchema,assetSourceBindingSchema,assetViewRecipeSchema,assetViewSchema,assetViewSetSchema,assetPackageSchema,assetInstanceSchema,productionVoiceSchema,productionPositionSchema,instanceStateSchema,sceneLayoutSchema,assetPreparationPlanSchema,type AssetViewAngleV1,type AssetDefinitionV1,type AssetSourceBindingV1,type AssetViewV1,type AssetViewSetV1,type AssetPackageV1,type AssetInstanceV1,type CharacterBindingV1,type InstanceStateV1,type SceneLayoutV1,type AssetPreparationPlanV1,characterBindingSchema} from "./production-assets.js";
 

@@ -61,11 +61,13 @@ describe("delivered creation CLI boundary",()=>{
   const lookup = {schema_version:1, task_id:`task_${"b".repeat(26)}`};
   const input = {...lookup, cloud_task_key:"c".repeat(64)};
   const legacy = {...lookup, cloud_task_id:"remote-job.123"};
-  for(const [command,body] of [["cloud-tasks",lookup],["cloud-tasks",{...input,refresh:true}],["recover-download",input],["recover-download",legacy]] as const) {
+  for(const [command,body] of [["cloud-tasks",lookup],["cloud-tasks",{...input,refresh:true}],["recover-download",input],["recover-download",legacy],
+    ["recover-download",{...input,follow_until_ready:true}]] as const) {
    const h=harness(JSON.stringify(body));
    expect(await runAgentCli(["validate",command,"request.json"],h.io)).toBe(0);
   }
   for(const body of [lookup, {...input,cloud_task_key:"remote-job"}, {...input,cloud_task_id:"remote-job"},
+    {...legacy,follow_until_ready:true},{...input,follow_until_ready:true,refresh_only:true},
     {...legacy,cloud_task_id:"https://private.invalid/signed"}, {...legacy,cloud_task_id:"../job"}, {...legacy,schema_version:2},
     {...legacy,extra:true}, {...input,url:"https://private.invalid/signed"}, {...input,task_id:"../not-local"}]) {
    const h=harness(JSON.stringify(body));
@@ -367,4 +369,22 @@ it("accepts ordered batch requests but rejects duplicate binding identities befo
     const h=harness(JSON.stringify({schema_version:1,items:Array(size).fill({key:"shot-01",request})}));
     expect(await runAgentCli(["validate","file-references","request.json"],h.io)).toBe(size===1?0:2);
   }
+});
+
+it("accepts the desktop precision edit request on the same CLI revision contract", async () => {
+ const base={...request,operation_id:operation,expected_revision:17,document_revision:3};
+ const cut={left_clip_id:"clip_1",right_clip_id:"clip_2"};
+ for (const fields of [
+  {type:"roll_visual_cut",...cut,preserve_transitions:true},
+  {type:"slide_visual_clip",left_clip_id:"clip_1",clip_id:"clip_2",right_clip_id:"clip_3"},
+  {type:"slip_visual_clip",clip_id:"clip_2"},
+  {type:"roll_audio_cut",...cut,track_id:"sync"},
+  {type:"roll_audio_cut",...cut,track_id:"sync",right_track_id:"sync2"},
+ ]) {
+  const edit={...fields,delta_frames:-3,expected_revision:3};
+  const validate=(value:object)=>runAgentCli(["validate","edit","request.json"],harness(JSON.stringify({...base,edit:value})).io);
+  expect(await validate(edit)).toBe(0);
+  expect(await validate({...edit,expected_revision:17})).toBe(2);
+  expect(await validate({...edit,delta_frames:0})).toBe(2);
+ }
 });

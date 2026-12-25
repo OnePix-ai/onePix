@@ -111,6 +111,21 @@
 }
 .trace-ruler { justify-content: space-between; }
 .trace-legend { display: inline-flex; align-items: center; gap: 5px; }
+.trace-lanes {
+  display: flex;
+  align-items: start;
+  max-height: min(180px, 22dvh);
+  overflow-y: auto;
+  gap: 8px;
+}
+.trace-lane-names {
+  display: grid;
+  flex: none;
+  font-size: 11px;
+  line-height: 13px;
+  color: var(--color-text-muted);
+}
+.trace-lanes svg { min-width: 0; }
 .trace-overview svg { display: block; cursor: crosshair; touch-action: none; }
 .trace-overview rect[data-type], .trace-dot { color: var(--color-text-muted); fill: currentColor; }
 .trace-overview [data-type="model"], .trace-dot[data-type="model"] { color: #7488dd; }

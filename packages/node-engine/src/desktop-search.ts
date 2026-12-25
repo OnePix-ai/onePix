@@ -2,6 +2,7 @@ import type { BrowserResearchBridgeClient } from "./internal/utility/agent/brows
 
 export interface DesktopSearchPort extends Pick<BrowserResearchBridgeClient, "creator"> {
   available(): Promise<boolean>;
+  fetchAvailable(): Promise<boolean>;
 }
 
 // Only the journal-bound research bridge is permitted on a desktop CLI.
@@ -10,7 +11,7 @@ export function desktopSearchBridge(port: DesktopSearchPort): Pick<DesktopSearch
   return {
     async creator(request, phase, signal) {
       signal.throwIfAborted();
-      if (request.command.id !== "web.search") throw Error("research_command_unavailable");
+      if (request.command.id !== "web.search" && request.command.id !== "web.fetch") throw Error("research_command_unavailable");
       return port.creator(request, phase, signal);
     },
   };

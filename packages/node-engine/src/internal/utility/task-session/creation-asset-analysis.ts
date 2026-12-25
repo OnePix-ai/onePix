@@ -1,3 +1,4 @@
+import { measureReviewAudio } from "./creation-media-inspect.js";
 import {authoredSceneText,framesToSamplesCeil,resourceRefSchema,taskOwnershipScope,type ResourceRef} from "@onepix/domain";
 import {resolveCreationFileArtifact} from "./creation-file-references.js";
 import { requireVideoCreationDocument } from "@onepix/domain";
@@ -134,7 +135,8 @@ async function source(options:Options,admission:CreationAdmissionV2,input:Creati
    result.push(value);continue;
   }
   total+=value.bytes.byteLength;
-  if(total>input.limits.max_source_bytes||index>0&&kind!=="image")throw Error("analysis_comparison_source_limit");
+  const videoCandidate = input.mode==="video" && kind==="video" && input.comparisons[index-1]?.role==="candidate";
+  if(total>input.limits.max_source_bytes||index>0&&kind!=="image"&&!videoCandidate)throw Error("analysis_comparison_source_limit");
   assertAssetMediaRoute({kind,media_type:value.mediaType,byte_count:value.bytes.byteLength,purpose:"analysis",consumers:[{id:"creation-analysis-materialization",max_bytes:Math.min(input.limits.max_source_bytes,kind==="document"?20*1024*1024:16*1024*1024),media_types:[value.mediaType],streaming:false}]});
   result.push(value);
  }
@@ -169,9 +171,7 @@ async function audioRangeEvidence(options:Options,admission:CreationAdmissionV2,
  if(!range||proof.source.kind!=="composition-publication")return;
  const audio=inspectDialogueWav((await options.resources.resolve(proof.target,signal)).bytes);
  if(audio.sample_rate!==range.sample_rate||audio.samples!==range.end_sample-range.start_sample)throw Error("analysis_materialization_audio_mismatch");
- let peak=0,sum=0;
- for(const sample of audio.pcm){peak=Math.max(peak,Math.abs(sample));sum+=sample*sample;}
- const dbfs=(level:number)=>level===0?null:20*Math.log10(level/32768);
+ const levels=measureReviewAudio(audio.pcm);
  const document=requireVideoCreationDocument(admission.document),fps=document.brief.output.fps;
  // Authenticated compositions are gap-free and keep each shot's core clips together.
  // The first core starts the shot clock. Splitting a visual clip cannot move or duplicate its cues.
@@ -187,7 +187,21 @@ async function audioRangeEvidence(options:Options,admission:CreationAdmissionV2,
    return [{shot_id:shot.id,start_frame,end_frame,text:cue.content.slice(0,4096)}];
   });
  });
- return {source_digest:proof.source.artifact.digest,work_revision:proof.source.proof.work.revision,range,peak_dbfs:dbfs(peak),rms_dbfs:dbfs(Math.sqrt(sum/audio.samples)),authored_captions:captions.slice(0,32),authored_caption_count:captions.length};
+ const authored_captions=captions.slice(0,32).map(cue=>{
+  const first=framesToSamplesCeil(cue.start_frame,range.sample_rate,fps);
+  const end=framesToSamplesCeil(cue.end_frame,range.sample_rate,fps);
+  const start_sample=Math.max(first,range.start_sample),end_sample=Math.min(end,range.end_sample);
+  const measured=measureReviewAudio(audio.pcm.subarray(start_sample-range.start_sample,end_sample-range.start_sample));
+  return {...cue,signal:{start_sample,end_sample,fully_covered:start_sample===first&&end_sample===end,
+   digital_silence:measured.sample_peak_dbfs===null,peak_dbfs:measured.sample_peak_dbfs,rms_dbfs:measured.rms_dbfs}};
+ });
+ return {source_digest:proof.source.artifact.digest,work_revision:proof.source.proof.work.revision,range,peak_dbfs:levels.sample_peak_dbfs,rms_dbfs:levels.rms_dbfs,authored_captions,authored_caption_count:captions.length};
+}
+function captionTextComparison(range:NonNullable<Awaited<ReturnType<typeof audioRangeEvidence>>>,text:string) {
+ const normalize=(value:string)=>value.normalize("NFKC").toLowerCase().replace(/[\p{P}\s]+/gu,"");
+ const cue=range.authored_captions[0];
+ if(range.authored_caption_count!==1||!cue?.signal.fully_covered||cue.text.length>=4096||!normalize(text)||!normalize(cue.text))return "not-assessed";
+ return normalize(cue.text)===normalize(text)?"normalized-match":"different";
 }
 function request(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof){
  if(!input.selection)throw Error("analysis_provider_unavailable");
@@ -198,8 +212,8 @@ function request(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMa
 function transcriptionEvidence(taskId:string,input:CreationAssetAnalysisInput,proof:CreationMaterializationProof,range:Awaited<ReturnType<typeof audioRangeEvidence>>,provider?:{ref:ResourceRef;result:import("@onepix/model-ports").AudioTranscriptionResult}){
  const text=provider?.result.transcript??"";
  return creationAssetAnalysisEvidenceSchema.parse({schema_version:2,task_id:taskId,input_digest:hash(input),source:proof,mode:"transcription",provider_result_refs:provider?[provider.ref]:[],text,description:provider?text.slice(0,16384):"The extracted review audio contains only digital silence after mono conversion.",basis:provider?"transcription":"deterministic-extraction",confidence:"unknown",coverage:{kind:range?"audio-interval":"untimed-audio",complete:!range},
-  ...(range?{audio_range:{...range,transcript_timing:provider?"untimed":"not-assessed"}}:{}),
-  diagnostics:[...(range?["Levels are measured on mono review audio; captions are authored timeline cues, not visual OCR. Transcription does not prove individual word timing or lip sync."]:[]),...(provider?.result.diagnostics.map(value=>JSON.stringify(value).slice(0,1024))??[])].slice(0,32),adapter:provider?.result.adapter??{id:"ffmpeg-published-audio-range",version:"1.0.0"}});
+  ...(range?{audio_range:{...range,caption_text_comparison:captionTextComparison(range,text),transcript_timing:provider?"untimed":"not-assessed"}}:{}),
+  diagnostics:[...(range?["Levels are measured on mono review audio; captions are authored timeline cues, not visual OCR. Caption text comparison uses the whole untimed interval. Signal includes the full mix. Neither proves word timing or lip sync."]:[]),...(provider?.result.diagnostics.map(value=>JSON.stringify(value).slice(0,1024))??[])].slice(0,32),adapter:provider?.result.adapter??{id:"ffmpeg-published-audio-range",version:"1.0.0"}});
 }
 export async function verifyCreationAnalysis(options:Options,admission:CreationAdmissionV2,raw:unknown,signal:AbortSignal=new AbortController().signal){
  const input=creationAssetAnalysisInputSchema.parse(admission.request.input),output=creationAssetAnalysisOutputSchema.parse(raw);

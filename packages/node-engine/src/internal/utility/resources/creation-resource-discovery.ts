@@ -1,7 +1,7 @@
 import { creationManagedResourceDirectorySchema, type CreationManagedResourceDirectory } from "@onepix/agent-contracts";
 import type { SkillDiscoveryEntry } from "@onepix/dsh-integration";
 import {unwrapResource,canonicalCreationValue,requireOwnerScope,snapshotResourceAccessContext,assetCatalogPageSchema,type AssetCatalogPageV1,type ResourceAccessContext} from "@onepix/application";
-import {ResourceSelectionResolver,readSkillGuidance,SkillResourceOwner} from "@onepix/library-management";
+import {CreationResourceSourceReader,ResourceSelectionResolver,readSkillGuidance,SkillResourceOwner} from "@onepix/library-management";
 import {creationDocumentSchema,currentTaskComposition,sameResourceRevision,styleComponentSelection,styleSelectionReferences,type CreationDocumentV2,type TaskSessionV1,type ResourceRevisionRef,type ResourceCatalogCursor,type TaskSourceSelections,type CreationStage,type AssetCatalogQueryV1,type ResourceScope,sameResourceScope} from "@onepix/domain";
 import {resolveCreationStylePins} from "../task-session/creation-resources.js";
 import type {createDesktopCreationResourceSources} from "./sources.js";
@@ -48,14 +48,14 @@ export async function readCreationManagedResourceDirectory(sources:Sources,rawAc
    if(options.cursor&&typeof options.cursor!=="string")throw Error("creation_discovery_cursor_kind");
    let actualQuery=searches[0]!.slice(0,128);
    let page:AssetCatalogPageV1|undefined;
-   for(const search of searches){signal.throwIfAborted();actualQuery=search.slice(0,128);page=assetCatalogPageSchema.parse(await assets({schema_version:1,...(actualQuery?{name:actualQuery}:{}),limit,cursor:options.cursor??null,required_views:[]},signal));if(page.items.length||page.cursor)break;}
+   for(const search of searches){signal.throwIfAborted();actualQuery=search.slice(0,128);page=assetCatalogPageSchema.parse(await assets({schema_version:1,...(actualQuery?{name:actualQuery,match:"semantic" as const}:{}),limit,cursor:options.cursor??null,required_views:[]},signal));if(page.items.length||page.cursor)break;}
    if(!page)throw Error("creation_discovery_page_missing");
    if(page.items.length>limit)throw Error("creation_discovery_page_exceeded");
    for(const item of page.items){
     if(options.assetScopes){if(!options.assetScopes.some(scope=>sameResourceScope(scope,item.version.scope)))throw Error("asset_source_scope_denied");}else requireOwnerScope(access,item.version.scope);
     const ready=item.availability==="available"&&item.adoptable;
     const reason=!item.selected?"not_current":!ready?"not_ready":query&&!actualQuery?"not_relevant":"eligible";
-    directory.items.push({managed_reference:{kind:"asset",ref:item.version},name:item.name,summary:item.media.map(media=>media.kind).join(", "),status:"discovered",ready,automatic_candidate:reason==="eligible",candidate_reason:reason});
+    directory.items.push({managed_reference:{kind:"asset",ref:item.version},name:item.name,summary:[item.media.map(media=>media.kind).join(", "),item.match?.terms.join(", ")].filter(Boolean).join(" · "),status:"discovered",ready,automatic_candidate:reason==="eligible",candidate_reason:reason});
    }
    directory.coverage.push({kind,query:actualQuery,page_size:limit,returned_count:page.items.length,availability:"available",...(page.cursor?{next_cursor:page.cursor}:{})});continue;
   }
@@ -147,4 +147,23 @@ export async function validateCreationResourceBindings(host:Sources,task:TaskSes
   if(expected.length!==(binding.dependencies??[]).length||expected.some(ref=>!binding.dependencies?.some(pin=>sameResourceRevision(pin,ref))))throw Error("creation_resource_dependency_mismatch");
  }
  for(const check of checks)await check();signal.throwIfAborted();
+}
+
+// Discovery is constrained by the original task's exact selections, enabled
+// versions, stage and DSH priority. Read method text only. No Skill actions.
+export async function readSpecialistMethod(host:Sources,access:ResourceAccessContext,signal:AbortSignal,
+    {id,selections,stage}:{id:string;selections:TaskSourceSelections;stage?:CreationStage}){
+  const query = id==="film-directing"?"导演":id==="cinematography"?"摄影":id==="screenwriting"?"编剧":undefined;
+  if(!query)return;
+  const directory=await readCreationManagedResourceDirectory(host,access,signal,{
+    kinds:["skill"],query,selections,...(stage?{stage}:{}),
+  });
+  const ref=directory.items.find(item=>item.automatic_candidate && item.managed_reference.kind==="resource" &&
+    item.managed_reference.ref.kind==="skill" && item.managed_reference.ref.id===id)?.managed_reference;
+  if(ref?.kind!=="resource")return;
+  const reader=new CreationResourceSourceReader({toolkit:host.toolkit,bytesDigest:host.bytesDigest});
+  const page=unwrapResource(await reader.read(access,{ref:ref.ref,source:{kind:"skill_file",path:"SKILL.md"},offset:0,limit:8192}));
+  signal.throwIfAborted();
+  if(!sameResourceRevision(page.ref,ref.ref))throw Error("creation_resource_context_changed");
+  return page;
 }

@@ -515,6 +515,41 @@ it("orders an independently approved media result and Agent replies by the origi
   await append({type: "continuation.yield", ...run, reason: "reply"}, repliedAt);
   await expectOrder(4, false);
 });
+it("streams collaboration progress and replays the same cards after a restart without echoing tool input or output", async () => {
+  const f = await desktopFixture(), service = f.service(), id = `task_session_${"q".repeat(26)}`;
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"r".repeat(26)}`,display_title:"Review",output_policy:"global"});
+  const stream: import("@onepix/domain").TaskConversationEventV1[] = [];
+  const stop = service.subscribe(event => { if ("progress" in event) stream.push(event.progress); });
+  const lane={continuation_id:"run"};
+  const action = {...lane,operation_id:"op",action_event_id:"step:4"};
+  const queued={role:"director",round:1,status:"queued",task:"Check pacing",tools:[]};
+  const failed={...queued,status:"failed",elapsed_ms:100,tools:["creation.read"]};
+  const rows=[
+    {type:"user.message",text:"Review"},
+    {type:"continuation.start",...lane,model_call_limit:4,tool_call_limit:3},
+    {type:"model.request",...lane,resource_catalog:catalogFixture(0),applied_resources:[]},
+    {type:"model.decision",...lane,request_event_id:"step:2",decision:{schema_version:2,type:"command",
+      tool:{id:"creation.review.delegate",version:"1.0.0"},input:{roles:["director"],question:"PRIVATE_INPUT"},assistant_message:"PRIVATE_PROPOSAL"}},
+    {type:"action.intent",...lane,operation_id:"op",decision_event_id:"step:3"},
+    {type:"collaboration.progress",...action,progress:queued},
+    {type:"collaboration.progress",...action,progress:failed},
+    {type:"action.observation",...action,status:"failed",output:{progress:{...queued,advice:"PRIVATE_RESULT"}}},
+  ];
+  for(const [sequence,payload] of rows.entries()){
+    const row=creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`step:${sequence}`,sequence,
+      timestamp:f.now,document_revision:0,stage:"brief",payload});
+    await service.dependencies.entry.journal.append(row,sequence||null);
+  }
+  stop();
+  const live = stream.filter(row=>row.payload.type==="creation.stage" && row.payload.collaboration);
+  expect(live).toMatchObject([
+    {creation:{action_event_id:"step:4"},payload:{status:"running",collaboration:queued}},
+    {creation:{action_event_id:"step:4"},payload:{status:"failed",collaboration:failed}},
+  ]);
+  expect(JSON.stringify(stream)).not.toContain("PRIVATE_");
+  const saved=await f.service().get({schema_version:1,task_session_id:id});
+  expect(saved.conversation.filter(row=>row.payload.type==="creation.stage" && row.payload.collaboration)).toEqual(live);
+});
 it("streams only committed public model and tool steps before a reply, without replaying commands or publishing full snapshots", async () => {
   const f = await desktopFixture(), service = f.service(), id = `task_session_${"q".repeat(26)}`;
   await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"r".repeat(26)}`,display_title:"Steps",output_policy:"global"});
@@ -3529,7 +3564,22 @@ it("authorizes character introductions only on their verified visible shot", asy
   await expect(service.creationEdit(original)).resolves.toMatchObject({ creation_document: { revision: work.revision + 1 } });
 });
 
-it.each(["保存当前角色资产到全局素材中","把当前流程保存为技能"])("keeps the original yielded continuation for a fresh maintenance request: %s",async message=>{
+it("rejects a role follow-up as a new intent or a recovery request before changing work or authority",async()=>{
+ const {service,id,request,f}=await workingIntentFixture(true);
+ const message="@director#prior Reconsider the final scene";
+ const before=await f.entry.sessions.get(id),metadata=(await f.metadata.get(id))!,head=await f.entry.journal.readHead(id);
+ await expect(service.creationNewIntent({...request,message,expected_metadata_revision:metadata.revision})).rejects.toThrow("collaboration_followup_requires_send");
+ await expect(service.send({schema_version:1,task_session_id:id,expected_revision:metadata.revision,
+   idempotency_key:request.operation_id,message,conversation_only:true})).rejects.toThrow("collaboration_followup_unavailable");
+ expect(await f.entry.sessions.get(id)).toEqual(before);
+ expect(await f.entry.journal.readHead(id)).toEqual(head);
+ expect(await new FileCreationIntentStore(f.entry.dependencies.root).get(request.operation_id)).toBeUndefined();
+});
+
+it.each([
+ ["保存当前角色资产到全局素材中","working"],["把当前流程保存为技能","working"],
+ ["@director#prior 检查节奏","working"],["@director#prior 检查节奏","completed"],["@director#prior 检查节奏","awaiting_review"],
+] as const)("keeps the original yielded continuation for a fresh maintenance request: %s (%s)",async (message,phase)=>{
  const {f,service,id,authored}=await workingIntentFixture(true),entry=service.dependencies.entry;
  const turns:import("@onepix/agent-contracts").CreationTurnV2[]=[];
  const operations=new CreationOperationService({store:entry.sessions.store,clock:f.clock,authorization:{resolve:async()=>undefined},port:{id:"unused",supports_idempotency_lookup:true,submit:async()=>{throw Error("unexpected_media");},lookup:async()=>{throw Error("unexpected_media");}}});
@@ -3541,18 +3591,44 @@ it.each(["保存当前角色资产到全局素材中","把当前流程保存为�
  })})};
  await service.send({schema_version:1,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"a".repeat(26)}`,message:"Explain the current work"});
  const original=(await entry.journal.readHead(id))!.continuation!;expect(original.status).toBe("yielded");expect(turns).toHaveLength(1);
+ let currentState=(await entry.sessions.get(id))!;
+ if(phase==="completed"){
+  await entry.sessions.store.save({...currentState,revision:currentState.revision+1,session:{...currentState.session,
+   phase:"completed",current_stage:"final"}},currentState.revision);
+ }
+ if(phase==="awaiting_review"){
+  await entry.sessions.setPolicy({task_session_id:id,operation_id:"review_policy",expected_revision:currentState.revision,
+   execution_policy:{schema_version:1,mode:"interactive"}});
+  currentState=(await entry.sessions.get(id))!;
+  await entry.sessions.submitReview({task_session_id:id,operation_id:"review_waiting",expected_revision:currentState.revision,
+   stage:currentState.session.current_stage,document_revision:currentState.document.revision,artifacts:[],summary:"Pending review"});
+ }
+ const beforeQuestion=(await entry.sessions.get(id))!;
  const request={schema_version:1 as const,task_session_id:id,expected_revision:(await f.metadata.get(id))!.revision,idempotency_key:`task_session_operation_${"b".repeat(26)}`,message};
  const detail=await service.send(request);
  expect(turns).toHaveLength(2);expect(turns[1]!.current_user_request?.text).toBe(message);
  await service.send(request);expect(turns).toHaveLength(2);
  const current=(await entry.journal.readHead(id))!.continuation!;
- expect(current).toMatchObject({continuation_id:original.continuation_id,model_calls:original.model_calls+1,model_call_limit:original.model_call_limit,tool_calls:original.tool_calls,tool_call_limit:original.tool_call_limit});
+ const addressed=message.startsWith("@");
+ expect(current).toMatchObject({continuation_id:original.continuation_id,model_calls:original.model_calls+(addressed?0:1),model_call_limit:original.model_call_limit,tool_calls:original.tool_calls,tool_call_limit:original.tool_call_limit});
  expect(current.execution_time!.charged_ms).toBeGreaterThanOrEqual(original.execution_time!.charged_ms);expect(current.conversation).toBeUndefined();
  const events=(await entry.journal.page(id,{limit:100})).items;
  expect(events.filter(event=>event.payload.type==="continuation.start")).toHaveLength(1);expect(events.filter(event=>event.payload.type==="conversation.start")).toHaveLength(1);
  expect(events.filter(event=>event.payload.type==="user.message"&&event.payload.text===message)).toHaveLength(1);
  expect(events.some(event=>event.payload.type==="control.notice"&&event.payload.text.includes("original_conversation_continuation_required"))).toBe(false);
  expect(detail.conversation.findLast(event=>event.payload.type==="assistant.reply")?.payload).toMatchObject({message:"Current request received"});
+ if(addressed){
+  expect(await entry.sessions.get(id)).toEqual(beforeQuestion);
+  expect(detail.conversation.filter(row=>row.payload.type==="creation.stage"&&row.payload.label==="Model request started")).toHaveLength(1);
+  expect(events.find(event=>event.payload.type==="conversation.start")?.payload).toMatchObject({binding:{collaboration_followup:true}});
+  if(phase==="working"){
+   await entry.controller.send({task_session_id:id,event_id:"direct-followup",text:message});
+   await entry.controller.continue({task_session_id:id,continuation_id:original.continuation_id,
+     model_call_limit:original.model_call_limit,tool_call_limit:original.tool_call_limit,signal:new AbortController().signal});
+   expect(turns).toHaveLength(3);
+   expect((await entry.journal.readHead(id))?.continuation).toMatchObject({status:"yielded",model_calls:original.model_calls});
+  }
+ }
  expect((await entry.sessions.get(id))!.document).toEqual(authored);expect(f.starts).toEqual([]);
 });
 

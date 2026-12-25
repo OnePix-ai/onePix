@@ -138,6 +138,13 @@ function audioLevels(result: MediaExecutionResult, input: Extract<z.infer<typeof
   const { pcm, samples, sample_rate } = inspectDialogueWav(result.bytes);
   if (sample_rate !== sampleRate || samples !== expectedSamples) throw Error("creation_media_inspection_audio_invalid");
 
+  return measureReviewAudio(pcm);
+}
+
+/** The supplied PCM is a decoded 48 kHz mono interval. Silence means exact zero only. */
+export function measureReviewAudio(pcm: Int16Array) {
+  const samples = pcm.length;
+  if (!samples) throw Error("creation_media_inspection_empty_interval");
   let peak = 0;
   let squareSum = 0;
   let silence = 0;

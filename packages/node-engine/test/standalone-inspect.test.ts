@@ -68,6 +68,20 @@ it("inspects the requested page once and projects the retained planning status",
       ])}});
       expect(JSON.stringify((snapshot.value as {trace:unknown}).trace)).not.toContain("private prompt");
     }
+    const team = ["queued","running","succeeded"].map((status,i)=>({
+      ...rows[2],sequence:4+i,event_id:"task_session_event_"+String(i+4).padStart(26,"0"),
+      payload:{type:"creation.stage",label:"Collaboration progress",review:false,status:i<2?"running":"completed",
+        collaboration:{role:"director",round:1,status,task:"private task",tools:i===0?[]:["work.read"],
+          ...(i===2 && {advice:"private advice",sources:["private evidence"]})}},
+    }));
+    get.mockResolvedValueOnce({task_session_id:task,phase:"running",agent_attempt_ids:[],runs:[],
+      conversation:[user,...rows.slice(0,2),{...rows[2],payload:{...rows[2]!.payload,
+        summary:{operation:"command",tool:"creation.review.delegate",facts:[]}}},...team]});
+    const review=await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    expect(review.value).toMatchObject({conversation:expect.arrayContaining([team[2]]),
+      trace:{tools:1,child_tools:1,model_requests:2,child_model_requests:1,
+        collaborations:[{action_event_id:"call1",reports:[{role:"director",round:1,status:"succeeded"}]}]}});
+    expect(JSON.stringify((review.value as {trace:unknown}).trace)).not.toContain("private");
     expect(settle).not.toHaveBeenCalled();
   } finally {
     await host?.close();

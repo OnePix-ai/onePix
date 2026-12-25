@@ -110,6 +110,7 @@ export interface DesktopCreationEntryDependencies {
   };
   resources?: {
     readonly signal?:AbortSignal;
+    specialistMethod?(access:import("@onepix/application").ResourceAccessContext,signal:AbortSignal,options:{id:string;selections:import("@onepix/domain").TaskSourceSelections;stage:import("@onepix/domain").CreationStage}):Promise<import("@onepix/agent-contracts").CreationAppliedResourceV1|undefined>;
     managedDirectory?(task:TaskSessionV1,signal:AbortSignal,request?:Omit<import("../resources/creation-resource-discovery.js").CreationManagedDiscoveryOptions,"assets"|"assetScopes"|"selections">):Promise<import("@onepix/agent-contracts").CreationManagedResourceDirectory>;
     directory?(scope:import("@onepix/domain").ResourceScope,signal:AbortSignal):Promise<import("@onepix/domain").ResourceCatalogPage>;
     validateBindings?(metadata:TaskSessionV1,from:import("@onepix/domain").CreationDocumentV2,proposed:import("@onepix/domain").CreationDocumentV2,signal:AbortSignal):Promise<void>;
@@ -1385,6 +1386,9 @@ export class DesktopCreationEntry {
       port:{id:"desktop_pipeline",supports_idempotency_lookup:false,submit:async()=>{throw Error("creation_model_accounting_transport_forbidden");},lookup:async()=>({status:"unknown"})},
     });
   }
+  async checkModelCapacity(original:CreationCallOwner,count:number):Promise<void>{
+    await this.callAccountingService(original.task_session_id,original).checkModelCapacity(original.task_session_id,count);
+  }
   async reserveModelCall(input:Parameters<CreationOperationService["reserveModelCall"]>[0], original: CreationCallOwner, budget=original.budget):Promise<void>{
     if(input.task_session_id!==original.task_session_id)throw Error("creation_model_budget_owner_mismatch");
     await this.callAccountingService(input.task_session_id,original,budget).reserveModelCall(input);
@@ -1534,11 +1538,12 @@ export class DesktopCreationEntry {
       operation_id: `cancel_${hash(taskId).slice(0, 40)}`
     });
   }
-  async resume(taskId:TaskId,expectedSessionId?:string):Promise<void>{
-    const owner=this.dependencies.ownership;if(!owner)return this.resumeOwned(taskId,expectedSessionId);
+  async resume(taskId:TaskId,expectedSessionId?:string,publication?:{publicationOnly:string;signal:AbortSignal}):Promise<void>{
+    const signal = publication?.signal ?? new AbortController().signal;
+    signal.throwIfAborted();
+    const owner=this.dependencies.ownership;if(!owner)return this.resumeOwned(taskId,expectedSessionId,signal,publication?.publicationOnly);
     const admission=await this.originalAdmission(taskId);if(!admission)throw Error("creation_original_operation_unavailable");
-    const signal = new AbortController().signal;
-    const resume = (active:AbortSignal)=>owner.withTask(taskId,active,owned=>this.resumeOwned(taskId,expectedSessionId,owned));
+    const resume = (active:AbortSignal)=>owner.withTask(taskId,active,owned=>this.resumeOwned(taskId,expectedSessionId,owned,publication?.publicationOnly));
     return this.dependencies.withSeriesIteration
       ? this.dependencies.withSeriesIteration(admission.task_session_id,signal,resume)
       : owner.withSession(admission.task_session_id,signal,resume);
@@ -1613,10 +1618,15 @@ export class DesktopCreationEntry {
     await this.controller.recover(sessionId, operationId, this.recoveryAdmission());
     return true;
   }
-  private async resumeOwned(taskId: TaskId, expectedSessionId?: string, signal = new AbortController().signal): Promise<void> {
+  private async resumeOwned(taskId: TaskId, expectedSessionId?: string, signal = new AbortController().signal,
+      publicationOnly?:string): Promise<void> {
     const admission = await this.originalAdmission(taskId);
     if (!admission) throw Error("creation_original_operation_unavailable");
     if (expectedSessionId !== undefined && admission.task_session_id !== expectedSessionId) throw Error("admission_owner_mismatch");
+    if (publicationOnly !== undefined && (publicationOnly !== admission.identity_digest ||
+        admission.source.kind !== "direct" || "kind" in admission.request || admission.request.pipeline_id !== "image-to-video")) {
+      throw Error("publication_admission_mismatch");
+    }
     // Join the original yielded execution before requesting the same coordinator run.
     try {
       await this.#completion.get(taskId);
@@ -1648,6 +1658,8 @@ export class DesktopCreationEntry {
         return;
       }
     }
+    // A changed checkpoint must not turn local publication recovery into a kernel resume.
+    if (publicationOnly !== undefined) throw Error("publication_checkpoint_missing");
     if (seriesScriptConfigurationFailure(waiting) && admission.source.kind === "approved_plan") {
       if (await this.resumePreparedPipeline(admission.task_session_id, taskId, signal, async () => {})) return;
       throw Error("series_retained_scripts_unavailable");

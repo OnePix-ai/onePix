@@ -5,6 +5,16 @@ import { freezeResearchAuthorization, researchPreferences } from "../src/setting
 
 const unlimited = { max_operations: null, max_network_requests: null, max_time_ms: null, max_bytes: null };
 
+it("allows anonymous fetch only at public browsing scope and never widens an old grant", () => {
+  const fresh = freezeResearchAuthorization({research:{scope:"browser"}}, ["exa","tavily"])!;
+  expect(fresh.allowed_actions).toContain("web.fetch");
+  const original = {...fresh, allowed_actions:fresh.allowed_actions.filter(item => item !== "web.fetch")};
+  expect(freezeResearchAuthorization({}, ["exa","tavily"], original)).toEqual(original);
+  const fetchOnly: CreationResearchAuthorizationV1 = {...fresh, allowed_actions:["web.fetch"], connectors:[]};
+  expect(freezeResearchAuthorization({}, [], fetchOnly)).toEqual(fetchOnly);
+  expect(freezeResearchAuthorization({research:{scope:"search"}}, ["exa"], fetchOnly)).toBeUndefined();
+});
+
 it("retains public browsing on existing installations without inventing a search connector", () => {
   expect(researchPreferences({})).toEqual({ scope: "browser", budget: unlimited });
   expect(freezeResearchAuthorization({}, [])).toEqual({

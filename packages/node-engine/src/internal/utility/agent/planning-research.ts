@@ -40,7 +40,7 @@ export function planningResearchConnectors(original:CreationResearchAuthorizatio
   settings:Readonly<Record<string,unknown>>, message:string):Connectors {
   if (!original || creationDirection(message).offline) return [];
   const grant = freezeResearchAuthorization(settings, original.connectors, original);
-  if (!grant || !creationResearchActionSchema.options.every(id=>grant.allowed_actions.includes(id))) return [];
+  if (!grant || !creationResearchActionSchema.options.every(id=>id==="web.fetch"||grant.allowed_actions.includes(id))) return [];
   const budget=grant.budget;
   if (budget.max_operations!==null || budget.max_time_ms!==null || budget.max_network_requests!==null ||
       budget.max_bytes!==null || budget.cost_policy?.kind==="bounded") return [];

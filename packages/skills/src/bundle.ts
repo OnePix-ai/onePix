@@ -258,7 +258,7 @@ const manifestSchema = z.object({
   effect_requirements: z.object({
     schema_version: z.literal(1),
     workspace: z.object({ read_operations: z.array(workspaceOperationSchema).max(13), write_operations: z.array(workspaceOperationSchema).max(9), write_scope: z.literal("trial-output").optional() }).strict().optional(),
-    research: z.object({ network: z.object({ kind: z.literal("public_only") }).strict(), actions: z.array(creationResearchActionSchema).min(1).max(14) }).strict().optional(),
+    research: z.object({ network: z.object({ kind: z.literal("public_only") }).strict(), actions: z.array(creationResearchActionSchema).min(1).max(creationResearchActionSchema.options.length) }).strict().optional(),
     media: z.object({ commands: z.array(toolReferenceSchema).min(1).max(2) }).strict().optional(),
   }).strict().optional(),
   execution: executionSchema,

@@ -61,7 +61,7 @@ export interface AgentCommandDefinition<I, O> {
   /** Synchronous owner-contract classification after output validation. Never infer
    * status from arbitrary content; explicit non-success original outcomes stay intact. */
   outcomeStatus?(output:O):AgentCommandReconciliation["status"];
-  readonly sideEffect: "external-cost" | "research" | "local-read" | "local-write" | "none";
+  readonly sideEffect: "auxiliary" | "compute" | "external-cost" | "research" | "local-read" | "local-write" | "none";
   readonly version: ContractVersion;
   /** Read-only, also on recovery. Missing/unreadable receipts alone are not proof of rejection. */
   preflight?(input: I, context: AgentCommandExecutionContext, recovering: boolean): Promise<AgentCommandPreflightRejection | undefined>;
@@ -85,7 +85,7 @@ export interface AgentCommandMetadataV1 {
   readonly description: string;
   readonly id: string;
   readonly idempotency: "keyed" | "safe";
-  readonly side_effect: "external-cost" | "research" | "local-read" | "local-write" | "none";
+  readonly side_effect: "auxiliary" | "compute" | "external-cost" | "research" | "local-read" | "local-write" | "none";
   readonly version: ContractVersion;
 }
 
@@ -365,12 +365,14 @@ function validateDefinition(rawDefinition: RegisteredDefinition): RegisteredDefi
     !(rawDefinition.inputSchema instanceof z.ZodType) ||
     !(rawDefinition.outputSchema instanceof z.ZodType) ||
     !["keyed", "safe"].includes(rawDefinition.idempotency) ||
-    !["external-cost", "research", "local-read", "local-write", "none"].includes(rawDefinition.sideEffect) ||
+    !["auxiliary", "compute", "external-cost", "research", "local-read", "local-write", "none"].includes(rawDefinition.sideEffect) ||
     !["always", "conditional", "never"].includes(rawDefinition.approval) ||
     (rawDefinition.sideEffect === "none" && rawDefinition.approval !== "never") ||
     (rawDefinition.sideEffect === "local-read" && rawDefinition.approval !== "never") ||
     (rawDefinition.sideEffect === "local-write" && rawDefinition.approval !== "conditional") ||
     (rawDefinition.sideEffect === "external-cost" && rawDefinition.approval !== "always") ||
+    ((rawDefinition.sideEffect === "compute" || rawDefinition.sideEffect === "auxiliary") &&
+      (rawDefinition.approval !== "conditional" || rawDefinition.idempotency !== "keyed" || !rawDefinition.lookup || !rawDefinition.reconcile)) ||
     (rawDefinition.sideEffect === "research" && (rawDefinition.approval !== "conditional" || rawDefinition.idempotency !== "keyed" || !rawDefinition.lookup || !rawDefinition.reconcile))
   ) {
     throw new Error("Invalid Agent command definition");

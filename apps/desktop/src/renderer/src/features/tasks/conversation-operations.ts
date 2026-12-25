@@ -6,12 +6,19 @@ interface Operation {
   readonly events: TaskConversationEventV1[];
 }
 
+/** A privacy-filtered child can retain only its stage label. Neither form
+ * can supersede the parent action's dispatch or terminal receipt. */
+export function isCollaborationProgress(payload:TaskConversationEventV1["payload"]) {
+  return payload.type === "creation.stage" && (!!payload.collaboration || payload.label==="Collaboration progress");
+}
+
 /** Only events the host bound to the same original action can replace each other's visible status. */
 export function conversationOperations(events: readonly TaskConversationEventV1[], includeRequests = false) {
   const originals = new Map<string, Operation>();
   const byEvent = new Map<string, Operation>();
   for (const event of [...events].sort((left, right) => left.sequence - right.sequence)) {
     const source = event.creation;
+    if (isCollaborationProgress(event.payload)) continue;
     const request = includeRequests && event.payload.type === "creation.stage" && !event.payload.review
       ? source?.request_event_id : undefined;
     if (!source || (!source.action_event_id && !request) || byEvent.has(event.event_id) ||
@@ -29,6 +36,7 @@ export function conversationOperations(events: readonly TaskConversationEventV1[
 export function currentOperationEvents(events: readonly TaskConversationEventV1[]) {
   const operations = conversationOperations(events);
   return events.filter(event => {
+    if (isCollaborationProgress(event.payload)) return false;
     const operation = operations.get(event.event_id);
     return !operation || operation.current.event_id === event.event_id;
   });

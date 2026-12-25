@@ -194,8 +194,9 @@ it("refuses stale or out-of-scope Continue retry claims without falling back to 
   expect(h.generate).not.toHaveBeenCalled();
 });
 
-it.each(["maintenance", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "planning-observation", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
+it.each(["maintenance", "collaboration", "newer-user", "unknown", "cancelled", "later-failure", "no-progress", "rejected-plan", "planning-failure", "planning-observation", "direct", "review"])("does not auto-plan a saved %s boundary", async kind => {
   let current = ready(initial());
+  if (kind === "collaboration") current.conversation[0] = { ...current.conversation[0]!, payload: { type: "user.message", message: "@director#panel.1 What would you change in the plan?" } };
   if (kind === "maintenance") current.conversation[0] = { ...current.conversation[0]!, payload: { type: "user.message", message: "Save this as a global asset" } };
   if (kind === "newer-user") current.conversation.push({ ...current.conversation[0]!, sequence: 2, event_id: `task_session_event_${"c".repeat(26)}`, payload: { type: "user.message", message: "Which formats are available?" } });
   if (kind === "unknown") current.creation!.recoverable_status = { code: "model_result_unknown", label: "Model result unknown" };

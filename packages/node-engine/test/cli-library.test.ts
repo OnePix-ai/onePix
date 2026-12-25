@@ -143,6 +143,19 @@ it("imports a source to the selected knowledge collection, reads its section and
   await run("knowledge-collection-save", { ...request, expected_revision: 0, ...operation("stale_after_desktop") }, 3);
 }, 180_000);
 
+it("discovers the creative roles in the shared skill catalog and reads their exact active revisions", async () => {
+  for (const [query,id] of [["导演","film-directing"],["摄影","cinematography"],["编剧","screenwriting"]] as const) {
+    const { page } = await run("skill-list", { query });
+    const { descriptor } = await run("skill-get", { id });
+    expect(page.items).toContainEqual(expect.objectContaining({ ref: descriptor.ref }));
+    expect(descriptor).toMatchObject({ system_protected:true, status:{ effective_ref:descriptor.ref } });
+    const { page:content } = await run("skill-read", { ref:descriptor.ref });
+    const body=JSON.parse(content.text);
+    expect(body.manifest.id).toBe(id);
+    expect(body.markdown).toContain(query);
+  }
+},90_000);
+
 it("round trips a portable skill through the same library and refuses an unrelated destination", async () => {
   const path = join(home, "指导.skill");
   const bytes = await writeSkillArchive("---\nname: library-guide\ndescription: A guide\n---\nUse clear text.", []);
@@ -225,3 +238,13 @@ it("keeps the exact version returned by asset-list on a conversation draft acros
   expect(draft.creation_assets).toEqual(assets);
   expect((await invoke("inspect", identity)).creation_assets).toEqual(assets);
 }, 120_000);
+
+it("searches verified material descriptions by meaning through the same asset-list filter as the desktop", async () => {
+  const params = { ...asset("f"), name: "Clip notes", description: "雨夜的城市街道", text: "Not searched inside the source" };
+  const { version } = await run("asset-create", params);
+  const filter = { query: "rainy street", kind: "document" };
+  expect((await run("asset-list", { filter })).items).toEqual([]);
+  const result = await run("asset-list", { filter:{ ...filter, match: "semantic" } });
+  expect(result.items).toContainEqual(expect.objectContaining({version, match:expect.objectContaining({terms:expect.arrayContaining(["街道"])})}));
+  expect((await run("asset-list",{filter:{...filter,match:"semantic",query:"searched"}})).items).toEqual([]);
+},90_000);

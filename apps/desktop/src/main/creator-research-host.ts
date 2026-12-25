@@ -1,4 +1,5 @@
 import { creatorResearchActionTimeoutMs } from "../shared/creator-research-limits.js";
+import { fetchCreatorPage } from "./creator-web-fetch.js";
 import { CreatorPageActionError } from "./creator-browser-scripts.js";
 import { creationResearchGrantSchema, type CreationResearchOutcomeV1 } from "@onepix/agent-contracts";
 import { webSearchRequestSchema } from "@onepix/research";
@@ -43,8 +44,8 @@ export interface CreatorResearchHostOptions {
 }
 // A replacement Utility bridge can look up an action while its original Main
 // host is still publishing the receipt. Share this fence across bridge hosts.
-const pendingSearchPublications=new Set<string>();
-const searchPublicationKey=(store:FileCreationResearchStore,operationId:string)=>JSON.stringify([store.root,operationId]);
+const pendingWebPublications=new Set<string>();
+const webPublicationKey=(store:FileCreationResearchStore,operationId:string)=>JSON.stringify([store.root,operationId]);
 
 /** One durable research action owner, independent of the media generation route. */
 export class CreatorResearchHost {
@@ -55,20 +56,20 @@ export class CreatorResearchHost {
   const owner=await this.options.authority.resolve(raw,"lookup");
   const {store,browser,clock}=this.options;
   const result=await store.lookup(owner.grant_id,owner.operation_id);
-  const tool=owner.request.command.id,download=tool==="browser.download",search=tool==="web.search";
-  if(result?.status!=="unknown"||!search&&!download&&tool!=="browser.open")return result;
+  const tool=owner.request.command.id,download=tool==="browser.download",web=tool==="web.search"||tool==="web.fetch";
+  if(result?.status!=="unknown"||!web&&!download&&tool!=="browser.open")return result;
   const reservation=(await store.get(owner.grant_id))?.operations.find(item=>item.operation_id===owner.operation_id);
   // An exact expired read can be reported unavailable after its local execution
   // ends. Lookup preserves its original reservation, usage and any receipts.
   if(!reservation||reservation.status!=="reserved"||clock.now().getTime()<Date.parse(reservation.deadline))return result;
-  const closed=search?!pendingSearchPublications.has(searchPublicationKey(store,owner.operation_id)):download?browser.originalDownloadIsClosed?.(owner.grant_id,owner.operation_id):browser.originalOpenIsClosed?.(owner.grant_id,owner.operation_id);
+  const closed=web?!pendingWebPublications.has(webPublicationKey(store,owner.operation_id)):download?browser.originalDownloadIsClosed?.(owner.grant_id,owner.operation_id):browser.originalOpenIsClosed?.(owner.grant_id,owner.operation_id);
   if(closed!==true)return result;
   if(reservation.tool_id!==tool||reservation.action_id!==owner.action_event_id||reservation.input_digest!==owner.input_digest)throw Error("research_receipt_conflict");
-  if(search){
+  if(web){
    // A receipt may have been published while lookup was reading the reservation.
    const latest=await store.lookup(owner.grant_id,owner.operation_id);
    if(latest?.status!=="unknown")return latest??result;
-   return {status:"failed" as const,output:{reason:"research_search_result_unavailable"}};
+   return {status:"failed" as const,output:{reason:tool==="web.fetch"?"research_fetch_result_unavailable":"research_search_result_unavailable"}};
   }
   if(download){
    const destination=await store.getImportDestination(owner.grant_id,owner.operation_id);
@@ -110,15 +111,15 @@ export class CreatorResearchHost {
   // Navigation can include the same-page human login handoff. These are action
   // limits, clipped by the original task's cumulative remaining time in reserve.
   const timeout=creatorResearchActionTimeoutMs(action.tool_id);
-  const search=action.tool_id==="web.search";
-  let pendingSearchKey:string|undefined;
+  const search=action.tool_id==="web.search",fetch=action.tool_id==="web.fetch",web=search||fetch;
+  let pendingWebKey:string|undefined;
   try{
    const reserved=await store.reserve(grant,action,async()=>{
     await revalidate();
     // Only the original reservation calls this hook, under the grant lease.
-    if(search){
-     pendingSearchKey=searchPublicationKey(store,action.operation_id);
-     pendingSearchPublications.add(pendingSearchKey);
+    if(web){
+     pendingWebKey=webPublicationKey(store,action.operation_id);
+     pendingWebPublications.add(pendingWebKey);
     }
    },timeout,budgetLimit);
    if(!reserved.created)return await store.lookup(grant.id,action.operation_id)??{status:"unknown",output:{reason:"original_research_reply_unavailable"}};
@@ -134,6 +135,7 @@ export class CreatorResearchHost {
     this.#physicalEffects++;
     const effect=Promise.resolve().then(()=>search
      ?this.options.search.searchPinned(grant.connectors,webSearchRequestSchema.parse(owner.request.input),controller.signal,consume)
+     :fetch?fetchCreatorPage(owner.request.input,controller.signal,consume)
      :this.options.browser.perform({owner:originalOwner,grant_id:grant.id,signal:controller.signal,deadline:reserved.reservation.deadline,consume,markDispatched:()=>{controller.signal.throwIfAborted();dispatched=true;},revalidate:async()=>{controller.signal.throwIfAborted();await revalidate();}}));
     // A timed-out caller does not make its underlying effect cease to exist.
     // Keep the bounded slot until that promise actually settles.
@@ -146,7 +148,9 @@ export class CreatorResearchHost {
    }catch(error){
     // A settled search error produces no usable evidence. The original network
     // and unknown provider cost remain charged by the reservation.
-    if(search&&!controller.signal.aborted&&error instanceof ExternalSearchError){
+    if(fetch&&!controller.signal.aborted){
+     outcome={status:"failed",output:{reason:"research_fetch_failed"}};
+    }else if(search&&!controller.signal.aborted&&error instanceof ExternalSearchError){
      outcome={status:"failed",output:{reason:`research_search_${error.code}`}};
     }else{
      const closedRead=action.tool_id==="browser.open"&&error instanceof ClosedResearchOpenError;
@@ -164,7 +168,7 @@ export class CreatorResearchHost {
    try{return await store.finish(grant.id,action.operation_id,outcome);}
    catch(error){const receipt=await store.lookup(grant.id,action.operation_id);if(receipt&&receipt.status!=="unknown")return receipt;throw error;}
   }finally{
-   if(pendingSearchKey)pendingSearchPublications.delete(pendingSearchKey);
+   if(pendingWebKey)pendingWebPublications.delete(pendingWebKey);
   }
  }
 }

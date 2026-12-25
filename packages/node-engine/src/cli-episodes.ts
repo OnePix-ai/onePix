@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { CreationCliRequest, CreationCliStatus } from "@onepix/agent-execution";
 import { canonicalCreationValue, imageToVideoInputSchema } from "@onepix/application";
 import {
@@ -16,6 +17,7 @@ type Issue = {code:string; path?:readonly (string|number)[]; detail?:string} & P
 type Observation = {
   status:CreationCliStatus; next_action:string; task_session_id?:string;
   execution_owner?:"busy"|"free"|"unknown";
+  recovery_scope?:"publication_only";
 };
 type ShotProgress = Observation & {
   lookup?:{schema_version:1;task_id:string};
@@ -35,6 +37,7 @@ export interface DirectEpisodePorts {
   check(child:Request, signal:AbortSignal):Promise<readonly Issue[]>;
   existing(child:Request):Promise<false|"same"|"conflict">;
   observe(id:string, signal:AbortSignal, project:string, inputDigest:string):Promise<Observation|undefined>;
+  recoverPublication?(id:string, session:string, scope:{project_id:string; snapshot_id:string; input_digest:string}, signal:AbortSignal):Promise<void>;
   dispatch(child:Request, snapshot:string, signal:AbortSignal):Promise<void>;
 }
 
@@ -81,9 +84,9 @@ export function createDirectEpisodes(ports:DirectEpisodePorts) {
     const shots:Row[] = [];
     const inputs = new Map<string,Request>();
     const estimate = () => shots.filter(row => row.state === "generate").length;
-    function finish(admission?:EpisodeAdmission, concurrency = 1, previous = false) {
+    function finish(admission?:EpisodeAdmission, policy?:EpisodeManifest, prior?:EpisodeAdmission) {
       const ready = !!admission;
-      return {admission, inputs, concurrency, previous, result:{
+      return {admission, inputs, policy, prior, result:{
         status: ready ? "ready" as const : "failed" as const,
         value:{schema_version:1,task_id:batch_id,pipeline_id:input.pipeline_id,pipeline_version:input.pipeline_version,
           ready, issues, shots, estimated_new_video_calls:estimate(), estimated_planning_calls:0,
@@ -108,7 +111,7 @@ export function createDirectEpisodes(ports:DirectEpisodePorts) {
       } else issues.push({code:"UNSUPPORTED_PIPELINE"});
       return finish();
     }
-    const {preflight_digest:_, ...manifest} = parsed.data;
+    const {preflight_digest:approved, replay_batch_id, ...manifest} = parsed.data;
     const ordered = validateScope(manifest,pipeline.data);
     if (!ordered) { issues.push({code:"INVALID_EPISODE_SCOPE_OR_DEPENDENCY"}); return finish(); }
     if (!project_id || workspace.output_policy !== "project" || request.task_session_id || request.creation_authorization ||
@@ -118,6 +121,10 @@ export function createDirectEpisodes(ports:DirectEpisodePorts) {
     }
     const request_digest = hash({batch_id,workspace,pipeline_id:pipeline.data,manifest});
     const prior = await ports.store.getEpisodes(batch_id);
+    if (replay_batch_id !== undefined) {
+      if (replay_batch_id !== batch_id || !prior) conflict("IDENTITY_CONFLICT");
+      if (prior?.preflight_digest !== approved) conflict("REVISION_CONFLICT");
+    }
     if (prior && prior.request_digest !== request_digest) conflict("IDENTITY_CONFLICT");
     const snapshot_id = ports.snapshotId();
     if (prior && prior.snapshot_id !== snapshot_id) conflict("REVISION_CONFLICT");
@@ -184,7 +191,7 @@ export function createDirectEpisodes(ports:DirectEpisodePorts) {
       schema_version:1, kind:"direct-episodes", batch_id,project_id,pipeline_id:pipeline.data,series_id:manifest.series_id,
       request_digest,preflight_digest,snapshot_id,shots:bindings,
     };
-    return finish(admission,manifest.concurrency,!!prior);
+    return finish(admission,manifest,prior);
   }
 
   async function observe(row:Binding, project:string, signal:AbortSignal):Promise<ShotProgress> {
@@ -234,7 +241,7 @@ export function createDirectEpisodes(ports:DirectEpisodePorts) {
         const previous = byKey.get(key(dependency));
         const state = previous && await read(previous);
         if (state?.status !== "completed") return {...current,next_action:"status",reason:"dependency_incomplete",
-          lookup:state?.lookup ?? lookup};
+          lookup:state?.lookup ?? lookup,preflight_digest:batch.preflight_digest};
       }
       return {...current,reason:"original_request_required",lookup,preflight_digest:batch.preflight_digest};
     };
@@ -258,34 +265,92 @@ export function createDirectEpisodes(ports:DirectEpisodePorts) {
       ...(status === "completed" ? {next_action:"compose"} : nextShotAction(shots)), automatic_retry:false}};
   }
 
-  async function start(request:Request, signal:AbortSignal) {
-    const {admission,inputs,result,concurrency,previous} = await prepare(request,signal);
-    if (!admission) return result;
+  async function start(request:Request, owned:AbortSignal, observer?:AbortSignal) {
+    // Losing the CLI caller stops future scheduling, not work already admitted.
+    const signal = observer ? AbortSignal.any([owned,observer]) : owned;
+    const {admission,inputs,result,policy,prior} = await prepare(request,signal);
+    if (!admission || !policy) return result;
     if (request.input.input.preflight_digest !== admission.preflight_digest) conflict("REVISION_CONFLICT");
-    if (!previous) await ports.store.saveEpisodes(admission,signal);
+    if (!prior) await ports.store.saveEpisodes(admission,signal);
+    const {project_id,snapshot_id} = admission;
+    const byKey = new Map(admission.shots.map(row => [key(row),row]));
     const complete = new Set<string>();
     const failed = new Set<string>();
-    const pending = [];
+    const pending:Binding[] = [];
+    const live = new Map<string, Binding>();
+    const eligible = new Set((prior ?? admission).shots.filter(row => row.action === "generate").map(row => row.task_id));
+    const recovered = new Set<string>();
+    const attempted = new Set<string>();
+    const checkSnapshot = () => {
+      if (ports.snapshotId() !== admission.snapshot_id) conflict("REVISION_CONFLICT");
+    };
+    const update = async (row: Binding, active:AbortSignal) => {
+      let observed = await observe(row,project_id,active);
+      if (policy.recover_publications && ports.recoverPublication && eligible.has(row.task_id) &&
+          !recovered.has(row.task_id) && row.input_digest && observed.task_session_id &&
+          observed.status === "failed" && observed.next_action === "resume" &&
+          observed.execution_owner === "free" && observed.recovery_scope === "publication_only") {
+        checkSnapshot();
+        recovered.add(row.task_id);
+        try {
+          await ports.recoverPublication(row.task_id,observed.task_session_id,
+            {project_id,snapshot_id,input_digest:row.input_digest},active);
+        } catch {
+          // Recovery is local-only. Re-read the original before unblocking any dependent.
+          active.throwIfAborted();
+        }
+        observed = await observe(row,project_id,active);
+      }
+      if (observed.status === "completed") complete.add(key(row));
+      if (observed.status === "pending" && observed.next_action === "wait" && observed.execution_owner === "busy") {
+        live.set(key(row),row);
+      } else live.delete(key(row));
+    };
     for (const row of admission.shots) {
       if (row.action === "generate" && inputs.has(row.task_id)) pending.push(row);
-      else if ((await observe(row,admission.project_id,signal)).status === "completed") complete.add(key(row));
+      else await update(row,signal);
     }
-    const attempted = new Set<string>();
+    let waitRemaining = policy.follow_dependencies_ms ?? 0;
     while (true) {
-      const wave = pending.filter(row => !attempted.has(row.task_id) && row.depends_on.every(dep => complete.has(key(dep)))).slice(0,concurrency);
-      if (!wave.length) break;
       signal.throwIfAborted();
-      if (ports.snapshotId() !== admission.snapshot_id) conflict("REVISION_CONFLICT");
-      await Promise.all(wave.map(async row => {
+      const remaining = pending.filter(row => !attempted.has(row.task_id));
+      const wave = remaining.filter(row => row.depends_on.every(dep => complete.has(key(dep))));
+      if (!wave.length) {
+        const watching = new Set(remaining.flatMap(row => row.depends_on.map(key)).filter(id => live.has(id)));
+        if (!watching.size || !waitRemaining) break;
+        const delay = Math.min(waitRemaining, 5_000);
+        waitRemaining -= delay;
+        await sleep(delay,undefined,{signal});
+        checkSnapshot();
+        for (const id of watching) await update(live.get(id)!,signal);
+        continue;
+      }
+      // Programmatic DSH calls: no model loop, credentials or media leave the original owner.
+      const {runIndependentWork} = await import("@onepix/dsh-integration");
+      await runIndependentWork(wave.map(row => async (active:AbortSignal) => {
+        checkSnapshot();
         attempted.add(row.task_id);
+        const child = inputs.get(row.task_id)!;
+        for (const dependency of row.depends_on) {
+          const parent = byKey.get(key(dependency));
+          if (!parent || (await observe(parent,project_id,active)).status !== "completed") return;
+        }
+        const priorChild = await ports.existing(child);
+        active.throwIfAborted();
+        checkSnapshot();
+        if (priorChild === "conflict") {
+          failed.add(row.task_id);
+          return;
+        }
         try {
-          await ports.dispatch(inputs.get(row.task_id)!,admission.snapshot_id,signal);
-          if ((await observe(row,admission.project_id,signal)).status === "completed") complete.add(key(row));
+          // The shot may have been claimed in another client during the wait.
+          if (!priorChild) await ports.dispatch(child,snapshot_id,owned);
         } catch {
-          signal.throwIfAborted();
+          active.throwIfAborted();
           failed.add(row.task_id);
         }
-      }));
+        await update(row,active);
+      }),policy.concurrency,signal);
     }
     return report(admission,signal,failed);
   }

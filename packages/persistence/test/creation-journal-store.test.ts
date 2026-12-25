@@ -18,6 +18,39 @@ const event = (sequence: number, payload: unknown, id = `event:${sequence}`) => 
 const message = (sequence: number, text = "hello", id?: string) => event(sequence, { type: "user.message", text }, id);
 const path = (root: string, sequence: number) => join(root, ns, recordFileName(`${task}:event:${sequence}`));
 const headPath = (root: string) => join(root, ns, recordFileName(`${task}:head`));
+it("checks collaboration transitions, model reservations and original delegation on every guarded replay", async () => {
+  const lane = {continuation_id:"run:1"};
+  const action = {...lane,action_event_id:"event:3",operation_id:"op:1"};
+  const progress = (index:number,status:string) => event(index,{type:"collaboration.progress",...action,
+    progress:{role:"director",round:1,status,task:"Check pacing",tools:[]}});
+  async function begin(id:string) {
+    const f = await setup();
+    await f.store.append(event(0,{type:"continuation.start",...lane,model_call_limit:2,tool_call_limit:1}),null);
+    await f.store.append(event(1,{type:"model.request",...lane,resource_catalog:catalogFixture(),applied_resources:[]}),1);
+    await f.store.append(event(2,{type:"model.decision",...lane,request_event_id:"event:1",decision:{schema_version:2,type:"command",
+      assistant_message:"Review",tool:{id,version:"1.0.0"},input:{roles:["director"]}}}),2);
+    await f.store.append(event(3,{type:"action.intent",...lane,decision_event_id:"event:2",operation_id:action.operation_id}),3);
+    return f;
+  }
+  const invalid = {code:"journal_transition_invalid"};
+  const other = await begin("assets.query");
+  await expect(other.store.append(progress(4,"queued"),4)).rejects.toMatchObject(invalid);
+  const {root,store} = await begin("creation.review.delegate");
+  await expect(store.append(progress(4,"running"),4)).rejects.toMatchObject(invalid);
+  await store.append(progress(4,"queued"),4);
+  for (const status of ["queued","running","succeeded"]) await expect(store.append(progress(5,status),5)).rejects.toMatchObject(invalid);
+  await store.append(event(5,{type:"auxiliary.model.reserve",...action,call:{auxiliary_task_id:`task_${"b".repeat(26)}`,
+    evaluation_operation_id:"resource_operation_fixture",call_id:"review_0",authorization_digest:"a".repeat(64),
+    model_digest:"b".repeat(64),request_digest:"c".repeat(64)}}),5);
+  await store.append(progress(6,"running"),6);
+  await expect(store.append(progress(7,"running"),7)).rejects.toMatchObject(invalid);
+  const reopened = new FileCreationJournalStore(root);
+  await reopened.append(progress(7,"interrupted"),7);
+  await expect(reopened.append(progress(8,"succeeded"),8)).rejects.toMatchObject(invalid);
+  await reopened.append(event(8,{type:"action.observation",...action,status:"failed",output:{}}),8);
+  await expect(reopened.append(progress(9,"queued"),9)).rejects.toMatchObject(invalid);
+  expect((await reopened.readHead(task))?.continuation).toMatchObject({model_calls:2,tool_calls:1});
+});
 it("requires the latest original user before admitting a planning observation and retains its binding on replay",async()=>{
  const {root,store}=await setup();
  const payload={type:"planning.observation",operation_id:"failed-plan",agent_session_id:`agt_${"a".repeat(32)}`,user_message_event_id:"event:0",code:"invalid_model_output",retryable:true,diagnostic:{schema_version:1,stage:"plan_validation",reason:"model_output_schema_mismatch"}};

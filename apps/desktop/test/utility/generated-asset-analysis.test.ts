@@ -27,6 +27,19 @@ it.each(["storyboard","asset-version-adoption"] as const)("verifies selected %s 
 });
 
 import {creationAssetAnalysisCommandSchema} from "@onepix/application";
+it("admits only distinct video candidates for a video comparison and still permits reference images",()=>{
+ const video=(id:string)=>artifactRefSchema.parse({schema_version:1,task_id:"task_take",id:`art_${id.repeat(26)}`,kind:"video",digest:digest(id)});
+ const artifact=video("a"),take={role:"candidate",purpose:"performance",artifact:video("b")};
+ const request={schema_version:2,mode:"video",artifact,comparisons:[take]};
+ expect(creationAssetAnalysisCommandSchema.safeParse(request).success).toBe(true);
+ for(const input of [
+  {...request,mode:"vision"},
+  {...request,comparisons:[{...take,role:"reference"}]},
+  {...request,comparisons:[{...take,artifact}]},
+  {...request,comparisons:[take,{...take,artifact:{...video("c"),digest:take.artifact.digest}}]},
+ ])expect(creationAssetAnalysisCommandSchema.safeParse(input).success).toBe(false);
+ expect(creationAssetAnalysisCommandSchema.safeParse({...request,comparisons:[take,{...take,role:"reference",artifact:{...video("c"),kind:"image"}}]}).success).toBe(true);
+});
 it("rejects comparisons for document or transcription instead of silently dropping them",()=>{
  const artifact=artifactRefSchema.parse({schema_version:1,task_id:`task_${"a".repeat(26)}`,id:`art_${"a".repeat(26)}`,kind:"image",digest:digest("source")}),comparisons=[{role:"reference",purpose:"identity",artifact}];
  expect(creationAssetAnalysisCommandSchema.safeParse({schema_version:2,mode:"document",document:json({document:"original"}),import_operation_id:digest("import"),question:"Read",comparisons}).success).toBe(false);

@@ -75,8 +75,13 @@ function ScopedManifest({
   draft: { mode, drafts, files }, edit,
 }: Props & { draft: Draft; edit: Edit }) {
   const { t } = useI18n();
-  const [review, setReview] = useState<{ result: ProductionManifestResult; preparedAt?: number; renewed?: boolean }>();
+  const [review, setReview] = useState<{ result: ProductionManifestResult; preparedAt?: number; preparedId?: string; renewed?: boolean }>();
   const result = review?.result;
+  const batches = new Map<string,string>();
+  if (result?.task_id && result.preflight_digest) batches.set(result.task_id,result.preflight_digest);
+  for (const shot of result?.shots ?? []) {
+    if (shot.batch_id && shot.preflight_digest) batches.set(shot.batch_id,shot.preflight_digest);
+  }
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [submitted, setSubmitted] = useState(false);
@@ -149,18 +154,19 @@ function ScopedManifest({
       // reads a report or while preflight is still running. Refresh at most
       // once, before any start, and always return for explicit confirmation.
       const expired = review?.preparedAt !== undefined && stale(review.preparedAt);
-      let checked = await preflight(!expired && start && result?.ready && result.task_id && review?.preparedAt !== undefined
-        ? { task_id: result.task_id, report: result, preparedAt: review.preparedAt } : undefined);
+      let checked = await preflight(!expired && start && result?.ready && review?.preparedId && review.preparedAt !== undefined
+        ? { task_id: review.preparedId, report: result, preparedAt: review.preparedAt } : undefined);
       const renewed = expired || stale(checked.preparedAt);
       if (renewed && !expired) checked = await preflight();
       const { check, report, preparedAt } = checked;
-      setReview({ result: report, preparedAt, renewed });
+      setReview({ result: report, preparedAt, preparedId: check.task_id, renewed });
       if (!start || renewed || !report.ready) return;
       const request = productionManifestRequestSchema.parse({
         ...check, action: "start",
         input: check.pipeline_id === "creation.compose" ? check.input : { ...check.input, preflight_digest: report.preflight_digest },
       });
       setSubmitted(true);
+      task_id = report.task_id ?? task_id;
       onStart?.();
       setReview({ result: await submit(request) });
     } catch (reason) {
@@ -204,6 +210,10 @@ function ScopedManifest({
     {review?.renewed && result?.ready && <p role="status">{t("manifest.renewed")}</p>}
     {result && <div className="manifest-report" aria-live="polite">
       <strong>{result.status} {result.task_id}</strong>
+      {Array.from(batches, ([id, digest]) => <details key={id}>
+        <summary>preflight_digest · {id}</summary>
+        <code>{digest}</code>
+      </details>)}
       {result.render_frames !== undefined && <p>{t("manifest.frames", { frames: result.render_frames })}</p>}
       {result.estimated_new_video_calls !== undefined && <p>{t("manifest.calls", { count: result.estimated_new_video_calls })}
         {result.estimated_cost?.kind === "unknown" && t("manifest.costUnknown")}</p>}

@@ -1,3 +1,4 @@
+import {materialMatcher} from "./semantic-match.js";
 import {z} from "zod";
 import {assetEntrySchema,assetVersionManifestSchema,resourceScopeSchema,sameResourceScope,type AssetVersionManifestV1,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {canonicalCreationValue} from "../creation/canonical-value.js";
@@ -25,8 +26,19 @@ export async function selectMaterialPage(scope:ResourceScope,catalogRevision:num
  if(parsed.some(row=>!sameResourceScope(row.version.scope,scope)))throw Error("material_scope_mismatch");
  if(new Set(parsed.map(row=>row.version.asset_id)).size!==parsed.length)throw Error("material_catalog_ambiguous");
  const query=input.query.normalize("NFKC").trim().toLowerCase();
- const selected=parsed.filter(row=>(input.kind==="all"||row.kind===input.kind)&&(input.source==="all"||row.source===input.source)&&`${row.name}\n${row.description}`.normalize("NFKC").toLowerCase().includes(query)).sort((a,b)=>(b.updated_at?Date.parse(b.updated_at):0)-(a.updated_at?Date.parse(a.updated_at):0)||(a.version.asset_id<b.version.asset_id?-1:a.version.asset_id>b.version.asset_id?1:0));
- const query_digest=await hash(new TextEncoder().encode(canonicalCreationValue({scope,query:input.query,kind:input.kind,source:input.source,page_size:input.page_size,versions:selected.map(row=>row.version)}))),offset=input.cursor?.offset??0;
+ const search=input.match==="semantic"&&query?materialMatcher(query):undefined;
+ const selected:MaterialRowV1[]=[];
+ for(const {match:_prior,...row} of parsed) {
+  if(input.kind!=="all"&&row.kind!==input.kind||input.source!=="all"&&row.source!==input.source)continue;
+  if(search){
+   const match=search(row);
+   if(match)selected.push({...row,match});
+  }else if(`${row.name}\n${row.description}`.normalize("NFKC").toLowerCase().includes(query))selected.push(row);
+ }
+ selected.sort((a,b)=>(b.match?.score??0)-(a.match?.score??0)||
+   (b.updated_at?Date.parse(b.updated_at):0)-(a.updated_at?Date.parse(a.updated_at):0)||
+   (a.version.asset_id<b.version.asset_id?-1:a.version.asset_id>b.version.asset_id?1:0));
+ const query_digest=await hash(new TextEncoder().encode(canonicalCreationValue({scope,query:input.query,match:input.match??"literal",kind:input.kind,source:input.source,page_size:input.page_size,versions:selected.map(row=>row.version)}))),offset=input.cursor?.offset??0;
  if(input.cursor&&(input.cursor.catalog_revision!==catalogRevision||input.cursor.query_digest!==query_digest||offset>=selected.length))throw new ResourceOwnerError("cursor_invalid","material_cursor_stale");
  const items=selected.slice(offset,offset+input.page_size),next=offset+items.length;
  return materialPageSchema.parse({kind:"page",scope,catalog_revision:catalogRevision,offset,items,total_count:selected.length,...(next<selected.length?{next_cursor:{catalog_revision:catalogRevision,query_digest,offset:next}}:{})});

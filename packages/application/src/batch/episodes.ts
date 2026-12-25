@@ -30,6 +30,12 @@ const manifest = <T extends z.ZodType>(video:T) => z.object({
   max_new_video_calls: z.number().int().min(0).max(512),
   concurrency: z.number().int().min(1).max(4).default(1),
   allow_partial: z.boolean().default(false),
+  follow_dependencies_ms: z.number().int().positive().max(3_600_000).optional()
+    .describe("Extra time to follow prerequisites with a live owner before dispatching their authorized dependents."),
+  recover_publications: z.boolean().optional()
+    .describe("Verify and register a retained video produced by this batch. Never starts a replacement generation."),
+  replay_batch_id: taskIdSchema.optional()
+    .describe("Resume an existing batch only. Requires its original manifest, workspace and preflight digest."),
   preflight_digest: sha256Schema.optional(),
 }).strict();
 

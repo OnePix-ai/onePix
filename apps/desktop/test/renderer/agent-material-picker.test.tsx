@@ -88,6 +88,39 @@ it("selects exact global, current and other project materials in one draft, appl
   expect(h.changed).toHaveBeenLastCalledWith([globalRef,current]);
 });
 
+it("explains semantic matches and keeps only exact versions in the draft and local selection", async () => {
+  const h = host([], input => {
+    const action = input.action.action;
+    if (input.target.project_id !== id("b") || action.kind !== "list" ||
+        action.filter.match !== "semantic" || action.filter.query !== "flock") return catalogSettings(input);
+    return {kind:"settings",value:{kind:"material",value:{
+      kind:"page", scope:other.scope, catalog_revision:2, offset:0, total_count:1,
+      items:[{...rows[2],match:{score:0.79,terms:["birds","wings"]}}],
+    }}};
+  });
+  fireEvent.click(screen.getByRole("button",{name:"Reference materials"}));
+  const picker=within(screen.getByRole("dialog"));
+  await picker.findByRole("checkbox",{name:/Birds/});
+  const toggle=picker.getByRole("checkbox",{name:"Semantic search"});
+  expect(toggle).toHaveProperty("checked",false);
+  fireEvent.change(picker.getByRole("combobox",{name:"Scope"}),{target:{value:id("b")}});
+  fireEvent.change(picker.getByRole("searchbox"),{target:{value:"flock"}});
+  await picker.findByText("No matching materials.");
+  fireEvent.click(toggle);
+  const match=await picker.findByText("Matched birds · wings");
+  expect(match.title).toBe("Matched birds · wings");
+  expect(picker.queryByText(/79%/)).toBeNull();
+  expect(picker.getByText("Ranked by relevance within each scope")).toBeDefined();
+  fireEvent.click(picker.getByRole("checkbox",{name:/Birds/}));
+  fireEvent.change(picker.getByRole("combobox",{name:"Scope"}),{target:{value:"selected"}});
+  expect(picker.queryByRole("checkbox",{name:"Semantic search"})).toBeNull();
+  expect(picker.queryByText(/Matched birds/)).toBeNull();
+  fireEvent.click(picker.getByRole("button",{name:"Clear search"}));
+  expect(await picker.findByRole("checkbox",{name:/Birds/})).toHaveProperty("checked",true);
+  fireEvent.click(picker.getByRole("button",{name:"Close"}));
+  expect(h.changed).toHaveBeenCalledExactlyOnceWith([other]);
+});
+
 it("keeps saved missing references removable and discards pending changes when the composer locks", async () => {
   const missing = ref({kind:"project",project_id:id("d")},"removed");
   const h = host([missing]);

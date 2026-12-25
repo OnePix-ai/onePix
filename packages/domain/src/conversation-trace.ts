@@ -1,11 +1,14 @@
-import type { TaskConversationEventV1 } from "./task-session.js";
+import type { TaskConversationEventV1, TaskSessionOutcome, TaskSessionPhase } from "./task-session.js";
 import type { TaskResourceUsageV1 } from "./task-resource-usage.js";
+import { collaborationIndex, collaborationReceiptSchema, effectiveCollaborationStatus } from "./collaboration-progress.js";
 
 type Event = TaskConversationEventV1;
 type Page = {
   readonly task_session_id: string;
   readonly conversation: readonly Event[];
   readonly conversation_next_cursor?: number | undefined;
+  readonly phase?: TaskSessionPhase | undefined;
+  readonly last_outcome?: TaskSessionOutcome | undefined;
 };
 
 const labels = new Set([
@@ -13,7 +16,7 @@ const labels = new Set([
   "Model request started", "Model request failed", "Model result unknown", "Model request retried",
   "Model response received", "Context compaction started", "Context compaction completed", "Context compaction failed",
   "Creation continued", "Creation cancelled", "Creation paused", "Creation failed", "Creation finished",
-  "Review submitted", "Automatic recovery paused after no progress",
+  "Review submitted", "Collaboration progress", "Automatic recovery paused after no progress",
   "Creation paused: repeated successful operations made no work progress",
   "Creation paused: original operation requires attention",
 ]);
@@ -30,6 +33,7 @@ function receipt(event: Event, turn: number, requestNumber: number | undefined) 
   switch (payload.type) {
     case "creation.stage":
       return {...base, type:payload.type, status:payload.status,
+        ...(payload.collaboration && {collaboration:collaborationReceiptSchema.parse(payload.collaboration)}),
         ...(labels.has(payload.label) && {label:payload.label}), ...(payload.summary && {summary:payload.summary})};
     case "process.activity":
       return {...base, type:payload.type, kind:payload.kind, status:payload.status, item_count:payload.item_count};
@@ -63,6 +67,9 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
     timestamp:string; turn:number; attachments:number}[] = [];
   const userTurns = new Map<string,number>();
   const requests = new Map<string,{turn:number;number:number}>();
+  const childRequests = new Map<string,number>();
+  const childTools = new Set<string>();
+  const stages: Event[] = [];
   let requestNumber: number | undefined;
   let turns = 0, model_requests = 0, activities = 0, measured = 0, tokens = 0;
   let context: {input_tokens:number; input_budget_tokens:number; source:"declared"|"fallback"} | undefined;
@@ -72,6 +79,7 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
     seen.add(event.event_id);
     first ??= event.sequence;
     const {payload,creation,event_id,sequence,timestamp} = event;
+    if (payload.type === "creation.stage") stages.push(event);
     if (payload.type === "user.message") {
       turns++;
       requestNumber = undefined;
@@ -89,7 +97,19 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
       if (creation?.request_event_id) requests.set(creation.request_event_id,{turn:turns,number:requestNumber});
     }
     const owner = creation?.request_event_id ? requests.get(creation.request_event_id) : undefined;
-    const row = receipt(event,owner?.turn ?? turns,creation?.request_event_id ? owner?.number : requestNumber);
+    let number = creation?.request_event_id ? owner?.number : requestNumber;
+    if (payload.type === "creation.stage" && payload.collaboration && creation?.action_event_id) {
+      const progress = payload.collaboration;
+      const role = [creation.action_event_id,creation.stage,creation.document_revision,progress.role];
+      const key = JSON.stringify([...role,progress.round]);
+      if (progress.status === "running" && !childRequests.has(key)) childRequests.set(key,++model_requests);
+      // Peer review consumes the first round's reads without executing them again.
+      if (progress.round === 1) {
+        for (const tool of progress.tools) childTools.add(JSON.stringify([...role,tool]));
+      }
+      number = childRequests.get(key);
+    }
+    const row = receipt(event,owner?.turn ?? turns,number);
     if (!row) continue;
     events.push(row);
     if (row.type === "process.activity") activities++;
@@ -106,13 +126,25 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
     const budget = row.summary?.context_budget;
     if (budget) context = {input_tokens:input,...budget};
   }
+  const collaborations = [...collaborationIndex(stages).panels.values()].map(panel=>{
+    const {action_event_id,stage,document_revision} = panel.first.creation!;
+    const active = page.conversation_next_cursor !== undefined || page.phase === undefined ||
+      page.phase === "running" || page.phase === "planning";
+    const live = active && (!panel.parentStatus || panel.parentStatus === "running");
+    const cancelled = panel.parentStatus === "cancelled" || (!active && page.last_outcome === "cancelled");
+    return {action_event_id,stage,document_revision,reports:panel.reports.map(progress=>({
+      ...collaborationReceiptSchema.parse(progress),
+      status:effectiveCollaborationStatus(progress.status,live,cancelled),
+    }))};
+  });
   return {
     task_session_id:page.task_session_id,
     partial:page.conversation_next_cursor !== undefined || (first ?? 0) > 0,
     turns, steps:actions.size + activities + model_requests, tools:actions.size, model_requests,
+    child_model_requests:childRequests.size, child_tools:childTools.size,
     ...(measured && Number.isSafeInteger(tokens) ? {estimated_input_tokens:tokens, measured_requests:measured} : {}),
     ...(context ? {context} : {}),
     ...(selectedRun && {selected_run:selectedRun}),
-    events, boundaries,
+    events, boundaries, collaborations,
   };
 }

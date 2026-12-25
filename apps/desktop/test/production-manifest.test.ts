@@ -19,6 +19,20 @@ const episode = {
 const request = (value: unknown) => ipcContract[ipcChannels.productionManifest].request.parse(value);
 
 describe("controlled production manifest bridge", () => {
+  it("keeps a separate prepared IPC identity while directing an explicit replay to its original batch",async()=>{
+    const input={...episode,follow_dependencies_ms:30_000,recover_publications:true,
+      replay_batch_id:"task_original",preflight_digest:"a".repeat(64)};
+    const execute=vi.fn().mockResolvedValue({status:"completed",value:{shots:[]}});
+    const service=createDesktopManifestService(async()=>({execute,close:async()=>{}}));
+    for(const action of ["preflight","start"]) {
+      const result=await service(request({...cuts,action,pipeline_id:"short-drama",input}));
+      expect(result.task_id).toBe("task_original");
+      expect(execute.mock.calls.at(-1)?.[0]).toMatchObject({command:action,input:{task_id:"task_original",input:{input}}});
+    }
+    for(const follow_dependencies_ms of [0,-1,0.5,3_600_001]) {
+      expect(()=>request({...cuts,pipeline_id:"short-drama",input:{...input,follow_dependencies_ms}})).toThrow();
+    }
+  });
   it("passes the original batch lookup for unsent shots without exposing the authorized request", async () => {
     const next={next_action:"replay_batch",lookup:{schema_version:1,task_id}};
     const value={...next,automatic_retry:false,shots:[{

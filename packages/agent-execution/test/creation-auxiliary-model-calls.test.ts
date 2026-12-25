@@ -37,6 +37,37 @@ async function setup(limit=3) {
   const options={journal,sessions,clock,digests:{digest:async(value:unknown)=>hash(value)},authorize};
   return {root,sessions,journal,state,request,append,options,calls:new CreationAuxiliaryModelCalls(options)};
 }
+it("reserves a single working follow-up call under a verified host decision without charging synthetic parent turns",async()=>{
+  const f=await setup(2), lane={continuation_id:"original",conversation_id:"followup"};
+  await f.append({type:"action.observation",continuation_id:"original",action_event_id:"event:3",operation_id:"creator-action",status:"succeeded",output:{}});
+  await f.append({type:"assistant.response",continuation_id:"original",decision_event_id:"event:2",text:"Completed",verified_previews:[]});
+  const start=(index:number)=>({type:"conversation.start",...lane,binding:{collaboration_followup:true,
+    message_event_id:"event:"+index,message_sequence:index,message_digest:hash("message"),state_revision:f.state.revision,
+    work_digest:hash(f.state.document),scope_digest:hash("global"),review_digest:hash(null),policy_digest:hash("policy"),
+    model_digest:hash("model"),phase:"working"}});
+  await f.append({type:"user.message",text:"Normal message"});
+  await expect(f.append(start(6))).rejects.toThrow();
+  await f.append({type:"user.message",text:"@director#earlier Explain"});
+  await f.append(start(7));
+  const host={...lane,host_decision:true};
+  const request={type:"model.request",...host,resource_catalog:catalogFixture(),applied_resources:[]};
+  await expect(f.append({...request,host_decision:undefined})).rejects.toThrow();
+  await f.append(request);
+  const decide=(tool:string)=>({type:"model.decision",...host,request_event_id:"event:9",
+    decision:{schema_version:2,type:"command",assistant_message:"Follow up",tool:{id:tool,version:"1.0.0"},
+      input:{roles:["director"],question:"Explain",reply_to:"earlier"}}});
+  await expect(f.append(decide("resources.skill.mutate"))).rejects.toThrow();
+  await f.append(decide("creation.review.delegate"));
+  await f.append({type:"action.intent",...lane,decision_event_id:"event:10",operation_id:"followup"});
+  const action={...lane,action_event_id:"event:11",operation_id:"followup"};
+  await f.calls.reserve({...f.request,...action},new AbortController().signal);
+  await f.append({type:"action.observation",...action,status:"succeeded",output:{}});
+  await f.append({type:"assistant.response",...lane,decision_event_id:"event:10",text:"Follow up",verified_previews:[]});
+  await f.append(request);
+  await f.append({type:"model.decision",...host,request_event_id:"event:15",decision:{schema_version:2,type:"reply",
+    assistant_message:"Answer",rolling_summary:"",planning_intent:"none"}});
+  expect((await f.journal.readHead(id))?.continuation).toMatchObject({model_calls:2,tool_calls:2});
+});
 it("debits original shared calls once across concurrency and restart without refreshing the allowance",async()=>{
   const f=await setup(3),signal=new AbortController().signal;
   const receipts=await Promise.all([f.calls.reserve(f.request,signal),f.calls.reserve(f.request,signal)]);

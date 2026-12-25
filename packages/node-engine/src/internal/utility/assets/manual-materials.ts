@@ -21,7 +21,7 @@ export class NativeManualMaterialService {
   const original=publication.operation_id.startsWith("material_publication_")?await this.options.store.operation(publication.operation_id.replace("material_publication_","material_operation_")):undefined;
   const entry=manifest.content.kind==="media"?manifest.entries.find(e=>manifest.content.kind==="media"&&e.id===manifest.content.entry_id):undefined;
   const catalog=await this.catalog.list(version.scope),tasks=new Set<string>();for(const row of catalog.entries.filter(r=>r.version.asset_id===version.asset_id))for(const edge of await this.references.forVersion(row.version))if(edge.relation!=="publication"&&edge.from.task_id)tasks.add(edge.from.task_id);
-  return{version,name:manifest.name,description:manifest.metadata?.description??"",kind:manifest.content.kind==="subject"?"subject":entry!.metadata.kind as MaterialRowV1["kind"],source:await this.origin(version),reference_count:tasks.size,updated_at:original?.created_at??null};
+  return{version,name:manifest.name,description:manifest.metadata?.description??"",...(manifest.metadata?.tags?.length?{tags:manifest.metadata.tags}:{}),kind:manifest.content.kind==="subject"?"subject":entry!.metadata.kind as MaterialRowV1["kind"],source:await this.origin(version),reference_count:tasks.size,updated_at:original?.created_at??null};
  }
  private async origin(version:AssetVersionRefV1):Promise<MaterialRowV1["source"]>{
   let current=version;for(let depth=0;depth<2048;depth++){

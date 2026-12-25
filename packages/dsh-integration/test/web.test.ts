@@ -1,8 +1,22 @@
 import { expect, it, vi } from "vitest";
-import { searchWeb } from "../src/web.js";
+import { fetchWeb, searchWeb } from "../src/web.js";
 
 const request = { query: "park", maxResults: 1 };
 const result = { provider_id: "b", query: "park", results: [{ canonical_url: "https://example.org/", title: "Park", snippet: "city park" }] };
+
+it("dispatches only the pinned public fetch provider, forwards cancellation and rejects substituted URLs", async () => {
+  vi.stubEnv("DSH_WEB_FETCH_PROVIDER", "ambient");
+  try {
+    const signal = new AbortController().signal;
+    const page = { url: "https://example.org/", statusCode: 200, body: { kind: "text" as const, content: "Hello" }, truncated: false };
+    const send = vi.fn(async () => page);
+    expect(await fetchWeb(page.url, send, signal)).toEqual(page);
+    expect(send).toHaveBeenCalledWith(signal);
+    await expect(fetchWeb(page.url, send, AbortSignal.abort())).rejects.toThrow();
+    expect(send).toHaveBeenCalledOnce();
+    await expect(fetchWeb("https://example.net/", send, signal)).rejects.toThrow("web_evidence_mismatch");
+  } finally { vi.unstubAllEnvs(); }
+});
 
 it("respects the pinned provider over ambient defaults, preserves evidence and forwards cancellation", async () => {
   vi.stubEnv("DSH_WEB_SEARCH_PROVIDER", "a");

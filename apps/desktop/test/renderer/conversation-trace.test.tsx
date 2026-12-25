@@ -23,6 +23,39 @@ function trace(conversation:TaskConversationEventV1[]) {
 }
 afterEach(cleanup);
 
+it("separates concurrent collaboration histories by role without putting private advice into the trace",async()=>{
+  const rows=[model(0),...(["director","editor","director"] as const).map((role,i)=>({
+    ...model(i+1),creation:{...model(i+1).creation!,action_event_id:"panel.1"},
+    payload:{type:"creation.stage" as const,status:i===2?"completed" as const:"running" as const,review:false,
+      label:"Collaboration progress",collaboration:{role,round:1 as const,status:i===2?"succeeded" as const:"running" as const,
+        task:"Private prompt",tools:["read_brief"],...(i===2?{elapsed_ms:1500,input_tokens:50,output_tokens:10,advice:"Private answer"}:{})}},
+  }))];
+  render(<ConversationTraceButton trace={trace(rows)} host={undefined}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Trace"}));
+  const view=within(screen.getByRole("dialog"));
+  const chart=view.getByRole("group",{name:"Timeline"});
+  expect(chart.querySelector("[data-agent=director]")?.getAttribute("y")).not.toBe(chart.querySelector("[data-agent=editor]")?.getAttribute("y"));
+  fireEvent.change(view.getByRole("combobox",{name:"Agent"}),{target:{value:"director"}});
+  const list=view.getByRole("region",{name:"Event ledger"});
+  expect(list.querySelectorAll(".trace-row")).toHaveLength(2);
+  expect(list.textContent).toContain("Director");
+  expect(list.textContent).not.toContain("Editor");
+  expect(view.getByRole("region",{name:"Record details"}).textContent).toContain("1,500 ms");
+  expect(view.getByRole("region",{name:"Record details"}).textContent).toContain("read_brief");
+  expect(view.queryByText(/Private/)).toBeNull();
+  fireEvent.click(view.getByRole("button",{name:"Copy trace"}));
+  const copied=await navigator.clipboard.readText();
+  expect(copied).toContain("director");
+  expect(copied).not.toContain("editor");
+  expect(copied).not.toContain("Private");
+  fireEvent.change(view.getByRole("combobox",{name:"Agent"}),{target:{value:"all"}});
+  expect(within(chart).getByText("Director")).toBeDefined();
+  expect(within(chart).getByText("Editor")).toBeDefined();
+  fireEvent.change(view.getByRole("combobox",{name:"Agent"}),{target:{value:"main"}});
+  expect(list.querySelectorAll(".trace-row")).toHaveLength(1);
+  expect(list.textContent).not.toContain("Director");
+});
+
 it("distinguishes an in-flight process receipt from a measured outcome without assuming a duration",()=>{
   const pending={...model(0),payload:{type:"process.activity" as const,kind:"planning" as const,
     status:"running" as const,item_count:1}};
