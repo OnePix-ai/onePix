@@ -12,7 +12,7 @@
 
 ## Make a short drama in chat
 
-1. **Choose models.** In **Settings → Models**, add a provider and verify a planning model. Save defaults under **Global model settings**. Configure image, video and speech models as needed. Providers may charge for verification and generation.
+1. **Choose models.** In **Settings → Model providers**, add a provider and verify a planning model. Save defaults under **Global model settings**. Configure image, video and speech models as needed. Providers may charge for verification and generation.
 2. **Start a task.** Select **New task** and choose a project. Use **+** in the composer to attach media, context, knowledge, skills or a style. To dictate a draft, click the microphone. The first use downloads SenseVoice, which transcribes your recording locally.
 3. **Describe the scene.** Paste this brief into **Quick Create**.
 

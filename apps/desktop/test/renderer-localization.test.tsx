@@ -266,7 +266,7 @@ describe("Renderer task localization", () => {
     expect(screen.getByRole("searchbox", { name: "搜索任务" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "设置" }));
-    expect(await screen.findByRole("heading", { name: "服务商" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "模型服务商" })).toBeDefined();
     expect(screen.getByRole("combobox", { name: "界面语言" })).toBeDefined();
     expect(within(main).queryByRole("heading", { name: "更新" })).toBeNull();
     expect(await screen.findByText("尚未配置服务商。")).toBeDefined();

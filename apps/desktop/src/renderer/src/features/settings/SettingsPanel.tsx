@@ -35,7 +35,7 @@ export function SettingsPanel({
   const content = useRef<HTMLDivElement>(null);
   const sections = [
     {id:"general", label:t("conversation.groups"), icon:Settings2},
-    {id:"models", label:t("conversation.models"), icon:Boxes},
+    {id:"models", label:t("providers.profileHeading"), icon:Boxes},
     {id:"plugins", label:t("conversation.plugins"), icon:SlidersHorizontal},
     {id:"presets", label:t("conversation.presets"), icon:Bot},
     {id:"taskLimits", label:t("settings.task.heading"), icon:ListChecks},

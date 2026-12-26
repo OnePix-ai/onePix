@@ -1863,7 +1863,7 @@ describe("Standard Quick Create", () => {
     expect(await activePanel().findByRole("heading", { name: "Quick Create" })).toBeDefined();
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(await activePanel().findByRole("heading", { name: "Providers" }))
+    expect(await activePanel().findByRole("heading", { name: "Model providers" }))
       .toBeDefined();
     expect(activePanel().queryByRole("heading", { name: "Cache" })).toBeNull();
     expect(activePanel().queryByRole("heading", { name: "History" })).toBeNull();
@@ -3335,7 +3335,7 @@ describe("Standard Quick Create", () => {
     });
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(await screen.findByRole("heading", { name: "Providers" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "Model providers" })).toBeDefined();
     expect(harness.capabilityCatalog).toHaveBeenCalledTimes(2);
     workbench.unmount();
   });
@@ -3448,7 +3448,7 @@ describe("Standard Quick Create", () => {
 
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
 
-    expect(await screen.findByRole("heading", { name: "Providers" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "Model providers" })).toBeDefined();
     expect(workbench.harness.cancel).not.toHaveBeenCalled();
     expect(workbench.harness.subscriptions[0]?.dispose).toHaveBeenCalledTimes(1);
     expect(screen.getByRole("button", { name: "New task" }))
@@ -3481,7 +3481,7 @@ describe("Standard Quick Create", () => {
     expect(screen.queryByText("Late completion")).toBeNull();
     expect(screen.getByText("Cancelled")).toBeDefined();
     await userEvent.click(screen.getByRole("button", { name: "Settings" }));
-    expect(await screen.findByRole("heading", { name: "Providers" })).toBeDefined();
+    expect(await screen.findByRole("heading", { name: "Model providers" })).toBeDefined();
     workbench.unmount();
   });
 

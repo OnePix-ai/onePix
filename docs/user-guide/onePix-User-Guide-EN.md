@@ -33,7 +33,7 @@ To update an existing installation, go to **Settings → About onePix → Update
 
 ## Set up models and a workspace
 
-1. Open **Settings → Models** from the sidebar. Under **Providers**, click **Add provider**, choose the type, enter an alias and any required address or model ID, then click **Create provider**.
+1. Open **Settings → Model providers** from the sidebar. Click **Add provider**, choose the type, enter an alias and any required address or model ID, then click **Create provider**.
 2. Enter the credentials on the provider card. Click **Save Provider**, then **Test** or **Validate**. Refresh models or voices when offered and make sure the provider is enabled.
 3. Choose defaults under **Global model settings** and click **Save global settings**. The first selection of an Agent planning model runs a small capability check, which the provider may bill.
 
@@ -56,7 +56,7 @@ Open **Settings** and find **CLI Skill** under **About onePix** on the right. Cl
 
 The desktop installer includes `onepix-cli`, which runs the local onePix CLI. The app running from source provides `onepix-cli-dev`, which runs the CLI built from that checkout. The Agent needs local shell access and Node.js on the same computer and under the same user account as onePix. A cloud-hosted Agent needs a way to run its commands on that computer. You can close the onePix window during production.
 
-Configure and verify models under **Settings → Models**, then save defaults under **Global model settings**. An Agent task can use those defaults or specify its own model. onePix reads the saved credentials locally. Enter provider keys in Settings. If the Skill flags a missing or unclear choice, finish the setup in Settings or in the relevant project or task workspace.
+Configure and verify models under **Settings → Model providers**, then save defaults under **Global model settings**. An Agent task can use those defaults or specify its own model. onePix reads the saved credentials locally. Enter provider keys in Settings. If the Skill flags a missing or unclear choice, finish the setup in Settings or in the relevant project or task workspace.
 
 Ask your Agent to use the Skill and provide the project, authorized source files, and delivery requirements. You can ask it to return the task ID and final video path. The task appears under its project. Global tasks appear under **Other**. If the desktop app is already open, click **Refresh projects and tasks** beside the **Projects** heading in the sidebar, then find the task by title.
 
