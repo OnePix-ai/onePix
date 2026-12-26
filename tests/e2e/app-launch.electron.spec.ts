@@ -197,7 +197,7 @@ async function expectSecureLaunch(
     .locator('meta[http-equiv="Content-Security-Policy"]')
     .getAttribute("content");
   expect(effectiveMetaPolicy).toBe(
-    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-project: onepix-resource:; media-src 'self' onepix-media: onepix-project:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: onepix-media: onepix-project: onepix-resource:; media-src 'self' onepix-media: onepix-project: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
   );
   expect(effectiveMetaPolicy).not.toContain("'unsafe-inline'");
   const routedAppUrl = page.url();
@@ -363,6 +363,45 @@ async function expectContainedWorkbench(page: Page): Promise<void> {
   expect(geometry.scrollWidth).toBeLessThanOrEqual(geometry.viewportWidth);
   expect(geometry.textLength).toBeGreaterThan(50);
 }
+
+test("pastes local files and drops clipboard blobs into the isolated composer without inserting paths", async ({page}, testInfo) => {
+  const files = ["outline.md", "对白.txt"].map(name => testInfo.outputPath(name));
+  await Promise.all(files.map(path => writeFile(path, "Scene 1 — courtyard")));
+  const editor = page.locator("#new-agent-task-message");
+  await expect(editor).toHaveAttribute("contenteditable", "true", {timeout: 25000});
+  await editor.fill("Keep my draft");
+  await page.evaluate(() => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.hidden = true;
+    input.id = "attachment-fixtures";
+    document.body.append(input);
+  });
+  const picker = page.locator("#attachment-fixtures");
+  await picker.setInputFiles(files);
+  await editor.evaluate(element => {
+    const data = new DataTransfer();
+    for (const file of Array.from(document.querySelector<HTMLInputElement>("#attachment-fixtures")!.files!)) {
+      data.items.add(file);
+    }
+    element.dispatchEvent(new ClipboardEvent("paste", {bubbles:true, cancelable:true, clipboardData:data}));
+  });
+  const chips = page.locator('.agent-composer-attachment[data-kind="file"]');
+  await expect(chips).toHaveText(["outline.md", "对白.txt"]);
+  await chips.first().locator(".composer-file-open").click();
+  await expect(page.locator("dialog.composer-file-preview pre")).toHaveText("Scene 1 — courtyard");
+  await page.keyboard.press("Escape");
+  await editor.evaluate(element => {
+    const data = new DataTransfer();
+    data.items.add(new File(["Cut to bridge"], "cuts.md", {type:"text/markdown"}));
+    element.dispatchEvent(new DragEvent("drop", {bubbles:true, cancelable:true, dataTransfer:data}));
+  });
+  await expect(chips).toHaveText(["outline.md", "对白.txt", "cuts.md"]);
+  await chips.nth(1).locator("button.icon-button").click();
+  await expect(chips).toHaveText(["outline.md", "cuts.md"]);
+  await expect(editor).toHaveText("Keep my draft");
+});
 
 test("renders a protected semantic style through Main, Utility, and the preview protocol", async ({ electronApp, page }) => {
   test.setTimeout(120_000);

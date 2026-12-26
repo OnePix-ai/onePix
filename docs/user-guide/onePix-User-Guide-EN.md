@@ -68,6 +68,10 @@ Open **New task** and describe the purpose, audience, output and details to pres
 
 Use **+** for materials, context, knowledge, skills or render styles. You can also preview files on the right and choose **Reference in current task**. Click the microphone to dictate an editable draft. The first use downloads SenseVoice for local transcription. Manage voice input, auto review and session search under **Settings → Built-in plugins**.
 
+In a new task or an existing conversation, select multiple files and drag them into the input, or copy the files and press **⌘V** (**Ctrl+V** on Windows or Linux). For example, add a script, reference image and recording together. Pasting a path as text inserts plain text. Check the attachments before sending. Use **×** to remove one and keep the original file.
+
+onePix references workspace files and folders and privately imports selected external files. For an outside folder, select the individual files you need. A task can include up to 16 file references. onePix extracts text from PDFs and DOCX files locally. If a scan has no selectable text, export it as text first.
+
 | **What to request in your brief** | **What happens after you submit** | **When to use it** |
 | --- | --- | --- |
 | Plan, then execute | Review the plan scope, inputs, models, and available cost details. Choose Revise to change it, or Approve generation to execute within the approved scope. | You want to confirm the scope before production. |

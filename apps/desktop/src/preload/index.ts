@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from "electron";
+import { contextBridge, ipcRenderer, webUtils } from "electron";
 
 import { createOnePixApi } from "./api.js";
 import { createElectronIpcRendererPort } from "./ipc-renderer-port.js";
@@ -13,4 +13,4 @@ if (process.platform === "darwin") {
   else document.addEventListener("readystatechange", markDesktop, { once: true });
 }
 
-contextBridge.exposeInMainWorld("onePix", createOnePixApi(electronIpcPort));
+contextBridge.exposeInMainWorld("onePix", createOnePixApi(electronIpcPort, file => webUtils.getPathForFile(file)));

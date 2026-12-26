@@ -180,6 +180,7 @@ export const ipcChannels = {
   projectFilePreview: "project-files:preview",
   projectFileReference: "project-files:reference",
   projectFileCreationReference: "project-files:creation-reference",
+  projectAttachmentCapture: "project-files:attachment-capture",
   projectMessageImageImport: "project-files:message-image-import",
   projectMessageImagePreview: "project-files:message-image-preview",
   workspaceGrantGet: "workspace-grant:get",
@@ -1229,6 +1230,26 @@ const coreIpcContract = {
     response: responseSchema(projectResourceValueSchema),
   },
   [ipcChannels.projectFileCreationReference]: {request:projectFileCreationReferenceRequestSchema,response:responseSchema(taskAgentFileReferenceSchema)},
+  [ipcChannels.projectAttachmentCapture]: {
+    request: z.object({
+      scope: workspaceFileScopeSchema,
+      task_session_id: taskSessionIdSchema.optional(),
+      source: z.discriminatedUnion("kind", [
+        // Only the isolated preload resolves the path of a user-provided File.
+        z.object({kind:z.literal("local"),absolute_path:z.string().min(1).max(32768).refine(p=>!p.includes("\0"))}).strict(),
+        z.object({
+          kind:z.literal("clipboard"),
+          name:z.string().min(1).max(255).refine(name=>!name.startsWith(".") && !/[/\\:\u0000-\u001f\u007f]/u.test(name)),
+          bytes:z.instanceof(Uint8Array).refine(b=>b.byteLength>0 && b.byteLength<=16*1024*1024),
+        }).strict(),
+      ]),
+    }).strict(),
+    response: responseSchema(z.discriminatedUnion("status", [
+      z.object({status:z.literal("ready"),reference:taskAgentFileReferenceSchema}).strict(),
+      z.object({status:z.literal("rejected"),reason:z.enum(["attachment_unsupported","attachment_too_large",
+        "attachment_external_directory","attachment_document_failed","attachment_unreadable"])}).strict(),
+    ])),
+  },
   [ipcChannels.projectMessageImageImport]: {
     request: z.object({task_session_id:taskSessionIdSchema,media_type:taskMessageImageTypeSchema,base64:z.string().min(4).max(12*1024*1024),display_name:z.string().min(1).max(255).optional()}).strict(),
     response: responseSchema(taskAgentFileReferenceSchema),

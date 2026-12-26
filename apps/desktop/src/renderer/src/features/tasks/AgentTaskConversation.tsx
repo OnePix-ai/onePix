@@ -1,5 +1,6 @@
+import { useTransferredFiles } from "./useTransferredFiles.js";
 import type { CapturedVideoFrame } from "../media/VideoPlayer.js";
-import { DraftImageTray, SentMessageImages, pasteMessageImages, uploadMessageImages, makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.js";
+import { DraftImageTray, SentMessageImages, uploadMessageImages, makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.js";
 import { automaticPlanningClaim, type AutomaticPlanningClaim } from "./automatic-plan-handoff.js";
 import { PermissionChoice } from "../settings/ConversationPreferences.js";
 import { useTaskHistory } from "./TaskHistory.js";
@@ -257,7 +258,17 @@ export function AgentTaskConversation({
         detail.phase === "running" && !waitingForCurrentReview ||
         !stoppedUnknownModel && turns.at(-1)?.activities.some(({ status }) => status === "running") === true));
   const composerBusy = savingComposition || operation !== undefined || active || detail.phase === "awaiting_approval";
-  const settingsBusy = composerBusy || detail.phase === "running";
+  const transferLocked = composerBusy || detail.phase === "running";
+  const transfers = useTransferredFiles({
+    project:api.project, session:detail.task_session_id,
+    scope:detail.project_id ? {kind:"project",project_id:detail.project_id} : {kind:"global"},
+    images:imageDrafts, references:resolvedComposition?.file_references ?? [],
+    locked:importingContext || !utilityReady || (composerBusy && !conversationOnly),
+    addImages:images=>{pendingIntent.current=undefined;setImageDrafts(current=>[...current,...images]);},
+    save:resolvedComposition && !conversationOnly && !transferLocked ?
+      next=>persistComposition({...resolvedComposition,file_references:next}) : undefined,
+  });
+  const settingsBusy = transferLocked || transfers.importing;
   const pinnedModels = active || detail.phase === "running" || detail.phase === "awaiting_approval";
   const lastInactiveCatalog = useRef<{
     taskSessionId: TaskSessionDetailViewV1["task_session_id"];
@@ -283,7 +294,7 @@ export function AgentTaskConversation({
   const canSubmit = !conversationOnly && detail.creation_intent_blocked === undefined && (pendingIntent.current!==undefined || taskConfiguration.ready) && resolvedComposition !== undefined && (!detail.creation || validCreationIntentOptions(intent.value)) && !composerBusy && selectedSkillsValid &&
     currentAvailability !== undefined && areAgentModelSelectionsValid(currentAvailability, modelOverrides);
   const showLocalEdit = detail.creation_local_edit_available && effectiveComposition?.file_references?.some(ref=>ref.kind==="video");
-  const canEditLocal = showLocalEdit && detail.creation && !composerBusy && utilityReady && !imageDrafts.length &&
+  const canEditLocal = !transfers.blocked && !importingContext && showLocalEdit && detail.creation && !composerBusy && utilityReady && !imageDrafts.length &&
     taskConfiguration.ready && selectedSkillsValid && currentAvailability !== undefined &&
     areAgentModelSelectionsValid(currentAvailability, modelOverrides) && pendingIntent.current === undefined;
   const canSendConversationOnly = conversationOnly && utilityReady && !savingComposition && operation === undefined;
@@ -333,7 +344,7 @@ export function AgentTaskConversation({
     onLocate:sequence=>{followLatest.current=false; void earlier.load(sequence);}});
   const incompatibleQuote = history.references.length>0 && (addressed || conversationOnly ||
     (canRecover || canContinueAdopted) && isConversationRecoveryRequest(message));
-  const canStart = !incompatibleQuote && hasMessage && (addressed ? canFollowUp :
+  const canStart = !transfers.blocked && !importingContext && !incompatibleQuote && hasMessage && (addressed ? canFollowUp :
     canSendConversationOnly || canSubmit || !conversationOnly && !imageDrafts.length && (canRecover || canContinueAdopted) && isConversationRecoveryRequest(message));
   const invoke = (
     nextOperation: Exclude<TaskSessionOperation, "loading">,
@@ -374,7 +385,7 @@ export function AgentTaskConversation({
   fileReceiver.current={composition:resolvedComposition,persist:persistComposition};
   useEffect(()=>{
     if(!onFileReferenceTargetChange)return;
-    if(composerBusy||!utilityReady||!api.project?.captureFileForCreation||!fileReceiver.current.composition){onFileReferenceTargetChange(undefined);return;}
+    if(settingsBusy||!utilityReady||!api.project?.captureFileForCreation||!fileReceiver.current.composition){onFileReferenceTargetChange(undefined);return;}
     let active=true;
     const scope=detail.project_id?{kind:"project" as const,project_id:detail.project_id}:{kind:"global" as const};
     onFileReferenceTargetChange({kind:"creation",taskSessionId:detail.task_session_id,scope,async receive(reference){
@@ -386,7 +397,7 @@ export function AgentTaskConversation({
       if(!await fileReceiver.current.persist(next))throw Error("agent_file_reference_not_saved");
     }});
     return ()=>{active=false;onFileReferenceTargetChange(undefined);};
-  },[api.project,composerBusy,detail.project_id,detail.task_session_id,onFileReferenceTargetChange,utilityReady,resolvedComposition!==undefined]);
+  },[api.project,settingsBusy,detail.project_id,detail.task_session_id,onFileReferenceTargetChange,utilityReady,resolvedComposition!==undefined]);
 
   const persistRecoveryMessage = async (request: RecoveryMessage): Promise<boolean> => {
     // Recording is independent of a follow-up business recovery installed by
@@ -398,7 +409,7 @@ export function AgentTaskConversation({
   };
   const send = async (text = message.trim(), fromComposer = true, localEdit = false): Promise<void> => {
     if (localEdit && !canEditLocal) return;
-    if (fromComposer && incompatibleQuote) return;
+    if (fromComposer && (incompatibleQuote || transfers.blocked || importingContext)) return;
     const references = fromComposer && history.references.length ? {history_references:history.references} : {};
     const draftImages=fromComposer?imageDrafts:[];
     const clearSentDraft = () => {
@@ -837,7 +848,7 @@ export function AgentTaskConversation({
           disabled={composerBusy && !canRecover && !canContinueAdopted && !canSendConversationOnly}
           id="task-session-message"
           onChange={changeDraft}
-          onPaste={event=>{if((!composerBusy||canSendConversationOnly)&&api.project?.importMessageImage)pasteMessageImages(event,files=>{pendingIntent.current=undefined;setImageDrafts(values=>[...values,...files].slice(0,8));});}}
+          onFiles={transfers.onFiles}
           canSend={canStart}
           actionLabel={actionLabel}
           running={active && !canContinueAdopted}
@@ -865,7 +876,8 @@ export function AgentTaskConversation({
             </>}
           </>}
           attachments={<>
-            <AgentComposerAttachments items={[...attachments.items,...materialItems]} disabled={settingsBusy || importingContext}
+            {transfers.status}
+            <AgentComposerAttachments previewFiles={transfers.previewFiles} items={[...attachments.items,...materialItems]} disabled={settingsBusy || importingContext}
               onRemove={ids => {
                 if (materialItems.some(item => ids.includes(item.id))) {
                   updateMaterials(intent.value.materials.filter(ref => !ids.includes(creationAssetReferenceKey(ref))));

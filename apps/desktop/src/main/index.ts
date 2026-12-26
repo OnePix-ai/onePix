@@ -553,6 +553,7 @@ async function bootstrap(): Promise<void> {
     projects,
   });
   const projectFiles = new ProjectFileService({
+    documentRuntimeRoot: cliPaths.documentRuntimeRoot,
     nativeSource,globalRootIdentity,
     agentDocuments: {
       deleteIfOwned: (ownership) =>

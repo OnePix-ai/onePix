@@ -73,7 +73,7 @@ export function useTaskSourceAttachments(
 
     return [
       ...(files ?? []).map(({ id, display_name: label, kind }): AgentComposerAttachment => ({
-        id, label, kind: "file", isDirectory: kind === "directory", removeLabel: t("agent.files.remove", { name: label }),
+        id, label, kind: "file", fileKind: kind, isDirectory: kind === "directory", removeLabel: t("agent.files.remove", { name: label }),
       })),
       ...selected.knowledge.map(ref => resourceAttachment(ref, attachments.has(sourceIdentity(ref)) ? "context" : "knowledge")),
       ...selected.skills.map(ref => resourceAttachment(ref, "skill")),

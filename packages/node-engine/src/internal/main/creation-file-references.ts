@@ -11,18 +11,57 @@ import type {ProjectFileService} from "./project-file-service.js";
 import type {WorkspaceAuthority} from "./workspace-authority.js";
 import {verifyCreationFileMaterialization} from "../utility/task-session/creation-file-references.js";
 
+const attachmentErrors = ["attachment_unsupported", "attachment_external_directory", "attachment_document_failed", "attachment_too_large", "attachment_unreadable"] as const;
+export function attachmentErrorCode(error: unknown) {
+  return attachmentErrors.find(value => error instanceof Error && error.message === value) ?? "attachment_unreadable";
+}
+
 const captureRequest=z.object({scope:workspaceFileScopeSchema,node_id:z.string().regex(/^project_node_[a-z0-9]{26}$/u).nullable(),task_session_id:taskSessionIdSchema.optional()}).strict();
+const localRequest = captureRequest.omit({node_id:true}).extend({absolute_path:z.string().min(1).max(32768)}).strict();
 const same=(a:unknown,b:unknown)=>canonicalCreationValue(a)===canonicalCreationValue(b);
 type AccessCapture=Pick<CreationFileCapture,"root_identity"|"root_revision"|"relative_path"|"task_session_id"|"retained_resource">&{reference:Pick<TaskAgentFileReference,"scope">};
 /** Native custody owner for explicit human file selections in durable conversations. */
 export class NativeCreationFileReferences {
  readonly store:FileCreationFileReferenceStore;
- constructor(readonly options:{root:string;tasksRoot:string;files:Pick<ProjectFileService,"captureCreationFile"|"materializeCreationFile">;authority:Pick<WorkspaceAuthority,"describe"|"viewGrant">;artifacts:ArtifactStore;resources:TaskResourceStore}){this.store=new FileCreationFileReferenceStore(options.root);}
+ constructor(readonly options:{root:string;tasksRoot:string;files:Pick<ProjectFileService,"captureCreationFile"|"materializeCreationFile"|"captureLocalAttachment">;authority:Pick<WorkspaceAuthority,"describe"|"viewGrant">;artifacts:ArtifactStore;resources:TaskResourceStore}){this.store=new FileCreationFileReferenceStore(options.root);}
+ /** Called by native file intake or explicit CLI selection only. No path is
+  * ever returned to the renderer or forwarded to the model. */
+ async captureLocal(raw: z.infer<typeof localRequest>, signal: AbortSignal = new AbortController().signal): Promise<TaskAgentFileReference> {
+  signal.throwIfAborted();
+  const id = `agent_file_${randomBytes(16).toString("hex")}`;
+  let staged = false;
+  try {
+   const {scope, absolute_path, task_session_id} = localRequest.parse(raw);
+   const relative_path = `message-files/${id}`;
+   const source = await this.options.files.captureLocalAttachment(scope, absolute_path, signal, async root => {
+    if (task_session_id) await this.#owner(task_session_id, {...root, reference: {scope}, relative_path, task_session_id}, signal, true);
+   }, async reader => {
+    await this.store.drafts.stage(id, reader, reader.size, reader.sha256, signal);
+    staged = true;
+   });
+   if (source.kind === "workspace") return await this.capture({scope, node_id: source.node_id, task_session_id}, signal);
+   const {digest, display_name, kind, ...metadata} = source;
+   const reference = taskAgentFileReferenceSchema.parse({schema_version:1, id, scope, digest, display_name, kind});
+   const capture: CreationFileCapture = {
+    schema_version: 1, ...metadata, id, reference, relative_path, staged:true,
+    ...(task_session_id ? {task_session_id} : {}),
+   };
+   if (task_session_id) await this.#owner(task_session_id, capture, signal, true);
+   signal.throwIfAborted();
+   await this.store.capture(capture);
+   return reference;
+  } catch (error) {
+   if (staged) await this.store.drafts.discard(id).catch(() => {});
+   signal.throwIfAborted();
+   throw Error(attachmentErrorCode(error));
+  }
+ }
+
  async capture(raw:z.infer<typeof captureRequest>,signal:AbortSignal=new AbortController().signal):Promise<TaskAgentFileReference>{
   const request=captureRequest.parse(raw);signal.throwIfAborted();
   const source=await this.options.files.captureCreationFile({scope:request.scope,node_id:request.node_id},signal,request.task_session_id?async source=>{await this.#owner(request.task_session_id!,{reference:{scope:source.scope},relative_path:source.relative_path,root_identity:source.root_identity,root_revision:source.root_revision,task_session_id:request.task_session_id!},signal,true);}:undefined);
   const reference=taskAgentFileReferenceSchema.parse({schema_version:1,id:`agent_file_${randomBytes(16).toString("hex")}`,digest:source.digest,display_name:source.display_name,kind:source.kind,scope:source.scope});
-  const capture:CreationFileCapture={schema_version:1,id:reference.id,reference,relative_path:source.relative_path,root_identity:source.root_identity,root_revision:source.root_revision,source_identity:source.source_identity,media_type:source.media_type,byte_count:source.byte_count,...(request.task_session_id?{task_session_id:request.task_session_id}:{})};
+  const capture:CreationFileCapture={schema_version:1,id:reference.id,reference,relative_path:source.relative_path,root_identity:source.root_identity,root_revision:source.root_revision,source_identity:source.source_identity,media_type:source.media_type,byte_count:source.byte_count,...("source_digest" in source?{source_digest:source.source_digest}:{}),...(request.task_session_id?{task_session_id:request.task_session_id}:{})};
   if(request.task_session_id)await this.#owner(request.task_session_id,capture,signal,true);
   signal.throwIfAborted();await this.store.capture(capture);signal.throwIfAborted();return reference;
  }
@@ -74,7 +113,9 @@ export class NativeCreationFileReferences {
   const claim=await this.store.bind({id:reference.id,task_session_id:sessionId,task_id:owner.task_id,work_id:state.document.id,original_owner_digest:owner.original_sha256});
   let receipt=claim.receipt;
   if(!receipt){
-   const resource=capture.retained_resource??await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal);
+   const resource=capture.staged
+    ? await this.store.drafts.import(capture,owner.task_id,this.options.resources,check,signal)
+    : capture.retained_resource??await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal);
    if(resource.task_id!==owner.task_id)throw Error("file_reference_owner_mismatch");
    const resolved = capture.byte_count > MAX_TASK_RESOURCE_BYTES
      ? await this.options.resources.snapshotStream(resource, signal)
@@ -92,6 +133,7 @@ export class NativeCreationFileReferences {
     media={artifact,record};
    }
    receipt=await this.store.complete(creationFileMaterializationSchema.parse({schema_version:1,id:reference.id,reference,task_session_id:sessionId,task_id:owner.task_id,work_id:state.document.id,original_owner_digest:owner.original_sha256,resource,media_type:resolved.mediaType,byte_count:resolved.size,...media}),check);
+   if(capture.staged)await this.store.drafts.discard(capture.id).catch(()=>{});
   }else if(reference.kind==="directory")await this.options.files.materializeCreationFile(capture,owner.task_id,check,signal);
   await verifyCreationFileMaterialization({root:this.options.root,tasksRoot:this.options.tasksRoot,sessions:new FileCreationSessionStore(this.options.root),artifacts:this.options.artifacts},receipt,signal);
   await check();

@@ -242,6 +242,27 @@ describe("delegated execution in the installed CLI Skill", () => {
     if (!json) throw Error("Missing example for " + heading);
     return JSON.parse(json);
   }
+  it("validates the mixed attachment example and shares the desktop composition limits", async () => {
+    const exampleBatch = example("Conversation file attachments");
+    const h = harness(JSON.stringify(exampleBatch));
+    expect(await runAgentCli(["validate", "file-references", "request.json"], h.io)).toBe(0);
+    expect(exampleBatch.items).toEqual(expect.arrayContaining([
+      expect.objectContaining({ request: expect.objectContaining({ kind: "agent", relative_path: expect.any(String) }) }),
+      expect.objectContaining({ request: expect.objectContaining({ kind: "agent", absolute_path: expect.any(String) }) }),
+    ]));
+    const file = { schema_version: 1, id: "agent_file_" + "c".repeat(32), scope: { kind: "global" },
+      display_name: "brief.md", kind: "text", digest: "a".repeat(64) };
+    const files = Array.from({ length: 16 }, (_, index) => ({ ...file, id: "agent_file_" + index.toString(16).repeat(32) }));
+    for (const file_references of [files, [...files, { ...file, id: "agent_file_" + "ac".repeat(16) }], [file, file],
+      [{ ...file, absolute_path: "/private/brief.md" }]]) {
+      const payload = { ...request, idempotency_key: operation, display_title: "Episode", output_policy: "global",
+        agent_composition: { ...taskModels, file_references } };
+      const desktop = taskSessionCreateAgentRequestSchema.safeParse(payload);
+      expect(desktop.success).toBe(file_references === files);
+      const cli = harness(JSON.stringify({ kind: "agent", request: payload }));
+      expect(await runAgentCli(["validate", "create", "request.json"], cli.io)).toBe(desktop.success ? 0 : 2);
+    }
+  });
   it("uses the desktop request for automatic execution without implicitly granting research", async () => {
     const input = example("Agent execution choices");
     const desktop = taskSessionCreateAgentRequestSchema.parse(input.request);
@@ -450,6 +471,32 @@ it("accepts ordered batch requests but rejects duplicate binding identities befo
   for(const size of [1,2]){
     const h=harness(JSON.stringify({schema_version:1,items:Array(size).fill({key:"shot-01",request})}));
     expect(await runAgentCli(["validate","file-references","request.json"],h.io)).toBe(size===1?0:2);
+  }
+});
+
+it("accepts one explicit local or scoped source per Agent attachment, including before task creation", async () => {
+  const agent = { schema_version: 1, kind: "agent", scope: { kind: "global" } };
+  const local = { ...agent, absolute_path: "/Users/editor/素材/第一集 01.docx" };
+  const relative = { ...agent, relative_path: "第一集/剧本.md" };
+  for (const input of [local, relative, { ...local, task_session_id: task },
+    { ...relative, task_session_id: task }, { ...agent, absolute_path: "C:\\production\\cut.mp4" }]) {
+    const h = harness(JSON.stringify(input));
+    expect(await runAgentCli(["validate", "file-reference", "request.json"], h.io)).toBe(0);
+    expect(h.stdout.join("")).not.toContain("editor");
+  }
+  const invalid = [
+    agent, { ...local, kind: "pipeline", task_id: "task_" + "a".repeat(26), workspace: { output_policy: "global", display_title: "Demo" } },
+    { ...relative, ...local }, { ...local, task_session_id: "untrusted" }, { ...local, recursive: true },
+    ...["", "~/sample.txt", "a/b", "../x", "//host/share/x", "/a/../b", "https://host/x", "file:///a", "/a\0b"].map(absolute_path => ({ ...agent, absolute_path })),
+  ];
+  for (const input of invalid) {
+    for (const [command, payload] of [["file-reference", input], ["file-references", {
+      schema_version: 1, items: [{ key: "ok", request: relative }, { key: "bad", request: input }],
+    }]] as const) {
+      const h = harness(JSON.stringify(payload));
+      expect(await runAgentCli(["validate", command, "request.json"], h.io)).toBe(2);
+      expect(h.stdout.join("")).not.toContain("editor");
+    }
   }
 });
 

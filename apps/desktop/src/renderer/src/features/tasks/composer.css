@@ -87,6 +87,63 @@
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-accent) 14%, transparent);
 }
 
+.agent-composer[data-file-drag="true"]:has(.conversation-draft) {
+  border-color: var(--color-accent);
+  outline: 2px dashed var(--color-accent);
+  outline-offset: -5px;
+  background: color-mix(in srgb, var(--color-accent) 7%, var(--color-surface));
+}
+
+/* Preserve the two-row scroll limit while making room for image thumbnails. */
+.agent-composer .agent-composer-attachments:has(.composer-file-open) {
+  --attachment-height: 30px;
+  flex-wrap: wrap;
+  overflow: hidden auto;
+}
+
+.agent-composer-attachment > button.composer-file-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+  color: inherit;
+  font: inherit;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+}
+
+.composer-file-open > img { width: 21px; height: 21px; object-fit: cover; border-radius: 4px; }
+.composer-file-open > :is(img, svg) { flex: none; color: var(--attachment-color); }
+.composer-file-open > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.composer-file-open:hover > span { text-decoration: underline; }
+.composer-file-preview .project-file-preview-dialog-content { grid-template-columns: minmax(0, 1fr); }
+.composer-file-preview :is(img, video, audio) { max-width: 100%; max-height: calc(88dvh - 100px); justify-self: center; }
+.composer-file-preview audio { width: 100%; }
+
+.composer-transfers {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  max-height: 84px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  font-size: 12px;
+  color: var(--color-text-muted);
+}
+
+.composer-transfers > [role="alert"] {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--color-danger);
+}
+
+.composer-transfers span { flex: 1; min-width: 0; }
+.composer-transfers .icon-button { flex: none; width: 26px; height: 26px; }
+
 .agent-composer .agent-planning-actions .agent-inline-status {
   grid-column: 1 / -1;
   grid-row: 1;

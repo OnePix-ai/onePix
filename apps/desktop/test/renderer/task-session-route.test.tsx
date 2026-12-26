@@ -675,6 +675,22 @@ describe("TaskSessionRoute", () => {
     const original={...detail(),kind:"manual" as const,phase:"idle" as const,conversation:[]};
     renderRoute(vi.fn(),original);await screen.findByText("手动任务");expect(screen.queryByRole("button",{name:/^(继续编辑|对话编辑)$/u})).toBeNull();
   });
+  it("saves dropped files and project directories in a single existing task update", async () => {
+    const h=renderRoute(vi.fn(),detail(),taskResourceApi(),vi.fn());
+    const input=await screen.findByRole("textbox",{name:"对话消息"});
+    const files=[new File(["notes"],"notes.md"),new File([],"assets")];
+    const refs=files.map((file,i)=>({schema_version:1,id:"agent_file_"+String(i).repeat(32),digest:String(i).repeat(64),
+      display_name:file.name,kind:i?"directory":"text",scope:{kind:"global"}}));
+    const captureAttachment=vi.fn().mockResolvedValueOnce({status:"ready",reference:refs[0]}).mockResolvedValueOnce({status:"ready",reference:refs[1]});
+    Object.assign(h.api.project!,{captureAttachment});
+    const dataTransfer={items:files.map((file,i)=>({kind:"file",getAsFile:()=>file,webkitGetAsEntry:()=>({isDirectory:i===1})})),files,types:["Files"]};
+    fireEvent.drop(input,{dataTransfer});
+    await waitFor(()=>expect(h.api.taskSession.update).toHaveBeenCalledOnce());
+    expect(captureAttachment).toHaveBeenLastCalledWith({kind:"global"},files[1],ID);
+    expect(h.api.taskSession.update).toHaveBeenCalledWith(expect.objectContaining({task_session_id:ID,agent_composition:expect.objectContaining({file_references:refs})}));
+    expect(await screen.findByText("assets")).toBeDefined();
+  });
+
   it("persists an existing Agent file reference and preserves it while changing resource selections", async () => {
     const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
     let target:import("../../src/renderer/src/features/tasks/task-file-reference.js").TaskFileReferenceTarget|undefined;

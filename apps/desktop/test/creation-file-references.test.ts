@@ -1,12 +1,12 @@
 import { createCanvas } from "@napi-rs/canvas";
 import {z} from "zod";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rename, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, realpath, rename, rm, symlink, truncate, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { assetPreparationDocumentSchema, assetPreparationPlanSchema, DEFAULT_CREATION_ANALYSIS_LIMITS, taskSessionSchema, videoCreationDocumentSchema } from "@onepix/domain";
-import { FileTaskSessionStore, FileWorkspaceOwnerStore, FsArtifactStore, TaskResourceStore } from "@onepix/persistence";
+import { FileTaskSessionStore, FileWorkspaceOwnerStore, FsArtifactStore, TaskResourceStore, type StoredProjectV1 } from "@onepix/persistence";
 import { createHostWorkspaceCommandDefinitions } from "@onepix/agent-execution";
 import { WorkspaceHost } from "../src/main/workspace-host.js";
 import { workspaceOperationEvidenceFixture } from "../../../tests/support/workspace-operation-evidence-fixture.js";
@@ -22,6 +22,8 @@ import {createCreationFileReadCommand} from "../../../packages/node-engine/src/i
 import {createCreationArtifactVerifier} from "../../../packages/node-engine/src/internal/utility/task-session/creation-artifact-verifier.js";
 import {DesktopCreationRunnerFactory} from "../../../packages/node-engine/src/internal/utility/task-session/creation-runner-factory.js";
 import {DesktopCreationCompositionAuthority} from "../../../packages/node-engine/src/internal/utility/media/creation-composition-authority.js";
+import {buildDocumentRuntime} from "../src/build/document-runtime.js";
+import {textPdf,docx} from "./utility/document-fixtures.js";
 import {creationModelFixture} from "./utility/creation-model-fixture.js";
 import {loadCurrentScriptToVideoSkill} from "../../../tests/support/current-planning-skill.js";
 import {OpenAiAgentsCreationAdapter,createOnePixAgentsModelProvider} from "@onepix/agent-runtime";
@@ -31,7 +33,7 @@ import type {TextGenerationRequest,TextGenerationResult} from "@onepix/model-por
 const scope = { kind: "global" as const };
 const id = `task_session_${"f".repeat(26)}`;
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
-async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false,directory=false,asset=false, visionByteLimit?: number) {
+async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用户明确要求：使用真正的文件内容。"),existing=false,directory=false,asset=false, visionByteLimit?: number, documentRuntimeRoot?: string) {
  const temporary = await realpath(await mkdtemp(join(tmpdir(), "onepix-creation-file-")));
  const root = join(temporary,"agent"), tasksRoot = join(temporary,"tasks"), workspace = join(temporary,"workspace");
  await mkdir(workspace,{recursive:true});
@@ -39,8 +41,9 @@ async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用�
  else await writeFile(join(workspace,name),bytes);
  const native = await productEntryNativeFixture(workspace), clock = {now:()=>new Date("2026-11-02T00:00:00Z")};
  const resources = new TaskResourceStore(tasksRoot), artifacts = new FsArtifactStore(tasksRoot,clock);
- const projects = { get:async()=>undefined,list:async()=>[],create:async()=>{throw Error("unused");},rename:async()=>{throw Error("unused");},relocate:async()=>{throw Error("unused");},remove:async()=>{throw Error("unused");} };
- const files = new ProjectFileService({...native,agentDocuments:{deleteIfOwned:async()=>false,ingest:async()=>{throw Error("legacy ingestion forbidden");}},globalWorkspaceRoot:workspace,projects,resources,shell:{openPath:async()=>""},previewProtocol:new ProjectPreviewProtocol({...native,clock,globalWorkspaceRoot:workspace,projects,nextPreviewId:()=>`project_preview_${"a".repeat(26)}`})});
+ const registered: StoredProjectV1[] = [];
+ const projects = { get:async(projectId: string)=>registered.find(p=>p.project_id===projectId),list:async()=>registered,create:async()=>{throw Error("unused");},rename:async()=>{throw Error("unused");},relocate:async()=>{throw Error("unused");},remove:async()=>{throw Error("unused");} };
+ const files = new ProjectFileService({...native,privateAppRoot:root,...(documentRuntimeRoot ? {documentRuntimeRoot} : {}),agentDocuments:{deleteIfOwned:async()=>false,ingest:async()=>{throw Error("legacy ingestion forbidden");}},globalWorkspaceRoot:workspace,projects,resources,shell:{openPath:async()=>""},previewProtocol:new ProjectPreviewProtocol({...native,clock,globalWorkspaceRoot:workspace,projects,nextPreviewId:()=>`project_preview_${"a".repeat(26)}`})});
  const authority = new WorkspaceAuthority({root,tasksRoot,files,now:()=>clock.now().getTime()});
  const service = new NativeCreationFileReferences({root,tasksRoot,files,authority,artifacts,resources});
  const node=(await files.list({scope,parent_node_id:null,cursor:null})).items.find(row=>row.label===name)!;
@@ -52,7 +55,7 @@ async function fixture(name = "brief.txt", bytes: Uint8Array = Buffer.from("用�
  await entry.controller.create({operation_id:"initialize-files",task_session_id:id,kind:"agent",display_title:"Film",output_policy:"global",scope:"global",document,agent_composition:composition,execution_policy:{schema_version:1,mode:"interactive"},resource_catalog_revision:0,resources:[],models:[],budget:{max_calls:4,max_cost_microunits:0,cost_policy:{kind:"unknown_allowed"}},...(visionByteLimit===undefined?{}:{analysis_scope:{schema_version:1,task_session_id:id,work_id:document.id,scope,source_policy:"current-work-committed-snapshots",modes:["vision"],selections:{},limits:{...DEFAULT_CREATION_ANALYSIS_LIMITS,max_source_bytes:visionByteLimit}}})});
  await metadata.save(taskSessionSchema.parse({schema_version:1,task_session_id:id,kind:"agent",phase:"draft",revision:0,created_at:clock.now().toISOString(),updated_at:clock.now().toISOString(),display_title:"Film",output_policy:"global",agent_composition:composition,agent_session_ids:[],run_task_ids:[]}),null);
  if(existing){reference=await service.capture({scope,node_id:node.node_id,task_session_id:id});const current=(await metadata.get(id))!;await metadata.save(taskSessionSchema.parse({...current,revision:current.revision+1,agent_composition:{...composition,file_references:[reference]}}),current.revision);}
- return {temporary,root,tasksRoot,workspace,files,authority,service,reference,resources,artifacts,entry,metadata,bytes};
+ return {temporary,root,tasksRoot,workspace,files,authority,service,reference,resources,artifacts,entry,metadata,bytes,registered};
 }
 
 it("captures native text without legacy ingestion and materializes real bounded content once",async()=>{
@@ -350,3 +353,150 @@ it("streams a selected HappyWan video beyond 16 MiB into a verified interactive 
  await expect(verify({...bound,media:[{kind:"reference_video",resource:{...context.resource,digest:"b".repeat(64),task_id:targetId}}]})).rejects.toThrow();
  await expect(f.service.materialize(id, f.reference)).resolves.toEqual(context);
 }, 60_000);
+
+it("local intake references workspace files and folders, and never retries failed workspace reads as external files", async () => {
+  const f = await fixture();
+  const local = (name: string) => f.service.captureLocal({scope, absolute_path: join(f.workspace,name), task_session_id: id});
+  const ref = await local("brief.txt");
+  expect(ref).toMatchObject({digest:f.reference.digest, kind:"text", display_name:"brief.txt"});
+  expect((await f.service.store.get(ref.id))?.relative_path).toBe("brief.txt");
+  await mkdir(join(f.workspace, "scenes"));
+  expect((await local("scenes")).kind).toBe("directory");
+  expect((await local("")).kind).toBe("directory");
+  await writeFile(join(f.workspace,"brief.txt"),"different");
+  await expect(f.service.materialize(id,ref)).rejects.toThrow();
+  const grant=await f.authority.viewGrant(id);
+  await f.authority.updateGrant(id,grant.revision,[],false,true);
+  await expect(local("brief.txt")).rejects.toThrow("attachment_unreadable");
+});
+
+it("local intake snapshots an external file privately and binds its immutable text to a single session", async () => {
+  const f = await fixture();
+  const path = join(f.temporary,"剧本.md");
+  await writeFile(path,"一份剧本");
+  const ref = await f.service.captureLocal({scope,absolute_path:path});
+  expect(ref).toMatchObject({kind:"text",display_name:"剧本.md"});
+  expect(JSON.stringify(await f.service.store.get(ref.id))).not.toContain(f.temporary);
+  expect(await readdir(f.workspace)).toEqual(["brief.txt"]);
+  expect(await readFile(path,"utf8")).toBe("一份剧本");
+  await rename(path,path+".bak");
+  const restarted = new NativeCreationFileReferences(f.service.options);
+  const result=await restarted.materialize(id,ref);
+  expect(result.text?.content).toBe("一份剧本");
+  expect(await f.service.materialize(id,ref)).toEqual(result);
+  await expect(restarted.materialize(`task_session_${"b".repeat(26)}`,ref)).rejects.toThrow();
+  expect((await readdir(join(f.root,"creation-file-captures-v1"))).filter(n=>n.endsWith(".attachment"))).toHaveLength(0);
+});
+
+it("local intake authenticates media snapshots and rejects stale, forged or revoked selections", async () => {
+  const f = await fixture();
+  const path = join(f.temporary,"visual.png");
+  await writeFile(path,PNG);
+  const capture=()=>f.service.captureLocal({scope,absolute_path:path,task_session_id:id});
+  const first=await capture();
+  expect((await f.service.materialize(id,first)).media?.artifact.digest).toBe(first.digest);
+  const second=await capture();
+  const snapshot=join(f.root,"creation-file-captures-v1",second.id+".attachment");
+  await writeFile(snapshot,Buffer.from(PNG).fill(0,43,47));
+  await expect(f.service.materialize(id,second)).rejects.toThrow();
+  const third=await capture();
+  const grant=await f.authority.viewGrant(id);
+  await f.authority.updateGrant(id,grant.revision,[],false,true);
+  await expect(f.service.materialize(id,third)).rejects.toThrow();
+});
+
+it("local intake streams an external MP4 larger than the inline resource limit after its source moves", async () => {
+  const f=await fixture();
+  const video=Buffer.alloc(16*1024*1024+1);
+  video.write("ftypisom",4,"ascii");
+  const path=join(f.temporary,"shot.mp4");
+  await writeFile(path,video);
+  const ref=await f.service.captureLocal({scope,absolute_path:path,task_session_id:id});
+  await rename(path,path+".moved");
+  const materialized=await f.service.materialize(id,ref);
+  expect(materialized).toMatchObject({
+    byte_count:video.length,media_type:"video/mp4",
+    resource:{digest:createHash("sha256").update(video).digest("hex")},
+    media:{record:{kind:"video",size:video.length}},
+  });
+  await expect(f.service.materialize(id,ref)).resolves.toEqual(materialized);
+},60_000);
+
+it("local intake rejects external directories, symlinks and invalid content without exposing native paths", async () => {
+  const f = await fixture();
+  const local=(absolute_path:string)=>f.service.captureLocal({scope,absolute_path});
+  await expect(local("relative.md")).rejects.toThrow("attachment_unreadable");
+  await expect(local(f.temporary)).rejects.toThrow("attachment_external_directory");
+  const path = join(f.temporary,"other.txt");
+  await symlink(join(f.workspace,"brief.txt"),path);
+  await expect(local(path)).rejects.toThrow("attachment_unreadable");
+  for(const file of [join(f.root,"private.txt"),join(f.temporary,".secret.txt")]){
+    await writeFile(file,"private");
+    await expect(local(file)).rejects.toThrow("attachment_unreadable");
+  }
+  for(const [name,mb] of [["a.wav",16],["b.mp4",200],["c.png",30],["d.pdf",20]] as const){
+    const file=join(f.temporary,name);
+    await writeFile(file,"");
+    await truncate(file,mb*1024*1024+1);
+    await expect(local(file)).rejects.toThrow("attachment_too_large");
+  }
+  for(const [name,bytes,reason] of [
+    ["payload.exe",Buffer.from("hello"),"attachment_unsupported"],
+    ["bad.png",Buffer.from("wrong signature"),"attachment_unreadable"],
+    ["binary.txt",Buffer.from([0,1,2]),"attachment_unreadable"],
+    ["large.md",Buffer.alloc(262145,65),"attachment_too_large"],
+  ] as const){
+    const file=join(f.temporary,name);
+    await writeFile(file,bytes);
+    await expect(local(file)).rejects.toThrow(reason);
+  }
+});
+
+it("local intake does not reclassify another registered project's files as external",async()=>{
+  const f=await fixture();
+  const folder=join(f.temporary,"another-project"),project_id=`project_${"b".repeat(26)}`;
+  await mkdir(folder);
+  const file=join(folder,"brief.md");
+  await writeFile(file,"private");
+  const now = new Date().toISOString();
+  f.registered.push({schema_version:1,project_id,root_path:folder,root_identity:await f.files.registerRoot(folder),
+    display_name:"Another project",revision:1,created_at:now,updated_at:now});
+  await expect(f.service.captureLocal({scope,absolute_path:file})).rejects.toThrow("attachment_unreadable");
+  const project = {kind:"project" as const,project_id};
+  await expect(f.service.captureLocal({scope:project,absolute_path:join(f.workspace,"brief.txt")})).rejects.toThrow("attachment_unreadable");
+  await expect(f.service.captureLocal({scope:project,absolute_path:file,task_session_id:id})).rejects.toThrow("attachment_unreadable");
+  const ref=await f.service.captureLocal({scope:project,absolute_path:file});
+  expect(ref.scope).toEqual(project);
+  await expect(f.service.materialize(id,ref)).rejects.toThrow("file_reference_access_denied");
+});
+
+it("local intake expires abandoned drafts but keeps referenced snapshots until first materialization",async()=>{
+  const f=await fixture();
+  const path=join(f.temporary,"draft.md");
+  await writeFile(path,"音效备注");
+  const capture=()=>f.service.captureLocal({scope,absolute_path:path,task_session_id:id});
+  const orphan=await capture(), saved=await capture();
+  const current=(await f.metadata.get(id))!;
+  await f.metadata.save(taskSessionSchema.parse({...current,revision:current.revision+1,agent_composition:{...current.agent_composition,file_references:[saved]}}),current.revision);
+  const folder=join(f.root,"creation-file-captures-v1");
+  for(const ref of [orphan,saved])await utimes(join(folder,ref.id+".attachment"),1,1);
+  await new NativeCreationFileReferences(f.service.options).captureLocal({scope,absolute_path:path});
+  expect(await readdir(folder)).not.toContain(orphan.id+".attachment");
+  expect((await f.service.materialize(id,saved)).text?.content).toBe("音效备注");
+});
+
+it("local intake reuses bounded document extraction for workspace PDF and external DOCX",async({onTestFinished})=>{
+  const runtime=await realpath(await mkdtemp(join(tmpdir(),"onepix-local-doc-runtime-")));
+  onTestFinished(()=>rm(runtime,{recursive:true,force:true}));
+  await buildDocumentRuntime(runtime);
+  const f=await fixture(undefined,undefined,false,false,false,undefined,runtime);
+  const path=join(f.workspace,"story.pdf"), word=join(f.temporary,"notes.docx");
+  await writeFile(path,textPdf());
+  await writeFile(word,await docx());
+  const local=(absolute_path:string)=>f.service.captureLocal({scope,absolute_path});
+  const pdf=await local(path), doc=await local(word);
+  expect((await f.service.materialize(id,pdf)).text?.content).toContain("onePix local document");
+  expect((await f.service.materialize(id,doc)).text?.content).toContain("onePix document source");
+  await writeFile(path,textPdf(true));
+  await expect(local(path)).rejects.toThrow("attachment_document_failed");
+},120_000);

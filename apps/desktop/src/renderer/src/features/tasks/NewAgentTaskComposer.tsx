@@ -1,4 +1,5 @@
-import { DraftImageTray, pasteMessageImages, uploadMessageImages, type DraftMessageImage } from "./MessageImages.js";
+import { useTransferredFiles } from "./useTransferredFiles.js";
+import { DraftImageTray, uploadMessageImages, type DraftMessageImage } from "./MessageImages.js";
 import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
 import { ComposerAddMenu } from "./ComposerPopover.js";
@@ -118,11 +119,22 @@ export function NewAgentTaskComposer({
   const attachments = useTaskSourceAttachments(sourceSelections, fileReferences);
   const fileReferencesRef=useRef(fileReferences);fileReferencesRef.current=fileReferences;
   const fileScope=useMemo(()=>workspace.project_id?{kind:"project" as const,project_id:workspace.project_id}:{kind:"global" as const},[workspace.project_id]);
-  useLayoutEffect(()=>{fileReferencesRef.current=[];setFileReferences([]);},[fileScope]);
+  useLayoutEffect(()=>{fileReferencesRef.current=[];setFileReferences([]);setImageDrafts([]);},[fileScope]);
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const busy = creating || activeAttempt !== undefined;
   useEffect(()=>{onActiveChange?.(busy);},[busy,onActiveChange]);
-  const settingsLocked = busy || pendingAttempt !== undefined || !!prepared;
+  const transferLocked = busy || pendingAttempt !== undefined || !!prepared;
+  const transfers = useTransferredFiles({
+    project:api.project, scope:fileScope, images:imageDrafts, references:fileReferences,
+    locked:transferLocked || importingContext || !utilityReady,
+    addImages:images=>setImageDrafts(current=>[...current,...images]),
+    save:async next=>{
+      fileReferencesRef.current=next;
+      setFileReferences(next);
+      return true;
+    },
+  });
+  const settingsLocked = transferLocked || transfers.importing;
   const draft = {api, projectId:workspace.project_id ?? null, text:message, onChange:setMessage,
     disabled:settingsLocked || importingContext || !utilityReady};
   const sources = useComposerSources(draft);
@@ -149,7 +161,7 @@ export function NewAgentTaskComposer({
     return ()=>{current=false;onFileReferenceTargetChange(undefined);};
   },[api.project,fileScope,onFileReferenceTargetChange,settingsLocked,utilityReady]);
   const addressed = isCollaborationAddress(message);
-  const canStart = !addressed && utilityReady && availability !== undefined &&
+  const canStart = !transfers.blocked && !importingContext && !addressed && utilityReady && availability !== undefined &&
     areAgentModelSelectionsValid(availability, modelOverrides) && selectedSkillsValid &&
     message.trim().length > 0 && !busy && (pendingAttempt!==undefined || taskConfiguration.ready);
 
@@ -345,7 +357,7 @@ export function NewAgentTaskComposer({
       readOnly={pendingAttempt !== undefined}
       id="new-agent-task-message"
       onChange={setMessage}
-      onPaste={event=>{if(!settingsLocked&&api.project?.importMessageImage)pasteMessageImages(event,files=>setImageDrafts(values=>[...values,...files].slice(0,8)));}}
+      onFiles={transfers.onFiles}
       canSend={canStart}
       actionLabel={t(activeAttempt === undefined ? "agent.action.start" : "taskSession.action.cancel")}
       running={activeAttempt !== undefined}
@@ -360,7 +372,8 @@ export function NewAgentTaskComposer({
         <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
       </>}
       attachments={<>
-        <AgentComposerAttachments items={[...attachments.items, ...materialItems]} disabled={settingsLocked || importingContext}
+        {transfers.status}
+        <AgentComposerAttachments previewFiles={transfers.previewFiles} items={[...attachments.items, ...materialItems]} disabled={settingsLocked || importingContext}
           onRemove={ids => {
             if (materialItems.some(item => ids.includes(item.id))) {
               setMaterials(current => current.filter(ref => !ids.includes(creationAssetReferenceKey(ref))));

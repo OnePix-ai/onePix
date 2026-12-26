@@ -1,10 +1,11 @@
 import { Image, X } from "lucide-react";
-import { useEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ArtifactRef, TaskMessageImage, TaskMessageImageFrame } from "@onepix/domain";
 import { readBlobDataUrl } from "../media/blob-data-url.js";
 import type { CapturedVideoFrame } from "../media/VideoPlayer.js";
 import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
+import { FilePreviewButton } from "./AgentComposerAttachments.js";
 
 export interface DraftMessageImage {
   readonly file: File;
@@ -30,14 +31,8 @@ export function makeVideoFeedbackImage(
 const supported = new Set(["image/png", "image/jpeg", "image/webp"]);
 const maxImageBytes = 9 * 1024 * 1024;
 
-export function pasteMessageImages(event: ClipboardEvent, add: (images: DraftMessageImage[]) => void) {
-  const items = Array.from(event.clipboardData.items ?? []).filter(item => item.kind === "file")
-    .map(item => item.getAsFile()).filter((file): file is File => file !== null);
-  const files = (items.length ? items : Array.from(event.clipboardData.files ?? []))
-    .filter(file => file.size > 0 && file.size <= maxImageBytes && supported.has(file.type));
-  if (!files.length) return;
-  event.preventDefault();
-  add(files.map(file => ({file})));
+export function isMessageImage(file: File): boolean {
+  return file.size > 0 && file.size <= maxImageBytes && supported.has(file.type);
 }
 
 export function uploadMessageImages(project: OnePixApi["project"] | undefined, session: string, images: readonly DraftMessageImage[]): Promise<TaskMessageImage[]> {
@@ -70,14 +65,13 @@ function ImagePreview({name, load, onClose}: {name:string;load:()=>Promise<strin
 
 export function DraftImageTray({items,disabled,onRemove}:{items:readonly DraftMessageImage[];disabled:boolean;onRemove:(index:number)=>void}) {
   const {t}=useI18n();
-  const [preview,setPreview]=useState<{name:string;load:()=>Promise<string>}>();
   if(!items.length)return null;
-  return <><div className="agent-composer-attachments agent-message-images" role="group" aria-label={t("agent.images.attachments")}>
+  return <div className="agent-composer-attachments agent-message-images" role="group" aria-label={t("agent.images.attachments")}>
     {items.map(({file},index)=><span className="agent-skill-tag agent-composer-attachment" data-kind="image" key={`${index}:${file.name}`} title={file.name}>
-      <Image aria-hidden="true" size={12}/><button type="button" className="agent-image-name" aria-label={t("agent.images.preview",{name:file.name})} onClick={()=>setPreview({name:file.name,load:()=>readBlobDataUrl(file)})}>{file.name}</button>
+      <FilePreviewButton file={file} kind="image" label={file.name}/>
       <button className="icon-button" type="button" disabled={disabled} aria-label={t("agent.files.remove",{name:file.name})} onClick={()=>onRemove(index)}><X size={12}/></button>
     </span>)}
-  </div>{preview&&<ImagePreview {...preview} onClose={()=>setPreview(undefined)}/>}</>;
+  </div>;
 }
 
 function MessageImageThumbnail({item,session,project,onPreview}:{
