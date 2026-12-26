@@ -1,5 +1,5 @@
 import type { HistoryDetailV1 } from "@onepix/contracts";
-import { cloudDownloadRequestSchema, type CloudDownloadRequestV1 } from "@onepix/contracts/cloud-tasks";
+import { cloudDownloadRequestSchema, cloudDownloadResultSchema, type CloudDownloadRequestV1 } from "@onepix/contracts/cloud-tasks";
 import { useRef, useState } from "react";
 
 import type { OnePixApi } from "../../../../preload/api.js";
@@ -25,7 +25,9 @@ export function useCloudDownload(
     const scope = { task_id: input.task_id, cloud_task_key: "cloud_task_key" in input ? input.cloud_task_key : undefined };
     setState({ ...scope, phase: "pending" });
     try {
-      const result = await recoverDownload(input);
+      const result = cloudDownloadResultSchema.parse(await recoverDownload(input));
+      if (result.task_id !== input.task_id ||
+          ("cloud_task_key" in input && result.cloud_task_key !== input.cloud_task_key)) throw Error("cloud_download_mismatch");
       if (!result.artifact) {
         setState(undefined);
         refresh(input.task_id);

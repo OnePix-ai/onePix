@@ -16,6 +16,12 @@ export interface HistorySession {
   events: {seq:number; role:"user"|"assistant"; text:string; time:number}[];
 }
 
+/** Use the same literal matching rules for user-selected history and the search tool. */
+export function sessionTextLocator(query: string): (text: string) => number {
+  const pattern = compileSessionTextFilter(query);
+  return text => text.search(pattern);
+}
+
 /** DSH owns the literal filter, workspace checks and presentation. The caller
  * supplies a bounded projection. No profile, filesystem or persistence plugin
  * is mounted, and no arbitrary DSH tool name can be dispatched. */

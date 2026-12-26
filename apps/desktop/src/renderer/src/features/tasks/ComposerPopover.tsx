@@ -70,10 +70,12 @@ export function ComposerPopover({ anchor, id, label, open, kind, onClose, childr
   </div>, document.body);
 }
 
-const AttachmentMenu = createContext<{ anchor: Anchor; setOpen(open: boolean): void } | null>(null);
+export type ComposerSource = "skill" | "material" | "shot";
+export type SourceRequest = RefObject<Partial<Record<ComposerSource, () => void>>>;
+const AttachmentMenu = createContext<{ anchor: Anchor; setOpen(open: boolean): void; sourceRequest:SourceRequest | undefined } | null>(null);
 export function useAttachmentMenu() { return useContext(AttachmentMenu); }
 
-export function ComposerAddMenu({ children, disabled }: { children: ReactNode; disabled: boolean }) {
+export function ComposerAddMenu({ children, disabled, sourceRequest }: { children: ReactNode; disabled: boolean; sourceRequest?:SourceRequest }) {
   const { t } = useI18n();
   const label = t("agent.action.addAttachments");
   const [open, setOpen] = useState(false);
@@ -84,7 +86,7 @@ export function ComposerAddMenu({ children, disabled }: { children: ReactNode; d
       aria-expanded={open} aria-haspopup="dialog" aria-controls={id} disabled={disabled}
       onClick={() => setOpen(!open)}><Plus size={19} aria-hidden /></button>
     <ComposerPopover id={id} anchor={anchor} label={label} open={open} kind="attachments" onClose={setOpen}>
-      <AttachmentMenu.Provider value={{anchor, setOpen}}>{children}</AttachmentMenu.Provider>
+      <AttachmentMenu.Provider value={{anchor, setOpen, sourceRequest}}>{children}</AttachmentMenu.Provider>
     </ComposerPopover>
   </>;
 }

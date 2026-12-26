@@ -8,13 +8,14 @@ import {
   type AgentActivitySnapshotViewV1,
   type HistoryDetailV1,
 } from "@onepix/contracts";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
 import { HistoryWorkbench } from
   "../../src/renderer/src/features/history/HistoryWorkbench.js";
+import { HistoryPreviewPanel } from "../../src/renderer/src/features/history/HistoryPreviewPanel.js";
 
 const NOW = "2026-08-28T01:00:00.000Z";
 const FIRST_TASK = "task_history_agent_first";
@@ -54,6 +55,18 @@ function detail(taskId: string) {
     warnings: [],
   });
 }
+
+it("uses the granted frame URL in the lightbox, and drops the preview when switching tasks", async () => {
+  const user=userEvent.setup();
+  const url=`onepix-media://history_media_${"a".repeat(26)}/${"c".repeat(64)}.png`;
+  const media = {url,expires_at:"2099-01-01T00:00:00Z"};
+  const first={...detail(FIRST_TASK),frames:[{index:0,media_kind:"image",media}]} as HistoryDetailV1;
+  const {rerender}=render(<HistoryPreviewPanel detail={first} onMediaFailure={vi.fn()}/>);
+  await user.click(screen.getByRole("button",{name:"Enlarge Frame 1 preview"}));
+  expect(within(screen.getByRole("dialog")).getByRole("img").getAttribute("src")).toBe(url);
+  rerender(<HistoryPreviewPanel detail={detail(SECOND_TASK)} onMediaFailure={vi.fn()}/>);
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
 
 function page() {
   return historyPageSchema.parse({

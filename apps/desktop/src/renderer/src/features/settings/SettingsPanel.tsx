@@ -1,6 +1,9 @@
 import { ManagementSettings } from "@onepix/dsh-integration/client";
 import { useRef, useState } from "react";
-import { Settings2, SlidersHorizontal, Boxes, Search, Bot, ListChecks } from "lucide-react";
+import { Archive, Settings2, SlidersHorizontal, Boxes, Search, Bot, ListChecks } from "lucide-react";
+import type { RendererProjectSummaryV1 } from "@onepix/contracts";
+import type { TaskSessionId } from "@onepix/domain";
+import { ArchiveManagement } from "./ArchiveManagement.js";
 import { ConversationPreferences } from "./ConversationPreferences.js";
 import "./management.css";
 
@@ -15,11 +18,17 @@ import { ThemePreference } from "./ThemePreference.js";
 interface SettingsPanelProps {
   api: Window["onePix"];
   onWorkflowCatalogChanged(): void;
+  projects?: readonly RendererProjectSummaryV1[];
+  onTaskRestored?(): void;
+  onOpenTaskSession?(id: TaskSessionId): void;
 }
 
 export function SettingsPanel({
   api,
   onWorkflowCatalogChanged,
+  projects = [],
+  onTaskRestored,
+  onOpenTaskSession,
 }: SettingsPanelProps): React.JSX.Element {
   const { locale, t } = useI18n();
   const [current, setCurrent] = useState("general");
@@ -31,6 +40,7 @@ export function SettingsPanel({
     {id:"presets", label:t("conversation.presets"), icon:Bot},
     {id:"taskLimits", label:t("settings.task.heading"), icon:ListChecks},
     {id:"search",label:t("settings.search.heading"),icon:Search},
+    {id:"archive",label:t("settings.archive.heading"),icon:Archive},
   ];
   function select(id:string) {
     setCurrent(id);
@@ -71,6 +81,10 @@ export function SettingsPanel({
             search: { label:t("settings.search.heading"), content:<div id="settings-search" data-preference="search">
               <ResearchPreferencesSettings />
               {api.searchConnectors && <SearchConnectorSettings api={api.searchConnectors} />}
+            </div> },
+            archive: { label:t("settings.archive.heading"), content:<div id="settings-archive" data-preference="archive">
+              <ArchiveManagement api={api.taskSession} projects={projects} active={current === "archive"}
+                onRestored={onTaskRestored} onOpen={onOpenTaskSession} />
             </div> },
           }}
         />

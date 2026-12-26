@@ -2,11 +2,12 @@ import {useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type R
 import {createPortal} from "react-dom";
 import {X} from "lucide-react";
 import {useI18n} from "../../localization/LocaleProvider.js";
-import {useAttachmentMenu} from "./ComposerPopover.js";
+import {useAttachmentMenu, type ComposerSource} from "./ComposerPopover.js";
 
 /** Shared viewport-bound surface for task resource and project-source choices. */
-export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen,onClose,children,popupClassName}:{
-  triggerLabel:string;label:string;icon:ReactNode;disabled?:boolean;onOpen?:()=>void;onClose?:()=>void;children:ReactNode;popupClassName?:string;
+export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen,onClose,children,popupClassName,sourceKind}:{
+  triggerLabel:string;label:string;icon:ReactNode;disabled?:boolean;onOpen?:()=>void;onClose?:()=>void;
+  children:ReactNode | ((close:()=>void)=>ReactNode);popupClassName?:string;sourceKind?:ComposerSource | undefined;
 }):React.JSX.Element {
   const {t}=useI18n(),id=useId();
   const [open,setOpen]=useState(false);
@@ -14,6 +15,13 @@ export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen
   const trigger=useRef<HTMLButtonElement>(null),popup=useRef<HTMLDivElement>(null);
   const menu=useAttachmentMenu();
   const anchor=menu?.anchor??trigger;
+  const show = () => { menu?.setOpen(false); setOpen(true); onOpen?.(); };
+  useLayoutEffect(() => {
+    const requests = menu?.sourceRequest?.current;
+    if (!sourceKind || !requests || disabled) return;
+    requests[sourceKind] = show;
+    return () => { delete requests[sourceKind]; };
+  });
   const close=useCallback((restoreFocus:boolean)=>{
     setOpen(false);
     setLayout(undefined);
@@ -46,11 +54,11 @@ export function TaskSourcePopover({triggerLabel,label,icon,disabled=false,onOpen
   },[open,close]);
   useEffect(()=>{if(disabled&&open)close(false);},[disabled,open,close]);
   return <>
-    <button aria-label={triggerLabel} aria-controls={id} aria-expanded={open} aria-haspopup="dialog" className="agent-attachment-button" disabled={disabled} ref={trigger} title={triggerLabel} type="button" onClick={()=>{if(open)close(false);else{menu?.setOpen(false);setOpen(true);onOpen?.();}}}>{icon}{triggerLabel}</button>
+    <button aria-label={triggerLabel} aria-controls={id} aria-expanded={open} aria-haspopup="dialog" className="agent-attachment-button" disabled={disabled} ref={trigger} title={triggerLabel} type="button" onClick={()=>open ? close(false) : show()}>{icon}{triggerLabel}</button>
     {open?createPortal(<div className="agent-skill-picker__backdrop" onPointerDown={event=>{if(event.target===event.currentTarget)close(true);}}>
       <div aria-label={label} className={["agent-skill-picker__popup",popupClassName].filter(Boolean).join(" ")} id={id} ref={popup} role="dialog" style={layout??{visibility:"hidden"}}>
         <div className="agent-skill-picker__heading"><strong>{label}</strong><button aria-label={t("common.close")} className="icon-button" type="button" onClick={()=>close(true)}><X aria-hidden="true" size={14}/></button></div>
-        {children}
+        {typeof children === "function" ? children(() => close(true)) : children}
       </div>
     </div>,document.body):null}
   </>;

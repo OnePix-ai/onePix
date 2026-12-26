@@ -1,8 +1,28 @@
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expect, it } from "vitest";
-import { voiceHostFiles } from "../packaging.mjs";
+import { packagedRunnerSource, voiceHostFiles } from "../packaging.mjs";
+
+it("keeps the compiled DSH runner without its source-only TypeScript bootstrap in sealed builds", async () => {
+  const dir = dirname(createRequire(import.meta.url).resolve("@deepseek-ai/dsh-subprocess-local"));
+  const files = (await readdir(dir)).filter(name => name.endsWith(".js"));
+  let inspected = false;
+  for (const file of files) {
+    const id = join(dir, file);
+    const code = await readFile(id, "utf8");
+    const shipped = packagedRunnerSource(id, code) ?? code;
+    expect(shipped).not.toMatch(/tsconfig\.base\.json|\.\/bin\.ts|tsx\/esm|TSX_TSCONFIG_PATH/u);
+    if (code.includes("@deepseek-ai/dsh-subprocess-local/runner")) {
+      inspected = true;
+      expect(shipped).toContain("@deepseek-ai/dsh-subprocess-local/runner");
+      expect(shipped).toContain("RUNNER_CONTROL_ENV_PREFIXES");
+      expect(packagedRunnerSource(join(tmpdir(), file), code)).toBeUndefined();
+    }
+  }
+  expect(inspected).toBe(true);
+});
 
 const provider = "@deepseek-ai/dsh-experimental-speech-to-text-sensevoice";
 const sherpa = "sherpa-onnx-node";

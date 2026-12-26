@@ -220,6 +220,14 @@ In conversation, specify the number and target length of episodes, which to prod
 
 *Figure 8. A still-frame preview of Last Train from City Lights shows where to save a video.*
 
+### Archive and restore tasks
+
+1. In the left sidebar, select **… → Archive task** on a finished task. It leaves the main list and search results. Archiving keeps the conversation, versions and project files in place and does not free disk space. Use **Export archive** in the right sidebar for a ZIP file.
+2. Open **Settings → Archived tasks**. Choose a project or **No project**. Search by title, task ID or words from the latest user message.
+3. Select **Restore**, then **Open task** to return to the conversation. Restoring does not submit another generation request.
+
+Settled conversations and completed, failed or cancelled runs are eligible. Drafts, active jobs and tasks awaiting approval or review stay visible. Archive or restore a series from its parent task. Wait for pending episodes and queued messages to finish first.
+
 ### Common problems
 
 | **What you see** | **What to do** |

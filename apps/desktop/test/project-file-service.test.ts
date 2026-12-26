@@ -952,6 +952,135 @@ describe("ProjectFileService", () => {
     }
   });
 
+  it("opens a browser from a scoped HTML grant and serves original scripts, links and sibling assets", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const entry = "素材/资产库 #1.html";
+    const html = '<script type=module src="./app.mjs"></script><a href="../审阅.htm">审阅</a><img src="./frame.png">';
+    await writeFile(join(projectRoot, entry), html);
+    await writeFile(join(projectRoot, "审阅.htm"), "<p>审阅</p>");
+    await writeFile(join(projectRoot, "素材", "app.mjs"), "document.body.dataset.ready = 'true'");
+    await writeFile(join(projectRoot, "素材", "page.css"), "body {color:red}");
+    await writeFile(join(projectRoot, "素材", "data.json"), '{"ready":true}');
+    const directory = (await list(service, scope)).items.find(node => node.label === "素材")!;
+    const file = (await list(service, scope, directory.node_id)).items.find(node => node.relative_path === entry)!;
+    const browser = await service.openBrowser({ scope, node_id: file.node_id });
+    expect(browser.entry).toBe(entry);
+    const base = new URL("https://preview.invalid/素材/资产库%20%231.html");
+    const get = (path: string) => browser.read(new Request(new URL(path, base)));
+    const response = await get("?reload=1");
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toMatch(/^text\/html/u);
+    expect(await response.text()).toBe(html);
+    expect(await (await get("../审阅.htm#section")).text()).toBe("<p>审阅</p>");
+    expect((await get("app.mjs")).headers.get("content-type")).toContain("javascript");
+    expect((await get("page.css")).headers.get("content-type")).toContain("text/css");
+    expect(await (await get("data.json")).json()).toEqual({ ready: true });
+    const image = await get("frame.png?v=2");
+    expect(image.headers.get("content-type")).toBe("image/png");
+    expect(new Uint8Array(await image.arrayBuffer())).toEqual(PNG);
+    expect(await (await get("../brief.txt")).text()).toBe("Project brief");
+  });
+
+  it("limits browser access to safe files under the original root and rejects replaced entries", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    const page = join(projectRoot, "index.html");
+    await writeFile(page, "<p>hello</p>");
+    await writeFile(join(projectRoot, "data.bin"), "binary");
+    await symlink(globalRoot, join(projectRoot, "alias"), "dir");
+    await symlink(join(globalRoot, "brief.txt"), join(projectRoot, "alias.txt"));
+    await writeFile(join(globalRoot, "private.txt"), "private");
+    await link(join(globalRoot, "private.txt"), join(projectRoot, "copy.txt"));
+    const { items } = await list(service, scope);
+    const node_id = items.find(node => node.label === "index.html")!.node_id;
+    const nonHtml = items.find(node => node.label === "brief.txt")!.node_id;
+    await expect(service.openBrowser({ scope, node_id: nonHtml })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    await expect(service.openBrowser({ scope: { kind:"global" }, node_id })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    const browser = await service.openBrowser({ scope, node_id });
+    const get = (path: string, method = "GET") => browser.read(new Request(`https://preview.invalid/${path}`, { method }));
+    expect((await get("index.html", "POST")).status).toBe(405);
+    for (const path of ["data.bin", "missing.md", ".hidden.txt", "%2Eonepix/private.txt", "alias/brief.txt",
+      "alias.txt", "copy.txt", "%2e%2e%2fglobal/brief.txt", "素材%2Fframe.png", "bad%FF.txt"]) {
+      expect((await get(path)).status, path).toBe(404);
+    }
+    await rename(page, page + ".old");
+    await writeFile(page, "<p>wrong</p>");
+    expect((await get("index.html")).status).toBe(404);
+    await expect(service.openBrowser({ scope, node_id })).rejects.toBeInstanceOf(ProjectFileServiceError);
+    currentProject = project(projectRoot, 1);
+    expect((await get("brief.txt")).status).toBe(404);
+  });
+
+  it("serves browser HEAD and ranged media and releases readers on cancellation", async () => {
+    const { service } = harness();
+    const scope = { kind: "global" } as const;
+    await writeFile(join(globalRoot, "index.HTM"), "<audio src='voice.wav'></audio>");
+    const bytes = Buffer.alloc(2_097_152, 42);
+    bytes.write("RIFF0000WAVE");
+    await writeFile(join(globalRoot, "voice.wav"), bytes);
+    const file = (await list(service, scope)).items.find(node => node.label === "index.HTM")!;
+    const browser = await service.openBrowser({ scope, node_id: file.node_id });
+    const audio = (options?: RequestInit) => browser.read(new Request("https://preview.invalid/voice.wav", options));
+    const head = await audio({ method: "HEAD" });
+    expect(head.body).toBeNull();
+    expect(head.headers.get("content-type")).toBe("audio/wav");
+    expect(head.headers.get("accept-ranges")).toBe("bytes");
+    expect(head.headers.get("content-length")).toBe(String(bytes.length));
+    const range = await audio({ headers: { Range: "bytes=8-11" } });
+    expect(range.status).toBe(206);
+    expect(range.headers.get("content-range")).toBe(`bytes 8-11/${bytes.length}`);
+    expect(await range.text()).toBe("WAVE");
+    expect((await audio({ headers: { Range: "bytes=9999999-" } })).status).toBe(416);
+    const stream = (await audio()).body!.getReader();
+    expect((await stream.read()).value!.length).toBeLessThan(bytes.length);
+    await stream.cancel();
+    const media = await audio({ headers: { Range: "bytes=27-640000" } });
+    expect(Buffer.from(await media.arrayBuffer()).equals(bytes.subarray(27, 640001))).toBe(true);
+    const controller = new AbortController();
+    const aborted = await audio({ signal: controller.signal });
+    controller.abort();
+    await expect(aborted.arrayBuffer()).rejects.toThrow();
+    expect(await (await audio({ headers: { Range: "bytes=-2" } })).text()).toBe("**");
+  });
+
+  it("immediately cancels queued browser reads even when media streams are paused", async () => {
+    const { service } = harness();
+    const scope = { kind: "global" } as const;
+    await writeFile(join(globalRoot, "index.html"), "<p>test</p>");
+    await writeFile(join(globalRoot, "clip.mp4"), Buffer.alloc(1_048_576, 42));
+    const node_id = (await list(service, scope)).items.find(node => node.label === "index.html")!.node_id;
+    const browser = await service.openBrowser({ scope, node_id });
+    const streams = await Promise.all(Array.from({ length: 6 }, () =>
+      browser.read(new Request("https://preview.invalid/clip.mp4"))));
+    const controller = new AbortController();
+    try {
+      const queued = browser.read(new Request("https://preview.invalid/brief.txt", { signal: controller.signal }));
+      controller.abort();
+      const timeout = AbortSignal.timeout(1000);
+      const response = await Promise.race([
+        queued,
+        new Promise<null>(resolve => timeout.addEventListener("abort", () => resolve(null), { once: true })),
+      ]);
+      expect(response?.status).toBe(404);
+    } finally {
+      await Promise.all(streams.map(stream => stream.body?.cancel()));
+    }
+    const after = await browser.read(new Request("https://preview.invalid/brief.txt"));
+    expect(await after.text()).toBe("Global brief");
+  });
+
+  it("queues browser asset bursts without exhausting directory scans", async () => {
+    const { service } = harness();
+    const scope = { kind: "project", project_id: PROJECT_ID } as const;
+    await writeFile(join(projectRoot, "index.html"), "<p>test</p>");
+    const node_id = (await list(service, scope)).items.find(node => node.label === "index.html")!.node_id;
+    const browser = await service.openBrowser({ scope, node_id });
+    const responses = await Promise.all(Array.from({ length: 104 }, (_, i) =>
+      browser.read(new Request(`https://preview.invalid/素材/frame.png?v=${i}`))));
+    expect(responses.every(response => response.ok)).toBe(true);
+  }, 30_000);
+
   it("previews HTML through verified file grants and keeps only static, local content", async () => {
     const { service } = harness();
     const logo = "data:image/png;base64," + Buffer.from(PNG).toString("base64");

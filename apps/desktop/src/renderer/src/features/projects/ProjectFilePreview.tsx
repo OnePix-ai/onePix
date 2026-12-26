@@ -6,7 +6,6 @@ import { createPortal } from "react-dom";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { AssistantMarkdown } from "../tasks/AssistantMarkdown.js";
 import type { FilePreviewRequest } from "./useProjectFileActions.js";
-import { StaticHtmlPreview } from "./StaticHtmlPreview.js";
 
 interface ProjectFilePreviewProps {
   readonly label: string;
@@ -85,13 +84,6 @@ export function ProjectFilePreview({ label, request, onClose, onRetry }: Project
           </div>
         ) : failed ? (
           <div className="file-panel-error" role="alert"><span>{t("workspace.files.previewFailed")}</span>{retry}</div>
-        ) : preview?.kind === "html" ? (
-          <StaticHtmlPreview
-            html={preview.html}
-            label={label}
-            onClose={onClose}
-            onError={() => setFailedGeneration(request.generation)}
-          />
         ) : preview?.kind === "text" && /\.(?:md|markdown)$/iu.test(preview.label) ? (
           <MarkdownFilePreview key={request.generation} text={preview.text} />
         ) : preview?.kind === "text" ? (

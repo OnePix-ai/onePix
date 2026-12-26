@@ -1,5 +1,6 @@
 import { ManagementAction, ManagementInput } from "@onepix/dsh-integration/client";
 import { VideoPlayer } from "../media/VideoPlayer.js";
+import { PreviewImage } from "../media/PreviewImage.js";
 import {useEffect,useState,useRef} from "react";
 import {sameResourceScope,type AssetVersionRefV1,type ResourceScope} from "@onepix/domain";
 import {materialActionSchema,type MaterialActionV1,type MaterialValueV1,type MaterialFileValue} from "@onepix/contracts/materials";
@@ -50,7 +51,7 @@ export function MaterialDetail({api,scope,selection,onSelect,onSaved,onDeleted}:
    {selection.mode==="create"||detail?.text!==null&&detail?.text!==undefined?<label>{t("materialLibrary.text")}<textarea rows={9} maxLength={262144} value={text} disabled={!editable||!!replacement} onChange={event=>setText(event.target.value)}/></label>:null}
    {selection.mode==="import"?<small>{selection.picked.name}</small>:null}
    {detail?.manifest.content.kind==="subject"?<label>{t("materialLibrary.mediaEntry")}<select value={entryId} onChange={event=>setEntryId(event.target.value)}>{detail.manifest.entries.filter(e=>e.metadata.kind!=="json").map(e=><option key={e.id} value={e.id}>{e.path}</option>)}</select></label>:null}
-   {preview?.preview.kind==="media"?<div className="material-media-preview">{preview.preview.media_type.startsWith("audio/")?<audio controls src={preview.preview.url} onError={()=>setPreviewFailed(true)}/>:preview.preview.media_type==="video/mp4"?<VideoPlayer src={preview.preview.url} label={name} onError={()=>setPreviewFailed(true)}/>:<img src={preview.preview.url} alt={name} onError={()=>setPreviewFailed(true)}/>}</div>:null}
+   {preview?.preview.kind==="media"?<div className="material-media-preview">{preview.preview.media_type.startsWith("audio/")?<audio controls src={preview.preview.url} onError={()=>setPreviewFailed(true)}/>:preview.preview.media_type==="video/mp4"?<VideoPlayer src={preview.preview.url} label={name} onError={()=>setPreviewFailed(true)}/>:<PreviewImage src={preview.preview.url} alt={name} expiresAt={preview.preview.expires_at} onError={()=>setPreviewFailed(true)}/>}</div>:null}
    {previewFailed?<p role="alert">{t("materialLibrary.previewFailed")} <ManagementAction onClick={()=>setPreviewAttempt(n=>n+1)}>{t("common.retry")}</ManagementAction></p>:null}
    {replacement?<small role="status">{t("materialLibrary.replacement",{name:replacement.picked.name})}</small>:null}
    <div className="material-detail-actions"><ManagementAction primary disabled={busy||historical||!filesAvailable||(!pending&&(!name.trim()||!changed||selection.mode==="create"&&!text.length))} onClick={save}>{t(pending?"materialLibrary.retryOriginal":selection.mode==="existing"?"materialLibrary.saveEdit":"materialLibrary.save")}</ManagementAction>{detail?.manifest.content.kind==="media"?<ManagementAction disabled={!editable} onClick={()=>void chooseReplacement()}>{t("materialLibrary.replace")}</ManagementAction>:null}{detail?<ManagementAction className="material-delete-button" disabled={historical||busy||!!pending} onClick={()=>void askDelete()}>{t("materialLibrary.delete")}</ManagementAction>:null}</div>

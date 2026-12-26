@@ -224,6 +224,13 @@ for (const mode of ["development", "packaged"]) {
       await writeFile(executable, `#!/usr/bin/env node\nimport assert from "node:assert/strict";\nassert.deepEqual(process.argv.splice(2, ${flags.length}), ${JSON.stringify(flags)});\nprocess.stdout.write("desktop");`, { mode: 0o700 });
       const desktop = run(["start"], { entry });
       assert.equal(desktop.stdout, "desktop", desktop.stderr);
+      const preview = { schema_version: 1, scope: { kind: "global" }, relative_path: "pages/资产库.html" };
+      await writeFile(join(caller, "preview.json"), JSON.stringify(preview));
+      assert.equal(JSON.parse(run(["file-preview", "preview.json"], options).stdout).command, "file-preview");
+      await writeFile(join(caller, "preview.json"), JSON.stringify({ ...preview, view: "browser" }));
+      const browser = run(["file-preview", "preview.json"], { entry });
+      assert.equal(browser.stdout, "desktop", browser.stderr);
+      assert.equal(JSON.parse(run(["validate", "file-preview", "preview.json"], options).stdout).command, "validate");
       const recovery = run(["recover-download", "draft.json"], { entry });
       assert.equal(recovery.stdout, "desktop", recovery.stderr);
       await writeFile(join(caller, "check.json"), JSON.stringify({ refresh: true, cloud_task_key: "receipt" }));

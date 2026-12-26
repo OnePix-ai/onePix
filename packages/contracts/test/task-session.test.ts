@@ -22,6 +22,17 @@ import {
 const taskSessionId = `task_session_${"a".repeat(26)}`;
 
 describe("task session desktop contracts", () => {
+  it("accepts scoped archive searches and isolates archive changes from production edits", () => {
+    const base = {schema_version: 1, task_session_id: taskSessionId, expected_revision: 4,
+      idempotency_key: `task_session_operation_${"a".repeat(26)}`};
+    for (const archived of [true, false]) {
+      expect(taskSessionUpdateRequestSchema.parse({...base, archived})).toEqual({...base, archived});
+      expect(taskSessionListRequestSchema.parse({schema_version: 1, project_id: null, search: "木木", archived})).toMatchObject({archived});
+      expect(taskSessionUpdateRequestSchema.safeParse({...base, archived, display_title: "Other"}).success).toBe(false);
+      expect(taskSessionUpdateRequestSchema.safeParse({...base, archived, run_task_id: "task_new"}).success).toBe(false);
+    }
+    expect(taskSessionUpdateRequestSchema.safeParse({...base, archived_at: "2026-12-11T00:00:00Z"}).success).toBe(false);
+  });
   it("limits progress subscriptions to public process receipts for the same task", () => {
     const base = {schema_version:1, task_session_id:taskSessionId, sequence:5, timestamp:"2026-12-01T00:00:00.000Z"};
     const progress = {...base, event_id:`task_session_event_${"b".repeat(26)}`,

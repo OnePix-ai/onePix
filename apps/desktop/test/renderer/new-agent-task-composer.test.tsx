@@ -11,6 +11,7 @@ import type { OnePixApi } from "../../src/preload/api.js";
 import { NewAgentTaskComposer } from
   "../../src/renderer/src/features/tasks/NewAgentTaskComposer.js";
 import { LocaleProvider } from "../../src/renderer/src/localization/LocaleProvider.js";
+import { creationFixture } from "../../../../packages/domain/test/creation-fixture.js";
 
 const profileId = `provider_profile_${"a".repeat(26)}`;
 
@@ -39,7 +40,7 @@ describe("NewAgentTaskComposer", () => {
     await user.click(plus);
     const chooser = screen.getByRole("dialog", {name:"Add attachments"});
     expect(within(chooser).getAllByRole("button").map(button => button.textContent)).toEqual([
-      "Reference materials", "Add context", "Add knowledge", "Add skill", "Render styles",
+      "Reference materials", "Reference shot", "Add context", "Add knowledge", "Add skill", "Render styles",
     ]);
     await user.click(within(chooser).getByRole("button", {name:"Add skill"}));
     expect(screen.queryByRole("dialog", {name:"Add attachments"})).toBeNull();
@@ -53,6 +54,119 @@ describe("NewAgentTaskComposer", () => {
     await user.keyboard("{Escape}");
     expect(document.activeElement).toBe(models);
     expect(input.textContent).toBe("Keep this draft");
+  });
+  it("inserts only the selected shot into the first draft and stays within the chosen workspace",async()=>{
+    const id = `task_session_${"s".repeat(26)}`;
+    const list = vi.fn().mockResolvedValue({items:[{task_session_id:id,display_title:"Window scene"},
+      {task_session_id:"other",display_title:"Other project",project_id:"foreign"}]});
+    const work = creationFixture();
+    work.revision = 3;
+    work.shots[0]!.intent = "Open the window";
+    work.shots[1]!.intent = "Exit the room";
+    const get = vi.fn().mockResolvedValue({...createdDetail(id), creation_shots:{
+      document_revision:work.revision, items:work.shots.map(({id:shot_id,intent})=>({shot_id,intent})),
+    }});
+    const createAgent = vi.fn();
+    renderComposer(composerApi({list, get, createAgent}),vi.fn());
+    const input = await screen.findByRole("textbox",{name:"Describe what you want to create"});
+    await pasteDraft(input,"Continue");
+    await userEvent.click(screen.getByRole("button",{name:"Add attachments"}));
+    await userEvent.click(screen.getByRole("button",{name:"Reference shot"}));
+    expect(list).toHaveBeenCalledWith({schema_version:1,project_id:null,page_size:50});
+    expect(screen.queryByText("Other project")).toBeNull();
+    await userEvent.click(await screen.findByRole("button",{name:"Window scene"}));
+    expect(get).toHaveBeenCalledWith({schema_version:1,task_session_id:id,creation_shots:{project_id:null}});
+    expect(input.textContent).toBe("Continue");
+    await userEvent.click(await screen.findByRole("button",{name:/Open the window/u}));
+    await waitFor(()=>expect(input.textContent).toContain("Open the window"));
+    expect(input.textContent).toContain(id);
+    expect(input.textContent).toContain("shot_1");
+    expect(input.textContent).toContain("3");
+    expect(input.textContent).not.toContain("Exit the room");
+    expect(createAgent).not.toHaveBeenCalled();
+  });
+  it.each([["/", "Add skill", "Skill picker"], ["@", "Reference materials", "Reference materials"]])(
+    "opens the existing picker for %s %s without silently selecting a resource", async (token, action, title) => {
+      const createAgent = vi.fn();
+      renderComposer(composerApi({createAgent}),vi.fn());
+      const input = await screen.findByRole("textbox",{name:"Describe what you want to create"});
+      await pasteDraft(input,"Continue " + token);
+      fireEvent.click(screen.getByRole("button",{name:action}));
+      expect(await screen.findByRole("dialog",{name:title})).toBeDefined();
+      expect(input.textContent?.trim()).toBe("Continue");
+      expect(createAgent).not.toHaveBeenCalled();
+    });
+  it("passes a first-turn history selection only with the authorized message and preserves its source offset", async () => {
+    const ref = {task_session_id:`task_session_${"e".repeat(26)}`,sequence:12,offset:270,sha256:"d".repeat(64)};
+    const item = {...ref, display_title:"Episode one",role:"user",archived:false,turn:2,excerpt:"Keep the window open"};
+    const list = vi.fn().mockResolvedValue({history:{items:[item]}});
+    const createAgent = vi.fn(async request => createdDetail(request.task_session_id));
+    const send = vi.fn(async request => createdDetail(request.task_session_id,1));
+    renderComposer(composerApi({list,createAgent,send}),vi.fn());
+    const input = await screen.findByRole("textbox",{name:"Describe what you want to create"});
+    await pasteDraft(input,"Continue @window");
+    fireEvent.click(screen.getByRole("button",{name:"Search project conversations"}));
+    fireEvent.click(await screen.findByText(item.excerpt));
+    expect(list).toHaveBeenCalledWith(expect.objectContaining({project_id:null, history:expect.objectContaining({scope:"project",query:"window"})}));
+    expect(createAgent).not.toHaveBeenCalled();
+    fireEvent.click(await screen.findByRole("button",{name:"Quote message"}));
+    await userEvent.click(screen.getByRole("button", { name: "Start" }));
+    await waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0]).not.toHaveProperty("history_references");
+    expect(send.mock.calls[0]![0]).toMatchObject({history_references:[ref],message:expect.stringContaining("Continue")});
+    expect(send.mock.calls[0]![0].message).not.toContain(item.excerpt);
+  });
+  it("keeps a rejected first quote editable and lets the user resend in the same created task", async () => {
+    const ref = {task_session_id:`task_session_${"e".repeat(26)}`,sequence:12,sha256:"d".repeat(64)};
+    const item = {...ref, display_title:"Episode one",role:"user",archived:false,turn:2,excerpt:"Keep the window open"};
+    const list = vi.fn().mockResolvedValue({history:{items:[item]}});
+    const createAgent = vi.fn(async request => createdDetail(request.task_session_id));
+    const get = vi.fn(async request => createdDetail(request.task_session_id));
+    const send = vi.fn(async request => createdDetail(request.task_session_id,1)).mockRejectedValueOnce({code:"not_found"});
+    const onCreated = vi.fn();
+    renderComposer(composerApi({list,createAgent,send,get}),onCreated);
+    const input = await screen.findByRole("textbox",{name:"Describe what you want to create"});
+    await pasteDraft(input,"Continue @window");
+    fireEvent.click(screen.getByRole("button",{name:"Search project conversations"}));
+    fireEvent.click(await screen.findByText(item.excerpt));
+    fireEvent.click(await screen.findByRole("button",{name:"Quote message"}));
+    await userEvent.click(screen.getByRole("button", {name:"Start"}));
+    expect((await screen.findByRole("alert")).textContent).toMatch(/quote/i);
+    expect(input.textContent).toContain("Continue");
+    expect(send).toHaveBeenCalledOnce();
+    expect(onCreated).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button",{name:/Remove quote from Episode one/}));
+    await pasteDraft(input," with a new scene");
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    expect(createAgent).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]![0]).toMatchObject({task_session_id:createAgent.mock.calls[0]![0].task_session_id,
+      message:expect.stringContaining("with a new scene")});
+    expect(send.mock.calls[1]![0]).not.toHaveProperty("history_references");
+  });
+  it("opens the committed first quote after a lost response without repeating the send", async () => {
+    const item = {task_session_id:`task_session_${"e".repeat(26)}`,sequence:12,sha256:"d".repeat(64),
+      display_title:"Episode one",role:"user",archived:false,turn:2,excerpt:"Keep the window open"};
+    const list = vi.fn().mockResolvedValue({history:{items:[item]}});
+    const createAgent = vi.fn(async request => createdDetail(request.task_session_id));
+    const send = vi.fn(async (_request:Parameters<OnePixApi["taskSession"]["send"]>[0]) => {throw Error("response lost");});
+    const get = vi.fn(async request => {
+      const detail = readyDetail(request.task_session_id,1,"continue");
+      detail.conversation[0]!.creation = {event_id:send.mock.calls[0]![0].idempotency_key,document_revision:0,stage:"brief"};
+      return detail;
+    });
+    const onCreated = vi.fn();
+    renderComposer(composerApi({list,createAgent,send,get}),onCreated);
+    await pasteDraft(await screen.findByRole("textbox",{name:"Describe what you want to create"}),"Continue @window");
+    fireEvent.click(screen.getByRole("button",{name:"Search project conversations"}));
+    fireEvent.click(await screen.findByText(item.excerpt));
+    fireEvent.click(await screen.findByRole("button",{name:"Quote message"}));
+    await userEvent.click(screen.getByRole("button", {name:"Start"}));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledOnce());
+    expect(get).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
   it("keeps the first authorized send and plan on the original task after navigation without reopening it", async () => {
     const pending = Promise.withResolvers<void>();

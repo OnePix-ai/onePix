@@ -21,6 +21,88 @@ function harness(source=JSON.stringify(request)) {
  return {stdout,stderr,io:{async readText(){return source;},stdout:(s:string)=>{stdout.push(s);},stderr:(s:string)=>{stderr.push(s);}}};
 }
 describe("delivered creation CLI boundary",()=>{
+ it("uses the desktop history scopes, event cursors and reference identities for inspect and feedback", async () => {
+  const target = { task_session_id: "task_session_" + "d".repeat(26), sequence: 103 };
+  const history = { mode: "search", scope: "project", query: "窗台", include_archived: true, cursor: target, page_size: 2 };
+  const ref = { ...target, sha256: "a".repeat(64), offset: 240, include_archived: true };
+  const message = { ...request, idempotency_key: operation, expected_revision: 5, message: "沿用第一集的表演", history_references: [ref] };
+  const intent = { ...request, operation_id: operation, expected_revision: 4, expected_metadata_revision: 5, document_revision: 3,
+   message: message.message, history_references: [ref], agent_composition: taskModels,
+   creation_authorization: { schema_version: 1, execution_policy: {mode: "direct"}, capabilities: ["creation.compose"], budget: {max_calls: 2} } };
+  const create = { ...request, idempotency_key: operation, initial_message: message.message, display_title: "新集",
+    history_references: [ref], output_policy: "global" };
+  for (const [command, input] of [
+   ["tasks", { schema_version: 1, project_id: null, history }],
+   ["create", { kind: "agent", request: create }],
+   ["inspect", { ...request, history }],
+   ["inspect", { ...request, history: { mode: "outline" } }],
+   ["inspect", { ...request, history: { mode: "context", target, include_archived: true } }],
+   ["inspect", { ...request, conversation_latest: true, conversation_page_size: 80 }],
+   ["inspect", { ...request, conversation_before_sequence: 99 }],
+   ["feedback", message], ["new-intent", intent],
+  ] as const) {
+   let forwarded: unknown;
+   const h = harness(JSON.stringify(input));
+   expect(await runAgentCli([command, "input.json"], h.io, {
+    async execute(parsed) { forwarded = parsed; return { status: "ready", value: {} }; },
+   })).toBe(0);
+   expect(forwarded).toEqual({ command, input });
+  }
+  for (const [command, input] of [
+   ["tasks", { schema_version: 1, history }],
+   ["create", { kind: "agent", request: { ...create, initial_message: undefined } }],
+   ["inspect", { ...request, history, creation_text_comparison: { from_revision: 1, to_revision: 2 } }],
+   ["inspect", { ...request, history: { ...history, project_id: "other" } }],
+   ["inspect", { ...request, history: { mode: "context" } }],
+   ["inspect", { ...request, history: { ...history, page_size: 51 } }],
+   ["inspect", { ...request, conversation_latest: true, conversation_after_sequence: 0 }],
+   ["inspect", { ...request, conversation_before_sequence: 3, conversation_after_sequence: 0 }],
+   ["feedback", { ...message, history_references: [{ ...ref, excerpt: "caller supplied" }] }],
+   ["feedback", { ...message, history_references: Array.from({length: 5}, (_, sequence) => ({...ref, sequence})) }],
+   ["feedback", { ...message, recovery_control: { original_operation_id: operation, after_sequence: 1 } }],
+   ["new-intent", { ...intent, history_references: [{ ...ref, sha256: "bad" }] }],
+  ] as const) {
+   expect(await runAgentCli(["validate", command, "input.json"], harness(JSON.stringify(input)).io)).toBe(2);
+  }
+ });
+ it("forwards task archive queries and standalone revision-checked changes without accepting server-owned fields", async () => {
+  const scope = { schema_version: 1, project_id: `project_${"c".repeat(26)}`, search: "木木", page_size: 8, cursor: task };
+  const target = { ...request, expected_revision: 4, idempotency_key: operation };
+  for (const [command, input] of [
+   ["tasks", { ...scope, archived: true }],
+   ["tasks", { ...scope, project_id: null, archived: false, search: task }],
+   ["update", { ...target, archived: true }],
+   ["update", { ...target, archived: false }],
+  ] as const) {
+   const h = harness(JSON.stringify(input));
+   let forwarded: unknown;
+   expect(await runAgentCli([command, "input.json"], h.io, {
+    async execute(parsed) { forwarded = parsed; return { status: "ready", value: {} }; },
+   })).toBe(0);
+   expect(forwarded).toEqual({ command, input });
+  }
+  for (const [command, input] of [
+   ["tasks", { ...scope, archived: "true" }],
+   ["update", { ...target, archived: "true" }],
+   ["update", { ...request, archived: true }],
+   ["update", { ...target, archived: true, display_title: "new name" }],
+   ["update", { ...target, archived: false, run_task_id: `task_${"c".repeat(26)}` }],
+   ["update", { ...target, archived: true, archived_at: "2026-12-01T00:00:00Z" }],
+   ["update", { ...target, archived: true, can_archive: true }],
+  ] as const) {
+   expect(await runAgentCli(["validate", command, "input.json"], harness(JSON.stringify(input)).io)).toBe(2);
+  }
+ });
+ it("allows only scoped HTML entry points for the interactive browser, never arbitrary URLs or permission overrides", async () => {
+  const request={schema_version:1, scope:{kind:"global"},relative_path:"审片/资产库.html",view:"browser"};
+  for (const input of [request,{...request,scope:{kind:"project",project_id:`project_${"a".repeat(26)}`},relative_path:"pages/episode.HTM"}]){
+   expect(await runAgentCli(["validate","file-preview","request.json"],harness(JSON.stringify(input)).io)).toBe(0);
+  }
+  for (const input of [{...request,allow_network:true},{...request,url:"https://example.invalid"},
+   ...["剧本.md","剧本.markdown","../untrusted.html","file:///page.html","https://example.invalid/page.html"].map(relative_path=>({...request,relative_path}))]){
+   expect(await runAgentCli(["validate","file-preview","request.json"],harness(JSON.stringify(input)).io)).toBe(2);
+  }
+ });
  it("accepts scoped HTML and Markdown file previews and restricts source view to Markdown", async () => {
   const global = {schema_version:1, scope:{kind:"global"}, relative_path:"审片/第一集.html"};
   const project = {...global, scope:{kind:"project",project_id:`project_${"a".repeat(26)}`},relative_path:"story.HTM"};

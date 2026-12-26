@@ -1,3 +1,4 @@
+import { taskHistoryQuotesSchema } from "@onepix/domain";
 import { creationContextCheckpointSchema } from "./creation-context.js";
 import {creationFileContextsSchema} from "./creation-file-context.js";
 import { creationOutputFeedbackSchema } from "./creation-output-feedback.js";
@@ -257,7 +258,7 @@ export const creationTurnSchema = z.object({
     role: z.enum(["user", "assistant"]),
     text: text(32_768),
     previews: z.array(artifactRefSchema).max(32),
-    images: taskMessageImagesSchema.optional(),
+    history_quotes: taskHistoryQuotesSchema.optional(), images: taskMessageImagesSchema.optional(),
   }).strict()).max(64),
   tools: z.array(toolDescriptorSchema).max(MAX_CREATION_COMMANDS),
   observations: z.array(observationSchema).max(64),

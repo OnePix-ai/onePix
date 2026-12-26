@@ -3,6 +3,8 @@ import { getClient } from "./modules.js";
 import { createChat } from "./chat.js";
 import { disposeConversationSlots } from "./composer-slots.js";
 export * from "./management.js";
+export { PreviewLightbox, PreviewZoomControls } from "./image-preview.js";
+export { ReceiptTree } from "./receipt-tree.js";
 
 export interface Workspace {
   readonly chat: ReturnType<typeof createChat>;
@@ -68,3 +70,5 @@ export function createWorkspace(): Workspace {
 export { WorkspaceFileIcon, WorkspaceNavigation } from "./navigation.js";
 export { ConversationComposer, type ConversationComposerProps } from "./composer.js";
 export { StudioFrame, type StudioPanel } from "./frame.js";
+export { TextDifference } from "./text-difference.js";
+export { matchInputSource } from "./input-source.js";

@@ -78,6 +78,7 @@ function mount(client: Client) {
   try {
     registerConversationSurface(root.slots, () => {
       client.conversation.apply(root, { maxConcurrentFileUploads: createSnapshotStore(undefined) });
+      client.secrets.apply(root);
       // The registered bar supplies a scope-addressed editor. Keep the
       // entire inject face with the renderer, including its hook sources.
       const inject: unknown = root.slots.entriesOfSlot("conversation.composer.bar")[0]?.inject;

@@ -1,5 +1,7 @@
 import { VideoPlayer, type CapturedVideoFrame } from "../media/VideoPlayer.js";
+import { PreviewImage } from "../media/PreviewImage.js";
 import {PrecisionEditControls} from "./PrecisionEditControls.js";
+import { CreationTextComparison } from "./CreationTextComparison.js";
 import {ConversationDetails} from "./ConversationDetails.js";
 import {ProductionAssessmentDetails} from "./ProductionAssessmentDetails.js";
 import {ProductionWorkDetails} from "./ProductionWorkDetails.js";
@@ -15,6 +17,7 @@ import { newTaskSessionOperationId } from "./task-session-identities.js";
 const previewCache = new WeakMap<TaskSessionApi, Map<string, PreviewRef>>();
 type CaptureFeedback = (frame:CapturedVideoFrame, source:{artifact:ArtifactRef;documentRevision:number})=>void|Promise<void>;
 interface CreationPreviewProps {
+  label?: string;
   api: TaskSessionApi;
   detail: TaskSessionDetailViewV1;
   artifact: ArtifactRef;
@@ -26,7 +29,7 @@ export function CreationPreview({
   api,
   detail,
   artifact,
-  documentRevision, onCaptureFeedback, saveVideo
+  documentRevision, onCaptureFeedback, saveVideo, label
 }: CreationPreviewProps) {
   const {t}=useI18n();
   const [initialRevision] = useState(detail.creation?.document_revision);
@@ -59,10 +62,14 @@ export function CreationPreview({
         artifact
       }
     }).then(result => {
-      if (!result.creation_preview) throw Error("preview_missing");
+      const grant = result.creation_preview;
+      if (!grant || grant.task_id !== artifact.task_id || grant.digest !== artifact.digest ||
+          Date.parse(grant.expires_at) <= Date.now() || !((grant.media_type ?? "image/png").startsWith(artifact.kind + "/"))) {
+        throw Error("preview_unavailable");
+      }
       if (cache.size >= 128) cache.delete(cache.keys().next().value!);
-      cache.set(key, result.creation_preview);
-      if (active) setRef(result.creation_preview);
+      cache.set(key, grant);
+      if (active) setRef(grant);
     }).catch(() => {
       if (active) setError(true);
     });
@@ -83,9 +90,9 @@ export function CreationPreview({
   const sourceMuted=Boolean(detail.creation_production&&artifact.kind==="video"&&artifact.digest!==detail.creation_production.final_video?.digest&&!detail.creation_production.series?.episodes.some(row=>row.content?.final_video?.digest===artifact.digest));
   const url = ref && `onepix-media://${ref.id}/${ref.digest}.${previewMediaExtensions[type]}`;
   return <details className="creation-preview-disclosure" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{t("creation.work.preview",{kind:t(`creation.work.media.${artifact.kind}`)})}</summary>
+    <summary>{label ?? t("creation.work.preview",{kind:t(`creation.work.media.${artifact.kind}`)})}</summary>
     {open ? error ? <p role="status">{t("creation.work.previewUnavailable")}<button className="secondary-button" onClick={() => setRetry(value => value + 1)}>{t("creation.work.previewRetry")}</button></p> : !url ? <p role="status">{t("creation.work.previewLoading")}</p> : <figure className="creation-preview">
-        {type.startsWith("image/") ? <img src={url} alt={t("creation.work.previewAlt")} onError={failed} /> : type.startsWith("audio/") ? <audio src={url} controls preload="metadata" onError={failed} /> : <VideoPlayer src={url} label={t("creation.work.previewAlt")} muted={sourceMuted} fps={fps} seams={fps?detail.creation_seams:undefined} onError={failed} onCapture={onCaptureFeedback&&producingRevision!==undefined ? frame=>onCaptureFeedback(frame,{artifact,documentRevision:producingRevision}) : undefined} onDownload={saveVideo ? ()=>saveVideo(artifact):undefined} />}
+        {type.startsWith("image/") ? <PreviewImage src={url} alt={label ?? t("creation.work.previewAlt")} expiresAt={ref!.expires_at} onError={failed} /> : type.startsWith("audio/") ? <audio src={url} controls preload="metadata" onError={failed} /> : <VideoPlayer src={url} label={t("creation.work.previewAlt")} muted={sourceMuted} fps={fps} seams={fps?detail.creation_seams:undefined} onError={failed} onCapture={onCaptureFeedback&&producingRevision!==undefined ? frame=>onCaptureFeedback(frame,{artifact,documentRevision:producingRevision}) : undefined} onDownload={saveVideo ? ()=>saveVideo(artifact):undefined} />}
         <figcaption>{t("creation.work.previewRevision",{revision:producingRevision??""})}{sourceMuted?` · ${t("creation.production.sourceMuted")}`:""}</figcaption>
       </figure> : null}
   </details>;
@@ -270,6 +277,10 @@ export function CreationWork({
   </>;
   const reviewAction = work.pending_review ? <button className="secondary-button" disabled={reviewBusy} onClick={confirm}>{t("creation.work.confirm")}</button> : null;
   return <ConversationDetails actions={<>{historyActions}{reviewAction}</>} ownerKey={detail.task_session_id} title={t("creation.work.summary",{revision:doc.revision,stage:work.current_stage})} summary={work.pending_review ? t("creation.work.stageReview") : undefined}>{close=>{
+   const candidateImages = new Map<string,ArtifactRef>();
+   for (const item of doc.artifacts) {
+     if (item.kind === "image") candidateImages.set(`${item.id}:${item.revision}`,item.content);
+   }
    const captureFromWork:CaptureFeedback|undefined=onCaptureFeedback?async(frame,source)=>{
      await onCaptureFeedback(frame,source);
      close();
@@ -278,6 +289,7 @@ export function CreationWork({
  {work.orchestration_budget&&(work.orchestration_budget.remaining_model_calls!==null||work.orchestration_budget.remaining_tool_calls!==null||work.orchestration_budget.remaining_active_ms!=null)?<p className="creation-work-status">{t("creation.remainingCalls",{models:work.orchestration_budget.remaining_model_calls??t("settings.task.unlimited"),tools:work.orchestration_budget.remaining_tool_calls??t("settings.task.unlimited")})}{work.orchestration_budget.remaining_active_ms==null?null:<> · {t("creation.remainingTime",{seconds:Math.ceil(work.orchestration_budget.remaining_active_ms/1000)})}</>}</p>:null}
     {detail.creation_style_provenance?<p className="creation-work-status">{detail.creation_style_provenance.source==="product_fallback"?t("creation.work.styleFallback"):detail.creation_style_provenance.source==="explicit"?t("creation.work.styleExplicit"):t("creation.work.styleDefault")} · {detail.creation_style_provenance.ref.id}{detail.creation_style_provenance.automatic_context_suppressed?t("creation.work.styleSuppressed"):""}</p>:null}
  <WorkTextStyle selection={doc.style_selection} />
+ {doc.revision > 0 && <CreationTextComparison key={"compare:" + detail.task_session_id + ":" + doc.revision} api={api} taskId={detail.task_session_id} work={doc}/>}
  {doc.delivery_fps ? <p className="creation-work-status">{t("creation.work.deliveryFps", {fps:(doc.delivery_fps.numerator/doc.delivery_fps.denominator).toLocaleString(locale,{maximumFractionDigits:3})})}</p> : null}
  <ProductionWorkDetails api={api} detail={detail} onOpenTaskSession={onOpenTaskSession}/>
  {showDramaOverlayControls && <ShortDramaTitles document={doc} displayTitle={detail.display_title} episodePresentation={detail.creation_production?.episode_presentation} disabled={overlaysDisabled} save={saveDramaOverlays} />}
@@ -323,7 +335,7 @@ export function CreationWork({
  {work.quality_report.report.artifacts.map(artifact=><CreationPreview onCaptureFeedback={captureFromWork} key={`quality:${work.quality_report!.report.id}:${artifact.id}`} api={api} detail={detail} artifact={artifact} documentRevision={work.quality_report!.report.work.revision}/>)}
  <ul>{work.quality_report.report.findings.map(finding=><li key={finding.id}><details open={finding.status!=="pass"}><summary>{({pass:t("creation.work.status.pass"),fail:t("creation.work.status.fail"),concern:t("creation.work.status.concern"),unavailable:t("creation.work.status.unavailable"),"not-covered":t("creation.work.status.not-covered")} as const)[finding.status]} · {qualityCategoryLabels(t)[finding.category]} · {finding.targets.map(target=>qualityTargetLabel(doc,target,t)).join(t("creation.source.separator"))}</summary><p>{finding.source==="hard-check"?t("creation.work.hardCheck"):t("creation.work.modelCheck")} · {finding.explanation}</p>{finding.interval?<p>{t("creation.work.interval",{start:(Number(finding.interval.start_pts)*finding.interval.time_base.numerator/finding.interval.time_base.denominator).toFixed(2),end:(Number(finding.interval.end_pts)*finding.interval.time_base.numerator/finding.interval.time_base.denominator).toFixed(2)})}</p>:null}<p>{finding.coverage.kind==="complete"?t("creation.work.coverageComplete",{examined:finding.coverage.examined_frames,total:finding.coverage.total_frames}):finding.coverage.kind==="sampled"?t("creation.work.coverageSampled",{examined:finding.coverage.examined_frames,total:finding.coverage.total_frames,truncated:finding.coverage.truncated?t("creation.work.truncated"):""}):finding.coverage.kind==="unavailable"?finding.coverage.reason:finding.coverage.kind==="authored-text"?t("creation.work.coverageText",{examined:finding.coverage.examined_ids.length,total:finding.coverage.expected_ids.length}):t("creation.work.audioUntimed")}</p>{finding.remedies.length?<><ul>{finding.remedies.map((remedy,index)=><li key={index}>{remedy.explanation} · {remedy.estimated_cost.kind==="local"?t("creation.work.localCost"):remedy.estimated_cost.kind==="unknown"?t("creation.work.unknownCost"):t("creation.work.estimatedCost")}</li>)}</ul><p>{t("creation.work.repairScope")}</p><button disabled={reviewBusy||work.quality_report!.status!=="current"} onClick={()=>{close();onFeedback(t("creation.work.repairRequest",{revision:doc.revision,targets:finding.targets.map(target=>qualityTargetLabel(doc,target,t)).join(t("creation.source.separator")),category:qualityCategoryLabels(t)[finding.category],explanation:finding.explanation}));}}>{t("creation.work.qualityRepair")}</button></>:null}</details></li>)}</ul></section>:null}
  <PrecisionEditControls key={detail.task_session_id + ":" + doc.revision} document={doc} disabled={busy || detail.phase === "running"} save={edit} />
- <ol className="creation-shots">{doc.shots.map((shot, index) => <li key={`${shot.id}:${doc.revision}`} onDragEnd={() => setDragged(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => {
+ <ol className="creation-shots">{doc.shots.map((shot, index) => <li data-work-shot={index} tabIndex={-1} key={`${shot.id}:${doc.revision}`} onDragEnd={() => setDragged(undefined)} onDragOver={event => event.preventDefault()} onDrop={event => {
         event.preventDefault();
         if (!busy && dragged && dragged !== shot.id) move(dragged, shot.id);
         setDragged(undefined);
@@ -367,6 +379,12 @@ export function CreationWork({
               artifact: candidate
             });
           }}><option value="" disabled>{t("creation.work.choose")}</option>{shot.candidates.map((ref, i) => <option key={`${ref.id}:${ref.revision}`} value={`${ref.id}:${ref.revision}`}>{t("creation.work.candidateRevision",{index:i+1,revision:ref.revision})}</option>)}</select></label>
+ {shot.candidates.map((candidate,i) => {
+   const key = `${candidate.id}:${candidate.revision}`;
+   const artifact = candidateImages.get(key);
+   return artifact && <CreationPreview key={key} api={api} detail={detail} documentRevision={doc.revision}
+     label={t("imagePreview.candidate",{shot:index+1,index:i+1,revision:candidate.revision})} artifact={artifact}/>;
+ })}
  {(["visual", "caption", "duration"] as const).map(field => <label key={field}><input type="checkbox" checked={shot.locked[field]} disabled={busy} onChange={event => edit({
             type: "set_lock",
             expected_revision: doc.revision,
@@ -382,7 +400,7 @@ export function CreationWork({
         track_id: track.id,
         locked: event.target.checked
       })} />{t("creation.work.lockAudio",{role:t(`creation.work.audio.${track.role}`),id:track.id})}</label>)}
- {doc.artifacts.map((artifact, index) => <details key={`${artifact.id}:${artifact.revision}`}><summary>{artifactLabel(doc, artifact, index,t)} · {t("creation.work.artifactRevision",{revision:artifact.revision})}</summary>{artifact.kind === "text" ? <pre>{artifact.content}</pre> : <CreationPreview onCaptureFeedback={captureFromWork} api={api} detail={detail} artifact={artifact.content} />}</details>)}
+ {doc.artifacts.map((artifact, index) => <details data-work-script={artifact.kind === "text" ? index : undefined} tabIndex={artifact.kind === "text" ? -1 : undefined} key={`${artifact.id}:${artifact.revision}`}><summary>{artifactLabel(doc, artifact, index,t)} · {t("creation.work.artifactRevision",{revision:artifact.revision})}</summary>{artifact.kind === "text" ? <pre>{artifact.content}</pre> : <CreationPreview onCaptureFeedback={captureFromWork} api={api} detail={detail} artifact={artifact.content} />}</details>)}
  <fieldset><legend>{t("creation.work.selection")}</legend><label>{t("creation.work.from")}<input type="number" min={0} value={from} onChange={e => setFrom(Number(e.target.value))} /></label><label>{t("creation.work.to")}<input type="number" min={from} value={to} onChange={e => setTo(Number(e.target.value))} /></label><textarea aria-label={t("creation.work.feedback")} value={feedback} onChange={e => setFeedback(e.target.value)} /><button disabled={reviewBusy || !feedback.trim() || to < from} onClick={() => {close();onFeedback(t("creation.work.selectionRequest",{revision:doc.revision,shots:selected.join(t("creation.source.separator"))||t("creation.work.all"),from,to,feedback}));}}>{t("creation.work.sendFeedback")}</button></fieldset>
  </section>;}}</ConversationDetails>;
 }

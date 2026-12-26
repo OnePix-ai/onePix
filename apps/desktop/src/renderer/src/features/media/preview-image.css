@@ -1,0 +1,57 @@
+.preview-image {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.preview-image-scroll {
+  max-height: min(58vh, 560px);
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.preview-image .preview-image-open {
+  display: block;
+  background: transparent;
+  border: 0;
+  width: 100%;
+  padding: 0;
+  cursor: zoom-in;
+}
+
+.preview-image-open:focus-visible {
+  outline-offset: -2px;
+}
+
+.preview-image-open img {
+  display: block;
+  margin: auto;
+}
+
+.history-frame-media :is(.preview-image, .preview-image-scroll, .preview-image-open) {
+  height: 100%;
+}
+
+.preview-image-scroll[data-scaled="true"] .preview-image-open {
+  width: max-content;
+  margin: auto;
+}
+
+dialog .preview-image-scroll[data-scaled="true"] .preview-image-open {
+  cursor: zoom-out;
+}
+
+.preview-image-scroll[data-scaled="true"] .preview-image-open img {
+  max-height: none;
+  max-width: none;
+}
+
+.preview-image .preview-image-controls {
+  position: relative;
+  inset: auto;
+  transform: none;
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  margin: 6px auto 0;
+  gap: 2px;
+}

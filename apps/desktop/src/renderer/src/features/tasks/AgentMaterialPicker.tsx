@@ -74,7 +74,7 @@ export function AgentMaterialPicker({api, currentProject, selected = [], disable
       creationAssetReferenceKey(ref) !== creationAssetReferenceKey(draft[i]!))) onChange([...draft]);
   };
   return <div className="agent-skill-picker">
-    <TaskSourcePopover key={currentProject} triggerLabel={label} label={label} icon={<FolderOpen aria-hidden size={16}/>}
+    <TaskSourcePopover sourceKind="material" key={currentProject} triggerLabel={label} label={label} icon={<FolderOpen aria-hidden size={16}/>}
       disabled={disabled} popupClassName="agent-material-picker" onOpen={() => setDraft(selected)} onClose={apply}>
       <MaterialChoices api={api} currentProject={currentProject} selected={draft} onChange={setDraft} />
     </TaskSourcePopover>

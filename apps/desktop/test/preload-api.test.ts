@@ -731,6 +731,24 @@ describe("createOnePixApi", () => {
     }]);
   });
 
+  it("requests a browser preview by node and preserves static reads for other callers", async () => {
+    const port = new FakeIpcRendererPort();
+    const api = createOnePixApi(port);
+    const scope = { kind: "global" } as const;
+    const value = { kind: "browser", schema_version: 1 };
+    const html = {
+      kind: "html", schema_version: 1, label: "页面.html", node_id: PROJECT_NODE_ID, html: "<p>页面</p>",
+    };
+    port.invokePlans.push({ ok: true, value }, { ok: true, value: html });
+    await expect(api.project.previewFile(scope, PROJECT_NODE_ID, "browser")).resolves.toEqual(value);
+    await expect(api.project.previewFile(scope, PROJECT_NODE_ID)).resolves.toEqual(html);
+    await expect(api.project.previewFile(scope, PROJECT_NODE_ID, "file:///" as never)).rejects.toBeInstanceOf(OnePixApiError);
+    expect(port.invocations).toEqual([
+      { channel: ipcChannels.projectFilePreview, request: { node_id: PROJECT_NODE_ID, scope, view: "browser" } },
+      { channel: ipcChannels.projectFilePreview, request: { node_id: PROJECT_NODE_ID, scope } },
+    ]);
+  });
+
   it("serializes the closed project API without paths or raw handles", async () => {
     const port = new FakeIpcRendererPort();
     const api = createOnePixApi(port);

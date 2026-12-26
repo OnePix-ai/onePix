@@ -7,6 +7,7 @@ import type {
 } from "@onepix/contracts";
 import type { ProjectId,  TaskSessionId } from "@onepix/domain";
 import {
+  Archive,
   ChevronDown,
   ChevronRight,
   Circle,
@@ -31,6 +32,7 @@ import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import type { WorkspaceDestination } from "../workspace/workspace-state.js";
 import { RowActionMenu } from "./RowActionMenu.js";
+import { canArchiveTask, SidebarArchiveContext } from "./sidebar-archive.js";
 import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
 import { SidebarReorderingContext, useSidebarReordering, type SidebarReorderBinding } from "./sidebar-reorder.js";
 
@@ -433,6 +435,8 @@ function GroupTasks({
   const { t } = useI18n();
   const reordering = useContext(SidebarReorderingContext)!;
   const [tasks, setTasks] = useState<readonly TaskSessionSummaryViewV1[]>();
+  const archiveChange = useContext(SidebarArchiveContext)?.change;
+  const seenArchiveChange = useRef(archiveChange);
   const tasksRef = useRef<readonly TaskSessionSummaryViewV1[] | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [retainTasks, setRetainTasks] = useState(false);
@@ -517,6 +521,18 @@ function GroupTasks({
   useEffect(() => {
     load();
   }, [api, group.kind, group.kind === "project" ? group.project_id : "other", historyRefreshKey]);
+  useEffect(() => {
+    if (!archiveChange || archiveChange === seenArchiveChange.current) return;
+    seenArchiveChange.current = archiveChange;
+    if (archiveChange.task.project_id !== (group.kind === "project" ? group.project_id : undefined)) return;
+    if (archiveChange.succeeded) {
+      const id = archiveChange.task.task_session_id;
+      tasksRef.current = tasksRef.current?.filter(task => task.task_session_id !== id && task.parent_task_session_id !== id);
+      setTasks(tasksRef.current);
+    }
+    // A pending page may predate the archive. Discard it and request a fresh snapshot.
+    load(undefined, true);
+  }, [archiveChange, group.kind, group.kind === "project" ? group.project_id : "other"]);
 
   const failure = () => (
     <div className="project-task-state" role="alert">
@@ -633,6 +649,8 @@ function TaskSessionRow({
   const kind = kindForTask?.(task) ?? task.kind;
   const kindLabel = t(`taskSession.kind.${kind}`);
   const activity = activityForTask?.(task);
+  const archiving = useContext(SidebarArchiveContext);
+  const archivePending = archiving?.pendingId === task.task_session_id;
   const activityLabel = activity ? t(taskActivityLabels[activity]) : undefined;
   const deleteLabel = t(episode ? "workspace.task.deleteEpisodeVersion" : "workspace.task.delete");
   const selectedChildId = childTasks?.some(child => child.selected) ? selectedId : undefined;
@@ -728,13 +746,21 @@ function TaskSessionRow({
               }] : []),
               {
                 danger: false,
+                disabled: archivePending,
                 icon: <Pencil aria-hidden="true" size={14} />,
                 label: t("workspace.task.rename"),
                 run: () => setRenaming(true),
               },
+              ...(archiving && canArchiveTask(task, activity === "running") ? [{
+                danger: false,
+                disabled: archiving.pendingId !== undefined || busy,
+                icon: <Archive aria-hidden="true" size={14} />,
+                label: t("workspace.task.archive"),
+                run: () => void archiving.archive(task, childTasks?.map(child => child.task.task_session_id) ?? []),
+              }] : []),
               {
                 danger: true,
-                disabled: active,
+                disabled: active || archivePending,
                 icon: <Trash2 aria-hidden="true" size={14} />,
                 label: deleteLabel,
                 run: () => setDeleting(true),

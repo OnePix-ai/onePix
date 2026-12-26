@@ -18,6 +18,7 @@ it("mounts the upstream preference groups, switches their locale and retains pro
   const api = {
     providers: { settings: async () => ({ profiles: [] }), templates: async () => [] },
     searchConnectors: { get: async () => ({ connectors: [] }) },
+    taskSession: { list: async () => ({ schema_version: 1, items: [] }) },
   } as unknown as OnePixApi;
   render(
     <StrictMode>
@@ -39,15 +40,15 @@ it("mounts the upstream preference groups, switches their locale and retains pro
   expect(screen.getByRole("combobox", { name: "Default permission" })).toHaveProperty("value","workspace-write");
   const nav = screen.getByRole("navigation",{ name: "Settings" });
   const links = within(nav).getAllByRole("button");
-  expect(links).toHaveLength(6);
+  expect(links).toHaveLength(7);
   const targets = links.map(link => document.getElementById(link.getAttribute("aria-controls") ?? "")?.dataset.preference);
-  expect(targets).toEqual(["general","models","plugins","presets","taskLimits","search"]);
+  expect(targets).toEqual(["general","models","plugins","presets","taskLimits","search","archive"]);
   for (const toggle of [...screen.getAllByRole("switch"), ...screen.getAllByRole("radio")]) {
     expect(toggle.closest("label")?.querySelector("strong")).toBeTruthy();
   }
   for(const name of ["Auto review","Session search","Voice input"]) expect(screen.getByRole("switch",{name})).toHaveProperty("checked",true);
   expect(screen.queryByRole("heading", { name: "Interaction and shortcuts" })).toBeNull();
-  for (const name of ["Task configuration", "Search services", "Providers"]) {
+  for (const name of ["Task configuration", "Search services", "Providers", "Archived tasks"]) {
     const region = screen.getByRole("region", { name });
     expect(region.querySelector('[data-slot="settings.general.group"] > [data-slot-item]')).toBeTruthy();
   }
@@ -65,6 +66,8 @@ it("mounts the upstream preference groups, switches their locale and retains pro
   expect(screen.getByRole("option", { name: "17 像素" })).toHaveProperty("value", "17");
   expect(screen.getByRole("heading", { name: "任务配置" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "搜索服务" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "归档管理" })).toBeTruthy();
+  expect(screen.getByRole("searchbox", { name: "搜索任务名称或 ID" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "服务商" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "添加服务商" })).toBeTruthy();
   expect(screen.getByRole("spinbutton")).toHaveProperty("value", "0");

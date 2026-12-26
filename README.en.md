@@ -28,7 +28,10 @@ The agent decides when to research, proceed directly or ask for a review. You ca
 - **Follow progress.** Check the current work for versions and pending reviews. Open **Trace** at the top right to filter model and tool calls. Closing the dialog returns you to your place in the conversation.
 - **Set permissions.** Choose **Read only**, **Workspace**, **Auto review** or **Full access** in the composer. The default under **Settings → General** applies to new conversations. Auto review can incur extra model calls. Workspace boundaries, protected media and production approvals still apply under Full access.
 - **Manage research and plugins.** Configure web research under **Settings → Search services**. Remote models may still use the network when web research is off. **Settings → Built-in plugins** controls auto review, session search within the same workspace and voice input.
-- **Export or recover.** Use the right sidebar to inspect runs, preview and save the video, or export a task archive. If a download fails, check the original task and provider status first. Supported jobs can retrieve an existing result with its original ID.
+- **Find past decisions.** Open **Conversation history** in the composer to browse turns or find an exact phrase. Type `@` to pick a conversation, shot or asset from the same project, or `/` to choose a skill. Select **Include archived tasks** to search older work. Check the surrounding messages before choosing **Quote message**. You can attach up to four quotes.
+- **Review changes.** Compare the script and captions of two saved revisions of one work and locate the current shot. Enlarge candidate images or expand a redacted tool receipt in the trace.
+- **Organize tasks.** Select **… → Archive task** on a finished task. In **Settings → Archived tasks**, filter by project, search by title or ID, and restore the original conversation, versions and files.
+- **Export or recover.** Use the right sidebar to inspect runs, preview and save the video, or export a ZIP archive. If a download fails, check the original task and provider status first. Supported jobs can retrieve an existing result with its original ID.
 
 [Practice stage reviews with a second example, *A Letter on the Last Bus*](docs/user-guide/onePix-User-Guide-EN.md#make-the-short-drama-episode)
 

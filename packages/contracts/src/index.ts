@@ -2,6 +2,7 @@ export {
   cloudTaskSummarySchema, cloudDownloadRequestSchema, cloudDownloadResultSchema,
   type CloudTaskSummaryV1, type CloudDownloadRequestV1, type CloudDownloadResultV1,
 } from "./cloud-tasks.js";
+export { projectOriginalResume, projectTaskWorkStatus } from "./task-work-status.js";
 export {
   providerModelCapabilityProbeRequestV1Schema,
   providerModelCapabilityProbeResultV1Schema,
@@ -190,6 +191,9 @@ export {
   taskSessionGenerateRequestSchema,
   taskSessionGenerateHostRequestSchema,
   taskSessionGetRequestSchema,
+  taskSessionGetByRunRequestSchema,
+  taskSessionHistoryReferenceSchema,
+  taskSessionHistoryReferencesSchema,
   taskSessionIpcChannels,
   taskSessionListRequestSchema,
   taskSessionOperationIdSchema,
@@ -222,6 +226,9 @@ export {
   type TaskSessionGenerateRequestV1,
   type TaskSessionGenerateHostRequestV1,
   type TaskSessionGetRequestV1,
+  type TaskSessionHistoryQueryV1,
+  type TaskSessionHistoryReferenceV1,
+  type TaskSessionHistoryItemV1,
   type TaskSessionIpcChannel,
   type TaskSessionListRequestV1,
   type TaskSessionPageViewV1,

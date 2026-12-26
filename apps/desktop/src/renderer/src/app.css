@@ -788,28 +788,6 @@ html[data-platform="darwin"] [data-window-drag] button {
 .project-markdown-document .assistant-markdown h3 { font-size: 1.15em; }
 .project-markdown-source { font-size: 13px; }
 
-.project-file-preview-dialog:has(.project-html-preview) {
-  width: min(94vw, 1440px);
-}
-
-.project-html-preview-note {
-  color: var(--color-text-muted);
-  font-size: 12px;
-  margin: 0;
-}
-
-.project-html-preview {
-  background: white;
-  border: 1px solid var(--color-border);
-  border-radius: 6px;
-  box-sizing: border-box;
-  color-scheme: light;
-  display: block;
-  height: calc(88dvh - 130px);
-  min-width: 0;
-  width: 100%;
-}
-
 .project-file-preview-dialog img,
 .project-file-preview-dialog video {
   background: #111719;
@@ -969,6 +947,24 @@ html[data-platform="darwin"] [data-window-drag] button {
 .project-scroll-region {
   min-height: 0;
   overflow: auto;
+}
+
+.sidebar-archive-notice {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+  margin: 0 4px 6px;
+  padding: 8px 10px;
+  position: sticky;
+  top: 0;
+  z-index: 2;
+}
+
+.sidebar-archive-notice[role="alert"] {
+  color: var(--color-danger);
 }
 
 .project-sidebar, .studio-navigation {

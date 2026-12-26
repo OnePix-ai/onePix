@@ -11,6 +11,8 @@ import {
 } from "@onepix/domain";
 
 export interface TaskSessionListQuery {
+  /** Omit for internal ownership, retention and recovery scans across both lists. */
+  readonly archived?: boolean;
   readonly cursor?: TaskSessionId;
   readonly kind?: "agent" | "manual";
   readonly limit?: number;

@@ -125,7 +125,7 @@ export function AgentSkillPicker({
 
   return (
     <div className="agent-skill-picker">
-      <TaskSourcePopover triggerLabel={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)} label={t(`${copyPrefix}.label`)} icon={<ResourceIcon aria-hidden="true" size={16}/>} disabled={disabled} onOpen={()=>void load()}>
+      <TaskSourcePopover sourceKind={kind === "skill" ? kind : undefined} triggerLabel={kind==="style"?t("renderStyles.heading"):t(`${copyPrefix}.add`)} label={t(`${copyPrefix}.label`)} icon={<ResourceIcon aria-hidden="true" size={16}/>} disabled={disabled} onOpen={()=>void load()}>
       {state === "loading" || state === "idle" ? (
         <p className="quiet-text" role="status">{t(`${copyPrefix}.loading`)}</p>
       ) : state === "error" ? (

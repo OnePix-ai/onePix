@@ -2,6 +2,25 @@ import { lstatSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
+// DSH distributes both its .ts checkout launcher and the compiled launcher in
+// one module. The desktop and CLI bundles are always JS. Specialize only the
+// published subprocess module before bundling, leaving upstream files intact.
+export const runnerModuleFilter = /[\\/]@deepseek-ai[\\/]dsh-subprocess-local[\\/]lib[\\/][^\\/]+\.js$/;
+export const optionalLoader = /^@deepseek-ai\/dsh-lazy-require$/;
+export function packagedRunnerSource(id, source) {
+  if (!runnerModuleFilter.test(id) || !source.includes("TSX_TSCONFIG_PATH")) return;
+  const compiled = source
+    .replace('const SOURCE_TSCONFIG_PATH = fileURLToPath(new URL("../../../../tsconfig.base.json", import.meta.url));', "")
+    .replace('...entry?.endsWith(".ts") === true ? { TSX_TSCONFIG_PATH: SOURCE_TSCONFIG_PATH } : {}', "")
+    .replace('if (extname(fileURLToPath(import.meta.url)) !== ".ts") return', "return")
+    .replace(/return \[\s*process\.execPath,\s*"--import",\s*import\.meta\.resolve\("tsx\/esm"\),\s*fileURLToPath\(new URL\("\.\/bin\.ts", import\.meta\.url\)\)\s*\];/u, "");
+  if (!compiled.includes('return [process.execPath, fileURLToPath(import.meta.resolve("@deepseek-ai/dsh-subprocess-local/runner"))]') ||
+      /SOURCE_TSCONFIG_PATH|TSX_TSCONFIG_PATH|tsx\/esm|\.\/bin\.ts|tsconfig\.base\.json|extname\(fileURLToPath\(import\.meta\.url\)\)/u.test(compiled)) {
+    throw Error("unexpected_dsh_runner_source");
+  }
+  return compiled;
+}
+
 // Shared search imports can move attribution out of the conversation chunk.
 // Resolve the exact package which reads ../package.json at module load.
 export function hostAttributionEntry(repositoryRoot) {

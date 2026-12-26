@@ -2,6 +2,9 @@ import { DraftImageTray, pasteMessageImages, uploadMessageImages, type DraftMess
 import {currentOperationEvents,operationBlocksHandoff} from "./conversation-operations.js";
 import { AgentMaterialPicker } from "./AgentMaterialPicker.js";
 import { ComposerAddMenu } from "./ComposerPopover.js";
+import { useComposerSources } from "./ComposerSources.js";
+import { useTaskHistory } from "./TaskHistory.js";
+import type { TaskSessionDetailViewV1, TaskSessionHistoryReferenceV1 } from "@onepix/contracts";
 import { TaskComposer } from "./TaskComposer.js";
 import { creationDirection, creationAssetReferenceKey, type AssetVersionRefV1, DEFAULT_CREATION_ANALYSIS_LIMITS, isCollaborationAddress, isCreationResourceMaintenance } from "@onepix/domain";
 import {projectTaskConversation} from "./task-conversation-turns.js";
@@ -49,6 +52,7 @@ interface PendingAttempt {
   readonly createIdempotencyKey: ReturnType<typeof newTaskSessionOperationId>;
   readonly displayTitle: string;
   readonly message: string;
+  readonly references: TaskSessionHistoryReferenceV1[];
   readonly images: readonly DraftMessageImage[];
   readonly outputPolicy: TaskWorkspaceSelectionV1["output_policy"];
   readonly projectId?: NonNullable<TaskWorkspaceSelectionV1["project_id"]>;
@@ -59,6 +63,12 @@ interface PendingAttempt {
 interface ActiveAttempt {
   readonly revision: number;
   readonly taskSessionId: TaskSessionId;
+}
+
+interface PreparedMessage {
+  readonly attempt: PendingAttempt;
+  readonly created: TaskSessionDetailViewV1;
+  readonly images: import("@onepix/domain").TaskMessageImage[];
 }
 
 export function NewAgentTaskComposer({
@@ -91,6 +101,7 @@ export function NewAgentTaskComposer({
   const [error, setError] = useState<string>();
   const [creating, setCreating] = useState(false);
   const [pendingAttempt, setPendingAttempt] = useState<PendingAttempt>();
+  const [prepared, setPrepared] = useState<PreparedMessage>();
   const [activeAttempt, setActiveAttempt] = useState<ActiveAttempt>();
   const activeAttemptToken = useRef<object | undefined>(undefined);
   const visibleWorkspace = useRef<TaskWorkspaceSelectionV1 | undefined>(undefined);
@@ -111,7 +122,12 @@ export function NewAgentTaskComposer({
   const agent = useAgentSession(api.agent, utilityReady, { recoverExistingSession: false });
   const busy = creating || activeAttempt !== undefined;
   useEffect(()=>{onActiveChange?.(busy);},[busy,onActiveChange]);
-  const settingsLocked = busy || pendingAttempt !== undefined;
+  const settingsLocked = busy || pendingAttempt !== undefined || !!prepared;
+  const draft = {api, projectId:workspace.project_id ?? null, text:message, onChange:setMessage,
+    disabled:settingsLocked || importingContext || !utilityReady};
+  const sources = useComposerSources(draft);
+  const history = useTaskHistory({...draft, disabled:busy || !!pendingAttempt || importingContext || !utilityReady,
+    onPickSource:sources.pick});
   const availability = agent.availability?.available === true ? agent.availability : undefined;
   const [selectedPermission,setPermission] = useState<SessionPermission>();
   const prefs = conversationPreferences(taskConfiguration.snapshot);
@@ -141,6 +157,15 @@ export function NewAgentTaskComposer({
     const text = message.trim();
     if (!canStart || text.length === 0) return;
     setError(undefined);
+    if (prepared) {
+      if (workspace.project_id !== prepared.attempt.projectId || workspace.output_policy !== prepared.attempt.outputPolicy) {
+        setError(t("taskHistory.originalWorkspace"));
+        return;
+      }
+      // Reuse the original authorization, uploaded images and operation identity.
+      // A lost response cannot turn an explicit retry into a second first turn.
+      return sendFirst({...prepared, attempt:{...prepared.attempt, message:text, references:history.references}}, true);
+    }
     setCreating(true);
     let attempt:PendingAttempt;
     try {
@@ -166,6 +191,7 @@ export function NewAgentTaskComposer({
       displayTitle: workspace.display_title,
       ...(workspacePermissions?.length?{workspacePermissions:structuredClone(workspacePermissions)}:{}),
       message: text,
+      references: structuredClone(history.references),
       images:imageDrafts,
       outputPolicy: workspace.output_policy,
       ...(workspace.project_id === undefined ? {} : { projectId: workspace.project_id }),
@@ -217,31 +243,46 @@ export function NewAgentTaskComposer({
     }
     setCreating(false);
     setPendingAttempt(undefined);
+    return sendFirst({attempt,created,images}, attempt.references.length > 0, recovered);
+  };
+
+  const sendFirst = async ({attempt,created,images}:PreparedMessage, waitForAcceptance:boolean, recovered=false) => {
     // Navigation belongs to this composer, while the original send and its
     // authorized plan may finish after the user opens another workspace.
-    const visible = visibleWorkspace.current;
-    const open = visible && visible.project_id === attempt.projectId && visible.output_policy === attempt.outputPolicy
-      ? onCreated : undefined;
+    const open = () => {
+      const visible = visibleWorkspace.current;
+      if (visible && visible.project_id === attempt.projectId && visible.output_policy === attempt.outputPolicy) {
+        onCreated(created.task_session_id);
+      }
+    };
     if (recovered && created.creation_readiness?.status !== "ready") {
-      open?.(created.task_session_id);
+      open();
       return;
     }
     const token = {};
     activeAttemptToken.current = token;
     const current = () => activeAttemptToken.current === token;
     setActiveAttempt({ revision: created.revision, taskSessionId: created.task_session_id });
-    open?.(created.task_session_id);
+    if (waitForAcceptance) setPrepared({attempt,created,images});
+    else open();
+    let accepted = false;
     try {
       const sentPage = await api.taskSession.send({
         expected_revision: created.revision,
         idempotency_key: attempt.sendIdempotencyKey,
         message: attempt.message,
+        ...(attempt.references.length ? {history_references:attempt.references} : {}),
         ...(images.length?{images}:{}),
         schema_version: 1,
         task_session_id: created.task_session_id,
       });
       if (!current()) return;
       if (sentPage.task_session_id !== created.task_session_id) throw Error("task_session_refresh_identity_mismatch");
+      accepted = true;
+      if (waitForAcceptance) {
+        setPrepared(undefined);
+        open();
+      }
       setActiveAttempt({revision: sentPage.revision, taskSessionId: sentPage.task_session_id});
       const sent = hasTaskSessionPages(sentPage)
         ? await loadCompleteTaskSession(api.taskSession, created.task_session_id, current) : sentPage;
@@ -256,9 +297,24 @@ export function NewAgentTaskComposer({
         const claim = automaticPlanningClaim(api.taskSession, sent, { expectedTaskSessionId: created.task_session_id, afterSequence });
         if (claim) await claim.start();
       }
-      setMessage("");setImageDrafts([]);
-    } catch {
-      // The durable task route owns and renders the persisted per-turn failure.
+      setMessage("");setImageDrafts([]);history.reset();
+    } catch (candidate) {
+      // A revoked quote can fail before any event reaches the task. Keep that
+      // draft here, but open the durable route if the send actually committed.
+      if (!waitForAcceptance || accepted || !current()) return;
+      let persisted = false;
+      try {
+        const check = await api.taskSession.get({schema_version:1,task_session_id:created.task_session_id});
+        persisted = check.task_session_id === created.task_session_id &&
+          check.conversation.some(event => event.payload.type === "user.message" && event.creation?.event_id === attempt.sendIdempotencyKey);
+      } catch { /* Keep the same idempotency key when delivery is uncertain. */ }
+      if (!current()) return;
+      if (persisted) {
+        setPrepared(undefined);
+        open();
+      } else {
+        setError(taskSessionError(candidate, t("taskHistory.firstSendFailed")));
+      }
     } finally {
       if (current()) {activeAttemptToken.current = undefined; setActiveAttempt(undefined);}
     }
@@ -299,6 +355,7 @@ export function NewAgentTaskComposer({
       value={message}
       header={<>
         {contextControls}
+        {history.header}
         {addressed && <p className="quiet-text" role="status">{t("conversation.collaboration.originalTask")}</p>}
         <DraftImageTray items={imageDrafts} disabled={settingsLocked} onRemove={index=>setImageDrafts(values=>values.filter((_,i)=>i!==index))}/>
       </>}
@@ -323,12 +380,14 @@ export function NewAgentTaskComposer({
       </>}
     >
       <div className="agent-composer-toolbar agent-composer-toolbar--compact">
-        <ComposerAddMenu disabled={settingsLocked}>
+        <ComposerAddMenu disabled={settingsLocked} sourceRequest={sources.request}>
           <AgentMaterialPicker api={api} currentProject={workspace.project_id} selected={materials} disabled={settingsLocked} onChange={setMaterials}/>
+          {sources.shotPicker}
           <TaskSourceControls api={api.taskResources} target={{kind:"workspace",...(workspace.project_id?{project_id:workspace.project_id}:{})}} selected={sourceSelections} disabled={settingsLocked} onChange={setSourceSelections} onValidityChange={setSelectedSkillsValid}
             onResourceLabels={attachments.onResourceLabels} onImportingChange={setImportingContext}
             fileContext={api.project?{api:api.project,scope:fileScope,permissions:workspacePermissions,references:fileReferences,onAdd:reference=>{if(JSON.stringify(reference.scope)!==JSON.stringify(fileScope))throw Error("agent_file_scope_mismatch");const next=appendAgentFileReference(fileReferencesRef.current,reference);fileReferencesRef.current=next;setFileReferences(next);}}:undefined}/>
         </ComposerAddMenu>
+        {history.button}
         <PermissionChoice disabled={settingsLocked} value={permission} onChange={setPermission}/>
         {availability === undefined ? null : (
           <AgentModelSettings compact

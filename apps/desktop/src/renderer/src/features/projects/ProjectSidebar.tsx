@@ -7,6 +7,7 @@ import type {
 } from "@onepix/contracts";
 import type { ProjectId, TaskSessionId } from "@onepix/domain";
 import {
+  Archive,
   FolderPlus,
   RefreshCw,
   RotateCcw,
@@ -20,6 +21,7 @@ import type {
 } from "../workspace/workspace-state.js";
 import { CreateProjectDialog } from "./CreateProjectDialog.js";
 import { ProjectTree, SidebarTaskActivityIcon, SidebarTaskIcon } from "./ProjectTree.js";
+import { canArchiveTask, SidebarArchiveContext, useSidebarArchive } from "./sidebar-archive.js";
 import { sidebarTaskRows, type SidebarTaskRow } from "./sidebar-task-rows.js";
 import type { useSidebarTaskActivity } from "./useSidebarTaskActivity.js";
 
@@ -29,6 +31,7 @@ interface ProjectSidebarProps {
   readonly historyRefreshRevision?: number;
   readonly newTaskDisabled: boolean;
   readonly selectedEpisodeVersionIds?: readonly TaskSessionId[];
+  readonly selectedParentSessionId?: TaskSessionId | undefined;
   readonly taskActivity?: ReturnType<typeof useSidebarTaskActivity>;
   readonly onNavigate: (destination: WorkspaceDestination) => void;
   readonly onNewTask: () => void;
@@ -46,6 +49,7 @@ export function ProjectSidebar({
   historyRefreshRevision = 0,
   newTaskDisabled,
   selectedEpisodeVersionIds,
+  selectedParentSessionId,
   taskActivity,
   onNavigate,
   onCreateSimilar,
@@ -55,6 +59,7 @@ export function ProjectSidebar({
   onProjectsChanged,
 }: ProjectSidebarProps): React.JSX.Element {
   const { t } = useI18n();
+  const archiving = useSidebarArchive(api.taskSession, destination, selectedParentSessionId, onNavigate);
   const { activityForTask, kindForTask, observeSummaries, refreshRevision = 0 } = taskActivity ?? {};
   const [projects, setProjects] = useState<readonly RendererProjectSummaryV1[]>();
   const [loadFailed, setLoadFailed] = useState(false);
@@ -110,7 +115,7 @@ export function ProjectSidebar({
       clearTimeout(timer);
       if (searchGeneration.current === generation) searchGeneration.current += 1;
     };
-  }, [api.taskSession, historyRefreshRevision, observeSummaries, search, sidebarHistoryRevision]);
+  }, [api.taskSession, archiving.change, historyRefreshRevision, observeSummaries, search, sidebarHistoryRevision]);
 
   const loadMoreSearch = async (): Promise<void> => {
     if (!searchNext || searchPageBusy) return;
@@ -274,6 +279,11 @@ export function ProjectSidebar({
         className="project-scroll-region"
         data-testid="project-scroll-region"
       >
+        {archiving.notice && (
+          <div className="sidebar-archive-notice" role={archiving.notice === "success" ? "status" : "alert"}>
+            {t(archiving.notice === "success" ? "workspace.task.archived" : "workspace.task.archiveFailed")}
+          </div>
+        )}
         {search.trim().length === 0 ? null : (
           <div className="task-search-results" role="region" aria-label={t("workspace.task.searchResults")}>
             {searchFailed ? (
@@ -289,8 +299,9 @@ export function ProjectSidebar({
                   <ul>
                     {group.tasks.map(({ key, selected, task }) => {
                       const kind = kindForTask?.(task) ?? task.kind;
+                      const activity = activityForTask?.(task);
                       return (
-                        <li key={key}>
+                        <li className="project-task-row" key={key}>
                           <button
                             aria-current={selected ? "page" : undefined}
                             aria-description={t(`taskSession.kind.${kind}`)}
@@ -304,8 +315,22 @@ export function ProjectSidebar({
                           >
                             <SidebarTaskIcon kind={kind} />
                             <span className="task-search-task__title">{task.display_title}</span>
-                            <SidebarTaskActivityIcon activity={activityForTask?.(task)} />
+                            <SidebarTaskActivityIcon activity={activity} />
                           </button>
+                          {canArchiveTask(task, activity === "running") && (
+                            <button
+                              aria-label={t("workspace.task.archiveNamed", { name: task.display_title })}
+                              className="icon-button"
+                              disabled={archiving.pendingId !== undefined}
+                              onClick={() => void archiving.archive(task, searchRows
+                                .filter(row => row.task.parent_task_session_id === task.task_session_id)
+                                .map(row => row.task.task_session_id))}
+                              title={t("workspace.task.archive")}
+                              type="button"
+                            >
+                              <Archive aria-hidden="true" size={15} />
+                            </button>
+                          )}
                         </li>
                       );
                     })}
@@ -337,22 +362,24 @@ export function ProjectSidebar({
         {projects?.length === 0 ? (
           <p className="project-empty-copy">{t("workspace.project.empty")}</p>
         ) : null}
-        <ProjectTree
-          activityForTask={activityForTask}
-          kindForTask={kindForTask}
-          api={api}
-          destination={destination}
-          historyRefreshKey={`${historyRefreshRevision}:${sidebarHistoryRevision}:${refreshRevision}`}
-          newTaskDisabled={newTaskDisabled}
-          onNavigate={onNavigate}
-          {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
-          onNewTaskForProject={onNewTaskForProject}
-          onProjectRemoved={removeProject}
-          onTaskSummaries={observeSummaries}
-          onProjectUpdated={updateProject}
-          projects={projects ?? []}
-          {...(selectedEpisodeVersionIds ? { selectedEpisodeVersionIds } : {})}
-        />
+        <SidebarArchiveContext.Provider value={archiving}>
+          <ProjectTree
+            activityForTask={activityForTask}
+            kindForTask={kindForTask}
+            api={api}
+            destination={destination}
+            historyRefreshKey={`${historyRefreshRevision}:${sidebarHistoryRevision}:${refreshRevision}`}
+            newTaskDisabled={newTaskDisabled}
+            onNavigate={onNavigate}
+            {...(onCreateSimilar === undefined ? {} : { onCreateSimilar })}
+            onNewTaskForProject={onNewTaskForProject}
+            onProjectRemoved={removeProject}
+            onTaskSummaries={observeSummaries}
+            onProjectUpdated={updateProject}
+            projects={projects ?? []}
+            {...(selectedEpisodeVersionIds ? { selectedEpisodeVersionIds } : {})}
+          />
+        </SidebarArchiveContext.Provider>
         </div>
       </div>
       </WorkspaceNavigation>

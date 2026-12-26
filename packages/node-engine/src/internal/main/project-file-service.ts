@@ -41,6 +41,9 @@ import {
   type ProjectPreviewMediaType,
 } from "./project-preview-protocol.js";
 import { staticHtmlPreview } from "./static-html-preview.js";
+import { createProjectBrowserSource, type ProjectBrowserSource } from "./project-browser-source.js";
+
+export type { ProjectBrowserSource } from "./project-browser-source.js";
 
 class SourcePathMissing extends Error {}
 const MAX_PAGE_SIZE = 200;
@@ -603,6 +606,43 @@ export class ProjectFileService {
       if (result === undefined || !sameRoot(root, await this.#resolveRoot(scope))) throw unavailable();
       return { root, node: result };
     } finally { release(); }
+  }
+
+  /** Only the isolated browser host may consume these unsanitized responses. */
+  async openBrowser(request: ProjectFileRequest): Promise<ProjectBrowserSource> {
+    try {
+      const parsed = parseFileRequest(request);
+      const root = await this.#resolveRoot(parsed.scope);
+      this.#synchronizeScope(root);
+      const node = this.#resolveNode(parsed.scope, parsed.node_id, root);
+      if (node.kind !== "file" || !/\.html?$/iu.test(node.label)) throw unavailable();
+      const entry = workspaceRelativePathSchema.parse(node.relativePath);
+      this.#assertProjectRoot(confinedTarget(root.canonical, entry));
+      const initial = await this.#openNode(node, root, MAX_HTML_PREVIEW_BYTES);
+      await initial.close();
+
+      return createProjectBrowserSource(entry, async (relativePath, maximum, signal) => {
+        workspaceRelativePathSchema.parse(relativePath);
+        if (relativePath.split("/").some(isPrivate)) throw unavailable();
+        this.#assertProjectRoot(confinedTarget(root.canonical, relativePath));
+        const current = await this.#resolveRoot(root.scope, false);
+        if (!sameRoot(current, root) || current.nativeIdentity !== root.nativeIdentity) throw unavailable();
+        // Resolve linked resources directly under the pinned native root. Walking the
+        // entire file tree for every image would also consume the panel's scan grants.
+        const grant = relativePath === entry ? node : undefined;
+        const file = await this.#openScopedFile(relativePath, root, maximum, signal, grant);
+        return {
+          size: file.identity.size,
+          close: file.close,
+          read: async (position, length, final) => {
+            const bytes = await readExact(file.handle, length, position);
+            if (final) await this.#assertOpenIdentity(file, grant);
+            else await this.#assertOpenFileBinding(file, grant);
+            return bytes;
+          },
+        };
+      });
+    } catch (error) { throw closed(error); }
   }
 
   async preview(request: ProjectFileRequest): Promise<ProjectFilePreviewV1> {
@@ -1287,7 +1327,13 @@ export class ProjectFileService {
   #creationRootNode(root:RootGrant):NodeGrant{return {nativeIdentity:root.nativeIdentity,identity:root.identity,kind:"directory",label:basename(root.canonical),nodeId:"",relativePath:"",root};}
 
   async #openNode(node: NodeGrant, root: RootGrant, maxBytes: number, signal?:AbortSignal): Promise<OpenedAuthorizedFile> {
-    const path = confinedTarget(root.canonical, node.relativePath);
+    return this.#openScopedFile(node.relativePath, root, maxBytes, signal, node);
+  }
+
+  async #openScopedFile(
+    relativePath: string, root: RootGrant, maxBytes: number, signal: AbortSignal | undefined, node: NodeGrant | undefined,
+  ): Promise<OpenedAuthorizedFile> {
+    const path = confinedTarget(root.canonical, relativePath);
     const before = await lstat(path);
     if (
       before.isSymbolicLink() ||
@@ -1296,7 +1342,7 @@ export class ProjectFileService {
       !Number.isSafeInteger(before.size) ||
       before.size < 0 ||
       before.size > maxBytes ||
-      !sameFile(node.identity as ProjectFileIdentity, before) ||
+      (node !== undefined && !sameFile(node.identity as ProjectFileIdentity, before)) ||
       (await realpath(path)) !== path
     ) {
       throw unavailable();
@@ -1307,15 +1353,17 @@ export class ProjectFileService {
       handle = await open(path, constants.O_RDONLY | noFollowFlag());
       const opened = fileIdentity(await handle.stat());
       if (!sameFile(opened, before)) throw unavailable();
-      native = await this.#nativeSource.openFile({root:root.canonical,rootIdentity:root.nativeIdentity,relativePath:node.relativePath,original:handle,maxBytes:Math.min(maxBytes,1073741824),...(signal?{signal}:{})});
-      if(native.identity!==node.nativeIdentity)throw unavailable();
+      native = await this.#nativeSource.openFile({root:root.canonical,rootIdentity:root.nativeIdentity,relativePath,original:handle,maxBytes:Math.min(maxBytes,1073741824),...(signal?{signal}:{})});
+      if (node !== undefined && native.identity !== node.nativeIdentity) throw unavailable();
       const original=handle;
       const reader=native;
       const result: OpenedAuthorizedFile = {
         close: async () => {
-          await reader.close();
-          await handle?.close();
-          handle = undefined;
+          try { await reader.close(); }
+          finally {
+            await handle?.close();
+            handle = undefined;
+          }
         },
         handle: reader,
         original,
@@ -1332,12 +1380,12 @@ export class ProjectFileService {
     }
   }
 
-  async #assertOpenIdentity(opened: OpenedAuthorizedFile, node: NodeGrant): Promise<void> {
+  async #assertOpenIdentity(opened: OpenedAuthorizedFile, node: NodeGrant | undefined): Promise<void> {
     await opened.handle.verify();
     await this.#assertOpenFileBinding(opened, node);
   }
 
-  async #assertOpenFileBinding(opened: OpenedAuthorizedFile, node: NodeGrant): Promise<void> {
+  async #assertOpenFileBinding(opened: OpenedAuthorizedFile, node: NodeGrant | undefined): Promise<void> {
     const [handleMetadata, pathMetadata, currentRoot] = await Promise.all([
       opened.original.stat(),
       lstat(opened.path),
@@ -1351,7 +1399,8 @@ export class ProjectFileService {
       handleMetadata.nlink !== 1 ||
       !sameFile(opened.identity, handleMetadata) ||
       !sameFile(opened.identity, pathMetadata) ||
-      !sameFile(opened.identity, node.identity as ProjectFileIdentity) ||
+      (node !== undefined && !sameFile(opened.identity, node.identity as ProjectFileIdentity)) ||
+      currentRoot.nativeIdentity !== opened.root.nativeIdentity ||
       !sameRoot(currentRoot, opened.root) ||
       (await realpath(opened.path)) !== opened.path
     ) {
@@ -1574,11 +1623,11 @@ function maxPreviewBytes(mediaType: ProjectPreviewMediaType): number {
   return mediaType.startsWith("video/") ? 128 * 1_024 * 1_024 : 20 * 1_024 * 1_024;
 }
 
-async function readExact(handle: Pick<NativeSourceReader,"read">, size: number): Promise<Uint8Array<ArrayBuffer>> {
+async function readExact(handle: Pick<NativeSourceReader,"read">, size: number, position = 0): Promise<Uint8Array<ArrayBuffer>> {
   const bytes = new Uint8Array(size);
   let offset = 0;
   while (offset < size) {
-    const { bytesRead } = await handle.read(bytes, offset, size - offset, offset);
+    const { bytesRead } = await handle.read(bytes, offset, size - offset, position + offset);
     if (!Number.isSafeInteger(bytesRead) || bytesRead <= 0) throw unavailable();
     offset += bytesRead;
   }

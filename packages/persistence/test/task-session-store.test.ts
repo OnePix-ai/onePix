@@ -47,6 +47,21 @@ function session(
 }
 
 describe("FileTaskSessionStore", () => {
+  it("filters archive membership before paging without removing archived sessions from ownership scans", async () => {
+    const store = new FileTaskSessionStore(root);
+    const first = {...session("a", "木木 第一集", "2026-09-05T00:00:00Z"), archived_at: "2026-09-06T00:00:00Z"};
+    const second = {...session("b", "木木 第二集", "2026-09-03T00:00:00Z"), archived_at: "2026-09-07T00:00:00Z"};
+    const other = session("c", "木木 第三集", "2026-09-04T00:00:00Z");
+    for (const row of [first, second, other]) expect(await store.save(row, null)).toBe(true);
+    const reopened = new FileTaskSessionStore(root);
+    expect((await reopened.list()).items).toHaveLength(3);
+    expect((await reopened.list({archived: false})).items).toEqual([other]);
+    const query = {archived: true, search: "木木", project_id: null, limit: 1};
+    const page = await reopened.list(query);
+    expect(page.items).toEqual([second]);
+    expect((await reopened.list({...query, cursor: page.next_cursor!})).items).toEqual([first]);
+    expect((await reopened.list({...query, search: first.task_session_id})).items).toEqual([first]);
+  });
   it("reuses verified record decoding while seeing cross-instance updates and tampering", async () => {
     const first = new FileTaskSessionStore(root);
     const second = new FileTaskSessionStore(root);

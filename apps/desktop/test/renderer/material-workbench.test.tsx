@@ -249,7 +249,13 @@ it("reports a supported image decoding failure and offers a bounded preview retr
  const f=await fixture();f.manifest.entries[0]!.media_type="image/png";f.manifest.entries[0]!.metadata={kind:"image",width:1,height:1};const row={...f.row,kind:"image" as const};
  const file=vi.fn(async()=>({kind:"preview",preview:{kind:"media",url:"onepix-project://project_preview_"+"a".repeat(26)+"/"+"a".repeat(64)+".png",media_type:"image/png"}}));
  harness(async(action)=>action.kind==="list"?{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[row],total_count:1}:{kind:"detail",files_status:"available",row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:null},{initialAsset:f.version,file});
- fireEvent.error(await screen.findByRole("img",{name:"Guide"}));await screen.findByText("文件预览失败。");fireEvent.click(screen.getByRole("button",{name:"重试"}));await waitFor(()=>expect(file).toHaveBeenCalledTimes(2));
+ const image=await screen.findByRole("img",{name:"Guide"});
+ fireEvent.click(screen.getByRole("button",{name:"放大查看Guide"}));
+ const enlarged=within(screen.getByRole("dialog",{name:"放大查看Guide"})).getByRole("img");
+ expect(enlarged.getAttribute("src")).toBe(image.getAttribute("src"));
+ fireEvent.click(screen.getByRole("button",{name:"关闭图片预览"}));
+ expect(file).toHaveBeenCalledTimes(1);
+ fireEvent.error(image);await screen.findByText("文件预览失败。");fireEvent.click(screen.getByRole("button",{name:"重试"}));await waitFor(()=>expect(file).toHaveBeenCalledTimes(2));
 });
 it("uses the exact picked operation for import and replacement without renderer file paths",async()=>{
  const f=await fixture(),file=vi.fn(async(request:any)=>request.kind==="pick_import"?{kind:"picked",handle:`material_import_${request.operation_id.slice(-32)}`,name:"source.txt",media_type:"text/plain",byte_count:10}:{kind:"none"}),run=vi.fn(async(action:MaterialActionV1):Promise<MaterialValueV1>=>{if(action.kind==="list")return{kind:"page",scope:{kind:"global"},catalog_revision:1,offset:0,items:[],total_count:0};if(action.kind==="import"||action.kind==="edit")return{kind:"saved",operation_id:action.operation_id,version:f.version};return{kind:"detail",files_status:"available",row:f.row,manifest:f.manifest,current_version:f.version,versions:[f.version],text:"Original text"};});harness(run,{file});fireEvent.click(await screen.findByRole("button",{name:"导入素材"}));await screen.findByDisplayValue("source.txt");fireEvent.click(screen.getByRole("button",{name:"保存素材"}));await screen.findByDisplayValue("Original description");const importCall=run.mock.calls.map(([a])=>a).find(a=>a.kind==="import")!;expect(importCall).toMatchObject({operation_id:file.mock.calls[0]![0].operation_id});

@@ -265,6 +265,14 @@ function projectTask(
   });
 }
 
+function archivedDetail(task: TaskSessionSummaryViewV1): TaskSessionDetailViewV1 {
+  const { run_count: _runCount, can_archive: _canArchive, ...fields } = task;
+  return taskSessionDetailViewSchema.parse({
+    ...fields, revision: task.revision + 1, archived_at: "2026-10-13T00:03:00Z",
+    agent_attempt_ids: [], conversation: [], runs: [],
+  });
+}
+
 afterEach(() => cleanup());
 
 describe("ProjectSidebar", () => {
@@ -948,6 +956,119 @@ describe("ProjectSidebar", () => {
     expect(within(result).getByTitle("智能任务").querySelector("svg.lucide-message-square")).not.toBeNull();
     await user.click(result);
     expect(mounted.onNavigate).toHaveBeenLastCalledWith({ kind: "task-session", task_session_id: latest.task_session_id });
+  });
+
+  it("archives a completed parent and its selected episode without letting a stale page put either back", async () => {
+    const { api } = harness();
+    const parent = { ...projectTask(`task_session_${"p".repeat(26)}`, "短剧交付"), can_archive: true };
+    const child = projectTask(`task_session_${"c".repeat(26)}`, "第一集", parent.task_session_id);
+    const before = { schema_version: 1 as const, items: [parent, child] };
+    const stale = deferred<typeof before>();
+    const refreshed = deferred<Awaited<ReturnType<OnePixApi["taskSession"]["list"]>>>();
+    let reads = 0;
+    vi.mocked(api.taskSession.list).mockImplementation(async query => {
+      if (query.project_id !== PROJECT_A) return { schema_version: 1, items: [] };
+      reads++;
+      return reads === 1 ? before : reads === 2 ? stale.promise : refreshed.promise;
+    });
+    api.taskSession.update = vi.fn<OnePixApi["taskSession"]["update"]>(async () => archivedDetail(parent));
+    const mounted = renderSidebar(api, { destination: { kind: "task-session", task_session_id: child.task_session_id } });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    await screen.findByText("第一集");
+    mounted.rerenderSidebar({ historyRefreshRevision: 1 });
+    await waitFor(() => expect(reads).toBe(2));
+    await user.click(screen.getByRole("button", { name: "短剧交付更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "归档任务" }));
+    await screen.findByText(/归档管理/);
+    expect(api.taskSession.update).toHaveBeenCalledWith({
+      schema_version: 1, task_session_id: parent.task_session_id, archived: true,
+      expected_revision: 1, idempotency_key: expect.stringMatching(/^task_session_operation_/),
+    });
+    expect(mounted.onNavigate).toHaveBeenCalledWith({ kind: "new-task" });
+    expect(api.history.deleteTask).not.toHaveBeenCalled();
+    expect(screen.queryByText("短剧交付")).toBeNull();
+    expect(screen.queryByText("第一集")).toBeNull();
+    await act(async () => stale.resolve(before));
+    expect(reads).toBe(3);
+    expect(screen.queryByText("第一集")).toBeNull();
+    await act(async () => refreshed.resolve({ schema_version: 1, items: [] }));
+  });
+
+  it.each(["parent", "unloaded episode"])("closes the selected %s after archiving from a search result", async selected => {
+    const { api } = harness();
+    const parent = { ...projectTask(`task_session_${"p".repeat(26)}`, "短剧交付"), can_archive: true };
+    let archived = false;
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1, items: query.search && !archived ? [parent] : [],
+    }));
+    api.taskSession.update = vi.fn<OnePixApi["taskSession"]["update"]>(async () => {
+      archived = true;
+      return archivedDetail(parent);
+    });
+    const mounted = renderSidebar(api, {
+      destination: {
+        kind: "task-session",
+        task_session_id: selected === "parent" ? parent.task_session_id : `task_session_${"c".repeat(26)}`,
+      },
+      selectedParentSessionId: selected === "parent" ? undefined : parent.task_session_id,
+    });
+    const user = userEvent.setup();
+    await user.type(screen.getByRole("searchbox"), "短剧");
+    await user.click(await screen.findByRole("button", { name: "归档短剧交付" }));
+    await waitFor(() => expect(mounted.onNavigate).toHaveBeenCalledWith({ kind: "new-task" }));
+  });
+
+  it("only offers archive for eligible root sessions and keeps a conflicting row visible", async () => {
+    const { api } = harness();
+    const parent = { ...projectTask(`task_session_${"p".repeat(26)}`, "成片"), can_archive: true };
+    const child = { ...projectTask(`task_session_${"c".repeat(26)}`, "分集", parent.task_session_id), can_archive: true };
+    const active = { ...projectTask(`task_session_${"a".repeat(26)}`, "进行中"), can_archive: true, phase: "running" as const };
+    const blocked = projectTask(`task_session_${"b".repeat(26)}`, "不可归档");
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1, items: query.project_id === PROJECT_A ? [parent, child, active, blocked] : [],
+    }));
+    api.taskSession.update = vi.fn<OnePixApi["taskSession"]["update"]>().mockRejectedValue(new Error("revision conflict"));
+    const mounted = renderSidebar(api);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "展开春季新品" }));
+    for (const name of ["分集", "进行中", "不可归档"]) {
+      await user.click(await screen.findByRole("button", { name: name + "更多操作" }));
+      expect(screen.queryByRole("menuitem", { name: "归档任务" })).toBeNull();
+      await user.keyboard("{Escape}");
+    }
+    await user.click(screen.getByRole("button", { name: "成片更多操作" }));
+    await user.click(screen.getByRole("menuitem", { name: "归档任务" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("归档失败");
+    expect(screen.getByText("成片")).toBeDefined();
+    expect(mounted.onNavigate).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the current search after archiving without stealing a newer selection", async () => {
+    const { api } = harness();
+    const item = { ...projectTask(`task_session_${"m".repeat(26)}`, "木木的故事"), can_archive: true };
+    const done = deferred<void>();
+    let archived = false;
+    vi.mocked(api.taskSession.list).mockImplementation(async query => ({
+      schema_version: 1, items: query.search && !archived ? [item] : [],
+    }));
+    api.taskSession.update = vi.fn<OnePixApi["taskSession"]["update"]>(async () => {
+      await done.promise;
+      archived = true;
+      return archivedDetail(item);
+    });
+    const mounted = renderSidebar(api, { destination: { kind: "task-session", task_session_id: item.task_session_id } });
+    const user = userEvent.setup();
+    const search = screen.getByRole<HTMLInputElement>("searchbox");
+    await user.type(search, "木木");
+    const action = await screen.findByRole("button", { name: "归档木木的故事" });
+    await user.click(action);
+    expect(action.hasAttribute("disabled")).toBe(true);
+    mounted.rerenderSidebar({ destination: { kind: "task-session", task_session_id: `task_session_${"z".repeat(26)}` } });
+    await act(async () => done.resolve());
+    await screen.findByText("没有匹配的任务");
+    expect(search.value).toBe("木木");
+    expect(mounted.onNavigate).not.toHaveBeenCalled();
   });
 
   it("removes a deleted episode version even while its earlier version awaits refresh", async () => {

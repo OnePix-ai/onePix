@@ -19,8 +19,8 @@ import {cloudFollowUp,creationCliProgress,creationCliStatus} from "./cli-status.
 import {canonicalCliStartRequest,createCliProductionPorts} from "./cli-production.js";
 import {isEpisodeRequest} from "./cli-episodes.js";
 import {createEpisodeHost} from "./cli-episodes-host.js";
-import {createCliWorkspace} from "./cli-workspace.js";
-import {cloudDownloadResultSchema, type TaskSessionDetailViewV1, type TaskSessionGenerateRequestV1} from "@onepix/contracts";
+import {createCliWorkspace, type CliWorkspaceDependencies} from "./cli-workspace.js";
+import {cloudDownloadResultSchema, projectTaskWorkStatus, type TaskSessionDetailViewV1, type TaskSessionGenerateRequestV1} from "@onepix/contracts";
 import {FileDocumentStore,FilePlanningAttachmentStore,FileTaskSessionStore,FileWorkspaceOperationStore,type DocumentCreationReceipt} from "@onepix/persistence";
 import {CreationResourceSourceReader} from "@onepix/library-management";
 import {unwrapResource} from "@onepix/application";
@@ -77,6 +77,7 @@ export type StandaloneRenderPort = Pick<StandaloneRenderHost, "available" | "ren
 export interface StandaloneCreationHostOptions {
   readonly startupSignal?: AbortSignal;
   readonly credentials?: EphemeralCredentials;
+  readonly desktopBrowser?: NonNullable<CliWorkspaceDependencies["desktopBrowser"]>;
   readonly desktopCredentialStorage?: (onePixRoot: string, configRoot: string) => Promise<SafeStorageAdapter | undefined>;
   readonly desktopSearch?: (onePixRoot:string, configRoot:string, agentRoot:string, backupsRoot:string) => Promise<DesktopSearchPort | undefined>;
   readonly createRenderHost?: (dependencies: StandaloneRenderDependencies) => Promise<StandaloneRenderPort>;
@@ -175,7 +176,10 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
   isEpisodeBatch,
   host, credentials, canRender: () => renderer?.available() ?? Promise.resolve(false),
  });
- const cliWorkspace = createCliWorkspace({isEpisodeBatch,measure:(source,record,signal)=>measureCliVideo(layout.mediaCacheRoot,host.resolveFfmpegRuntime,source,record,signal),temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host});
+ const cliWorkspace = createCliWorkspace({
+  ...(options.desktopBrowser ? {desktopBrowser:options.desktopBrowser} : {}),
+  isEpisodeBatch,measure:(source,record,signal)=>measureCliVideo(layout.mediaCacheRoot,host.resolveFfmpegRuntime,source,record,signal),temporaryVideoHostingEnabled: () => readTemporaryVideoHostingEnabled(host.layout.configRoot),files:files!,fileReferences:fileReferences!,projectService,host
+ });
 
  return {
   readAgentReceipt:(session,operation)=>agentReceipt(host,session,operation),
@@ -247,10 +251,12 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
      const direct=await directVideoObservation(host,value,signal,task);
      // A missing receipt must not hide local status or change the decision to resume a run.
      const cloud_tasks=run ? await readCliCloudTasks(host,run.task_id,signal).catch(()=>undefined) : undefined;
+     const work_status=run && projectTaskWorkStatus(run,value,cloud_tasks);
      const local=run ? await localRunObservation(host,run.task_id,value.task_session_id,signal) : undefined;
      const completed=task && local?.publication_status==="completed";
      const outcome=completed ? "completed" as const : status;
      const progress={...creationCliProgress(value,outcome,failure),...current,...(task?{task_id:task}:{}),...direct,
+       ...(work_status && {work_status}),
        ...(value.creation_local_edit_available && !cloud_tasks?.length && status==="unknown" &&
           {next_action:"reconcile",cloud_receipt:"unavailable"}),
        ...(run && {task_id:run.task_id,...(cloud_tasks
@@ -279,7 +285,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
       project => project.display_name.normalize("NFKC").toLowerCase().includes(search),
      )}};
     }
-    case "tasks": return {status:"ready",value:await service.list(command.input,signal)};
+    case "tasks": return {status:"ready",value:await service.list(command.input,sourceSignal ?? signal)};
     case "production-catalog": return production().catalog(command.input,sourceSignal);
     case "preflight": {
      if(isEpisodeRequest(command.input)){
@@ -299,6 +305,19 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
       ? signal : sourceSignal ?? signal);
     case "episode-status": return episodes().lookup(command.input,sourceSignal??signal);
     case "inspect": case "status": {
+      if (command.command === "inspect" && "history" in command.input && command.input.history) {
+        const { history, task_session_id, revision } = await service.get(command.input, sourceSignal ?? signal);
+        if (!history) throw Error("task_history_unavailable");
+        return { status: "ready", value: { schema_version: 1, task_session_id, revision, history } };
+      }
+      if (command.command === "inspect" && "task_session_id" in command.input &&
+          (command.input.creation_text_comparison || command.input.creation_shots)) {
+        const result = await service.get(command.input, sourceSignal ?? signal);
+        const field = command.input.creation_shots ? "creation_shots" : "creation_text_comparison";
+        if (!result[field]) throw Error("creation_revision_unavailable");
+        return { status: "ready", value: { schema_version: 1, task_session_id:result.task_session_id,
+          revision:result.revision, [field]:result[field] } };
+      }
       if ("task_id" in command.input) {
         const batch = await episodes().status(command.input.task_id,sourceSignal??signal);
         if(batch)return batch;
@@ -340,7 +359,20 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
     case "create":return command.input.kind==="agent"
      ? done(await service.createAgent(command.input.request,signal), command.input.request.initial_message ? command.input.request.idempotency_key : undefined)
      : done(await service.createManual(command.input.request,signal));
-    case "update":return done(await service.update(command.input,signal));
+    case "update": {
+     const updated = await service.update(command.input, signal);
+     if (command.input.archived === undefined) return done(updated);
+     // An archive change is complete when the shared service commits it. The
+     // production outcome (including a past failure) doesn't describe this write.
+     const { task_session_id, revision, archived_at } = updated;
+     const archived = archived_at !== undefined;
+     if (task_session_id !== command.input.task_session_id || archived !== command.input.archived) {
+       throw Object.assign(Error("archive_state_changed"), { code: "REVISION_CONFLICT" });
+     }
+     return { status: "ready", value: {
+       schema_version: 1, task_session_id, revision, archived, ...(archived ? { archived_at } : {}),
+     } };
+    }
     case "new-intent":return done(await service.creationNewIntent(command.input,signal), command.input.operation_id);
     case "start":{
      if(isEpisodeRequest(command.input))return episodes().start(command.input,signal,sourceSignal);

@@ -23,6 +23,31 @@ function trace(conversation:TaskConversationEventV1[]) {
 }
 afterEach(cleanup);
 
+it("expands only the public parameters, measured outcome and failure code of the selected receipt",async()=>{
+  const summary = {
+    operation:"command" as const,tool:"asset.read",facts:[{kind:"items" as const,value:3},{kind:"error" as const,value:"scope_denied" as const}],
+    raw_input:"private arguments",result:"private output",
+  };
+  const failed:TaskConversationEventV1 = {...model(1),payload:{type:"creation.stage",label:"Action failed",status:"failed",review:false,summary}};
+  render(<ConversationTraceButton trace={trace([model(0),failed])} host={undefined}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Trace"}));
+  const inspector=within(screen.getByRole("region",{name:"Record details"}));
+  expect(inspector.queryByRole("tree")).toBeNull();
+  for(const [name,fields] of [["Parameters",["asset.read","document_revision"]],["Result summary",["items","3"]],["Failure reason",["scope_denied"]]] as const){
+    fireEvent.click(inspector.getByText(name));
+    const tree=await inspector.findByRole("tree",{name});
+    for(const field of fields) expect(tree.textContent).toContain(field);
+    expect(tree.textContent).not.toContain("private");
+  }
+  fireEvent.click(inspector.getByText("Safe event data"));
+  expect((await inspector.findByRole("tree",{name:"Safe event data"})).textContent).toContain("event_id");
+  fireEvent.click(inspector.getByRole("button",{name:"Copy record"}));
+  expect(await navigator.clipboard.readText()).not.toContain("private");
+  fireEvent.click(screen.getByRole("button",{name:"Previous record"}));
+  expect(inspector.queryByText("Failure reason")).toBeNull();
+  expect(inspector.queryByRole("tree")).toBeNull();
+});
+
 it("separates concurrent collaboration histories by role without putting private advice into the trace",async()=>{
   const rows=[model(0),...(["director","editor","director"] as const).map((role,i)=>({
     ...model(i+1),creation:{...model(i+1).creation!,action_event_id:"panel.1"},

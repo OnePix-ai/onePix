@@ -1791,8 +1791,10 @@ const verifyCreationPreviewArtifact=createCreationArtifactVerifier({entry:creati
   retainedStoryboard:(id,ref,signal)=>creationCompositionHost.fullPipeline.verifyRetainedStoryboardArtifact(id,ref,signal),
 });
 const taskSessionService = new CreationTaskSessionService({
+  projectExists: async id => Boolean(await projectRepository.get(id)),
   ownership:executionOwnership,
   recoveryChat:createCreationRecoveryChat(creationEntry,agentRuntime),
+  readComparisonScreenplay: (session, document, signal) => wordingRevisions.readForComparison(session, document, signal),
   seriesAdoption: seriesEpisodeAdoption,
   entry: creationEntry, clock, metadata: taskSessions,
   nativeTemplates:readNativeTemplateReferences,

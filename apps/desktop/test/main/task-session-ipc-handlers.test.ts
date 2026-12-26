@@ -78,6 +78,18 @@ function harness(onTitleSaved = vi.fn()) {
 describe("task session Main IPC handlers", () => {
   const subscribeRequest = { schema_version: 1, task_session_id: taskSessionId } as const;
 
+  it("passes a validated history lookup only to the task service, without opening a subscription", async () => {
+    const { client, handlers, rawFrame, sender } = harness();
+    const route = handlers.routes.get(taskSessionIpcChannels.get)!;
+    const input = { ...subscribeRequest, history: { mode: "search", scope: "project", query: "窗台", include_archived: true } };
+    const page = { ...detail, history: { items: [] } };
+    vi.mocked(client.get).mockResolvedValueOnce(page);
+    await expect(route({ sender, senderFrame: rawFrame }, input)).resolves.toEqual({ ok: true, value: page });
+    expect(client.get).toHaveBeenCalledExactlyOnceWith(input, expect.any(AbortSignal));
+    expect(client.subscribe).not.toHaveBeenCalled();
+    handlers.dispose();
+  });
+
   it.each(["conflict", "storage_error", "unavailable"] as const)(
     "keeps a single live subscription during an initial %s snapshot failure",
     async code => {

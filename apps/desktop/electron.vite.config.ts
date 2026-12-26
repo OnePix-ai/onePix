@@ -1,7 +1,8 @@
 import { voiceRuntimeAssets } from "./src/build/voice-runtime.js";
+import { sealedNative } from "./src/build/compiled-runner.js";
 import {documentRuntimeAssets} from "./src/build/document-runtime.js";
 import {agentCliRuntimeAssets,cliBuildInfo} from "./src/build/agent-cli-runtime.js";
-import { hostAttributionEntry, hostPackageMetadata, hostRecurrenceEntry } from "../../packages/dsh-integration/packaging.mjs";
+import { hostAttributionEntry, hostPackageMetadata, hostRecurrenceEntry, packagedRunnerSource } from "../../packages/dsh-integration/packaging.mjs";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { isAbsolute, relative, resolve, sep } from "node:path";
@@ -149,6 +150,7 @@ export default defineConfig({
     },
     resolve: {
       alias: [
+        sealedNative,
         { find: /^rrule$/u, replacement: hostRecurrenceEntry(repositoryRoot) },
         {
           find: /^bufferutil$/u,
@@ -218,6 +220,10 @@ export default defineConfig({
           utility: desktopPath("src/utility/index.ts"),
         },
         plugins: [
+          {
+            name: "onepix-compiled-runner",
+            transform(source, id) { return packagedRunnerSource(id, source); },
+          },
           {
             name: "onepix-harness-attribution",
             generateBundle(_, output) {

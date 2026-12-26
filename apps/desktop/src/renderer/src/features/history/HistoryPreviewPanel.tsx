@@ -1,4 +1,5 @@
 import { VideoPlayer } from "../media/VideoPlayer.js";
+import { PreviewImage } from "../media/PreviewImage.js";
 import type {
   HistoryDetailV1,
   HistoryFrameSummaryV1,
@@ -74,7 +75,7 @@ export function HistoryPreviewPanel({
       )}
       {detail.last_frame && (
         <figure className="history-last-frame">
-          <img alt={t("tasks.happywan.last_frame")} loading="lazy" onError={refreshMedia} src={detail.last_frame.url} />
+          <PreviewImage alt={t("tasks.happywan.last_frame")} thumbnail expiresAt={detail.last_frame.expires_at} onError={refreshMedia} src={detail.last_frame.url} />
           <figcaption>{t("tasks.happywan.last_frame")}</figcaption>
         </figure>
       )}
@@ -126,9 +127,9 @@ function HistoryPreviewFrame({
     );
   }
   return (
-    <img
+    <PreviewImage
       alt={t("history.framePreview", { number })}
-      loading="lazy"
+      thumbnail expiresAt={frame.media.expires_at}
       onError={onMediaFailure}
       src={frame.media.url}
     />

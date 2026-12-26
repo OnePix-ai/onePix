@@ -30,6 +30,14 @@ export async function runDesktopAgentCli(args: readonly string[]): Promise<void>
         if (home === undefined || onePixRoot !== join(home, ".onepix")) return undefined;
         return openCliCredentialStorage(configRoot);
       },
+      async desktopBrowser(source, signal) {
+        await app.whenReady();
+        signal.throwIfAborted();
+        const { openProjectBrowser } = await import("./project-browser.js");
+        signal.throwIfAborted();
+        const browser = await openProjectBrowser(source, { signal });
+        await browser.closed;
+      },
       async desktopSearch(onePixRoot, configRoot, agentRoot, backupsRoot) {
         const { openDesktopCliSearch } = await import("./agent-cli-search.js");
         return openDesktopCliSearch(app.getPath("home"), onePixRoot, configRoot, agentRoot, backupsRoot);

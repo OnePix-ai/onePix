@@ -22,7 +22,7 @@ import {
   taskAgentCompositionSchema,
   taskConversationEventSchema,
   taskMessageImagesSchema,
-  taskDisplayTitleSchema,
+  taskDisplayTitleSchema, taskHistoryQuoteSchema as historyItem,
   taskIdSchema,
   taskOutputPolicySchema,
   taskSessionIdSchema,
@@ -85,6 +85,41 @@ export const taskSessionChannelNames = Object.freeze(
   Object.values(taskSessionIpcChannels).sort(),
 );
 
+const historyLocation = z.strictObject({
+  task_session_id: taskSessionIdSchema,
+  sequence: expectedRevisionSchema,
+});
+const historyIdentity = historyLocation.extend({
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  offset: expectedRevisionSchema.optional(),
+});
+export const taskSessionHistoryReferenceSchema = historyIdentity.extend({
+  include_archived: z.boolean().optional(),
+});
+export const taskSessionHistoryReferencesSchema = z.array(taskSessionHistoryReferenceSchema).min(1).max(4)
+  .refine(items => new Set(items.map(item => item.task_session_id + ":" + item.sequence)).size === items.length,
+    "Choose each history message once");
+const historyQuery = z.strictObject({
+  mode: z.enum(["outline", "search", "context"]),
+  scope: z.enum(["current", "project"]).optional(),
+  query: z.string().trim().min(1).max(192).pipe(boundedSearchSchema).optional(),
+  include_archived: z.boolean().optional(),
+  cursor: historyLocation.optional(),
+  page_size: z.number().int().min(1).max(50).optional(),
+  target: historyLocation.extend({ offset: expectedRevisionSchema.optional() }).optional(),
+}).refine(request => {
+  if (request.mode === "context") return !!request.target && !request.cursor && !request.page_size && !request.query;
+  if (request.target) return false;
+  return request.mode === "search" || !request.query && request.scope !== "project";
+}, "Invalid conversation history request");
+const historyPage = z.strictObject({
+  items: z.array(historyItem).max(50),
+  next_cursor: historyLocation.optional(),
+});
+export type TaskSessionHistoryQueryV1 = z.infer<typeof historyQuery>;
+export type TaskSessionHistoryReferenceV1 = z.infer<typeof taskSessionHistoryReferenceSchema>;
+export type TaskSessionHistoryItemV1 = z.infer<typeof historyItem>;
+
 const taskSessionWorkspaceFields = {
   display_title: taskDisplayTitleSchema,
   output_policy: taskOutputPolicySchema,
@@ -98,9 +133,14 @@ export const taskSessionCreateAgentRequestSchema = z.object({
   research_authorization: creationResearchAuthorizationSchema.optional(),
   idempotency_key: taskSessionOperationIdSchema,
   initial_message: boundedMessageSchema.optional(),
+  history_references: taskSessionHistoryReferencesSchema.optional(),
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
 }).strict().superRefine((request, context) => {
+  if (request.history_references && (!request.initial_message ||
+      request.history_references.some(ref => ref.task_session_id === request.task_session_id))) {
+    context.addIssue({code: "custom", path: ["history_references"], message: "An initial message can cite prior tasks only"});
+  }
   if (request.output_policy === "project" && request.project_id === undefined) {
     context.addIssue({
       code: "custom",
@@ -128,6 +168,8 @@ export const taskSessionCreateManualRequestSchema = z.object({
 });
 
 export const taskSessionListRequestSchema = z.object({
+  history: historyQuery.optional(),
+  archived: z.boolean().optional(),
   cursor: taskSessionIdSchema.optional(),
   kind: z.enum(["agent", "manual"]).optional(),
   page_size: pageSizeSchema.optional(),
@@ -135,20 +177,57 @@ export const taskSessionListRequestSchema = z.object({
   project_id: projectIdSchema.nullable().optional(),
   schema_version: z.literal(1),
   search: boundedSearchSchema.optional(),
-}).strict();
+}).strict().refine(request => !request.history || (
+  request.project_id !== undefined && request.history.scope === "project" &&
+  request.archived === undefined && !request.cursor && !request.kind && !request.phase &&
+  !request.page_size && request.search === undefined
+), "Choose one explicit workspace and place history filters inside history");
 
-export const taskSessionGetRequestSchema = z.object({
+const textComparisonRequest = z.strictObject({
+  from_revision: expectedRevisionSchema,
+  to_revision: expectedRevisionSchema,
+  offset: expectedRevisionSchema.optional(),
+}).refine(pair => pair.from_revision !== pair.to_revision, "Select two distinct work revisions");
+
+const textComparisonView = z.strictObject({
+  ...textComparisonRequest.shape,
+  next_offset: expectedRevisionSchema.optional(),
+  changes: z.array(z.strictObject({
+    kind: z.enum(["script", "scene", "dialogue", "intent", "action", "narration", "title", "caption"]),
+    source_id: z.string().min(1),
+    shot_id: z.string().min(1).optional(),
+    before: z.string().nullable(),
+    after: z.string().nullable(),
+  })).max(32),
+});
+
+const taskSessionReadFields = z.strictObject({
+  creation_text_comparison: textComparisonRequest.optional(),
+  creation_shots: z.strictObject({project_id:projectIdSchema.nullable()}).optional(),
   creation_preview: z.object({ document_revision: expectedRevisionSchema, artifact: artifactRefSchema }).strict().optional(),
   artifact_preview_cursor: creationViewPageCursorSchema.optional(),
   confirmation_cursor: creationViewPageCursorSchema.optional(),
   review_artifact_cursors: z.array(creationReviewArtifactPageCursorSchema).max(100).optional(),
   conversation_after_sequence: z.number().int().safe().nonnegative().optional(),
+  conversation_before_sequence: expectedRevisionSchema.optional(),
+  conversation_latest: z.literal(true).optional(),
   conversation_page_size: pageSizeSchema.optional(),
   schema_version: z.literal(1),
+});
+const validRead = (request: z.infer<typeof taskSessionReadFields> & { history?: TaskSessionHistoryQueryV1 | undefined }) =>
+  [request.conversation_after_sequence, request.conversation_before_sequence, request.conversation_latest]
+    .filter(value => value !== undefined).length <= 1 &&
+  [request.history, request.creation_text_comparison, request.creation_shots, request.creation_preview].filter(Boolean).length <= 1;
+export const taskSessionGetRequestSchema = taskSessionReadFields.extend({
   task_session_id: taskSessionIdSchema,
-}).strict();
+  history: historyQuery.optional(),
+}).refine(validRead, "Conflicting task session read options");
+export const taskSessionGetByRunRequestSchema = taskSessionReadFields.omit({creation_text_comparison:true,creation_shots:true}).extend({
+  task_id: taskIdSchema,
+}).refine(validRead, "Conflicting task session read options");
 
 export const taskSessionUpdateRequestSchema = z.object({
+  archived: z.boolean().optional(),
   agent_composition: taskAgentCompositionSchema.optional(),
   display_title: taskDisplayTitleSchema.optional(),
   draft: manualTaskCreationDraftSchema.optional(),
@@ -158,10 +237,12 @@ export const taskSessionUpdateRequestSchema = z.object({
   task_session_id: taskSessionIdSchema,
   run_task_id: taskIdSchema.optional(),
 }).strict().refine(
-  (request) => request.agent_composition !== undefined ||
-    request.display_title !== undefined || request.draft !== undefined ||
-    request.run_task_id !== undefined,
-  "Task session update requires a replacement field",
+  (request) => {
+    const edit = request.agent_composition !== undefined || request.display_title !== undefined ||
+      request.draft !== undefined || request.run_task_id !== undefined;
+    return request.archived === undefined ? edit : !edit;
+  },
+  "Provide either a task edit or an archive change",
 );
 
 export const taskSessionSendRequestSchema = z.object({
@@ -169,6 +250,7 @@ export const taskSessionSendRequestSchema = z.object({
   idempotency_key: taskSessionOperationIdSchema,
   message: boundedMessageSchema,
   images: taskMessageImagesSchema.optional(),
+  history_references: taskSessionHistoryReferencesSchema.optional(),
   schema_version: z.literal(1),
   task_session_id: taskSessionIdSchema,
   conversation_only: z.literal(true).optional(),
@@ -177,7 +259,8 @@ export const taskSessionSendRequestSchema = z.object({
     after_sequence: z.number().int().safe().min(-1),
     sent_at: isoDateTimeSchema.optional(),
   }).strict().optional(),
-}).strict().refine(request => !request.conversation_only || !request.recovery_control, "task_conversation_control_conflict");
+}).strict().refine(request => !request.history_references || (!request.conversation_only && !request.recovery_control),
+  "History references require a creation message").refine(request => !request.conversation_only || !request.recovery_control, "task_conversation_control_conflict");
 
 const taskSessionRevisionRequestFields = {
   expected_revision: expectedRevisionSchema,
@@ -263,6 +346,7 @@ export const taskSessionCreationNewIntentRequestSchema = z.object({
   expected_metadata_revision: expectedRevisionSchema,
   message: boundedMessageSchema,
   images: taskMessageImagesSchema.optional(),
+  history_references: taskSessionHistoryReferencesSchema.optional(),
   agent_composition: currentTaskAgentCompositionSchema,
   creation_authorization: creationAuthorizationSchema,
   research_authorization: creationResearchAuthorizationSchema.optional(),
@@ -363,6 +447,8 @@ export const taskSessionRunSummarySchema = z.object({
 }).strict();
 
 const taskSessionSummaryFields = z.object({
+  archived_at: isoDateTimeSchema.optional(),
+  can_archive: z.boolean().optional(),
   activity_turn: taskSessionActivityTurnSchema.optional(),
   created_at: isoDateTimeSchema,
   display_title: taskDisplayTitleSchema,
@@ -406,6 +492,10 @@ export const taskSessionSummaryViewSchema = taskSessionSummaryFields.extend({
 });
 
 export const taskSessionDetailViewSchema = z.object({
+  history: historyPage.optional(),
+  conversation_previous_cursor: expectedRevisionSchema.optional(),
+  archived_at: isoDateTimeSchema.optional(),
+  parent_task_session_id: taskSessionIdSchema.optional(),
   activity_turn: taskSessionActivityTurnSchema.optional(),
   agent_attempt_ids: z.array(taskSessionAgentAttemptIdSchema).max(128),
   agent_composition: taskAgentCompositionSchema.optional(),
@@ -448,6 +538,11 @@ export const taskSessionDetailViewSchema = z.object({
   creation_source_links_truncated:z.boolean().optional(),
   creation_style_provenance:z.object({ref:resourceRevisionRefSchema.refine(ref=>ref.kind==="style"),source:z.enum(["explicit","default","product_fallback"]),automatic_context_suppressed:z.boolean()}).strict().optional(),
   creation_preview: previewRefSchema.optional(),
+  creation_text_comparison: textComparisonView.optional(),
+  creation_shots: z.strictObject({
+    document_revision: expectedRevisionSchema,
+    items: z.array(z.strictObject({shot_id:z.string().min(1),intent:z.string()})),
+  }).optional(),
   current_agent_attempt_id: taskSessionAgentAttemptIdSchema.optional(),
   display_title: taskDisplayTitleSchema,
   kind: z.enum(["agent", "manual"]),
@@ -521,6 +616,7 @@ export const taskSessionDetailViewSchema = z.object({
 });
 
 export const taskSessionPageViewSchema = z.object({
+  history: historyPage.optional(),
   items: z.array(taskSessionSummaryViewSchema).max(100),
   next_cursor: taskSessionIdSchema.optional(),
   schema_version: z.literal(1),

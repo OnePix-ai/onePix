@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { runAgentCli } from "@onepix/agent-execution";
 import { artifactRefSchema } from "@onepix/domain";
 import { FsArtifactStore, FsProjectRepository, TaskResourceStore } from "@onepix/persistence";
 import { expect, it, vi } from "vitest";
@@ -18,6 +19,48 @@ const sessionId = id("task_session");
 const taskId = id("task");
 const projectId = id("project");
 const workspace = { display_title: "Production", output_policy: "project", project_id: projectId } as const;
+
+it("previews a scoped interactive HTML document only in its desktop host and returns metadata after closing", async () => {
+  const signal = new AbortController().signal;
+  const node = { node_id: id("project_node"), label: "资产库.HTM", kind: "file", relative_path: "审片/资产库.HTM" };
+  const source = { entry: node.relative_path, read: vi.fn() };
+  const files = { resolveRelativeNode: vi.fn().mockResolvedValue(node), openBrowser: vi.fn().mockResolvedValue(source), preview: vi.fn() };
+  const desktopBrowser = vi.fn().mockResolvedValue(undefined);
+  const commands = createCliWorkspace({ files, desktopBrowser, host: {} } as unknown as CliWorkspaceDependencies);
+  for (const scope of [{ kind: "global" }, { kind: "project", project_id: projectId }] as const) {
+    const input = { schema_version: 1, scope, relative_path: node.relative_path, view: "browser" } as const;
+    const result = await commands.execute({ command: "file-preview", input }, signal);
+    expect(files.resolveRelativeNode).toHaveBeenLastCalledWith(scope, node.relative_path);
+    expect(files.openBrowser).toHaveBeenLastCalledWith({ scope, node_id: node.node_id });
+    expect(desktopBrowser).toHaveBeenLastCalledWith(source, signal);
+    expect(files.preview).not.toHaveBeenCalled();
+    expect(result).toEqual({ status: "ready", value: { schema_version: 1, kind: "browser", node_id: node.node_id, label: node.label, closed: true } });
+  }
+});
+
+it("never opens an unbound, changed or interrupted HTML preview as a static fallback", async () => {
+  const node = { node_id: id("project_node"), label: "demo.html", kind: "file", relative_path: "demo.html" };
+  const source = { entry: node.relative_path, read: vi.fn() };
+  const files = { resolveRelativeNode: vi.fn().mockResolvedValue(node), openBrowser: vi.fn().mockResolvedValue(source), preview: vi.fn() };
+  const desktopBrowser = vi.fn();
+  const input = { schema_version: 1, scope: { kind: "global" }, relative_path: node.relative_path, view: "browser" } as const;
+  const run = (signal: AbortSignal, headless = false) => createCliWorkspace({
+    files, host: {}, ...(headless ? {} : { desktopBrowser }),
+  } as unknown as CliWorkspaceDependencies).execute({ command: "file-preview", input }, signal);
+  const abort = new AbortController();
+  await expect(run(abort.signal, true)).rejects.toMatchObject({ code: "HOST_UNAVAILABLE" });
+  expect(files.openBrowser).not.toHaveBeenCalled();
+  files.openBrowser.mockResolvedValueOnce({ ...source, entry: "other.html" });
+  await expect(run(abort.signal)).rejects.toMatchObject({ code: "HOST_UNAVAILABLE" });
+  files.openBrowser.mockImplementationOnce(() => { abort.abort(); return source; });
+  await expect(run(abort.signal)).rejects.toMatchObject({ name: "AbortError" });
+  expect(desktopBrowser).not.toHaveBeenCalled();
+  const active = new AbortController();
+  desktopBrowser.mockImplementationOnce(async () => active.abort());
+  await expect(run(active.signal)).rejects.toMatchObject({ name: "AbortError" });
+  expect(desktopBrowser).toHaveBeenCalledOnce();
+  expect(files.preview).not.toHaveBeenCalled();
+});
 
 it("uses a scoped Markdown preview by default and returns the same text verbatim for source", async () => {
   const signal = new AbortController().signal;
@@ -86,6 +129,72 @@ it("does not preview unexpected files or publish the result after cancellation",
   await expect(read()).rejects.toMatchObject({ name: "AbortError" });
 });
 
+async function workspaceFileFactory(root: string) {
+  const nativeSource = new NativeSourceClient(testRecordLeaseResolver);
+  const globalRootIdentity = await nativeSource.root(root);
+  return () => {
+    const projects = new FsProjectRepository(join(root, "unused-projects"));
+    return new ProjectFileService({
+      nativeSource, globalRootIdentity, globalWorkspaceRoot: root, projects,
+      agentDocuments: {
+        async deleteIfOwned() { return false; },
+        async ingest() { throw Error("test_not_importing_documents"); },
+      },
+      previewProtocol: new ProjectPreviewProtocol({
+        nativeSource, globalRootIdentity, globalWorkspaceRoot: root, clock: { now: () => new Date() },
+        nextPreviewId: () => id("project_preview"), projects,
+      }),
+      resources: new TaskResourceStore(join(root, "unused-tasks")),
+      shell: { async openPath() { throw Error("test_not_opening_shell"); } },
+    });
+  };
+}
+
+it("gives the browser authorized relative assets and returns only the close receipt to the CLI", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-browser-"));
+  try {
+    const directory = join(root, "审片");
+    const html = '<script src="./review.js"></script>';
+    const script = 'document.title = "Local review"';
+    const entry = "审片/资产库.html";
+    await mkdir(directory);
+    await Promise.all([
+      writeFile(join(directory, "资产库.html"), html),
+      writeFile(join(directory, "review.js"), script),
+      writeFile(join(directory, ".hidden.js"), "private"),
+    ]);
+    const makeFiles = await workspaceFileFactory(root);
+    const pages: string[] = [];
+    const desktopBrowser: CliWorkspaceDependencies["desktopBrowser"] = async (source, signal) => {
+      const base = new URL(source.entry, "https://preview.invalid/");
+      pages.push(source.entry);
+      for (const path of ["", "./review.js", "./.hidden.js"]) {
+        const response = await source.read(new Request(new URL(path, base), { signal }));
+        pages.push(response.ok ? await response.text() : String(response.status));
+      }
+    };
+    const commands = createCliWorkspace({ files: makeFiles(), desktopBrowser, host: {} } as unknown as CliWorkspaceDependencies);
+    let output = "";
+    const code = await runAgentCli(["file-preview", "request.json"], {
+      readText: async () => JSON.stringify({ schema_version: 1, scope: { kind: "global" }, relative_path: entry, view: "browser" }),
+      stdout: value => { output += value; }, stderr: vi.fn(),
+    }, {
+      async execute(command, signal) {
+        if (command.command !== "file-preview" || !signal) throw Error("unexpected_cli_request");
+        return commands.execute(command, signal);
+      },
+    }, new AbortController().signal);
+    expect(code, output).toBe(0);
+    expect(pages).toEqual([entry, html, script, "404"]);
+    expect(JSON.parse(output)).toEqual({
+      schema_version: 1, command: "file-preview", status: "ready",
+      value: { schema_version: 1, kind: "browser", node_id: expect.any(String), label: "资产库.html", closed: true },
+    });
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it("continues an unchanged file listing in a fresh host and rejects a changed listing", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-file-page-"));
   try {
@@ -94,24 +203,7 @@ it("continues an unchanged file listing in a fresh host and rejects a changed li
       writeFile(join(root, "b.txt"), "Second source"),
       writeFile(join(root, ".private.txt"), "Hidden"),
     ]);
-    const nativeSource = new NativeSourceClient(testRecordLeaseResolver);
-    const globalRootIdentity = await nativeSource.root(root);
-    const makeFiles = () => {
-      const projects = new FsProjectRepository(join(root, "unused-projects"));
-      return new ProjectFileService({
-        nativeSource, globalRootIdentity, globalWorkspaceRoot: root, projects,
-        agentDocuments: {
-          async deleteIfOwned() { return false; },
-          async ingest() { throw Error("test_not_importing_documents"); },
-        },
-        previewProtocol: new ProjectPreviewProtocol({
-          nativeSource, globalRootIdentity, globalWorkspaceRoot: root, clock: { now: () => new Date() },
-          nextPreviewId: () => id("project_preview"), projects,
-        }),
-        resources: new TaskResourceStore(join(root, "unused-tasks")),
-        shell: { async openPath() { throw Error("test_not_opening_shell"); } },
-      });
-    };
+    const makeFiles = await workspaceFileFactory(root);
     const global = { kind: "global" } as const;
     const first = await makeFiles().listRelativePage({ scope: global, limit: 1 });
     expect(first.items.map(item => item.relative_path)).toEqual(["a.txt"]);

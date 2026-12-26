@@ -21,6 +21,10 @@ it("keeps the local provider in one worker, correlates responses, and releases p
   try {
     await voiceRuntimeAssets(fileURLToPath(new URL("../../../",import.meta.url)),output).closeBundle();
     expect(await readFile(join(output,"lib/host.js"),"utf8")).toContain('./index.js');
+    const provider = await readFile(join(output,"lib/index.js"),"utf8");
+    // SenseVoice also has its own optional TS loader. Its worker URL must still resolve to JS.
+    expect(provider).toContain("./worker.js");
+    expect(provider).not.toMatch(/tsconfig\.base\.json|\.\/bin\.ts|TSX_TSCONFIG_PATH/u);
     // Exercise the real worker transport using a local provider without a model.
     await writeFile(join(output,"lib/index.js"),`
       import {isMainThread} from "node:worker_threads";

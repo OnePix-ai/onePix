@@ -12,14 +12,14 @@ interface HistorySource {
 }
 const requestSchema = z.object({query:z.string().trim().min(1).max(192),limit:z.number().int().positive().max(10).optional()}).strict();
 const command = "creation.sessions.search";
-const isPublic = (value:string) => !isSecretBearingString(value) &&
+export const isPublicHistoryText = (value:string) => !isSecretBearingString(value) &&
   !/(?:https?:\/\/|[?&](?:sig|signature|token|key)=|-----BEGIN|(?:密钥|密码|令牌)\s*[：:=]|(?:api[_ -]?key|authorization|secret|password|token)["']?\s*[：:=])/iu.test(value);
 
 export async function searchPriorMessages(input:HistorySource & {
   owner:string; query:string; limit:number; signal:AbortSignal;
 }) {
   input.signal.throwIfAborted();
-  if (!await input.enabled() || !isPublic(input.query)) throw Error("session_query_denied");
+  if (!await input.enabled() || !isPublicHistoryText(input.query)) throw Error("session_query_denied");
   const caller=await input.sessions.get(input.owner);
   if (!caller) throw Error("session_query_denied");
   const project = caller.project_id;
@@ -44,7 +44,7 @@ export async function searchPriorMessages(input:HistorySource & {
             const {payload}=event;
             if (event.task_session_id !== id || (payload.type !== "user.message" &&
               payload.type !== "assistant.response" && payload.type !== "phase.feedback.response")) return;
-            if (!isPublic(payload.text)) return;
+            if (!isPublicHistoryText(payload.text)) return;
             events.push({seq:event.sequence,role:payload.type==="user.message"?"user":"assistant",
               text:payload.text,time:Date.parse(event.timestamp)});
             if (events.length > 200) events.shift();
@@ -57,7 +57,7 @@ export async function searchPriorMessages(input:HistorySource & {
         const after=await input.sessions.get(id);
         if (!after || after.project_id !== project) continue;
         matched.add(id);
-        yield {id,workspace,title:isPublic(after.display_title)?after.display_title:id,
+        yield {id,workspace,title:isPublicHistoryText(after.display_title)?after.display_title:id,
           created:Date.parse(after.created_at),events};
       }
     },
@@ -147,7 +147,7 @@ export async function projectDecisions(input: HistorySource & {
     await input.journal.visit(id,event=>{
       signal.throwIfAborted();
       if(event.task_session_id!==id || event.payload.type!=="user.message")return;
-      if(!isPublic(event.payload.text))return;
+      if(!isPublicHistoryText(event.payload.text))return;
       events.push({seq:event.sequence,role:"user",time:Date.parse(event.timestamp),text:event.payload.text});
       if(events.length>=32)flush();
     });

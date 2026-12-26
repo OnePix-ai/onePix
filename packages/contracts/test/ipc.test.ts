@@ -749,6 +749,21 @@ describe("ipcContract", () => {
     }).success).toBe(false);
   });
 
+  it("limits browser preview to an opaque selection and a path-free receipt", () => {
+    const { request, response } = ipcContract[ipcChannels.projectFilePreview];
+    const input = {
+      node_id: "project_node_01k00000000000000000000000",
+      scope: { kind: "global" },
+      view: "browser",
+    };
+    const value = { schema_version: 1, kind: "browser" };
+    expect(request.safeParse(input).success).toBe(true);
+    expect(request.safeParse({ ...input, view: "file:///tmp/page.html" }).success).toBe(false);
+    expect(request.safeParse({ ...input, url: "https://example.org" }).success).toBe(false);
+    expect(response.safeParse({ ok: true, value }).success).toBe(true);
+    expect(response.safeParse({ ok: true, value: { ...value, url: "file:///tmp/page.html" } }).success).toBe(false);
+  });
+
   it("defines strict path-free project and task routes", () => {
     const projectId = "project_01k00000000000000000000000";
     const nodeId = "project_node_01k00000000000000000000000";

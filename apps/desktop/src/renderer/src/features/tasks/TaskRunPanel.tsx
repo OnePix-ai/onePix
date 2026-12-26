@@ -1,5 +1,6 @@
 import { makeVideoFeedbackImage, type DraftMessageImage } from "./MessageImages.js";
 import { CloudTaskList, useCloudDownload } from "./CloudTaskList.js";
+import { TaskWorkStatus } from "./TaskWorkStatus.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
 import {StyleExecutionStatus} from "./StyleExecutionStatus.js";
 import type { HistoryDetailV1, TaskSessionDetailViewV1, TaskSessionRunSummaryV1 } from "@onepix/contracts";
@@ -146,7 +147,9 @@ export function TaskRunPanel({
     };
     void Promise.all(runs.map(async (run) => {
       try {
-        return [run.task_id, await api.history.get(run.task_id)] as const;
+        const snapshot = await api.history.get(run.task_id);
+        if (snapshot.summary.task_id !== run.task_id) return;
+        return [run.task_id, snapshot] as const;
       } catch {
         return undefined;
       }
@@ -255,6 +258,16 @@ export function TaskRunPanel({
   const orderedRuns = useMemo(() => [...runs].reverse(), [runKey]);
   if (runs.length === 0) return null;
 
+  const selectRun = (id: TaskId) => {
+    pendingLatestSelection.current = undefined;
+    pendingRetryAttempt.current = 0;
+    if (pendingRetryTimer.current !== undefined) {
+      window.clearTimeout(pendingRetryTimer.current);
+      pendingRetryTimer.current = undefined;
+    }
+    setSelected(id);
+  };
+
   const mutate = async (kind: "export" | "save"): Promise<void> => {
     if (selected === undefined || busy !== undefined || downloads.busy) return;
     setBusy(kind);
@@ -291,15 +304,7 @@ export function TaskRunPanel({
           <span className="sr-only">{t("taskSession.runs.select")}</span>
           <select
             aria-label={t("taskSession.runs.select")}
-            onChange={(event) => {
-              pendingLatestSelection.current = undefined;
-              pendingRetryAttempt.current = 0;
-              if (pendingRetryTimer.current !== undefined) {
-                window.clearTimeout(pendingRetryTimer.current);
-                pendingRetryTimer.current = undefined;
-              }
-              setSelected(event.currentTarget.value as TaskId);
-            }}
+            onChange={event => selectRun(event.currentTarget.value as TaskId)}
             value={selected ?? ""}
           >
             {orderedRuns.map((run) => (
@@ -311,6 +316,8 @@ export function TaskRunPanel({
         </label>
       </div>
       {error === undefined ? null : <p className="inline-error" role="alert">{error}</p>}
+      {busy !== "load" && <TaskWorkStatus runs={runs} details={details} selected={selected}
+        creation={creation} download={downloads.state} select={selectRun} />}
       {busy === "load" ? (
         <p role="status">{t("history.loadingDetail")}</p>
       ) : detail === undefined ? (

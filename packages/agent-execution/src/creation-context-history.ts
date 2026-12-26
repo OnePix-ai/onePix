@@ -37,7 +37,10 @@ export function projectCreationContextHistory(
   const messages = remaining.flatMap<CreationTurnV2['messages'][number]>(event => {
     const payload = event.payload;
     if (required.has(event) && (payload.type === 'user.message' || payload.type === 'control.notice')) {
-      return [{ role: 'user', text: payload.text, previews: [], ...(payload.type === 'user.message' && payload.images?.length ? {images:payload.images} : {}) }];
+      return [{ role: 'user', text: payload.text, previews: [],
+        ...(event.sequence === throughSequence && payload.type === 'user.message' && payload.history_quotes
+          ? {history_quotes:payload.history_quotes} : {}),
+        ...(payload.type === 'user.message' && payload.images?.length ? {images:payload.images} : {}) }];
     }
     if (assistants.has(event.event_id) &&
         (payload.type === 'assistant.response' || payload.type === 'phase.feedback.response')) {

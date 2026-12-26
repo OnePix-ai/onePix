@@ -18,6 +18,22 @@ const draft = {
   canSend: true, onSend: vi.fn(), onChange: vi.fn(), disabled: false,
 };
 
+it("masks recognized credentials in sent text, and reveals only the selected occurrence", () => {
+  const Chat = createChat(getClient());
+  const token = "sk-" + "abc123".repeat(6);
+  const view = render(createElement(Chat.Shell, {
+    sessionId: "masked", transcript: createElement(Chat.User, {text: "Hello " + token + " / " + token}),
+    children: createElement(ConversationComposer, draft),
+  }));
+  expect(view.container.textContent).not.toContain(token);
+  const buttons = view.container.querySelectorAll("[data-secret] button");
+  expect(buttons).toHaveLength(2);
+  fireEvent.click(buttons[0]!);
+  expect(view.container.textContent?.split(token)).toHaveLength(2);
+  fireEvent.click(buttons[0]!);
+  expect(view.container.textContent).not.toContain(token);
+});
+
 it("uses the DSH renderer to compose the transcript, draft, attachments and video controls", () => {
   const Chat = createChat(getClient());
   const controls = {

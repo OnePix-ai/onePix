@@ -11,6 +11,8 @@ import "@deepseek-ai/dsh-client-ui-slots/client";
 import "@deepseek-ai/dsh-client-shortcuts/client";
 import "@deepseek-ai/dsh-client-ui-primitives/client";
 import "@deepseek-ai/dsh-client-ui-conversation/client";
+import "@deepseek-ai/dsh-client-ui-input-trigger/client";
+import "@deepseek-ai/dsh-client-ui-secret-mask/client";
 import "@deepseek-ai/dsh-client-ui-settings-general/client";
 import "@deepseek-ai/dsh-client-ui-theme/client";
 import "@deepseek-ai/dsh-client-ui-renderer/client";
@@ -26,6 +28,8 @@ export type Client = {
   slots: typeof import("@deepseek-ai/dsh-client-ui-slots/client");
   primitives: typeof import("@deepseek-ai/dsh-client-ui-primitives/client");
   conversation: typeof import("@deepseek-ai/dsh-client-ui-conversation/client");
+  triggers: typeof import("@deepseek-ai/dsh-client-ui-input-trigger/client");
+  secrets: typeof import("@deepseek-ai/dsh-client-ui-secret-mask/client");
   settings: typeof import("@deepseek-ai/dsh-client-ui-settings-general/client");
 };
 
@@ -84,6 +88,8 @@ export function getClient(): Client {
     slots: resolve(packages.slots + "/client") as Client["slots"],
     primitives: resolve(packages.primitives + "/client") as Client["primitives"],
     conversation: resolve(packages.conversation + "/client") as Client["conversation"],
+    triggers: resolve(packages.triggers + "/client") as Client["triggers"],
+    secrets: resolve(packages.secrets + "/client") as Client["secrets"],
     settings: resolve(packages.settings + "/client") as Client["settings"],
   };
   if (typeof client.shortcuts !== "function" || !client.renderer.apply || !client.layout.apply || !client.slots.SlotCore || !client.conversation.ConversationNodeAssembler ||

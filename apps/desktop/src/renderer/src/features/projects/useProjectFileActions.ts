@@ -19,12 +19,16 @@ export interface FilePreviewRequest {
   readonly selection: string;
   readonly generation: number;
   readonly status: "loading" | "ready" | "error";
-  readonly value?: ProjectFilePreviewV1;
+  readonly value?: Extract<ProjectFilePreviewV1, { kind: "text" | "media" }>;
 }
 
 function fileExtension(label: string): string {
   const dot = label.lastIndexOf(".");
   return dot > 0 ? label.slice(dot).toLowerCase() : "";
+}
+
+function isHtml(extension: string): boolean {
+  return extension === ".html" || extension === ".htm";
 }
 
 /** Local root row marker. Only the creation capture API accepts its explicit null native selection. */
@@ -34,7 +38,7 @@ export function workspaceRootFileSelection(label:string):ProjectFileNodeV1{retur
 function supportsPreview(node: ProjectFileNodeV1 | undefined): boolean {
   if (node?.kind !== "file" || node.size === undefined) return false;
   const extension = fileExtension(node.label);
-  if (extension === ".html" || extension === ".htm") return node.size <= MAX_HTML_PREVIEW_BYTES;
+  if (isHtml(extension)) return node.size <= MAX_HTML_PREVIEW_BYTES;
   if ([".json", ".md", ".markdown", ".txt", ".yaml", ".yml"].includes(extension)) {
     const manifest = node.label === "asset-manifest.v1.json" || node.label === "asset-transfer.v1.json";
     return node.size <= (manifest ? 1_000_000 : 65_536);
@@ -73,19 +77,28 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
   }, [api, selection, referenceTarget]);
 
   const canPreview = available && supportsPreview(node) && unsupported !== selection;
+  const browser = node !== undefined && isHtml(fileExtension(node.label));
+  const previewBusy = browser && modal?.selection === selection && modal.status === "loading";
   const closePreview = (): void => {
     ++previewGeneration.current;
     setModal(undefined);
   };
   const openPreview = (): void => {
-    if (!canPreview || node === undefined) return;
+    if (!canPreview || previewBusy || node === undefined) return;
     const generation = ++previewGeneration.current;
     setModal({ selection, generation, status: "loading" });
-    void api.previewFile(scope, node.node_id).then(value => {
+    const request = browser
+      ? api.previewFile(scope, node.node_id, "browser")
+      : api.previewFile(scope, node.node_id);
+    void request.then(value => {
       if (previewGeneration.current !== generation) return;
       if (value.kind === "unsupported") {
         setUnsupported(selection);
         setModal(undefined);
+      } else if (value.kind === "browser") {
+        setModal(undefined);
+      } else if (browser || value.kind === "html") {
+        setModal({ selection, generation, status: "error" });
       } else {
         setModal({ selection, generation, status: "ready", value });
       }
@@ -152,8 +165,9 @@ export function useProjectFileActions({ api, available, node, referenceTarget, s
   };
 
   return {
-    canPreview, openPreview, closePreview,
-    modal: available && modal?.selection === selection ? modal : undefined,
+    canPreview, openPreview, closePreview, previewBusy,
+    // The browser owns its own window. Keep focus on the launcher until it opens.
+    modal: available && !previewBusy && modal?.selection === selection ? modal : undefined,
     canReference, reference,
     referenceBusy: referenceState === "loading",
     referenceFailed: referenceState === "error",
