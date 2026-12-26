@@ -38,20 +38,33 @@ function Copy({text, label, showLabel=false}: {text:string; label:string; showLa
     icon={copied ? <Chat.Copied /> : <Chat.Copy />}>{showLabel ? name : null}</Chat.Button>;
 }
 
-function InputUsage({trace}: {trace:ConversationTrace}) {
+function InputUsage({trace,turn=false,expanded=false}: {trace:ConversationTrace; turn?:boolean; expanded?:boolean}) {
   const {t,locale} = useI18n();
   const {Database} = useWorkspaceClient().chat;
-  if (trace.estimated_input_tokens === undefined) return null;
+  const {context,estimated_input_tokens:total} = trace;
   const hint = t("conversation.trace.inputHint", {measured:trace.measured_requests ?? 0, total:trace.model_requests});
-  return <span title={hint}><Database />{t("conversation.trace.input", {tokens:trace.estimated_input_tokens.toLocaleString(locale)})}</span>;
+  const details = context && t("conversation.trace.contextDetails", {
+    percent:context.utilization_percent.toLocaleString(locale),
+    used:context.input_tokens.toLocaleString(locale),max:context.input_budget_tokens.toLocaleString(locale),
+  });
+  return <>
+    {total !== undefined && <span title={hint}>
+      <Database />{t(turn ? "conversation.trace.turnInput" : "conversation.trace.input", {tokens:total.toLocaleString(locale)})}
+    </span>}
+    {context && <span title={details}>
+      <svg aria-hidden="true" viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.5">
+        <circle cx="9" cy="9" r="7" opacity=".22"/>
+        <circle cx="9" cy="9" r="7" pathLength="100" strokeDasharray={Math.min(100, context.utilization_percent) + " 100"} transform="rotate(-90 9 9)" />
+      </svg>{expanded ? details : t("conversation.trace.context",{percent:context.utilization_percent.toLocaleString(locale)})}
+    </span>}
+  </>;
 }
 
 export function ConversationMetrics({trace}: {trace:ConversationTrace}) {
   const {t,locale} = useI18n();
   const {Gauge,Database} = useWorkspaceClient().chat;
-  const {context,selected_run:run} = trace;
+  const {selected_run:run} = trace;
   const usage = run?.usage;
-  const percent = context && Math.round(context.input_tokens * 100 / context.input_budget_tokens);
   const tokens = usage && usage.input_tokens !== null && usage.output_tokens !== null
     ? usage.input_tokens + usage.output_tokens : undefined;
   const runHint = usage && run && [run.task_id, t("workspace.resource.inputTokens") + " " + (usage.input_tokens ?? "—"),
@@ -67,13 +80,6 @@ export function ConversationMetrics({trace}: {trace:ConversationTrace}) {
     </span>}
     {usage && usage.cache_hits !== null && !!usage.cache_eligible_lookups && <span title={run?.task_id}>
       {t("workspace.resource.cacheRate")} {Math.round(100 * usage.cache_hits / usage.cache_eligible_lookups)}%
-    </span>}
-    {context && percent !== undefined && <span title={t("conversation.trace.context",{
-      used:context.input_tokens.toLocaleString(locale),max:context.input_budget_tokens.toLocaleString(locale)})}>
-      <svg aria-hidden="true" viewBox="0 0 18 18" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2.5">
-        <circle cx="9" cy="9" r="7" opacity=".22"/>
-        <circle cx="9" cy="9" r="7" pathLength="100" strokeDasharray={Math.min(100, percent) + " 100"} transform="rotate(-90 9 9)" />
-      </svg>{percent}%
     </span>}
   </div>;
 }
@@ -397,9 +403,7 @@ function TraceDialog({trace, turn=false, close}: {trace:ConversationTrace; turn?
         {trace.partial && !turn && <span>{t("conversation.trace.partial")}</span>}
         <span>{t("conversation.trace.calls",{models:trace.model_requests,tools:trace.tools})}</span>
         {!!roles.length && <span>{t("conversation.collaboration.usage",{models:trace.child_model_requests,tools:trace.child_tools})}</span>}
-        <InputUsage trace={trace}/>
-        {trace.context && <span>{t("conversation.trace.context",{
-          used:trace.context.input_tokens.toLocaleString(locale),max:trace.context.input_budget_tokens.toLocaleString(locale)})}</span>}
+        <InputUsage trace={trace} turn={turn} expanded/>
       </div>
       <Overview rows={matches} selected={current} onSelect={select} range={range} onRange={setRange}/>
       <div className="trace-panes">
@@ -496,7 +500,7 @@ export function TurnActions({turn,session}: {turn:TaskConversationTurn; session:
     {!!messages.length && <Copy text={messages.join("\n\n")} label={t("conversation.trace.copyReply")}/>}
     {!!trace.events.length && <Chat.Button icon={<Chat.Inspect/>} size="sm" aria-haspopup="dialog"
       aria-label={inspect} title={inspect} onClick={()=>setOpen(true)}/>}
-    <InputUsage trace={trace}/>
+    <InputUsage trace={trace} turn/>
     {sent && <span title={sent}>{new Date(sent).toLocaleTimeString(locale,{hour:"2-digit",minute:"2-digit",hourCycle:"h23"})}</span>}
     {open && <TraceDialog turn trace={trace} close={()=>setOpen(false)}/>}
   </div>;

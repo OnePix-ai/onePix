@@ -74,6 +74,8 @@ it("reports only finite summary output termination categories without raw provid
 
 it.each([
  ["provider_endpoint_rejected", "provider_endpoint_rejected"],
+ ["provider_target_dns_rejected", "provider_target_dns_rejected"],
+ ["provider_proxy_dns_rejected", "provider_proxy_dns_rejected"],
  ["provider_credential_unavailable", "provider_credential_unavailable"],
  ["Bearer synthetic-private-route", undefined],
 ])("projects a finite creation provider configuration reason for %s", async (detail, expected) => {

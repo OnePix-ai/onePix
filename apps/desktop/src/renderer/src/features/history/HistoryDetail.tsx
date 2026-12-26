@@ -1,4 +1,4 @@
-import { formatHistoryDownloadFailure, formatTaskErrorMessage } from "../tasks/task-failure-format.js";
+import { formatHistoryDownloadFailure, formatTaskErrorMessage, formatTaskRunProviderFailure } from "../tasks/task-failure-format.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
 import { PreviewImage } from "../media/PreviewImage.js";
 import {
@@ -101,7 +101,8 @@ export function HistoryDetail({
     );
   }
 
-  const downloadFailure = formatHistoryDownloadFailure(detail, t);
+  const providerFailure = formatHistoryDownloadFailure(detail, t) ??
+    (detail.terminal_diagnostic && formatTaskRunProviderFailure(detail.terminal_diagnostic, t));
   const busy = loading || error !== undefined || mutation !== undefined || !!downloads?.busy;
   const frames = detail.frames.slice(0, visibleFrames);
   const hasMedia = detail.final_media !== undefined || detail.cloud_tasks?.some(row => row.media) ||
@@ -213,9 +214,9 @@ export function HistoryDetail({
       {detail.terminal_diagnostic === null ? null : (
         <section className="history-detail-section history-diagnostic" aria-labelledby="history-diagnostic-heading">
           <h4 id="history-diagnostic-heading">{t("history.diagnostic")}</h4>
-          <code>{downloadFailure?.code ?? detail.terminal_diagnostic.code}</code>
-          <p>{downloadFailure?.reason ?? formatTaskErrorMessage(detail.terminal_diagnostic.message, t)}</p>
-          {downloadFailure?.action && <p>{downloadFailure.action}</p>}
+          <code>{providerFailure?.code ?? detail.terminal_diagnostic.code}</code>
+          <p>{providerFailure?.reason ?? formatTaskErrorMessage(detail.terminal_diagnostic.message, t)}</p>
+          {providerFailure?.action && <p>{providerFailure.action}</p>}
         </section>
       )}
 

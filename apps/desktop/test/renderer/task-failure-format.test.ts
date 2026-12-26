@@ -1,7 +1,7 @@
 import { agentDiagnosticFailureLabel } from "../../src/renderer/src/features/tasks/agent-failure-format.js";
 import { expect, it } from "vitest";
 import { createTranslate } from "../../src/renderer/src/localization/core.js";
-import { formatTaskConversationFailure } from "../../src/renderer/src/features/tasks/task-failure-format.js";
+import { formatTaskConversationFailure, formatTaskRunProviderFailure } from "../../src/renderer/src/features/tasks/task-failure-format.js";
 it.each([["tool_review_denied","补充"],["tool_review_disabled","切换会话权限"],["tool_review_failed","剩余预算"]])("describes the next step for %s", (reason, action) => {
   const label = formatTaskConversationFailure({code:"WORKFLOW_FAILED",stage:"conversation",reason,retryable:false},createTranslate("zh-CN"));
   expect(label.reason).toContain("工具未执行");
@@ -32,6 +32,42 @@ it("distinguishes provider authentication from rate limiting with actionable loc
   const t = createTranslate("en-US");
   expect(formatTaskConversationFailure({ code: "AUTH_FAILED", stage: "conversation", reason: "provider_authentication_failed", retryable: false }, t)).toEqual({ reason: "The provider rejected the API credential.", action: "Check the provider settings and saved API credential." });
   expect(formatTaskConversationFailure({ code: "PROVIDER_RATE_LIMITED", stage: "conversation", reason: "provider_rate_limited", retryable: true }, t)).toEqual({ reason: "The provider rate limit was reached.", action: "Wait a moment, then retry." });
+});
+
+it.each([
+  ["provider_target_invalid", "服务地址格式或协议无效", "HTTPS", "service URL", "HTTPS"],
+  ["provider_proxy_invalid", "代理地址无效", "代理地址和端口", "proxy URL", "proxy URL and port"],
+  ["provider_target_dns_rejected", "服务地址的 DNS 解析结果", "DNS 和代理设置", "DNS results for the service", "DNS and proxy settings"],
+  ["provider_proxy_dns_rejected", "代理地址的 DNS 解析结果", "代理地址和 DNS 设置", "DNS results for the proxy", "proxy URL and DNS settings"],
+] as const)("shares precise and localized connection guidance between planning and conversation for %s", (reason, zh, zhAction, en, enAction) => {
+  for (const [locale, explanation, next] of [["zh-CN", zh, zhAction], ["en-US", en, enAction]] as const) {
+    const t = createTranslate(locale);
+    const turn = formatTaskConversationFailure({ code: "CONFIG_INVALID", stage: "conversation", reason, retryable: false }, t);
+    expect(turn.reason).toContain(explanation);
+    expect(turn.action).toContain(next);
+    const planning = agentDiagnosticFailureLabel({
+      code: "provider_error", retryable: false, diagnostic: { schema_version: 1, stage: "model_planning", reason },
+    }, t);
+    expect(planning).toContain(explanation);
+    expect(planning).toContain(next);
+  }
+});
+
+it("distinguishes an unavailable network from a connection policy rejection", () => {
+  const failure = { code: "PROVIDER_TRANSIENT", stage: "conversation", reason: "provider_network_unavailable", retryable: true } as const;
+  const turn = formatTaskConversationFailure(failure, createTranslate("zh-CN"));
+  expect(turn.reason).toContain("无法连接模型服务商");
+  expect(turn.action).toContain("网络");
+  expect(turn.action).toContain("重试");
+  expect(formatTaskConversationFailure(failure, createTranslate("en-US")).reason).toContain("reach the model provider");
+  const diagnostic = {
+    provider: { code: "NETWORK_UNAVAILABLE", phase: "connect", provider_id: "studio", correlation_id: `correlation_${"a".repeat(26)}` },
+  };
+  const task = formatTaskRunProviderFailure({ retryable: true, diagnostic }, createTranslate("zh-CN"));
+  expect(task).toEqual({ code: "NETWORK_UNAVAILABLE", ...turn });
+  const blocked = formatTaskRunProviderFailure({ retryable: false, diagnostic }, createTranslate("zh-CN"));
+  expect(blocked?.action).toContain("任务进度");
+  expect(blocked?.action).not.toContain("重试");
 });
 
 it.each(["raw_response_secret", "constructor", "__proto__"])("does not render unknown diagnostic content as user-facing text: %s", reason => {

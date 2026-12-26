@@ -78,7 +78,7 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
   const stages: Event[] = [];
   let requestNumber: number | undefined;
   let turns = 0, model_requests = 0, activities = 0, measured = 0, tokens = 0;
-  let context: {input_tokens:number; input_budget_tokens:number; source:"declared"|"fallback"} | undefined;
+  let context: {input_tokens:number; input_budget_tokens:number; source:"declared"|"fallback"; utilization_percent:number} | undefined;
   let first: number | undefined;
   for (const event of [...page.conversation].sort((a,b)=>a.sequence-b.sequence)) {
     if (event.task_session_id !== page.task_session_id || seen.has(event.event_id)) continue;
@@ -130,7 +130,8 @@ export function conversationTrace(page:Page, selectedRun?:{task_id:string; usage
     measured++;
     tokens += input;
     const budget = row.summary?.context_budget;
-    if (budget) context = {input_tokens:input,...budget};
+    if (budget) context = {input_tokens:input,...budget,
+      utilization_percent:Math.round(input * 1000 / budget.input_budget_tokens) / 10};
   }
   const collaborations = [...collaborationIndex(stages).panels.values()].map(panel=>{
     const {action_event_id,stage,document_revision} = panel.first.creation!;

@@ -16,6 +16,7 @@ const modelFailures: Readonly<Record<string, Pick<ConversationFailure, "code" | 
   AUTHENTICATION_FAILED: { code: "AUTH_FAILED", reason: "provider_authentication_failed", retryable: false },
   PERMISSION_DENIED: { code: "PROVIDER_REJECTED", reason: "provider_permission_denied", retryable: false },
   RATE_LIMITED: { code: "PROVIDER_RATE_LIMITED", reason: "provider_rate_limited", retryable: true },
+  NETWORK_UNAVAILABLE: { code: "PROVIDER_TRANSIENT", reason: "provider_network_unavailable", retryable: true },
   QUOTA_EXCEEDED: { code: "PROVIDER_REJECTED", reason: "provider_quota_exceeded", retryable: false },
   UPSTREAM_REJECTED: { code: "PROVIDER_REJECTED", reason: "provider_request_rejected", retryable: false },
   OUTPUT_INVALID: { code: "WORKFLOW_FAILED", reason: "model_output_schema_mismatch", retryable: false },

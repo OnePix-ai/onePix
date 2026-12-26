@@ -35,6 +35,28 @@ describe("provider endpoint policy", () => {
     });
   });
 
+  it.each([
+    ["authorize", "not a URL", "provider_target_invalid"],
+    ["authorize", "http://provider.example", "provider_target_invalid"],
+    ["authorize", "https://provider.example/path", "provider_target_invalid"],
+    ["authorizeProxy", "http://localhost:0", "provider_proxy_invalid"],
+    ["authorizeProxy", "https://user:password@proxy.example", "provider_proxy_invalid"],
+  ] as const)("rejects invalid %s origin %s before lookup", async (method, origin, detail) => {
+    let calls = 0;
+    const policy = new ProviderEndpointPolicy({ lookup: async () => { calls++; return []; } });
+    await expect(policy[method](origin, signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID", detail, retryable: false },
+    });
+    expect(calls).toBe(0);
+  });
+
+  it("identifies unsafe proxy DNS separately, even for localhost aliases", async () => {
+    const policy = policyWithAnswers([{ address: "93.184.216.34", family: 4 }]);
+    await expect(policy.authorizeProxy("http://localhost:10808", signal)).rejects.toMatchObject({
+      failure: { code: "CONFIG_INVALID", detail: "provider_proxy_dns_rejected", retryable: false },
+    });
+  });
+
   it("normalizes the exact origin and freezes the complete validated answer set", async () => {
     const calls: Array<{ hostname: string; options: { all: true } }> = [];
     const lookup: ProviderLookup = async (hostname, options) => {
@@ -90,7 +112,7 @@ describe("provider endpoint policy", () => {
     await expect(
       policy.authorize("https://provider.example", signal),
     ).rejects.toMatchObject({
-      failure: { code: "CONFIG_INVALID", detail: "provider_endpoint_rejected" },
+      failure: { code: "CONFIG_INVALID", detail: "provider_target_dns_rejected" },
     });
   });
 

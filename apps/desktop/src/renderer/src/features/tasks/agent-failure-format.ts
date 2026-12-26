@@ -3,6 +3,7 @@ import type { AgentAvailabilityV1 } from "@onepix/contracts";
 
 import type { MessageKey } from "../../localization/catalogs.js";
 import type { Translate } from "../../localization/core.js";
+import { providerConfigurationMessages } from "./task-failure-format.js";
 
 const SAFE_DIAGNOSTIC_CODE = /^[a-z][a-z0-9_]{0,63}$/u;
 
@@ -61,8 +62,9 @@ export function agentDiagnosticFailureLabel(
     const correction = planningCorrection(error.diagnostic.planning_feedback, t);
     if (correction) return correction;
   }
-  const reason = agentFailureReasonKey(diagnostic.reason);
-  const action = agentFailureActionKey(diagnostic.reason, error.retryable);
+  const configuration = providerConfigurationMessages(diagnostic.reason);
+  const reason = configuration?.reason ?? agentFailureReasonKey(diagnostic.reason);
+  const action = configuration?.action ?? agentFailureActionKey(diagnostic.reason, error.retryable);
   return t("agent.failure.message", {
     action: t(action ?? "agent.failure.action.update"),
     code: safeDiagnosticCode(diagnostic.reason),
@@ -101,9 +103,6 @@ function agentFailureReasonKey(reason: unknown): MessageKey | undefined {
     case "prompt_too_large": return "agent.failure.reason.promptTooLarge";
     case "provider_authentication_failed": return "agent.failure.reason.providerAuthenticationFailed";
     case "provider_configuration_invalid": return "agent.failure.reason.providerConfigurationInvalid";
-    case "provider_endpoint_rejected": return "taskSession.failure.reason.endpointRejected";
-    case "provider_credential_unavailable": return "taskSession.failure.reason.credentialUnavailable";
-    case "provider_connection_configuration_invalid": return "taskSession.failure.reason.connectionConfigurationInvalid";
     case "planning_model_unavailable": return "agent.failure.reason.planningModelUnavailable";
     case "provider_network_unavailable": return "agent.failure.reason.providerNetworkUnavailable";
     case "provider_permission_denied": return "agent.failure.reason.providerPermissionDenied";
@@ -128,9 +127,6 @@ function agentFailureActionKey(
     case "invalid_planning_input": return "agent.failure.action.checkSettings";
     case "prompt_too_large": return "agent.failure.action.reduceContext";
     case "provider_configuration_invalid": return "agent.failure.action.reconfigureProvider";
-    case "provider_endpoint_rejected":
-    case "provider_connection_configuration_invalid": return "taskSession.failure.action.checkConnectionSettings";
-    case "provider_credential_unavailable": return "taskSession.failure.action.checkProvider";
     case "planning_model_unavailable": return "agent.failure.action.changeModel";
     case "provider_authentication_failed":
     case "provider_permission_denied":

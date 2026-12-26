@@ -1,6 +1,6 @@
-import { formatTaskErrorMessage } from "./task-failure-format.js";
+import { formatTaskErrorMessage, formatTaskRunProviderFailure } from "./task-failure-format.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
-import type { PlaybackRef } from "@onepix/domain";
+import type { OnePixErrorRecord, PlaybackRef } from "@onepix/domain";
 import { RotateCcw, Square, TriangleAlert } from "lucide-react";
 
 import { useI18n } from "../../localization/LocaleProvider.js";
@@ -22,7 +22,7 @@ export interface ActivityWarning {
 
 export interface TaskActivityState {
   readonly action: string;
-  readonly error?: { readonly message: string; readonly retryable: boolean };
+  readonly error?: Pick<OnePixErrorRecord, "message" | "retryable" | "diagnostic">;
   readonly phase: TaskPhase;
   readonly playback?: PlaybackRef;
   readonly progress: number;
@@ -46,6 +46,7 @@ export function TaskActivity({
   const canCancel = activity?.phase === "running" || activity?.phase === "cancelling";
   const canResume = activity?.phase === "interrupted" ||
     (activity?.phase === "failed" && activity.error?.retryable === true);
+  const providerFailure = activity?.error && formatTaskRunProviderFailure(activity.error, t);
   return (
     <article aria-label={t("tasks.activity.label")} className={`task-activity-card task-activity-card--${activity?.phase ?? "idle"}`}>
       {activity === undefined ? (
@@ -72,7 +73,10 @@ export function TaskActivity({
           {activity.error === undefined ? null : (
             <p className="error-text activity-diagnostic" role="alert">
               <TriangleAlert aria-hidden="true" size={15} />
-              <span>{formatTaskErrorMessage(activityMessage(activity.error.message, t), t)}</span>
+              <span>
+                {providerFailure?.reason ?? formatTaskErrorMessage(activityMessage(activity.error.message, t), t)}
+                {providerFailure && <><br /><span>{providerFailure.action}</span></>}
+              </span>
             </p>
           )}
           {activity.warnings.length === 0 ? null : (

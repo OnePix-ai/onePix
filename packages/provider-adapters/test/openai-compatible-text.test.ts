@@ -305,7 +305,7 @@ describe("OpenAI-compatible Text mapping", () => {
     expect(result).not.toHaveProperty("usage");
   });
 
-  it.each(["provider_endpoint_rejected", "provider_credential_unavailable", "private transport detail"])("retains only safe configuration reasons from the transport: %s", async detail => {
+  it.each(["provider_endpoint_rejected", "provider_target_invalid", "provider_proxy_invalid", "provider_target_dns_rejected", "provider_proxy_dns_rejected", "provider_credential_unavailable", "private transport detail"])("retains only safe configuration reasons from the transport: %s", async detail => {
     const failure = new ProviderOperationError({adapter: {id: "provider-core", version: "1.0.0"}, code: "CONFIG_INVALID",
       correlation_id: "correlation_00000000000000000000000000", detail, phase: "configure", provider_id: "provider-core", retryable: false});
     const {adapter} = adapterFor(new ScriptedHttp(failure));
