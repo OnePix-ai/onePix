@@ -117,7 +117,7 @@ export async function createStandaloneCreationHost(raw:unknown,options:Standalon
   const globalRootIdentity=await initializeNativeGlobalWorkspace(layout.agentRoot,layout.workspaceRoot,expected=>nativeSource.root(layout.workspaceRoot,expected),process.platform==="darwin"?{fingerprint:expected=>nativeSource.rootContinuity(layout.workspaceRoot,expected)}:undefined);
   startupSignal?.throwIfAborted();
   const preview=new ProjectPreviewProtocol({nativeSource,globalRootIdentity,clock:context.clock,globalWorkspaceRoot:layout.workspaceRoot,nextPreviewId:()=>id("project_preview"),projects});
-  files=new ProjectFileService({nativeSource,globalRootIdentity,agentDocuments:{deleteIfOwned:receipt=>documents.deleteIfOwned(receipt as DocumentCreationReceipt),ingest:input=>ingestProjectAgentDocument(documents,input)},globalWorkspaceRoot:layout.workspaceRoot,privateAppRoot:layout.root,previewProtocol:preview,projects,resources:context.taskResourceStore,shell:{openPath:refuse}});
+  files=new ProjectFileService({documentRuntimeRoot:installation.documentRuntimeRoot,nativeSource,globalRootIdentity,agentDocuments:{deleteIfOwned:receipt=>documents.deleteIfOwned(receipt as DocumentCreationReceipt),ingest:input=>ingestProjectAgentDocument(documents,input)},globalWorkspaceRoot:layout.workspaceRoot,privateAppRoot:layout.root,previewProtocol:preview,projects,resources:context.taskResourceStore,shell:{openPath:refuse}});
   const assetStorage = new ManagedAssetStorage({root:layout.agentRoot,tasksRoot:layout.tasksRoot,source:nativeSource});
   materialFiles = createCliMaterialFiles({
    root:layout.agentRoot,artifacts:context.artifactStore,native:nativeSource,storage:assetStorage,clock:context.clock,

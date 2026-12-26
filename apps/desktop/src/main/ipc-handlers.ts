@@ -1,4 +1,5 @@
 import { supportsQwenVisionVideo } from "@onepix/domain";
+import { captureAttachment } from "./capture-attachment.js";
 import { PREPARED_TASK_TTL_MS } from "../shared/prepared-task.js";
 import { validateImage } from "@onepix/media/node";
 import type { TextExecutionConfigV1 } from "@onepix/model-ports";
@@ -179,7 +180,7 @@ export interface IpcHandlerDependencies {
   ): Promise<void>;
   copyVideoScreenshot?(png: Buffer): void;
   cliSkill?: Pick<import("./cli-skill-service.js").CliSkillService, "status" | "install" | "download">;
-  creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture"> & Partial<Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"importImage"|"previewImage">>;
+  creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture"> & Partial<Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"importImage"|"previewImage"|"captureLocal">>;
   materialFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/material-files.js").MaterialFileHost,"execute">;
   cacheService?: {
     clear(): Promise<{
@@ -661,6 +662,7 @@ const projectFailureChannels = new Set<IpcChannel>([
   ipcChannels.projectFilePreview,
   ipcChannels.projectFileReference,
   ipcChannels.projectFileCreationReference,
+  ipcChannels.projectAttachmentCapture,
   ipcChannels.projectMessageImageImport,
   ipcChannels.projectMessageImagePreview,
   ipcChannels.projectFileAgentReference,
@@ -1422,6 +1424,12 @@ class HandlerRegistration implements Registration {
           return this.#dependencies.creationFiles.capture(request as IpcRequest<typeof ipcChannels.projectFileCreationReference>,signal);
         });
       }
+      case ipcChannels.projectAttachmentCapture:
+        return this.#runProjectRequest(sender, frame, send, async signal => {
+          const service = this.#dependencies.creationFiles;
+          if (!service?.captureLocal) throw Error("creation_file_reference_unavailable");
+          return captureAttachment(request as IpcRequest<typeof ipcChannels.projectAttachmentCapture>, service.captureLocal.bind(service), signal);
+        });
       case ipcChannels.projectMessageImageImport:
         return this.#runProjectRequest(sender,frame,send,async signal=>{
           if(!this.#dependencies.creationFiles?.importImage)throw Error("message_image_unavailable");

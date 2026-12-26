@@ -18,7 +18,23 @@ const artifact = {
   artifact: artifactRefSchema,
 };
 
-const fileReference = z.discriminatedUnion("kind", [
+const agentAttachment = {
+  schema_version: version,
+  scope: workspaceFileScopeSchema,
+  kind: z.literal("agent"),
+  task_session_id: taskSessionIdSchema.optional().describe("Supply the owning session for an existing conversation. Omit for a new draft."),
+};
+
+// Accept local drive and POSIX names, never URLs, device paths or shares. The
+// native host checks the selected file's actual identity and workspace scope.
+const selectedLocalPath = z.string().min(2).max(4096).refine(path => {
+  if (/[\u0000-\u001f\u007f]/u.test(path)) return false;
+  const prefix = /^(?:\/|[a-zA-Z]:[\\/])/u.exec(path);
+  return prefix !== null && path.slice(prefix[0].length).split(/[\\/]/u)
+    .every(part => part !== "" && part !== "." && part !== ".." && !part.includes(":"));
+}).describe("Absolute path of a local file explicitly selected by the user, or a directory inside the workspace.");
+
+const fileReference = z.union([
     z.object({
       ...scopedFile,
       kind: z.literal("pipeline"),
@@ -28,11 +44,8 @@ const fileReference = z.discriminatedUnion("kind", [
       analysis_selection: capabilitySelectionSchema.optional().describe("Selected asset-analysis model for a local video. With beacon.host enabled, supported Qwen models accept MP4/MOV up to 128 MiB."),
       purpose: z.enum(["happywan","wan-video","seedance-video","compose"]).optional().describe("Import a local composition source, HappyWan media, a Wan 2.7/3.0 source clip, or a Seedance source video within its file limit."),
     }).strict(),
-    z.object({
-      ...scopedFile,
-      kind: z.literal("agent"),
-      task_session_id: taskSessionIdSchema,
-    }).strict(),
+    z.object({ ...agentAttachment, relative_path: workspaceRelativePathSchema }).strict(),
+    z.object({ ...agentAttachment, absolute_path: selectedLocalPath }).strict(),
   ]);
 
 export const creationCliWorkspaceSchemas = {

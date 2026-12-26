@@ -273,6 +273,9 @@ describe("main security policy", () => {
     }));
     expect(headers.get("img-src")).toContain("onepix-project:");
     expect(headers.get("media-src")).toContain("onepix-project:");
+    for (const policy of [directives, headers]) {
+      expect([...policy].filter(([, sources]) => sources.includes("blob:")).map(([name]) => name)).toEqual(["media-src"]);
+    }
     expect(headers.get("connect-src")).toEqual(["'none'"]);
     expect(directives.get("img-src")).toContain("onepix-project:");
     expect(directives.get("media-src")).toContain("onepix-project:");
@@ -289,7 +292,7 @@ describe("main security policy", () => {
       webSecurity: true,
     });
     expect(contentSecurityPolicy).toBe(
-      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' onepix-media: onepix-project: onepix-resource: data:; media-src 'self' onepix-media: onepix-project:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
+      "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' onepix-media: onepix-project: onepix-resource: data:; media-src 'self' onepix-media: onepix-project: blob:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'",
     );
   });
 

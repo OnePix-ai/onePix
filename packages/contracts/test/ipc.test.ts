@@ -585,6 +585,7 @@ describe("ipcContract", () => {
       projectCreate: "project:create",
       projectFileAgentReference: "project-files:agent-reference",
       projectFileCreationReference: "project-files:creation-reference",
+      projectAttachmentCapture: "project-files:attachment-capture",
       projectFilePreview: "project-files:preview",
       projectFileReference: "project-files:reference",
       projectFilesList: "project-files:list",

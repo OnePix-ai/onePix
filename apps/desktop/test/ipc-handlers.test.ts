@@ -1931,6 +1931,19 @@ describe("resolveHistoryVideoSaveSelection", () => {
 });
 
 describe("registerIpcHandlers", () => {
+  it("captures transferred files in the current task and only returns safe attachment errors",async()=>{
+    const harness=createHarness({ready:true});
+    const captureLocal=vi.fn().mockRejectedValueOnce(Error("/private/secret")).mockRejectedValueOnce(Error("attachment_external_directory"));
+    harness.dependencies.creationFiles={capture:vi.fn(),captureLocal};
+    registerIpcHandlers(harness.dependencies);
+    const run=handlerFor(harness,ipcChannels.projectAttachmentCapture);
+    const request={scope:{kind:"global"},source:{kind:"local",absolute_path:"/tmp/notes.md"}};
+    expect(await run(harness.event,request)).toEqual({ok:true,value:{status:"rejected",reason:"attachment_unreadable"}});
+    expect(captureLocal).toHaveBeenCalledWith({scope:request.scope,absolute_path:request.source.absolute_path},expect.any(AbortSignal));
+    expect(await run(harness.event,request)).toEqual({ok:true,value:{status:"rejected",reason:"attachment_external_directory"}});
+    expect(await run(harness.event,{...request,source:{kind:"clipboard",name:"../bad.txt",bytes:new Uint8Array([1])}})).toMatchObject({ok:false});
+    expect(captureLocal).toHaveBeenCalledTimes(2);
+  });
   it("routes explicit creation file capture through native custody without a prepared media task",async()=>{
     const harness=createHarness({ready:true});
     const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};

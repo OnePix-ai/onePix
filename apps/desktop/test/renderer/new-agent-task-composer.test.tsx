@@ -210,6 +210,36 @@ describe("NewAgentTaskComposer", () => {
     expect(generate).not.toHaveBeenCalled();
   });
 
+  it("pastes mixed files, holds sending until retry, and sends each reference once",async()=>{
+    const image=new File(["pic"],"shot.png",{type:"image/png"});
+    const notes=new File(["draft"],"notes.md",{type:"text/markdown"});
+    const voice=new File(["audio"],"lines.wav",{type:"audio/wav"});
+    const scope={kind:"global" as const};
+    const ref=(name:string,key:string,kind:string)=>({schema_version:1,id:"agent_file_"+key.repeat(32),digest:key.repeat(64),display_name:name,kind,scope});
+    const captureAttachment=vi.fn()
+      .mockResolvedValueOnce({status:"ready",reference:ref(notes.name,"b","text")})
+      .mockResolvedValueOnce({status:"rejected",reason:"attachment_unreadable"})
+      .mockResolvedValueOnce({status:"ready",reference:ref(voice.name,"c","audio")});
+    const createAgent=vi.fn(async req=>createdDetail(req.task_session_id));
+    const api={...composerApi({createAgent,send:vi.fn(async req=>createdDetail(req.task_session_id,1))}),
+      project:{captureAttachment,importMessageImage:vi.fn(async()=>ref(image.name,"a","image"))} as unknown as OnePixApi["project"]};
+    renderComposer(api,vi.fn());
+    const input=await screen.findByRole("textbox",{name:"Describe what you want to create"});
+    await pasteDraft(input,"Use these files");
+    const files=[image,notes,voice];
+    fireEvent.paste(input,{clipboardData:{items:files.map(f=>({kind:"file",getAsFile:()=>f})),files}});
+    const retry=await screen.findByRole("button",{name:"Retry lines.wav"});
+    expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",true);
+    expect(screen.getByRole("button",{name:"Preview shot.png"})).toBeDefined();
+    expect(screen.getByText("notes.md")).toBeDefined();
+    await userEvent.click(retry);
+    await waitFor(()=>expect(screen.getByRole("button",{name:"Start"})).toHaveProperty("disabled",false));
+    await userEvent.click(screen.getByRole("button",{name:"Start"}));
+    await waitFor(()=>expect(createAgent).toHaveBeenCalledOnce());
+    expect(createAgent.mock.calls[0]![0].agent_composition.file_references.map((r:{display_name:string})=>r.display_name)).toEqual(["notes.md","lines.wav"]);
+    expect(captureAttachment).toHaveBeenCalledTimes(3);
+  });
+
   it("pastes an image as a first-message attachment and keeps ordinary text paste native",async()=>{
     const reference={schema_version:1,id:`agent_file_${"d".repeat(32)}`,digest:"d".repeat(64),display_name:"image.png",kind:"image",scope:{kind:"global"}};
     const send=vi.fn(async request=>createdDetail(request.task_session_id,1));

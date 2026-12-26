@@ -65,6 +65,25 @@ const PROJECT_ID = `project_${"a".repeat(26)}` as const;
 const PROJECT_SELECTION_ID = `project_selection_${"b".repeat(26)}`;
 const PROJECT_NODE_ID = `project_node_${"c".repeat(26)}`;
 
+it("captures transferred files from a native File, never a supplied path, with a bounded virtual file fallback",async()=>{
+ const port=new FakeIpcRendererPort();
+ const file=new File(["notes"],"notes.md");
+ const scope={kind:"global"} as const;
+ const api=createOnePixApi(port, candidate=>{
+   if (!(candidate instanceof File)) throw Error("not a File");
+   return candidate===file?"/tmp/notes.md":"";
+ });
+ const value={status:"rejected",reason:"attachment_unsupported"};
+ port.invokePlans.push({ok:true,value},{ok:true,value});
+ expect(await api.project.captureAttachment!(scope,file)).toEqual(value);
+ expect(port.invocations[0]).toEqual({channel:ipcChannels.projectAttachmentCapture,request:{scope,source:{kind:"local",absolute_path:"/tmp/notes.md"}}});
+ await expect(api.project.captureAttachment!(scope,"/private/secret" as never)).rejects.toBeDefined();
+ const pasted=new File(["copy"],"copy.md");
+ await api.project.captureAttachment!(scope,pasted);
+ expect(port.invocations[1]?.request).toMatchObject({scope,source:{kind:"clipboard",name:"copy.md",bytes:new TextEncoder().encode("copy")}});
+ expect(port.invocations).toHaveLength(2);
+});
+
 it("captures durable Agent file references using only native node and task identities",async()=>{
  const port=new FakeIpcRendererPort(),api=createOnePixApi(port);
  const reference={schema_version:1 as const,id:`agent_file_${"a".repeat(32)}`,digest:"a".repeat(64),display_name:"剧本.md",kind:"text" as const,scope:{kind:"global" as const}};
@@ -947,6 +966,7 @@ describe("createOnePixApi", () => {
       "importMessageImage",
       "previewMessageImage",
       "captureFileForCreation",
+      "captureAttachment",
       "openFolder",
       "renameTask",
     ]);

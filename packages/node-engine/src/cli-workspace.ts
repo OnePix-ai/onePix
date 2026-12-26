@@ -7,7 +7,7 @@ import { supportsQwenVisionVideo, previewMediaExtensions, type ArtifactRecord, t
 import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 
 import type { createNodeCreationHost } from "./host.js";
-import type { NativeCreationFileReferences } from "./internal/main/creation-file-references.js";
+import { attachmentErrorCode, type NativeCreationFileReferences } from "./internal/main/creation-file-references.js";
 import { videoSourceFileLimit, type ProjectBrowserSource, type ProjectFileService } from "./internal/main/project-file-service.js";
 import type { ProjectService } from "./internal/main/project-service.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "./internal/utility/project-output-publisher.js";
@@ -26,7 +26,7 @@ export interface CliWorkspaceDependencies {
   readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
   readonly desktopBrowser?: (source: ProjectBrowserSource, signal: AbortSignal) => Promise<void>;
   readonly files: Pick<ProjectFileService, "listRelativePage" | "openBrowser" | "preview" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
-  readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
+  readonly fileReferences: Pick<NativeCreationFileReferences, "capture" | "captureLocal">;
   readonly projectService: () => Pick<ProjectService, "createTaskWorkspaces">;
   readonly host: Pick<Host, "artifactStore" | "creationEntry" | "cloudTasks" | "projectOutputIntentStore" | "publishOutput" | "taskStore" | "taskWorkspaceStore">;
 }
@@ -136,10 +136,24 @@ export function createCliWorkspace({ measure, files, desktopBrowser, fileReferen
   async function referenceFile(input: Extract<WorkspaceCommand, {command: "file-reference"}>["input"], signal: AbortSignal,
     progress: (step: "resolve"|"verify"|"prepare"|"capture")=>void = ()=>{}) {
     if (input.kind === "agent") {
+      const target = { scope: input.scope, ...(input.task_session_id && { task_session_id: input.task_session_id }) };
+      if ("absolute_path" in input) {
+        progress("capture");
+        try {
+          const file_reference = await fileReferences.captureLocal({ ...target, absolute_path: input.absolute_path }, signal);
+          return { file_reference };
+        } catch (error) {
+          signal.throwIfAborted();
+          // Preserve host conflicts and retryable I/O failures. Only return a
+          // known, path-free intake reason for a rejected attachment.
+          if (error && typeof error === "object" && "code" in error) throw error;
+          return { error: attachmentErrorCode(error).toUpperCase(), failed_stage: "capture", retryable: false };
+        }
+      }
       progress("resolve");
       const node = await files.resolveRelativeNode(input.scope, input.relative_path);
       progress("capture");
-      return { file_reference: await fileReferences.capture({ scope: input.scope, node_id: node.node_id, task_session_id: input.task_session_id }, signal) };
+      return { file_reference: await fileReferences.capture({ ...target, node_id: node.node_id }, signal) };
     }
     if (!same(workspaceScope(input.workspace), input.scope)) throw conflict();
     const stage = async (active: AbortSignal) => {
@@ -348,7 +362,10 @@ export function createCliWorkspace({ measure, files, desktopBrowser, fileReferen
           }
           return { status: "ready", value };
         }
-        case "file-reference": return { status: "ready", value: await referenceFile(command.input, signal) };
+        case "file-reference": {
+          const value = await referenceFile(command.input, signal);
+          return { status: "error" in value ? "failed" : "ready", value };
+        }
         case "file-references": {
           // One host, one admission per item. Never replay earlier successful captures.
           const items = [];
@@ -357,7 +374,7 @@ export function createCliWorkspace({ measure, files, desktopBrowser, fileReferen
             let failed_stage = "acquire";
             try {
               const value = await referenceFile(request,signal,step=>{failed_stage=step;});
-              items.push({key,status:"ready",value,retryable:false});
+              items.push("error" in value ? { key, status: "failed", ...value } : {key,status:"ready",value,retryable:false});
             } catch (error) {
               signal.throwIfAborted();
               const code = error && typeof error==="object" && "code" in error ? error.code : undefined;

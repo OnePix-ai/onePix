@@ -1,3 +1,4 @@
+import { attachmentDocumentLimit, attachmentTextLimit, extractAttachmentText, isAttachmentDocument } from "./attachment-document.js";
 import { creationFileByteLimit, videoSourceImportPolicy, type VideoSourceImportPurpose } from "@onepix/domain";
 import {assetMediaKindForMime, assetMediaLimits, canonicalCreationValue, type ProductionMediaImportInputV1} from "@onepix/application";
 import {summarizeAssetManifest} from "@onepix/contracts";
@@ -13,7 +14,7 @@ import {
   realpath,
   type FileHandle,
 } from "node:fs/promises";
-import { basename, extname, isAbsolute, join, normalize, relative, sep } from "node:path";
+import { basename, dirname, extname, isAbsolute, join, normalize, relative, sep } from "node:path";
 
 import {
   agentDocumentViewSchema,
@@ -133,6 +134,7 @@ interface ProjectFileServiceDependencies {
   readonly enumerateDirectory?: (path: string) => Promise<BoundDirectoryEnumeration>;
   readonly globalWorkspaceRoot: string;
   readonly privateAppRoot?: string;
+  readonly documentRuntimeRoot?: string;
   readonly nextCursorId?: () => string;
   readonly nextNodeId?: () => string;
   readonly previewProtocol: ProjectPreviewProtocol;
@@ -234,6 +236,7 @@ export class ProjectFileService {
   readonly #enumerateDirectory: (path: string) => Promise<BoundDirectoryEnumeration>;
   readonly #globalWorkspaceRoot: string;
   readonly #privateAppRoot: string | undefined;
+  readonly #documentRuntimeRoot: string | undefined;
   readonly #nextCursorId: () => string;
   readonly #nextNodeId: () => string;
   readonly #indexedNodeCounts = new Map<string, number>();
@@ -248,6 +251,7 @@ export class ProjectFileService {
 
   constructor(dependencies: ProjectFileServiceDependencies) {
     this.#nativeSource = dependencies.nativeSource;
+    this.#documentRuntimeRoot = dependencies.documentRuntimeRoot;
     this.#globalRootIdentity = dependencies.globalRootIdentity===undefined?undefined:nativeFileIdentitySchema.parse(dependencies.globalRootIdentity);
     this.#agentDocuments = dependencies.agentDocuments;
     this.#beforeDirectoryOpen = dependencies.beforeDirectoryOpen;
@@ -800,6 +804,80 @@ export class ProjectFileService {
     }
   }
 
+  async #assertExternalAttachmentPath(path: string) {
+    // Case-insensitive volumes can resolve a differently spelled project root.
+    // Do not downgrade an ambiguous path to an external import.
+    const fold = (value: string) => value.normalize("NFD").toLowerCase();
+    const target = fold(path);
+    const contains = (base: string) => containsPath(fold(base), target);
+    if (contains(this.#globalWorkspaceRoot) || (this.#privateAppRoot && contains(this.#privateAppRoot)) ||
+        (await this.#projects.list()).some(project => contains(project.root_path))) throw unavailable();
+  }
+
+  /** Workspace selections use the same grants as the file tree. An external
+   * selection pins just the chosen file, never granting its parent or siblings. */
+  async captureLocalAttachment(scope: WorkspaceFileScopeV1, path: string, signal: AbortSignal,
+    authorize: (root: { root_identity: NativeFileIdentity; root_revision: number }) => Promise<void>,
+    stage: (reader: Pick<NativeSourceReader,"read"|"size"|"sha256">) => Promise<void>) {
+    signal.throwIfAborted();
+    const root = await this.workspaceRoot(scope);
+    if (!isAbsolute(path) || normalize(path) !== path || path.includes("\0") || /^[\\/]{2}/u.test(path)) throw unavailable();
+    const canonical = await realpath(path);
+    if (canonical !== path) throw unavailable();
+    const inside = containsPath(root.canonical, canonical);
+    const relativePath = inside ? relative(root.canonical, canonical).split(sep).join("/") : "";
+    const segments = inside ? relativePath.split("/") : canonical.split(sep);
+    if (segments.some(segment => segment.startsWith("."))) throw unavailable();
+    if (!inside) await this.#assertExternalAttachmentPath(canonical);
+    const metadata = await lstat(canonical);
+    if (metadata.isDirectory() && !inside) throw Error("attachment_external_directory");
+    if (!metadata.isDirectory()) {
+      if (!metadata.isFile() || metadata.nlink !== 1 || !metadata.size) throw unavailable();
+      const format = attachmentFormat(extname(path).toLowerCase());
+      if (metadata.size > format.limit) throw Error("attachment_too_large");
+    }
+    if (inside) {
+      const node_id = relativePath ? (await this.resolveRelativeNode(scope, relativePath)).node_id : null;
+      return { kind: "workspace" as const, node_id };
+    }
+    const selected = { root_identity: root.root_identity, root_revision: root.revision };
+    await authorize(selected);
+    const label = basename(path), directory = dirname(path), extension = extname(label).toLowerCase();
+    const format = attachmentFormat(extension);
+    const nativeRoot = await this.#nativeSource.root(directory);
+    const original = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+    try {
+      const identity = fileIdentity(metadata);
+      if (!sameFile(identity, await original.stat()) || await realpath(path) !== path) throw unavailable();
+      const file = await this.#nativeSource.openFile({
+        root: directory, rootIdentity: nativeRoot, relativePath: label, original, maxBytes: format.limit, signal,
+      });
+      try {
+        const source = await this.#attachmentReader(file, extension, format.mediaType, signal);
+        await stage(source);
+        await file.verify();
+        if (!sameFile(identity, await lstat(path)) || await realpath(path) !== path) throw unavailable();
+        await this.#assertExternalAttachmentPath(path);
+        const current = await this.workspaceRoot(scope);
+        if (current.revision !== selected.root_revision || current.root_identity !== selected.root_identity) throw unavailable();
+        return {
+          display_name: label, kind: format.kind, media_type: format.mediaType,
+          byte_count: source.size, digest: source.sha256, source_identity: file.identity,
+          root_identity: selected.root_identity, root_revision: selected.root_revision,
+        };
+      } finally { await file.close(); }
+    } finally { await original.close(); }
+  }
+
+  async #attachmentReader(file: NativeSourceReader, extension: string, mediaType: string, signal: AbortSignal) {
+    if (isAttachmentDocument(extension)) return extractAttachmentText(this.#documentRuntimeRoot, extension, file, signal);
+    if (mediaType === "text/plain") {
+      const text = new TextDecoder("utf-8",{fatal:true}).decode(await readExact(file, file.size));
+      if (text.includes("\0")) throw unavailable();
+    } else await assertSupportedMedia(file, file.size, mediaType);
+    return file;
+  }
+
   /** Bounded native selection proof for the durable creation composer. No planning document is published. */
   async captureCreationFile(request:{scope:WorkspaceFileScopeV1;node_id:string|null},signal:AbortSignal=new AbortController().signal,authorize?:(source:{scope:WorkspaceFileScopeV1;relative_path:string;root_identity:NativeFileIdentity;root_revision:number})=>Promise<void>){
     if(request.node_id===null&&!plainExactObject(request,["node_id","scope"]))throw invalidNode();
@@ -811,19 +889,17 @@ export class ProjectFileService {
       const descriptor=creationDirectoryDescriptor(node.relativePath,root.nativeIdentity,root.revision,node.nativeIdentity),bytes=Buffer.from(`${canonicalCreationValue(descriptor)}\n`);
       return {digest:createHash("sha256").update(bytes).digest("hex"),display_name:node.label,kind:"directory" as const,scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision,source_identity:node.nativeIdentity,media_type:"application/json",byte_count:bytes.length};
     }
-    const kind=[".md",".txt",".json",".yaml",".yml",".srt",".vtt"].includes(extension)?"text" as const:undefined;
-    const media_type=kind?"text/plain":resourceMediaType(extension);
-    if(node.kind!=="file"||!media_type)throw unavailable();
+    if(node.kind!=="file")throw unavailable();
+    const {kind,mediaType,limit}=attachmentFormat(extension);
     await authorize?.({scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision});
-    const byteLimit = kind ? 262144 : creationFileByteLimit(media_type);
-    const opened=await this.#openNode(node,root,byteLimit,signal);
+    const opened=await this.#openNode(node,root,limit,signal);
     try{
       signal.throwIfAborted();
-      if(kind){const content=new TextDecoder("utf-8",{fatal:true}).decode(await readExact(opened.handle,opened.identity.size));if(content.includes("\0"))throw unavailable();}
-      else await assertSupportedMedia(opened.handle,opened.identity.size,media_type);
-      const digest=await hashFile(opened.handle,opened.identity.size,byteLimit,signal);
+      const source=await this.#attachmentReader(opened.handle,extension,mediaType,signal);
+      const digest=await hashFile(source,source.size,limit,signal);
       await this.#assertOpenIdentity(opened,node);signal.throwIfAborted();
-      return {digest,display_name:node.label,kind:kind??media_type.split("/")[0] as "image"|"audio"|"video",scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision,source_identity:node.nativeIdentity,media_type,byte_count:opened.identity.size};
+      return {digest,display_name:node.label,kind,scope:root.scope,relative_path:node.relativePath,root_identity:root.nativeIdentity,root_revision:root.revision,source_identity:node.nativeIdentity,media_type:mediaType,byte_count:source.size,
+        ...(isAttachmentDocument(extension)?{source_digest:opened.handle.sha256}:{})};
     }finally{await opened.close();}
   }
 
@@ -849,10 +925,13 @@ export class ProjectFileService {
       }, signal);
       return imported.resource;
     }
-    const opened=await this.#openNode(node,root,capture.reference.kind==="text"?262144:16*1024*1024,signal);
+    const extension=extname(node.label).toLowerCase();
+    const opened=await this.#openNode(node,root,attachmentFormat(extension).limit,signal);
     try{
-      if(opened.identity.size!==capture.byte_count)throw unavailable();
-      const source:TaskResourceImportSource={assertIdentity:()=>this.#assertOpenIdentity(opened,node),expectedDigest:capture.reference.digest,admit,displayName:node.label,handle:opened.handle,mediaType:capture.media_type};
+      if(capture.source_digest && opened.handle.sha256!==capture.source_digest)throw unavailable();
+      const handle=isAttachmentDocument(extension)?await extractAttachmentText(this.#documentRuntimeRoot,extension,opened.handle,signal):opened.handle;
+      if(handle.size!==capture.byte_count || handle.sha256!==capture.reference.digest)throw unavailable();
+      const source:TaskResourceImportSource={assertIdentity:()=>this.#assertOpenIdentity(opened,node),expectedDigest:capture.reference.digest,admit,displayName:node.label,handle,mediaType:capture.media_type};
       const resource=capture.reference.kind==="text"?await this.#resources.importDocument?.(taskId,source,signal):await this.#resources.import(taskId,source,signal);
       if(!resource||resource.task_id!==taskId||resource.digest!==capture.reference.digest)throw unavailable();
       await this.#assertOpenIdentity(opened,node);signal.throwIfAborted();await admit();return resource;
@@ -1595,6 +1674,18 @@ export function videoSourceFileLimit(filename: string, purpose: VideoSourceImpor
   if (kind !== "audio" && kind !== "image" && kind !== "video") return undefined;
   const policy = videoSourceImportPolicy(purpose,kind);
   return policy?.mediaTypes.some(mime => mime === mediaType) ? policy.maxBytes : undefined;
+}
+
+function attachmentFormat(extension: string) {
+  const document = isAttachmentDocument(extension);
+  if (document || TEXT_EXTENSIONS.has(extension) || extension === ".srt" || extension === ".vtt") {
+    return {kind: "text" as const, mediaType: "text/plain", limit: document ? attachmentDocumentLimit : attachmentTextLimit};
+  }
+  const mediaType = resourceMediaType(extension);
+  if (!mediaType) throw Error("attachment_unsupported");
+  const kind = mediaType.split("/")[0];
+  if (kind !== "image" && kind !== "audio" && kind !== "video") throw Error("attachment_unsupported");
+  return {kind, mediaType, limit: creationFileByteLimit(mediaType)} as const;
 }
 
 function resourceMediaType(extension: string): string | undefined {

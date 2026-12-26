@@ -162,6 +162,9 @@ export interface OnePixApi {
     captureFileForCreation?(
       scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string,
     ):Promise<import("@onepix/domain").TaskAgentFileReference>;
+    captureAttachment?(
+      scope:WorkspaceFileScopeV1,file:File,taskSessionId?:string,
+    ):Promise<IpcSuccessValue<typeof ipcChannels.projectAttachmentCapture>>;
     openFolder(scope: WorkspaceFileScopeV1): Promise<void>;
     renameTask(
       taskId: TaskId,
@@ -515,7 +518,7 @@ function notifyListener<Event>(listener: EventListener<Event>, event: Event): vo
   observeThenableOnce(directThenReturn);
 }
 
-export function createOnePixApi(port: IpcRendererPort): OnePixApi {
+export function createOnePixApi(port: IpcRendererPort, pathForFile?: (file: File) => string): OnePixApi {
   const requiredWorkspace = (
     workspace: TaskWorkspaceSelectionV1,
   ): TaskWorkspaceSelectionV1 => {
@@ -875,6 +878,19 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
       importMessageImage:(taskSessionId:string,mediaType:import("@onepix/domain").TaskMessageImage["media_type"],base64:string,displayName?:string)=>invoke(ipcChannels.projectMessageImageImport,{task_session_id:taskSessionId,media_type:mediaType,base64,...(displayName?{display_name:displayName}:{})}),
       previewMessageImage:(taskSessionId:string,reference:import("@onepix/domain").TaskAgentFileReference)=>invoke(ipcChannels.projectMessageImagePreview,{task_session_id:taskSessionId,reference}),
       captureFileForCreation:(scope:WorkspaceFileScopeV1,nodeId:string|null,taskSessionId?:string)=>invoke(ipcChannels.projectFileCreationReference,{scope,node_id:nodeId,...(taskSessionId?{task_session_id:taskSessionId}:{})}),
+      async captureAttachment(scope: WorkspaceFileScopeV1, file: File, taskSessionId?: string) {
+        if (!pathForFile) throw unavailable();
+        // Never accept a renderer-provided path or send the path back to the page.
+        const absolute_path = pathForFile(file);
+        const target = { scope, ...(taskSessionId ? { task_session_id: taskSessionId } : {}) };
+        if (absolute_path) return invoke(ipcChannels.projectAttachmentCapture, {
+          ...target, source: {kind:"local", absolute_path},
+        });
+        if (file.size > 16 * 1024 * 1024) return {status:"rejected", reason:"attachment_too_large"} as const;
+        return invoke(ipcChannels.projectAttachmentCapture, {
+          ...target, source: {kind:"clipboard", name:file.name, bytes:new Uint8Array(await file.arrayBuffer())},
+        });
+      },
       openFolder: async (scope: WorkspaceFileScopeV1) => {
         await invoke(ipcChannels.projectFolderOpen, { scope });
       },

@@ -11,6 +11,8 @@ import { expect, it, vi } from "vitest";
 import { testRecordLeaseResolver } from "../../../tests/support/configure-record-lease.js";
 import { createCliWorkspace, type CliWorkspaceDependencies } from "../src/cli-workspace.js";
 import { ProjectFileService } from "../src/internal/main/project-file-service.js";
+import { NativeCreationFileReferences } from "../src/internal/main/creation-file-references.js";
+import { WorkspaceAuthority } from "../src/internal/main/workspace-authority.js";
 import { ProjectPreviewProtocol } from "../src/internal/main/project-preview-protocol.js";
 import { NativeSourceClient } from "../src/internal/native-fs-guard/source-client.js";
 
@@ -149,6 +151,76 @@ async function workspaceFileFactory(root: string) {
     });
   };
 }
+
+it("captures mixed Agent attachments through the desktop owner and preserves successes around rejected files", async () => {
+  const temporary = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-intake-"));
+  try {
+    const workspacePath = join(temporary, "workspace");
+    const root = join(temporary, "agent");
+    const tasksRoot = join(temporary, "tasks");
+    const clock = { now: () => new Date() };
+    const external = join(temporary, "outside");
+    const directory = join(workspacePath, "脚本");
+    await mkdir(directory, { recursive: true });
+    await mkdir(external);
+    await writeFile(join(directory, "brief.md"), "Scene 1");
+    await writeFile(join(external, "notes.txt"), "Shot 02");
+    await writeFile(join(external, "skipped.exe"), "unsupported");
+    const files = (await workspaceFileFactory(workspacePath))();
+    const authority = new WorkspaceAuthority({ root, tasksRoot, files, now: () => clock.now().getTime() });
+    const fileReferences = new NativeCreationFileReferences({
+      root, tasksRoot, files, authority,
+      artifacts: new FsArtifactStore(tasksRoot, clock), resources: new TaskResourceStore(tasksRoot),
+    });
+    const commands = createCliWorkspace({ files, fileReferences, host: {} } as unknown as CliWorkspaceDependencies);
+    const captureLocal = vi.spyOn(fileReferences, "captureLocal");
+    const scope = { kind: "global" } as const;
+    const agent = { schema_version: 1, kind: "agent", scope } as const;
+    const local = (absolute_path: string) => ({ ...agent, absolute_path });
+    const items = [
+      { key: "project", request: { ...agent, relative_path: "脚本/brief.md" } },
+      { key: "folder", request: local(external) },
+      { key: "notes", request: local(join(external, "notes.txt")) },
+      { key: "unsupported", request: local(join(external, "skipped.exe")) },
+      { key: "script-folder", request: local(directory) },
+    ];
+    const signal = new AbortController().signal;
+    const run = async (command: string, payload: unknown) => {
+      let output = "";
+      const code = await runAgentCli([command, "input.json"], {
+        readText: async () => JSON.stringify(payload),
+        stdout: chunk => { output += chunk; }, stderr: vi.fn(),
+      }, { execute: async (request, active) => {
+        if ((request.command !== "file-references" && request.command !== "file-reference") || !active) throw Error("unexpected_cli_request");
+        return commands.execute(request, active);
+      } }, signal);
+      expect(output).not.toContain("onepix-cli-intake-");
+      expect(output).not.toContain("Shot 02");
+      return { code, ...JSON.parse(output) };
+    };
+    const result = await run("file-references", { schema_version: 1, items });
+    const ready = (key: string, display_name: string, kind: string) => ({
+      key, status: "ready", value: { file_reference: { display_name, kind, scope } }, retryable: false,
+    });
+    const rejected = { status: "failed", failed_stage: "capture", retryable: false };
+    expect(result).toMatchObject({ code: 5, status: "failed", value: { items: [
+      ready("project", "brief.md", "text"),
+      { ...rejected, key: "folder", error: "ATTACHMENT_EXTERNAL_DIRECTORY" },
+      ready("notes", "notes.txt", "text"),
+      { ...rejected, key: "unsupported", error: "ATTACHMENT_UNSUPPORTED" },
+      ready("script-folder", "脚本", "directory"),
+    ] } });
+    expect(captureLocal).toHaveBeenCalledTimes(4);
+    expect(captureLocal).toHaveBeenCalledWith({ scope, absolute_path: directory }, signal);
+    expect(await run("file-reference", local(external))).toMatchObject({
+      code: 5, status: "failed", value: { error: "ATTACHMENT_EXTERNAL_DIRECTORY", retryable: false },
+    });
+    await run("file-reference", { ...local(join(external, "notes.txt")), task_session_id: sessionId });
+    expect(captureLocal).toHaveBeenLastCalledWith({ scope, absolute_path: join(external, "notes.txt"), task_session_id: sessionId }, signal);
+  } finally {
+    await rm(temporary, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it("gives the browser authorized relative assets and returns only the close receipt to the CLI", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-browser-"));
