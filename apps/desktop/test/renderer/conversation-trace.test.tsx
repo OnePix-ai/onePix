@@ -114,11 +114,26 @@ it("inspects the exact marker under the pointer and filters by overlapping measu
   expect(ledger.querySelectorAll(".trace-row")).toHaveLength(4);
 });
 
+it("distinguishes total estimated input and the latest request's context in the trace",()=>{
+  const latest=model(2);
+  if (latest.payload.type!=="creation.stage") throw new Error("expected model request");
+  const request={...latest,payload:{...latest.payload,summary:{
+    operation:"model" as const,facts:[{kind:"input_tokens" as const,value:800}],
+    context_budget:{source:"declared" as const,input_budget_tokens:2000},
+  }}};
+  render(<ConversationTraceButton trace={trace([model(0),model(1,false),request])} host={undefined}/>);
+  fireEvent.click(screen.getByRole("button",{name:"Trace"}));
+  const view=within(screen.getByRole("dialog"));
+  expect(view.getByText("Total input ≈ 2,400 tok")).toBeDefined();
+  expect(view.getByText("Latest context 40% · 800 / 2,000 tokens")).toBeDefined();
+});
+
 it("keeps timing and reported usage separate from input estimates and links request and response records",()=>{
   render(<ConversationTraceButton trace={trace([model(0),model(1,false)])} host={undefined}/>);
   fireEvent.click(screen.getByRole("button",{name:"Trace"}));
   const view=within(screen.getByRole("dialog"));
-  expect(view.getByText("Input ≈ 1,600 tok")).toBeDefined();
+  expect(view.getByText("Total input ≈ 1,600 tok")).toBeDefined();
+  expect(view.queryByText(/Latest context/)).toBeNull();
   const inspector=view.getByRole("region",{name:"Record details"});
   expect(inspector.textContent).toContain("1,000 ms");
   expect(inspector.textContent).toContain("r.0");

@@ -1184,7 +1184,7 @@ describe("OpenAI Image output and failure boundaries", () => {
   });
 
   it.each([
-    "provider_endpoint_rejected",
+    "provider_target_dns_rejected",
     "provider_credential_unavailable",
   ] as const)("proves %s belongs to the exact unsent image request", async reason => {
     const request = editRequest();
@@ -1194,7 +1194,7 @@ describe("OpenAI Image output and failure boundaries", () => {
       clock,
       credentialResolver: { async resolve() { throw new Error("local credential unavailable"); } },
       endpointPolicy: new ProviderEndpointPolicy({
-        lookup: async () => [{ address: reason === "provider_endpoint_rejected" ? "127.0.0.1" : "93.184.216.34", family: 4 }],
+        lookup: async () => [{ address: reason === "provider_target_dns_rejected" ? "127.0.0.1" : "93.184.216.34", family: 4 }],
       }),
     }, executor));
     const { adapter } = adapterFor(media, { clock });
@@ -1238,6 +1238,8 @@ describe("OpenAI Image output and failure boundaries", () => {
 
   it.each([
     ["provider_endpoint_rejected", "provider_endpoint_rejected"],
+    ["provider_target_dns_rejected", "provider_target_dns_rejected"],
+    ["provider_proxy_dns_rejected", "provider_proxy_dns_rejected"],
     ["provider_credential_unavailable", "provider_credential_unavailable"],
     ["trace contains internal route details", "Provider operation failed"],
   ])("preserves only the approved local transport reason for %s", async (transportDetail, expectedDetail) => {

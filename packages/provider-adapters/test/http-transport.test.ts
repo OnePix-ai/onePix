@@ -31,7 +31,7 @@ import {
   type ProviderLookup,
 } from "@onepix/provider-adapters/node";
 import { createTestOnlyProviderHttpGrant } from "../src/internal/test-only-provider-http-grant.js";
-import { withProviderHttpTransportRequestExecutor } from "../src/internal/provider-http-transport-test-seam.js";
+import { withProviderHttpTransportRequestExecutor, withProviderHttpTransportTestObserver } from "../src/internal/provider-http-transport-test-seam.js";
 import { snapshotProviderHttpRequest } from "../src/node/http-transport.js";
 import { encodeProviderTextBody } from "../src/http/text-request-body.js";
 
@@ -59,6 +59,126 @@ function bearerCredential() {
 afterEach(async () => {
   vi.unstubAllEnvs();
   await Promise.all(openServers.splice(0).map((server) => server.close()));
+});
+
+describe("provider HTTP DNS preflight", () => {
+  const safe = { address: "93.184.216.34", family: 4 } as const;
+  const mixed = [safe, { address: "198.18.0.42", family: 4 }] as const;
+  const input: ProviderHttpRequest = {
+    ...requestFor("https://provider.example"),
+    method: "POST",
+    operation: "non-idempotent-submit",
+    credential: bearerCredential(),
+    proxy: { origin: "http://127.0.0.1:10808" },
+    limits: { ...requestFor("").limits, connect_timeout_ms: 3_000, total_timeout_ms: 4_000 },
+  };
+
+  function fixture(lookup: ProviderLookup) {
+    const resolve = vi.fn(async () => observingLease("leased-secret"));
+    const dispatch = vi.fn(async () => { throw new Error("simulated ambiguous send"); });
+    const observations: unknown[] = [];
+    const transport = new ProviderHttpTransport(withProviderHttpTransportRequestExecutor(
+      withProviderHttpTransportTestObserver({
+        credentialResolver: { resolve },
+        endpointPolicy: new ProviderEndpointPolicy({ lookup }),
+      }, selection => observations.push(selection)),
+      dispatch,
+    ));
+    return { dispatch, observations, resolve, transport };
+  }
+
+  afterEach(() => { vi.useRealTimers(); });
+
+  it("accepts a fresh fully public lookup for a canonical chat request", async () => {
+    let attempts = 0;
+    const { transport, dispatch, resolve } = fixture(async host => {
+      if (host === "127.0.0.1") return [{ address: host, family: 4 }];
+      return ++attempts === 1 ? mixed : [safe];
+    });
+    dispatch.mockResolvedValueOnce({
+      body: (async function* () { yield new TextEncoder().encode("accepted"); })(),
+      headers: {}, statusCode: 200,
+    } as never);
+    const { origin, path: _path, query: _query, ...common } = input;
+    const target = composeProviderRequestTarget(origin, "/v1", "/chat/completions");
+    const response = await transport.request({ ...common, target }, new AbortController().signal);
+    expect(response.status).toBe(200);
+    expect(new TextDecoder().decode(response.body)).toBe("accepted");
+    expect(attempts).toBe(2);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["request", "stream"])("rechecks a whole mixed answer set before a single proxied %s", async mode => {
+    vi.useFakeTimers();
+    const calls: string[] = [];
+    const { dispatch, observations, resolve, transport } = fixture(async host => {
+      calls.push(host);
+      if (host === "127.0.0.1") return [{ address: host, family: 4 }];
+      if (calls.length === 1) return mixed;
+      if (calls.length === 2) throw Object.assign(new Error("private resolver detail"), { code: "EAI_AGAIN" });
+      return [{ address: "1.1.1.1", family: 4 }];
+    });
+    const signal = new AbortController().signal;
+    const result = mode === "request" ? transport.request(input, signal)
+      : transport.consumeStream(input, signal, async () => undefined);
+    const failed = expect(result).rejects.toMatchObject({ failure: { code: "NETWORK_UNAVAILABLE" } });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(resolve).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_900);
+    await failed;
+    expect(calls).toEqual(["provider.example", "provider.example", "provider.example", "127.0.0.1"]);
+    expect(observations).toEqual([{
+      kind: "proxy",
+      target: { origin: input.origin, addresses: ["1.1.1.1"] },
+      proxy: { origin: input.proxy?.origin, addresses: ["127.0.0.1"] },
+    }]);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["persistent mixed", mixed, 3, "CONFIG_INVALID", "provider_target_dns_rejected"],
+    ["no records", [], 3, "NETWORK_UNAVAILABLE", "Provider operation failed"],
+    ["direct", mixed, 1, "CONFIG_INVALID", "provider_target_dns_rejected"],
+    ["private only", [mixed[1]], 1, "CONFIG_INVALID", "provider_target_dns_rejected"],
+    ["malformed", [safe, { address: "bad", family: 4 }], 1, "CONFIG_INVALID", "provider_target_dns_rejected"],
+    ["literal", mixed, 1, "CONFIG_INVALID", "provider_target_dns_rejected"],
+    ["proxy", mixed, 2, "CONFIG_INVALID", "provider_proxy_dns_rejected"],
+  ] as const)("does not dispatch for %s", async (kind, records, attempts, code, detail) => {
+    vi.useFakeTimers();
+    const lookup = vi.fn<ProviderLookup>(async host => kind === "proxy" && host === "provider.example" ? [safe] : records);
+    const { dispatch, resolve, transport } = fixture(lookup);
+    const failed = expect(transport.request({
+      ...input,
+      ...(kind === "direct" ? { proxy: null } : {}),
+      ...(kind === "literal" ? { origin: "https://93.184.216.34" } : {}),
+    }, new AbortController().signal)).rejects.toMatchObject({ failure: { code, detail } });
+    await vi.advanceTimersByTimeAsync(2_900);
+    await failed;
+    expect(lookup).toHaveBeenCalledTimes(attempts);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it.each(["timeout", "cancel"])("stops pending DNS rechecks on %s", async kind => {
+    vi.useFakeTimers();
+    const lookup = vi.fn<ProviderLookup>(async () => mixed);
+    const { dispatch, resolve, transport } = fixture(lookup);
+    const controller = new AbortController();
+    const failed = expect(transport.request({
+      ...input, limits: { ...input.limits, connect_timeout_ms: 50 },
+    }, controller.signal)).rejects.toMatchObject({
+      failure: { code: kind === "timeout" ? "TIMEOUT" : "CANCELLED" },
+    });
+    await vi.advanceTimersByTimeAsync(5);
+    if (kind === "cancel") controller.abort();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await failed;
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(resolve).not.toHaveBeenCalled();
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 });
 
 describe("provider HTTP transport", () => {

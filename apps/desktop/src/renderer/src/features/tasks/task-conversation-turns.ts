@@ -58,6 +58,14 @@ interface MutableTurn {
   user: TaskConversationUser;
 }
 
+function followsModelFailure(items: readonly TaskConversationEventV1[], notice: TaskConversationEventV1): boolean {
+  const previous = items.at(-2)?.payload;
+  const failure = items.at(previous?.type === "creation.stage" && previous.status === "yielded" ? -3 : -2);
+  return failure?.payload.type === "assistant.failure" && failure.payload.stage === "conversation" &&
+    failure.creation?.stage === notice.creation?.stage &&
+    failure.creation?.document_revision === notice.creation?.document_revision;
+}
+
 export function projectTaskConversation(
   source: readonly TaskConversationEventV1[],
   recoveryMessages: NonNullable<TaskSessionDetailViewV1["recovery_messages"]> = [],
@@ -159,6 +167,10 @@ export function projectTaskConversation(
       continue;
     }
     if (payload.type === "system.notice") {
+      // Keep the journal event in items for traces, timing and recovery. Its generic
+      // summary would duplicate the failure card above it in this turn.
+      if (payload.notice === "process_unavailable" && payload.code === "model_request_failed" &&
+          followsModelFailure(target.items, event)) continue;
       target.notices.push({
         ...(payload.code === undefined ? {} : { code: payload.code }),
         notice: payload.notice,

@@ -134,6 +134,8 @@ it("records a provider timeout with its stage and correlation without retrying t
 
 it.each([
   ["provider_endpoint_rejected", "provider_endpoint_rejected"],
+  ["provider_target_dns_rejected", "provider_target_dns_rejected"],
+  ["provider_proxy_dns_rejected", "provider_proxy_dns_rejected"],
   ["provider_credential_unavailable", "provider_credential_unavailable"],
   ["private provider response text", undefined],
 ] as const)("keeps only a bounded configuration issue in the provider failure record for %s", async (detail, expected) => {

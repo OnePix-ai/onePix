@@ -101,6 +101,23 @@ it("summarizes only the visible ordered task receipts, counting a request or too
   expect(JSON.stringify(trace)).not.toMatch(/private|WORKFLOW_FAILED/u);
 });
 
+it("compares only the latest input against its own budget even when the total exceeds that budget", () => {
+  const started = (sequence:number, value:number, budget?:number) => event(sequence, {
+    type:"creation.stage",status:"running",label:"Model request started",review:false,
+    summary:{operation:"model",facts:[{kind:"input_tokens",value}],
+      ...(budget && {context_budget:{source:"declared" as const,input_budget_tokens:budget}})},
+  });
+  const conversation = [started(0,798000,850000),started(1,598841,900000),started(2,202967,959040)];
+  const page={task_session_id:session,conversation};
+  expect(conversationTrace(page)).toMatchObject({
+    estimated_input_tokens:1599808,measured_requests:3,
+    context:{input_tokens:202967,input_budget_tokens:959040,utilization_percent:21.2},
+  });
+  const older = conversationTrace({...page,conversation:[...conversation,started(3,750)]});
+  expect(older.estimated_input_tokens).toBe(1600558);
+  expect(older.context).toBeUndefined();
+});
+
 it("does not mistake retries, missing measurements or unknown labels for observed usage", () => {
   const trace=conversationTrace({task_session_id:session,conversation:[
     event(8, {type:"creation.stage",status:"failed",label:"Model request failed",review:false,summary:{operation:"model",facts:[{kind:"input_tokens",value:200}]}}),

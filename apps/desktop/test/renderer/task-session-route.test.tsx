@@ -153,8 +153,11 @@ describe("TaskSessionRoute", () => {
     const stats=await screen.findByRole("group",{name:"对话统计"},{timeout:8000});
     expect(stats.textContent).toContain("1 轮");
     expect(stats.textContent).toContain("1 步");
-    expect(stats.textContent).toContain("1,200");
-    expect(stats.textContent).toContain("40%");
+    expect(stats.textContent).toContain("累计输入约 1,200 tok");
+    expect(stats.textContent).toContain("最近一次上下文 40%");
+    const conversation = within(screen.getByRole("log"));
+    expect(conversation.getByText("本轮累计输入约 1,200 tok")).toBeDefined();
+    expect(conversation.getByText("最近一次上下文 40%").title).toContain("1,200 / 3,000");
     expect(stats.textContent).not.toMatch(/缓存命中|tok\/s/u);
     const process=within(screen.getByRole("log")).getByRole("button",{name:"任务过程 · 1 步"});
     expect(process.getAttribute("aria-expanded")).toBe("false");
@@ -1941,6 +1944,32 @@ describe("TaskSessionRoute", () => {
     release.resolve();
     expect(await screen.findByText("完整回复已经生成。")).toBeDefined();
     await waitFor(() => expect(screen.queryByText("正在生成回复……")).toBeNull());
+  });
+
+  it("shows one precise model failure after a pause and retains standalone or unrelated notices", async () => {
+    const task = detail();
+    const row = (sequence: number, payload: TaskConversationEventV1["payload"]): TaskConversationEventV1 => ({
+      ...task.conversation[0]!, event_id: `task_session_event_${String(sequence).padStart(26, "0")}`, sequence, payload,
+    });
+    const unavailable = { type: "system.notice", notice: "process_unavailable", code: "model_request_failed" } as const;
+    const {send, generate} = renderRoute(undefined, { ...task, conversation: [
+      task.conversation[0]!,
+      row(1, { type: "assistant.failure", code: "CONFIG_INVALID", reason: "provider_endpoint_rejected", stage: "conversation", retryable: false }),
+      row(2, { type: "creation.stage", status: "yielded", label: "Creation paused", review: false }),
+      row(3, unavailable),
+      row(4, { ...unavailable, code: "text_model" }),
+      row(5, { type: "user.message", message: "检查另一次对话" }),
+      row(6, unavailable),
+    ] });
+    const log = await screen.findByRole("log", {}, { timeout: 8000 });
+    const turns = log.querySelectorAll<HTMLElement>(".task-session-turn");
+    const first = within(turns[0]!);
+    expect(first.getByText("服务地址或代理未通过本地连接策略校验。")).toBeTruthy();
+    expect(first.queryByText("model_request_failed")).toBeNull();
+    expect(first.getByText("text_model")).toBeTruthy();
+    expect(within(turns[1]!).getByText("model_request_failed")).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
   });
 
   it("keeps a partial streamed reply beside its durable failure in the assistant bubble", async () => {

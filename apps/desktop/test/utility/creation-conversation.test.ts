@@ -73,12 +73,16 @@ it.each([
  ["AUTHENTICATION_FAILED", "AUTH_FAILED", "provider_authentication_failed", false],
  ["PERMISSION_DENIED", "PROVIDER_REJECTED", "provider_permission_denied", false],
  ["RATE_LIMITED", "PROVIDER_RATE_LIMITED", "provider_rate_limited", true],
+ ["NETWORK_UNAVAILABLE", "PROVIDER_TRANSIENT", "provider_network_unavailable", true],
  ["QUOTA_EXCEEDED", "PROVIDER_REJECTED", "provider_quota_exceeded", false],
 ])("preserves actionable safe model failure classification for %s", (failure,code,reason,retryable) => {
  const row=projectCreationConversationEvent(event(2,{type:"model.failure",continuation_id:"run:1",request_event_id:"request:1",message:`Model request failed: ${failure}`}));
  expect(row?.payload).toEqual({type:"assistant.failure",stage:"conversation",code,reason,retryable});
 });
-it.each(["provider_credential_unavailable", "provider_endpoint_rejected"])("projects the local cause %s", configuration_issue => {
+it.each([
+ "provider_credential_unavailable", "provider_endpoint_rejected", "provider_target_invalid",
+ "provider_proxy_invalid", "provider_target_dns_rejected", "provider_proxy_dns_rejected",
+])("projects the local cause %s", configuration_issue => {
  const row = projectCreationConversationEvent(event(2, {type: "model.failure", continuation_id: "run:1", request_event_id: "request:1", message: "Model request failed: CONFIG_INVALID", provider_phase: "connect", configuration_issue}));
  expect(row?.payload).toMatchObject({code: "CONFIG_INVALID", reason: configuration_issue});
 });

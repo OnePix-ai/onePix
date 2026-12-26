@@ -643,15 +643,20 @@ it.each(["maintenance","working"] as const)("keeps failed maintenance recovery f
  const after=(await s.journal.readHead(id))!.continuation!;
  expect(after.model_calls).toBe(before.model_calls+2);expect(after.model_call_limit).toBe(before.model_call_limit);expect(after.tool_calls).toBe(before.tool_calls+1);expect(s.counts().submits).toBe(0);
 });
-it.each(["connect", "configure"] as const)("retains the provider phase for a configuration failure during %s", async phase => {
+it.each([
+  ["connect", "provider_credential_unavailable"],
+  ["connect", "provider_target_dns_rejected"],
+  ["configure", "provider_proxy_dns_rejected"],
+  ["configure", "private diagnostic"],
+] as const)("retains the provider phase for a configuration failure during %s (%s)", async (phase, detail) => {
   const s = await setup([async () => {
     throw new ProviderOperationError({adapter: {id: "onepix.llm", version: "1.0.0"}, code: "CONFIG_INVALID",
-      correlation_id: `correlation_${"a".repeat(26)}`, detail: phase === "connect" ? "provider_credential_unavailable" : "private diagnostic", phase, provider_id: "openai", retryable: false});
+      correlation_id: `correlation_${"a".repeat(26)}`, detail, phase, provider_id: "openai", retryable: false});
   }]);
   expect(await s.run()).toMatchObject({status: "blocked", reason: "model_request_failed"});
   const failure = (await s.journal.page(id)).items.find(row => row.payload.type === "model.failure");
   expect(failure?.payload).toMatchObject({message: "Model request failed: CONFIG_INVALID", provider_phase: phase});
-  if (phase === "connect") expect(failure?.payload).toHaveProperty("configuration_issue", "provider_credential_unavailable");
+  if (detail !== "private diagnostic") expect(failure?.payload).toHaveProperty("configuration_issue", detail);
   expect(JSON.stringify(failure)).not.toContain("private diagnostic");
 });
 it("recovery backs off an explicit temporary model rejection using a new budgeted request",async()=>{

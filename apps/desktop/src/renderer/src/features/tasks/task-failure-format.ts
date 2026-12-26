@@ -17,6 +17,27 @@ export function formatTaskErrorMessage(message: string, t: Translate): string {
   return key === undefined ? message : t(key);
 }
 
+/** Shared by planning, conversation and task diagnostics. Only public issue codes are rendered. */
+export function providerConfigurationMessages(reason: unknown): { reason: MessageKey; action: MessageKey } | undefined {
+  switch (reason) {
+    case "provider_target_invalid":
+      return { reason: "taskSession.failure.reason.targetInvalid", action: "taskSession.failure.action.checkTarget" };
+    case "provider_proxy_invalid":
+      return { reason: "taskSession.failure.reason.proxyInvalid", action: "taskSession.failure.action.checkProxy" };
+    case "provider_target_dns_rejected":
+      return { reason: "taskSession.failure.reason.targetDnsRejected", action: "taskSession.failure.action.checkTargetDns" };
+    case "provider_proxy_dns_rejected":
+      return { reason: "taskSession.failure.reason.proxyDnsRejected", action: "taskSession.failure.action.checkProxyDns" };
+    case "provider_endpoint_rejected":
+      return { reason: "taskSession.failure.reason.endpointRejected", action: "taskSession.failure.action.checkConnectionSettings" };
+    case "provider_connection_configuration_invalid":
+      return { reason: "taskSession.failure.reason.connectionConfigurationInvalid", action: "taskSession.failure.action.checkConnectionSettings" };
+    case "provider_credential_unavailable":
+      return { reason: "taskSession.failure.reason.credentialUnavailable", action: "taskSession.failure.action.checkProvider" };
+    default: return undefined;
+  }
+}
+
 const reasons: Readonly<Record<string, MessageKey>> = {
   tool_review_denied: "taskSession.failure.reason.toolReviewDenied",
   tool_review_disabled: "taskSession.failure.reason.toolReviewDisabled",
@@ -26,9 +47,7 @@ const reasons: Readonly<Record<string, MessageKey>> = {
   model_output_invalid_json: "taskSession.failure.reason.modelOutputInvalid",
   model_output_incomplete: "taskSession.failure.reason.modelOutputIncomplete",
   model_output_rejected: "taskSession.failure.reason.modelOutputRejected",
-  provider_credential_unavailable: "taskSession.failure.reason.credentialUnavailable",
-  provider_endpoint_rejected: "taskSession.failure.reason.endpointRejected",
-  provider_connection_configuration_invalid: "taskSession.failure.reason.connectionConfigurationInvalid",
+  provider_network_unavailable: "taskSession.failure.reason.networkUnavailable",
   provider_configuration_invalid: "taskSession.failure.reason.configurationInvalid",
   planning_model_unavailable: "agent.failure.reason.planningModelUnavailable",
   execution_model_unavailable: "taskSession.failure.reason.modelUnavailable",
@@ -52,6 +71,8 @@ function formatTaskFailure(
   retryable: boolean,
   t: Translate,
 ): { readonly reason: string; readonly action: string } {
+  const configuration = providerConfigurationMessages(reason);
+  if (configuration) return { reason: t(configuration.reason), action: t(configuration.action) };
   let action: MessageKey = retryable ? "taskSession.failure.retryable" : "taskSession.failure.notRetryable";
   switch (reason) {
     case "tool_review_disabled": action = "taskSession.failure.action.enableReview"; break;
@@ -65,8 +86,9 @@ function formatTaskFailure(
       action = "taskSession.failure.action.changeModel"; break;
     case "planning_model_unavailable": action = "agent.failure.action.changeModel"; break;
     case "provider_configuration_invalid": action = "taskSession.failure.action.checkModelSettings"; break;
-    case "provider_endpoint_rejected": case "provider_connection_configuration_invalid": action = "taskSession.failure.action.checkConnectionSettings"; break;
-    case "provider_credential_unavailable": case "provider_authentication_failed": case "provider_permission_denied":
+    case "provider_network_unavailable":
+      action = retryable ? "taskSession.failure.action.checkNetwork" : "taskSession.failure.action.checkNetworkAndProgress"; break;
+    case "provider_authentication_failed": case "provider_permission_denied":
       action = "taskSession.failure.action.checkProvider"; break;
     case "provider_rate_limited": action = "taskSession.failure.action.waitRetry"; break;
     case "provider_quota_exceeded": action = "taskSession.failure.action.checkQuota"; break;
@@ -89,8 +111,11 @@ export function formatHistoryDownloadFailure(detail: HistoryDetailV1, t: Transla
   };
 }
 
-export function formatTaskRunProviderFailure(error: OnePixErrorRecord, t: Translate) {
+export function formatTaskRunProviderFailure(error: Pick<OnePixErrorRecord, "diagnostic" | "retryable">, t: Translate) {
   const provider = error.diagnostic?.provider;
+  if (provider?.code === "NETWORK_UNAVAILABLE" && provider.phase === "connect") {
+    return { code: provider.code, ...formatTaskFailure("provider_network_unavailable", error.retryable, t) };
+  }
   if (provider?.code !== "CONFIG_INVALID") return undefined;
   const reason = provider.configuration_issue ?? (provider.phase === "connect" ? "provider_connection_configuration_invalid" : undefined);
   if (reason === undefined) return undefined;

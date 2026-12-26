@@ -66,6 +66,20 @@ it("inspects the requested page once and projects the retained planning status",
         summary:i<2?{operation:"model",facts:[]}:{operation:"command",tool:"assets.query",facts:[]}}
     }));
     const user = {task_session_id:task,sequence:0,event_id:"task_session_event_"+"z".repeat(26),timestamp:"2026-12-01T00:00:00Z",payload:{type:"user.message",message:"private prompt"}};
+    const request = (i:number, value:number) => ({...rows[i],creation:{stage:"brief",document_revision:0,request_event_id:"req"+(i+1)},payload:{...rows[0]!.payload,
+      summary:{operation:"model",facts:[{kind:"input_tokens",value}],context_budget:{source:"declared",input_budget_tokens:2000}}}});
+    get.mockResolvedValueOnce({task_session_id:task,phase:"running",agent_attempt_ids:[],runs:[],
+      conversation:[user,request(0,1600),rows[1],request(2,800)]});
+    const usage=await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    expect(usage.value).toMatchObject({trace:{estimated_input_tokens:2400,measured_requests:2,
+      context:{input_tokens:800,input_budget_tokens:2000,utilization_percent:40}}});
+    const blocked = {type:"assistant.failure",stage:"conversation",code:"CONFIG_INVALID",
+      reason:"provider_target_dns_rejected",retryable:false};
+    get.mockResolvedValueOnce({task_session_id:task,phase:"conversing",agent_attempt_ids:[],runs:[],
+      conversation:[user,{...rows[0],payload:blocked}]});
+    const paused = await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    expect(paused.value).toMatchObject({conversation:[{sequence:0},{payload:blocked}],
+      trace:{events:[{type:"assistant.failure",code:"CONFIG_INVALID",retryable:false}]}});
     for(const count of [3,4]){
       get.mockResolvedValueOnce({task_session_id:task,phase:"running", agent_attempt_ids:[],runs:[],conversation:[user,...rows.slice(0,count)]});
       const snapshot = await host.execute({command:"inspect", input:{schema_version:1,task_session_id:task}});

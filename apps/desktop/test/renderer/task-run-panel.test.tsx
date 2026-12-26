@@ -287,9 +287,10 @@ describe("TaskRunPanel", () => {
   });
 
   it.each([
-    ["provider_endpoint_rejected", "服务地址或代理未通过本地连接策略校验。"],
-    [undefined, "连接服务商时配置校验失败。"],
-  ] as const)("shows the actionable cause of a failed provider endpoint check (%s)", async (issue, reason) => {
+    ["provider_endpoint_rejected", "服务地址或代理未通过本地连接策略校验。", "核对服务地址、代理和网络设置，再继续任务。"],
+    ["provider_target_dns_rejected", "服务地址的 DNS 解析结果未通过本地连接策略校验。", "检查 DNS 和代理设置，确认服务地址解析正常后再继续任务。"],
+    [undefined, "连接服务商时配置校验失败。", "核对服务地址、代理和网络设置，再继续任务。"],
+  ] as const)("shows the actionable cause of a failed provider endpoint check (%s)", async (issue, reason, action) => {
     const stored = await failedSeriesHistoryFixture();
     const error = {
       code: "CONFIG_MISSING", message: "Provider operation failed (CONFIG_INVALID)", retryable: false,
@@ -306,13 +307,17 @@ describe("TaskRunPanel", () => {
     }));
     const run = { ...newer, task_id: stored.run.task_id, updated_at: stored.run.updated_at };
     const api = { history: { get: vi.fn(async () => detail) } } as unknown as OnePixApi;
+    const noop = () => {};
     render(<LocaleProvider settings={{get: async () => ({ui_language: "zh-CN"}), update: async settings => settings}} systemLanguages={["zh-CN"]}>
+      <TaskActivity activity={{phase:"failed",action:"Pipeline failed",error,progress:0,warnings:[]}} onCancel={noop} onResume={noop}/>
       <TaskRunPanel api={api} runs={[run]} />
+      <HistoryDetail detail={detail} compact={false} loading={false} error={undefined} mutation={undefined} onBack={noop}
+        onDelete={noop} onExport={noop} onMediaFailure={noop} onRetry={noop} onSaveVideo={noop}/>
     </LocaleProvider>);
 
-    expect(await screen.findByText(reason)).toBeTruthy();
-    expect(screen.getByText("核对服务地址、代理和网络设置，再继续任务。")).toBeTruthy();
-    expect(screen.getByText("CONFIG_INVALID")).toBeTruthy();
+    await waitFor(() => expect(screen.getAllByText(reason)).toHaveLength(3));
+    expect(screen.getAllByText(action)).toHaveLength(3);
+    expect(screen.getAllByText("CONFIG_INVALID")).toHaveLength(2);
     expect(screen.queryByText("CONFIG_MISSING")).toBeNull();
   });
 

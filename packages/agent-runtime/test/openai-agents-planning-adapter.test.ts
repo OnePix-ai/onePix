@@ -1309,6 +1309,8 @@ describe("OpenAiAgentsPlanningAdapter", () => {
 
   test.each([
     ["CONFIG_INVALID","connect","provider_endpoint_rejected","provider_endpoint_rejected"],
+    ["CONFIG_INVALID","connect","provider_target_dns_rejected","provider_target_dns_rejected"],
+    ["CONFIG_INVALID","configure","provider_proxy_invalid","provider_proxy_invalid"],
     ["CONFIG_INVALID","configure","provider_credential_unavailable","provider_credential_unavailable"],
     ["CONFIG_INVALID","connect","https://private.internal/resource?token=secret","provider_connection_configuration_invalid"],
     ["CAPABILITY_UNAVAILABLE","configure","provider_credential_unavailable","planning_model_unavailable"],

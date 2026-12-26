@@ -23,6 +23,10 @@ export const onePixErrorCodeSchema = z.enum([
 export const providerLocalConfigurationIssueSchema = z.enum([
   "provider_credential_unavailable",
   "provider_endpoint_rejected",
+  "provider_target_invalid",
+  "provider_proxy_invalid",
+  "provider_target_dns_rejected",
+  "provider_proxy_dns_rejected",
 ]);
 
 const providerDiagnosticSchema = z.object({

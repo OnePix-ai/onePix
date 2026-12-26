@@ -504,15 +504,16 @@ export class ProviderHttpTransportRuntime {
   ): Promise<AuthorizedRoute> {
     const localTarget = authorizedLocalProviderOriginForRequest(input);
     if (localTarget !== undefined && signal.aborted) throw new RequestAbortedError();
+    const configuredProxy = input.proxy;
     const target = localTarget ?? await withPhaseTimeout(
-      this.#endpointPolicy.authorize(input.origin, signal),
+      phaseSignal => this.#endpointPolicy.authorize(input.origin, phaseSignal, configuredProxy === null ? "direct" : "via-proxy"),
       input.limits.connect_timeout_ms,
       signal,
     );
-    const proxy = input.proxy === null
+    const proxy = configuredProxy === null
       ? undefined
       : await withPhaseTimeout(
-          this.#endpointPolicy.authorizeProxy(input.proxy.origin, signal),
+          phaseSignal => this.#endpointPolicy.authorizeProxy(configuredProxy.origin, phaseSignal),
           input.limits.connect_timeout_ms,
           signal,
         );
@@ -1311,14 +1312,11 @@ function createRequestScope(
 }
 
 async function withPhaseTimeout<T>(
-  operation: Promise<T>,
+  start: (signal: AbortSignal) => Promise<T>,
   timeoutMs: number,
   signal: AbortSignal,
 ): Promise<T> {
-  void operation.then(
-    () => undefined,
-    () => undefined,
-  );
+  const phase = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
@@ -1331,8 +1329,11 @@ async function withPhaseTimeout<T>(
   });
   try {
     if (signal.aborted) throw new RequestAbortedError();
+    const operation = start(AbortSignal.any([signal, phase.signal]));
     return await Promise.race([operation, timeout, aborted]);
   } finally {
+    // Losing the timeout race must stop any pending DNS backoff, too.
+    phase.abort();
     if (timer !== undefined) clearTimeout(timer);
     if (onAbort !== undefined) signal.removeEventListener("abort", onAbort);
   }
