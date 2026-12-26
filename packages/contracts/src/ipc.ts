@@ -1218,8 +1218,11 @@ const coreIpcContract = {
     response: responseSchema(agentDocumentViewSchema),
   },
   [ipcChannels.projectFilePreview]: {
-    request: projectFileRequestSchema,
-    response: responseSchema(projectFilePreviewSchema),
+    request: projectFileRequestSchema.extend({ view: z.literal("browser").optional() }).strict(),
+    response: responseSchema(z.union([
+      projectFilePreviewSchema,
+      z.object({ schema_version: z.literal(1), kind: z.literal("browser") }).strict(),
+    ])),
   },
   [ipcChannels.projectFileReference]: {
     request: projectFileReferenceRequestSchema,

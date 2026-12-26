@@ -9,6 +9,8 @@ export const packages = {
   slots: "@deepseek-ai/dsh-client-ui-slots",
   primitives: "@deepseek-ai/dsh-client-ui-primitives",
   conversation: "@deepseek-ai/dsh-client-ui-conversation",
+  triggers: "@deepseek-ai/dsh-client-ui-input-trigger",
+  secrets: "@deepseek-ai/dsh-client-ui-secret-mask",
   settings: "@deepseek-ai/dsh-client-ui-settings-general",
 } as const;
 

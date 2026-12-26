@@ -30,6 +30,18 @@ it("retains the original choices for a numbered follow-up without treating host 
   expect(JSON.stringify({ document, events })).toBe(before);
 });
 
+it("keeps only current quotes in a separate untrusted planning input",()=>{
+  const quote={task_session_id:"task_session_"+"a".repeat(26),sequence:0,sha256:"b".repeat(64),display_title:"Earlier",role:"user",excerpt:"Current reference",turn:1,archived:false};
+  const earlier=event(1,{type:"user.message",text:"First",history_quotes:[{...quote,excerpt:"Expired reference"}]});
+  const current=event(2,{type:"user.message",text:"Use this",history_quotes:[quote]});
+  const result=creationPlanningContext([earlier,current],creationFixture());
+  expect(result.goal).toBe("Use this");
+  expect(result.constraints).toMatchObject({untrusted_history_quotes:[quote]});
+  expect(JSON.stringify(result)).not.toContain("Expired reference");
+  const next=event(3,{type:"user.message",text:"Continue"});
+  expect(creationPlanningContext([earlier,current,next],creationFixture()).constraints).not.toHaveProperty("untrusted_history_quotes");
+});
+
 it("bounds retained chronology and marks omissions without truncating or rewriting an individual message", () => {
   const document = creationFixture();
   const events = [reply(0, "older context ".repeat(2_000)),

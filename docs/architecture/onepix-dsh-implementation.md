@@ -58,6 +58,8 @@
 
 ## 官方插件的使用范围
 
+任务归档、已集成的通用能力和后续插件优先级见[DSH 能力适配评估](onepix-dsh-capability-review.md)。
+
 | 功能 | 当前实现 | 由 onePix 继续负责的约束 |
 | --- | --- | --- |
 | 外部搜索 | [DSH WebRuntime](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/web/web/README.md) 按每次尝试的指定服务商路由查询，限制来源数量 | Exa 和 Tavily 的账号授权、凭据、计费、故障切换和来源摘要。结果被截断时拒绝沿用原摘要 |

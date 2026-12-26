@@ -34,8 +34,9 @@ const operationId = `task_session_operation_${"b".repeat(26)}`;
 class MemorySessions implements TaskSessionStore {
   readonly values = new Map<TaskSessionId, TaskSessionV1>();
   async get(id: TaskSessionId) { return this.values.get(id); }
-  async list(_query?: TaskSessionListQuery): Promise<TaskSessionPage> {
-    return { items: [...this.values.values()] };
+  async list(query?: TaskSessionListQuery): Promise<TaskSessionPage> {
+    return { items: [...this.values.values()].filter(row => query?.archived === undefined ||
+      (row.archived_at !== undefined) === query.archived) };
   }
   async remove(id: TaskSessionId, revision: number) {
     if (this.values.get(id)?.revision !== revision) return false;
@@ -174,6 +175,28 @@ function deferred<T>() {
 }
 
 describe("UtilityTaskSessionService", () => {
+  it("restores an archived task to the original conversation before accepting new work", async () => {
+    const {service, sessions, decide} = harness();
+    await service.createAgent(createRequest());
+    const base = (await sessions.get(taskSessionId))!;
+    const request = {schema_version:1 as const, task_session_id:taskSessionId, expected_revision:base.revision,
+      idempotency_key:operationId, archived:true};
+    await expect(service.update(request)).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+    sessions.values.set(taskSessionId, {...base, phase:"idle", last_outcome:"completed"});
+    const hidden = await service.update(request);
+    expect((await service.list({schema_version:1})).items).toEqual([]);
+    expect((await service.list({schema_version:1, archived:true})).items).toMatchObject([{task_session_id:taskSessionId}]);
+    const message = {schema_version:1 as const, task_session_id:taskSessionId, expected_revision:hidden.revision,
+      message:"请继续", idempotency_key:`task_session_operation_${"v".repeat(26)}`};
+    await expect(service.send(message)).rejects.toMatchObject({code:"TASK_SESSION_CONFLICT"});
+    expect(decide).not.toHaveBeenCalled();
+    const restored = await service.update({...request, archived:false, expected_revision:hidden.revision,
+      idempotency_key:`task_session_operation_${"w".repeat(26)}`});
+    expect(restored.archived_at).toBeUndefined();
+    await service.send({...message, expected_revision:restored.revision});
+    expect(decide).toHaveBeenCalledTimes(1);
+  });
+
   it("persists Agent composition updates and forwards model and Skill choices to planning", async () => {
     const { decide, plan, service } = harness();
     const composition = {

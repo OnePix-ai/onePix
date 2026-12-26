@@ -1,5 +1,6 @@
 import {buildSeriesScriptRequest} from "../series/script-owner.js";
 import {assertOwnedProductionMetadata} from "./production-custody.js";
+import type { ReadComparisonScreenplay } from "../task-session/creation-text-comparison.js";
 import {z} from "zod";
 import {resourceRefSchema,screenplaySchema,videoCreationDocumentSchema,storyEvidenceSchema,episodeInputSnapshotSchema,type ResourceRef,type ScreenplayV1} from "@onepix/domain";
 import {synchronizeWordingCaptions,reviseScreenplayWording,changedScreenplayUtterances,screenplayWordingChangesSchema,screenplaySourceMapSchema,seriesProductionInputSchema,seriesPreparedScriptsSchema,applyStoryState} from "@onepix/application";
@@ -19,6 +20,29 @@ interface Options {original?(source:CreationAdmissionV2,signal:AbortSignal):Prom
 /** Native local write. It changes no media and grants no calls; generation still passes the original repair ledger. */
 export class NativeWordingRevisions {
  constructor(private readonly options:Options){}
+ /** Read only the screenplay authenticated for this work. An edited script
+  * must be backed by its original wording receipt, even after another edit. */
+ readonly readForComparison: ReadComparisonScreenplay = async (session, document, signal) => {
+  const production = document.production, script = production?.screenplay;
+  if (!script) throw Error("creation_screenplay_unavailable");
+  const entry = this.options.entry();
+  const admission = await assertOwnedProductionMetadata(entry, {
+   task_session_id:session.task_session_id, work_id:document.id, scope:session.scope, project_id:session.project_id,
+  }, production.snapshot?.task_id ?? script.task_id);
+  if (production.screenplay_revision) {
+   const original = await this.options.evidence.readProduction(admission.task_id, signal);
+   await this.verify({...admission, document}, original, signal);
+   return screenplaySchema.parse(await this.json(script, signal));
+  }
+  const stages = new NativeProductionStageStore({artifacts:this.options.artifacts, admission,
+   originalAdmission: id => entry.originalAdmission(id)});
+  const retained = z.object({reference:resourceRefSchema, original:resourceRefSchema.optional(), value:screenplaySchema})
+   .parse(await stages.readSnapshot("screenplay", signal));
+  if (retained.reference.task_id !== admission.task_id ||
+      !same(script, retained.reference) && !(retained.original && same(script, retained.original)) ||
+      !same(retained.value, await this.json(retained.reference, signal))) throw Error("creation_screenplay_mismatch");
+  return retained.value;
+ };
  private async json(ref:ResourceRef,signal:AbortSignal){const value=await this.options.resources.resolve(ref,signal);if(value.mediaType!=="application/json"||value.bytes.length>1_000_000||productionBytesDigest(value.bytes)!==ref.digest)throw Error("screenplay_revision_bytes");return JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(value.bytes)) as unknown;}
  private async proof(reference:ResourceRef,id:string,scope:"global"|"project",projectId:string|undefined,signal:AbortSignal){const owner=await new FileWorkspaceOwnerStore(this.options.root).get(id);if(!owner||owner.revoked||reference.task_id!==owner.task_id||owner.scope.kind!==scope||owner.scope.kind==="project"&&owner.scope.project_id!==projectId)throw Error("screenplay_revision_proof_scope");return proofSchema.parse(await this.json(reference,signal));}
  private async story(source:CreationAdmissionV2,script:ScreenplayV1,evidence:z.infer<typeof wordingRevisionInputSchema>["state_evidence"],signal:AbortSignal){

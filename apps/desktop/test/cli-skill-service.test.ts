@@ -37,6 +37,8 @@ async function setup(mode: "packaged" | "development") {
     writeFile(join(assets, "SKILL.md"), "---\nname: onepix-cli-dev\ndescription: onePix CLI\n---\n"),
     writeFile(join(assets, "scripts", "onepix.mjs"), "// launcher"),
     writeFile(join(assets, "references", "requests.md"), "# Requests"),
+    ...["task-history", "creation-text-comparison", "preview-inspection"].map(name =>
+      writeFile(join(assets, "references", name + ".md"), "# " + name)),
   ]);
   const pickSavePath = vi.fn<(_: string) => Promise<string | undefined>>();
   return { root, home, runtime, pickSavePath, service: new CliSkillService({ assets, home, runtime, pickSavePath, env: {} }) };
@@ -53,6 +55,9 @@ it.each(["development", "packaged"] as const)("installs only selected detected A
   expect(JSON.parse(await readFile(join(skill, "runtime.json"), "utf8"))).toEqual(runtime);
   expect(await readFile(join(skill, "SKILL.md"), "utf8")).toContain(`name: ${mode === "development" ? "onepix-cli-dev" : "onepix-cli"}\n`);
   expect(await readFile(join(skill, "scripts", "onepix.mjs"), "utf8")).toBe("// launcher");
+  for (const name of ["task-history", "creation-text-comparison", "preview-inspection"]) {
+    expect(await readFile(join(skill, "references", name + ".md"), "utf8")).toBe("# " + name);
+  }
   expect((await service.status()).agents[0]?.installed).toBe(true);
   expect(await service.install(["codex"])).toEqual({ installed: ["codex"] });
   await expect(readFile(join(home, ".claude", "skills", "onepix-cli-dev", "SKILL.md"))).rejects.toMatchObject({ code: "ENOENT" });
@@ -74,6 +79,18 @@ it("preserves a user-managed same-name Skill and exports a mode-specific ZIP", a
   expect(zip.subarray(0, 4).toString("hex")).toBe("504b0304");
   expect(zip.includes(Buffer.from("onepix-cli-dev/runtime.json"))).toBe(true);
   expect(zip.includes(Buffer.from("onepix-cli-dev/SKILL.md"))).toBe(true);
+  expect(zip.includes(Buffer.from("onepix-cli-dev/references/task-history.md"))).toBe(true);
+});
+
+it("updates an existing managed Skill and preserves unexpected user reference files", async () => {
+  const { home, service } = await setup("development");
+  const refs = join(home, ".agents", "skills", "onepix-cli-dev", "references");
+  expect(await service.install(["codex"])).toEqual({ installed: ["codex"] });
+  for (const name of ["task-history", "creation-text-comparison", "preview-inspection"]) await rm(join(refs, name + ".md"));
+  expect(await service.install(["codex"])).toEqual({ installed: ["codex"] });
+  await writeFile(join(refs, "my-notes.md"), "user content");
+  expect(await service.install(["codex"])).toEqual({ installed: [] });
+  expect(await readFile(join(refs, "my-notes.md"), "utf8")).toBe("user content");
 });
 
 it("installs into the native user directories for Qwen, WorkBuddy, DeepSeek Harness and OpenCode", async () => {

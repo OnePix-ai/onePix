@@ -140,13 +140,14 @@ function FileContextPanel({
         <div className="context-panel-actions">
           <button
             aria-label={t("workspace.files.preview")}
+            aria-busy={actions.previewBusy}
             className="icon-button"
             disabled={!actions.canPreview}
             onClick={actions.openPreview}
             title={t("workspace.files.preview")}
             type="button"
           >
-            <Eye aria-hidden="true" size={16} />
+            {actions.previewBusy ? <LoaderCircle aria-hidden="true" className="spin" size={16} /> : <Eye aria-hidden="true" size={16} />}
           </button>
           <button
             aria-label={t(referenceTarget?.kind === "agent" ? "workspace.files.referenceAgent" : "workspace.files.referenceTask")}

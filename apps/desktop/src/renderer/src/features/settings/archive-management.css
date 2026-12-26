@@ -1,0 +1,75 @@
+.task-archive {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  padding-block: 14px;
+  color: var(--workspace-ink);
+}
+
+.task-archive :is(p, h4, ul) { margin: 0; }
+.task-archive .quiet-text { font-size: 13px; line-height: 1.5; }
+.task-archive__filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(110px, 32%) auto;
+  align-items: center;
+  gap: 8px;
+}
+.task-archive__filters .management-search { min-width: 0; height: 38px; }
+.task-archive__filters select {
+  height: 38px;
+  border: 1px solid var(--color-border);
+  padding-inline: 10px;
+  font: inherit;
+}
+.task-archive__filters .library-toolbar-refresh { width: 38px; height: 38px; padding: 0; }
+.task-archive__list {
+  overflow-y: auto;
+  max-height: min(56dvh, 640px);
+  scrollbar-gutter: stable;
+}
+.task-archive__list:empty { display: none; }
+.task-archive__list h4 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  background: var(--color-surface-subtle);
+  border-radius: 8px;
+}
+.task-archive__list ul { list-style: none; padding: 0; }
+.task-archive__list li, .task-archive__notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 6px;
+}
+.task-archive__list li + li { border-top: 1px solid var(--color-border); }
+.task-archive__list svg, .task-archive button { flex: none; }
+.task-archive__info { min-width: 0; }
+.task-archive__info strong { font-weight: 500; }
+.task-archive__info > div {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+  margin-top: 4px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+}
+.task-archive__info code {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 11px;
+}
+.task-archive__notice { background: var(--color-surface-subtle); padding: 8px 10px; border-radius: 8px; }
+.task-archive__notice[role="alert"] { color: var(--color-danger); }
+@container settings-body (max-width: 480px) {
+  .task-archive__filters { grid-template-columns: minmax(0, 1fr) auto; }
+  .task-archive__filters .management-search { grid-column: 1 / -1; }
+}
+@container settings-body (max-width: 300px) {
+  .task-archive__list li, .task-archive__notice { align-items: start; flex-direction: column; }
+}

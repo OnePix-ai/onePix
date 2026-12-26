@@ -8,7 +8,7 @@ import { MAX_TASK_RESOURCE_BYTES } from "@onepix/persistence";
 
 import type { createNodeCreationHost } from "./host.js";
 import type { NativeCreationFileReferences } from "./internal/main/creation-file-references.js";
-import { videoSourceFileLimit, type ProjectFileService } from "./internal/main/project-file-service.js";
+import { videoSourceFileLimit, type ProjectBrowserSource, type ProjectFileService } from "./internal/main/project-file-service.js";
 import type { ProjectService } from "./internal/main/project-service.js";
 import { GLOBAL_OUTPUT_PROJECT_ID } from "./internal/utility/project-output-publisher.js";
 import { creationPreviewMediaType } from "./internal/utility/task-session/creation-preview.js";
@@ -24,7 +24,8 @@ export interface CliWorkspaceDependencies {
   readonly isEpisodeBatch: (taskId:string) => Promise<boolean>;
   readonly measure?: (source:ProductionMediaReaderV1, record:ArtifactRecord, signal:AbortSignal) => ReturnType<typeof import("./cli-media.js").measureCliVideo>;
   readonly temporaryVideoHostingEnabled?: () => Promise<boolean>;
-  readonly files: Pick<ProjectFileService, "listRelativePage" | "preview" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
+  readonly desktopBrowser?: (source: ProjectBrowserSource, signal: AbortSignal) => Promise<void>;
+  readonly files: Pick<ProjectFileService, "listRelativePage" | "openBrowser" | "preview" | "reference" | "resolveRelativeNode" | "statRelative" | "workspaceRoot">;
   readonly fileReferences: Pick<NativeCreationFileReferences, "capture">;
   readonly projectService: () => Pick<ProjectService, "createTaskWorkspaces">;
   readonly host: Pick<Host, "artifactStore" | "creationEntry" | "cloudTasks" | "projectOutputIntentStore" | "publishOutput" | "taskStore" | "taskWorkspaceStore">;
@@ -85,7 +86,7 @@ async function readRange(source: ProductionMediaReaderV1, offset: number, size: 
   return buffer;
 }
 
-export function createCliWorkspace({ measure, files, fileReferences, projectService, host, temporaryVideoHostingEnabled, isEpisodeBatch }: CliWorkspaceDependencies) {
+export function createCliWorkspace({ measure, files, desktopBrowser, fileReferences, projectService, host, temporaryVideoHostingEnabled, isEpisodeBatch }: CliWorkspaceDependencies) {
   const { artifactStore, creationEntry, taskWorkspaceStore } = host;
 
   async function matchingRecord(records: readonly ArtifactRecord[], ref: ArtifactRef) {
@@ -326,6 +327,15 @@ export function createCliWorkspace({ measure, files, fileReferences, projectServ
           signal.throwIfAborted();
           const markdown = /\.(?:md|markdown)$/iu.test(node.label);
           if (node.kind !== "file" || (!markdown && (!/\.html?$/iu.test(node.label) || command.input.view==="source"))) throw unavailable();
+          if (command.input.view === "browser") {
+            if (!desktopBrowser || markdown) throw unavailable();
+            const source = await files.openBrowser({ scope, node_id: node.node_id });
+            signal.throwIfAborted();
+            if (source.entry !== node.relative_path) throw unavailable();
+            await desktopBrowser(source, signal);
+            signal.throwIfAborted();
+            return { status: "ready", value: { schema_version: 1, kind: "browser", node_id: node.node_id, label: node.label, closed: true } };
+          }
           const value = await files.preview({ scope, node_id: node.node_id });
           signal.throwIfAborted();
           if (value.node_id !== node.node_id || value.label !== node.label ||

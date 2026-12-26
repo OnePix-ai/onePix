@@ -1,4 +1,5 @@
 import {providerRequestTimeoutPolicy} from "@onepix/model-ports";
+import { setTaskArchive, settledForArchive } from "./archive.js";
 import { createHash } from "node:crypto";
 
 import type {
@@ -248,6 +249,7 @@ export class UtilityTaskSessionService {
     const request = taskSessionListRequestSchema.parse(rawRequest);
     signal?.throwIfAborted();
     const page = await this.#dependencies.sessions.list({
+      archived: request.archived ?? false,
       ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
       ...(request.kind === undefined ? {} : { kind: request.kind }),
       ...(request.page_size === undefined ? {} : { limit: request.page_size }),
@@ -269,6 +271,15 @@ export class UtilityTaskSessionService {
     const request = taskSessionUpdateRequestSchema.parse(rawRequest);
     signal?.throwIfAborted();
     let current = await this.#required(request.task_session_id);
+    if (request.archived !== undefined) {
+      const next = await setTaskArchive(this.#dependencies.sessions, current,
+        {expected_revision: request.expected_revision, archived: request.archived}, this.#dependencies.clock,
+        async () => (await this.#summary(current)).can_archive === true, conflictError);
+      const detail = await this.#detail(next, {}, signal);
+      this.#publish(detail);
+      return detail;
+    }
+    if (current.archived_at) throw conflictError();
     if (current.revision !== request.expected_revision) {
       const matches =
         (request.display_title === undefined || current.display_title === request.display_title) &&
@@ -540,6 +551,7 @@ export class UtilityTaskSessionService {
     externalSignal?: AbortSignal,
   ): Promise<TaskSessionDetailViewV1> {
     externalSignal?.throwIfAborted();
+    if (session.archived_at) throw conflictError();
     if (this.#activeConversations.has(session.task_session_id)) throw taskActiveError();
     const active: ActiveConversationOperation = {
       cancelledByUser: false,
@@ -1151,6 +1163,7 @@ export class UtilityTaskSessionService {
       : await this.#dependencies.planner.get(session.current_agent_session_id, signal);
     return {
       agent_attempt_ids: [...session.agent_session_ids],
+      ...(session.archived_at ? {archived_at: session.archived_at} : {}),
       conversation: [...conversation.items],
       ...(conversation.next_cursor === undefined
         ? {}
@@ -1185,7 +1198,8 @@ export class UtilityTaskSessionService {
 
   async #summary(session: TaskSessionV1): Promise<TaskSessionSummaryViewV1> {
     const runs = await this.#runs(session);
-    return {
+    const summary: TaskSessionSummaryViewV1 = {
+      ...(session.archived_at ? {archived_at: session.archived_at} : {}),
       created_at: session.created_at,
       display_title: session.display_title,
       kind: session.kind,
@@ -1203,6 +1217,9 @@ export class UtilityTaskSessionService {
       task_session_id: session.task_session_id,
       updated_at: session.updated_at,
     };
+    if (!session.archived_at && !this.#activeConversations.has(session.task_session_id) &&
+        settledForArchive(summary)) summary.can_archive = true;
+    return summary;
   }
 
   async #runs(session: TaskSessionV1): Promise<TaskSessionRunSummaryV1[]> {

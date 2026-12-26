@@ -201,6 +201,7 @@ import {
 } from "./agent-document-import-service.js";
 import { ProjectFileService } from "./project-file-service.js";
 import { ProjectPreviewProtocol } from "./project-preview-protocol.js";
+import { projectBrowserScheme } from "./project-browser-policy.js";
 import { createRenderContentReader } from "./render-content-reader.js";
 import { ProjectService } from "./project-service.js";
 import { ProjectInformationService } from
@@ -384,7 +385,7 @@ let shutdownPromise: Promise<void> | undefined;
 const launchArguments = process.argv.slice(process.defaultApp ? 2 : 1);
 app.setName(productIdentity.name);
 app.setAppUserModelId(productIdentity.appId);
-protocol.registerSchemesAsPrivileged(privilegedProtocolSchemes);
+protocol.registerSchemesAsPrivileged([...privilegedProtocolSchemes, projectBrowserScheme]);
 if (launchArguments[0] === "--onepix-agent") {
   app.commandLine.appendSwitch("force-color-profile", "srgb");
   // Optional research windows can close before the CLI has completed.
@@ -1425,6 +1426,13 @@ async function bootstrap(): Promise<void> {
     previewAccess,
     materialFiles:new MaterialFileHost({root:layout.agentRoot,artifacts:assetArtifacts,native:nativeSource,storage:assetStorage,authorizeScope:authorizeMaterialScope,picker:dialog,clock:{now:()=>new Date()},preview:projectPreviewProtocol,shell}),
     project: projectService,
+    async openProjectBrowser(sender, request, signal) {
+      const parent = BrowserWindow.fromWebContents(sender as Electron.WebContents);
+      if (!parent || parent.isDestroyed()) throw Error("browser_parent_unavailable");
+      const { openProjectBrowser } = await import("./project-browser.js");
+      const source = await projectFiles.openBrowser(request);
+      await openProjectBrowser(source, { parent, signal, locale: menuLocale });
+    },
     productionManifest: createDesktopManifestService(async () => {
       const { createStandaloneCreationHost } = await import("@onepix/node-engine/standalone");
       return createStandaloneCreationHost({

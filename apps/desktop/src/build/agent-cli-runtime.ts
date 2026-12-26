@@ -4,6 +4,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { hostPackageMetadata } from "../../../../packages/dsh-integration/packaging.mjs";
+import { compiledRunner } from "./compiled-runner.js";
 
 export function cliBuildInfo(repositoryRoot: string) {
   let build_commit: string | null = null;
@@ -38,6 +39,7 @@ export function agentCliRuntimeAssets(repositoryRoot: string, output: string, in
           absWorkingDir: repositoryRoot,
           entryPoints: [engineRequire.resolve("@onepix/dsh-integration")],
           outfile: join(harness, "lib", "host.js"),
+          plugins: [compiledRunner],
           bundle: true, platform: "node", format: "esm", target: "node22", minify: true, keepNames: true,
         }),
         // The caller's Node process cannot load app.asar or Electron bindings.

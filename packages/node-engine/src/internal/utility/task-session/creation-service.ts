@@ -1,5 +1,8 @@
 import { isolateCloudEdit, localEditCandidate } from "../provider/cloud-reconciliation.js";
+import { setTaskArchive, settledForArchive } from "./archive.js";
+import { readDraftHistory, readTaskHistory, resolveTaskHistoryReferences } from "./task-history.js";
 import { resolveCreationFileContexts } from "./creation-file-references.js";
+import { readCreationText, type ReadComparisonScreenplay } from "./creation-text-comparison.js";
 import { approvedTaskId } from "./creation-plan-entry.js";
 import { isStoppedCompositionRun } from "../composition/pipeline.js";
 import { creationCompositionContextSchema } from "@onepix/pipelines/creation-composition";
@@ -254,11 +257,13 @@ export interface CreationTaskSessionPlannerPort extends Omit<TaskSessionPlannerP
   recoverGenerate(request: ipc.TaskSessionGenerateHostRequestV1, signal: AbortSignal | undefined, origin: PlanningGenerateOrigin): Promise<Awaited<ReturnType<TaskSessionPlannerPort["plan"]>>>;
 }
 export interface CreationTaskSessionServiceDependencies {
+  projectExists?(id: string): Promise<boolean>;
   ownership?:Pick<NativeExecutionOwnership,"withSession"|"withSessionControl"|"withTaskControl"|"currentSignal"|"untilAccepted"|"joinSession">
     & Partial<Pick<NativeExecutionOwnership,"isTaskActive"|"holdsSession"|"retain">>;
   entry: DesktopCreationEntry;
   recoveryChat?: (state: CreationStateV2, metadata: TaskSessionV1, events: readonly CreationJournalEventV2[], message: CreationJournalEventV2, signal: AbortSignal) => Promise<string>;
   preview?: (id: TaskSessionId, artifact: import("@onepix/domain").ArtifactRef, documentRevision: number) => Promise<import("@onepix/domain").PreviewRef>;
+  readComparisonScreenplay?: ReadComparisonScreenplay;
   canConditionImage?(input: import("../assets/adopted-sources.js").ConditioningImageInput, signal: AbortSignal): Promise<boolean>;
   adoptedImages?(id:TaskSessionId,documentRevision:number,signal:AbortSignal):Promise<PlanningAdoptedImage[]>;
   nativeTemplates?():Promise<readonly import("@onepix/domain").TemplateBundleRef[]>;
@@ -356,12 +361,20 @@ export class CreationTaskSessionService {
       }
     };
   }
-  private async required(id: TaskSessionId) {
+  private async storedSession(id: TaskSessionId) {
     const result = await this.dependencies.metadata.get(id);
     if (!result) throw Object.assign(Error("task_session_missing"), {
       code: "NOT_FOUND"
     });
-    return this.reviewableSession(result);
+    return result;
+  }
+  private async required(id: TaskSessionId) {
+    return this.reviewableSession(await this.storedSession(id));
+  }
+  private async editable(id: TaskSessionId) {
+    const session = await this.required(id);
+    if (session.archived_at || (await this.readSeriesChildSummary(session)).archived_at) throw conflict();
+    return session;
   }
   /** Older approvals eagerly linked the future run before validation. Only
    * project it away when its exact plan is still pending and no owner started. */
@@ -445,11 +458,20 @@ export class CreationTaskSessionService {
   }
   private async createAgentOwned(raw: ipc.TaskSessionCreateAgentRequestV1, signal?:AbortSignal, accept?: (detail: ipc.TaskSessionDetailViewV1) => void) {
     const request = ipc.taskSessionCreateAgentRequestSchema.parse(raw);
+    if (request.history_references) {
+      // Reject an invalid selection before allocating state. After initialization
+      // the persisted caller becomes the only authority for the actual send.
+      await resolveTaskHistoryReferences(this.taskHistorySource(), { project_id: request.project_id ?? null }, request.history_references, signal);
+    }
     await this.create(request, "agent", signal);
     if (request.initial_message) {
+      const quotes = request.history_references && await resolveTaskHistoryReferences(
+        this.taskHistorySource(), request.task_session_id, request.history_references, signal,
+      );
       await this.dependencies.entry.controller.send({
         task_session_id: request.task_session_id,
         event_id: request.idempotency_key,
+        ...(quotes ? {history_quotes: quotes} : {}),
         text: request.initial_message
       });
       await this.acceptCreationProgress(request.task_session_id,accept);
@@ -560,6 +582,9 @@ export class CreationTaskSessionService {
       ...("initial_message" in request && request.initial_message ? {
         initial_message: request.initial_message
       } : {}),
+      ...("history_references" in request && request.history_references ? {
+        history_references_digest: intentDigest(request.history_references),
+      } : {}),
       document,
       execution_policy,
       resource_catalog_revision: original?.resource_catalog_revision ?? 0,
@@ -663,7 +688,8 @@ export class CreationTaskSessionService {
       if (intentDigest(previous.request) !== intentDigest(input)) throw conflict();
     } else {
       signal?.throwIfAborted();
-      const [state, metadata] = await Promise.all([this.dependencies.entry.sessions.get(id), this.required(id)]);
+      if (request.history_references) await resolveTaskHistoryReferences(this.taskHistorySource(), id, request.history_references, signal);
+      const [state, metadata] = await Promise.all([this.dependencies.entry.sessions.get(id), this.editable(id)]);
       if (!state || (input.kind === "new_intent"
         ? input.request.expected_revision !== state.revision || input.request.document_revision !== state.document.revision || input.request.expected_metadata_revision !== metadata.revision
         : input.request.expected_revision !== metadata.revision)) throw conflict();
@@ -743,7 +769,7 @@ export class CreationTaskSessionService {
     const id = message.request.request.task_session_id;
     if (!message.execution_request) await this.reconcileBeforeCreationMessage(id, signal);
     const [state, metadata, family] = await Promise.all([
-      this.dependencies.entry.sessions.get(id), this.required(id), this.seriesIterationFamily(id),
+      this.dependencies.entry.sessions.get(id), this.editable(id), this.seriesIterationFamily(id),
     ]);
     if (!state || state.document.id !== message.work_id || !family || seriesFamilyIterationKey(family) !== message.family_id) throw conflict();
     const authorize = async () => {
@@ -1028,7 +1054,7 @@ export class CreationTaskSessionService {
   async send(raw: ipc.TaskSessionSendRequestV1, signal?:AbortSignal) {
     const ownership=this.dependencies.ownership;
     const followup=isCollaborationAddress(raw.message);
-    if (followup && (raw.conversation_only || raw.recovery_control || raw.images?.length))
+    if (followup && (raw.conversation_only || raw.recovery_control || raw.history_references || raw.images?.length))
       throw Error("collaboration_followup_unavailable");
     if(raw.conversation_only) {
       const request=ipc.taskSessionSendRequestSchema.parse(raw);
@@ -1076,7 +1102,7 @@ export class CreationTaskSessionService {
     const request = ipc.taskSessionSendRequestSchema.parse(raw);
     if (isCollaborationAddress(request.message)) return this.schedule(request.task_session_id,
       ()=>this.sendCollaborationFollowup(request,signal,accept));
-    const metadata = await this.required(request.task_session_id);
+    const metadata = await this.editable(request.task_session_id);
     if (request.recovery_control) {
       if(request.images?.length)throw Error("task_recovery_control_invalid");
       return this.recordRecoveryControl(request, metadata, signal);
@@ -1085,6 +1111,8 @@ export class CreationTaskSessionService {
     requireResolvedCreationSelections(metadata);
     const events = await this.events(request.task_session_id);
     if (metadata.revision !== request.expected_revision && !events.some(event => event.event_id === request.idempotency_key)) throw conflict();
+    const history_quotes = request.history_references
+      ? await resolveTaskHistoryReferences(this.taskHistorySource(), request.task_session_id, request.history_references, signal) : undefined;
     await this.reconcileBeforeCreationMessage(request.task_session_id, signal);
     await this.requireCurrentCreationIntent(metadata);
     await this.verifyMessageImages(request,signal);
@@ -1092,6 +1120,7 @@ export class CreationTaskSessionService {
       task_session_id: request.task_session_id,
       event_id: request.idempotency_key,
       text: request.message,
+      ...(history_quotes ? {history_quotes} : {}),
       ...(request.images?.length?{images:request.images}:{}),
     });
     await this.invalidatePlanning(await this.required(request.task_session_id));
@@ -1108,7 +1137,7 @@ export class CreationTaskSessionService {
     accept?: (detail:ipc.TaskSessionDetailViewV1)=>void) {
     const {entry}=this.dependencies, id=request.task_session_id;
     const [metadata,state,head,events]=await Promise.all([
-      this.required(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id),
+      this.editable(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id),
     ]);
     const previous=events.find(row=>row.event_id===request.idempotency_key);
     if(previous) {
@@ -1165,7 +1194,7 @@ export class CreationTaskSessionService {
   private async sendRecoveryChat(request:ipc.TaskSessionSendRequestV1,signal:AbortSignal,chat:RecoveryChat) {
     const id=request.task_session_id,entry=this.dependencies.entry,respond=this.dependencies.recoveryChat;
     if(!respond)throw Error("creation_conversation_unavailable");
-    const [metadata,state,head,events]=await Promise.all([this.required(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id)]);
+    const [metadata,state,head,events]=await Promise.all([this.editable(id),entry.sessions.get(id),entry.journal.readHead(id),this.events(id)]);
     if(!state||state.session.scope!==taskOwnershipScope(metadata).kind||state.session.project_id!==metadata.project_id||
         (head?.event_count??0)!==events.length)throw conflict();
     const previous=events.find(event=>event.event_id===request.idempotency_key);
@@ -1371,7 +1400,7 @@ export class CreationTaskSessionService {
       host_selection,
       ...request
     } = hostRequest;
-    let current = await this.required(request.task_session_id);
+    let current = await this.editable(request.task_session_id);
     requireResolvedCreationSelections(current);
     const previous = await this.dependencies.entry.planning.getAttempt(request.idempotency_key);
     if (previous) {
@@ -1536,6 +1565,14 @@ export class CreationTaskSessionService {
       : [];
     const seriesIteration = await this.dependencies.entry.readSeriesIteration(state,signal);
     const episodeBaselines = seriesIteration ? seriesIterationPlanningFacts(seriesIteration.baselines) : [];
+    // Planning can start after the conversation has finished. Verify access again before reusing its quotes.
+    const planningUser = events.findLast(event => event.payload.type === "user.message")?.payload;
+    if (planningUser?.type === "user.message" && planningUser.history_quotes?.length) {
+      const references = planningUser.history_quotes.map(({task_session_id, sequence, sha256, offset, archived}) =>
+        ({task_session_id, sequence, sha256, ...(offset ? {offset} : {}), include_archived: archived}));
+      await resolveTaskHistoryReferences(this.taskHistorySource(), current.task_session_id, references, signal);
+      await owner.check();
+    }
     const planningContext=creationPlanningContext(events,state.document,{
       language:"zh-CN",
       current_work_ref:{id:state.document.id,revision:state.document.revision,digest:createHash("sha256").update(canonicalCreationValue(state.document)).digest("hex")},
@@ -1769,7 +1806,15 @@ export class CreationTaskSessionService {
   private async updateOwned(raw: ipc.TaskSessionUpdateRequestV1, signal?:AbortSignal) {
     const request = ipc.taskSessionUpdateRequestSchema.parse(raw);
     signal?.throwIfAborted();
-    const current = await this.required(request.task_session_id);
+    if (request.archived !== undefined) {
+      const stored = await this.storedSession(request.task_session_id);
+      await setTaskArchive(this.dependencies.metadata, stored,
+        {expected_revision: request.expected_revision, archived: request.archived}, this.dependencies.clock,
+        async () => (await this.readSummary(stored, signal)).can_archive === true &&
+          await this.familySettled(stored, signal), conflict);
+      return this.publish(request.task_session_id, undefined, {reconcile: false});
+    }
+    const current = await this.editable(request.task_session_id);
     if (request.run_task_id) {
       const workspace = await this.dependencies.entry.dependencies.workspaces.load(request.run_task_id);
       if (!workspace || workspace.project_id !== current.project_id || workspace.output_policy !== current.output_policy) throw Error("creation_run_scope_mismatch");
@@ -1842,6 +1887,9 @@ export class CreationTaskSessionService {
     if (isCollaborationAddress(request.message)) throw Error("collaboration_followup_requires_send");
     signal?.throwIfAborted();
     return this.schedule(request.task_session_id,async()=>{
+      await this.editable(request.task_session_id);
+      const history_quotes = request.history_references
+        ? await resolveTaskHistoryReferences(this.taskHistorySource(), request.task_session_id, request.history_references, signal) : undefined;
       await this.reconcileBeforeCreationMessage(request.task_session_id, signal);
       const entry=this.dependencies.entry,store=new FileCreationIntentStore(entry.dependencies.root);
       let grant=await store.get(request.operation_id);
@@ -1975,7 +2023,7 @@ export class CreationTaskSessionService {
         const document=creationDocumentSchema.parse({...source,id:grant.document.id,revision:grant.document.revision+1,artifacts:[...grant.document.artifacts,...source.artifacts.filter(item=>!grant!.document.artifacts.some(previous=>previous.id===item.id&&previous.revision===item.revision))]});
         await entry.sessions.reviseDocument({task_session_id:request.task_session_id,operation_id:reopenOperation,expected_revision:recoveryState.revision,document});
       }
-      await entry.controller.send({task_session_id:request.task_session_id,event_id:grant.user_event_id,text:request.message,...(request.images?.length?{images:request.images}:{})});
+      await entry.controller.send({task_session_id:request.task_session_id,event_id:grant.user_event_id,text:request.message,...(history_quotes ? {history_quotes} : {}),...(request.images?.length?{images:request.images}:{})});
       let state=(await entry.sessions.get(request.task_session_id))!;
       const policyOperation=`intent_policy_${intentDigest(request.operation_id).slice(0,40)}`;
       const receipt=state.receipts.find(item=>item.operation_id===policyOperation);
@@ -2005,7 +2053,7 @@ export class CreationTaskSessionService {
     await entry.sessions.reviseDocument({task_session_id:grant.task_session_id,expected_revision:current.revision,operation_id:`intent_readiness_${intentDigest(grant.operation_id).slice(0,40)}`,document:{...rebindCreationStyles(current.document,ready!),revision:current.document.revision+1}});
   }
   private async creationDocumentCommand(request: {task_session_id:TaskSessionId; operation_id:string; expected_revision:number; document_revision:number}) {
-    await this.required(request.task_session_id);
+    await this.editable(request.task_session_id);
     const state = await this.dependencies.entry.sessions.get(request.task_session_id);
     if (!state) throw conflict();
     if (!state.receipts.some(receipt => receipt.operation_id === request.operation_id) &&
@@ -2696,10 +2744,41 @@ export class CreationTaskSessionService {
     }
     return {schema_version:1,agent_session_id:id,original_request:original,error:result.error};
   }
+  private taskHistorySource() {
+    const { metadata, entry, projectExists } = this.dependencies;
+    return {
+      sessions: metadata, journal: entry.journal,
+      workspaceOwners: new FileWorkspaceOwnerStore(entry.dependencies.root),
+      ...(projectExists ? { projectExists } : {}),
+      inheritedArchive: async (task: TaskSessionV1) => (await this.readSeriesChildSummary(task)).archived_at,
+    };
+  }
   async get(raw: ipc.TaskSessionGetRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1> {
+    if (raw.history) {
+      const request = ipc.taskSessionGetRequestSchema.parse(raw);
+      return readTaskHistory(this.taskHistorySource(), request.task_session_id, request.history!, signal);
+    }
+    if (raw.creation_text_comparison || raw.creation_shots) {
+      const request = ipc.taskSessionGetRequestSchema.parse(raw);
+      const task = await this.storedSession(request.task_session_id);
+      const {state} = await this.readSessionState(task);
+      const text = await readCreationText(request, task, state, {
+        store:this.dependencies.entry.sessions.store, root:this.dependencies.entry.dependencies.root,
+        projectExists:this.dependencies.projectExists, readScreenplay:this.dependencies.readComparisonScreenplay,
+      }, signal ?? new AbortController().signal);
+      const current = await this.storedSession(task.task_session_id);
+      if (current.project_id !== task.project_id || request.creation_shots &&
+          (current.archived_at || (await this.readSeriesChildSummary(current)).archived_at)) throw conflict();
+      return ipc.taskSessionDetailViewSchema.parse({
+        schema_version:1, task_session_id:task.task_session_id, kind:task.kind, revision:task.revision,
+        created_at:task.created_at, updated_at:task.updated_at, output_policy:task.output_policy,
+        display_title:task.display_title, phase:task.phase, project_id:task.project_id,
+        conversation:[], runs:[], agent_attempt_ids:[], ...text,
+      });
+    }
     const detail = await this.readDetail(raw,signal,"read");
     const adoption = this.dependencies.seriesAdoption;
-    if (!adoption?.acceptCurrentEpisode) return detail;
+    if (detail.archived_at || !adoption?.acceptCurrentEpisode) return detail;
     const active = signal ?? new AbortController().signal;
     const delivered = detail.creation_production?.series?.episodes;
     const candidates = detail.series_iteration?.episodes.filter(row => delivered?.some(episode =>
@@ -2818,7 +2897,7 @@ export class CreationTaskSessionService {
     return {session: parentSession, ordinal, input};
   }
 
-  private async readSeriesChildSummary(metadata: TaskSessionV1): Promise<Pick<ipc.TaskSessionSummaryViewV1, "parent_task_session_id" | "series_child">> {
+  private async readSeriesChildSummary(metadata: TaskSessionV1): Promise<Pick<ipc.TaskSessionSummaryViewV1, "parent_task_session_id" | "series_child" | "archived_at">> {
     const child = await this.readOriginalSeriesChild(metadata);
     if (!child) return {};
     const parent = await this.readSeriesParent(metadata, child);
@@ -2828,6 +2907,7 @@ export class CreationTaskSessionService {
       : child.pipelineId === "asset-preparation" && child.proof.node_id === "shared_assets" ? {kind: "shared-assets"} : undefined;
     return {
       ...(parent ? {parent_task_session_id: parent.session.task_session_id} : {}),
+      ...(parent?.session.archived_at ? {archived_at: parent.session.archived_at} : {}),
       ...(seriesChild ? {series_child: seriesChild} : {}),
     };
   }
@@ -2848,12 +2928,15 @@ export class CreationTaskSessionService {
     return undefined;
   }
 
-  private async readSeriesEpisodeVersions(metadata: TaskSessionV1, signal?: AbortSignal): Promise<ipc.TaskSessionDetailViewV1["series_episode_versions"]> {
+  private async readSeriesDetail(metadata: TaskSessionV1, includeVersions: boolean, signal?: AbortSignal):
+    Promise<Pick<ipc.TaskSessionDetailViewV1, "parent_task_session_id" | "series_episode_versions">> {
     const child = await this.readOriginalSeriesChild(metadata);
-    if (!child || child.pipelineId !== "short-drama") return undefined;
+    if (!child) return {};
     const parent = await this.readSeriesParent(metadata, child);
+    const owner = parent ? {parent_task_session_id: parent.session.task_session_id} : {};
+    if (!includeVersions || child.pipelineId !== "short-drama") return owner;
     const seriesId = parent && episodeSeriesId(parent.input, child.proof.node_id);
-    if (!parent || !seriesId) return [];
+    if (!parent || !seriesId) return {...owner, series_episode_versions: []};
 
     const versions = new Set<TaskSessionId>();
     for (const taskId of parent.session.run_task_ids) {
@@ -2865,7 +2948,7 @@ export class CreationTaskSessionService {
       const version = await this.readEpisodeVersion(parent.session, taskId, seriesId, child.proof.node_id);
       if (version) versions.add(version.task_session_id);
     }
-    return [...versions].map(task_session_id => ({task_session_id}));
+    return {...owner, series_episode_versions: [...versions].map(task_session_id => ({task_session_id}))};
   }
 
   private async readLatestEpisode(summary: TaskSessionSummary, latest: Map<string, TaskSessionSummary>,
@@ -2911,7 +2994,36 @@ export class CreationTaskSessionService {
     return undefined;
   }
 
-  private async readSummary(stored: TaskSessionV1, signal?: AbortSignal): Promise<TaskSessionSummary> {
+  /** Verify all retained episodes, including earlier series runs. Only the parent
+   * owns the marker, so a restore never has to rewrite a set of child records. */
+  private async familySettled(parent: TaskSessionV1, signal?: AbortSignal): Promise<boolean> {
+    const queue = this.seriesMessages();
+    if (parent.project_id && (await queue.listPending(undefined, parent.task_session_id)).length) return false;
+    for (const taskId of parent.run_task_ids) {
+      signal?.throwIfAborted();
+      const run = await this.dependencies.entry.dependencies.tasks.loadRun(taskId);
+      if (run && ["pending", "running", "awaiting_review"].includes(run.status)) return false;
+      if (!parent.project_id || run && run.pipeline_id !== "series-production") continue;
+      const root = await this.dependencies.entry.originalAdmission(taskId);
+      const input = seriesRootInput(root, taskId, parent.project_id);
+      if (!root || !input || root.task_session_id !== parent.task_session_id) continue;
+      const nodes = ["shared_assets"];
+      if (Array.isArray(input.requested_episode_ids)) {
+        for (const id of input.requested_episode_ids) nodes.push(`episode_${intentDigest(id).slice(0, 40)}`);
+      }
+      for (const node of nodes) {
+        const identity = await seriesChildIdentity(root.identity_digest, node);
+        const child = await this.dependencies.metadata.get(identity.task_session_id);
+        if (!child) continue;
+        const summary = await this.readSummary(child, signal, true);
+        if (summary.parent_task_session_id !== parent.task_session_id || !summary.can_archive) return false;
+        if ((await queue.listPending(undefined, child.task_session_id)).length) return false;
+      }
+    }
+    signal?.throwIfAborted();
+    return true;
+  }
+  private async readSummary(stored: TaskSessionV1, signal?: AbortSignal, checkingFamily = false): Promise<TaskSessionSummary> {
     signal?.throwIfAborted();
     const metadata = await this.reviewableSession(stored);
     const { state } = await this.readSessionState(metadata);
@@ -2927,9 +3039,10 @@ export class CreationTaskSessionService {
       ? await this.showCurrentPlan(metadata, state, await currentCreationIntent(this.dependencies.entry, metadata.task_session_id)) : false;
     const { phase, terminalOutcome } = projectTaskSessionPhase(metadata, state, latestRun, isActive(), showPlan, run?.interruptedComposition);
     signal?.throwIfAborted();
-    return ipc.taskSessionSummaryViewSchema.parse({
+    const summary = ipc.taskSessionSummaryViewSchema.parse({
       schema_version: 1,
       task_session_id: metadata.task_session_id,
+      ...(metadata.archived_at ? {archived_at:metadata.archived_at} : {}),
       kind: metadata.kind,
       phase,
       revision: metadata.revision,
@@ -2945,11 +3058,21 @@ export class CreationTaskSessionService {
       // The run identifies the detail destination. Media is verified on demand there.
       ...(latestRun ? { latest_run: { ...latestRun, artifact_available: false } } : {}),
     });
+    const id = metadata.task_session_id;
+    if (!summary.archived_at && (checkingFamily || !summary.parent_task_session_id && !summary.series_child) &&
+        settledForArchive(summary) && !stored.persistence_warning &&
+        !state?.session.pending_review && !state?.pipeline_stage_review && !(state && requiresOperationReconciliation(state)) &&
+        !this.#planningRuns.has(id) && !this.#localProductionResumes.has(id) &&
+        !this.#recoveryChats.has(id) && !this.#seriesMessageDrains.has(id) && !isActive()) {
+      summary.can_archive = true;
+    }
+    return summary;
   }
   private async readDetail(raw: ipc.TaskSessionGetRequestV1, signal: AbortSignal | undefined, mode: "read" | "publish" | "snapshot"): Promise<ipc.TaskSessionDetailViewV1> {
     const request = ipc.taskSessionGetRequestSchema.parse(raw);
     signal?.throwIfAborted();
     let metadata = await this.required(request.task_session_id);
+    if (metadata.archived_at) mode = "snapshot";
     const originalState = await this.readSessionState(metadata);
     const historical = originalState.historical;
     let state = originalState.state;
@@ -3047,7 +3170,9 @@ export class CreationTaskSessionService {
     }
     const sourceViews=state?await creationSourceViews(this.dependencies.entry.dependencies.root,state,events,this.dependencies.entry.dependencies.artifacts):undefined;
     const conversationPage = await new CreationConversationReader({visit:async (_id, visit) => { for (const event of events) visit(event); }}).page(request.task_session_id, {
-      after_sequence: request.conversation_after_sequence ?? -1,
+      ...(request.conversation_latest ? { latest: true } : {}),
+      ...(request.conversation_before_sequence !== undefined ? { before_sequence: request.conversation_before_sequence } : {}),
+      ...(request.conversation_after_sequence !== undefined ? { after_sequence: request.conversation_after_sequence } : {}),
       limit: request.conversation_page_size ?? 50,
     });
     const conversation = conversationPage.items;
@@ -3191,9 +3316,9 @@ export class CreationTaskSessionService {
     const compositionResume=!historical&&state?.operations.at(-1)?.capability==="creation.compose"&&
       !this.#localProductionResumes.has(request.task_session_id)&&!this.#activeContinuations.has(request.task_session_id)&&!this.#resuming.has(request.task_session_id)&&!this.#planningRuns.has(request.task_session_id)&&
       (await this.localProductionResumePosition(request.task_session_id,state.document.revision))?.composition;
-    const episodeVersions = mode === "read" && !request.creation_preview && request.conversation_after_sequence === undefined &&
-      !request.artifact_preview_cursor && !request.confirmation_cursor && !request.review_artifact_cursors
-      ? await this.readSeriesEpisodeVersions(metadata, signal) : undefined;
+    const seriesDetail = await this.readSeriesDetail(metadata, mode === "read" && !request.creation_preview &&
+      request.conversation_after_sequence === undefined && !request.artifact_preview_cursor &&
+      !request.confirmation_cursor && !request.review_artifact_cursors, signal);
     const active = signal ?? new AbortController().signal;
     const creationAssessment = state?.current_quality && !unavailableQuality && assessments
       ? await this.readCurrentOutput(request.task_session_id, qualityTask, active, owned => assessments.current(request.task_session_id, owned))
@@ -3212,12 +3337,12 @@ export class CreationTaskSessionService {
     }) : [];
     const detail = ipc.taskSessionDetailViewSchema.parse({
       ...display,
+      ...seriesDetail,
       ...(seriesQueue.length ? { creation_series_queue: seriesQueue } : {}),
       ...(activityTurn ? {activity_turn: activityTurn} : {}),
       ...(adoptionView !== undefined ? {series_episode_adoption: adoptionView} : {}),
       ...(iteration ? {series_iteration:{episodes:iteration.baselines.map(({episode_id, task_session_id, task_id, work})=>
         ({episode_id, task_session_id, task_id, document_revision:work.revision}))}} : {}),
-      ...(episodeVersions !== undefined ? {series_episode_versions: episodeVersions} : {}),
       ...(confirmedResume?{creation_resume_available:true}:{}),
       ...(compositionResume?{creation_composition_resume_available:true}:{}),
       ...(localEditAvailable?{creation_local_edit_available:true}:{}),
@@ -3247,6 +3372,7 @@ export class CreationTaskSessionService {
         current_agent_attempt_id: metadata.current_agent_session_id
       } : {}),
       conversation,
+      ...(conversationPage.previous_cursor !== undefined ? { conversation_previous_cursor: conversationPage.previous_cursor } : {}),
       ...(conversationPage.next_cursor !== undefined ? {
         conversation_next_cursor: conversationPage.next_cursor
       } : {}),
@@ -3291,6 +3417,10 @@ export class CreationTaskSessionService {
   }
   async list(raw: ipc.TaskSessionListRequestV1, signal?: AbortSignal): Promise<ipc.TaskSessionPageViewV1> {
     const request = ipc.taskSessionListRequestSchema.parse(raw);
+    if (request.history && request.project_id !== undefined) {
+      const history = await readDraftHistory(this.taskHistorySource(), request.project_id, request.history, signal);
+      return ipc.taskSessionPageViewSchema.parse({ schema_version: 1, items: [], history });
+    }
     const limit = request.page_size ?? 50;
     const items: ipc.TaskSessionSummaryViewV1[] = [];
     const latest = new Map<string, TaskSessionSummary>();
@@ -3301,6 +3431,7 @@ export class CreationTaskSessionService {
       signal?.throwIfAborted();
       const page = await this.dependencies.metadata.list({
         limit: 100,
+        archived: request.archived ?? false,
         ...(cursor ? {
           cursor
         } : {}),
@@ -3316,6 +3447,7 @@ export class CreationTaskSessionService {
       });
       for (const metadata of page.items) {
         const summary = await this.readSummary(metadata, signal);
+        if (summary.parent_task_session_id && (summary.archived_at || request.archived)) continue;
         if (request.phase !== undefined && summary.phase !== request.phase) continue;
         const latestEpisode = await this.readLatestEpisode(summary,latest,iterations,signal);
         items.push(latestEpisode ? {...summary, latest_episode: latestEpisode} : summary);

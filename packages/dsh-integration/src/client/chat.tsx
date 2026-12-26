@@ -22,7 +22,7 @@ export function createChat(client: Client) {
   function User({ text, children }: { text: string; children?: ReactNode }) {
     const renderFactory = useContext(MessageFactory);
     return <UserMessageBubble className="agent-message-bubble">
-      {renderFactory ? renderFactory("conversation.user.text", { text, facts: {} }) : <UserTextRun text={text} />}
+      {renderFactory ? renderFactory("conversation.user.text", { text, facts: {}, interactive: true }) : <UserTextRun text={text} />}
       {children}
     </UserMessageBubble>;
   }

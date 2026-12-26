@@ -1,6 +1,7 @@
 import type { TaskConversationEventV1, TaskSessionOutcome, TaskSessionPhase } from "./task-session.js";
 import type { TaskResourceUsageV1 } from "./task-resource-usage.js";
 import { collaborationIndex, collaborationReceiptSchema, effectiveCollaborationStatus } from "./collaboration-progress.js";
+import { creationProcessSummarySchema } from "./creation-process-summary.js";
 
 type Event = TaskConversationEventV1;
 type Page = {
@@ -20,6 +21,7 @@ const labels = new Set([
   "Creation paused: repeated successful operations made no work progress",
   "Creation paused: original operation requires attention",
 ]);
+const publicSummary = creationProcessSummarySchema.strip();
 
 /** Only the bounded public receipt is suitable for a diagnostic copy. Never
  * include message bodies, summaries of conversation text, files or tool I/O. */
@@ -31,10 +33,14 @@ function receipt(event: Event, turn: number, requestNumber: number | undefined) 
     ...(creation.request_event_id && /^[\w.:-]{1,128}$/u.test(creation.request_event_id) && {request_event_id:creation.request_event_id}),
   })};
   switch (payload.type) {
-    case "creation.stage":
+    case "creation.stage": {
+      // Reproject even structurally typed input. Never pass a producer's object
+      // through to inspect or the clipboard with additional, unvalidated keys.
+      const summary = payload.summary && publicSummary.safeParse(payload.summary);
       return {...base, type:payload.type, status:payload.status,
         ...(payload.collaboration && {collaboration:collaborationReceiptSchema.parse(payload.collaboration)}),
-        ...(labels.has(payload.label) && {label:payload.label}), ...(payload.summary && {summary:payload.summary})};
+        ...(labels.has(payload.label) && {label:payload.label}), ...(summary?.success && {summary:summary.data})};
+    }
     case "process.activity":
       return {...base, type:payload.type, kind:payload.kind, status:payload.status, item_count:payload.item_count};
     case "resource.activity":

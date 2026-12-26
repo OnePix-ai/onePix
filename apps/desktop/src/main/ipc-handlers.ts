@@ -172,6 +172,11 @@ export interface SenderLifecycleAdapter {
 }
 
 export interface IpcHandlerDependencies {
+  openProjectBrowser?(
+    sender: IpcSender,
+    request: Omit<IpcRequest<typeof ipcChannels.projectFilePreview>, "view">,
+    signal: AbortSignal,
+  ): Promise<void>;
   copyVideoScreenshot?(png: Buffer): void;
   cliSkill?: Pick<import("./cli-skill-service.js").CliSkillService, "status" | "install" | "download">;
   creationFiles?:Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"capture"> & Partial<Pick<import("../../../../packages/node-engine/src/internal/main/creation-file-references.js").NativeCreationFileReferences,"importImage"|"previewImage">>;
@@ -1384,6 +1389,15 @@ class HandlerRegistration implements Registration {
         const projectRequest = request as IpcRequest<
           typeof ipcChannels.projectFilePreview
         >;
+        if (projectRequest.view === "browser") {
+          return this.#runProjectRequest(sender, frame, send, async signal => {
+            const open = this.#dependencies.openProjectBrowser;
+            if (!open) throw Error("browser_unavailable");
+            const { scope, node_id } = projectRequest;
+            await open(sender, { scope, node_id }, signal);
+            return { kind: "browser" as const, schema_version: 1 as const };
+          });
+        }
         return this.#runProjectRequest(sender, frame, send, () =>
           this.#dependencies.project.previewFile(
             projectRequest.scope,

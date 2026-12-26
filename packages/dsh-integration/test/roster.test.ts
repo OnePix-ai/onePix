@@ -4,9 +4,11 @@ import { finishRegistration, packages } from "../src/client/registration.js";
 
 const workspacePlugins = ["@deepseek-ai/dsh-client-shortcuts", ...[
   "conversation",
+  "input-trigger",
   "layout",
   "primitives",
   "renderer",
+  "secret-mask",
   "settings-general",
   "sidebar",
   "slots",

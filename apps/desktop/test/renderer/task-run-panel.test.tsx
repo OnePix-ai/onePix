@@ -48,6 +48,73 @@ function deferred<Value>() {
 }
 
 describe("TaskRunPanel", () => {
+  it("offers a stopped edit only for the current proof and distinguishes a completed output from its preview",async()=>{
+    const api={history:{get:async(id:string)=>({summary:id===newer.task_id?newer:older})}} as unknown as OnePixApi;
+    const task_session_id="task_session_"+"a".repeat(26);
+    const creation={task_session_id,phase:"working",document_revision:3};
+    const current={task_session_id,creation,creation_composition_resume_available:true,creation_document:{revision:3}};
+    const mount=(session:object,run:TaskSessionRunSummaryV1=newer)=><TaskRunPanel api={api} runs={[run]}
+      creation={{...session,runs:[run]} as TaskSessionDetailViewV1}/>;
+    const view=render(mount(current));
+    expect((await screen.findByRole("status",{name:"Work status"})).textContent).toContain("Ready to resume editing");
+    view.rerender(mount({...current,creation_document:{revision:4}}));
+    expect(screen.queryByText("Ready to resume editing")).toBeNull();
+    const final={...older,selected:true};
+    view.rerender(mount({...current,creation:{...creation,phase:"completed"}},final));
+    await waitFor(()=>expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe(final.task_id));
+    expect(screen.queryByRole("status",{name:"Work status"})).toBeNull();
+    view.rerender(mount({...current,creation:{...creation,phase:"completed"},creation_production:{final_video:{task_id:final.task_id}}},final));
+    expect((await screen.findByRole("status",{name:"Work status"})).textContent).toContain("Delivered");
+  });
+
+  it("reopens a pending version alongside earlier playback and checks only its original receipt on request",async()=>{
+    const {failed}=cloudFixture(newer.task_id);
+    const row={...failed,status:"accepted",remote_status:"running",next_action:"wait"};
+    const recoverDownload=vi.fn(async()=>({task_id:newer.task_id,cloud_task_key:failed.cloud_task_key,cloud_task:row}));
+    const resume=vi.fn();
+    const api={history:{get:async(id:string)=>id===newer.task_id?{summary:newer,cloud_tasks:[row]}:{summary:older},recoverDownload},task:{resume}} as unknown as OnePixApi;
+    const mount=()=>render(<TaskRunPanel api={api} runs={[older,newer]}/>);
+    const first=mount();
+    await screen.findByRole("button",{name:/Waiting for cloud result/});
+    first.unmount();
+    mount();
+    const pending=await screen.findByRole("button",{name:/Waiting for cloud result/});
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe(older.task_id);
+    expect(recoverDownload).not.toHaveBeenCalled();
+    fireEvent.click(pending);
+    expect((screen.getByRole("combobox") as HTMLSelectElement).value).toBe(newer.task_id);
+    expect(screen.getByRole("status",{name:"Work status"}).textContent).toContain("Waiting for cloud result");
+    fireEvent.click(screen.getByRole("button",{name:"Check cloud status"}));
+    await waitFor(()=>expect(recoverDownload).toHaveBeenCalledExactlyOnceWith({task_id:newer.task_id,cloud_task_key:failed.cloud_task_key,refresh_only:true}));
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it("keeps reconciliation distinct from downloading an original result", async () => {
+    const { failed, result } = cloudFixture(newer.task_id);
+    const row = { ...failed, can_recover: false, next_action: "reconcile", issue: "reconciliation_pending" };
+    const pending = deferred<typeof result>();
+    const api = { history: { get: async () => ({ summary: newer, cloud_tasks: [row] }),
+      recoverDownload: () => pending.promise } } as unknown as OnePixApi;
+    render(<TaskRunPanel api={api} runs={[newer]} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Link saved result" }));
+    expect(screen.getByRole("status", { name: "Work status" }).textContent).toBe("Check original receipt");
+    await act(async () => pending.resolve(result));
+  });
+
+  it("rejects wrong-task history and mismatched download results even when the UI is still showing the same version",async()=>{
+    const {failed,result}=cloudFixture(newer.task_id);
+    const recoverDownload=vi.fn(async()=>({...result,cloud_task_key:"d".repeat(64)}));
+    const api={history:{get:async()=>({summary:newer,cloud_tasks:[failed]}),recoverDownload}} as unknown as OnePixApi;
+    const stale=render(<TaskRunPanel api={api} runs={[older]}/>);
+    await waitFor(()=>expect(screen.getByRole("alert")).toBeTruthy());
+    expect(screen.queryByText(failed.cloud_task_id)).toBeNull();
+    stale.unmount();
+    render(<TaskRunPanel api={api} runs={[newer]}/>);
+    fireEvent.click(await screen.findByRole("button",{name:"Recover download only"}));
+    await screen.findByRole("alert");
+    expect(screen.queryByText(/Saved to this task/)).toBeNull();
+  });
+
   it("shows an accepted cloud number without waiting for the running stage to finish", async () => {
     const run = { ...newer, status:"running" as const };
     const { failed } = cloudFixture(run.task_id);
@@ -141,12 +208,15 @@ describe("TaskRunPanel", () => {
     </LocaleProvider>);
     await screen.findByText(failed.cloud_task_id);
     const button = screen.getByRole("button", { name: "仅恢复下载" });
+    expect(screen.getByRole("status",{name:"工作进度"}).textContent).toContain("可取回");
     fireEvent.click(button);
     fireEvent.click(button);
+    expect(screen.getByRole("status",{name:"工作进度"}).textContent).toContain("下载中");
     expect(recoverDownload).toHaveBeenCalledExactlyOnceWith(input);
     done = true;
     await act(async () => pending.resolve(result));
     await screen.findByText(/已保存为本任务素材，未继续生成/);
+    expect(screen.getByRole("status",{name:"工作进度"}).textContent).toContain("已取回");
     expect(document.querySelector("video")?.getAttribute("src")).toBe(url);
     expect(resume).not.toHaveBeenCalled();
   });

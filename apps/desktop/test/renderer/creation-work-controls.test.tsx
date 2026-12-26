@@ -18,6 +18,35 @@ function completedPolicyDetail(): TaskSessionDetailViewV1 {
   } as unknown as TaskSessionDetailViewV1;
 }
 
+it("compares selected text revisions on demand and navigates to the current shot without submitting an edit", async () => {
+  const detail = completedPolicyDetail();
+  detail.creation_document!.revision = 4;
+  const query = {from_revision:1, to_revision:4};
+  const get = vi.fn().mockResolvedValueOnce({...detail, creation_text_comparison:{
+    ...query, changes:[{kind:"caption", source_id:"shot_1", shot_id:"shot_1", before:"昨日", after:"今日"}],
+  }}).mockRejectedValueOnce(Error("missing_document_snapshot"));
+  const apply = vi.fn();
+  render(<ChineseWork api={{get} as unknown as TaskSessionApi} detail={detail} busy={false} onFeedback={vi.fn()} apply={apply} />);
+  openCreationDetails();
+  fireEvent.click(screen.getByText("对比剧本和字幕"));
+  expect(get).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByLabelText("原版本"), {target:{value:"1"}});
+  fireEvent.click(screen.getByRole("button", {name:"对比版本"}));
+  const source = await screen.findByRole("button", {name:"定位到镜头 1"});
+  expect(get).toHaveBeenCalledWith({schema_version:1,task_session_id:detail.task_session_id,
+    conversation_page_size:1,creation_text_comparison:query});
+  const changes = screen.getByRole("region", {name:"文字改动"});
+  expect(changes.textContent).toContain("昨日");
+  expect(changes.textContent).toContain("今日");
+  fireEvent.click(source);
+  expect(document.activeElement).toBe(document.querySelector(".creation-shots > li"));
+  fireEvent.change(screen.getByLabelText("对比版本号"), {target:{value:"2"}});
+  expect(screen.queryByRole("region", {name:"文字改动"})).toBeNull();
+  fireEvent.click(screen.getByRole("button", {name:"对比版本"}));
+  expect(await screen.findByText("无法读取所选版本，请检查作品权限和版本号后重试。")).toBeTruthy();
+  expect(apply).not.toHaveBeenCalled();
+});
+
 it("keeps the original recovery control available before any shots or artifacts exist", () => {
   const detail = completedPolicyDetail(), document = detail.creation_document!;
   if (document.work_kind !== "video") throw Error("Video fixture required");

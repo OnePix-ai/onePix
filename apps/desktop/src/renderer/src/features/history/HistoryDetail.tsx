@@ -1,5 +1,6 @@
 import { formatHistoryDownloadFailure, formatTaskErrorMessage } from "../tasks/task-failure-format.js";
 import { VideoPlayer } from "../media/VideoPlayer.js";
+import { PreviewImage } from "../media/PreviewImage.js";
 import {
   Archive,
   ArrowLeft,
@@ -351,9 +352,9 @@ function FrameMedia({
     );
   }
   return (
-    <img
+    <PreviewImage
       alt={t("history.framePreview", { number })}
-      loading="lazy"
+      thumbnail expiresAt={media.expires_at}
       onError={onMediaFailure}
       src={media.url}
     />

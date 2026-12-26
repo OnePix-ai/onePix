@@ -5508,6 +5508,24 @@ describe("registerIpcHandlers", () => {
     expect(calls).toEqual([request, start]);
   });
 
+  it("launches a project browser only for an explicit trusted preview and returns no active document", async () => {
+    const h = createHarness();
+    const opens: unknown[] = [];
+    registerIpcHandlers({...h.dependencies, async openProjectBrowser(sender, input, signal) {
+      expect(sender).toBe(h.sender);
+      expect(signal.aborted).toBe(false);
+      opens.push(input);
+    }});
+    const request = {node_id:PROJECT_NODE_ID, scope:{kind:"project",project_id:PROJECT_ID}};
+    const preview = handlerFor(h, ipcChannels.projectFilePreview);
+    await expect(preview(h.event, request)).resolves.toMatchObject({ok:true,value:{kind:"unsupported"}});
+    await expect(preview(h.event, {...request,view:"browser",url:"file:///tmp"})).resolves.toMatchObject({ok:false});
+    await expect(preview({...h.event,senderFrame:{}}, {...request,view:"browser"})).resolves.toMatchObject({ok:false});
+    expect(opens).toEqual([]);
+    await expect(preview(h.event, {...request,view:"browser"})).resolves.toMatchObject({ok:true,value:{kind:"browser",schema_version:1}});
+    expect(opens).toEqual([request]);
+  });
+
   it("binds project file references to the current prepared-task lease", async () => {
     const harness = createHarness();
     registerIpcHandlers(harness.dependencies);

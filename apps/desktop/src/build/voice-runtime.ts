@@ -2,6 +2,7 @@ import { copyFile, mkdir, lstat, readdir, rm, writeFile } from "node:fs/promises
 import { voiceHostFiles } from "../../../../packages/dsh-integration/packaging.mjs";
 import { dirname, join } from "node:path";
 import { build } from "esbuild";
+import { compiledRunner } from "./compiled-runner.js";
 
 /** Keep DSH's verified model lock, worker URL and platform-specific native binding
  * outside ASAR. No microphone model, source tree or installer is bundled. */
@@ -21,6 +22,7 @@ export function voiceRuntimeAssets(repositoryRoot:string, output:string) {
     await build({entryPoints:{host:join(root,"src/voice/host.ts")},
       outdir:join(output,"lib"),platform:"node",format:"esm",bundle:false,target:"node22"});
     await build({entryPoints:{index:join(root,"src/voice/index.ts"),worker:join(dirname(entry),"worker.js")},
+      plugins:[compiledRunner],
       outdir:join(output,"lib"),platform:"node",format:"esm",bundle:true,target:"node22",keepNames:true,minify:true,
       banner:{js:'import { createRequire as voiceRequire } from "node:module"; const require=voiceRequire(import.meta.url);'}});
     for (const [name,file] of [["sherpa-onnx-node",sherpa],[native,binding]] as const) {

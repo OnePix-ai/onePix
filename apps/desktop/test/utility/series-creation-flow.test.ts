@@ -267,7 +267,9 @@ it("projects retained versions of just the same episode under the same series ta
       });
       await entry.admissions.save({...original, identity_digest: await productionValueDigest(creationAdmissionIdentity(original))});
       expect(await metadata.save({...record, display_title, task_session_id: identity.task_session_id, run_task_ids: [identity.task_id]}, null)).toBe(true);
-      return {...identity, node_id};
+      runs.set(identity.task_id, {...runs.get(parent.task_id)!, task_id:identity.task_id, pipeline_id:"short-drama",
+        origin:{kind:"creation", task_session_id:identity.task_session_id, operation_id:identity.operation_id}});
+      return {...identity, node_id, work_id};
     };
     const firstRoot = await series("a", parentSessionId, "series_A");
     const secondRoot = await series("b", parentSessionId, "series_A");
@@ -282,6 +284,7 @@ it("projects retained versions of just the same episode under the same series ta
     await episode(otherParent, "E1");
     await episode(secondRoot, "E2");
     const service = new CreationTaskSessionService({entry, metadata, clock,
+      projectExists: async key => key === project_id,
       planner: {approve: unexpected, cancel: unexpected, get: unexpected, plan: unexpected, recoverGenerate: unexpected, reject: unexpected},
     });
 
@@ -308,13 +311,42 @@ it("projects retained versions of just the same episode under the same series ta
     const read = (task_session_id: string) => service.get({schema_version: 1, task_session_id});
     for (const current of [first, second]) {
       expect(await read(current.task_session_id)).toMatchObject({
+        parent_task_session_id: parentSessionId,
         series_episode_versions: [{task_session_id: first.task_session_id}, {task_session_id: second.task_session_id}],
         runs: [{task_id: current.task_id, ordinal: 1, selected: true}],
       });
     }
+    const parent = (await metadata.get(parentSessionId))!;
+    const archive = {schema_version:1 as const, task_session_id:parentSessionId, archived:true,
+      expected_revision:0, idempotency_key:`task_session_operation_${"a".repeat(26)}`};
+    const finished = runs.get(first.task_id)!;
+    runs.set(first.task_id, {...finished, status:"running"});
+    await expect(service.update(archive)).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+    expect(await metadata.get(parentSessionId)).toEqual(parent);
+    runs.set(first.task_id, finished);
+    const { FileSeriesConversationQueue } = await import("@onepix/persistence");
+    const input = {kind:"send" as const, request:{schema_version:1 as const, task_session_id:second.task_session_id,
+      expected_revision:0, idempotency_key:`task_session_operation_${"z".repeat(26)}`, message:"Check this episode"}};
+    const queue = new FileSeriesConversationQueue(root, () => input);
+    const pending = await queue.put({schema_version:1, family_id:parentSessionId, operation_id:input.request.idempotency_key,
+      created_at:at, work_id:second.work_id, request:input, status:"queued"});
+    await expect(service.update(archive)).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+    expect(await queue.save(pending,{...pending, status:"cancelled"})).toBe(true);
+    const shotRequest = {schema_version:1 as const,task_session_id:second.task_session_id,creation_shots:{project_id}};
+    expect((await service.get(shotRequest)).creation_shots).toBeDefined();
+    expect((await service.update(archive)).archived_at).toBeDefined();
+    await expect(service.get(shotRequest)).rejects.toThrow();
+    await expect(service.send(input.request)).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+    expect((await service.list({schema_version:1, project_id, search:"只匹配早期标题"})).items).toEqual([]);
+    expect((await service.list({schema_version:1, project_id, archived:true})).items.map(item => item.task_session_id)).toEqual([parentSessionId]);
+    expect((await service.list({schema_version:1, project_id})).items).toHaveLength(2);
+    expect((await service.update({...archive, archived:false, expected_revision:1,
+      idempotency_key:`task_session_operation_${"b".repeat(26)}`})).archived_at).toBeUndefined();
+    expect((await service.get(shotRequest)).creation_shots).toBeDefined();
+    expect((await service.list({schema_version:1, project_id})).items).toHaveLength(items.length);
     expect(await metadata.remove(first.task_session_id, 0)).toBe(true);
     expect(await read(second.task_session_id)).toMatchObject({series_episode_versions: [{task_session_id: second.task_session_id}]});
-    expect(await metadata.remove(parentSessionId, 0)).toBe(true);
+    expect(await metadata.remove(parentSessionId, 2)).toBe(true);
     expect(await read(second.task_session_id)).toMatchObject({series_episode_versions: []});
   } finally {
     await rm(root, {recursive: true, force: true});

@@ -6,7 +6,7 @@ import { SessionId } from "@deepseek-ai/dsh-session";
 import { registerHostServices } from "./host-services.js";
 import { ProductionModel, ProductionReviewError, type ProductionConversation } from "./production-model.js";
 
-export { searchSessions, markedUserMessages, type HistorySession } from "./session-search.js";
+export { searchSessions, markedUserMessages, sessionTextLocator, type HistorySession } from "./session-search.js";
 export { searchWeb, fetchWeb } from "./web.js";
 export { discoverSkills, type SkillDiscoveryEntry } from "./skills.js";
 export { runIndependentWork } from "./independent-work.js";

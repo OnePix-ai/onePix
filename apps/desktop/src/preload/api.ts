@@ -13,7 +13,6 @@ import {
   providerVoiceCatalogResultSchema,
   type ProviderVoiceCatalogResult,
   type ProjectFilePageV1,
-  type ProjectFilePreviewV1,
   type ProjectFolderSelectionV1,
   type RendererProjectSummaryV1,
   type TaskWorkspaceSelectionV1,
@@ -145,7 +144,8 @@ export interface OnePixApi {
     previewFile(
       scope: WorkspaceFileScopeV1,
       nodeId: string,
-    ): Promise<ProjectFilePreviewV1>;
+      view?: IpcRequest<typeof ipcChannels.projectFilePreview>["view"],
+    ): Promise<IpcSuccessValue<typeof ipcChannels.projectFilePreview>>;
     referenceFile(
       scope: WorkspaceFileScopeV1,
       nodeId: string,
@@ -845,8 +845,13 @@ export function createOnePixApi(port: IpcRendererPort): OnePixApi {
         if (value.kind !== "scopes") throw Error("material_scopes_invalid");
         return value.project_ids;
       },
-      previewFile: (scope: WorkspaceFileScopeV1, nodeId: string) =>
-        invoke(ipcChannels.projectFilePreview, { node_id: nodeId, scope }),
+      previewFile: (
+        scope: WorkspaceFileScopeV1,
+        nodeId: string,
+        view?: IpcRequest<typeof ipcChannels.projectFilePreview>["view"],
+      ) => invoke(ipcChannels.projectFilePreview, {
+        node_id: nodeId, scope, ...(view === undefined ? {} : { view }),
+      }),
       referenceFile: (
         scope: WorkspaceFileScopeV1,
         nodeId: string,

@@ -49,6 +49,33 @@ class FakePort implements IpcRendererPort {
 }
 
 describe("closed task session Preload API", () => {
+  it("carries only validated history projections and never accepts caller-supplied text as a reference", async () => {
+    const port = new FakePort();
+    const api = createTaskSessionApi(port);
+    const request = { schema_version: 1 as const, task_session_id: taskSessionId };
+    const history = { mode: "outline" as const, page_size: 1 };
+    const cursor = { task_session_id: taskSessionId, sequence: 42 };
+    const reference = { ...cursor, sha256: "a".repeat(64) };
+    const hit = { ...reference, role: "user", excerpt: "窗台", display_title: "第一集", archived: false, turn: 5 };
+    const value = { ...detail, history: { items: [hit], next_cursor: cursor } };
+    port.nextResponse = { ok: true, value };
+    await expect(api.get({ ...request, history })).resolves.toEqual(value);
+    expect(port.invocations).toEqual([{ channel: taskSessionIpcChannels.get, request: { ...request, history } }]);
+    const message = { ...request, expected_revision: 2, idempotency_key: "task_session_operation_" + "b".repeat(26), message: "继续" };
+    port.nextResponse = { ok: true, value: detail };
+    await expect(api.send({ ...message, history_references: [reference] })).resolves.toEqual(detail);
+    await expect(api.send({ ...message, history_references: [hit] })).rejects.toMatchObject({ code: "invalid_request" });
+    port.nextResponse = { ok: true, value: { ...detail, history: { items: [{ ...hit, tool_input: "private" }] } } };
+    await expect(api.get({ ...request, history })).rejects.toMatchObject({ code: "invalid_response" });
+    const conversation = (credit:unknown) => ({...detail, conversation:[{...request,sequence:0,
+      event_id:"task_session_event_"+"a".repeat(26),timestamp:detail.created_at,
+      payload:{type:"user.message",message:"继续",history_quotes:[credit]}}]});
+    const {excerpt:_excerpt,...credit}=hit;
+    port.nextResponse={ok:true,value:conversation(credit)};
+    await expect(api.get(request)).resolves.toEqual(conversation(credit));
+    port.nextResponse={ok:true,value:conversation(hit)};
+    await expect(api.get(request)).rejects.toMatchObject({code:"invalid_response"});
+  });
   it("preserves safe async error fields across the isolated-world clone boundary", async () => {
     const api = createTaskSessionApi(new FakePort());
     const failure = await api.get({ schema_version: 1, task_session_id: "invalid" } as never)

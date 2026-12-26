@@ -7,7 +7,7 @@ import { assetPreparationDocumentSchema, seriesCreationDocumentSchema, videoCrea
 import { sourcePage } from "../../../../packages/agent-contracts/test/creation-source-fixture.js";
 import { creationFixture } from "../../../../packages/application/test/creation-fixture.js";
 import { creationAdmissionAuthorization, creationAdmissionIdentity, creationAdmissionSchema, creationAppliedResourceProof, creationIntentGrantSchema, creationJournalEventSchema } from "@onepix/agent-contracts";
-import { AgentCommandRegistry, CreationRunner } from "@onepix/agent-execution";
+import { AgentCommandRegistry, CreationRunner, runAgentCli } from "@onepix/agent-execution";
 import { canonicalCreationValue, createAssetBasedInput, createStandardInput, CreationOperationService } from "@onepix/application";
 import { catalogFixture } from "../../../../packages/agent-contracts/test/creation-catalog-fixture.js";
 import { createHash } from "node:crypto";
@@ -287,6 +287,35 @@ async function desktopFixture() {
     service
   };
 }
+it("verifies a first-turn history citation before creation and replays the same committed message after restart", async () => {
+  const f = await desktopFixture(), service = f.service();
+  const request = (letter: string, initial_message: string) => ({
+    schema_version: 1 as const, task_session_id: "task_session_" + letter.repeat(26),
+    idempotency_key: "task_session_operation_" + letter.repeat(26), initial_message,
+    display_title: "Episode " + letter, output_policy: "global" as const,
+  });
+  const first = request("a", "停顿".repeat(1200) + "窗台边转身。");
+  const second = request("b", "沿用这段表演。");
+  await service.createAgent(first);
+  const lookup = await f.service().list({ schema_version: 1, project_id: null,
+    history: { mode: "search", scope: "project", query: "窗台" } });
+  const {task_session_id, sequence, sha256, offset} = lookup.history!.items[0]!;
+  expect(task_session_id).toBe(first.task_session_id);
+  expect(offset).toBeGreaterThan(0);
+  const ref = {task_session_id, sequence, sha256, offset};
+  await expect(service.createAgent({ ...second, history_references: [{ ...ref, sha256: "a".repeat(64) }] })).rejects.toThrow();
+  expect(await f.metadata.get(second.task_session_id)).toBeUndefined();
+  const submission = { ...second, history_references: [ref] };
+  await service.createAgent(submission);
+  await f.service().createAgent(submission);
+  await expect(service.createAgent(second)).rejects.toThrow("initialization_identity_conflict");
+  const detail = await f.service().get({ schema_version: 1, task_session_id: second.task_session_id, conversation_latest: true });
+  expect(detail.conversation.filter(item => item.payload.type === "user.message")).toMatchObject([{
+    payload: { message: second.initial_message, history_quotes: [{ ...ref, display_title:first.display_title, turn:1 }] },
+  }]);
+  expect(JSON.stringify(detail.conversation)).not.toContain("窗台");
+  expect(f.starts).toEqual([]);
+});
 it.each((["agent", "manual"] as const).flatMap(kind => [
   {kind, label:"global task", output_policy:"global" as const, scope:"global" as const, project_id:undefined},
   {kind, label:"project task with project output", output_policy:"project" as const, scope:"project" as const, project_id:`project_${"p".repeat(26)}`},
@@ -355,6 +384,65 @@ it("preserves authored manual continuity and exact source pins on initialization
  const retained=await entry.sessions.get(id);await service.createManual(request);
  expect(await entry.sessions.get(id)).toEqual(retained);expect(await entry.initializations.get(id)).toEqual(initial);expect(f.starts).toEqual([]);
 });
+it("compares committed script and subtitle revisions identically in work review and CLI inspect without changing the work", async () => {
+  const f = await desktopFixture(), id = `task_session_${"d".repeat(26)}`;
+  const project_id = `project_${"p".repeat(26)}`;
+  const open = () => new adapter.CreationTaskSessionService({...f.service().dependencies, projectExists:async key => key === project_id});
+  const service = open();
+  const base = {schema_version: 1 as const, task_session_id: id};
+  await service.createAgent({...base, project_id, idempotency_key: `task_session_operation_${"d".repeat(26)}`,
+    display_title: "Script revisions", output_policy: "global"});
+  for (const [revision, caption] of [[1, "Yesterday"], [2, "Today"], [3, "Tomorrow"]] as const) {
+    const current = (await f.entry.sessions.get(id))!;
+    const doc = creationFixture();
+    doc.shots[0]!.caption = caption;
+    doc.shots[0]!.intent = revision === 1 ? "Window" : "Door";
+    doc.artifacts.push(...current.document.artifacts.filter(row => row.kind === "text"),
+      {kind:"text", id:"draft", revision, dependencies:[], digest:"a".repeat(64), content:"Scene\n" + caption});
+    await f.entry.sessions.reviseDocument({task_session_id:id, operation_id:"rewrite_" + revision,
+      expected_revision:current.revision, document:{...doc, id:current.document.id, revision}});
+  }
+  const saved = await f.entry.sessions.get(id);
+  const shots = {...base,creation_shots:{project_id}};
+  expect(await service.get(shots)).toMatchObject({conversation:[],runs:[], creation_shots:{
+    document_revision:3,items:[{shot_id:"shot_1",intent:"Door"},{shot_id:"shot_2",intent:"A scene"},{shot_id:"shot_3",intent:"A scene"}],
+  }});
+  await expect(service.get({...base,creation_shots:{project_id:null}})).rejects.toThrow();
+  const query = {...base, creation_text_comparison:{from_revision:1, to_revision:2}};
+  const response = await service.get(query);
+  expect(response).toMatchObject({conversation:[], runs:[]});
+  expect(response.creation_document).toBeUndefined();
+  const comparison = response.creation_text_comparison;
+  expect(comparison).toMatchObject({...query.creation_text_comparison, changes:expect.arrayContaining([
+    {kind:"script", source_id:"draft", before:"Scene\nYesterday", after:"Scene\nToday"},
+    {kind:"intent", source_id:"shot_1", shot_id:"shot_1", before:"Window", after:"Door"},
+    {kind:"caption", source_id:"shot_1", shot_id:"shot_1", before:"Yesterday", after:"Today"},
+  ])});
+  expect(comparison?.changes).toHaveLength(3);
+  expect((await service.get(base)).creation_text_comparison).toBeUndefined();
+  const lines: string[] = [];
+  const cli = (input:unknown) => runAgentCli(["inspect","input.json"], {
+    async readText(){return JSON.stringify(input);}, stdout(line){lines.push(line);}, stderr(){},
+  }, {async execute(request){
+    if (request.command !== "inspect" || !("task_session_id" in request.input)) throw Error("unexpected command");
+    return {status:"ready", value:await open().get(request.input)};
+  }});
+  expect(await cli(query)).toBe(0);
+  expect(JSON.parse(lines[0]!).value.creation_text_comparison).toEqual(comparison);
+  expect(await cli(shots)).toBe(0);
+  expect(JSON.parse(lines[1]!).value.creation_shots).toEqual((await service.get(shots)).creation_shots);
+  expect(await cli({...query,creation_shots:shots.creation_shots})).toBe(2);
+  expect(await cli({...base,creation_text_comparison:{from_revision:1,to_revision:1}})).toBe(2);
+  expect(await cli({...base,creation_text_comparison:{...query.creation_text_comparison,task_session_id:id}})).toBe(2);
+  await expect(service.get({...base,creation_text_comparison:{from_revision:0,to_revision:4}})).rejects.toThrow();
+  const denied = new adapter.CreationTaskSessionService({...service.dependencies, projectExists: async () => false});
+  await expect(denied.get(query)).rejects.toThrow();
+  await expect(f.service().get(query)).rejects.toThrow();
+  await deleteAgentRecord(f.root, "creation-documents-v2", `${id}:1`);
+  await expect(service.get(query)).rejects.toThrow();
+  expect(await f.entry.sessions.get(id)).toEqual(saved);
+  expect(f.starts).toEqual([]);
+});
 it("projects a detail page from one authenticated journal visit without replaying it for derived fields", async () => {
  const f=await desktopFixture(),service=f.service(),entry=service.dependencies.entry,id=`task_session_${"j".repeat(26)}`;
  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:`task_session_operation_${"j".repeat(26)}`,display_title:"Saved conversation",output_policy:"global"});
@@ -400,13 +488,24 @@ it("reads and paginates the creator conversation after internal application rece
   const rows = payloads.map((payload,sequence)=>creationJournalEventSchema.parse({schema_version:2,task_session_id:id,event_id:`receipt-event:${sequence}`,sequence,timestamp:f.now,document_revision:0,stage:"brief",payload}));
   for(const row of rows) await entry.journal.append(row,row.sequence === 0 ? null : row.sequence);
   const complete = await service.get({schema_version:1,task_session_id:id});
-  expect(complete.conversation.map(event=>event.sequence)).toEqual([0,1,2,4,6,7]);
+  // The model completion closes the matching trace request. The internal receipt at 5 stays hidden.
+  expect(complete.conversation.map(event=>event.sequence)).toEqual([0,1,2,3,4,6,7]);
+  expect(complete.conversation[3]).toMatchObject({
+    creation:{request_event_id:"receipt-event:2"},
+    payload:{type:"creation.stage",label:"Model response received",status:"completed"},
+  });
+  const recent = await service.get({schema_version:1,task_session_id:id,conversation_latest:true,conversation_page_size:3});
+  expect(recent.conversation.map(event=>event.sequence)).toEqual([4,6,7]);
+  expect(recent.conversation_previous_cursor).toBe(4);
+  const older = await service.get({schema_version:1,task_session_id:id,conversation_before_sequence:4,conversation_page_size:100});
+  expect(older.conversation_previous_cursor).toBeUndefined();
+  expect([...older.conversation,...recent.conversation]).toEqual(complete.conversation);
   expect(complete.conversation.at(-1)?.payload).toMatchObject({type:"assistant.reply",message:"Brief ready for review"});
   const first = await service.get({schema_version:1,task_session_id:id,conversation_page_size:1});
   expect(first.conversation.map(event=>event.sequence)).toEqual([0]);
   expect(first.conversation_next_cursor).toBe(0);
   const next = await service.get({schema_version:1,task_session_id:id,conversation_page_size:100,conversation_after_sequence:first.conversation_next_cursor});
-  expect(next.conversation.map(event=>event.sequence)).toEqual([1,2,4,6,7]);
+  expect(next.conversation.map(event=>event.sequence)).toEqual([1,2,3,4,6,7]);
   expect(next.conversation_next_cursor).toBeUndefined();
 });
 it("projects consecutive background Agent replies without media as distinct sidebar results", async () => {
@@ -439,11 +538,23 @@ it("projects consecutive background Agent replies without media as distinct side
   }
   await append({type: "continuation.start", ...run, model_call_limit: 2, tool_call_limit: 1});
   await expectTurn("active", 1);
+  const archive = {schema_version: 1 as const, task_session_id:id, archived:true, expected_revision:0,
+    idempotency_key: `task_session_operation_${"j".repeat(26)}`};
+  await expect(service.update(archive)).rejects.toThrow();
   const request = await append({type: "model.request", ...run, resource_catalog: catalogFixture(0), applied_resources: []});
   const decision = await append({type: "model.decision", ...run, request_event_id: request, decision: {schema_version: 2, type: "reply", assistant_message: "Ready", rolling_summary: "Ready"}});
   await append({type: "assistant.response", ...run, decision_event_id: decision, text: "Ready", verified_previews: []});
   await append({type: "continuation.yield", ...run, reason: "reply"});
   await expectTurn("yielded", 5);
+  const reply = await service.get({schema_version:1, task_session_id:id});
+  const hidden = await service.update({...archive, expected_revision:reply.revision});
+  expect(hidden.archived_at).toBeDefined();
+  await expect(service.send({schema_version:1, task_session_id:id, expected_revision:hidden.revision,
+    idempotency_key:`task_session_operation_${"z".repeat(26)}`, message:"Do not start hidden work"}))
+    .rejects.toMatchObject({code:"REVISION_CONFLICT"});
+  const restored = await f.service().update({...archive, archived:false, expected_revision:hidden.revision,
+    idempotency_key:`task_session_operation_${"k".repeat(26)}`});
+  expect(restored.conversation).toEqual(reply.conversation);
   await append({type: "user.message", text: "Continue"});
   await expectTurn("yielded", 5);
   await append({type: "continuation.resume", ...run, reason: "continue"});
@@ -1352,6 +1463,43 @@ it.each(["policy","revision-conflict","request-cancelled"] as const)("waits for 
  else if(mode==="revision-conflict"){expect(failure).toMatchObject({code:"REVISION_CONFLICT"});expect(after.session.execution_policy).toMatchObject({mode:"interactive",auto_advance_through:"script"});}
  else{expect(failure).toMatchObject({message:"policy request cancelled"});expect(after.session.execution_policy).toEqual(before.session.execution_policy);}
  expect(f.starts).toEqual([taskId]);
+});
+
+it("archives a completed task across restarts and restores its original project, run and journal", async () => {
+  const f = await desktopFixture(), service = f.service();
+  const id = `task_session_${"j".repeat(26)}` as const, task = "task_original_movie";
+  const project_id = `project_${"p".repeat(26)}` as const;
+  const row = {schema_version: 1 as const, task_session_id: id};
+  const request = {...row, expected_revision: 0, idempotency_key: `task_session_operation_${"x".repeat(26)}`, archived: true};
+  await f.metadata.save({...row, kind:"manual", phase:"draft", revision:0, created_at:f.now, updated_at:f.now,
+    project_id, display_title:"木木 第一集", output_policy:"project", agent_session_ids:[], run_task_ids:[task],
+    manual_draft:defaultTaskCreationDraft("script")},null);
+  const run = {schema_version: 1 as const, task_id: task, pipeline_id: "standard", pipeline_version: "1.0.0",
+    provider_invocation_scope:"direct" as const, created_at:f.now, updated_at:f.now};
+  const list = {schema_version: 1 as const, project_id, search:"木木"};
+  for (const status of ["pending", "running", "awaiting_review"] as const) {
+    f.runs.set(task, {...run, status});
+    expect((await service.list(list)).items[0]?.can_archive).not.toBe(true);
+    await expect(service.update(request)).rejects.toMatchObject({code:"EXECUTION_BUSY"});
+  }
+  f.runs.set(task, {...run, status:"completed"});
+  const before = await f.metadata.get(id);
+  const record = vi.spyOn(service.dependencies.entry.controller, "recordIntent");
+  expect((await service.list(list)).items[0]?.can_archive).toBe(true);
+  const result = await service.update(request);
+  expect(result).toMatchObject({archived_at:new Date(f.now).toISOString(), revision:1, task_session_id:id});
+  expect(record).not.toHaveBeenCalled();
+  const reopened = f.service();
+  expect((await reopened.list(list)).items).toEqual([]);
+  expect((await reopened.list({...list, archived:true})).items).toMatchObject([{task_session_id:id, archived_at:result.archived_at}]);
+  expect((await reopened.list({schema_version:1, project_id:null, archived:true})).items).toEqual([]);
+  expect((await reopened.update(request)).revision).toBe(1);
+  const restore = {...request, archived:false, idempotency_key:`task_session_operation_${"y".repeat(26)}`};
+  await expect(reopened.update(restore)).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+  expect((await reopened.update({...restore, expected_revision:1})).archived_at).toBeUndefined();
+  expect(await f.metadata.get(id)).toEqual({...before, revision:2});
+  expect((await f.service().list(list)).items).toMatchObject([{task_session_id:id, latest_run:{task_id:task, status:"completed"}}]);
+  expect(f.starts).toEqual([]);
 });
 
 it("projects the original live Batch activity into a cancellable session and reads its terminal JSON after restart", async () => {
@@ -5303,4 +5451,27 @@ it("lets an incompatible unapproved plan be revised through normal conversation 
  expect(corrected.phase).toBe("conversing");expect((await f.metadata.get(id))!.current_agent_session_id).toBeUndefined();expect(await f.entry.planning.getBinding(oldId)).toEqual(history);
  const next=await generateInFixture(service,f.metadata,{schema_version:1,task_session_id:id,expected_revision:corrected.revision,idempotency_key:`task_session_operation_${"d".repeat(26)}`});
  expect(next.plan?.bundle_digest).toBe("2".repeat(64));expect((await f.metadata.get(id))!.agent_session_ids).toContain(oldId);expect(calls).toBe(2);expect(f.starts).toEqual([]);
+});
+
+it("checks the original conversation source before sending, without turning it into user instructions", async () => {
+  const f = await desktopFixture(), service = f.service(), entry = service.dependencies.entry;
+  const id = "task_session_" + "h".repeat(26);
+  await service.createAgent({schema_version:1,task_session_id:id,idempotency_key:"task_session_operation_"+"h".repeat(26),display_title:"Earlier work",output_policy:"global"});
+  const excerpt = "Generate a second film";
+  await entry.controller.send({task_session_id:id,event_id:"original:decision",text:excerpt});
+  const detail = await service.get({schema_version:1,task_session_id:id, history:{mode:"outline"}});
+  const item = detail.history!.items[0]!;
+  const ref = {task_session_id:id,sequence:item.sequence,sha256:item.sha256};
+  const request = {schema_version:1 as const,task_session_id:id,expected_revision:detail.revision,
+    idempotency_key:"task_session_operation_"+"q".repeat(26),message:"Summarize the earlier decision",history_references:[ref]};
+  const send = vi.spyOn(entry.controller,"send");
+  await expect(service.send({...request,history_references:[{...ref,sha256:"0".repeat(64)}]})).rejects.toMatchObject({code:"REVISION_CONFLICT"});
+  await expect(service.send({...request,conversation_only:true})).rejects.toThrow();
+  expect(send).not.toHaveBeenCalled();
+  vi.spyOn(entry.controller,"continue").mockResolvedValue({status:"yielded",reason:"reply"});
+  const accepted = await service.send(request);
+  expect(send).toHaveBeenCalledWith(expect.objectContaining({text:request.message,history_quotes:[expect.objectContaining({...ref,excerpt})]}));
+  expect(accepted.conversation.at(-1)?.payload).toMatchObject({type:"user.message",message:request.message,history_quotes:[expect.objectContaining(ref)]});
+  expect(accepted.conversation.at(-1)?.payload).not.toHaveProperty("history_quotes.0.excerpt");
+  expect(f.starts).toEqual([]);
 });

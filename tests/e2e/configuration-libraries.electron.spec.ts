@@ -51,7 +51,7 @@ test("current shared sources appear on the three existing pages and protected cl
           await expect(assetType).toHaveValue("preset");
           expect(protectedSource.style_type).toBe("preset");
         }
-        const select = kind === "style" ? page.locator(".render-style-table tbody tr") : page.locator(".library-row-select");
+        const select = page.locator(kind === "style" ? ".render-style-table tbody tr" : ".skill-table tbody tr");
         await select.filter({ hasText: protectedSource.name }).first().click();
         const openDetail = page.getByRole("button", { name: kind === "style" ? "Open assets" : "Open skill", exact: true });
         if (await openDetail.isVisible()) await openDetail.click();
@@ -64,7 +64,7 @@ test("current shared sources appear on the three existing pages and protected cl
         expect(clone.system_protected).toBe(false);
         expect(clone.allowed_operations).toContain("update");
         expect((await list(page, kind)).find(record => record.ref.id === protectedSource.ref.id)?.ref).toEqual(protectedSource.ref);
-        // Clone preserves the source name; the existing origin badge identifies the custom row.
+        // The clone shares its source's name. Its origin is a separate cell in the same row.
         const customRow = select.filter({ hasText: clone.name }).filter({ hasText: "Human added" });
         await expect(customRow).toHaveCount(1);
         await customRow.click();

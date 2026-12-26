@@ -993,9 +993,11 @@ export class CreationRunner {
                 return {role:"assistant",text:payload.text,previews:payload.verified_previews};
               }
               if (payload.type !== "user.message" && payload.type !== "control.notice") throw Error("creation_message_projection_mismatch");
-              const currentImages = hasCurrentUserContext && event.event_id === latestUser?.event_id &&
-                payload.type === "user.message" ? payload.images : undefined;
-              return {role:"user",text:payload.text,previews:[],...(currentImages?.length?{images:currentImages}:{})};
+              const current = hasCurrentUserContext && event.event_id === latestUser?.event_id &&
+                payload.type === "user.message" ? payload : undefined;
+              return {role:"user",text:payload.text,previews:[],
+                ...(current?.history_quotes ? {history_quotes:current.history_quotes} : {}),
+                ...(current?.images?.length?{images:current.images}:{})};
             });
           const messages = messagesWith([]);
           // Seed evicted exact reads first; ordinary events then restore their real order.

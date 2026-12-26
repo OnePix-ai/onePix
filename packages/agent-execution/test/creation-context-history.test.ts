@@ -13,6 +13,16 @@ it('reuses a durable checkpoint for restricted stage feedback and keeps all subs
  expect(projected.context_checkpoint?.summary.requirements).toEqual(['Keep blue coat']);
  expect(projected.messages.map(message=>message.text)).toEqual(['Note 13','Note 14','Note 15','Note 16','Note 17','Note 18','Note 19','Note 20','Final correction']);
 });
+it('only projects quotes for the explicitly bound feedback event',()=>{
+ const s=fixture();
+ const quote={task_session_id:task,sequence:0,sha256:'a'.repeat(64),display_title:'First',role:'user',excerpt:'Private reference',turn:1,archived:false};
+ s.add({type:'user.message',text:'Older',history_quotes:[quote]});
+ const latest=s.add({type:'user.message',text:'New',history_quotes:[{...quote,excerpt:'Current reference'}]});
+ const {messages}=projectCreationContextHistory(s.events,latest.sequence);
+ expect(messages[0]).not.toHaveProperty('history_quotes');
+ expect(messages[1]?.history_quotes).toEqual([{...quote,excerpt:'Current reference'}]);
+ expect(projectCreationContextHistory(s.events).messages.every(row=>!row.history_quotes)).toBe(true);
+});
 it('requires compaction rather than silently losing older user requirements',()=>{
  const s=fixture();for(let n=0;n<65;n++)s.add({type:'user.message',text:`Requirement ${n}`});
  expect(()=>projectCreationContextHistory(s.events)).toThrow('context_compaction_required');

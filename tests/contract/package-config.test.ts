@@ -25,6 +25,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { createPackage } from "@electron/asar";
 import { build as buildBundle } from "esbuild";
+import { compiledRunner } from "../../apps/desktop/src/build/compiled-runner.js";
 import { hostPackageMetadata } from "../../packages/dsh-integration/packaging.mjs";
 import { parse } from "yaml";
 import { describe, expect, it } from "vitest";
@@ -1457,7 +1458,8 @@ describe("desktop package configuration", () => {
       {
         from: "../../skills/onepix-cli-dev",
         to: "cli-skill",
-        filter: ["SKILL.md", "scripts/onepix.mjs", "references/requests.md"],
+        filter: ["SKILL.md", "scripts/onepix.mjs", "references/requests.md",
+          "references/task-history.md", "references/creation-text-comparison.md", "references/preview-inspection.md"],
       },
       {
         from: "../../resources/compiled-skills",
@@ -2936,6 +2938,7 @@ ${cleanupScript}
           metafile: true,
           // Exercise inert prose independently of prompts in any particular upstream release.
           footer: { js: 'export const fixtureGuidance = "Avoid using Python scripts. Prefer Python (stdlib only).";' },
+          plugins: [compiledRunner],
           external: ["node:*"],
           format: "esm",
           logLevel: "silent",

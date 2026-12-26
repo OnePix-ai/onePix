@@ -6,6 +6,7 @@ import type { OnePixApi } from "../../../../preload/api.js";
 import { useI18n } from "../../localization/LocaleProvider.js";
 import { useWorkspaceClient } from "../../workspace-client.js";
 import { DetailDialog } from "./ConversationDetails.js";
+import { TraceReceipt } from "./TraceReceipt.js";
 import { creationStageLabels } from "./CreationStageCard.js";
 import { reportFacts, reportTitle } from "./CollaborationCard.js";
 import type { TaskConversationTurn } from "./task-conversation-turns.js";
@@ -281,7 +282,7 @@ function Inspector({row,related,select}:{row:Row;related:Row[];select:(row:Row)=
       {related.map(other=><button key={other.event.event_id} type="button" onClick={()=>select(other)}>
         #{other.event.sequence} · {other.title} · {other.time}</button>)}
     </div>}
-    <details><summary>{t("conversation.trace.raw")}</summary><pre>{JSON.stringify(event,null,2)}</pre></details>
+    <TraceReceipt key={event.event_id} event={event}/>
   </section>;
 }
 

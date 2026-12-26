@@ -408,6 +408,7 @@ export async function loadCompleteTaskSession(
   };
   for (let attempt = 0; attempt < 3; attempt += 1) {
     const first = await read({
+      conversation_latest: true,
       conversation_page_size: 100,
       schema_version: 1,
       task_session_id: taskSessionId,

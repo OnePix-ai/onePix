@@ -175,6 +175,21 @@ export function currentTaskComposition(value?: TaskAgentCompositionV1): CurrentT
 export const taskSessionIdSchema = z.string()
   .regex(/^task_session_[a-z0-9]{26}$/u);
 
+export const taskHistoryQuoteSchema = z.strictObject({
+  task_session_id: taskSessionIdSchema,
+  sequence: z.number().int().safe().nonnegative(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/u),
+  offset: z.number().int().safe().nonnegative().optional(),
+  display_title: taskDisplayTitleSchema,
+  role: z.enum(["user", "assistant"]),
+  excerpt: z.string().min(1).max(2000),
+  turn: z.number().int().safe().nonnegative(),
+  archived: z.boolean(),
+});
+export const taskHistoryQuotesSchema = z.array(taskHistoryQuoteSchema).min(1).max(4);
+const taskHistoryCreditsSchema = z.array(taskHistoryQuoteSchema.omit({ excerpt:true })).min(1).max(4);
+export type TaskHistoryQuote = z.infer<typeof taskHistoryQuoteSchema>;
+
 export const taskSessionEventIdSchema = z.string()
   .regex(/^task_session_event_[a-z0-9]{26}$/u);
 
@@ -220,6 +235,8 @@ export const taskSessionRecoveryMessageSchema = z.object({
 }).strict();
 
 const taskSessionBaseSchema = z.object({
+  // Visibility metadata only. The original task, run links and journal stay in place.
+  archived_at: isoDateTimeSchema.optional(),
   agent_composition: taskAgentCompositionSchema.optional(),
   // Internal evidence committed atomically with the metadata CAS, never request input.
   creation_intent_activation: z.object({
@@ -333,7 +350,7 @@ const taskConversationPayloadSchema = z.discriminatedUnion("type", [
   z.object({
     message: conversationTextSchema,
     type: z.literal("user.message"),
-    images: taskMessageImagesSchema.optional(),
+    history_quotes: taskHistoryCreditsSchema.optional(), images: taskMessageImagesSchema.optional(),
   }).strict(),
   z.object({
     decision: z.enum(["continue", "plan"]),

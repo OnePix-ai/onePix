@@ -81,6 +81,19 @@ describe("TaskSessionUtilityClient", () => {
     await expect(pending).resolves.toEqual(detail);
     expect(client.hasPendingRequests()).toBe(false);
 
+    const history = { mode: "outline" as const, page_size: 1 };
+    const lookup = client.get({ schema_version: 1, task_session_id: taskSessionId, history });
+    const query = supervisor.commands.at(-1)!;
+    expect(query).toMatchObject({ type: "task-session.get", request: { history } });
+    const page = { ...detail, history: { items: [{ task_session_id: taskSessionId, sequence: 1,
+      sha256: "b".repeat(64), role: "user", turn: 1, archived: false, excerpt: "第一幕", display_title: "兔子短片" }] } };
+    supervisor.emit(utilityEventSchema.parse({
+      detail: page, request_id: query.request_id, schema_version: 1,
+      timestamp: "2026-09-02T00:00:00.000Z", type: "task-session.detail",
+    }));
+    await expect(lookup).resolves.toEqual(page);
+    expect(received).toEqual([]);
+
     const event = taskSessionSubscriptionEventSchema.parse({
       detail,
       schema_version: 1,

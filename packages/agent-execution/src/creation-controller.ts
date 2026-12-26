@@ -543,6 +543,7 @@ export class CreationController {
     task_session_id: TaskSessionId;
     event_id: string;
     text: string;
+    history_quotes?: readonly import("@onepix/domain").TaskHistoryQuote[];
     images?: readonly import("@onepix/domain").TaskMessageImage[];
   }) {
     let previous: import("@onepix/agent-contracts").CreationJournalEventV2 | undefined;
@@ -558,7 +559,7 @@ export class CreationController {
       cursor = page.next_cursor;
     } while (cursor !== undefined);
     const state = await this.state(input.task_session_id);
-    if (previous && (previous.payload.type !== "user.message" || previous.payload.text !== input.text || canonicalCreationValue(previous.payload.images ?? []) !== canonicalCreationValue(input.images ?? []))) throw Error("journal_id_conflict");
+    if (previous && (previous.payload.type !== "user.message" || previous.payload.text !== input.text || canonicalCreationValue(previous.payload.history_quotes ?? []) !== canonicalCreationValue(input.history_quotes ?? []) || canonicalCreationValue(previous.payload.images ?? []) !== canonicalCreationValue(input.images ?? []))) throw Error("journal_id_conflict");
     if (!previous) {
       const head = await this.dependencies.journal.readHead(input.task_session_id);
       await this.dependencies.journal.append(creationJournalEventSchema.parse({
@@ -572,6 +573,7 @@ export class CreationController {
         payload: {
           type: "user.message",
           text: input.text,
+          ...(input.history_quotes?.length ? {history_quotes:[...input.history_quotes]} : {}),
           ...(input.images?.length ? {images:input.images} : {}),
         }
       }), head?.revision ?? null);

@@ -416,3 +416,28 @@ it("restarts a paged read when its aggregate revision changes",async()=>{
  const {result}=renderHook(()=>useTaskSession(api,ID,true));await waitFor(()=>expect(result.current.operation).toBeUndefined());
  expect(result.current.detail?.creation?.aggregate_revision).toBe(2);expect(result.current.detail?.conversation).toHaveLength(101);expect(get).toHaveBeenCalledTimes(4);
 });
+
+it("requests the newest conversation window without walking earlier pages", async () => {
+  const {loadCompleteTaskSession} = await import("../../src/renderer/src/hooks/useTaskSession.js");
+  const page = {...detail(), conversation_previous_cursor:1, conversation:detail().conversation.slice(1)};
+  const get = vi.fn().mockResolvedValue(page);
+  const result = await loadCompleteTaskSession({get} as unknown as TaskSessionApi, ID, () => true);
+  expect(get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({conversation_latest:true}));
+  expect(result.conversation_previous_cursor).toBe(1);
+  expect(result.conversation[0]?.sequence).toBe(1);
+});
+
+it("prepends an older page without mutating the live conversation or duplicating messages", async () => {
+  const {useEarlierConversation} = await import("../../src/renderer/src/features/tasks/useEarlierConversation.js");
+  const page = {...detail(),conversation_previous_cursor:100,conversation:detail().conversation.slice(100)};
+  const get = vi.fn(async () => ({...detail(),conversation:detail().conversation.slice(0,100)}));
+  const {result,rerender} = renderHook((current)=>useEarlierConversation({get} as unknown as TaskSessionApi,current,null),
+    {initialProps:page});
+  await act(()=>result.current.load());
+  expect(get).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({task_session_id:ID,conversation_before_sequence:100}));
+  expect(result.current.conversation).toHaveLength(101);
+  expect(result.current.more).toBe(false);
+  expect(page.conversation).toHaveLength(1);
+  rerender({...page,task_session_id:"other", conversation:[]});
+  expect(result.current.conversation).toHaveLength(0);
+});

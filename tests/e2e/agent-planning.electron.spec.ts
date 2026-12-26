@@ -55,9 +55,9 @@ interface DurableConversationGeometry {
 
 
 
-test("previews and plays a real video from the global file panel and opens static HTML and Markdown", async ({}, testInfo) => {
-  // Launch, first window and playback waits run in sequence before cleanup.
-  test.setTimeout(180_000);
+test("previews and plays a real video from the global file panel and opens interactive HTML and Markdown", async ({}, testInfo) => {
+  // Allow for a cold profile, media decoding and the second sandboxed window.
+  test.setTimeout(270_000);
   let electronApp: ElectronApplication | undefined;
   const profilePath = testInfo.outputPath("agent-video-preview-profile");
   let flushObservation = async () => {};
@@ -68,12 +68,24 @@ test("previews and plays a real video from the global file panel and opens stati
     join(repositoryRoot, "tests", "fixtures", "media", "input.mp4"),
     join(workspaceRoot, "workspace-video.mp4"),
   );
+  const assets = join(workspaceRoot, "素材 库");
+  await mkdir(assets);
+  await writeFile(join(assets,"image.png"), Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
+  await writeFile(join(assets,"page.css"),"h1{color:rgb(7,21,44);font-size:33px}");
+  await writeFile(join(assets,"data.json"),'{"title":"木木的分镜"}');
+  await writeFile(join(assets,"gallery.js"),`
+    const data=await fetch('./素材 库/data.json').then(r=>r.json());
+    document.querySelector('h1').textContent=data.title;
+    document.querySelector('button').onclick=()=>document.querySelector('video').play();
+  `);
+  await writeFile(join(assets,"next.html"),'<meta charset="utf-8"><h1>下一页</h1>');
   await writeFile(join(workspaceRoot, "storyboard.HTML"), `
-    <!doctype html><style>:root{--heading:rgb(7, 21, 44)}h1{color:var(--heading)}</style>
-    <h1 style="font-size:33px">木木的分镜</h1>
-    <img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=">
-    <a href="https://example.invalid/">审阅</a>
-    <script>document.body.replaceChildren()</script>
+    <!doctype html><meta charset="utf-8"><link rel="stylesheet" href="素材 库/page.css">
+    <h1>…</h1><img src="素材 库/image.png"><button>播放</button>
+    <video src="workspace-video.mp4" muted controls></video>
+    <a target="_blank" href="https://example.invalid/">外部链接</a>
+    <a target="_blank" href="素材 库/next.html#scene">审阅</a>
+    <script type="module" src="素材 库/gallery.js"></script>
   `);
   const markdown = "# 第一集\n\n**木木**\n\n[分镜](file:///tmp/example) ![外部图片](https://example.invalid/picture.png)\n\n<script>unsafe()</script>";
   await writeFile(join(workspaceRoot, "episode.Markdown"), markdown);
@@ -91,11 +103,11 @@ test("previews and plays a real video from the global file panel and opens stati
         ONEPIX_E2E_TEST_MODE: "1",
         ONEPIX_AGENT_CREATION_FIXTURE: "1",
       },
-      timeout: 20_000,
+      timeout: 40_000,
     });
     electronApp = app;
     flushObservation = observeElectronProcess(app, profilePath);
-    const page = await app.firstWindow({ timeout: 60_000 });
+    const page = await app.firstWindow({ timeout: 120_000 });
     await page.waitForLoadState("domcontentloaded");
     await useEnglish(page);
     await waitForReady(page);
@@ -129,18 +141,41 @@ test("previews and plays a real video from the global file panel and opens stati
 
     await page.getByRole("button", { exact: true, name: "storyboard.HTML" }).click();
     await expect(dialog).toHaveCount(0);
+    const browserOpened = app.waitForEvent("window");
     await previewButton.click();
-    const frame = dialog.frameLocator('iframe[title="storyboard.HTML"]');
+    const browser = await browserOpened;
+    const guest = () => app.context().pages().find(p => p.url().startsWith("onepix-page://") && p !== browser);
+    await expect.poll(() => Boolean(guest()), {timeout:15000}).toBe(true);
+    const frame = guest()!;
     const heading = frame.getByRole("heading", { name: "木木的分镜" });
     await expect(heading).toBeVisible();
     await expect(heading).toHaveCSS("color", "rgb(7, 21, 44)");
     await expect(heading).toHaveCSS("font-size", "33px");
-    await expect(frame.locator("script, [href], [onload]")).toHaveCount(0);
+    expect(await frame.evaluate(() => ["require","process","onePix","onepix"].filter(k=>k in window))).toEqual([]);
     await expect.poll(() => frame.locator("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(1);
-    await dialog.screenshot({path:testInfo.outputPath("html-preview.png"),scale:"css"});
-    await heading.click();
-    await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
+    await frame.getByRole("button",{name:"播放"}).click();
+    await expect.poll(()=>frame.locator('video').evaluate((el:HTMLVideoElement)=>el.currentTime)).toBeGreaterThan(0);
+    await frame.getByRole("link", { name: "外部链接" }).click();
+    await expect(browser.getByRole("status")).toContainText("Offline");
+    await expect(heading).toBeVisible();
+    await frame.getByRole("link",{name:"审阅"}).click();
+    await expect(frame.getByRole("heading",{name:"下一页"})).toBeVisible();
+    await browser.getByRole("button",{name:"Back",exact:true}).click();
+    await expect(heading).toBeVisible();
+    await browser.getByRole("button",{name:"Zoom in"}).click();
+    await expect(browser.getByText("110%",{exact:true})).toBeVisible();
+    await browser.getByRole("button",{name:"Reload",exact:true}).click();
+    await expect(heading).toBeVisible();
+    // Exercise native key handling in the WebContentsView, not a synthetic DOM event.
+    await app.evaluate(({ webContents }) => {
+      const contents = webContents.getAllWebContents().find(wc => wc.getURL().startsWith("onepix-page://p-"));
+      if (!contents) throw Error("Missing project browser");
+      contents.focus();
+      contents.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+      contents.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
+    });
+    await expect.poll(()=>browser.isClosed()).toBe(true);
+    await expect.poll(()=>Boolean(guest())).toBe(false);
     await expect(previewButton).toBeFocused();
 
     await page.getByRole("button", { exact: true, name: "episode.Markdown" }).click();
@@ -571,6 +606,25 @@ test("keeps a saved creation message visible when its actual model fails", async
     const screenshot = testInfo.outputPath("agent-provider-configuration-failure.png");
     await page.screenshot({ path: screenshot, scale: "css" });
     await expectNonblankScreenshot(screenshot, 1280, 800);
+
+    // A rejected provider call still leaves a durable user turn. Searching,
+    // locating and quoting it must not send another request.
+    await page.getByRole("button",{name:"Conversation history",exact:true}).click();
+    const history = page.getByRole("dialog",{name:"Conversation history"});
+    await history.getByText(message,{exact:true}).click();
+    await history.getByRole("button",{name:"Locate in conversation"}).click();
+    await expect(page.locator(".task-session-turn[data-located]")).toContainText(message);
+    await page.locator(".new-task-button").click();
+    await enterAgent(page);
+    const draft = page.getByRole("textbox",{name:"Describe what you want to create"});
+    await draft.fill("Keep the tone @diagnostic");
+    await page.getByRole("button",{name:"Search project conversations"}).click();
+    await history.getByText(message,{exact:true}).click();
+    await history.getByRole("button",{name:"Quote message"}).click();
+    await expect(page.getByRole("button",{name:/Remove quote from/u})).toBeVisible();
+    await expect(draft).toHaveText("Keep the tone");
+    expect(modelEvents().filter(row=>row.event==="controlled-creation-model-failure")).toHaveLength(1);
+    expect(rendererErrors).toEqual([]);
   } finally {
     try { await electronApp?.close(); } finally {
       await flushObservation();
@@ -620,7 +674,9 @@ test("keeps Direct creation available when Agent planning has no provider", asyn
     const toggle = page.locator("[data-sidebar-toggle]");
     const sidebar = page.locator(".workspace-sidebar");
     await expect(sidebar).toBeHidden();
-    await toggle.click();
+    // DSH keeps the internal toggle mounted even when its column is zero-width.
+    const opener = page.locator("[data-sidebar-opener]");
+    await (await opener.count() ? opener : toggle).click();
     await expect(sidebar).toBeVisible();
     await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 0).toBeGreaterThan(190);
     await toggle.click();

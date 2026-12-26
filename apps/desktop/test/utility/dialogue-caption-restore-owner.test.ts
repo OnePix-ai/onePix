@@ -12,6 +12,8 @@ import {CreationOperationService} from "@onepix/application";
 import {NativeDramaScreenplayOwner} from "../../../../packages/node-engine/src/internal/utility/short-drama/screenplay-owner.js";
 import {NativeRetainedScreenplayReader} from "../../../../packages/node-engine/src/internal/utility/short-drama/retained-screenplay.js";
 import {NativeWordingRevisions} from "../../../../packages/node-engine/src/internal/utility/short-drama/wording-revision.js";
+import {NativeProductionStageStore} from "../../../../packages/node-engine/src/internal/utility/short-drama/records.js";
+import {readCreationText} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-text-comparison.js";
 import {DesktopCreationTaskInitializer} from "../../../../packages/node-engine/src/internal/utility/task-session/creation-task-initializer.js";
 
 async function fixture(unlocked=false){
@@ -31,6 +33,24 @@ async function fixture(unlocked=false){
  let reads=0,blocked=false;const options={root:native.root,entry:()=>native.entry,artifacts:native.artifacts,evidence:{readProduction:async(task:string)=>{reads++;expect(task).toBe(native.admission.task_id);return bundle as never;}}},owner=new NativeDialogueCaptionRestores(options),intent:DialogueCaptionRestoreIntent={expected_revision:1,shot_id:"S2",utterance_id:"line_B",fields:["text"]},execution={task_session_id:id,action:{event_id:"caption_local_1"},request:{input:intent,command:{id:"creation.caption.restore",version:"1.0.0"}},revalidate:async()=>{if(blocked)throw Error("action_revoked");}} as unknown as CreationResourceExecution;
  return{...native,signal,id,bundle,intent,execution,owner,options,input,manifest:native.options.manifest,getReads:()=>reads,block:()=>{blocked=true;},custom,generated};
 }
+
+it("compares authenticated dialogue independently from unchanged custom captions", async () => {
+ const f = await fixture(true);
+ try {
+  const stages = new NativeProductionStageStore({artifacts:f.artifacts, admission:f.admission, originalAdmission:id => f.entry.originalAdmission(id)});
+  await stages.retain("screenplay", f.bundle.inputs.screenplay, f.signal);
+  const wording = new NativeWordingRevisions({...f.options, resources:f.resources, series:{} as never});
+  await wording.revise(f.execution,{changes:[{utterance_id:"line_B",text:"修订后的对白。"}]},f.signal);
+  const state = (await f.entry.sessions.get(f.id))!;
+  const comparison = await readCreationText({creation_text_comparison:{from_revision:1,to_revision:2}},
+    {task_session_id:f.id}, state, {
+      root:f.root,store:f.entry.sessions.store,readScreenplay:wording.readForComparison,projectExists:undefined,
+    }, f.signal);
+  expect(comparison.creation_text_comparison?.changes).toEqual([{kind:"dialogue",shot_id:"S2",source_id:"line_B",
+    before:f.bundle.inputs.screenplay.value.scenes[0]!.utterances[1]!.text,after:"修订后的对白。"}]);
+  expect(f.calls).toEqual({image:[],speech:[],video:[]});
+ } finally { await f.close(); }
+},60_000);
 
 it.each(["text","timing"] as const)("restores %s after genuine two-task retained screenplay adoption, authenticates cold replay, and still refuses unmeasured wording",async field=>{
  const f=await fixture(true);try{

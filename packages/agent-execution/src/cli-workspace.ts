@@ -46,8 +46,10 @@ export const creationCliWorkspaceSchemas = {
     ...scopedFile,
     relative_path: workspaceRelativePathSchema.regex(/\.(?:html?|md|markdown)$/iu)
       .describe("Relative .html, .htm, .md or .markdown file for a scoped workspace preview."),
-    view: z.enum(["preview","source"]).optional().describe("Defaults to preview. Source is available for Markdown only."),
-  }).strict().refine(input=>input.view!=="source" || /\.(?:md|markdown)$/iu.test(input.relative_path), "Source view requires a Markdown file"),
+    view: z.enum(["preview","source","browser"]).optional().describe("Defaults to preview. Source returns Markdown text. Browser opens interactive HTML on Desktop and returns after the window closes."),
+  }).strict()
+    .refine(input=>input.view!=="source" || /\.(?:md|markdown)$/iu.test(input.relative_path), "Source view requires a Markdown file")
+    .refine(input=>input.view!=="browser" || /\.html?$/iu.test(input.relative_path), "Browser view requires an HTML file"),
   "file-reference": fileReference,
   "file-references": z.object({
     schema_version: version,

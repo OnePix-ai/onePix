@@ -161,7 +161,8 @@ it.each(["exact", "unverified", "foreign-user", "foreign-work", "later-continue"
         payload,
       }),head.revision)).event;
     };
-    await append(userEvent, {type:"user.message",text:answer,images:[...images]});
+    const quote={task_session_id:id,sequence:0,sha256:'a'.repeat(64),display_title:'First',role:'user' as const,excerpt:'Current reference',turn:1,archived:false};
+    await append(userEvent, {type:"user.message",text:answer,images:[...images],history_quotes:[quote]});
     const activation=await append("activated_intent",{type:"control.notice",text:`Creation intent grant: task_session_operation_${"i".repeat(26)} ${"a".repeat(64)}`});
     if(condition==="later-continue")await append("later_control",{type:"control.notice",text:"Continue creation: original",restart_recovery:true});
     if(condition==="later-cancel")await append("later_control",{type:"control.notice",text:"The user cancelled future progression."});
@@ -184,6 +185,7 @@ it.each(["exact", "unverified", "foreign-user", "foreign-work", "later-continue"
     const turn=s.turns.at(-1)!;
     expect(turn.current_user_request).toMatchObject({event_id:userEvent,text:answer});
     expect(turn.messages.find(message=>message.role==="user"&&message.text===answer)?.images).toEqual(condition==="exact"?images:undefined);
+    expect(turn.messages.flatMap(message=>message.history_quotes??[])).toEqual(condition==="exact"?[quote]:[]);
     expect(turn.native_outcome).toEqual(condition==="exact"?outcome:undefined);
     expect(turn.messages.some(message=>message.role==="assistant"&&message.text===clarification)).toBe(condition==="exact");
     expect(s.counts()).toEqual({reads:0,submits:0});

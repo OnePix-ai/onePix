@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { lstat, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +17,8 @@ it("ships a CLI runtime that passes the external package file scan", async () =>
   const root = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-package-"));
   try {
     await agentCliRuntimeAssets(repository, join(root, "agent-cli-runtime")).closeBundle();
+    const host = await readFile(join(root, "agent-cli-runtime/harness/lib/host.js"), "utf8");
+    expect(host).not.toMatch(/tsconfig\.base\.json|\.\/bin\.ts|tsx\/esm/u);
     await validateProviderCoreExternalPackageFiles(root);
   } finally {
     await rm(root, { recursive: true, force: true });

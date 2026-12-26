@@ -82,7 +82,9 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   const event = creationJournalEventSchema.parse(raw), payload = event.payload;
   // Internal control text contains authority data and is deliberately not displayed.
   const card = projectCreationJournalPage(event.task_session_id,{items:[event]}, {display_text:text=>text,related_events:relatedEvents}).items[0];
-  const visible = resourceActivity ?? (payload.type === "user.message" || payload.type === "recovery.chat.message" ? { type: "user.message", message: payload.text, ...(payload.images?.length ? { images: payload.images } : {}) }
+  // History excerpts are private to the requesting turn. Opening the original requires a fresh scope check.
+  const credits = payload.type === "user.message" && payload.history_quotes?.map(({excerpt:_excerpt, ...credit}) => credit);
+  const visible = resourceActivity ?? (payload.type === "user.message" || payload.type === "recovery.chat.message" ? { type: "user.message", message: payload.text, ...(credits ? {history_quotes:credits} : {}), ...(payload.images?.length ? { images: payload.images } : {}) }
     : payload.type === "planning.observation" ? {type:"system.notice",notice:"planning_failed"}
     : payload.type === "assistant.response" || payload.type === "phase.feedback.response" ? { type: "assistant.reply", decision: originalPlanningReadiness(event, originalDecision) ? "plan" : "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1, previews:payload.verified_previews }
     : payload.type === "recovery.chat.reply" ? { type: "assistant.reply", decision: "continue", message: payload.text, rolling_summary: payload.text, rolling_summary_revision: event.sequence + 1 }
@@ -104,9 +106,14 @@ export function projectCreationConversationEvent(raw: CreationJournalEventV2, re
   });
 }
 
+type DecodeConversationRow = () => TaskConversationEventV1 | undefined;
+
 /** Shared incremental links for live display and paged replay. No journal reads
  * or asynchronous work are needed for a newly committed step. */
-export function createConversationProjection(mode: "history" | "live" = "history") {
+export function createConversationProjection(
+  mode: "history" | "live" = "history",
+  defer?: (decode: DecodeConversationRow) => void,
+) {
   const decisions = new Map<string, CreationJournalEventV2>(), requests = new Map<string, CreationJournalEventV2>();
   // The journal permits one outstanding action in each lane. Pin its original
   // decision even if many nested requests arrive before its receipt.
@@ -138,10 +145,14 @@ export function createConversationProjection(mode: "history" | "live" = "history
     if (hasRoom && !hasRoom()) return;
     // While running, a tool gets a bounded outcome. Resource controls and
     // version references are supplied by the authoritative detail only.
-    const activity = mode === "live" ? undefined :
-      projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
-    return projectCreationConversationEvent(event, activity, replyDecision,
-      [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined));
+    const decode = () => {
+      const activity = mode === "live" ? undefined :
+        projectCreationResourceReceipt(event, action, decision) ?? projectCreationResourceApplication(event, action, decision);
+      return projectCreationConversationEvent(event, activity, replyDecision,
+        [decision,action,request].filter((item):item is CreationJournalEventV2=>item!==undefined));
+    };
+    if (!defer) return decode();
+    defer(decode);
   };
 }
 
@@ -149,16 +160,34 @@ export function createConversationProjection(mode: "history" | "live" = "history
 export class CreationConversationReader implements Pick<TaskConversationStore, "page"> {
   readonly #journal: Required<Pick<CreationJournalStore, "visit">>;
   constructor(journal: Required<Pick<CreationJournalStore, "visit">>) { this.#journal = journal; }
-  async page(rawTask: TaskSessionId, query: TaskConversationPageQuery = {}): Promise<TaskConversationPage> {
+  async page(rawTask: TaskSessionId, query: TaskConversationPageQuery & {latest?: boolean; before_sequence?: number} = {}): Promise<TaskConversationPage & {previous_cursor?: number}> {
     const task = taskSessionIdSchema.parse(rawTask), after = query.after_sequence ?? -1, limit = query.limit ?? 50;
+    const before = query.before_sequence;
+    const backward = query.latest || before !== undefined;
+    if ((backward && query.after_sequence !== undefined) || (before !== undefined &&
+        (query.latest || !Number.isSafeInteger(before) || before < 0))) throw new Error("creation_conversation_invalid_query");
     if (!Number.isSafeInteger(after) || after < -1 || !Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error("creation_conversation_invalid_query");
     const items: TaskConversationEventV1[] = [];
     let previous = -1, more = false;
-    const project = createConversationProjection();
+    // Keep links while replaying, but decode only the latest visible page after
+    // the guarded journal has verified the entire committed head.
+    const pending: DecodeConversationRow[] = [];
+    const project = createConversationProjection("history", backward ? decode => {
+      pending.push(decode);
+      if (pending.length > limit) {
+        pending.shift();
+        more = true;
+      }
+    } : undefined);
     await this.#journal.visit(task, raw => {
       const event = creationJournalEventSchema.parse(raw);
       if (event.task_session_id !== task || event.sequence <= previous) throw new Error("creation_conversation_invalid_source");
       previous = event.sequence;
+      if (backward) {
+        if (before !== undefined && event.sequence >= before) return;
+        project(event, true);
+        return;
+      }
       if (more) return;
       const row = project(event,event.sequence > after,() => {
         more = items.length >= limit;
@@ -166,6 +195,13 @@ export class CreationConversationReader implements Pick<TaskConversationStore, "
       });
       if (row) items.push(row);
     });
+    if (backward) {
+      for (const decode of pending) {
+        const row = decode();
+        if (row) items.push(row);
+      }
+      return { items, ...(more && items.length ? { previous_cursor: items[0]!.sequence } : {}) };
+    }
     return { items, ...(more ? { next_cursor: items.at(-1)!.sequence } : {}) };
   }
 }

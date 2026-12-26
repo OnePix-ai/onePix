@@ -170,6 +170,7 @@ export {
   type TaskSessionOutcome,
   type TaskSessionPhase,
   type TaskSessionV1,
+  taskHistoryQuoteSchema, taskHistoryQuotesSchema, type TaskHistoryQuote,
 } from "./task-session.js";
 export {
   creationVisualRequirementSchema,

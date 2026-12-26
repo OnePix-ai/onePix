@@ -2,10 +2,12 @@ import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, it, vi } from "vitest";
+import { runAgentCli } from "@onepix/agent-execution";
 import type { TaskSessionGetRequestV1 } from "@onepix/contracts";
 import { createStandaloneCreationHost } from "../src/standalone.js";
 
-const { settle, get, getForTask, initialize, close, listCloud, recover, originalAdmission } = vi.hoisted(() => ({
+const { settle, get, getForTask, initialize, close, listCloud, recover, originalAdmission, list, update } = vi.hoisted(() => ({
+  list: vi.fn(), update: vi.fn(),
   settle: vi.fn(), get: vi.fn(), getForTask: vi.fn(), initialize: vi.fn(), close: vi.fn(),
   listCloud: vi.fn(), recover: vi.fn(), originalAdmission: vi.fn(),
 }));
@@ -20,7 +22,7 @@ vi.mock("../src/host.js", () => ({
     creationEntry: { originalAdmission, resume, journal:{visit},admissions:{get:getAdmission},
       dependencies:{ownership:{withTask},checkpoints:{load:loadCheckpoint}} },
     cloudTasks: { list: listCloud, recover },
-    taskSessionService: { initialize: vi.fn(), get },
+    taskSessionService: { initialize: vi.fn(), get, list, update },
     taskResources: { dispose: vi.fn() }, close, settleOwnedWork: settle,
   }),
 }));
@@ -52,6 +54,11 @@ it("inspects the requested page once and projects the retained planning status",
     expect(result.value).toMatchObject({trace:{partial:true,turns:1,steps:1,events:[{sequence:51,type:"process.activity",status:"completed"}]}});
     expect(get).toHaveBeenCalledExactlyOnceWith(input, expect.any(AbortSignal));
     expect(getForTask).toHaveBeenCalledExactlyOnceWith("attempt");
+    const selection = {from_revision:2, to_revision:3};
+    const comparison = {...selection, changes:[{kind:"caption", source_id:"shot", shot_id:"shot", before:"A", after:"B"}]};
+    get.mockResolvedValueOnce({task_session_id:task, revision:7, creation_text_comparison:comparison, conversation:["private"]});
+    const preview = await host.execute({command:"inspect", input:{schema_version:1,task_session_id:task,creation_text_comparison:selection}});
+    expect(preview).toEqual({status:"ready",value:{schema_version:1,task_session_id:task,revision:7,creation_text_comparison:comparison}});
     const rows = ["Model request started","Model response received","Action started","Action completed"].map((label,i)=>({
       task_session_id:task, sequence:i+1, event_id:"task_session_event_"+String(i+1).padStart(26,"0"), timestamp:"2026-12-01T00:00:00Z",
       creation:{stage:"brief",document_revision:0,...(i<2?{request_event_id:"req1"}:{action_event_id:"call1"})},
@@ -68,6 +75,14 @@ it("inspects the requested page once and projects the retained planning status",
       ])}});
       expect(JSON.stringify((snapshot.value as {trace:unknown}).trace)).not.toContain("private prompt");
     }
+    const failure = { ...rows[3],payload:{type:"creation.stage",label:"Action failed",status:"failed",review:false,
+      summary:{operation:"command",tool:"asset.read",raw_input:"private arguments",result:"private output",
+        facts:[{kind:"items",value:3},{kind:"error",value:"scope_denied"}]}}};
+    get.mockResolvedValueOnce({task_session_id:task,phase:"running",agent_attempt_ids:[],runs:[],conversation:[user,failure]});
+    const inspected = await host.execute({command:"inspect",input:{schema_version:1,task_session_id:task}});
+    expect(inspected.value).toMatchObject({trace:{events:[{action_event_id:"call1",document_revision:0,status:"failed",
+      summary:{operation:"command",tool:"asset.read",facts:[{kind:"items",value:3},{kind:"error",value:"scope_denied"}]}}]}});
+    expect(JSON.stringify((inspected.value as {trace:unknown}).trace)).not.toContain("private");
     const team = ["queued","running","succeeded"].map((status,i)=>({
       ...rows[2],sequence:4+i,event_id:"task_session_event_"+String(i+4).padStart(26,"0"),
       payload:{type:"creation.stage",label:"Collaboration progress",review:false,status:i<2?"running":"completed",
@@ -112,8 +127,9 @@ it("projects only the requested run's cloud jobs and recovers a single download 
       resourcesRoot:resolve("resources"),nativeFsGuardResourcesRoot:resolve(".cache/native-fs-guard"),
       documentRuntimeRoot:resolve("apps/desktop/out/document-runtime"),executionMode:"development",
     });
-    expect(await host.execute({command:"status",input})).toMatchObject({value:{task_id,cloud_tasks:[cloud]}});
-    expect(await host.execute({command:"inspect",input})).toMatchObject({value:{progress:{task_id,cloud_tasks:[cloud]}}});
+    const work_status={task_id,receipts:[{cloud_task_key:key,state:"retrievable"}]};
+    expect(await host.execute({command:"status",input})).toMatchObject({value:{task_id,cloud_tasks:[cloud],work_status}});
+    expect(await host.execute({command:"inspect",input})).toMatchObject({value:{progress:{task_id,cloud_tasks:[cloud],work_status}}});
     get.mockResolvedValueOnce({task_session_id:session,phase:"running",creation:{recoverable_status:{code:"execution_result_unknown"}},runs:[{task_id,status:"failed"}]});
     listCloud.mockResolvedValueOnce([{...cloud,status:"accepted",next_action:"refresh_cloud_status"}]);
     expect(await host.execute({command:"status",input})).toMatchObject({status:"unknown",value:{
@@ -205,4 +221,67 @@ it("recovers only the exact abandoned local compose and leaves a running owner a
     for(let i=0;i<2;i++)expect(await host.execute({command:"resume",input})).toMatchObject({status:"completed",value:{progress:{next_action:"export"}}});
     expect(resume).toHaveBeenCalledExactlyOnceWith(task_id,task_session_id);
   } finally {await host.close();await rm(home,{recursive:true,force:true});}
+});
+
+it("uses the desktop task archive service for CLI search, archive and restore without replaying production", async () => {
+  const home = await mkdtemp(join(await realpath(tmpdir()), "onepix-cli-archive-"));
+  let host: Awaited<ReturnType<typeof createStandaloneCreationHost>> | undefined;
+  try {
+    host = await createStandaloneCreationHost({
+      schema_version: 1, onePixRoot: join(home, ".onepix"), repositoryRoot: resolve("."),
+      resourcesRoot: resolve("resources"), nativeFsGuardResourcesRoot: resolve(".cache/native-fs-guard"),
+      documentRuntimeRoot: resolve("apps/desktop/out/document-runtime"), executionMode: "development",
+    });
+    const invoke = async (name: "tasks" | "update" | "inspect", input: object, expected = 0) => {
+      let output = "";
+      const exit = await runAgentCli([name, "input.json"], {
+        readText: async () => JSON.stringify(input),
+        stdout: chunk => { output += chunk; }, stderr: () => {},
+      }, host);
+      expect(exit, output).toBe(expected);
+      return JSON.parse(output);
+    };
+    const base = { schema_version: 1, task_session_id: "task_session_" + "a".repeat(26) };
+    const project_id = "project_" + "c".repeat(26);
+    const detail = { ...base, project_id, last_outcome: "failed", phase: "idle", conversation: [{ message: "private" }] };
+    const archive = { ...base, archived: true, expected_revision: 2, idempotency_key: "task_session_operation_" + "b".repeat(26) };
+    const restore = { ...base, archived: false, expected_revision: 3, idempotency_key: "task_session_operation_" + "d".repeat(26) };
+    const archived_at = "2026-12-01T00:00:00Z";
+    const query = { schema_version: 1, archived: true, project_id, search: "木木" };
+    const page = { schema_version: 1, items: [{ ...base, project_id, display_title: "木木", revision: 3, archived_at }] };
+    const initialReads = [get.mock.calls.length, settle.mock.calls.length, getForTask.mock.calls.length];
+    update.mockResolvedValueOnce({ ...detail, revision: 3, archived_at }).mockResolvedValueOnce({ ...detail, revision: 4 });
+    list.mockResolvedValueOnce(page);
+
+    expect(await invoke("update", archive)).toEqual({ schema_version: 1, command: "update", status: "ready",
+      value: { ...base, archived: true, archived_at, revision: 3 } });
+    expect(update).toHaveBeenLastCalledWith(archive, expect.any(AbortSignal));
+    expect(await invoke("tasks", query)).toEqual({ schema_version: 1, command: "tasks", status: "ready", value: page });
+    expect(list).toHaveBeenLastCalledWith(query, expect.any(AbortSignal));
+    expect(await invoke("update", restore)).toEqual({ schema_version: 1, command: "update", status: "ready",
+      value: { ...base, archived: false, revision: 4 } });
+    expect(update).toHaveBeenLastCalledWith(restore, expect.any(AbortSignal));
+    update.mockResolvedValueOnce({ ...detail, revision: 4 });
+    expect(await invoke("update", archive, 3)).toMatchObject({ status: "conflict", error: "REVISION_CONFLICT" });
+    update.mockRejectedValueOnce(Object.assign(Error("private"), { code: "REVISION_CONFLICT" }));
+    expect(await invoke("update", archive, 3)).toEqual({
+      schema_version: 1, command: "update", status: "conflict", error: "REVISION_CONFLICT",
+    });
+    update.mockRejectedValueOnce(Object.assign(Error("unfinished task"), { code: "EXECUTION_BUSY" }));
+    expect(await invoke("update", archive, 3)).toEqual({
+      schema_version: 1, command: "update", status: "conflict", error: "EXECUTION_BUSY",
+    });
+    expect([get.mock.calls.length, settle.mock.calls.length, getForTask.mock.calls.length]).toEqual(initialReads);
+    const lookup = { ...base, history: { mode: "search", scope: "project", query: "窗台", include_archived: true } };
+    const history = { items: [{ task_session_id: "task_session_" + "b".repeat(26), sequence: 1, sha256: "a".repeat(64),
+      archived: true, role: "user", turn: 1, display_title: "第一集", excerpt: "窗台" }] };
+    get.mockResolvedValueOnce({ ...detail, revision: 4, history });
+    expect(await invoke("inspect", lookup)).toEqual({ schema_version: 1, command: "inspect", status: "ready",
+      value: { ...base, revision: 4, history } });
+    expect(get).toHaveBeenLastCalledWith(lookup, expect.any(AbortSignal));
+    expect([settle.mock.calls.length, getForTask.mock.calls.length]).toEqual(initialReads.slice(1));
+  } finally {
+    await host?.close();
+    await rm(home, { recursive: true, force: true });
+  }
 });

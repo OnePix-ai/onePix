@@ -53,6 +53,7 @@ const Markdown = "SKILL.md";
 const Runtime = "runtime.json";
 const script = "scripts/onepix.mjs";
 const reference = "references/requests.md";
+const guides = ["references/task-history.md", "references/creation-text-comparison.md", "references/preview-inspection.md"];
 
 async function metadata(path: string) {
   try { return await lstat(path); }
@@ -155,16 +156,18 @@ export class CliSkillService {
 
   private async files(): Promise<Map<string, Buffer>> {
     const { assets, runtime } = this.options;
-    const [instructions, launcher, requests] = await Promise.all([
+    const [instructions, launcher, requests, additional] = await Promise.all([
       readFile(join(assets, Markdown), "utf8"),
       readFile(join(assets, script)),
       readFile(join(assets, reference)),
+      Promise.all(guides.map(async path => [path, await readFile(join(assets, path))] as const)),
     ]);
     const skill = instructions.replace(/^name: onepix-cli-dev$/m, `name: ${this.#name}`);
     return new Map([
       [Markdown, Buffer.from(skill)],
       [script, launcher],
       [reference, requests],
+      ...additional,
       [Runtime, Buffer.from(JSON.stringify(runtime, null, 2) + "\n")],
     ]);
   }
@@ -209,6 +212,11 @@ export class CliSkillService {
     const entries = await readdir(target, { recursive: true, withFileTypes: true });
     const expected = new Map([[Markdown, "file"], [Runtime, "file"], ["scripts", "directory"],
       [script, "file"], ["references", "directory"], [reference, "file"]]);
+    // Existing managed installs predate the guides. Accept exactly the old or
+    // current inventory and never replace an installation with extra user files.
+    if (entries.length === expected.size + guides.length) {
+      for (const path of guides) expected.set(path, "file");
+    }
     if (entries.length !== expected.size) return false;
     for (const entry of entries) {
       const path = relative(target, join(entry.parentPath, entry.name)).replaceAll("\\", "/");

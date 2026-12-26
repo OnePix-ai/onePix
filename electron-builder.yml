@@ -39,6 +39,9 @@ extraResources:
       - SKILL.md
       - scripts/onepix.mjs
       - references/requests.md
+      - references/task-history.md
+      - references/creation-text-comparison.md
+      - references/preview-inspection.md
   - from: ../../resources/compiled-skills
     to: compiled-skills
   - from: ../../resources/knowledge

@@ -164,6 +164,7 @@ const initializationFields = {
   manual_draft: manualTaskCreationDraftSchema.optional(),
   agent_composition: taskAgentCompositionSchema.optional(),
   initial_message: z.string().min(1).max(65536).optional(),
+  history_references_digest: digest.optional(),
   document: creationDocumentSchema,
   execution_policy: executionPolicySchema,
   resource_catalog_revision: revision,

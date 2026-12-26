@@ -291,6 +291,7 @@ function Workbench(): React.JSX.Element {
       destination={workspace.destination}
       historyRefreshRevision={historyRefreshRevision}
       newTaskDisabled={workflowActive}
+      selectedParentSessionId={currentTaskSession?.parent_task_session_id}
       {...(selectedEpisodeVersions ? { selectedEpisodeVersionIds: selectedEpisodeVersions.map(version => version.task_session_id) } : {})}
       onCreateSimilar={createSimilarTask}
       onNavigate={navigate}
@@ -501,6 +502,9 @@ function Workbench(): React.JSX.Element {
     ? (
       <SettingsPanel
         api={api}
+        projects={projects}
+        onTaskRestored={taskSessionChanged}
+        onOpenTaskSession={taskSessionId => navigate({ kind: "task-session", task_session_id: taskSessionId })}
         onWorkflowCatalogChanged={workflowCatalogChanged}
       />
     )

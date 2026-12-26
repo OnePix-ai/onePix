@@ -85,14 +85,14 @@ async function sourceRuntime(repo, useDesktop) {
 }
 
 // These commands can dispatch provider work or check the encrypted desktop
-// credentials and renderer. Everything else uses the Node host.
+// credentials and renderer. Interactive HTML previews also need a desktop.
 const desktopCommands = new Set([
   "production-catalog", "preflight", "start", "generate", "approve", "new-intent",
   "feedback", "continue", "resume", "recover-download", "confirm-review", "skill-validate",
 ]);
 
 async function needsDesktop([command, path]) {
-  if (command !== "create" && command !== "cloud-tasks") return desktopCommands.has(command);
+  if (command !== "create" && command !== "cloud-tasks" && command !== "file-preview") return desktopCommands.has(command);
   // An initial agent message starts planning. Leave validation and admission
   // (including duplicate JSON keys) to the same CLI as every other command.
   if (!path) return false;
@@ -100,6 +100,7 @@ async function needsDesktop([command, path]) {
     const info = await stat(path);
     if (!info.isFile() || info.size > 4 * 1024 * 1024) return false;
     const input = JSON.parse(await readFile(path, "utf8"));
+    if (command === "file-preview") return input?.view === "browser";
     if (command === "cloud-tasks") return input?.refresh === true;
     return input?.kind === "agent" && input.request?.initial_message !== undefined;
   } catch {

@@ -21,7 +21,31 @@ Use `production-catalog` with `section: "models"` to find available selections f
 
 ## Projects and new Agent tasks
 
-`projects` accepts `{ "schema_version": 1, "search": "title or part of title" }`. `tasks` accepts `schema_version: 1` and optional `project_id`, `kind`, `phase`, `search`, `page_size`, and `cursor`. Use `project_id: null` for global tasks and `next_cursor` to continue.
+`projects` accepts `{ "schema_version": 1, "search": "title or part of title" }`. `tasks` accepts `schema_version: 1` and optional `project_id`, `kind`, `phase`, `search`, `archived`, `page_size`, and `cursor`. Use `project_id: null` for global tasks and `next_cursor` to continue.
+
+### Archive and restore tasks
+
+`tasks` lists unarchived tasks by default. To find archived tasks, set `archived` to `true`. Omit `project_id` to search across projects, or provide the exact ID from `projects`. Search by title or task session ID. Keep the same filters when passing `next_cursor` as `cursor`.
+
+```json
+{"schema_version":1,"archived":true,"project_id":"project_0123456789abcdefghijklmnop","search":"木木","page_size":50}
+```
+
+To archive, select a top-level task with `can_archive: true` from the unarchived list. Use the task's `task_session_id` and current `revision` in a standalone `update` request. The task service checks eligibility again before saving. Archiving hides the task from the sidebar and preserves its conversation and output files. It does not cancel work in progress.
+
+```json
+{"schema_version":1,"task_session_id":"task_session_0123456789abcdefghijklmnop","expected_revision":4,"idempotency_key":"task_session_operation_aaaaaaaaaaaaaaaaaaaaaaaaaa","archived":true}
+```
+
+Restore the task before continuing its conversation. Use `update` with `archived: false`, the revision from the archived list and a fresh operation ID. Replace the example IDs and revisions before use.
+
+```json
+{"schema_version":1,"task_session_id":"task_session_0123456789abcdefghijklmnop","expected_revision":5,"idempotency_key":"task_session_operation_bbbbbbbbbbbbbbbbbbbbbbbbbb","archived":false}
+```
+
+Check `status: "ready"`, `value.archived` and `value.revision`. Archived tasks include the server timestamp `archived_at`. A successful change preserves the previous production outcome. After a conflict or an interruption, search both lists by session ID and verify the current state before deciding whether a new request is needed.
+
+### Workspace files
 
 `files` takes `schema_version: 1` and `scope` with `kind: "project"` and its `project_id`, or `kind: "global"`. Supply `relative_path` to list a subfolder. Pass the returned `cursor` with the same scope and path to fetch the next page. Paths are relative to the selected workspace.
 
@@ -33,7 +57,15 @@ Call `file-preview` with the same `scope` and the `relative_path` from `files`. 
 {"schema_version":1,"scope":{"kind":"global"},"relative_path":"review/episode-01.html"}
 ```
 
-For a project, supply `{"kind":"project","project_id":"<project_id>"}` as the scope. The file panel and CLI share a static preview for UTF-8 `.html` and `.htm` files up to 1,000,000 bytes. Read `value.html` when `value.kind` is `html`. Treat the document as untrusted content. Keep scripts, navigation and network access disabled. When `value.kind` is `unsupported`, report that a preview is unavailable.
+For a project, supply `{"kind":"project","project_id":"<project_id>"}` as the scope. For a headless read, omit `view` or set it to `"preview"`. This returns static HTML for UTF-8 `.html` and `.htm` files up to 1,000,000 bytes. Read `value.html` when `value.kind` is `html`. Treat the content as untrusted and do not execute it. When `value.kind` is `unsupported`, report that a preview is unavailable.
+
+When the user wants to open an interactive webpage (交互式网页预览), use the desktop Skill launcher with `file-preview` and `"view":"browser"`. This opens the same isolated window as the file panel. It can run page scripts, navigate and load permitted local assets. Network access starts off. Only the user can enable it in the window. Supply a workspace path, never a URL or network override.
+
+```json
+{"schema_version":1,"scope":{"kind":"global"},"relative_path":"审片/资产库.html","view":"browser"}
+```
+
+This command requires a desktop session. It waits until the user closes the window, then returns `value.kind` set to `"browser"`, the file's `node_id` and `label`, and `closed: true`. The receipt confirms window closure only. Do not infer page content or playback success from it. Ctrl+C closes the preview and interrupts the command.
 
 For `.md` and `.markdown` files use the same command with `view` omitted or set to `"preview"`. Render `value.markdown` as GitHub Flavored Markdown with raw HTML, navigation and remote images disabled. To see literal Markdown use `"view":"source"` and read `value.text` as plain text. Both views use the same authorized UTF-8 text preview, limited to 65,536 bytes.
 

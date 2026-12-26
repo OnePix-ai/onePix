@@ -11,7 +11,7 @@ import type {
   WorkspaceFileScopeV1,
 } from "@onepix/contracts";
 import type { ResourceRef, TaskId } from "@onepix/domain";
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OnePixApi } from "../../src/preload/api.js";
 import type { TaskFileReferenceTarget } from
@@ -233,31 +233,52 @@ describe("WorkspaceContextPanel", () => {
   it.each([
     { label: "原型.html", scope: SCOPE },
     { label: "审片.HTM", scope: { kind: "global" } as const },
-  ])("opens static HTML only on explicit preview in a sandboxed dialog: $label", async ({ label, scope }) => {
-    // Happy DOM disables even blank frame documents by default.
-    const settings = (window as unknown as import("happy-dom").Window).happyDOM.settings;
-    const previous = settings.enableIframePageLoading;
-    settings.enableIframePageLoading = true;
-    onTestFinished(() => { settings.enableIframePageLoading = previous; });
+  ])("opens one HTML browser only on explicit preview without a second dialog: $label", async ({ label, scope }) => {
     const selected = { ...node("h", label), size: 100_000 };
-    const api = apiHarness({ kind: "html", label, node_id: selected.node_id, schema_version: 1, html: "<h1>木木</h1>" }).project;
+    const api = apiHarness().project;
+    const pending = deferred<{ kind: "browser"; schema_version: 1 }>();
+    vi.mocked(api.previewFile).mockReturnValueOnce(pending.promise);
     renderPanel({ selected, api, scope });
     const trigger = screen.getByRole("button", { name: "文件预览" });
     expect(trigger).toHaveProperty("disabled", false);
     expect(api.previewFile).not.toHaveBeenCalled();
-    await userEvent.click(trigger);
-    expect(api.previewFile).toHaveBeenCalledWith(scope, selected.node_id);
-    const dialog = screen.getByRole("dialog", { name: label });
-    const frame = dialog.querySelector("iframe")!;
-    expect(frame.title).toBe(label);
-    expect(frame.getAttribute("sandbox")).toBe("allow-same-origin");
-    expect(frame.getAttribute("src")).toBeNull();
-    expect(frame.getAttribute("srcdoc")).toBeNull();
-    expect(frame.contentDocument?.querySelector("h1")?.textContent).toBe("木木");
-    expect(frame.contentDocument?.querySelector("meta")?.content).toContain("default-src 'none'");
-    expect(document.querySelector("h1")?.textContent).not.toBe("木木");
-    await userEvent.click(within(dialog).getByRole("button", { name: "关闭" }));
+    await userEvent.dblClick(trigger);
+    expect(api.previewFile).toHaveBeenCalledWith(scope, selected.node_id, "browser");
+    expect(api.previewFile).toHaveBeenCalledTimes(1);
+    expect(trigger.getAttribute("aria-busy")).toBe("true");
     expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => pending.resolve({ kind: "browser", schema_version: 1 }));
+    expect(trigger.getAttribute("aria-busy")).toBe("false");
+    expect(document.querySelector("dialog,iframe")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("rejects HTML content in place of a browser preview receipt without embedding it", async () => {
+    const selected = node("h", "原型.html");
+    const api = apiHarness({
+      kind: "html", schema_version: 1, label: selected.label, node_id: selected.node_id, html: "<h1>木木</h1>",
+    }).project;
+    renderPanel({ selected, api });
+    await userEvent.click(screen.getByRole("button", { name: "文件预览" }));
+    const dialog = await screen.findByRole("dialog", { name: selected.label });
+    expect(within(dialog).getByRole("alert")).toBeDefined();
+    expect(dialog.querySelector("iframe, h1")).toBeNull();
+    expect(dialog.textContent).not.toContain("木木");
+  });
+
+  it("retries a failed HTML browser launch for the selected node and restores focus", async () => {
+    const selected = node("h", "资产库.html");
+    const api = apiHarness().project;
+    vi.mocked(api.previewFile).mockRejectedValueOnce(new Error("launch failed"))
+      .mockResolvedValueOnce({ kind: "browser", schema_version: 1 });
+    renderPanel({ selected, api });
+    const trigger = screen.getByRole("button", { name: "文件预览" });
+    await userEvent.click(trigger);
+    const dialog = await screen.findByRole("dialog", { name: selected.label });
+    await userEvent.click(within(dialog).getByRole("button", { name: "重试" }));
+    expect(api.previewFile).toHaveBeenCalledTimes(2);
+    expect(api.previewFile).toHaveBeenLastCalledWith(SCOPE, selected.node_id, "browser");
+    expect(document.querySelector("dialog,iframe")).toBeNull();
     expect(document.activeElement).toBe(trigger);
   });
 

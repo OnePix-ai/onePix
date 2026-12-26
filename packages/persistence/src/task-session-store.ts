@@ -129,6 +129,7 @@ export async function updateTaskSessionSearchProjection(
 }
 
 function validateListQuery(query: TaskSessionListQuery): {
+  readonly archived?: boolean;
   readonly cursor?: TaskSessionId;
   readonly kind?: "agent" | "manual";
   readonly limit: number;
@@ -146,6 +147,7 @@ function validateListQuery(query: TaskSessionListQuery): {
     throw new AgentStoreError("invalid_search_query");
   }
   return {
+    ...(query.archived === undefined ? {} : { archived: query.archived }),
     ...(query.cursor === undefined ? {} : { cursor: parseTaskSessionId(query.cursor) }),
     ...(query.kind === undefined ? {} : { kind: query.kind }),
     limit,
@@ -201,6 +203,7 @@ export class FileTaskSessionStore implements TaskSessionStore {
       projection,
     ]));
     const filtered = sessions.filter((session):session is TaskSessionV1=>!("deleted"in session)).filter((session) => {
+      if (query.archived !== undefined && (session.archived_at !== undefined) !== query.archived) return false;
       if (query.kind !== undefined && session.kind !== query.kind) return false;
       if (query.phase !== undefined && session.phase !== query.phase) return false;
       if ("project_id" in query) {
@@ -215,6 +218,7 @@ export class FileTaskSessionStore implements TaskSessionStore {
         projection?.latest_user_message ?? "",
       ].some((value) => value.toLocaleLowerCase().includes(query.search!));
     }).sort((left, right) =>
+      (query.archived ? Date.parse(right.archived_at!) - Date.parse(left.archived_at!) : 0) ||
       right.updated_at.localeCompare(left.updated_at) ||
       left.task_session_id.localeCompare(right.task_session_id)
     );
