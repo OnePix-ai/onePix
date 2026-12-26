@@ -41,6 +41,7 @@ it("mounts the upstream preference groups, switches their locale and retains pro
   const nav = screen.getByRole("navigation",{ name: "Settings" });
   const links = within(nav).getAllByRole("button");
   expect(links).toHaveLength(7);
+  expect(within(nav).getByRole("button", { name: "Model providers" }).getAttribute("aria-controls")).toBe("settings-models");
   const targets = links.map(link => document.getElementById(link.getAttribute("aria-controls") ?? "")?.dataset.preference);
   expect(targets).toEqual(["general","models","plugins","presets","taskLimits","search","archive"]);
   for (const toggle of [...screen.getAllByRole("switch"), ...screen.getAllByRole("radio")]) {
@@ -48,7 +49,7 @@ it("mounts the upstream preference groups, switches their locale and retains pro
   }
   for(const name of ["Auto review","Session search","Voice input"]) expect(screen.getByRole("switch",{name})).toHaveProperty("checked",true);
   expect(screen.queryByRole("heading", { name: "Interaction and shortcuts" })).toBeNull();
-  for (const name of ["Task configuration", "Search services", "Providers", "Archived tasks"]) {
+  for (const name of ["Task configuration", "Search services", "Model providers", "Archived tasks"]) {
     const region = screen.getByRole("region", { name });
     expect(region.querySelector('[data-slot="settings.general.group"] > [data-slot-item]')).toBeTruthy();
   }
@@ -68,7 +69,8 @@ it("mounts the upstream preference groups, switches their locale and retains pro
   expect(screen.getByRole("heading", { name: "搜索服务" })).toBeTruthy();
   expect(screen.getByRole("heading", { name: "归档管理" })).toBeTruthy();
   expect(screen.getByRole("searchbox", { name: "搜索任务名称或 ID" })).toBeTruthy();
-  expect(screen.getByRole("heading", { name: "服务商" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "模型服务商" }).getAttribute("aria-controls")).toBe("settings-models");
+  expect(screen.getByRole("heading", { name: "模型服务商" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "添加服务商" })).toBeTruthy();
   expect(screen.getByRole("spinbutton")).toHaveProperty("value", "0");
   expect(update).toHaveBeenCalledExactlyOnceWith({ ui_language: "zh-CN" });

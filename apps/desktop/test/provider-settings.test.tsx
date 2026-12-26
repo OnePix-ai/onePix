@@ -680,10 +680,10 @@ it("places the add-provider action in the localized provider settings group", as
   );
 
   expect(await screen.findByRole("heading", { name: "设置", level: 2 })).toBeTruthy();
-  const heading = screen.getByRole("heading", { name: "服务商", level: 3 });
+  const heading = screen.getByRole("heading", { name: "模型服务商", level: 3 });
   const add = screen.getByRole("button", { name: "添加服务商" });
   expect(heading.closest("section")).toBe(add.closest('section[aria-labelledby]'));
-  expect(screen.getAllByRole("heading", { name: /^服务商$/u })).toEqual([heading]);
+  expect(screen.getAllByRole("heading", { name: /^模型服务商$/u })).toEqual([heading]);
 });
 
 it("creates a native Bailian chat profile with a regional workspace", async () => {

@@ -169,7 +169,7 @@ test("persists bilingual preferences and hands an exact render style to Quick Cr
     await page.getByTestId("configuration-nav").getByRole("button", {
       name: "设置",
     }).click();
-    await expect(page.getByRole("heading", { exact: true, name: "服务商" }))
+    await expect(page.getByRole("heading", { exact: true, name: "模型服务商" }))
       .toBeVisible();
     await selectPreference(page, 0, "system", expectedSystemLocale);
     await runtime.close();

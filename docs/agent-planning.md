@@ -386,7 +386,7 @@ in `agent_composition.model_overrides`. Use `update` to save changes and
 For direct pipeline requests, supply the model selections required by the
 selected input schema.
 
-If a provider or model is missing, open **Settings → Providers**, configure and
+If a provider or model is missing, open **Settings → Model providers**, configure and
 verify the relevant capability, and save its default in **Global model settings**
 when needed. Use the onePix project or task workspace to confirm uncertain
 project bindings, source files, model choices, styles, or reviews. Continue

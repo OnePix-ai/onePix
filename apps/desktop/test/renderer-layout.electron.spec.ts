@@ -1622,7 +1622,7 @@ describe("onePix renderer Electron layout fixture", () => {
         expect(taskGeometry.documentOverflow).toBe(false);
         expect(taskGeometry.historyPresent).toBe(false);
         expect(taskGeometry.settingsPresent).toBe(false);
-        expect(settingsText).toContain("Providers");
+        expect(settingsText).toContain("Model providers");
         expect(geometry.bodyText).toContain("Current launch reel");
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
@@ -1645,7 +1645,7 @@ describe("onePix renderer Electron layout fixture", () => {
         await expect.poll(() => page.evaluate(() => document.documentElement.lang))
           .toBe("zh-CN");
         await page.getByText("执行服务已就绪").waitFor();
-        await page.getByRole("heading", { exact: true, name: "服务商" }).waitFor();
+        await page.getByRole("heading", { exact: true, name: "模型服务商" }).waitFor();
         expect(await localizedLayoutGeometry(page, width)).toEqual({
           clipped: [],
           documentOverflow: false,
