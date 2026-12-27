@@ -60,11 +60,11 @@ export const agentExecutionRequestSchema = z
     const parsed = parsedAgentExecutionRequestSchema.safeParse(snapshot.value);
     if (!parsed.success) {
       for (const issue of parsed.error.issues) {
-        context.addIssue({
-          code: "custom",
-          message: issue.message,
-          path: [...issue.path],
-        });
+        const detail = { message: issue.message, path: [...issue.path] };
+        // Preserve the expected JSON type for repair without copying rejected values or arbitrary metadata.
+        context.addIssue(issue.code === "invalid_type"
+          ? { ...detail, code: issue.code, expected: issue.expected }
+          : { ...detail, code: "custom" });
       }
       return z.NEVER;
     }

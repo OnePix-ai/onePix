@@ -1061,6 +1061,9 @@ it("fits and serializes real typed pipeline and workspace descriptors in an ordi
   const instructions=port.calls[0]!.prompt.split("[USER]\n")[0]!;
   expect(instructions).toContain("pipeline.execute command input always keeps the outer execution envelope");
   expect(instructions).toContain('input.kind="standard"');
+  expect(instructions).toContain('input.kind="series-production"');
+  expect(instructions).toContain("input.input must include schema_version, work, series_id, manifest, bible, requested_episode_ids, repair_limits, scripts, shared_assets and episodes");
+  expect(instructions).toContain('invalid_type at ["input"] with expected_type=object');
   expect(instructions).toContain("input.input");
   expect(instructions).toContain("pipeline_kind only selects the describe schema");
   expect(schema.oneOf.map((branch: { properties: { kind: { const: string } } }) => branch.properties.kind.const)).toEqual(["standard", "asset-based", "digital-human", "image-to-video", "action-transfer", "audio-transcription", "batch", "asset-preparation", "short-drama", "series-production"]);

@@ -1946,6 +1946,23 @@ describe("TaskSessionRoute", () => {
     await waitFor(() => expect(screen.queryByText("正在生成回复……")).toBeNull());
   });
 
+  it.each(["creation_no_progress", "process_unavailable"] as const)("explains exhausted recovery in a %s notice and preserves the diagnostic code", async notice => {
+    const task = detail();
+    const { send, generate } = renderRoute(undefined, { ...task, conversation: [
+      task.conversation[0]!,
+      { ...task.conversation[1]!, payload: { type: "creation.stage", status: "yielded", review: false, label: "Automatic recovery paused after no progress" } },
+      { ...task.conversation[2]!, payload: { type: "system.notice", notice, code: "recovery_exhausted" } },
+    ] });
+    const log = await screen.findByRole("log", {}, { timeout: 8000 });
+    const alert = within(log).getByRole("alert");
+    expect(alert.textContent).toContain("自动恢复次数已用完");
+    expect(alert.textContent).toContain("打开「轨迹」");
+    expect(alert.textContent).not.toMatch(/上下文或模型处理失败|重复调用虽然成功/u);
+    expect(within(alert).getByText("recovery_exhausted")).toBeTruthy();
+    expect(send).not.toHaveBeenCalled();
+    expect(generate).not.toHaveBeenCalled();
+  });
+
   it("shows one precise model failure after a pause and retains standalone or unrelated notices", async () => {
     const task = detail();
     const row = (sequence: number, payload: TaskConversationEventV1["payload"]): TaskConversationEventV1 => ({

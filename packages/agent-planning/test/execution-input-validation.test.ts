@@ -3,7 +3,17 @@ import {z} from "zod";
 import {AgentPlanningFailure} from "@onepix/agent-contracts";
 import {shortDramaPipelineInputSchema} from "@onepix/application";
 import {dialogueUtteranceSchema} from "@onepix/domain";
+import {agentExecutionRequestSchema} from "../src/execution-request.js";
 import {CreationExecutionInputFailure,executionInputValidationDiagnostic,executionInputValidationFailure} from "../src/execution-input-validation.js";
+it("reports a missing or malformed series workflow body without exposing rejected input",()=>{
+ for(const request of [{kind:"series-production"},{kind:"series-production",input:"private rejected script"}]){
+  const parsed=agentExecutionRequestSchema.safeParse(request);
+  if(parsed.success)throw Error("invalid fixture");
+  expect(CreationExecutionInputFailure.fromZod(parsed.error).validation).toEqual({
+   schema_version:1,issues:[{code:"invalid_type",path:["input"],expected_type:"object"}],
+  });
+ }
+});
 it("keeps only finite owned field paths from normalization errors and leaves the public planning failure unchanged",()=>{
  const parsed=z.object({template_params:z.record(z.string(),z.number())}).safeParse({template_params:{"private-provider-key":"private rejected value"}});if(parsed.success)throw Error("invalid fixture");
  const failure=executionInputValidationFailure(parsed.error,["input"]),diagnostic=executionInputValidationDiagnostic(failure);

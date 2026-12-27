@@ -606,6 +606,17 @@ it("recovery adjusts a known failed action and continues after verified tool suc
  expect(await s.run()).toMatchObject({reason:"reply"});expect(s.counts().reads).toBe(2);
  expect(s.turns[1]!.observations.at(-1)).toMatchObject({status:"failed"});
 });
+it.each([[10,10,"reply"],[3,10,"model_budget"],[10,2,"tool_budget"]] as const)("uses real call budgets while gathering missing series inputs (%i model, %i tools)",async(models,tools,reason)=>{
+ const {createPipelineCommandDefinition}=await import("../src/pipeline-command.js");
+ const pipeline=createPipelineCommandDefinition({start:async()=>{throw Error("invalid proposal must not dispatch");}});
+ const listing:AgentCommandDefinition<unknown,unknown>={id:"workspace.list",version:"1.0.0",approval:"never",description:"List project files",idempotency:"safe",sideEffect:"local-read",inputSchema:z.object({path:z.string(),root_id:z.string()}),outputSchema:z.object({items:z.array(z.object({relative_path:z.string()}))}),execute:async input=>({items:[{relative_path:(input as {path:string}).path+"/script"}]})};
+ const dir=(path:string)=>({schema_version:2,type:"command",assistant_message:"Locate script",tool:{id:listing.id,version:listing.version},input:{root_id:"project",path}} as const);
+ const s=await setup([{schema_version:2,type:"command",assistant_message:"Generate",tool:{id:pipeline.id,version:pipeline.version},input:{kind:"series-production"}},dir("a"),dir("a/series"),reply()],undefined,undefined,[pipeline,listing]);
+ await contextTestJournal(s);
+ expect(await s.run("run_1",models,tools)).toMatchObject({reason});
+ expect(s.counts().submits).toBe(0);
+ if(reason==="reply")expect(s.turns).toHaveLength(4);
+});
 it("recovery stops for a permission rejection without asking the model to bypass it",async()=>{
  const command={schema_version:2 as const,type:"command" as const,assistant_message:"Read",tool,input:{query:"film"}};
  const s=await setup([command,command],undefined,async()=>{throw Error("workspace_not_authorized");});
@@ -2108,7 +2119,7 @@ it.each([
  s.dependencies.authorization.resolve=async()=>{const context=await original();return {...context,task:{...context.task,allowed_commands:[pipeline]},approval:{...context.approval,approved_commands:[pipeline]}};};
  s.dependencies.generation.prepare=async()=>{throw Error("must reject before generation admission");};
  expect(await s.run()).toMatchObject({status:"yielded",reason:"reply"});
- const validation={schema_version:1,issues:[{code:"custom",path}]};
+ const validation={schema_version:1,issues:[path[0]==="input"?{code:"invalid_type",path,expected_type:"object"}:{code:"custom",path}]};
  const proposal=(await s.dependencies.journal.page(id,{limit:100})).items.find(event=>event.payload.type==="model.decision"&&event.payload.decision.type==="command")!;
  expect(s.turns.at(-1)!.observations).toContainEqual(expect.objectContaining({status:"failed",output:{reason:"creation_execution_input_invalid",validation,failed_command_proposal:{history_tool:"creation.history.read",event_sequence:proposal.sequence,decision_event_id:proposal.event_id}}}));
  const output=s.turns.at(-1)!.observations[0]!.output;
